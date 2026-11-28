@@ -9,6 +9,7 @@ final class CommandCompletionMenuItem: NSTableCellView {
   private var avatarView = ChatIconSwiftUIBridge(.user(.preview), size: 22)
   private let appIconView = NSImageView()
   private let commandLabel = NSTextField()
+  private let argsHintLabel = NSTextField()
   private let descriptionLabel = NSTextField()
   private let botLabel = NSTextField()
 
@@ -61,6 +62,15 @@ final class CommandCompletionMenuItem: NSTableCellView {
     commandLabel.translatesAutoresizingMaskIntoConstraints = false
     containerView.addSubview(commandLabel)
 
+    argsHintLabel.isBordered = false
+    argsHintLabel.isEditable = false
+    argsHintLabel.backgroundColor = .clear
+    argsHintLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+    argsHintLabel.lineBreakMode = .byTruncatingTail
+    argsHintLabel.translatesAutoresizingMaskIntoConstraints = false
+    argsHintLabel.isHidden = true
+    containerView.addSubview(argsHintLabel)
+
     descriptionLabel.isBordered = false
     descriptionLabel.isEditable = false
     descriptionLabel.backgroundColor = .clear
@@ -97,7 +107,10 @@ final class CommandCompletionMenuItem: NSTableCellView {
       commandLabel.leadingAnchor.constraint(equalTo: avatarView.trailingAnchor, constant: avatarTextSpacing),
       commandLabel.topAnchor.constraint(equalTo: containerView.topAnchor, constant: 4),
 
-      botLabel.leadingAnchor.constraint(greaterThanOrEqualTo: commandLabel.trailingAnchor, constant: 8),
+      argsHintLabel.leadingAnchor.constraint(equalTo: commandLabel.trailingAnchor, constant: 5),
+      argsHintLabel.firstBaselineAnchor.constraint(equalTo: commandLabel.firstBaselineAnchor),
+
+      botLabel.leadingAnchor.constraint(greaterThanOrEqualTo: argsHintLabel.trailingAnchor, constant: 8),
       botLabel.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -8),
       botLabel.centerYAnchor.constraint(equalTo: commandLabel.centerYAnchor),
 
@@ -108,6 +121,7 @@ final class CommandCompletionMenuItem: NSTableCellView {
     ])
 
     commandLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+    argsHintLabel.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
     botLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
     updateAppearance()
@@ -138,8 +152,10 @@ final class CommandCompletionMenuItem: NSTableCellView {
       botLabel.stringValue = ""
       botLabel.isHidden = true
     }
+    argsHintLabel.stringValue = suggestion.argsHint?.text ?? ""
+    argsHintLabel.isHidden = suggestion.argsHint == nil
     setAccessibilityLabel(
-      [commandLabel.stringValue, descriptionLabel.stringValue, botLabel.stringValue]
+      [commandLabel.stringValue, argsHintLabel.stringValue, descriptionLabel.stringValue, botLabel.stringValue]
         .filter { !$0.isEmpty }
         .joined(separator: ", ")
     )
@@ -151,11 +167,13 @@ final class CommandCompletionMenuItem: NSTableCellView {
         .resolvedColor(with: effectiveAppearance)
         .cgColor
       commandLabel.textColor = .alternateSelectedControlTextColor
+      argsHintLabel.textColor = NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.75)
       descriptionLabel.textColor = NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.9)
       botLabel.textColor = NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.9)
     } else {
       containerView.layer?.backgroundColor = NSColor.clear.cgColor
       commandLabel.textColor = .labelColor
+      argsHintLabel.textColor = .tertiaryLabelColor
       descriptionLabel.textColor = .secondaryLabelColor
       botLabel.textColor = .tertiaryLabelColor
     }

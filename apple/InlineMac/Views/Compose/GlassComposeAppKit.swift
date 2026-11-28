@@ -202,6 +202,7 @@ class GlassComposeAppKit: NSView {
   private let slashCommandDetector = SlashCommandDetector()
   private var peerBotCommandsViewModel: PeerBotCommandsViewModel?
   private var currentSlashCommandRange: SlashCommandRange?
+  private let commandArgsHintView = ComposeCommandArgsHintView()
   private var currentSlashQuery: String?
   private var commandKeyMonitorEscUnsubscribe: (() -> Void)?
   private var commandMenuConstraints: [NSLayoutConstraint] = []
@@ -1866,6 +1867,24 @@ class GlassComposeAppKit: NSView {
     }
   }
 
+  /// Draws the argument placeholder after a command that takes one (`/queue ▏instruction`).
+  private func refreshCommandArgsHint() {
+    let text = textEditor.plainText
+    guard text.first == "/" || commandArgsHintView.isShowing else { return }
+    if text.first == "/" { ensureSlashCommandCompletion() }
+    guard let peerBotCommandsViewModel else { return }
+    commandArgsHintView.update(hint: peerBotCommandsViewModel.pendingArgsHint(in: text), in: textEditor.textView)
+    // A restored draft or a typed `/queue ` may come before the picker ever loaded the catalog.
+    // Only a never-loaded catalog loads here; the picker retries failed and stale ones.
+    if text.first == "/", peerBotCommandsViewModel.loadState == .idle {
+      Task { @MainActor [weak self] in
+        await peerBotCommandsViewModel.ensureLoaded()
+        guard let self, self.peerBotCommandsViewModel?.loadState == .loaded else { return }
+        self.refreshCommandArgsHint()
+      }
+    }
+  }
+
   private func hideCommandCompletion() {
     currentSlashCommandRange = nil
     currentSlashQuery = nil
@@ -2726,10 +2745,22 @@ class GlassComposeAppKit: NSView {
        forwardContext == nil,
        !hasAttachments,
        !hasBotCommandEntity,
-       let action = InlineCommandRegistry.action(forStandaloneText: rawText)
+       let invocation = InlineCommandRegistry.invocation(forStandaloneText: rawText)
     {
       ignoreNextHeightChange = false
-      performInlineCommand(action)
+      performInlineCommand(invocation.action, argument: invocation.argument)
+      return
+    }
+    // `/queue` alone can only get the bot's usage back: keep it and point at the missing argument.
+    if interpretInlineCommands,
+       editingMessageId == nil,
+       forwardContext == nil,
+       !hasAttachments,
+       let missing = peerBotCommandsViewModel?.missingRequiredArgsHint(in: rawText)
+    {
+      ignoreNextHeightChange = false
+      hideCommandCompletion()
+      commandArgsHintView.flagMissing(missing, in: textEditor.textView)
       return
     }
 
@@ -2968,15 +2999,13 @@ class GlassComposeAppKit: NSView {
     }
   }
 
-  private func performInlineCommand(_ action: InlineCommandAction, fromMenu: Bool = false) {
+  private func performInlineCommand(_ action: InlineCommandAction, argument: String = "", fromMenu: Bool = false) {
     guard inlineCommandTask == nil else { return }
     let invocationPeerId = peerId
     let invocationText = textEditor.plainText
     let invocationAttributedText = NSAttributedString(attributedString: textEditor.attributedString)
-    let normalizedInvocation = invocationText.trimmingCharacters(in: .whitespacesAndNewlines)
     let replyingToMsgId = state.replyingToMsgId
-    guard fromMenu || (normalizedInvocation.hasPrefix("/") &&
-          !normalizedInvocation.dropFirst().contains(where: { $0.isWhitespace })),
+    guard fromMenu || InlineCommandRegistry.canRun(action, fromText: invocationText),
           state.editingMsgId == nil,
           state.forwardContext == nil,
           attachmentItems.isEmpty,
@@ -2992,9 +3021,18 @@ class GlassComposeAppKit: NSView {
         let execution: InlineCommandExecution
         switch action {
         case .renameThread:
-          guard invocationPeerId.asThreadId() != nil else {
+          guard let threadId = invocationPeerId.asThreadId() else {
             ToastCenter.shared.showError("Only threads can be renamed.")
             return
+          }
+          if !argument.isEmpty {
+            _ = try await dependencies.realtimeV2.send(.updateChatInfo(
+              chatID: threadId,
+              title: argument,
+              emoji: nil
+            ))
+            execution = .completed
+            break
           }
           focusWindowIfNeeded()
           guard MainWindowOpenCoordinator.shared.isViewingChat(invocationPeerId),
@@ -3572,6 +3610,7 @@ extension GlassComposeAppKit: NSTextViewDelegate, ComposeTextViewDelegate {
     }
 
     detectComposeCompletionsAtCursor(trigger: .textChange)
+    refreshCommandArgsHint()
 
     if case .chat = usage {
       handleStickerDetectionIfNeeded(for: textView)
@@ -3683,6 +3722,7 @@ extension GlassComposeAppKit: NSTextViewDelegate, ComposeTextViewDelegate {
     // Reset typing attributes when cursor moves to prevent mention style leakage
     textView.updateTypingAttributesIfNeeded()
     detectComposeCompletionsAtCursor(trigger: .selectionChange)
+    refreshCommandArgsHint()
   }
 
   func textViewDidPressArrowDown(_ textView: NSTextView, event: NSEvent) -> Bool {
@@ -4057,28 +4097,37 @@ extension GlassComposeAppKit: CommandCompletionMenuDelegate {
     sendAfterInsertion: Bool
   ) {
     guard let currentSlashCommandRange else { return }
+    // Commands that take arguments go into compose on Return too, with their hint after the caret.
+    let sends = sendAfterInsertion && !suggestion.insertsOnSelection
 
-    if case let .inline(command) = suggestion {
-      hideCommandCompletion()
-      if sendAfterInsertion {
-        performInlineCommand(command.action)
-      } else {
-        // App commands are not inserted on Tab: leaving executable system text in compose could
-        // later send it to a bot or the chat instead of running the local action.
-        updateHeightIfNeeded(for: textEditor.textView)
+    let commandText: String
+    let targetBotUserId: Int64?
+    switch suggestion {
+    case let .inline(command):
+      guard suggestion.insertsOnSelection else {
+        hideCommandCompletion()
+        if sendAfterInsertion {
+          performInlineCommand(command.action)
+        } else {
+          // App commands without arguments are not inserted on Tab: leaving executable system text
+          // in compose could later send it to a bot or the chat instead of running the local action.
+          updateHeightIfNeeded(for: textEditor.textView)
+        }
+        return
       }
-      return
+      commandText = "/\(command.command)"
+      targetBotUserId = nil
+    case let .bot(botSuggestion):
+      commandText = botSuggestion.insertionText.trimmingCharacters(in: .whitespacesAndNewlines)
+      targetBotUserId = botSuggestion.botId
     }
 
-    guard case let .bot(botSuggestion) = suggestion else { return }
-
-    let currentAttributedText = textEditor.attributedString
-    let commandText = botSuggestion.insertionText.trimmingCharacters(in: .whitespacesAndNewlines)
     let result = slashCommandDetector.replaceSlashCommand(
-      in: currentAttributedText,
+      in: textEditor.attributedString,
       range: currentSlashCommandRange.range,
       with: commandText,
-      targetBotUserId: botSuggestion.botId
+      targetBotUserId: targetBotUserId,
+      marksBotCommand: targetBotUserId != nil
     )
 
     ignoreNextHeightChange = true
@@ -4088,11 +4137,12 @@ extension GlassComposeAppKit: CommandCompletionMenuDelegate {
 
     hideCommandCompletion()
 
-    if sendAfterInsertion {
+    if sends {
       send()
     } else {
       updateHeightIfNeeded(for: textEditor.textView)
       persistDraftAfterProgrammaticChange()
+      refreshCommandArgsHint()
     }
   }
 

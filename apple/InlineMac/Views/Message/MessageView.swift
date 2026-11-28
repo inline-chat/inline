@@ -1765,6 +1765,11 @@ class MessageViewAppKit: NSView {
   }
 
   private func sendBotCommand(_ command: String) {
+    // Commands that take arguments go into compose instead of getting the bot's usage back.
+    if PeerBotCommandsStore.shared.commandTakesArguments(command, peer: message.peerId) {
+      postCompose(command)
+      return
+    }
     Task {
       do {
         try await Api.realtime.send(.sendMessage(
