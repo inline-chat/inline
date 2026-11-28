@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { db } from "@in/server/db"
-import { users } from "@in/server/db/schema"
+import { chats, messages, spaces, users } from "@in/server/db/schema"
+import { eq } from "drizzle-orm"
 import { searchUsersHandler } from "@in/server/realtime/handlers/users.search"
 import type { HandlerContext } from "@in/server/realtime/types"
 import { setupTestLifecycle, testUtils } from "@in/server/__tests__/setup"
@@ -65,6 +66,102 @@ describe("searchUsersHandler", () => {
 
     const result = await searchUsersHandler({ query: "globally-hidden", limit: 20 }, context(viewer.id))
     expect(result.users).toEqual([])
+  })
+
+  test("finds coworkers by name even with global search visibility off", async () => {
+    const { space, users: [viewer, coworker] } = await testUtils.createSpaceWithMembers("Search Space", [
+      "rpc-search-cowork-viewer@example.com",
+      "rpc-search-coworker@example.com",
+    ])
+    await db
+      .update(users)
+      .set({ firstName: "Zelda", lastName: "Quill", username: "zq-hidden", appearInGlobalSearch: false })
+      .where(eq(users.id, coworker.id))
+    await db.insert(users).values({
+      email: "rpc-search-stranger@example.com",
+      firstName: "Zelda",
+      lastName: "Stranger",
+      username: "zelda-stranger-hidden",
+      appearInGlobalSearch: false,
+    })
+
+    const byName = await searchUsersHandler({ query: "zelda", limit: 20 }, context(viewer.id))
+    expect(byName.users.map((user) => user.id)).toEqual([BigInt(coworker.id)])
+
+    const byUsername = await searchUsersHandler({ query: "zq-hid", limit: 20 }, context(viewer.id))
+    expect(byUsername.users.map((user) => user.id)).toEqual([BigInt(coworker.id)])
+
+    await db.update(spaces).set({ deleted: new Date() }).where(eq(spaces.id, space.id))
+    expect((await searchUsersHandler({ query: "zelda", limit: 20 }, context(viewer.id))).users).toEqual([])
+  })
+
+  test("finds DM partners by name even with global search visibility off", async () => {
+    const viewer = await testUtils.createUser("rpc-search-dm-viewer@example.com")
+    const partner = await testUtils.createUser("rpc-search-dm-partner@example.com")
+    await db
+      .update(users)
+      .set({ firstName: "Yusuf", lastName: "Partner", username: "yp-hidden", appearInGlobalSearch: false })
+      .where(eq(users.id, partner.id))
+
+    const dm = await testUtils.createPrivateChat(viewer, partner)
+    // An empty DM (say, one opened from a profile) isn't a conversation yet.
+    expect((await searchUsersHandler({ query: "yusuf", limit: 20 }, context(viewer.id))).users).toEqual([])
+
+    await db.insert(messages).values({ messageId: 1, chatId: dm!.id, fromId: partner.id, text: "hi" })
+    await db.update(chats).set({ lastMsgId: 1 }).where(eq(chats.id, dm!.id))
+    const result = await searchUsersHandler({ query: "yusuf", limit: 20 }, context(viewer.id))
+    expect(result.users.map((user) => user.id)).toEqual([BigInt(partner.id)])
+  })
+
+  test("lists people you know before strangers, and an exact username first", async () => {
+    const { users: [viewer, coworker] } = await testUtils.createSpaceWithMembers("Rank Space", [
+      "rpc-search-rank-viewer@example.com",
+      "rpc-search-rank-coworker@example.com",
+    ])
+    await db.update(users).set({ firstName: "Marlo", username: "marlo-coworker" }).where(eq(users.id, coworker.id))
+    const strangers = await db
+      .insert(users)
+      .values([1, 2, 3].map((n) => ({ email: `rpc-search-rank-${n}@example.com`, username: `marlo-stranger-${n}` })))
+      .returning()
+
+    const ranked = await searchUsersHandler({ query: "marlo", limit: 3 }, context(viewer.id))
+    expect(ranked.users.map((user) => user.id)).toEqual([
+      BigInt(coworker.id),
+      BigInt(strangers[0]!.id),
+      BigInt(strangers[1]!.id),
+    ])
+
+    const exact = await searchUsersHandler({ query: "@marlo-stranger-3", limit: 3 }, context(viewer.id))
+    expect(exact.users[0]?.id).toBe(BigInt(strangers[2]!.id))
+  })
+
+  test("an exact username among contacts survives the limit", async () => {
+    const { users: [viewer, first, second] } = await testUtils.createSpaceWithMembers("Exact Space", [
+      "rpc-search-exact-viewer@example.com",
+      "rpc-search-exact-first@example.com",
+      "rpc-search-exact-second@example.com",
+    ])
+    await db.update(users).set({ username: "noor-long", appearInGlobalSearch: false }).where(eq(users.id, first.id))
+    await db.update(users).set({ username: "noor", appearInGlobalSearch: false }).where(eq(users.id, second.id))
+
+    const result = await searchUsersHandler({ query: "noor", limit: 1 }, context(viewer.id))
+    expect(result.users.map((user) => user.id)).toEqual([BigInt(second.id)])
+  })
+
+  test("a thread in a deleted space no longer makes a hidden user findable", async () => {
+    const viewer = await testUtils.createUser("rpc-search-thread-viewer@example.com")
+    const other = await testUtils.createUser("rpc-search-thread-other@example.com")
+    await db.update(users).set({ firstName: "Wren", appearInGlobalSearch: false }).where(eq(users.id, other.id))
+    const space = await testUtils.createSpace("Thread Space")
+    const thread = await testUtils.createChat(space!.id, "Shared", "thread", false)
+    await testUtils.addParticipant(thread!.id, viewer.id)
+    await testUtils.addParticipant(thread!.id, other.id)
+
+    const found = await searchUsersHandler({ query: "wren", limit: 20 }, context(viewer.id))
+    expect(found.users.map((user) => user.id)).toEqual([BigInt(other.id)])
+
+    await db.update(spaces).set({ deleted: new Date() }).where(eq(spaces.id, space!.id))
+    expect((await searchUsersHandler({ query: "wren", limit: 20 }, context(viewer.id))).users).toEqual([])
   })
 
   test("autocompletes owned bots while keeping other bots exact-only", async () => {

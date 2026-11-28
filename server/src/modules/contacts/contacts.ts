@@ -18,6 +18,7 @@ import {
   userGroupMembers,
   userGroups,
   users,
+  type DbFile,
   type DbUser,
 } from "@in/server/db/schema"
 import { resolveBotReach } from "@in/server/modules/agents/access"
@@ -65,9 +66,20 @@ class Candidates {
   }
 }
 
+export type ContactMatch = { user: DbUser; photoFile?: DbFile | undefined; contact: Contact }
+
 export async function getContacts(input: GetContactsInput, actor: DbUser): Promise<GetContactsResult> {
+  const matches = await findContacts(input, actor)
+  return {
+    contacts: matches.map(({ contact }) => contact),
+    users: matches.map(({ user, photoFile }) => encodePublicUser({ user, photoFile }, { includeBotStatus: true })),
+  }
+}
+
+/** The actor's contacts, best first, with each one's user row. `getContacts` before encoding. */
+export async function findContacts(input: GetContactsInput, actor: DbUser): Promise<ContactMatch[]> {
   const limit = Math.min(Math.max(input.limit ?? DEFAULT_LIMIT, 1), MAX_LIMIT)
-  const query = (input.query ?? "").trim().replace(/^@/, "").toLowerCase()
+  const query = normalizeContactQuery(input.query ?? "")
   if (query.length > 64) throw RealtimeRpcError.BadRequest()
   const kind = input.kind ?? ContactKind.ALL
   const principals = principalsOf(actor)
@@ -78,10 +90,12 @@ export async function getContacts(input: GetContactsInput, actor: DbUser): Promi
   }
 
   await Promise.all([
-    addSharedChats(candidates, principals.ids),
+    addSharedChats(candidates, principals.ids, query),
     addManagedBots(candidates, principals.ids),
     addGrants(candidates, principals.ids, actor.bot === true ? (principals.owner === null ? [] : [principals.owner]) : [actor.id]),
     query.length >= 2 ? addSpaceMembers(candidates, principals.ids, query) : Promise.resolve(),
+    // Recent DMs above are capped; a query also reaches older ones by name.
+    query.length >= 2 ? addDmPartners(candidates, principals.ids, query) : Promise.resolve(),
   ])
 
   const ids = [...candidates.map.keys()]
@@ -94,14 +108,14 @@ export async function getContacts(input: GetContactsInput, actor: DbUser): Promi
     (query.length === 0 || matches(user, query)),
   )
 
-  visible.sort((a, b) => rank(candidates.map.get(a.user.id)!, a.user) - rank(candidates.map.get(b.user.id)!, b.user) ||
+  visible.sort((a, b) =>
+    rank(candidates.map.get(a.user.id)!, a.user, query) - rank(candidates.map.get(b.user.id)!, b.user, query) ||
     (candidates.map.get(b.user.id)!.lastInteraction?.getTime() ?? 0) -
       (candidates.map.get(a.user.id)!.lastInteraction?.getTime() ?? 0) ||
     a.user.id - b.user.id)
   const page = visible.slice(0, limit)
 
-  const contacts: Contact[] = []
-  const listed: typeof page = []
+  const found: ContactMatch[] = []
   for (const entry of page) {
     const { user } = entry
     const candidate = candidates.map.get(user.id)!
@@ -116,24 +130,31 @@ export async function getContacts(input: GetContactsInput, actor: DbUser): Promi
         ? [AgentGrantOperation.INVOKE, AgentGrantOperation.STEER, AgentGrantOperation.APPROVE, AgentGrantOperation.CONFIGURE]
         : maskToOperations(access.operations)
     }
-    listed.push(entry)
-    contacts.push({
-      userId: BigInt(user.id),
-      relations: [...candidate.relations].sort((a, b) => a - b),
-      viaOwner: !candidate.direct,
-      // When a tie is only the owner's, a bot (and whoever drives it) learns who, not when.
-      lastInteractionDate: candidate.lastInteraction && candidate.direct
-        ? encodeDate(candidate.lastInteraction)
-        : undefined,
-      botOperations,
-      managesBot,
+    found.push({
+      ...entry,
+      contact: {
+        userId: BigInt(user.id),
+        relations: [...candidate.relations].sort((a, b) => a - b),
+        viaOwner: !candidate.direct,
+        // When a tie is only the owner's, a bot (and whoever drives it) learns who, not when.
+        lastInteractionDate: candidate.lastInteraction && candidate.direct
+          ? encodeDate(candidate.lastInteraction)
+          : undefined,
+        botOperations,
+        managesBot,
+      },
     })
   }
+  return found
+}
 
-  return {
-    contacts,
-    users: listed.map(({ user, photoFile }) => encodePublicUser({ user, photoFile }, { includeBotStatus: true })),
-  }
+/** Trimmed, lowercased and without a leading `@`, as contact and people search compare it. */
+export function normalizeContactQuery(query: string): string {
+  return query.trim().replace(/^@/, "").toLowerCase()
+}
+
+function likePattern(query: string): string {
+  return `%${query.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
 }
 
 function matches(user: DbUser, query: string): boolean {
@@ -141,14 +162,60 @@ function matches(user: DbUser, query: string): boolean {
   return name.includes(query) || (user.username ?? "").toLowerCase().includes(query)
 }
 
-/** The owner and managed bots first, then everyone else by recency. */
-function rank(candidate: Candidate, user: DbUser): number {
+/** An exact username, then the owner and managed bots, then everyone else by recency. */
+function rank(candidate: Candidate, user: DbUser, query: string): number {
+  if (query.length > 0 && user.username?.toLowerCase() === query) return -1
   if (candidate.relations.has(ContactRelation.OWNER)) return 0
   if (user.bot === true && candidate.relations.has(ContactRelation.MANAGED)) return 1
   return 2
 }
 
-async function addSharedChats(candidates: Candidates, principals: number[]) {
+async function addSharedChats(candidates: Candidates, principals: number[], query: string) {
+  // With a query, `addDmPartners` finds DM partners by name across all DMs instead.
+  if (query.length < 2) await addRecentDmPartners(candidates, principals)
+
+  // Threads: the other participants of each principal's recent threads, outside deleted spaces.
+  const mine = aliasedTable(chatParticipants, "mine")
+  const recent = await db
+    .select({ chatId: mine.chatId, userId: mine.userId, date: chats.lastUpdateDate })
+    .from(mine)
+    .innerJoin(chats, eq(chats.id, mine.chatId))
+    .leftJoin(spaces, eq(spaces.id, chats.spaceId))
+    .where(and(inArray(mine.userId, principals), isNull(spaces.deleted)))
+    .orderBy(desc(chats.lastUpdateDate))
+    .limit(RECENT_CHATS * principals.length)
+  if (recent.length === 0) return
+  const principalByChat = new Map<number, { principal: number; date: Date | null }>()
+  for (const row of recent) {
+    const existing = principalByChat.get(row.chatId)
+    // Prefer the caller's own membership over the owner's for the same chat.
+    if (!existing || row.userId === principals[0]) principalByChat.set(row.chatId, { principal: row.userId, date: row.date })
+  }
+  // A query filters participants in SQL, so typing doesn't load every co-participant.
+  const pattern = query.length >= 2 ? likePattern(query) : undefined
+  const others = await db
+    .select({ chatId: chatParticipants.chatId, userId: chatParticipants.userId })
+    .from(chatParticipants)
+    .innerJoin(users, eq(users.id, chatParticipants.userId))
+    .where(and(
+      inArray(chatParticipants.chatId, [...principalByChat.keys()]),
+      pattern
+        ? or(
+          sql`lower(${users.username}) like ${pattern}`,
+          sql`lower(concat_ws(' ', ${users.firstName}, ${users.lastName})) like ${pattern}`,
+        )
+        : undefined,
+    ))
+    .orderBy(desc(chatParticipants.id))
+    .limit(MAX_CO_PARTICIPANTS)
+  for (const row of others) {
+    if (principals.includes(row.userId)) continue
+    const source = principalByChat.get(row.chatId)!
+    candidates.add(row.userId, ContactRelation.SHARED_CHAT, source.principal, source.date)
+  }
+}
+
+async function addRecentDmPartners(candidates: Candidates, principals: number[]) {
   // DMs: the other side of each principal's recent private chats.
   const dms = await db
     .select({ minUserId: chats.minUserId, maxUserId: chats.maxUserId, date: chats.lastUpdateDate })
@@ -166,34 +233,6 @@ async function addSharedChats(candidates: Candidates, principals: number[]) {
     const other = principal === dm.minUserId ? dm.maxUserId : dm.minUserId
     if (principals.includes(other)) continue
     candidates.add(other, ContactRelation.SHARED_CHAT, principal, dm.date)
-  }
-
-  // Threads: the other participants of each principal's recent threads.
-  const mine = aliasedTable(chatParticipants, "mine")
-  const recent = await db
-    .select({ chatId: mine.chatId, userId: mine.userId, date: chats.lastUpdateDate })
-    .from(mine)
-    .innerJoin(chats, eq(chats.id, mine.chatId))
-    .where(inArray(mine.userId, principals))
-    .orderBy(desc(chats.lastUpdateDate))
-    .limit(RECENT_CHATS * principals.length)
-  if (recent.length === 0) return
-  const principalByChat = new Map<number, { principal: number; date: Date | null }>()
-  for (const row of recent) {
-    const existing = principalByChat.get(row.chatId)
-    // Prefer the caller's own membership over the owner's for the same chat.
-    if (!existing || row.userId === principals[0]) principalByChat.set(row.chatId, { principal: row.userId, date: row.date })
-  }
-  const others = await db
-    .select({ chatId: chatParticipants.chatId, userId: chatParticipants.userId })
-    .from(chatParticipants)
-    .where(inArray(chatParticipants.chatId, [...principalByChat.keys()]))
-    .orderBy(desc(chatParticipants.id))
-    .limit(MAX_CO_PARTICIPANTS)
-  for (const row of others) {
-    if (principals.includes(row.userId)) continue
-    const source = principalByChat.get(row.chatId)!
-    candidates.add(row.userId, ContactRelation.SHARED_CHAT, source.principal, source.date)
   }
 }
 
@@ -255,7 +294,7 @@ async function addGrants(candidates: Candidates, principals: number[], people: n
 
 async function addSpaceMembers(candidates: Candidates, principals: number[], query: string) {
   const mine = aliasedTable(members, "mine")
-  const pattern = `%${query.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
+  const pattern = likePattern(query)
   const rows = await db
     .select({ userId: members.userId, principal: mine.userId })
     .from(mine)
@@ -272,6 +311,34 @@ async function addSpaceMembers(candidates: Candidates, principals: number[], que
     ))
     .limit(MAX_LIMIT * 4)
   for (const row of rows) candidates.add(row.userId, ContactRelation.SHARED_SPACE, row.principal)
+}
+
+async function addDmPartners(candidates: Candidates, principals: number[], query: string) {
+  const pattern = likePattern(query)
+  const rows = await db
+    .select({ minUserId: chats.minUserId, maxUserId: chats.maxUserId, date: chats.lastUpdateDate })
+    .from(chats)
+    .innerJoin(users, or(
+      and(inArray(chats.minUserId, principals), eq(users.id, chats.maxUserId)),
+      and(inArray(chats.maxUserId, principals), eq(users.id, chats.minUserId)),
+    ))
+    .where(and(
+      eq(chats.type, "private"),
+      sql`${chats.lastMsgId} is not null`,
+      or(
+        sql`lower(${users.username}) like ${pattern}`,
+        sql`lower(concat_ws(' ', ${users.firstName}, ${users.lastName})) like ${pattern}`,
+      ),
+    ))
+    .orderBy(desc(chats.lastUpdateDate))
+    .limit(MAX_LIMIT * 4)
+  for (const dm of rows) {
+    if (dm.minUserId == null || dm.maxUserId == null) continue
+    const principal = principals.includes(dm.minUserId) ? dm.minUserId : dm.maxUserId
+    const other = principal === dm.minUserId ? dm.maxUserId : dm.minUserId
+    if (principals.includes(other)) continue
+    candidates.add(other, ContactRelation.SHARED_CHAT, principal, dm.date)
+  }
 }
 
 /**

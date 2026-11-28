@@ -1,7 +1,7 @@
-import { reachableUsers } from "@in/server/modules/agents/access"
 import { encodeMinUserInfo, TMinUserInfo } from "@in/server/api-types"
 import { Type, type Static } from "@sinclair/typebox"
 import { UsersModel } from "@in/server/db/models/users"
+import { searchUsers } from "@in/server/modules/contacts/searchUsers"
 import { InMemoryRateLimiter } from "@in/server/modules/oauth/rateLimiter"
 import { InlineError } from "@in/server/types/errors"
 
@@ -42,13 +42,9 @@ export const handler = async (
   const requestedLimit = input.limit ?? 10
   const limit = Math.min(Math.max(requestedLimit, 1), SEARCH_LIMIT)
 
-  const users = await UsersModel.searchUsers({
-    query,
-    limit,
-    excludeUserId: currentUserId,
-    includeBotCreatorId: currentUserId,
-  })
+  const actor = await UsersModel.getUserById(currentUserId)
+  if (!actor || UsersModel.isDeleted(actor)) throw new InlineError(InlineError.ApiError.UNAUTHORIZED)
 
-  const reachable = await reachableUsers(users, currentUserId)
-  return { users: reachable.map((u) => encodeMinUserInfo(u.user, { photoFile: u.photoFile ?? undefined })) }
+  const found = await searchUsers(actor, query, limit)
+  return { users: found.map((u) => encodeMinUserInfo(u.user, { photoFile: u.photoFile ?? undefined })) }
 }

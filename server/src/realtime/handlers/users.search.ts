@@ -1,6 +1,6 @@
 import type { SearchUsersInput, SearchUsersResult } from "@inline-chat/protocol/core"
 import { UsersModel } from "@in/server/db/models/users"
-import { reachableUsers } from "@in/server/modules/agents/access"
+import { searchUsers } from "@in/server/modules/contacts/searchUsers"
 import { InMemoryRateLimiter } from "@in/server/modules/oauth/rateLimiter"
 import { encodePublicUser } from "@in/server/modules/privacy/userPrivacy"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
@@ -27,18 +27,13 @@ export async function searchUsersHandler(
     throw RealtimeRpcError.RateLimit()
   }
 
+  const actor = await UsersModel.getUserById(context.userId)
+  if (!actor || UsersModel.isDeleted(actor)) throw RealtimeRpcError.Unauthenticated()
+
   const requestedLimit = input.limit ?? SEARCH_LIMIT
   const limit = Math.min(Math.max(requestedLimit, 1), SEARCH_LIMIT)
-  const matches = await UsersModel.searchUsers({
-    query,
-    limit,
-    excludeUserId: context.userId,
-    includeBotCreatorId: context.userId,
-  })
-
-  // A bot shows up only for people who can reach it, even by its exact username.
-  const reachable = await reachableUsers(matches, context.userId)
+  const found = await searchUsers(actor, query, limit)
   return {
-    users: reachable.map(({ user, photoFile }) => encodePublicUser({ user, photoFile })),
+    users: found.map(({ user, photoFile }) => encodePublicUser({ user, photoFile })),
   }
 }
