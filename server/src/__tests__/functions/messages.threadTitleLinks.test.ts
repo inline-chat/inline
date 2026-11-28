@@ -38,6 +38,53 @@ describe("messages thread title links", () => {
     expect(history.messages[0]?.serviceMessage?.event.oneofKind).toBe("threadBacklink")
   })
 
+  test("links an agent writes stay in the graph without a backlink notice", async () => {
+    const { space, users } = await testUtils.createSpaceWithMembers("Agent thread links", [
+      "agent-link-owner@example.com",
+      "agent-link-bot@example.com",
+    ])
+    const owner = users[0]!
+    const bot = users[1]!
+    await db.update(schema.users).set({ bot: true }).where(eq(schema.users.id, bot.id))
+    const source = await testUtils.createChat(space.id, "Source", "thread", true, owner.id)
+    const target = await testUtils.createChat(space.id, "Planning", "thread", true, owner.id)
+    if (!source || !target) throw new Error("Failed to create agent-link test threads")
+
+    const peerId = { type: { oneofKind: "chat" as const, chat: { chatId: BigInt(source.id) } } }
+    const fromBot = extractNewMessage(
+      await sendMessage(
+        { peerId, message: `see [Planning](in://chat/${target.id})`, parseMarkdown: true },
+        testUtils.functionContext({ userId: bot.id, sessionId: 1 }),
+      ),
+    )
+    // The owner's account, signed by the agent writing for them.
+    const signed = extractNewMessage(
+      await sendMessage(
+        {
+          peerId,
+          message: `and [Planning](in://chat/${target.id})`,
+          parseMarkdown: true,
+          via: { source: { oneofKind: "app", app: "codex" } },
+        },
+        testUtils.functionContext({ userId: owner.id, sessionId: 2 }),
+      ),
+    )
+    for (const message of [fromBot, signed]) {
+      await expectGraphLink({
+        fromChatId: source.id,
+        fromMessageId: Number(message?.id),
+        toChatId: target.id,
+        scopeId: space.id,
+        backlink: false,
+      })
+    }
+    const history = await getChatHistory(
+      { peerId: { type: { oneofKind: "chat", chat: { chatId: BigInt(target.id) } } }, limit: 10 },
+      testUtils.functionContext({ userId: owner.id, sessionId: 3 }),
+    )
+    expect(history.messages.filter((message) => message.serviceMessage?.event.oneofKind === "threadBacklink")).toHaveLength(0)
+  })
+
   test("resolves thread-title entities to an existing thread before graph materialization", async () => {
     const { space, users } = await testUtils.createSpaceWithMembers("Graph Title Existing", [
       "graph-title-existing@example.com",
@@ -314,6 +361,8 @@ async function expectGraphLink(input: {
   toChatId: number
   scopeType?: "space" | "user"
   scopeId: number
+  /** Whether the target thread got a "Linked from" notice (default yes). */
+  backlink?: boolean
 }): Promise<void> {
   await background.drain()
   const links = await db
@@ -330,7 +379,11 @@ async function expectGraphLink(input: {
     )
 
   expect(links).toHaveLength(1)
-  expect(links[0]?.backlinkMessageGlobalId).not.toBeNull()
+  if (input.backlink === false) {
+    expect(links[0]?.backlinkMessageGlobalId).toBeNull()
+  } else {
+    expect(links[0]?.backlinkMessageGlobalId).not.toBeNull()
+  }
   expect(links[0]).toMatchObject({
     scopeType: input.scopeType ?? "space",
     scopeId: input.scopeId,

@@ -2,7 +2,7 @@ import { db } from "@in/server/db"
 import { ModelError } from "@in/server/db/models/_errors"
 import { MessageModel } from "@in/server/db/models/messages"
 import type { UpdateSeqAndDate } from "@in/server/db/models/updates"
-import { chats, messages, threadGraphLinks, type DbChat, type DbThreadGraphLink } from "@in/server/db/schema"
+import { chats, messages, threadGraphLinks, users, type DbChat, type DbThreadGraphLink } from "@in/server/db/schema"
 import { insertThreadBacklinkSystemMessage } from "@in/server/modules/systemMessages"
 import { MessageEntity_Type, type InputPeer, type MessageEntities, type Update } from "@inline-chat/protocol/core"
 import { and, eq, inArray, isNull, lte, not, or, sql } from "drizzle-orm"
@@ -390,6 +390,12 @@ export async function materializeThreadLink(input: MaterializeThreadLinkInput): 
   }
 
   if (row.backlinkMessageGlobalId !== null) {
+    return row
+  }
+
+  // Agents link threads as working notes: the link stays in the graph, but the
+  // target thread gets no "Linked from" notice for it.
+  if (await isAgentAuthoredMessage(input.sourceMessageGlobalId)) {
     return row
   }
 
@@ -784,6 +790,18 @@ async function getMessageGlobalId(input: { chatId: number; messageId: number }):
     .limit(1)
 
   return message?.globalId ?? null
+}
+
+/** A bot sent it, or an agent signed it for its sender ("via Codex"). */
+async function isAgentAuthoredMessage(messageGlobalId: bigint): Promise<boolean> {
+  const [message] = await db
+    .select({ bot: users.bot, viaApp: messages.viaApp, viaBotUserId: messages.viaBotUserId })
+    .from(messages)
+    .innerJoin(users, eq(users.id, messages.fromId))
+    .where(eq(messages.globalId, messageGlobalId))
+    .limit(1)
+
+  return message?.bot === true || message?.viaApp != null || message?.viaBotUserId != null
 }
 
 async function getMessageSenderId(messageGlobalId: bigint): Promise<number | null> {

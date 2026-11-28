@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, onTestFinished, spyOn, test } from "bun:test"
 import {
   InputPeer,
   BlockTable_Alignment,
@@ -671,6 +671,10 @@ describe("editMessage function", () => {
 
   test("includes explicit empty actions in edit updates when clearing bot buttons", async () => {
     await db.update(users).set({ bot: true }).where(eq(users.id, currentUser.id)).execute()
+    // Later tests share this user as a person.
+    onTestFinished(async () => {
+      await db.update(users).set({ bot: false }).where(eq(users.id, currentUser.id)).execute()
+    })
 
     const sent = await sendMessage(
       {
