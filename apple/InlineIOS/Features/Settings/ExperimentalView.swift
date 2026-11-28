@@ -30,7 +30,7 @@ struct ExperimentalView: View {
       } header: {
         Text("Files")
       } footer: {
-        Text("Upload While Writing: photos start uploading when you attach them, so they send sooner. Removing one deletes what was uploaded. Off: uploads start when you send.")
+        Text("Upload While Writing: attachments start uploading when you add them, so messages send sooner. Removing one deletes what was uploaded. Off: uploads start when you send.")
       }
 
       Section {
