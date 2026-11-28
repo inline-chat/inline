@@ -1057,6 +1057,14 @@ pub struct AuthenticationRequired {
 pub enum AgentMessagePhase {
     /// An explanation of ongoing work, retained in progress.
     Commentary,
+    /// Answer text the turn goes on after (Codex `partial_answer`): shown
+    /// where it was written, like commentary; never the turn's answer while
+    /// a final answer follows.
+    PartialAnswer,
+    /// A message the agent sends the person now, mid-turn (Codex
+    /// `send_message_to_user_async`): posted at once, where it falls in the
+    /// turn, never part of the turn's answer.
+    Delivered,
     /// The answer published separately at the turn's terminal boundary.
     FinalAnswer,
     /// A future provider phase; only terminal legacy selection may use it.

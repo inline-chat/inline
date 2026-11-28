@@ -1950,14 +1950,17 @@ pub(crate) fn item_body(item: &Value) -> (ItemBody, ItemStatus, Option<AgentMess
         },
         other => unknown_body(other, item),
     };
+    // Sent to the person mid-turn (`send_message_to_user_async`): Codex
+    // marks it a final answer, but it is a message of its own, shown now.
+    let delivered = item.get("delivery").and_then(Value::as_str) == Some("async");
     let phase = (kind == "agentMessage")
         .then(|| match item.get("phase").and_then(Value::as_str) {
+            _ if delivered => Some(AgentMessagePhase::Delivered),
             Some("commentary") => Some(AgentMessagePhase::Commentary),
-            // A partial answer is answer text the turn goes on after; the
-            // renderer joins a turn's answer pieces in order.
-            Some("final_answer" | "finalAnswer" | "partial_answer" | "partialAnswer") => {
-                Some(AgentMessagePhase::FinalAnswer)
-            }
+            // Answer text the turn goes on after: Codex shows it in order and
+            // picks only the final answer as the turn's.
+            Some("partial_answer" | "partialAnswer") => Some(AgentMessagePhase::PartialAnswer),
+            Some("final_answer" | "finalAnswer") => Some(AgentMessagePhase::FinalAnswer),
             Some(_) => Some(AgentMessagePhase::Unknown),
             None => None,
         })
@@ -2420,6 +2423,35 @@ mod tests {
                 .as_deref(),
             Some(":danger-full-access")
         );
+    }
+
+    #[test]
+    fn agent_messages_keep_codexs_phase_and_async_delivery() {
+        let phase = |extra: Value| {
+            let mut item = json!({"type": "agentMessage", "id": "m", "text": "hi"});
+            item.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            item_body(&item).2
+        };
+        assert_eq!(
+            phase(json!({"phase": "commentary"})),
+            Some(AgentMessagePhase::Commentary)
+        );
+        assert_eq!(
+            phase(json!({"phase": "partial_answer"})),
+            Some(AgentMessagePhase::PartialAnswer)
+        );
+        assert_eq!(
+            phase(json!({"phase": "final_answer"})),
+            Some(AgentMessagePhase::FinalAnswer)
+        );
+        // send_message_to_user_async: a final-answer phase, delivered now.
+        assert_eq!(
+            phase(json!({"phase": "final_answer", "delivery": "async"})),
+            Some(AgentMessagePhase::Delivered)
+        );
+        assert_eq!(phase(json!({})), None);
     }
 
     #[test]
