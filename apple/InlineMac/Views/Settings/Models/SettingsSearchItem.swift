@@ -108,6 +108,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
   case coreTextMessageText
   case timelineMessageList
   case fileBrowser
+  case uploadWhileWriting
 
   // Debug
   case syncEngine
@@ -170,7 +171,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
 #endif
     case .newThreadAgentPicker, .sidebarAgentRowNewThread, .inlineMathAttachments,
          .messageWidgets, .quickForward, .stableChatRoute, .coreTextMessageText, .timelineMessageList,
-         .fileBrowser:
+         .fileBrowser, .uploadWhileWriting:
       .experimental
     case .syncEngine, .appPermissions, .connectionSecurity, .macDevtools, .onboarding, .playground,
          .appCache, .mediaCache, .dismissedPopovers, .themeWorkshop, .localDatabase:
@@ -258,6 +259,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .coreTextMessageText: "Core Text Message Text"
     case .timelineMessageList: "New Message List"
     case .fileBrowser: "File Browser"
+    case .uploadWhileWriting: "Upload While Writing"
     case .syncEngine: "Sync Engine"
     case .appPermissions: "App Permissions"
     case .connectionSecurity: "Connection Security"
@@ -321,7 +323,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
          .messageWidgets:
       "Agents"
     case .quickForward, .stableChatRoute, .coreTextMessageText, .timelineMessageList: "Messages"
-    case .fileBrowser: "Files"
+    case .fileBrowser, .uploadWhileWriting: "Files"
     case .syncEngine, .appPermissions, .connectionSecurity, .macDevtools, .onboarding, .playground: "Tools"
     case .appCache, .mediaCache, .dismissedPopovers: "Recovery"
     case .themeWorkshop: "Appearance"
@@ -410,6 +412,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .coreTextMessageText: ["performance", "renderer", "text", "scroll", "core text"]
     case .timelineMessageList: ["message list", "timeline", "scroll", "performance", "animation"]
     case .fileBrowser: ["files window", "browse"]
+    case .uploadWhileWriting: ["upload", "attachment", "early", "photo", "video", "send"]
     case .syncEngine: ["realtime", "sync"]
     case .appPermissions: ["notifications", "microphone", "permissions"]
     case .connectionSecurity: ["protocol", "authentication"]

@@ -15,6 +15,8 @@ struct ExperimentalSettingsDetailView: View {
 
   @AppStorage(ExperimentalFeatureFlags.quickForwardKey)
   private var quickForwardEnabled = false
+  @AppStorage(EarlyUploadSettings.enabledKey)
+  private var earlyUploadsEnabled = true
 
   var body: some View {
     Form {
@@ -111,6 +113,13 @@ struct ExperimentalSettingsDetailView: View {
         Button("Open Files") { FilesWindowController.show(dependencies: dependencies) }
           .disabled(auth.currentUserId == nil)
       }
+      Toggle(isOn: $earlyUploadsEnabled) {
+        SettingsRowLabel(
+          .uploadWhileWriting,
+          description: "Attachments start uploading when you add them, so messages send sooner. Removing one deletes what was uploaded. Off: uploads start when you send."
+        )
+      }
+      .settingsSearchAnchor(.uploadWhileWriting)
     } header: {
       SettingsSectionHeader("Files")
     }
