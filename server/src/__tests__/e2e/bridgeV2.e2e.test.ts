@@ -83,6 +83,11 @@ describe("bridge v2 end to end", () => {
     await runRustSide("claude_opens_a_session_from_the_machine")
   }, 30 * 60_000)
 
+  // Opt-in: forks of this machine's real sessions, real models (see e2e.rs).
+  test.skipIf(!process.env["INLINE_V2_E2E_REAL_OUT"])("real sessions open in Inline with their whole conversation", async () => {
+    await runRustSide("real_sessions_open_in_inline")
+  }, 30 * 60_000)
+
   test("Claude Code: a DM answers, uses Inline tools, asks for approval and releases", async () => {
     await runRustSide("claude_round_trip_through_inline")
   }, 30 * 60_000)

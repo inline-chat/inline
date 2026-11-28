@@ -8,7 +8,11 @@ const runtimeVariables = [
 
 // Opt-ins for local end-to-end suites that need tools outside the test DB
 // (the bridge v2 run builds and drives the Rust CLI with a local Codex).
-const optInVariables = ["INLINE_BRIDGE_V2_E2E_TARGET"] as const
+const optInVariables = [
+  "INLINE_BRIDGE_V2_E2E_TARGET",
+  // The opt-in real-session bridge lab (cli/src/bridge/v2/e2e.rs).
+  "INLINE_V2_E2E_REAL_OUT", "INLINE_V2_E2E_REAL_CLAUDE", "INLINE_V2_E2E_REAL_CODEX",
+] as const
 
 export const testDefaults = {
   NODE_ENV: "test",
