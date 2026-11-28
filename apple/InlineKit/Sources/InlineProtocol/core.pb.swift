@@ -11903,6 +11903,7 @@ public nonisolated struct PhotoSize: Sendable {
   ///- "b" - small box 140x140
   ///- "c" - medium box 320x320
   ///- "d" - regular box 800x800
+  ///- "e" - large box 1280x1280
   ///- "f" - large box 2560x2560
   ///- "s" - stripped (tiny version embedded in bytes)
   ///- "y" - ??
