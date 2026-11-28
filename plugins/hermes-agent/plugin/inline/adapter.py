@@ -132,6 +132,7 @@ _MIN_NODE_MAJOR = 20
 _DEFAULT_CONNECT_TIMEOUT_MS = 20_000
 _INLINE_COMMAND_LIMIT = 100
 _INLINE_COMMAND_DESCRIPTION_LIMIT = 256
+_INLINE_COMMAND_ARGS_HINT_LIMIT = 64
 _INLINE_COMMAND_RETRY_RATIO = 0.8
 _INLINE_COMMAND_RE = re.compile(r"^[a-z0-9_]{1,32}$")
 _INLINE_THREADS_COMMAND_DESCRIPTION = "Configure Inline reply-thread routing"
@@ -761,6 +762,49 @@ def _normalize_inline_command_description(raw: str) -> str:
     return description
 
 
+def _normalize_inline_command_args_hint(raw: Any) -> str:
+    """Inline shows this after the command; `<…>` makes apps insert it instead of sending bare."""
+    hint = re.sub(r"\s+", " ", str(raw or "")).strip()
+    if len(hint) <= _INLINE_COMMAND_ARGS_HINT_LIMIT:
+        return hint
+    # Hermes' longest hints list every subcommand; keep only whether an argument is required.
+    return "<arguments>" if hint.startswith("<") else "[options]"
+
+
+def _hermes_command_args_hint_resolver() -> Optional[Callable[[str], str]]:
+    """Argument hints for Hermes menu names: core commands, then plugin commands. Anything else
+    in the menu is a skill, which takes an optional task. None when the registry is unavailable."""
+    try:
+        from hermes_cli.commands import resolve_command
+    except Exception as exc:
+        _hermes_seam_unavailable(
+            "hermes_cli.commands.resolve_command",
+            "Hermes commands show no argument hints in Inline",
+            exc,
+        )
+        return None
+    plugin_hints: Dict[str, str] = {}
+    try:
+        from hermes_cli.plugins import get_plugin_commands
+
+        for name, meta in (get_plugin_commands() or {}).items():
+            if isinstance(name, str) and isinstance(meta, dict):
+                plugin_hints[_normalize_inline_command_name(name)] = str(meta.get("args_hint") or "")
+    except Exception:
+        pass
+
+    def resolve(name: str) -> str:
+        for candidate in (name, name.replace("_", "-")):
+            command = resolve_command(candidate)
+            if command is not None:
+                return str(getattr(command, "args_hint", "") or "")
+        if name in plugin_hints:
+            return plugin_hints[name]
+        return "[task]"
+
+    return resolve
+
+
 def _hermes_menu_commands(max_commands: int) -> tuple[list, int]:
     """Hermes' gateway command menu; empty when the host no longer exposes it."""
     try:
@@ -780,16 +824,21 @@ def _hermes_menu_commands(max_commands: int) -> tuple[list, int]:
 def _inline_menu_commands(max_commands: int = _INLINE_COMMAND_LIMIT) -> tuple[List[Dict[str, Any]], int]:
     command_specs = _inline_command_specs()
     local_commands = [
-        (spec.name, spec.description)
+        (spec.name, spec.description, spec.args_hint)
         for spec in command_specs[:max(0, max_commands)]
     ]
     remaining = max(0, max_commands - len(local_commands))
     menu_commands, hidden_count = _hermes_menu_commands(remaining)
+    hermes_args_hint = _hermes_command_args_hint_resolver() if menu_commands else None
     commands: List[Dict[str, Any]] = []
     seen: set[str] = set()
     skipped = 0
 
-    for index, (raw_name, raw_description) in enumerate([*local_commands, *menu_commands]):
+    entries = [
+        *local_commands,
+        *((name, description, None) for name, description in menu_commands),
+    ]
+    for index, (raw_name, raw_description, raw_args_hint) in enumerate(entries):
         command = _normalize_inline_command_name(raw_name)
         description = _normalize_inline_command_description(raw_description)
         if command in seen:
@@ -798,11 +847,17 @@ def _inline_menu_commands(max_commands: int = _INLINE_COMMAND_LIMIT) -> tuple[Li
             skipped += 1
             continue
         seen.add(command)
-        commands.append({
+        if raw_args_hint is None and hermes_args_hint is not None:
+            raw_args_hint = hermes_args_hint(command)
+        entry: Dict[str, Any] = {
             "command": command,
             "description": description,
             "sort_order": index,
-        })
+        }
+        args_hint = _normalize_inline_command_args_hint(raw_args_hint)
+        if args_hint:
+            entry["args_hint"] = args_hint
+        commands.append(entry)
 
     hidden_local = max(0, len(command_specs) - len(local_commands))
     return commands, hidden_count + hidden_local + skipped

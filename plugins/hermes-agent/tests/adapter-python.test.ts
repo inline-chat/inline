@@ -207,6 +207,10 @@ hermes_plugins.get_plugin_commands = lambda: {
     "inline-sync": {},
     "inline-version": {},
 }
+command_args_hints = {"help": "", "model": "[model] [--provider name]", "update": "<" + "v" * 70 + ">"}
+commands.resolve_command = lambda name: (
+    types.SimpleNamespace(args_hint=command_args_hints[name]) if name in command_args_hints else None
+)
 skills_tool.find_all_skills = lambda skip_disabled=False: [
     {"name": "research", "description": "Research with sources", "category": "knowledge"},
     {"name": "data-analysis", "description": "Analyze data", "category": "analysis"},
@@ -306,6 +310,7 @@ sys.modules["tools.clarify_gateway"] = clarify_gateway
 sys.modules["tools.skills_tool"] = skills_tool
 sys.modules["hermes_cli"] = hermes_cli
 sys.modules["hermes_cli.commands_platforms"] = commands
+sys.modules["hermes_cli.commands"] = commands
 sys.modules["hermes_cli.plugins"] = hermes_plugins
 sys.modules["hermes_cli.model_cost_guard"] = model_cost_guard
 sys.modules["hermes_cli.config"] = gateway_cli
@@ -444,6 +449,10 @@ assert menu_commands[2]["description"] == "Explicitly unfollow this Inline chat 
 assert menu_commands[3]["description"] == "Resync Inline commands and skills"
 assert menu_commands[4]["description"] == "Show Inline plugin and sync information"
 assert menu_commands[7]["description"] == "Update Hermes"
+# Argument hints: Inline's own, Hermes core (long ones shortened), and the skill fallback.
+assert [entry.get("args_hint") for entry in menu_commands] == [
+    "[status|on|auto|reset]", None, None, None, None, None, "[model] [--provider name]", "<arguments>", "[task]",
+]
 assert _inline_skill_catalog() == [
     {"key": "data-analysis", "name": "data-analysis", "description": "Analyze data", "sort_order": 0},
     {"key": "research", "name": "research", "description": "Research with sources", "sort_order": 1},
