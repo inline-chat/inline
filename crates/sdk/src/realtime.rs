@@ -419,6 +419,7 @@ pub(crate) fn rpc_method_is_read_only(method: proto::Method) -> bool {
             | proto::Method::GetConnectorConfig
             | proto::Method::GetUploadState
             | proto::Method::GetAgentRuntime
+            | proto::Method::GetAgentSession
             | proto::Method::GetAgentSessionStates
             | proto::Method::ListAgentGrants
             | proto::Method::GetAgentParticipations
@@ -2403,6 +2404,20 @@ mod tests {
     use tokio_tungstenite::WebSocketStream;
     use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
     use tokio_tungstenite::{accept_async, accept_hdr_async};
+
+    #[test]
+    fn agent_session_lookups_are_read_only() {
+        // A bridge looks its thread's session up before taking a message; a
+        // dropped socket must leave that retryable, not "outcome unknown".
+        for method in [
+            proto::Method::GetAgentSession,
+            proto::Method::GetAgentSessionStates,
+            proto::Method::GetAgentRuntime,
+        ] {
+            assert!(rpc_method_is_read_only(method), "{method:?}");
+        }
+        assert!(!rpc_method_is_read_only(proto::Method::ConnectAgentSession));
+    }
 
     #[tokio::test]
     async fn first_session_subscriber_receives_events_published_before_subscription() {

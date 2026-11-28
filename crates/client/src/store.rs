@@ -6489,6 +6489,11 @@ mod tests {
             attachments: Vec::new(),
             actions: Vec::new(),
             agent_session: None,
+            via: Some(crate::MessageViaRecord {
+                app: Some("codex".into()),
+                bot_user_id: None,
+                name: Some("Codex".into()),
+            }),
             extra: Default::default(),
         };
         store.record_message(message.clone()).await.unwrap();

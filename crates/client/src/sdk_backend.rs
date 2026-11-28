@@ -6529,6 +6529,21 @@ fn message_metadata_from_proto(message: &proto::Message) -> crate::MessageMetada
                 relation: agent_session.relation,
             }
         }),
+        via: message.via.as_ref().map(message_via_from_proto),
+    }
+}
+
+fn message_via_from_proto(via: &proto::MessageVia) -> crate::MessageViaRecord {
+    use proto::message_via::Source;
+    let (app, bot_user_id) = match via.source.as_ref() {
+        Some(Source::App(app)) => (Some(app.clone()), None),
+        Some(Source::BotUserId(bot)) => (None, Some(InlineId::new(*bot))),
+        None => (None, None),
+    };
+    crate::MessageViaRecord {
+        app,
+        bot_user_id,
+        name: via.name.clone(),
     }
 }
 
@@ -6988,6 +7003,37 @@ mod tests {
                 role: proto::AgentSessionMessageRole::User as i32,
                 relation: proto::AgentSessionMessageRelation::Imported as i32,
             })
+        );
+    }
+
+    #[test]
+    fn message_projection_keeps_the_agent_signature() {
+        let signed = |source| proto::Message {
+            from_id: 7,
+            via: Some(proto::MessageVia {
+                source: Some(source),
+                name: Some("Codex".into()),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            message_metadata_from_proto(&signed(proto::message_via::Source::App("codex".into())))
+                .via,
+            Some(crate::MessageViaRecord {
+                app: Some("codex".into()),
+                bot_user_id: None,
+                name: Some("Codex".into()),
+            })
+        );
+        assert_eq!(
+            message_metadata_from_proto(&signed(proto::message_via::Source::BotUserId(41)))
+                .via
+                .and_then(|via| via.bot_user_id),
+            Some(InlineId::new(41))
+        );
+        assert_eq!(
+            message_metadata_from_proto(&proto::Message::default()).via,
+            None
         );
     }
 

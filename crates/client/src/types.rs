@@ -1305,6 +1305,21 @@ pub struct AgentSessionMessageMetadata {
     pub relation: i32,
 }
 
+/// The agent a message was signed by: a known app (`codex`, `claude-code`)
+/// or one of the sender's bots.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageViaRecord {
+    /// Known agent app id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// The sender's bot that wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_user_id: Option<InlineId>,
+    /// The name shown for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 /// Addressing and presentation metadata retained alongside message content.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageMetadata {
@@ -1336,6 +1351,10 @@ pub struct MessageMetadata {
     /// Present when this row was imported from or linked to an agent session.
     #[serde(default)]
     pub agent_session: Option<AgentSessionMessageMetadata>,
+    /// The agent that wrote this message for its sender ("via Codex"), when
+    /// it was signed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<MessageViaRecord>,
     /// Future JSON metadata retained across persistence and adapter replay.
     #[serde(flatten)]
     pub extra: std::collections::BTreeMap<String, serde_json::Value>,
