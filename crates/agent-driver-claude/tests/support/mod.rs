@@ -243,7 +243,7 @@ impl Lab {
         // `--bare` trims the tool set to Bash, Edit and Read; the isolated
         // config dir and dummy key already keep labs off the real account.
         options.bare = std::env::var_os("CLAUDE_LAB_BARE").is_some();
-        options.retain_supported(&self.help);
+        options.retain_supported(&self.help, Some(self.version));
         options.model = Some("claude-sonnet-4-5".into());
         options.env = vec![
             (

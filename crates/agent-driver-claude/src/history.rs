@@ -259,6 +259,38 @@ enum UserInput {
     Words(String),
 }
 
+/// The last chain entry of the turn `prompt` (the uuid of its input)
+/// started: its replies and tool round trips, with Claude Code's own notes
+/// between them, up to the next words or, once the agent has finished, the
+/// next note. `--resume-session-at` keeps entries up to and including the
+/// one it names, so a fork kept there carries the whole turn; kept at the
+/// prompt it would drop the reply.
+pub fn turn_end<'a>(entries: &'a [TranscriptEntry], prompt: &str) -> Option<&'a str> {
+    let start = entries.iter().position(|entry| entry.uuid == prompt)?;
+    let mut end = &entries[start];
+    for entry in &entries[start + 1..] {
+        let input = !entry.assistant && !matches!(classify(entry), UserInput::ToolResult);
+        let finished = end.assistant && !calls_tools(end);
+        if input && (finished || !entry.meta) {
+            break;
+        }
+        end = entry;
+    }
+    Some(end.uuid.as_str())
+}
+
+fn calls_tools(entry: &TranscriptEntry) -> bool {
+    entry
+        .message
+        .get("content")
+        .and_then(Value::as_array)
+        .is_some_and(|blocks| {
+            blocks
+                .iter()
+                .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+        })
+}
+
 fn classify(entry: &TranscriptEntry) -> UserInput {
     let content = entry.message.get("content");
     let blocks: Vec<&Value> = match content {
@@ -471,6 +503,42 @@ mod tests {
 
     fn result() -> Value {
         json!([{"type": "tool_result", "tool_use_id": "t", "content": "ok"}])
+    }
+
+    #[test]
+    fn a_turn_ends_at_its_last_reply_before_the_next_input() {
+        let entries = [
+            user("u1", json!("Fix the parser")),
+            assistant("a1", json!([tool("Bash", json!({}))]), "tool_use"),
+            user("r1", result()),
+            meta("m1", "<system-reminder>a file changed</system-reminder>"),
+            assistant("a2", json!([{"type": "thinking", "thinking": "…"}]), ""),
+            assistant(
+                "a3",
+                json!([{"type": "text", "text": "Fixed it."}]),
+                "end_turn",
+            ),
+            meta("m2", "<inline-message from=\"Mo\">"),
+            user("u2", json!("Now the tests")),
+            assistant(
+                "a4",
+                json!([{"type": "text", "text": "On it."}]),
+                "end_turn",
+            ),
+        ];
+        assert_eq!(turn_end(&entries, "u1"), Some("a3"));
+        assert_eq!(turn_end(&entries, "u2"), Some("a4"));
+        assert_eq!(turn_end(&entries, "missing"), None);
+        // A turn with no reply yet ends at its prompt.
+        assert_eq!(turn_end(&entries[..1], "u1"), Some("u1"));
+        // A turn stopped after a tool ran ends at the tool's result.
+        let stopped = [
+            user("u1", json!("Run it")),
+            assistant("a1", json!([tool("Bash", json!({}))]), "tool_use"),
+            user("r1", result()),
+            user("u2", json!("Never mind")),
+        ];
+        assert_eq!(turn_end(&stopped, "u1"), Some("r1"));
     }
 
     #[test]

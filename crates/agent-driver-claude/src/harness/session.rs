@@ -43,7 +43,9 @@ use crate::input::{Priority, UserMessage};
 use crate::mcp::{BoxFuture, SdkMcpServer, ToolDefinition, ToolOutput, ToolServer};
 use crate::options::{LaunchOptions, ProcessHost, SessionStart};
 use crate::sessions::SessionStore;
-use crate::version::{ClaudeVersion, PASSIVE_MIN, THINKING_DISPLAY_MIN, capability, probe};
+use crate::version::{
+    ClaudeVersion, PASSIVE_MIN, THINKING_DISPLAY_MIN, capability, probe, resumes_at_message,
+};
 
 const PROVIDER: &str = "claude";
 const CATALOG_TTL: Duration = Duration::from_secs(300);
@@ -322,7 +324,8 @@ impl ClaudeHarness {
     /// Launch options with the flags this CLI lacks dropped.
     fn launch(&self, cwd: PathBuf, session: SessionStart) -> LaunchOptions {
         let mut options = self.config.launch(cwd, session);
-        let dropped = options.retain_supported(&self.help());
+        let version = self.state().version;
+        let dropped = options.retain_supported(&self.help(), version);
         if !dropped.is_empty() {
             log::info!(
                 "claude does not support {}; launching without",
@@ -719,28 +722,47 @@ impl HarnessDriver for ClaudeHarness {
                         Some(session.clone()),
                     )
                 }
-                OpenMode::Fork { session, at } => (
-                    SessionStart::Fork {
-                        session_id: session.as_str().to_string(),
-                        at_message: at.as_ref().map(|at| match at {
-                            ForkPoint::Item { item } => item.as_str().to_string(),
-                            ForkPoint::Turn { turn } => turn.as_str().to_string(),
-                        }),
-                        new_session_id: Some(uuid::Uuid::new_v4().to_string()),
-                    },
-                    None,
-                ),
+                OpenMode::Fork { session, at } => {
+                    if at.is_some() && !resumes_at_message(&self.help(), Some(version)) {
+                        return Err(OpenError::Unavailable(Availability::unavailable(
+                            "forking at a message needs a newer Claude Code (--resume-session-at)",
+                        )));
+                    }
+                    let at_message = match at {
+                        None => None,
+                        Some(ForkPoint::Item { item }) => Some(item.as_str().to_string()),
+                        // A turn is named by its prompt; the fork keeps the
+                        // whole turn, so it is cut at the turn's last entry.
+                        Some(ForkPoint::Turn { turn }) => {
+                            let entries = self
+                                .store()
+                                .ok_or(OpenError::NotFound)?
+                                .transcript(session.as_str(), None)
+                                .map_err(|error| match error.kind() {
+                                    std::io::ErrorKind::NotFound => OpenError::NotFound,
+                                    _ => OpenError::Driver(DriverError::Unavailable(
+                                        error.to_string(),
+                                    )),
+                                })?;
+                            let end = crate::history::turn_end(&entries, turn.as_str())
+                                .ok_or_else(|| {
+                                    OpenError::Unavailable(Availability::unavailable(
+                                        "the turn to fork at is not in the session",
+                                    ))
+                                })?;
+                            Some(end.to_string())
+                        }
+                    };
+                    (
+                        SessionStart::Fork {
+                            session_id: session.as_str().to_string(),
+                            at_message,
+                            new_session_id: Some(uuid::Uuid::new_v4().to_string()),
+                        },
+                        None,
+                    )
+                }
             };
-            if let SessionStart::Fork {
-                at_message: Some(_),
-                ..
-            } = &start
-                && !self.help().contains("--resume-session-at")
-            {
-                return Err(OpenError::Unavailable(Availability::unavailable(
-                    "forking at a message needs a newer Claude Code (--resume-session-at)",
-                )));
-            }
             let mut options = self.launch(spec.folder.clone(), start);
             if let Some(model) = &spec.settings.model {
                 options.model = Some(model.clone());
@@ -759,7 +781,7 @@ impl HarnessDriver for ClaudeHarness {
                     "Friendly mode needs a newer Claude Code (--brief)",
                 )));
             }
-            options.retain_supported(&self.help());
+            options.retain_supported(&self.help(), Some(version));
             // Claude Code and Claude desktop omit thinking by default: their
             // summaries are the model's self-talk, not updates for the
             // person. What a model writes for the reader still arrives as

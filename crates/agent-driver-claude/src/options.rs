@@ -9,6 +9,8 @@
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
+use crate::version::{ClaudeVersion, resumes_at_message};
+
 /// Environment names that never reach the CLI.
 const ALWAYS_REMOVE_ENVIRONMENT: &[&str] = &[
     "INLINE_TOKEN",
@@ -165,7 +167,12 @@ impl LaunchOptions {
 
     /// Drops optional flags the installed CLI does not list in `--help`
     /// (older releases reject unknown options) and returns their names.
-    pub fn retain_supported(&mut self, help: &str) -> Vec<&'static str> {
+    /// `version` vouches for flags `--help` hides.
+    pub fn retain_supported(
+        &mut self,
+        help: &str,
+        version: Option<ClaudeVersion>,
+    ) -> Vec<&'static str> {
         let mut dropped = Vec::new();
         let has = |flag: &str| help.contains(flag);
         if self.effort.is_some() && !has("--effort") {
@@ -190,7 +197,7 @@ impl LaunchOptions {
         }
         if let SessionStart::Fork { at_message, .. } = &mut self.session
             && at_message.is_some()
-            && !has("--resume-session-at")
+            && !resumes_at_message(help, version)
         {
             *at_message = None;
             dropped.push("--resume-session-at");
@@ -462,6 +469,30 @@ mod tests {
             assert!(args.contains(&expected.to_string()), "{expected}");
         }
         assert_eq!(options.target_session_id(), Some("b"));
+    }
+
+    #[test]
+    fn a_fork_point_survives_a_help_that_hides_the_flag() {
+        let fork = || SessionStart::Fork {
+            session_id: "a".into(),
+            at_message: Some("m3".into()),
+            new_session_id: Some("b".into()),
+        };
+        let mut options = LaunchOptions::new("/opt/claude", "/work");
+        options.session = fork();
+        let dropped =
+            options.retain_supported("--fork-session", Some(ClaudeVersion::new(2, 1, 332)));
+        assert!(dropped.is_empty());
+        assert!(
+            options
+                .cli_arguments()
+                .contains(&"--resume-session-at=m3".to_string())
+        );
+
+        options.session = fork();
+        let dropped =
+            options.retain_supported("--fork-session", Some(ClaudeVersion::new(2, 1, 200)));
+        assert_eq!(dropped, ["--resume-session-at"]);
     }
 
     #[test]

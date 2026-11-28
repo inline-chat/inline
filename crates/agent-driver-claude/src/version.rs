@@ -60,6 +60,17 @@ pub const PASSIVE_MIN: ClaudeVersion = ClaudeVersion::new(2, 1, 292);
 /// verified on 2.1.292). Older CLIs show thinking as the API sends it.
 pub const THINKING_DISPLAY_MIN: ClaudeVersion = ClaudeVersion::new(2, 1, 292);
 
+/// `--resume-session-at` is accepted though `--help` hides it (verified by
+/// the `lab_fork_at_turn` lab on 2.1.319 and 2.1.332). Older CLIs are
+/// trusted only when `--help` lists it.
+pub const RESUME_SESSION_AT_MIN: ClaudeVersion = ClaudeVersion::new(2, 1, 319);
+
+/// Whether this CLI forks a session at a message (`--resume-session-at`).
+pub fn resumes_at_message(help: &str, version: Option<ClaudeVersion>) -> bool {
+    help.contains("--resume-session-at")
+        || version.is_some_and(|version| version.at_least(RESUME_SESSION_AT_MIN))
+}
+
 /// Protocol capabilities `system/init` advertises.
 pub mod capability {
     /// The interrupt response lists `still_queued`.
