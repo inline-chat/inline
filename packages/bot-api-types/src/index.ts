@@ -342,6 +342,14 @@ export type BotRichBlock =
       prompts: BotPromptSuggestion[]
       is_rtl?: true
     }
+  | {
+      /** A card for another thread, made from a thread link on a line of its own. */
+      type: "embed"
+      /** The link as sent, usually the thread title; the fallback text. */
+      text: BotRichText
+      chat_id: number
+      is_rtl?: true
+    }
 
 /**
  * Sandboxed HTML rendered inside the message, with no network access. Bots only;
