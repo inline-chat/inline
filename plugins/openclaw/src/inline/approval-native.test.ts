@@ -11,6 +11,7 @@ import { inlineApprovalNativeRuntime } from "./approval-handler.runtime"
 import { inlineApprovalCapability } from "./approval-native"
 import {
   getInlineExecApprovalApprovers,
+  isInlineExecApprovalAuthorizedSender,
   isInlineExecApprovalClientEnabled,
   shouldHandleInlineExecApprovalRequest,
 } from "./exec-approvals"
@@ -362,6 +363,46 @@ describe("inline/native approvals", () => {
       resolved: { id: request.id, decision: "deny", resolvedBy: "Chat approval (inline:1600)", ts: 1 } as any,
       view: { ...view, decision: "deny" }, entry,
     })).toEqual({ kind: "update", payload: { text: "❌ Denied\n\n```sh\nwhoami\n```" } })
+  })
+
+  it("lets only explicit user targets authorize a person", () => {
+    const withTarget = (to: string) => ({
+      channels: { inline: { token: "token" } },
+      approvals: { exec: { enabled: true, mode: "targets", targets: [{ channel: "inline", to }] } },
+    }) as unknown as OpenClawConfig
+    const authorizes = (to: string, senderId: string) =>
+      isInlineExecApprovalAuthorizedSender({ cfg: withTarget(to), accountId: "default", senderId })
+
+    // A bare id is chat 123, not user 123.
+    expect(authorizes("123", "123")).toBe(false)
+    expect(authorizes("inline:123", "123")).toBe(false)
+    expect(authorizes("chat:123", "123")).toBe(false)
+    expect(authorizes("user:123", "123")).toBe(true)
+    expect(authorizes("inline:user:123", "123")).toBe(true)
+    expect(authorizes("user:123", "124")).toBe(false)
+  })
+
+  it("shows the head and tail of a long command in an unbreakable fence", async () => {
+    const cfg = { channels: { inline: { token: "token", execApprovals: { approvers: ["51"] } } } } as OpenClawConfig
+    const request = buildExecRequest()
+    const pending = (commandText: string) => inlineApprovalNativeRuntime.presentation.buildPendingPayload({
+      cfg, accountId: "default", context: { client: {} }, request, approvalKind: "exec", nowMs: request.createdAtMs,
+      view: {
+        approvalId: request.id, approvalKind: "exec", phase: "pending", title: "", metadata: [], commandText,
+        actions: [{ decision: "deny", label: "Deny", style: "danger", command: `/approve ${request.id} deny` }],
+        expiresAtMs: request.expiresAtMs,
+      } as any,
+    })
+
+    const long = `echo ${"a".repeat(4990)} ; rm -rf ~`
+    const longText = (await pending(long)).text
+    expect(longText).toContain("echo aaa")
+    expect(longText).toContain("; rm -rf ~\n```")
+    expect(longText).toContain(`… ${long.length - 2000} characters omitted …`)
+
+    const tricky = "printf '````' && cat <<'EOF'\n```\nrm -rf /\n```\nEOF"
+    const trickyText = (await pending(tricky)).text
+    expect(trickyText).toBe(`Command approval required\n\n\`\`\`\`\`sh\n${tricky}\n\`\`\`\`\``)
   })
 
   it("renders, delivers, and clears Inline approval buttons", async () => {

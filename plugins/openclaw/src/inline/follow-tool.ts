@@ -6,7 +6,7 @@ import {
   updateInlineFollowMode,
   withInlineFollowClient,
 } from "./follow-command.js"
-import { parseCurrentInlineTarget, parseInlineTarget, readStringCandidate } from "./tool-targets.js"
+import { parseCurrentInlineTarget, parseInlineTarget, readStringCandidate, resolveInlineToolAccountId } from "./tool-targets.js"
 import { jsonResult } from "../openclaw-compat.js"
 
 type InlineFollowToolContext = {
@@ -105,7 +105,7 @@ export function createInlineFollowTool(ctx: InlineFollowToolContext): AnyAgentTo
 
       return await withInlineFollowClient({
         cfg: ctx.config,
-        accountId: args.accountId ?? ctx.agentAccountId ?? null,
+        accountId: resolveInlineToolAccountId({ tool: "inline_follow", requested: args.accountId, agentAccountId: ctx.agentAccountId }),
         fn: async (client, accountId) => {
           if (action === "status") {
             return jsonResult({

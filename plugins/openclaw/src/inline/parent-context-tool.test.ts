@@ -48,9 +48,13 @@ describe("inline/parent-context-tool", () => {
   it("checks explicit parent overrides and fails closed when parent metadata is unavailable", async () => {
     vi.resetModules()
     const invokeRaw = vi.fn()
-    const getChat = vi.fn()
-      .mockResolvedValueOnce({ peer: { type: { oneofKind: "user", user: { userId: 51n } } } })
-      .mockRejectedValueOnce(new Error("metadata unavailable"))
+    let metadataAvailable = true
+    const getChat = vi.fn(async ({ chatId }: { chatId: bigint }) => {
+      if (!metadataAvailable) throw new Error("metadata unavailable")
+      return chatId === 7n
+        ? { chatId, spaceId: 1n }
+        : { chatId, peer: { type: { oneofKind: "user", user: { userId: 51n } } } }
+    })
     vi.doMock("@inline-chat/realtime-sdk", async () => ({
       ...await vi.importActual<Record<string, unknown>>("@inline-chat/realtime-sdk"),
       InlineSdkClient: class {
@@ -65,9 +69,65 @@ describe("inline/parent-context-tool", () => {
       config: { channels: { inline: { token: "token", baseUrl: "https://api.inline.chat" } } },
       messageChannel: "inline", sessionKey: "agent:main:inline:group:7", requesterSenderId: "52",
     })!
-    await expect(tool.execute("parent", { parentChatId: "89" })).rejects.toThrow("parent DM history is unavailable")
+    await expect(tool.execute("parent", { parentChatId: "89" }))
+      .rejects.toThrow("of a DM or its threads is allowed only for that DM's user")
+    metadataAvailable = false
     await expect(tool.execute("parent", { parentChatId: "89" })).rejects.toThrow("metadata unavailable")
     expect(invokeRaw).not.toHaveBeenCalled()
+  })
+
+  it("applies the read guard to parent chats other than the current thread's own", async () => {
+    vi.resetModules()
+    const invokeRaw = vi.fn(async (_method: number, input: any) => {
+      if (input.oneofKind === "getChatParticipants") {
+        return { oneofKind: "getChatParticipants", getChatParticipants: { participants: [{ userId: 99n }], users: [] } }
+      }
+      if (input.oneofKind === "getChat") {
+        // Reply thread 400 hangs off the private group 300 in another space.
+        return { oneofKind: "getChat", getChat: { chat: { id: 400n, parentChatId: 300n, parentMessageId: 1n } } }
+      }
+      return { oneofKind: "getChatHistory", getChatHistory: { messages: [] } }
+    })
+    const chats: Record<string, Record<string, unknown>> = {
+      "7": { chatId: 7n, spaceId: 1n },
+      "300": { chatId: 300n, spaceId: 2n },
+      "301": { chatId: 301n, spaceId: 1n },
+      "302": { chatId: 302n, spaceId: 1n, isPublic: true },
+      "400": { chatId: 400n, spaceId: 2n, parentChatId: 300n },
+    }
+    vi.doMock("@inline-chat/realtime-sdk", async () => ({
+      ...await vi.importActual<Record<string, unknown>>("@inline-chat/realtime-sdk"),
+      InlineSdkClient: class {
+        connect = vi.fn(async () => {})
+        close = vi.fn(async () => {})
+        invokeRaw = invokeRaw
+        getChat = vi.fn(async ({ chatId }: { chatId: bigint }) => chats[String(chatId)])
+      },
+    }))
+    const { createInlineParentContextTool } = await import("./parent-context-tool")
+    const config = { channels: { inline: { token: "token", baseUrl: "https://api.inline.chat" } } } as OpenClawConfig
+    const inGroup = createInlineParentContextTool({
+      config, messageChannel: "inline", sessionKey: "agent:main:inline:group:7", requesterSenderId: "52",
+    })!
+    const history = () => invokeRaw.mock.calls.filter(([, input]) => input.oneofKind === "getChatHistory")
+
+    await expect(inGroup.execute("parent", { parentChatId: "300" }))
+      .rejects.toThrow("is limited to chats in the current space")
+    await expect(inGroup.execute("parent", { threadId: "400" }))
+      .rejects.toThrow("is limited to chats in the current space")
+    await expect(inGroup.execute("parent", { chatId: "301" })).rejects.toThrow("isn't a participant of")
+    expect(history()).toHaveLength(0)
+    await expect(inGroup.execute("parent", { parentChatId: "302" }))
+      .resolves.toMatchObject({ details: { ok: true, parentChatId: "302" } })
+    expect(history()).toHaveLength(1)
+
+    // A turn that isn't on Inline gets no bypass.
+    const fromSlack = createInlineParentContextTool({
+      config, messageChannel: "slack", requesterSenderId: "52",
+    })!
+    await expect(fromSlack.execute("parent", { parentChatId: "302" }))
+      .rejects.toThrow("from another channel's conversation is not allowed")
+    expect(history()).toHaveLength(1)
   })
 
   it("fetches parent chat context for the current Inline reply-thread session", async () => {

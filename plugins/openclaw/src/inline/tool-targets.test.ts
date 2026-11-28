@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { parseCurrentInlineSession } from "./tool-targets"
+import { parseCurrentInlineSession, resolveInlineToolAccountId } from "./tool-targets"
 
 describe("inline/tool-targets", () => {
   it.each(["direct", "group"])("keeps specialized %s child tools in the child", (kind) => {
@@ -17,5 +17,16 @@ describe("inline/tool-targets", () => {
     expect(parseCurrentInlineSession({
       messageChannel: "inline", sessionKey: "agent:main:inline:direct:51:inline-agent:researcher",
     })?.target.peerId).toEqual({ type: { oneofKind: "user", user: { userId: 51n } } })
+  })
+
+  it("honours a tool's accountId only for the turn's own account", () => {
+    const resolve = (requested: unknown, agentAccountId?: string) =>
+      resolveInlineToolAccountId({ tool: "inline_x", requested, agentAccountId })
+    expect(resolve(undefined, "a")).toBe("a")
+    expect(resolve("  ", "a")).toBe("a")
+    expect(resolve("A", "a")).toBe("a")
+    expect(resolve("b")).toBe("b")
+    expect(resolve(undefined)).toBeNull()
+    expect(() => resolve("b", "a")).toThrow('inline_x: accountId "b" is not this conversation\'s Inline account')
   })
 })

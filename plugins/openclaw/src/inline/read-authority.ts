@@ -1,5 +1,7 @@
 import * as fetchRuntime from "openclaw/plugin-sdk/fetch-runtime"
+import { Method, type InlineSdkClient } from "@inline-chat/realtime-sdk"
 import { normalizeInlineTarget } from "./normalize.js"
+import { parseCurrentInlineSession } from "./tool-targets.js"
 
 /**
  * Host fence for provider-owned reads. Call immediately before every Inline
@@ -215,4 +217,94 @@ export async function assertInlineReadAllowed(params: InlineReadGuardParams): Pr
   if (!(await isTargetMember(params, target, BigInt(requester)))) {
     deny("of a chat the asker isn't a participant of is not allowed")
   }
+}
+
+/** Guard lookups through a live Inline client: getChat plus getChatParticipants. */
+export function createInlineReadGuardClient(
+  client: Pick<InlineSdkClient, "getChat" | "invokeRaw">,
+): InlineReadGuardClient {
+  return {
+    getChat: (input) => client.getChat(input),
+    listChatParticipantIds: async ({ chatId }) => {
+      const result = await client.invokeRaw(Method.GET_CHAT_PARTICIPANTS, {
+        oneofKind: "getChatParticipants",
+        getChatParticipants: { chatId },
+      })
+      if (result.oneofKind !== "getChatParticipants") {
+        throw new Error(
+          `inline action: expected getChatParticipants result, got ${String(result.oneofKind)}`,
+        )
+      }
+      // `users` also carries members of user groups granted on the chat.
+      return [
+        ...(result.getChatParticipants.participants ?? []).map((participant) => participant.userId),
+        ...(result.getChatParticipants.users ?? []).map((user) => user.id),
+      ]
+    },
+  }
+}
+
+/** The trusted, host-provided parts of an agent tool's context. */
+export type InlineToolReadContext = {
+  messageChannel?: string
+  sessionKey?: string
+  deliveryContext?: { to?: string; threadId?: string | number }
+  nativeChannelId?: string
+  requesterSenderId?: string
+  conversationReadOrigin?: string
+}
+
+function numericChatId(value: string | number | null | undefined): string | null {
+  if (typeof value === "number") return Number.isSafeInteger(value) && value > 0 ? String(value) : null
+  if (typeof value !== "string") return null
+  const normalized = normalizeInlineTarget(value)
+  return normalized && /^[0-9]+$/.test(normalized) ? normalized : null
+}
+
+/**
+ * The current conversation for a tool turn, in the shape the read guard takes.
+ * Turns from another channel keep their provider so the guard refuses them; an
+ * Inline turn whose current chat can't be told fails closed.
+ */
+export function resolveInlineToolReadContext(
+  ctx: InlineToolReadContext,
+): InlineReadGuardParams["toolContext"] {
+  const provider = ctx.messageChannel?.trim().toLowerCase()
+  if (!provider) return undefined
+  if (provider !== "inline") return { currentChannelProvider: provider }
+  const session = parseCurrentInlineSession(ctx)
+  const sessionTarget = session?.target.peerId.type
+  const currentThreadTs = session?.threadId != null
+    ? String(session.threadId)
+    : numericChatId(ctx.deliveryContext?.threadId)
+  const currentChannelId =
+    (session?.parentChatId != null ? String(session.parentChatId) : null) ??
+    (session?.threadId == null && sessionTarget?.oneofKind === "chat" ? String(sessionTarget.chat.chatId) : null) ??
+    numericChatId(ctx.deliveryContext?.to) ??
+    numericChatId(ctx.nativeChannelId)
+  if (currentChannelId == null && currentThreadTs == null) {
+    deny("needs an Inline chat id for the current conversation")
+  }
+  return {
+    currentChannelProvider: "inline",
+    ...(currentChannelId != null ? { currentChannelId } : {}),
+    ...(currentThreadTs != null ? { currentThreadTs } : {}),
+  }
+}
+
+/** `assertInlineReadAllowed` for agent tools that read a chat other than the current one. */
+export async function assertInlineToolReadAllowed(params: {
+  client: Pick<InlineSdkClient, "getChat" | "invokeRaw">
+  ctx: InlineToolReadContext
+  target: InlineReadGuardParams["target"]
+}): Promise<void> {
+  if (params.ctx.conversationReadOrigin === "direct-operator") return
+  await assertInlineReadAllowed({
+    client: createInlineReadGuardClient(params.client),
+    fence: () => {},
+    target: params.target,
+    toolContext: resolveInlineToolReadContext(params.ctx),
+    requesterSenderId: params.ctx.requesterSenderId,
+    conversationReadOrigin: params.ctx.conversationReadOrigin,
+  })
 }

@@ -3,7 +3,7 @@ import { InlineSdkClient, Method } from "@inline-chat/realtime-sdk"
 import { resolveInlineAccount, resolveInlineToken } from "./accounts.js"
 import { withInlineAccountClient } from "./client-registry.js"
 import { getSpaceMembersWithUsers, type InlineSpaceMemberRecord } from "./space-members.js"
-import { parseCurrentInlineSession } from "./tool-targets.js"
+import { parseCurrentInlineSession, resolveInlineToolAccountId } from "./tool-targets.js"
 
 type InlineMembersToolArgs = {
   spaceId?: string
@@ -245,7 +245,7 @@ export function createInlineMembersTool(ctx: {
 
       return await withInlineClient({
         cfg: ctx.config as OpenClawConfig,
-        accountId: args.accountId ?? ctx.agentAccountId ?? null,
+        accountId: resolveInlineToolAccountId({ tool: "inline_members", requested: args.accountId, agentAccountId: ctx.agentAccountId }),
         fn: async (client, resolvedAccountId) => {
           const resolvedSpace = await resolveMembersSpaceId({
             args,

@@ -511,7 +511,10 @@ describe("inline/message-tools", () => {
 
     const connect = vi.fn(async () => {})
     const close = vi.fn(async () => {})
-    const invokeRaw = vi.fn(async (method: number, _input: unknown) => {
+    const invokeRaw = vi.fn(async (method: number, input: any) => {
+      if (input.oneofKind === "getChatParticipants") {
+        return { oneofKind: "getChatParticipants", getChatParticipants: { participants: [{ userId: 42n }], users: [] } }
+      }
       if (method !== 29) {
         throw new Error(`unexpected method ${String(method)}`)
       }
@@ -544,6 +547,8 @@ describe("inline/message-tools", () => {
           connect = connect
           close = close
           invokeRaw = invokeRaw
+          // The current chat 77 and source chat 55 share space 1.
+          getChat = vi.fn(async ({ chatId }: { chatId: bigint }) => ({ chatId, spaceId: 1n }))
         },
       }
     })
@@ -562,6 +567,7 @@ describe("inline/message-tools", () => {
       agentAccountId: "default",
       messageChannel: "inline",
       sessionKey: "agent:main:inline:chat:77",
+      requesterSenderId: "42",
     })
 
     const tool = tools.find((item) => item.name === "inline_forward")
@@ -608,6 +614,87 @@ describe("inline/message-tools", () => {
     )
     expect(connect).toHaveBeenCalled()
     expect(close).toHaveBeenCalled()
+  })
+
+  it("refuses to forward from a source the requester can't read", async () => {
+    vi.resetModules()
+    const invokeRaw = vi.fn(async (_method: number, input: any) => {
+      if (input.oneofKind === "getChatParticipants") {
+        return { oneofKind: "getChatParticipants", getChatParticipants: { participants: [{ userId: 7n }], users: [] } }
+      }
+      return { oneofKind: "forwardMessages", forwardMessages: { updates: [] } }
+    })
+    const chats: Record<string, Record<string, unknown>> = {
+      "77": { chatId: 77n, spaceId: 1n },
+      // A private group in another space.
+      "300": { chatId: 300n, spaceId: 2n },
+      // A private group in this space that the requester isn't in.
+      "301": { chatId: 301n, spaceId: 1n },
+    }
+    vi.doMock("@inline-chat/realtime-sdk", async () => ({
+      ...await vi.importActual<Record<string, unknown>>("@inline-chat/realtime-sdk"),
+      InlineSdkClient: class {
+        connect = vi.fn(async () => {})
+        close = vi.fn(async () => {})
+        invokeRaw = invokeRaw
+        getChat = vi.fn(async ({ chatId }: { chatId: bigint }) => chats[String(chatId)])
+      },
+    }))
+    const { createInlineMessageTools } = await import("./message-tools")
+    const config = { channels: { inline: { token: "token", baseUrl: "https://api.inline.chat" } } } as OpenClawConfig
+    const forward = (ctx: Record<string, unknown>) =>
+      createInlineMessageTools({ config, agentAccountId: "default", ...ctx })
+        .find((item) => item.name === "inline_forward")!
+    const inGroup = { messageChannel: "inline", sessionKey: "agent:main:inline:chat:77", requesterSenderId: "42" }
+
+    await expect(forward(inGroup).execute("f", { to: "chat:77", from: "chat:300", messageIds: ["1"] }))
+      .rejects.toThrow("is limited to chats in the current space")
+    await expect(forward(inGroup).execute("f", { to: "chat:77", from: "chat:301", messageIds: ["1"] }))
+      .rejects.toThrow("isn't a participant of")
+    await expect(forward(inGroup).execute("f", { to: "chat:77", fromUserId: "99", messageIds: ["1"] }))
+      .rejects.toThrow("of another person's DM is not allowed")
+    // Another channel's turn can't reach Inline chats through this tool either.
+    await expect(forward({ messageChannel: "slack", requesterSenderId: "42" })
+      .execute("f", { to: "chat:77", from: "chat:300", messageIds: ["1"] }))
+      .rejects.toThrow("from another channel's conversation is not allowed")
+    expect(invokeRaw.mock.calls.some(([, input]) => input.oneofKind === "forwardMessages")).toBe(false)
+  })
+
+  it("acts only through the turn's own Inline account", async () => {
+    vi.resetModules()
+    const connect = vi.fn(async () => {})
+    const invokeRaw = vi.fn(async () => ({ oneofKind: "sendMessage", sendMessage: { updates: [] } }))
+    vi.doMock("@inline-chat/realtime-sdk", async () => ({
+      ...await vi.importActual<Record<string, unknown>>("@inline-chat/realtime-sdk"),
+      InlineSdkClient: class {
+        connect = connect
+        close = vi.fn(async () => {})
+        invokeRaw = invokeRaw
+      },
+    }))
+    const { createInlineMessageTools } = await import("./message-tools")
+    const config = {
+      channels: {
+        inline: {
+          baseUrl: "https://api.inline.chat",
+          accounts: { a: { token: "token-a" }, b: { token: "token-b" } },
+        },
+      },
+    } as unknown as OpenClawConfig
+    const nudge = (agentAccountId?: string) =>
+      createInlineMessageTools({
+        config,
+        ...(agentAccountId ? { agentAccountId } : {}),
+        messageChannel: "inline",
+        sessionKey: "agent:main:inline:chat:77",
+      }).find((item) => item.name === "inline_nudge")!
+
+    await expect(nudge("a").execute("n", { accountId: "b" }))
+      .rejects.toThrow('inline_nudge: accountId "b" is not this conversation\'s Inline account')
+    expect(connect).not.toHaveBeenCalled()
+    await expect(nudge("a").execute("n", { accountId: "A" })).resolves.toMatchObject({ details: { accountId: "a" } })
+    // Without a turn account (operator or CLI runs) the explicit account is used.
+    await expect(nudge().execute("n", { accountId: "b" })).resolves.toMatchObject({ details: { accountId: "b" } })
   })
 
   it("defaults forward source chat from the current Inline session", async () => {

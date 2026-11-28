@@ -1694,6 +1694,7 @@ export const inlineChannelPlugin: ChannelPlugin<ResolvedInlineAccount> = {
     media: true,
     reactions: true,
     edit: true,
+    unsend: true,
     reply: true,
     groupManagement: true,
     threads: true,

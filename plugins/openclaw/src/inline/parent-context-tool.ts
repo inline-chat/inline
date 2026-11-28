@@ -3,6 +3,7 @@ import { InlineSdkClient, Method, type Message } from "@inline-chat/realtime-sdk
 import { resolveInlineAccount, resolveInlineToken } from "./accounts.js"
 import { withInlineAccountClient } from "./client-registry.js"
 import { summarizeInlineMessageContent } from "./message-content.js"
+import { assertInlineToolReadAllowed } from "./read-authority.js"
 import { loadInlineReplyThreadMetadata } from "./reply-threads.js"
 import {
   parseCurrentInlineSession,
@@ -10,6 +11,7 @@ import {
   parseInlineTarget,
   parseOptionalInlineId,
   readStringCandidate,
+  resolveInlineToolAccountId,
 } from "./tool-targets.js"
 import { jsonResult } from "../openclaw-compat.js"
 
@@ -31,7 +33,9 @@ type InlineParentContextToolContext = {
   sessionKey?: string
   messageChannel?: string
   requesterSenderId?: string
-  deliveryContext?: { threadId?: string | number }
+  deliveryContext?: { to?: string; threadId?: string | number }
+  nativeChannelId?: string
+  conversationReadOrigin?: string
 }
 
 type InlineParentContextToolArgs = {
@@ -433,14 +437,14 @@ export function createInlineParentContextTool(ctx: InlineParentContextToolContex
       const ambientThreadId = ctx.messageChannel?.trim().toLowerCase() === "inline"
         ? parseOptionalInlineId(ctx.deliveryContext?.threadId, "current thread")
         : null
+      const currentThreadId = currentSession?.threadId ?? ambientThreadId
       const threadId =
         explicitThreadId != null
           ? parseInlineId(explicitThreadId, "threadId")
-          : currentSession?.threadId ?? ambientThreadId
-      let parentChatId =
-        parseOptionalChatId(readIdCandidate(args.parentChatId, args.chatId), "parentChatId") ??
-        currentSession?.parentChatId ??
-        null
+          : currentThreadId
+      const explicitParentChatId =
+        parseOptionalChatId(readIdCandidate(args.parentChatId, args.chatId), "parentChatId")
+      let parentChatId = explicitParentChatId ?? currentSession?.parentChatId ?? null
       let parentMessageId =
         parseOptionalInlineId(
           readIdCandidate(args.parentMessageId, args.anchorMessageId),
@@ -460,12 +464,14 @@ export function createInlineParentContextTool(ctx: InlineParentContextToolContex
 
       return await withInlineClient({
         cfg: ctx.config as OpenClawConfig,
-        accountId: args.accountId ?? ctx.agentAccountId ?? null,
+        accountId: resolveInlineToolAccountId({ tool: "inline_parent_context", requested: args.accountId, agentAccountId: ctx.agentAccountId }),
         fn: async (client, resolvedAccountId) => {
           let threadTitle: string | null = null
+          let metadataParentChatId: bigint | null = null
           if (threadId != null) {
             const metadata = await loadInlineReplyThreadMetadata({ client, chatId: threadId })
-            parentChatId = metadata?.parentChatId ?? parentChatId
+            metadataParentChatId = metadata?.parentChatId ?? null
+            parentChatId = metadataParentChatId ?? parentChatId
             parentMessageId = parentMessageId ?? metadata?.parentMessageId ?? null
             threadTitle = metadata?.title ?? null
           }
@@ -474,9 +480,21 @@ export function createInlineParentContextTool(ctx: InlineParentContextToolContex
             throw new Error("inline_parent_context: parentChatId is required outside an Inline reply-thread session")
           }
 
-          if (ctx.messageChannel?.trim().toLowerCase() === "inline") {
+          // The current thread's own parent stays open to the thread's people,
+          // except a parent DM. Any other chat goes through the read guard.
+          const isOwnParent =
+            threadId != null &&
+            threadId === currentThreadId &&
+            (metadataParentChatId != null || explicitParentChatId == null)
+          if (!isOwnParent) {
+            await assertInlineToolReadAllowed({
+              client,
+              ctx,
+              target: { kind: "chat", chatId: parentChatId },
+            })
+          } else {
             // Bot-token access does not prove that a child-only participant can
-            // read the parent DM. Validate the actual target, including overrides.
+            // read the parent DM. Validate the actual target.
             const parent = await client.getChat({ chatId: parentChatId })
             const peer = parent.peer?.type
             if (peer?.oneofKind !== "user" && peer?.oneofKind !== "chat") {

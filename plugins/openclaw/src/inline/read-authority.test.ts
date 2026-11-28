@@ -363,4 +363,20 @@ describe("inline/actions read authority", () => {
     expect(order).toEqual(["connect"])
     expect(invokeRaw).not.toHaveBeenCalled()
   })
+
+  it("finds a tool turn's current conversation and fails closed without one", async () => {
+    const { resolveInlineToolReadContext } = await import("./read-authority")
+    expect(resolveInlineToolReadContext({})).toBeUndefined()
+    expect(resolveInlineToolReadContext({ messageChannel: "Slack" })).toEqual({ currentChannelProvider: "slack" })
+    expect(resolveInlineToolReadContext({
+      messageChannel: "inline", sessionKey: "agent:main:inline:group:77:thread:88",
+    })).toEqual({ currentChannelProvider: "inline", currentChannelId: "77", currentThreadTs: "88" })
+    // DM sessions name the user, so the chat comes from the delivery route.
+    expect(resolveInlineToolReadContext({
+      messageChannel: "inline", sessionKey: "agent:main:inline:direct:51", deliveryContext: { to: "inline:900" },
+    })).toEqual({ currentChannelProvider: "inline", currentChannelId: "900" })
+    expect(() => resolveInlineToolReadContext({
+      messageChannel: "inline", sessionKey: "agent:main:inline:direct:51",
+    })).toThrow("needs an Inline chat id for the current conversation")
+  })
 })

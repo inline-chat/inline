@@ -39,6 +39,16 @@ function normalizeInlineDirectUserId(value: string | number): string | undefined
   return /^[0-9]+$/.test(trimmed) ? trimmed : undefined
 }
 
+/**
+ * A forwarding target names a person only in the explicit `user:<id>` form.
+ * A bare id is a chat (see normalizeInlineTarget), so it never authorizes the
+ * user who happens to share that number.
+ */
+function normalizeInlineTargetUserId(value: string | number): string | undefined {
+  const trimmed = String(value).trim().replace(/^inline:/i, "").trim()
+  return trimmed.match(/^user:\s*([0-9]+)$/i)?.[1]
+}
+
 function resolveInlineOwnerApprovers(cfg: OpenClawConfig): Array<string | number> {
   const ownerAllowFrom = cfg.commands?.ownerAllowFrom
   return Array.isArray(ownerAllowFrom) ? ownerAllowFrom : []
@@ -83,7 +93,7 @@ export function isInlineExecApprovalTargetRecipient(params: {
     channel: "inline",
     normalizeSenderId: normalizeInlineDirectUserId,
     matchTarget: ({ target, normalizedSenderId }) =>
-      normalizeInlineDirectUserId(target.to) === normalizedSenderId,
+      normalizeInlineTargetUserId(target.to) === normalizedSenderId,
   })
 }
 

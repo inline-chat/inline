@@ -2,6 +2,7 @@ import type { AnyAgentTool, OpenClawConfig } from "openclaw/plugin-sdk/core"
 import { resolveInlineAccount, resolveInlineToken } from "./accounts.js"
 import { callInlineBotApi } from "./bot-commands-api.js"
 import { jsonResult } from "../openclaw-compat.js"
+import { resolveInlineToolAccountId } from "./tool-targets.js"
 
 type Args = {
   action: "create" | "get" | "list" | "update" | "delete"
@@ -43,7 +44,7 @@ export function createInlineAgentsTool(ctx: { config?: OpenClawConfig; agentAcco
       const args = (rawArgs ?? {}) as Args
       const account = resolveInlineAccount({
         cfg: ctx.config as OpenClawConfig,
-        accountId: args.accountId ?? ctx.agentAccountId ?? null,
+        accountId: resolveInlineToolAccountId({ tool: "inline_agents", requested: args.accountId, agentAccountId: ctx.agentAccountId }),
       })
       if (!account.configured || !account.baseUrl) throw new Error(`Inline not configured for account "${account.accountId}"`)
       const token = await resolveInlineToken(account)

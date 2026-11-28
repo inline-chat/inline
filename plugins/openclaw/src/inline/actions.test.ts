@@ -2293,6 +2293,37 @@ describe("inline/actions", () => {
     expect(close).toHaveBeenCalled()
   })
 
+  it("refuses to forward from a conversation the requester cannot read", async () => {
+    vi.resetModules()
+
+    const invokeRaw = vi.fn(async () => ({ oneofKind: "forwardMessages", forwardMessages: { updates: [] } }))
+    vi.doMock("@inline-chat/realtime-sdk", () => ({
+      Method: { FORWARD_MESSAGES: 29, GET_CHAT_PARTICIPANTS: 13 },
+      InlineSdkClient: class {
+        constructor(_opts: unknown) {}
+        connect = vi.fn(async () => {})
+        close = vi.fn(async () => {})
+        invokeRaw = invokeRaw
+        getChat = vi.fn(async () => ({ chat: { id: 7n, spaceId: 1n } }))
+      },
+    }))
+
+    const { inlineMessageActions } = await import("./actions")
+    const forward = (params: Record<string, unknown>) => inlineMessageActions.handleAction?.({
+      channel: "inline",
+      action: "forwardMessages",
+      cfg: { channels: { inline: { token: "token", baseUrl: "https://api.inline.chat" } } } satisfies OpenClawConfig,
+      params,
+      toolContext: { currentChannelId: "7", currentMessageId: "10" },
+      requesterSenderId: "5",
+    } as any)
+
+    // Another person's DM copied into the current chat.
+    await expect(forward({ to: "7", fromUserId: "99", messageIds: ["1"] }))
+      .rejects.toThrow("of another person's DM is not allowed")
+    expect(invokeRaw).not.toHaveBeenCalledWith(29, expect.anything())
+  })
+
   it("uses current chat and message context for forward source defaults", async () => {
     vi.resetModules()
 

@@ -44,7 +44,11 @@ import {
   normalizeInlineLegacyInteractivePresentation,
   resolveInlineInteractiveTextFallback,
 } from "./interactive-fallback.js"
-import { assertInlineReadAllowed, captureInlineReadFence } from "./read-authority.js"
+import {
+  assertInlineReadAllowed,
+  captureInlineReadFence,
+  createInlineReadGuardClient,
+} from "./read-authority.js"
 import { buildInlineUserDisplayName, getSpaceMembersWithUsers } from "./space-members.js"
 import {
   buildInlineMessageActionId,
@@ -4068,6 +4072,24 @@ export const inlineMessageActions = {
             readBooleanParam(params, "shareForwardHeader") ??
             readBooleanParam(params, "includeForwardHeader")
 
+          // Forwarding copies the source's messages into another chat, so it reads the
+          // source: the same authority as `read`, unless it is the current conversation.
+          if (!source.usedFallback) {
+            const sourcePeer = source.peerId.type
+            await assertInlineReadAllowed({
+              client: createInlineReadGuardClient(client),
+              // Not a host read action, so there is no host fence to hold.
+              fence: () => {},
+              target:
+                sourcePeer.oneofKind === "user"
+                  ? { kind: "user", userId: sourcePeer.user.userId }
+                  : { kind: "chat", chatId: sourcePeer.chat.chatId },
+              toolContext,
+              requesterSenderId,
+              conversationReadOrigin,
+            })
+          }
+
           const result = await client.invokeRaw(FORWARD_MESSAGES_METHOD, {
             oneofKind: "forwardMessages",
             forwardMessages: {
@@ -4398,25 +4420,7 @@ export const inlineMessageActions = {
           const history = resolveInlineHistoryRequest(params)
           const targetPeer = target.peerId.type
           await assertInlineReadAllowed({
-            client: {
-              getChat: (input) => client.getChat(input),
-              listChatParticipantIds: async ({ chatId }) => {
-                const result = await client.invokeRaw(Method.GET_CHAT_PARTICIPANTS, {
-                  oneofKind: "getChatParticipants",
-                  getChatParticipants: { chatId },
-                })
-                if (result.oneofKind !== "getChatParticipants") {
-                  throw new Error(
-                    `inline action: expected getChatParticipants result, got ${String(result.oneofKind)}`,
-                  )
-                }
-                // `users` also carries members of user groups granted on the chat.
-                return [
-                  ...(result.getChatParticipants.participants ?? []).map((participant) => participant.userId),
-                  ...(result.getChatParticipants.users ?? []).map((user) => user.id),
-                ]
-              },
-            },
+            client: createInlineReadGuardClient(client),
             fence,
             target:
               targetPeer.oneofKind === "user"

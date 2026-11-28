@@ -1,6 +1,6 @@
 import os from "node:os"
 import path from "node:path"
-import { writeFile } from "node:fs/promises"
+import { readdir, writeFile } from "node:fs/promises"
 import { renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { InlineInboundInbox } from "./inbound-inbox.js"
 import { describe, expect, it, onTestFinished, vi } from "vitest"
@@ -2281,6 +2281,35 @@ describe("inline/monitor", () => {
       ]),
     )
     expect(harness.calls.closeClient).toHaveBeenCalledTimes(1)
+  })
+
+  it("stops sharing the client when saved input can't be loaded at startup", async () => {
+    const stateDir = path.join(
+      os.tmpdir(),
+      "openclaw-inline-tests",
+      `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    )
+    const identity = { baseUrl: "https://api.inline.chat", accountId: "default", botUserId: 777n }
+    await (await InlineInboundInbox.open(stateDir, identity)).accept("saved", { chatId: 7n })
+    const inboxDir = path.join(stateDir, "channels", "inline", "inbox")
+    for (const file of await readdir(inboxDir)) await writeFile(path.join(inboxDir, file), "not json")
+    const harness = await setupMonitorHarness({ events: [], chats: {}, stateDir })
+
+    await expect(
+      harness.monitorInlineProvider({
+        cfg: {} as any,
+        account: buildAccount({ dmPolicy: "open" }),
+        runtime: { log: vi.fn(), error: vi.fn() } as any,
+        abortSignal: new AbortController().signal,
+        log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      }),
+    ).rejects.toThrow("Invalid Inline inbound inbox")
+
+    expect(harness.calls.closeClient).toHaveBeenCalledTimes(1)
+    const { getSharedInlineAccountClient } = await import("./client-registry")
+    expect(getSharedInlineAccountClient({
+      accountId: "default", baseUrl: "https://api.inline.chat", token: "token",
+    })).toBeUndefined()
   })
 
   it("preserves terminal SDK authentication errors during startup", async () => {

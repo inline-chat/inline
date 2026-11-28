@@ -1,4 +1,5 @@
 import { normalizeInlineTarget } from "./normalize.js"
+import { normalizeAccountId } from "../openclaw-compat.js"
 
 export type InlinePeerTarget = {
   peerId:
@@ -124,4 +125,26 @@ export function readStringCandidate(...values: unknown[]): string | undefined {
     if (trimmed) return trimmed
   }
   return undefined
+}
+
+/**
+ * The account a tool call acts through. A turn on one account can't act as
+ * another: `accountId` from the model is honoured only when it names the turn's
+ * own account, or when there is no turn account (operator or CLI runs).
+ */
+export function resolveInlineToolAccountId(params: {
+  tool: string
+  requested?: unknown
+  agentAccountId?: string | null | undefined
+}): string | null {
+  const requested = typeof params.requested === "string" ? params.requested.trim() : ""
+  const agentAccountId = params.agentAccountId?.trim() || null
+  if (!requested) return agentAccountId
+  if (agentAccountId == null) return requested
+  if (normalizeAccountId(requested) !== normalizeAccountId(agentAccountId)) {
+    throw new Error(
+      `${params.tool}: accountId "${requested}" is not this conversation's Inline account; omit accountId to use "${agentAccountId}"`,
+    )
+  }
+  return agentAccountId
 }

@@ -1085,6 +1085,8 @@ export async function monitorInlineProvider(params: {
       baseUrl: account.baseUrl, accountId: account.accountId, botUserId: meId,
     })
   } catch (error) {
+    // Sends must not keep reaching for a client that is about to close.
+    unshareClient()
     await client.close().catch(() => {})
     pushDiagnostics({ connected: false, lastError: "Saved Inline input could not be loaded" })
     throw error

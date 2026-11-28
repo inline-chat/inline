@@ -9,6 +9,7 @@ import { withInlineAccountClient } from "./client-registry.js"
 import { sanitizeInlineVisibleText } from "./outbound-sanitize.js"
 import { jsonResult } from "../openclaw-compat.js"
 import { getInlineRuntime } from "../runtime.js"
+import { resolveInlineToolAccountId } from "./tool-targets.js"
 
 const MAX_PACKAGE_BYTES = 40_000_000
 const MAX_MANIFEST_BYTES = 64_000
@@ -446,7 +447,7 @@ export function createInlineBotAvatarTool(ctx: {
         assertClearArgs(args)
         return await withInlineClient({
           cfg: ctx.config as OpenClawConfig,
-          accountId: args.accountId ?? ctx.agentAccountId ?? null,
+          accountId: resolveInlineToolAccountId({ tool: "inline_bot_avatar", requested: args.accountId, agentAccountId: ctx.agentAccountId }),
           fn: async (client, resolvedAccountId) => {
             const me = await client.getMe()
             const result = await client.invokeRaw(CLEAR_BOT_AVATAR_METHOD, {
@@ -485,7 +486,7 @@ export function createInlineBotAvatarTool(ctx: {
 
       return await withInlineClient({
         cfg: ctx.config as OpenClawConfig,
-        accountId: args.accountId ?? ctx.agentAccountId ?? null,
+        accountId: resolveInlineToolAccountId({ tool: "inline_bot_avatar", requested: args.accountId, agentAccountId: ctx.agentAccountId }),
         fn: async (client, resolvedAccountId) => {
           const me = await client.getMe()
           const uploaded = await client.uploadFile({

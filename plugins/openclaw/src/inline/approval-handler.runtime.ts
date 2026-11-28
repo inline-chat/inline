@@ -229,9 +229,26 @@ function buildPendingPayload(params: {
   }
 }
 
+const INLINE_APPROVAL_SUBJECT_HEAD_CHARS = 1400
+const INLINE_APPROVAL_SUBJECT_TAIL_CHARS = 600
+
+/**
+ * The card is what the approver decides on, so a long command keeps its head
+ * and its tail (where a dangerous `; rm -rf` would hide) and says what's cut.
+ * The fence is longer than any backtick run in the body so it can't close early.
+ */
 function fenced(text: string, language = ""): string {
-  const body = text.length > 2000 ? `${text.slice(0, 2000)}…` : text
-  const fence = body.includes("```") ? "````" : "```"
+  const chars = Array.from(text)
+  const keep = INLINE_APPROVAL_SUBJECT_HEAD_CHARS + INLINE_APPROVAL_SUBJECT_TAIL_CHARS
+  const body = chars.length > keep
+    ? [
+        chars.slice(0, INLINE_APPROVAL_SUBJECT_HEAD_CHARS).join(""),
+        `… ${chars.length - keep} characters omitted …`,
+        chars.slice(-INLINE_APPROVAL_SUBJECT_TAIL_CHARS).join(""),
+      ].join("\n")
+    : text
+  const longestRun = Math.max(0, ...Array.from(body.matchAll(/`+/g), (match) => match[0].length))
+  const fence = "`".repeat(Math.max(3, longestRun + 1))
   return `${fence}${language}\n${body}\n${fence}`
 }
 

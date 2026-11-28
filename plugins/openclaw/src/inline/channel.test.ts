@@ -280,6 +280,7 @@ describe("inline/channel", () => {
     expect(inlineChannelPlugin.capabilities.media).toBe(true)
     expect(inlineChannelPlugin.capabilities.reactions).toBe(true)
     expect(inlineChannelPlugin.capabilities.reply).toBe(true)
+    expect(inlineChannelPlugin.capabilities.unsend).toBe(true)
     expect(inlineChannelPlugin.capabilities.threads).toBe(true)
     expect(inlineChannelPlugin.threading).toBeDefined()
     expect(inlineChannelPlugin.setup).toBeDefined()

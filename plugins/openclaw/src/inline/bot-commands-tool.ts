@@ -7,6 +7,7 @@ import {
 } from "./bot-commands-api.js"
 import { sanitizeInlineVisibleText } from "./outbound-sanitize.js"
 import { jsonResult } from "../openclaw-compat.js"
+import { resolveInlineToolAccountId } from "./tool-targets.js"
 
 type InlineBotCommandsToolArgs = {
   action: "get" | "set" | "delete"
@@ -143,7 +144,7 @@ export function createInlineBotCommandsTool(ctx: {
 
       const account = resolveInlineAccount({
         cfg: ctx.config as OpenClawConfig,
-        accountId: args.accountId ?? ctx.agentAccountId ?? null,
+        accountId: resolveInlineToolAccountId({ tool: "inline_bot_commands", requested: args.accountId, agentAccountId: ctx.agentAccountId }),
       })
       if (!account.configured || !account.baseUrl) {
         throw new Error(`Inline not configured for account "${account.accountId}" (missing token or baseUrl)`)

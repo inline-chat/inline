@@ -3,12 +3,14 @@ import { BotPresenceState_Kind, InlineSdkClient, Method } from "@inline-chat/rea
 import { resolveInlineAccount, resolveInlineToken } from "./accounts.js"
 import { withInlineAccountClient } from "./client-registry.js"
 import { sanitizeInlineVisibleText } from "./outbound-sanitize.js"
+import { assertInlineToolReadAllowed } from "./read-authority.js"
 import {
   parseCurrentInlineTarget,
   parseInlineId,
   parseInlineTarget,
   readStringCandidate,
   type InlinePeerTarget,
+  resolveInlineToolAccountId,
 } from "./tool-targets.js"
 import { jsonResult } from "../openclaw-compat.js"
 
@@ -17,6 +19,10 @@ type InlineMessageToolContext = {
   agentAccountId?: string
   sessionKey?: string
   messageChannel?: string
+  requesterSenderId?: string
+  deliveryContext?: { to?: string; threadId?: string | number }
+  nativeChannelId?: string
+  conversationReadOrigin?: string
 }
 
 type InlineNudgeToolArgs = {
@@ -424,7 +430,7 @@ function createInlineNudgeTool(ctx: InlineMessageToolContext): AnyAgentTool {
       })
       return await withInlineClient({
         cfg: ctx.config,
-        accountId: args.accountId ?? ctx.agentAccountId ?? null,
+        accountId: resolveInlineToolAccountId({ tool: "inline_nudge", requested: args.accountId, agentAccountId: ctx.agentAccountId }),
         fn: async (client, resolvedAccountId) => {
           const result = await client.invokeRaw(Method.SEND_MESSAGE, {
             oneofKind: "sendMessage",
@@ -480,7 +486,7 @@ function createInlineBotPresenceTool(ctx: InlineMessageToolContext): AnyAgentToo
       if (action === "get") {
         return await withInlineClient({
           cfg: ctx.config,
-          accountId: args.accountId ?? ctx.agentAccountId ?? null,
+          accountId: resolveInlineToolAccountId({ tool: "inline_bot_presence", requested: args.accountId, agentAccountId: ctx.agentAccountId }),
           fn: async (client, resolvedAccountId) => {
             const result = await client.invokeRaw(GET_BOT_PRESENCE_METHOD, {
               oneofKind: "getBotPresence",
@@ -514,7 +520,7 @@ function createInlineBotPresenceTool(ctx: InlineMessageToolContext): AnyAgentToo
 
       return await withInlineClient({
         cfg: ctx.config,
-        accountId: args.accountId ?? ctx.agentAccountId ?? null,
+        accountId: resolveInlineToolAccountId({ tool: "inline_bot_presence", requested: args.accountId, agentAccountId: ctx.agentAccountId }),
         fn: async (client, resolvedAccountId) => {
           await client.invokeRaw(SET_BOT_PRESENCE_STATE_METHOD, {
             oneofKind: "setBotPresenceState",
@@ -573,8 +579,19 @@ function createInlineForwardTool(ctx: InlineMessageToolContext): AnyAgentTool {
 
       return await withInlineClient({
         cfg: ctx.config,
-        accountId: args.accountId ?? ctx.agentAccountId ?? null,
+        accountId: resolveInlineToolAccountId({ tool: "inline_forward", requested: args.accountId, agentAccountId: ctx.agentAccountId }),
         fn: async (client, resolvedAccountId) => {
+          // Forwarding copies the source's messages, so it reads the source.
+          if (source.normalized !== fallbackSource?.normalized) {
+            const sourcePeer = source.peerId.type
+            await assertInlineToolReadAllowed({
+              client,
+              ctx,
+              target: sourcePeer.oneofKind === "user"
+                ? { kind: "user", userId: sourcePeer.user.userId }
+                : { kind: "chat", chatId: sourcePeer.chat.chatId },
+            })
+          }
           const result = await client.invokeRaw(Method.FORWARD_MESSAGES, {
             oneofKind: "forwardMessages",
             forwardMessages: {

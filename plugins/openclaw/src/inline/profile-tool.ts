@@ -4,6 +4,7 @@ import { resolveInlineAccount, resolveInlineToken } from "./accounts.js"
 import { withInlineAccountClient } from "./client-registry.js"
 import { sanitizeInlineVisibleText } from "./outbound-sanitize.js"
 import { getInlineRuntime } from "../runtime.js"
+import { resolveInlineToolAccountId } from "./tool-targets.js"
 
 type InlineProfileToolArgs = {
   name?: string
@@ -139,7 +140,7 @@ export function createInlineProfileTool(ctx: {
 
       return await withInlineClient({
         cfg: ctx.config as OpenClawConfig,
-        accountId: args.accountId ?? ctx.agentAccountId ?? null,
+        accountId: resolveInlineToolAccountId({ tool: "inline_update_profile", requested: args.accountId, agentAccountId: ctx.agentAccountId }),
         fn: async (client, resolvedAccountId) => {
           const me = await client.getMe()
           const photoFileUniqueId =
