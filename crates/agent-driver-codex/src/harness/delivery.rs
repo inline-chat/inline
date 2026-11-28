@@ -23,6 +23,25 @@ pub(crate) struct Request {
     pub params: Value,
 }
 
+/// Inline's Auto: Codex's workspace sandbox, with the approvals it would
+/// ask for sent to its auto-reviewer first (the Codex TUI's Auto-review).
+pub(crate) const AUTO_PERMISSIONS: &str = "auto";
+/// The profile Auto runs in.
+pub(crate) const WORKSPACE_PROFILE: &str = ":workspace";
+
+/// A permission mode as Codex takes it: Auto is the workspace profile with
+/// the auto-reviewer; any other mode is a profile its person reviews.
+fn insert_permissions(params: &mut Map<String, Value>, mode: &str) {
+    if mode == AUTO_PERMISSIONS {
+        params.insert("permissions".to_owned(), json!(WORKSPACE_PROFILE));
+        params.insert("approvalPolicy".to_owned(), json!("on-request"));
+        params.insert("approvalsReviewer".to_owned(), json!("auto_review"));
+    } else {
+        params.insert("permissions".to_owned(), json!(mode));
+        params.insert("approvalsReviewer".to_owned(), json!("user"));
+    }
+}
+
 /// The request that starts, resumes or forks a thread. `dynamic_tools` are
 /// Inline's tools, offered to a new thread.
 pub(crate) fn open_request(spec: &OpenSpec, dynamic_tools: Option<Value>) -> Request {
@@ -38,8 +57,10 @@ pub(crate) fn open_request(spec: &OpenSpec, dynamic_tools: Option<Value>) -> Req
     if let Some(model) = &spec.settings.model {
         params["model"] = json!(model);
     }
-    if let Some(permissions) = &spec.settings.permission_mode {
-        params["permissions"] = json!(permissions);
+    if let Some(mode) = &spec.settings.permission_mode
+        && let Some(params) = params.as_object_mut()
+    {
+        insert_permissions(params, mode);
     }
     if let Some(speed) = &spec.settings.speed {
         params["serviceTier"] = json!(speed);
@@ -310,7 +331,7 @@ pub(crate) fn op_request(
                 }
                 SettingsScope::Thread => {
                     if let Some(mode) = &change.permission_mode {
-                        params.insert("permissions".to_owned(), json!(mode));
+                        insert_permissions(&mut params, mode);
                     }
                     if let Some(folder) = &change.folder {
                         params.insert("cwd".to_owned(), json!(folder));
@@ -993,6 +1014,27 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("untrusted=\"true\">\nAda: the build is red")
+        );
+    }
+
+    #[test]
+    fn auto_is_the_workspace_profile_with_the_auto_reviewer() {
+        let mut auto = Map::new();
+        insert_permissions(&mut auto, AUTO_PERMISSIONS);
+        assert_eq!(
+            Value::Object(auto),
+            json!({
+                "permissions": ":workspace",
+                "approvalPolicy": "on-request",
+                "approvalsReviewer": "auto_review",
+            })
+        );
+        // Leaving Auto gives approvals back to the person.
+        let mut full = Map::new();
+        insert_permissions(&mut full, ":danger-full-access");
+        assert_eq!(
+            Value::Object(full),
+            json!({"permissions": ":danger-full-access", "approvalsReviewer": "user"})
         );
     }
 }

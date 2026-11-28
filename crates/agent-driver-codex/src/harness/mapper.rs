@@ -2223,6 +2223,22 @@ fn user_text(content: Option<&Value>) -> String {
         .unwrap_or_default()
 }
 
+/// The thread's permission profile; Inline's Auto when it is the workspace
+/// profile with Codex's auto-reviewer.
+pub(super) fn permission_mode(settings: &Value) -> Option<String> {
+    let profile = string(settings.pointer("/activePermissionProfile/id"))?;
+    let reviewer = settings.get("approvalsReviewer").and_then(Value::as_str);
+    Some(
+        if profile == super::delivery::WORKSPACE_PROFILE
+            && matches!(reviewer, Some("auto_review" | "guardian_subagent"))
+        {
+            super::delivery::AUTO_PERMISSIONS.to_owned()
+        } else {
+            profile
+        },
+    )
+}
+
 fn effective_settings(settings: &Value) -> EffectiveSettings {
     EffectiveSettings {
         model: string(settings.get("model")).map(|model| DriverSettingOption {
@@ -2233,7 +2249,7 @@ fn effective_settings(settings: &Value) -> EffectiveSettings {
         }),
         effort: string(settings.get("effort")),
         speed: string(settings.get("serviceTier")),
-        permission_mode: string(settings.pointer("/activePermissionProfile/id"))
+        permission_mode: permission_mode(settings)
             .or_else(|| string(settings.get("approvalPolicy"))),
         mode: string(settings.pointer("/collaborationMode/mode")),
         folder: string(settings.get("cwd")).map(PathBuf::from),
@@ -2383,6 +2399,28 @@ mod tests {
     use inline_agent_bridge::harness::DecisionId;
 
     use super::*;
+
+    #[test]
+    fn the_workspace_with_the_auto_reviewer_reads_as_auto() {
+        let settings = |reviewer: &str| json!({"activePermissionProfile": {"id": ":workspace"}, "approvalsReviewer": reviewer});
+        assert_eq!(
+            permission_mode(&settings("auto_review")).as_deref(),
+            Some("auto")
+        );
+        assert_eq!(
+            permission_mode(&settings("guardian_subagent")).as_deref(),
+            Some("auto")
+        );
+        assert_eq!(
+            permission_mode(&settings("user")).as_deref(),
+            Some(":workspace")
+        );
+        assert_eq!(
+            permission_mode(&json!({"activePermissionProfile": {"id": ":danger-full-access"}}))
+                .as_deref(),
+            Some(":danger-full-access")
+        );
+    }
 
     #[test]
     fn decision_ids_are_answered_with_their_native_value_and_claimed_once() {

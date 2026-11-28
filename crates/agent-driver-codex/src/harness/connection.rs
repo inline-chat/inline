@@ -192,7 +192,7 @@ impl CodexHarness {
             }),
             effort: text(response.get("reasoningEffort")),
             speed: text(response.get("serviceTier")),
-            permission_mode: text(response.pointer("/activePermissionProfile/id")),
+            permission_mode: super::mapper::permission_mode(&response),
             mode: None,
             folder: text(response.get("cwd")).map(PathBuf::from),
         };
@@ -471,6 +471,50 @@ fn project_roots(project: crate::protocol::CodexProject) -> Vec<CatalogFolder> {
 }
 
 /// Enabled skills from a `skills/list` response, once each across its folders.
+/// Codex's permission profiles under plain names, with Inline's Auto first
+/// when the workspace profile is allowed: Auto is that profile with Codex's
+/// auto-reviewer (`super::delivery::AUTO_PERMISSIONS`).
+fn permission_modes(
+    profiles: Vec<crate::protocol::CodexPermissionOption>,
+) -> Vec<DriverSettingOption> {
+    let mut modes: Vec<DriverSettingOption> = profiles
+        .into_iter()
+        .map(|profile| DriverSettingOption {
+            label: match profile.id.as_str() {
+                ":danger-full-access" => "Full access".to_owned(),
+                ":workspace" => "Workspace".to_owned(),
+                ":read-only" => "Read only".to_owned(),
+                _ => profile.id.clone(),
+            },
+            description: match profile.id.as_str() {
+                ":danger-full-access" => {
+                    Some("Runs commands and edits files without asking.".to_owned())
+                }
+                _ => profile.description,
+            },
+            value: profile.id,
+            disabled: profile.allowed == Some(false),
+        })
+        .collect();
+    let workspace = modes
+        .iter()
+        .any(|mode| mode.value == super::delivery::WORKSPACE_PROFILE && !mode.disabled);
+    if workspace {
+        modes.insert(
+            0,
+            DriverSettingOption {
+                value: super::delivery::AUTO_PERMISSIONS.to_owned(),
+                label: "Auto".to_owned(),
+                description: Some(
+                    "Codex approves routine actions and asks about risky ones.".to_owned(),
+                ),
+                disabled: false,
+            },
+        );
+    }
+    modes
+}
+
 fn skill_options(response: &Value) -> Vec<DriverSettingOption> {
     let mut seen = std::collections::HashSet::new();
     response
@@ -557,16 +601,7 @@ impl HarnessDriver for CodexHarness {
                     crate::protocol::PermissionProfileListResponse,
                 >(profiles)
             {
-                catalog.permission_modes = profiles
-                    .data
-                    .into_iter()
-                    .map(|profile| DriverSettingOption {
-                        label: profile.id.clone(),
-                        value: profile.id,
-                        description: profile.description,
-                        disabled: profile.allowed == Some(false),
-                    })
-                    .collect();
+                catalog.permission_modes = permission_modes(profiles.data);
             }
             if let Ok(modes) = connection
                 .request(Request {
@@ -2620,5 +2655,40 @@ done
         assert!(mapper.active_turn().is_none());
         // Reported once, however late the reply is handled.
         assert!(mapper.turn_started_by_request(turn).is_empty());
+    }
+
+    #[test]
+    fn permission_modes_lead_with_auto_when_the_workspace_is_allowed() {
+        let profile = |id: &str, allowed: Option<bool>| crate::protocol::CodexPermissionOption {
+            id: id.to_owned(),
+            description: Some(format!("{id} access")),
+            allowed,
+        };
+        let modes = permission_modes(vec![
+            profile(":read-only", None),
+            profile(":workspace", None),
+            profile(":danger-full-access", Some(true)),
+            profile("custom", None),
+        ]);
+        let labels: Vec<(&str, &str)> = modes
+            .iter()
+            .map(|mode| (mode.value.as_str(), mode.label.as_str()))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                ("auto", "Auto"),
+                (":read-only", "Read only"),
+                (":workspace", "Workspace"),
+                (":danger-full-access", "Full access"),
+                ("custom", "custom"),
+            ]
+        );
+        // A workspace the requirements forbid offers no Auto.
+        let modes = permission_modes(vec![
+            profile(":workspace", Some(false)),
+            profile(":danger-full-access", None),
+        ]);
+        assert!(modes.iter().all(|mode| mode.value != "auto"));
     }
 }

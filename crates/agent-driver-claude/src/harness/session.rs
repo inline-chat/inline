@@ -916,7 +916,13 @@ fn catalog_from(init: &InitializeResponse, permission_modes: &[String]) -> Catal
         speeds: Vec::new(),
         permission_modes: permission_modes
             .iter()
-            .map(|mode| option(mode, Some(permission_mode_label(mode)), None))
+            .map(|mode| {
+                option(
+                    mode,
+                    Some(permission_mode_label(mode)),
+                    permission_mode_description(mode),
+                )
+            })
             .collect(),
         modes: vec![CatalogMode {
             id: ModeId::new("plan").expect("mode id"),
@@ -954,11 +960,19 @@ fn permission_mode_label(mode: &str) -> &str {
     match mode {
         "default" | "manual" => "Ask before tools",
         "acceptEdits" => "Accept edits",
-        "bypassPermissions" => "Bypass permissions",
+        "bypassPermissions" => "Full access",
         "plan" => "Plan",
         "dontAsk" => "Don't ask (deny unapproved)",
         "auto" => "Auto",
         other => other,
+    }
+}
+
+fn permission_mode_description(mode: &str) -> Option<&'static str> {
+    match mode {
+        "auto" => Some("Claude approves routine actions and asks about risky ones."),
+        "bypassPermissions" => Some("Runs commands and edits files without asking."),
+        _ => None,
     }
 }
 
