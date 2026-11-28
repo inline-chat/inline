@@ -57,7 +57,7 @@ struct MediaGalleryDeviceTests {
     try await Task.sleep(for: .milliseconds(300))
     #expect(viewer.visibleItemID == 7, "the page jumped on resize to \(String(describing: viewer.visibleItemID))")
 
-    viewer.showToast("Saved to Photos", systemImage: "checkmark", persistent: true)
+    viewer.showToast("Saved to Photos", systemImage: "checkmark")
     try await Task.sleep(for: .milliseconds(400))
     try Self.snapshot(window, to: shots.appendingPathComponent("light.png"))
     window.overrideUserInterfaceStyle = .dark
