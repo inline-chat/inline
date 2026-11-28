@@ -6,8 +6,8 @@ import SwiftUI
 // MARK: - Views
 
 /// The row under the editor: the Agent and its folder at the leading edge;
-/// context, model and reasoning at the trailing edge, as in the empty-page
-/// Compose. A change applies to this Agent's work in this thread from the
+/// context, model, reasoning and permissions at the trailing edge, as in the
+/// empty-page Compose. A change applies to this Agent's work in this thread from the
 /// next message on.
 @available(macOS 26.0, *)
 struct ComposeAgentChainBar: View {
@@ -79,6 +79,21 @@ struct ComposeAgentChainBar: View {
             tooltipDescription: "Choose reasoning effort for this thread from the next message on.",
             tooltipPlacement: .above,
             select: model.selectReasoning
+          )
+        }
+
+        if let title = model.permissionTitle {
+          AgentConfigurationMenu(
+            title: title,
+            automaticTitle: nil,
+            options: model.permissionOptions,
+            selection: model.selectedPermissionID,
+            isDisabled: !model.canEditPermissions,
+            tooltipTitle: "Permissions",
+            tooltipDescription: "What \(model.agentName) may do without asking. New threads start with your last choice.",
+            tooltipPlacement: .above,
+            systemImage: model.permissionSymbol,
+            select: model.selectPermission
           )
         }
       }
