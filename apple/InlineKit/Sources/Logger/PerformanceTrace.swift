@@ -232,6 +232,8 @@ public enum PerformanceTrace {
     // Which macOS message list showed the chat last: crashes and errors are filtered by it while the new list rolls
     // out (it is an experimental setting).
     "messages.list": ["timeline", "table"],
+    // Which macOS renderer drew message text, while Core Text message text rolls out.
+    "messages.text": ["coretext", "textkit"],
   ]
   private static let maxBreadcrumbMetricMagnitude = 1_000_000_000_000.0
   private static let maxBreadcrumbMetricCount = 16
