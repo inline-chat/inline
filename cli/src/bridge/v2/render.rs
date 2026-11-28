@@ -383,8 +383,16 @@ impl Renderer {
                 } else if !self.turn_inputs.contains(id) {
                     self.turn_inputs.push(id.clone());
                     self.flush_pending_update(&mut ops);
-                    let elapsed = self.slot_elapsed(now);
-                    self.end_slot(elapsed, "Worked for", false, &mut ops);
+                    // A progress message that shows nothing yet (a fresh one
+                    // below a card, or one only an answer went into) goes
+                    // rather than ending as a bare "Worked for 1s".
+                    let unposted = if self.slot_shows_nothing() {
+                        self.slot.take().map(|slot| slot.id)
+                    } else {
+                        let elapsed = self.slot_elapsed(now);
+                        self.end_slot(elapsed, "Worked for", false, &mut ops);
+                        None
+                    };
                     // An answer written before the steer stays an answer:
                     // Codex goes on after it and writes another, and only
                     // the last would otherwise be posted.
@@ -397,6 +405,9 @@ impl Renderer {
                         ops.push(RenderOp::Final {
                             doc: Doc::markdown(&answer),
                         });
+                    }
+                    if let Some(slot) = unposted {
+                        ops.push(RenderOp::DeleteProgress { slot });
                     }
                 }
             }
@@ -1013,6 +1024,16 @@ impl Renderer {
         ops.push(RenderOp::EndProgress { slot: id, doc });
     }
 
+    /// Whether the open progress message has no row it would show.
+    fn slot_shows_nothing(&self) -> bool {
+        self.slot.as_ref().is_some_and(|slot| {
+            !slot
+                .rows
+                .iter()
+                .any(|row| row.parent.is_none() && self.shows(row))
+        })
+    }
+
     fn slot_elapsed(&self, now: u64) -> u64 {
         self.slot
             .as_ref()
@@ -1056,12 +1077,7 @@ impl Renderer {
             && self.review.is_none()
             && self.proposed_plan.is_none()
             && self.plan.is_none()
-            && self.slot.as_ref().is_some_and(|slot| {
-                !slot
-                    .rows
-                    .iter()
-                    .any(|row| row.parent.is_none() && self.shows(row))
-            });
+            && self.slot_shows_nothing();
         // The answer lands before its progress goes, so the chat never shows
         // neither.
         let mut unposted = None;
@@ -4213,6 +4229,41 @@ mod tests {
             ],
         );
         assert_eq!(finals(&ops), vec!["Main answer.".to_owned()], "{ops:?}");
+    }
+
+    #[test]
+    fn a_steer_on_a_progress_that_shows_nothing_deletes_it() {
+        let mut renderer = Renderer::new(OutputMode::Detailed, Vocabulary::Codex, "Codex");
+        let ops = run(
+            &mut renderer,
+            vec![
+                (0, turn(TurnPhase::Started { inputs: vec![] })),
+                (0, consumed("in-1")),
+                (1_000, consumed("in-2")),
+                (3_000, command("c1")),
+                (
+                    4_000,
+                    completed("a1", message("Done."), Some(AgentMessagePhase::FinalAnswer)),
+                ),
+                (5_000, finished(None, TurnOutcome::Completed)),
+            ],
+        );
+        let ended: Vec<(u32, String)> = ops
+            .iter()
+            .filter_map(|op| match op {
+                RenderOp::EndProgress { slot, doc, .. } => Some((*slot, doc.text.clone())),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, RenderOp::DeleteProgress { slot: 1 })),
+            "{ops:?}"
+        );
+        assert_eq!(ended.len(), 1, "{ended:?}");
+        assert_ne!(ended[0].0, 1);
+        assert!(ended[0].1.contains("Ran cargo test"), "{}", ended[0].1);
+        assert_eq!(finals(&ops), vec!["Done.".to_owned()]);
     }
 
     #[test]

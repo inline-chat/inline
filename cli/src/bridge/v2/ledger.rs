@@ -215,6 +215,17 @@ impl Ledger {
         })
     }
 
+    /// Drops an input that was recorded but never written anywhere, so its
+    /// message can be taken again.
+    pub(crate) fn forget_received(&self, input_id: &str) -> rusqlite::Result<()> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        connection.execute(
+            "DELETE FROM v2_inputs WHERE input_id = ?1 AND state = ?2",
+            params![input_id, InputState::Received.as_str()],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn set(&self, input_id: &str, state: InputState) -> rusqlite::Result<()> {
         let connection = self.connection.lock().expect("ledger poisoned");
         connection.execute(

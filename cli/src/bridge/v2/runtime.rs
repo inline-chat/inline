@@ -61,6 +61,26 @@ use super::work::{
 use super::workspaces::{self, NO_PROJECT_ID};
 
 const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(60);
+/// Waits before asking Inline for a thread's work again, after a lookup that
+/// failed (most often the owner connection reconnecting).
+#[cfg(not(test))]
+const WORK_LOOKUP_RETRIES: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(2)];
+#[cfg(test)]
+const WORK_LOOKUP_RETRIES: [Duration; 2] = [Duration::from_millis(10), Duration::from_millis(10)];
+/// A message whose work could not be looked up is held unacknowledged and
+/// taken again after these waits; then its sender is told.
+#[cfg(not(test))]
+const HELD_DELIVERY_RETRIES: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+];
+#[cfg(test)]
+const HELD_DELIVERY_RETRIES: [Duration; 3] = [
+    Duration::from_millis(10),
+    Duration::from_millis(10),
+    Duration::from_millis(10),
+];
 /// How long the harness's pickers are reused.
 const CATALOG_TTL: Duration = Duration::from_secs(60);
 /// How often idle imported threads catch up with their native sessions.
@@ -329,6 +349,18 @@ impl AccessSource for Access {
         })
     }
 }
+
+/// Inline could not say which work a thread has; nothing was started.
+#[derive(Debug)]
+pub(crate) struct WorkUnavailable(String);
+
+impl std::fmt::Display for WorkUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for WorkUnavailable {}
 
 /// Owner-authenticated session calls through the bridge's owner connection.
 pub(crate) struct OwnerConnection(pub Arc<crate::bridge::owner_control::OwnerControl>);
@@ -695,6 +727,8 @@ impl Runtime {
         let mut lead = self.lead.take().expect("run once");
         let mut connection = tokio::time::interval(CONNECTION_CHECK);
         connection.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // (chat, message) → how often its delivery was held.
+        let mut held: HashMap<(i64, i64), usize> = HashMap::new();
         let result = loop {
             if self.publish_pending && !self.beating {
                 self.publish_pending = false;
@@ -736,9 +770,45 @@ impl Runtime {
                         break Err("Inline bot event stream closed".to_owned());
                     };
                     let started = Instant::now();
-                    let failure = self.handle(delivery.event()).await.err().map(|error| error.to_string());
+                    // (message, whether the work could not be looked up)
+                    let failure = self.handle(delivery.event()).await.err().map(|error| {
+                        (error.to_string(), error.downcast_ref::<WorkUnavailable>().is_some())
+                    });
                     note_slow(event_step(delivery.event()), started);
-                    if let Some(error) = failure {
+                    let key = match delivery.event() {
+                        ClientEvent::MessageStored { message } => {
+                            Some((message.chat_id.get(), message.message_id.get()))
+                        }
+                        _ => None,
+                    };
+                    // Inline could not say which work this thread has (a
+                    // reconnect): the message is not taken yet, so it stays
+                    // unacknowledged and comes back after a wait.
+                    if let Some((error, true)) = &failure
+                        && let Some(key) = key
+                    {
+                        let attempt = held.get(&key).copied().unwrap_or(0);
+                        if let Some(wait) = HELD_DELIVERY_RETRIES.get(attempt) {
+                            log::warn!(
+                                target: "inline::bridge::v2",
+                                "chat={} message={} held for {wait:?}: {error}",
+                                key.0,
+                                key.1
+                            );
+                            held.insert(key, attempt + 1);
+                            drop(delivery);
+                            tokio::select! {
+                                biased;
+                                _ = &mut shutdown => break Ok(()),
+                                _ = tokio::time::sleep(*wait) => {}
+                            }
+                            continue;
+                        }
+                    }
+                    if let Some(key) = key {
+                        held.remove(&key);
+                    }
+                    if let Some((error, _)) = failure {
                         log::warn!(target: "inline::bridge::v2", "event handling failed: {error}");
                         // Never silently: tell the sender this message was not taken.
                         if let ClientEvent::MessageStored { message } = delivery.event() {
@@ -3342,7 +3412,12 @@ impl Runtime {
             return Ok(());
         }
         if let Err(error) = self.ensure_work(chat_id, participation.as_ref()).await {
-            self.agent.ledger.set(&id, InputState::Failed)?;
+            if error.downcast_ref::<WorkUnavailable>().is_some() {
+                // Never written anywhere: the held delivery takes it again.
+                self.agent.ledger.forget_received(&id)?;
+            } else {
+                self.agent.ledger.set(&id, InputState::Failed)?;
+            }
             return Err(error);
         }
         let pending = PendingInput {
@@ -3424,7 +3499,7 @@ impl Runtime {
                     .get(&sender)
                     .cloned()
                     .unwrap_or_else(|| format!("user {sender}")),
-                role: role(sender, message.metadata.sender_is_bot.unwrap_or(false)),
+                role: role(sender, super::intake::is_agent_authored(message)),
                 reply_to: message.reply_to_message_id.map(InlineId::get),
                 text: super::intake::message_text(&message.content).to_owned(),
             }
@@ -3604,6 +3679,39 @@ impl Runtime {
         Some(text)
     }
 
+    /// The session Inline knows for a thread, asked again after a short
+    /// wait when the lookup fails.
+    async fn lookup_work(
+        &self,
+        chat_id: i64,
+    ) -> Result<proto::GetAgentSessionResult, WorkUnavailable> {
+        let input = proto::GetAgentSessionInput {
+            peer_id: Some(chat_peer(chat_id)),
+            bot_user_id: self.config.bot_user_id,
+            ..Default::default()
+        };
+        let mut waits = WORK_LOOKUP_RETRIES.iter();
+        loop {
+            match self.agent.owner.lookup(input.clone()).await {
+                Ok(result) => return Ok(result),
+                Err(error) => match waits.next() {
+                    Some(wait) => {
+                        log::info!(
+                            target: "inline::bridge::v2",
+                            "chat={chat_id} work lookup failed, retrying in {wait:?}: {error}"
+                        );
+                        tokio::time::sleep(*wait).await;
+                    }
+                    None => {
+                        return Err(WorkUnavailable(format!(
+                            "could not look up this thread's work: {error}"
+                        )));
+                    }
+                },
+            }
+        }
+    }
+
     /// Spawns the work actor for a thread, resuming the session the server
     /// knows. A failed lookup never starts a new session.
     async fn ensure_work(
@@ -3619,16 +3727,7 @@ impl Runtime {
         // Every path, recovery included, learns a bound thread's project
         // first: its session's registration must name it.
         self.is_own_thread(chat_id).await;
-        let result = self
-            .agent
-            .owner
-            .lookup(proto::GetAgentSessionInput {
-                peer_id: Some(chat_peer(chat_id)),
-                bot_user_id: self.config.bot_user_id,
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| format!("could not look up this thread's work: {error}"))?;
+        let result = self.lookup_work(chat_id).await?;
         let mut settings = self
             .thread_settings
             .get(&chat_id)

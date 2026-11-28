@@ -105,6 +105,8 @@ pub(crate) struct Tools {
     /// Session → Inline's envelope on the input it is handling, for
     /// `get_current_context`.
     messages: Mutex<HashMap<String, MessageEnvelope>>,
+    /// Names of users history and contacts mention, learned for the run.
+    names: Mutex<HashMap<i64, String>>,
 }
 
 impl Tools {
@@ -119,7 +121,58 @@ impl Tools {
             lead: std::sync::OnceLock::new(),
             requests: Mutex::new(HashMap::new()),
             messages: Mutex::new(HashMap::new()),
+            names: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Names for `user_ids`: from what the result already carries, the run's
+    /// cache, then one Inline lookup for the rest. A user Inline does not
+    /// name stays out, so the field is null rather than made up.
+    async fn names_of(
+        &self,
+        user_ids: impl IntoIterator<Item = i64>,
+        known: HashMap<i64, String>,
+    ) -> HashMap<i64, String> {
+        let mut names = known;
+        let mut missing: Vec<i64> = Vec::new();
+        {
+            let cache = self.names.lock().expect("tool names");
+            for user_id in user_ids {
+                if user_id <= 0 || names.contains_key(&user_id) || missing.contains(&user_id) {
+                    continue;
+                }
+                match cache.get(&user_id) {
+                    Some(name) => {
+                        names.insert(user_id, name.clone());
+                    }
+                    None => missing.push(user_id),
+                }
+            }
+        }
+        if missing.is_empty() {
+            return names;
+        }
+        if let Ok(users) = api::get_users(&self.config.bot, missing).await {
+            let mut cache = self.names.lock().expect("tool names");
+            for user in users {
+                if let Some(name) = api::display_name(&user) {
+                    cache.insert(user.id, name.clone());
+                    names.insert(user.id, name);
+                }
+            }
+        }
+        names
+    }
+
+    /// `project_history` with every sender named.
+    async fn history_value(&self, page: &HistoryPage, keep: Keep) -> Value {
+        let names = self
+            .names_of(
+                page.messages.iter().map(|message| message.sender_id.get()),
+                history_names(page),
+            )
+            .await;
+        project_history(page, &names, keep)
     }
 
     /// Set once by the runtime that owns this agent's works.
@@ -333,6 +386,7 @@ impl Tools {
                 Err(_) => HostToolResult::failure("Inline chat is unavailable to this agent."),
             },
             "get_messages" | "get_history" => {
+                let after_message_id = positive_i64(arguments, "after_message_id");
                 let page = self
                     .config
                     .bot
@@ -341,12 +395,16 @@ impl Tools {
                         limit: Some(bounded_limit(arguments, 20, 100)),
                         before_message_id: positive_i64(arguments, "before_message_id")
                             .map(InlineId::new),
-                        after_message_id: positive_i64(arguments, "after_message_id")
-                            .map(InlineId::new),
+                        after_message_id: after_message_id.map(InlineId::new),
                     })
                     .await;
+                let keep = if after_message_id.is_some() {
+                    Keep::Oldest
+                } else {
+                    Keep::Newest
+                };
                 match page {
-                    Ok(page) => json_value_result(&project_history(&page)),
+                    Ok(page) => json_value_result(&self.history_value(&page, keep).await),
                     Err(_) => HostToolResult::failure("Inline history is unavailable."),
                 }
             }
@@ -842,7 +900,7 @@ impl Tools {
                 })
                 .await
             {
-                Ok(page) => project_history(&page),
+                Ok(page) => self.history_value(&page, Keep::Newest).await,
                 Err(_) => return HostToolResult::failure("Inline history is unavailable."),
             },
         };
@@ -1138,7 +1196,35 @@ impl Tools {
         )
         .await
         {
-            Ok(result) => json_value_result(&project_contacts(&result)),
+            Ok(mut result) => {
+                // A bot's owner is often not a contact itself: name them too.
+                let known: HashMap<i64, String> = result
+                    .users
+                    .iter()
+                    .filter_map(|user| Some((user.id, api::display_name(user)?)))
+                    .collect();
+                let owners: Vec<i64> = result
+                    .users
+                    .iter()
+                    .filter_map(api::bot_owner)
+                    .filter(|owner| !known.contains_key(owner))
+                    .collect();
+                if !owners.is_empty() {
+                    let names = self.names_of(owners.iter().copied(), HashMap::new()).await;
+                    for owner in owners {
+                        if let Some(name) = names.get(&owner)
+                            && !result.users.iter().any(|user| user.id == owner)
+                        {
+                            result.users.push(proto::User {
+                                id: owner,
+                                first_name: Some(name.clone()),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                }
+                json_value_result(&project_contacts(&result))
+            }
             Err(_) => HostToolResult::failure("Inline contacts are unavailable."),
         }
     }
@@ -1551,9 +1637,9 @@ fn project_chat(result: &proto::GetChatResult) -> Value {
     })
 }
 
-fn project_history(page: &HistoryPage) -> Value {
-    let names: HashMap<i64, String> = page
-        .users
+/// The names a history page carries itself.
+fn history_names(page: &HistoryPage) -> HashMap<i64, String> {
+    page.users
         .iter()
         .filter_map(|user| {
             let name = user
@@ -1563,13 +1649,30 @@ fn project_history(page: &HistoryPage) -> Value {
                 .or_else(|| user.username.clone())?;
             Some((user.user_id.get(), name))
         })
-        .collect();
-    let messages: Vec<Value> = page
+        .collect()
+}
+
+/// How much of a tool result history may take, under the host's 16 KiB cap,
+/// leaving room for what `read_link` puts beside it.
+const HISTORY_RESULT_BYTES: usize = 12 * 1024;
+
+/// Which end of a history page a cut keeps: the newest messages (reading
+/// back, the default), or the oldest (reading on with `after_message_id`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Keep {
+    Newest,
+    Oldest,
+}
+
+/// The page as rows, cut by size so it always fits: the dropped end is
+/// fetched with the returned cursor instead of failing as too large.
+fn project_history(page: &HistoryPage, names: &HashMap<i64, String>, keep: Keep) -> Value {
+    let rows: Vec<Value> = page
         .messages
         .iter()
         .map(|message| {
             let sender = message.sender_id.get();
-            json!({
+            let mut row = json!({
                 "message_id": message.message_id.get(),
                 "sender_user_id": sender,
                 "sender_name": names.get(&sender),
@@ -1579,10 +1682,53 @@ fn project_history(page: &HistoryPage) -> Value {
                     .take(2_000)
                     .collect::<String>(),
                 "reply_to_message_id": message.reply_to_message_id.map(InlineId::get),
-            })
+            });
+            // Written by an agent for its sender ("Mo via Codex").
+            if let Some(via) = &message.metadata.via {
+                row["via"] = json!(
+                    via.name
+                        .clone()
+                        .or_else(|| via.app.clone())
+                        .unwrap_or_else(|| "an agent".to_owned())
+                );
+            }
+            row
         })
         .collect();
-    json!({"messages": messages, "has_more": page.has_more})
+    let mut kept: Vec<Value> = Vec::new();
+    let mut bytes = 0;
+    let ordered: Box<dyn Iterator<Item = Value>> = match keep {
+        Keep::Newest => Box::new(rows.into_iter().rev()),
+        Keep::Oldest => Box::new(rows.into_iter()),
+    };
+    let mut cut = false;
+    for row in ordered {
+        let size = row.to_string().len() + 1;
+        if bytes + size > HISTORY_RESULT_BYTES && !kept.is_empty() {
+            cut = true;
+            break;
+        }
+        bytes += size;
+        kept.push(row);
+    }
+    if keep == Keep::Newest {
+        kept.reverse();
+    }
+    let edge = |index: usize| kept.get(index).and_then(|row| row["message_id"].as_i64());
+    let mut value = json!({"messages": kept, "has_more": page.has_more || cut});
+    match keep {
+        Keep::Newest if page.has_more || cut => {
+            value["next_before_message_id"] = json!(edge(0));
+        }
+        Keep::Oldest if cut => {
+            value["next_after_message_id"] = json!(edge(kept.len().saturating_sub(1)));
+        }
+        _ => {}
+    }
+    if cut {
+        value["truncated"] = json!("cut to fit; fetch the rest with the next_* cursor");
+    }
+    value
 }
 
 /// A tool's long text field and its limit: UTF-16 units for a message Inline
@@ -1673,11 +1819,11 @@ pub(crate) fn specs() -> Vec<HostToolSpec> {
         ("get_chat", "Get one Inline chat you can access."),
         (
             "get_messages",
-            "Get a page of messages from a chat you can access (default: this work's thread).",
+            "Get a page of messages from a chat you can access (default: this work's thread). A long page is cut to fit; fetch the rest with its next_before_message_id or next_after_message_id.",
         ),
         (
             "get_history",
-            "Get chat history around message ID cursors (default: this work's thread).",
+            "Get chat history around message ID cursors (default: this work's thread). A long page is cut to fit; fetch the rest with its next_before_message_id or next_after_message_id.",
         ),
         (
             "read_link",
@@ -2032,6 +2178,86 @@ mod tests {
     use inline_agent_bridge::group::{TOOL_CATALOG, ToolTarget, tool};
 
     use super::*;
+
+    fn history_message(message_id: i64, sender: i64, text: &str) -> inline_client::MessageRecord {
+        inline_client::MessageRecord {
+            chat_id: InlineId::new(5),
+            message_id: InlineId::new(message_id),
+            sender_id: InlineId::new(sender),
+            timestamp: 1,
+            is_outgoing: false,
+            content: inline_client::MessageContent::Text {
+                text: text.to_owned(),
+            },
+            reply_to_message_id: None,
+            metadata: Default::default(),
+            transaction: None,
+        }
+    }
+
+    #[test]
+    fn history_names_every_sender_it_was_given_and_marks_signed_messages() {
+        let mut signed = history_message(2, 7, "pushed");
+        signed.metadata.via = Some(inline_client::MessageViaRecord {
+            app: Some("codex".into()),
+            bot_user_id: None,
+            name: Some("Codex".into()),
+        });
+        let page = HistoryPage {
+            messages: vec![
+                history_message(1, 41, "done"),
+                signed,
+                history_message(3, 9, "?"),
+            ],
+            users: Vec::new(),
+            has_more: false,
+            next_cursor: None,
+        };
+        let names = HashMap::from([(41, "Dena's Codex".to_owned()), (7, "Mo".to_owned())]);
+        let value = project_history(&page, &names, Keep::Newest);
+        let messages = value["messages"].as_array().unwrap();
+        assert_eq!(messages[0]["sender_name"], json!("Dena's Codex"));
+        assert_eq!(messages[1]["sender_name"], json!("Mo"));
+        assert_eq!(messages[1]["via"], json!("Codex"));
+        assert!(messages[0].get("via").is_none());
+        // Not named by Inline: null, never made up.
+        assert_eq!(messages[2]["sender_name"], Value::Null);
+    }
+
+    #[test]
+    fn long_history_is_cut_to_fit_with_a_cursor_for_the_rest() {
+        let long = "x".repeat(1_900);
+        let page = HistoryPage {
+            messages: (1..=20).map(|id| history_message(id, 7, &long)).collect(),
+            users: Vec::new(),
+            has_more: false,
+            next_cursor: None,
+        };
+        let names = HashMap::new();
+        let newest = project_history(&page, &names, Keep::Newest);
+        assert!(newest.to_string().len() <= HISTORY_RESULT_BYTES + 256);
+        let messages = newest["messages"].as_array().unwrap();
+        assert!(messages.len() < 20 && !messages.is_empty());
+        assert_eq!(messages.last().unwrap()["message_id"], json!(20));
+        assert_eq!(newest["has_more"], json!(true));
+        assert_eq!(newest["next_before_message_id"], messages[0]["message_id"]);
+        // Reading on from an older message keeps the oldest instead.
+        let oldest = project_history(&page, &names, Keep::Oldest);
+        let messages = oldest["messages"].as_array().unwrap();
+        assert_eq!(messages[0]["message_id"], json!(1));
+        assert_eq!(
+            oldest["next_after_message_id"],
+            messages.last().unwrap()["message_id"]
+        );
+        // A page that fits is unchanged.
+        let short = HistoryPage {
+            messages: vec![history_message(1, 7, "hi")],
+            ..page
+        };
+        let value = project_history(&short, &names, Keep::Newest);
+        assert!(value.get("truncated").is_none());
+        assert!(value.get("next_before_message_id").is_none());
+    }
 
     #[test]
     fn specs_match_the_catalog() {

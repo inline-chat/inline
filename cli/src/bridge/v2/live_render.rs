@@ -37,7 +37,7 @@ use inline_agent_bridge::harness::{
     CatalogScope, Decision, DecisionKind, Delivery, Envelope, Event, ExecutableSource,
     HarnessDriver, Input, InputContent, InputId, InteractionKind, InteractionResponse, ItemBody,
     ItemUpdate, ModeId, Op, OpenMode, OpenSpec, Origin, OutputMode, Session, SettingsChange,
-    TurnPhase, UserId,
+    SteerPriority, TurnPhase, UserId,
 };
 use inline_protocol::proto;
 
@@ -60,6 +60,10 @@ struct Step {
 
 /// Sent as a prompt, runs a compaction instead.
 const COMPACT: &str = "::compact";
+
+/// Splits a prompt: what follows is sent as a steer as soon as the turn
+/// starts, before it shows anything.
+const STEER: &str = "\n::steer ";
 
 /// A key and a path in a command's output: the key is hidden, the path kept.
 const SECRET: &str = "printf 'API_KEY=sk-live-4f9a8b7c6d5e4f3a2b1c0d9e8f7a\\nlog written to %s/src/parser.py\\n' \"$PWD\"";
@@ -115,10 +119,29 @@ fn answers() -> Vec<Step> {
     ]
 }
 
+/// A steer that lands before the turn shows anything (the progress
+/// message goes, rather than ending as a bare "Worked for 1s"), then one
+/// that lands mid-command (it ends with its time and the work so far).
+fn steers() -> Vec<Step> {
+    vec![
+        Step {
+            mode: None,
+            prompt: format!(
+                "Run `sleep 4 && echo first` and reply with its output in one line.{STEER}Also say the word STEERED in your reply."
+            ),
+        },
+        Step {
+            mode: None,
+            prompt: "Run `sleep 12 && echo second`, then run `ls`, and reply with both outputs in one line.\n::steer-late Also say the word LATE in your reply.".to_owned(),
+        },
+    ]
+}
+
 fn steps(provider: &str) -> Vec<Step> {
     match std::env::var("INLINE_LIVE_STEPS").as_deref() {
         Ok("picks") => return picks(provider),
         Ok("answers") => return answers(),
+        Ok("steer") => return steers(),
         _ => {}
     }
     let explore = format!(
@@ -257,6 +280,14 @@ async fn run_turn(
     prompt: &str,
 ) -> String {
     let start = events.lock().unwrap().len();
+    // A steer sent at the turn's start, or after its first command starts.
+    let (prompt, mut steer) = match prompt.split_once(STEER) {
+        Some((prompt, steer)) => (prompt, Some((steer.to_owned(), false))),
+        None => match prompt.split_once("\n::steer-late ") {
+            Some((prompt, steer)) => (prompt, Some((steer.to_owned(), true))),
+            None => (prompt, None),
+        },
+    };
     if prompt == COMPACT {
         let outcome = session.control(Op::Compact).await;
         println!("compact: {outcome:?}");
@@ -278,27 +309,82 @@ async fn run_turn(
     let deadline = Instant::now() + TURN;
     let mut seen = start;
     let mut started = false;
+    let mut current = None;
+    let mut steered = false;
+    let mut ended: Option<(Instant, String)> = None;
     loop {
         assert!(Instant::now() < deadline, "the turn did not end in time");
+        if let Some((at, text)) = &ended
+            && at.elapsed() > Duration::from_secs(3)
+        {
+            return text.clone();
+        }
         let batch: Vec<Envelope> = events.lock().unwrap()[seen..].to_vec();
         seen += batch.len();
         for envelope in batch {
+            let late = matches!(
+                &envelope.event,
+                Event::Item(item)
+                    if matches!(&item.update, ItemUpdate::Started { body: ItemBody::Command { .. } })
+            );
+            if let Event::Turn {
+                turn,
+                phase: TurnPhase::Started { .. },
+            } = &envelope.event
+            {
+                current = Some(turn.clone());
+            }
+            let due = match &steer {
+                Some((_, false)) => current.is_some(),
+                Some((_, true)) => late && current.is_some(),
+                None => false,
+            };
+            if due && let (Some((text, _)), Some(turn)) = (steer.take(), current.clone()) {
+                if steer_delay(late) > Duration::ZERO {
+                    tokio::time::sleep(steer_delay(late)).await;
+                }
+                let outcome = session
+                    .send(Input {
+                        id: InputId::new(uuid::Uuid::new_v4().to_string()).unwrap(),
+                        content: InputContent::text(&text),
+                        origin: Origin::Owner { user: UserId(1) },
+                        delivery: Delivery::Steer {
+                            expected_turn: turn,
+                            priority: SteerPriority::Next,
+                        },
+                    })
+                    .await;
+                println!(
+                    "steer ({}): {outcome:?}",
+                    if late { "late" } else { "early" }
+                );
+                steered = true;
+            }
             match &envelope.event {
                 Event::Turn {
                     phase: TurnPhase::Started { .. },
                     ..
-                } => started = true,
+                } => {
+                    started = true;
+                    ended = None;
+                }
                 Event::Turn {
                     phase: TurnPhase::Completed { outcome, error, .. },
                     ..
                 } if started => {
-                    return format!(
+                    let text = format!(
                         "{outcome:?}{}",
                         error
                             .as_deref()
                             .map(|e| format!(": {e}"))
                             .unwrap_or_default()
                     );
+                    // Claude can take a steer as a turn of its own right
+                    // after: wait for it before the next step.
+                    if !steered {
+                        return text;
+                    }
+                    ended = Some((Instant::now(), text));
                 }
                 Event::Interaction(interaction) if answered.insert(interaction.id.to_string()) => {
                     let response = match &interaction.kind {
@@ -325,6 +411,15 @@ async fn run_turn(
             }
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+/// A late steer waits for its command to show; an early one goes at once.
+fn steer_delay(late: bool) -> Duration {
+    if late {
+        Duration::from_secs(3)
+    } else {
+        Duration::ZERO
     }
 }
 

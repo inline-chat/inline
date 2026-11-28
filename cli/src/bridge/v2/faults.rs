@@ -1319,6 +1319,102 @@ async fn unavailable_canonical_lookup_does_not_reopen_source_publication() {
         .await;
 }
 
+/// Fails its first lookups, as an owner connection that is reconnecting.
+struct FlakyOwner(Arc<AtomicUsize>);
+impl OwnerCalls for FlakyOwner {
+    fn connect(
+        &self,
+        input: proto::ConnectAgentSessionInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::ConnectAgentSessionResult, String>> {
+        Owner.connect(input)
+    }
+    fn lookup(
+        &self,
+        input: proto::GetAgentSessionInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, String>> {
+        let failing = self
+            .0
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        if failing {
+            return Box::pin(async { Err("connection closed".into()) });
+        }
+        Owner.lookup(input)
+    }
+}
+
+fn mention_from_agent(message_id: i64) -> MessageRecord {
+    MessageRecord {
+        chat_id: InlineId::new(9),
+        message_id: InlineId::new(message_id),
+        sender_id: InlineId::new(1),
+        timestamp: 1,
+        is_outgoing: false,
+        reply_to_message_id: None,
+        transaction: None,
+        content: inline_client::MessageContent::Text {
+            text: "@Fault handle this".into(),
+        },
+        metadata: inline_client::MessageMetadata {
+            sender_is_bot: Some(true),
+            entities: vec![inline_client::MessageEntityRecord {
+                kind: "TYPE_MENTION".into(),
+                offset: 0,
+                length: 6,
+                user_id: Some(InlineId::new(2)),
+                agent_id: None,
+                group_id: None,
+                chat_id: None,
+                value: None,
+            }],
+            ..Default::default()
+        },
+    }
+}
+
+#[tokio::test]
+async fn a_lookup_that_fails_while_reconnecting_is_asked_again() {
+    let (mut runtime, harness, mut cleanup) = fixture(false);
+    let failures = Arc::new(AtomicUsize::new(WORK_LOOKUP_RETRIES.len()));
+    Arc::get_mut(&mut runtime.agent).unwrap().owner = Arc::new(FlakyOwner(failures.clone()));
+    runtime
+        .agent
+        .names
+        .remember(1, "Allowed agent".into())
+        .await;
+    runtime.loop_roots.insert(9, 9);
+    runtime.on_message(&mention_from_agent(37)).await.unwrap();
+    until(|| harness.session.sends.load(Ordering::SeqCst) == 1).await;
+    assert_eq!(failures.load(Ordering::SeqCst), 0);
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+#[tokio::test]
+async fn a_message_whose_work_cannot_be_looked_up_is_taken_on_redelivery() {
+    let (mut runtime, harness, mut cleanup) = fixture(false);
+    let failures = Arc::new(AtomicUsize::new(usize::MAX));
+    Arc::get_mut(&mut runtime.agent).unwrap().owner = Arc::new(FlakyOwner(failures.clone()));
+    runtime
+        .agent
+        .names
+        .remember(1, "Allowed agent".into())
+        .await;
+    runtime.loop_roots.insert(9, 9);
+    let message = mention_from_agent(38);
+    let error = runtime.on_message(&message).await.unwrap_err();
+    assert!(error.downcast_ref::<WorkUnavailable>().is_some(), "{error}");
+    assert_eq!(harness.session.sends.load(Ordering::SeqCst), 0);
+    // The connection is back; the same delivery comes again and runs once.
+    failures.store(0, Ordering::SeqCst);
+    runtime.on_message(&message).await.unwrap();
+    until(|| harness.session.sends.load(Ordering::SeqCst) == 1).await;
+    runtime.on_message(&message).await.unwrap();
+    assert_eq!(harness.session.sends.load(Ordering::SeqCst), 1);
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
 /// Inline knows no session for the thread until the work opens one.
 struct NoSessionYet;
 impl OwnerCalls for NoSessionYet {
@@ -2802,6 +2898,16 @@ async fn held_input_waits_for_every_open_card() {
 
 /// A card left by a session that ended holds nothing in the next one, and
 /// input it held is offered once.
+#[tokio::test]
+async fn an_offline_session_is_let_go_and_reopened() {
+    let (runtime, harness, _cleanup) = session_fixture(false, true, true);
+    work::recovery_tests::an_offline_session_is_let_go(
+        runtime.agent.clone(),
+        card_harness(&harness),
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn a_card_from_an_ended_session_holds_no_input() {
     let (runtime, harness, _cleanup) = session_fixture(false, true, true);

@@ -32,8 +32,14 @@ pub(crate) fn message_text(content: &MessageContent) -> &str {
     }
 }
 
+/// An agent wrote it: a bot sent it, or it was signed by an agent writing
+/// for its sender (`inline` CLI posts from Codex or Claude Code, "via Codex").
+pub(crate) fn is_agent_authored(message: &MessageRecord) -> bool {
+    message.metadata.sender_is_bot == Some(true) || message.metadata.via.is_some()
+}
+
 pub(crate) fn is_agent_edit(message: &MessageRecord) -> bool {
-    message.metadata.sender_is_bot == Some(true)
+    is_agent_authored(message)
         && (message
             .metadata
             .revision
@@ -100,15 +106,28 @@ pub(crate) fn group_message(message: &MessageRecord, facts: MessageFacts<'_>) ->
         })
         .collect();
     let is_bot = message.metadata.sender_is_bot.unwrap_or(false);
+    // A signed message is an agent's, written for the person who sent it: it
+    // needs a mention or reply like any agent's, and never wakes its own
+    // thread's work by being there.
+    let signed = (!is_bot).then_some(message.metadata.via.as_ref()).flatten();
+    let display_name = match signed.and_then(|via| via.name.as_deref()) {
+        Some(agent) => format!("{} via {agent}", facts.author_name),
+        None => facts.author_name,
+    };
     GroupMessage {
         chat_id: message.chat_id.get(),
         message_id: message.message_id.get(),
         author: Author {
             user_id: message.sender_id.get(),
-            display_name: facts.author_name,
+            display_name,
             kind: if is_bot {
                 AuthorKind::Agent {
                     owner_user_id: facts.author_owner,
+                    work: None,
+                }
+            } else if signed.is_some() {
+                AuthorKind::Agent {
+                    owner_user_id: Some(message.sender_id.get()),
                     work: None,
                 }
             } else {
@@ -316,6 +335,42 @@ mod tests {
             author_owner: None,
             author_name: "Mo".into(),
         }
+    }
+
+    #[test]
+    fn a_signed_message_is_an_agents_even_in_its_owners_work_thread() {
+        let mut message = record("pushed the fix", Vec::new());
+        message.metadata.via = Some(inline_client::MessageViaRecord {
+            app: Some("codex".into()),
+            bot_user_id: None,
+            name: Some("Codex".into()),
+        });
+        let group = group_message(
+            &message,
+            MessageFacts {
+                conversation: Conversation::WorkThread,
+                ..facts()
+            },
+        );
+        assert_eq!(group.author.display_name, "Mo via Codex");
+        assert!(group.author.kind.is_agent());
+        assert_eq!(classify_addressee(&group, BOT), AddresseeKind::Unaddressed);
+        assert!(is_agent_authored(&message));
+        // Unsigned, the owner's message in the work thread is for this agent.
+        message.metadata.via = None;
+        let group = group_message(
+            &message,
+            MessageFacts {
+                conversation: Conversation::WorkThread,
+                ..facts()
+            },
+        );
+        assert_eq!(
+            classify_addressee(&group, BOT),
+            AddresseeKind::Me {
+                reason: DirectReason::WorkThread
+            }
+        );
     }
 
     #[test]

@@ -5661,6 +5661,29 @@ pub(crate) mod recovery_tests {
         );
     }
 
+    /// A lost app-server connection reports Offline on a stream that stays
+    /// open: the work lets the session go (no release on a closed peer),
+    /// and the next message opens a new one.
+    pub(crate) async fn an_offline_session_is_let_go(agent: Arc<Agent>, harness: CardHarness) {
+        use inline_agent_bridge::harness::RunState;
+        let mut work = actor(agent.clone());
+        work.command(card_input(&agent, 60)).await;
+        assert!(work.session.is_some());
+        (harness.end_turn)();
+        let offline = envelope(
+            &work,
+            80,
+            Event::State {
+                state: RunState::Offline,
+            },
+        );
+        work.envelope(offline).await;
+        assert!(work.session.is_none(), "the session is let go");
+        work.command(card_input(&agent, 61)).await;
+        assert_eq!(sent_ids(&harness), ["card-input-60", "card-input-61"]);
+        assert_eq!((harness.sent)()[1].delivery, Delivery::Turn);
+    }
+
     pub(crate) async fn plan_cards_supersede_unless_decided(agent: Arc<Agent>) {
         use crate::bridge::v2::blocks::{self, plan_proposal};
         let card = || {
