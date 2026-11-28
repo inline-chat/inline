@@ -188,10 +188,11 @@ enum ChatInfoResourceFiles {
       }
     }
 
-    /// The recorded local file of a photo or video, without touching disk.
+    /// The recorded local file of a photo or video, without touching disk. For a photo, only the
+    /// full size: a smaller one a thumbnail downloaded never stands in for Quick Look, save or share.
     func recordedURL(for media: MediaMessage) -> URL? {
       if let photo = media.photo {
-        return url(.photos, path: photo.localPhotoSizeCandidates().first?.localPath)
+        return url(.photos, path: photo.displayed(in: nil).bestPhotoSize()?.localPath)
       }
       if let video = media.video {
         return url(.videos, path: video.video.localPath)
@@ -224,10 +225,11 @@ enum ChatInfoResourceFiles {
     }.value
   }
 
-  /// An existing local photo file, downloading it when there is none.
+  /// The full photo's local file, downloading it when there is none.
   static func ensurePhoto(_ photo: PhotoInfo, message: Message) async -> URL? {
+    let photo = photo.displayed(in: nil)
     let existing = await Task.detached(priority: .userInitiated) {
-      FileCache.cachedLocalURLCandidates(photo: photo).first
+      FileCache.cachedLocalURL(photo: photo)
     }.value
     if let existing { return existing }
     return await FileCache.shared.downloadAndWait(photo: photo, reloadMessageOnFinish: message)

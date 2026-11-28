@@ -949,8 +949,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
   private func prewarmPhotoDisplay(
     _ photoInfo: PhotoInfo, cacheKey: String?, targetSize: CGSize?, hasCaption: Bool, scale: CGFloat
   ) {
-    guard let photoSize = photoInfo.bestPhotoSize(), let localPath = photoSize.localPath, !localPath.isEmpty else { return }
-    let url = FileCache.getUrl(for: .photos, localPath: localPath)
+    guard let photoSize = photoInfo.bestPhotoSize() else { return }
     let size: CGSize = if let targetSize, targetSize.width > 0, targetSize.height > 0 {
       targetSize
     } else if let width = photoSize.width, let height = photoSize.height {
@@ -960,6 +959,10 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     } else {
       CGSize(width: 320, height: 320)
     }
+    // The file the bubble will show: the size that fills it, as NewPhotoView picks it.
+    guard let localPath = photoInfo.displayed(in: PhotoPixelBox(points: size, scale: scale))
+      .displayPhotoSize()?.localPath, !localPath.isEmpty else { return }
+    let url = FileCache.getUrl(for: .photos, localPath: localPath)
     ImageCacheManager.shared.prewarm(for: url, cacheKey: cacheKey, targetSize: size, scale: scale)
   }
 

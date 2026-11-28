@@ -65,7 +65,8 @@ struct ChatInfoMediaCellModel: Equatable {
   init(media: MediaMessage, corners: ChatInfoGridCorners) {
     self.media = media
     self.corners = corners
-    thumbnail = ChatInfoThumbnailSource(media.photo ?? media.video?.thumbnail)
+    // Tiles grow from the minimum until another column fits; size for a typical one.
+    thumbnail = ChatInfoThumbnailSource(media.photo ?? media.video?.thumbnail, side: 1.25 * ChatInfoMediaGridMetrics.minimumSide)
   }
 
   var isVideo: Bool { media.video != nil }

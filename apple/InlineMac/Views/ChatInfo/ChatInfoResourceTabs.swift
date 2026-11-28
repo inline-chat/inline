@@ -490,7 +490,7 @@ private struct ChatInfoFileRow: View {
   @ViewBuilder
   private func icon(isLocal: Bool) -> some View {
     let thumbnail = item.document.thumbnail?.hasDisplayablePreview == true
-      ? ChatInfoThumbnailSource(item.document.thumbnail) : nil
+      ? ChatInfoThumbnailSource(item.document.thumbnail, side: Self.iconSide) : nil
     ZStack {
       if let thumbnail {
         ChatInfoResourceThumbnail(
@@ -665,7 +665,7 @@ private struct ChatInfoLinkPresentation {
     detail = Self.nonEmpty(preview?.description) ?? (previewTitle == nil ? nil : text.flatMap { text in
       text == url?.absoluteString ? nil : text
     })
-    thumbnail = link.photoInfo?.hasDisplayablePreview == true ? ChatInfoThumbnailSource(link.photoInfo) : nil
+    thumbnail = link.photoInfo?.hasDisplayablePreview == true ? ChatInfoThumbnailSource(link.photoInfo, side: 40) : nil
   }
 
   var displayURL: String {

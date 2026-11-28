@@ -20,9 +20,11 @@ struct ChatInfoThumbnailSource: Equatable {
   /// The stripped preview bytes, shown blurred until the thumbnail decodes.
   let strippedBytes: Data?
 
-  init?(_ photo: PhotoInfo?) {
+  /// `side` is the tile's edge in points: the source loads the smallest size that fills it.
+  init?(_ photo: PhotoInfo?, side: CGFloat) {
     guard let photo, photo.bestPhotoSize() != nil else { return nil }
-    self.photo = photo
+    let scale = NSScreen.main?.backingScaleFactor ?? 2
+    self.photo = photo.displayed(in: PhotoPixelBox(points: CGSize(width: side, height: side), scale: scale))
     key = "p\(photo.photo.photoId)"
     strippedBytes = InlineTinyThumbnailDecoder.strippedBytes(from: photo)
   }

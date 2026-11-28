@@ -4160,19 +4160,16 @@ class MessageListAppKit: NSViewController {
     hasCaption: Bool,
     scale: CGFloat
   ) {
-    guard let photoSize = photoInfo?.bestPhotoSize(),
-          let localPath = photoSize.localPath,
-          !localPath.isEmpty
-    else {
-      return
-    }
-
-    let url = FileCache.getUrl(for: .photos, localPath: localPath)
+    guard let photoInfo, let photoSize = photoInfo.bestPhotoSize() else { return }
     let resolvedTargetSize = mediaTargetSize(
       preferred: targetSize,
       photoSize: photoSize,
       hasCaption: hasCaption
     )
+    // The file the bubble will show: the size that fills it, as NewPhotoView picks it.
+    guard let localPath = photoInfo.displayed(in: PhotoPixelBox(points: resolvedTargetSize, scale: scale))
+      .displayPhotoSize()?.localPath, !localPath.isEmpty else { return }
+    let url = FileCache.getUrl(for: .photos, localPath: localPath)
 
     ImageCacheManager.shared.prewarm(
       for: url,

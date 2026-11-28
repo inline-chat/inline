@@ -155,8 +155,9 @@ final class NewPhotoView: NSView {
     // Only reload if file id or image source has changed
     if
       prev.photoInfo?.id == fullMessage.photoInfo?.id,
-      // and it wasn't downloaded to cache
-      prev.photoInfo?.bestPhotoSize()?.localPath == fullMessage.photoInfo?.bestPhotoSize()?.localPath
+      // and the size it shows wasn't downloaded to cache
+      displayedPhotoInfo(prev)?.displayPhotoSize()?.localPath
+        == displayedPhotoInfo(fullMessage)?.displayPhotoSize()?.localPath
     {
       Log.shared.debug("not reloading image view")
       return
@@ -214,8 +215,9 @@ final class NewPhotoView: NSView {
   private func updateImage() {
     imageLoadGeneration += 1
     let generation = imageLoadGeneration
+    shownSize = displayedPhotoInfo(fullMessage)?.displayPhotoSize()
 
-    if let url = imageLocalUrl() {
+    if let url = displayLocalUrl() {
       let targetSize = preferredImageTargetSize()
       let scale = backingScale
       let isMemoryCached = ImageCacheManager.shared.cachedImage(
@@ -249,7 +251,7 @@ final class NewPhotoView: NSView {
 
     } else {
       // If no URL, trigger download and show loading
-      if let photoInfo = fullMessage.photoInfo {
+      if let photoInfo = displayedPhotoInfo(fullMessage) {
         Task.detached { [weak self] in
           guard let self else { return }
           await FileCache.shared.download(photo: photoInfo, reloadMessageOnFinish: fullMessage.message)
@@ -261,16 +263,34 @@ final class NewPhotoView: NSView {
     }
   }
 
+  /// The size the image was last requested at, to notice when a new frame needs another one.
+  private var shownSize: PhotoSize?
+  /// The full photo fetched for QuickLook, until the message reload records it.
+  private var downloadedFullURL: (photoId: Int64, url: URL)?
+
+  /// The photo drawn at this view's size in pixels, so the bubble loads the smallest server size
+  /// that fills it (or the sender's own file). The full photo stays for QuickLook, drag and save.
+  private func displayedPhotoInfo(_ message: FullMessage) -> PhotoInfo? {
+    guard let photoInfo = message.photoInfo else { return nil }
+    let points = preferredImageTargetSize(for: message)
+    guard points.width > 0, points.height > 0 else { return photoInfo }
+    return photoInfo.displayed(in: PhotoPixelBox(points: points, scale: backingScale))
+  }
+
   private var backingScale: CGFloat {
     window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
   }
 
   private func preferredImageTargetSize() -> CGSize {
+    preferredImageTargetSize(for: fullMessage)
+  }
+
+  private func preferredImageTargetSize(for message: FullMessage) -> CGSize {
     if bounds.width > 0, bounds.height > 0 {
       return bounds.size
     }
 
-    guard let photoSize = fullMessage.photoInfo?.bestPhotoSize(),
+    guard let photoSize = message.photoInfo?.bestPhotoSize(),
           let width = photoSize.width,
           let height = photoSize.height
     else {
@@ -281,7 +301,7 @@ final class NewPhotoView: NSView {
       width: CGFloat(width),
       height: CGFloat(height),
       parentAvailableWidth: 320,
-      hasCaption: fullMessage.message.text?.isEmpty == false
+      hasCaption: message.message.text?.isEmpty == false
     )
   }
 
@@ -354,6 +374,8 @@ final class NewPhotoView: NSView {
     layoutParts()
     updateMasks()
     updateImageLayerFrame()
+    // A larger frame (an album tile, a wider window) may need a larger size.
+    if displayedPhotoInfo(fullMessage)?.displayPhotoSize() != shownSize { updateImage() }
   }
 
   override func viewDidChangeBackingProperties() {
@@ -481,6 +503,13 @@ final class NewPhotoView: NSView {
     return hit
   }
 
+  /// The local file of the size this bubble shows.
+  private func displayLocalUrl() -> URL? {
+    guard let localPath = displayedPhotoInfo(fullMessage)?.displayPhotoSize()?.localPath else { return nil }
+    return FileCache.getUrl(for: .photos, localPath: localPath)
+  }
+
+  /// The full photo's local file, for QuickLook, drag and save.
   private func imageLocalUrl() -> URL? {
     guard let photoSize = fullMessage.photoInfo?.bestPhotoSize() else { return nil }
 
@@ -505,6 +534,7 @@ final class NewPhotoView: NSView {
   private let dragThreshold: CGFloat = 10.0
 
   @objc private func handleDragGesture(_ gesture: NSPanGestureRecognizer) {
+    // Only the full photo leaves the app; a drag waits until it is downloaded.
     guard let url = imageLocalUrl() else {
       MessageGestureTrace.debug("NewPhotoView.handleDragGesture state=\(gesture.state.rawValue) result=noLocalURL")
       return
@@ -590,6 +620,7 @@ final class NewPhotoView: NSView {
       window?.makeFirstResponder(self)
       panel.updateController()
       panel.makeKeyAndOrderFront(nil)
+      fetchFullPhotoForPreview()
     }
   }
 
@@ -604,6 +635,24 @@ final class NewPhotoView: NSView {
 // MARK: - QLPreviewPanel
 
 extension NewPhotoView {
+  /// QuickLook opens on the size the bubble shows and swaps in the full photo once it arrives.
+  private func fetchFullPhotoForPreview() {
+    guard imageLocalUrl() == nil, let photoInfo = fullMessage.photoInfo, photoInfo.downloadSourceKey() != nil
+    else { return }
+    let message = fullMessage.message
+    let photoId = photoInfo.photo.photoId
+    Task { @MainActor [weak self] in
+      guard let fullURL = await FileCache.shared.downloadAndWait(photo: photoInfo, reloadMessageOnFinish: message),
+            let self, self.fullMessage.photoInfo?.photo.photoId == photoId
+      else { return }
+      // The message reload that records the file may land later; preview this file now.
+      self.downloadedFullURL = (photoId, fullURL)
+      guard let panel = QLPreviewPanel.shared(), panel.isVisible, (panel.currentController as AnyObject?) === self
+      else { return }
+      panel.reloadData()
+    }
+  }
+
   // Required for proper panel management
   override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
     true
@@ -667,7 +716,12 @@ extension NewPhotoView: QLPreviewPanelDelegate {
 
 extension NewPhotoView: QLPreviewItem {
   var previewItemURL: URL! {
-    imageLocalUrl() ?? imageCdnUrl()
+    imageLocalUrl() ?? fetchedFullURL() ?? displayLocalUrl() ?? imageCdnUrl()
+  }
+
+  private func fetchedFullURL() -> URL? {
+    guard let downloadedFullURL, downloadedFullURL.photoId == fullMessage.photoInfo?.photo.photoId else { return nil }
+    return downloadedFullURL.url
   }
 
   var previewItemTitle: String! {
@@ -769,13 +823,22 @@ extension NewPhotoView {
     savePanel.begin { response in
       guard response == .OK, let url = savePanel.url else { return }
 
-      // copy it from local url
-      guard let localUrl = self.imageLocalUrl() else {
-        Task { @MainActor in
-          ToastCenter.shared.showError("Image isn’t downloaded yet")
+      Task { @MainActor in
+        // The bubble may hold only a smaller size: save the full photo, fetching it first.
+        var localUrl = self.imageLocalUrl()
+        if localUrl == nil, let photoInfo = self.fullMessage.photoInfo {
+          localUrl = await FileCache.shared.downloadAndWait(photo: photoInfo, reloadMessageOnFinish: self.fullMessage.message)
         }
-        return
+        guard let localUrl else {
+          ToastCenter.shared.showError("Image isn’t downloaded yet")
+          return
+        }
+        self.copySavedImage(from: localUrl, to: url)
       }
+    }
+  }
+
+  private func copySavedImage(from localUrl: URL, to url: URL) {
       do {
         let fileManager = FileManager.default
         if fileManager.fileExists(atPath: url.path) {
@@ -793,6 +856,5 @@ extension NewPhotoView {
           ToastCenter.shared.showError("Failed to save image")
         }
       }
-    }
   }
 }

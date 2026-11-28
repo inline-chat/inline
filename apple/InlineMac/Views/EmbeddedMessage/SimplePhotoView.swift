@@ -172,8 +172,13 @@ final class SimplePhotoView: NSView {
     debugAssertUnambiguousLayout()
   }
 
+  /// The photo drawn at this view's size in pixels, so it loads the smallest size that fills it.
+  private var displayedPhotoInfo: PhotoInfo? {
+    photoInfo?.displayed(in: PhotoPixelBox(points: preferredImageTargetSize(), scale: backingScale))
+  }
+
   private func updateImage() {
-    guard let photoInfo else {
+    guard let photoInfo = displayedPhotoInfo else {
       Self.log.warning("Photo view has no photo metadata")
       return
     }
@@ -214,7 +219,7 @@ final class SimplePhotoView: NSView {
       }
       let repaired = await FileCache.shared.downloadAndWait(photo: photoInfo, reloadMessageOnFinish: relatedMessage)
       guard !Task.isCancelled, self?.imageLoadGeneration == generation,
-            self?.photoInfo?.downloadSourceKey() == source else { return }
+            self?.displayedPhotoInfo?.downloadSourceKey() == source else { return }
       if let repaired {
         self?.failedImageURLs.remove(repaired)
       }
