@@ -456,6 +456,33 @@ public final class ComposeAgentChainModel: ObservableObject {
     }
   }
 
+  // MARK: Permissions
+
+  // Both sources read and write permissions in the bridge's settings: the
+  // machine that runs the Agent owns them, and the server preset has none.
+
+  /// Auto and Full access, as the bridge offers them; empty hides the pill.
+  public var permissionOptions: [AgentConfigurationOption] {
+    selectOptions(ComposeAgentSettingsItem.permissions)
+  }
+
+  public var selectedPermissionID: String? {
+    selectedValue(ComposeAgentSettingsItem.permissions)
+  }
+
+  public var permissionTitle: String? {
+    guard !permissionOptions.isEmpty else { return nil }
+    return selectedLabel(ComposeAgentSettingsItem.permissions)
+  }
+
+  public var permissionSymbol: String {
+    ComposeAgentSettingsItem.permissionSymbol(selectedPermissionID)
+  }
+
+  public var canEditPermissions: Bool {
+    settingsDocument != nil && settings?.isMutating != true
+  }
+
   // MARK: Writes (apply to this thread from the next message on)
 
   public func selectProject(_ id: String?) {
@@ -493,6 +520,12 @@ public final class ComposeAgentChainModel: ObservableObject {
     case nil:
       break
     }
+  }
+
+  /// Also the Agent's default for new threads, kept by its bridge.
+  public func selectPermission(_ id: String?) {
+    guard let id, id != selectedPermissionID else { return }
+    settings?.invoke(itemID: ComposeAgentSettingsItem.permissions, value: .string(id))
   }
 
   // MARK: Usage
@@ -626,6 +659,7 @@ public final class ComposeAgentChainModel: ObservableObject {
 public enum ComposeAgentSettingsItem {
   public static let model = "agent.model"
   public static let reasoning = "agent.reasoning"
+  public static let permissions = "agent.permissions"
   public static let folder = "workspace.folder"
   public static let project = "workspace.project"
   public static let usage = "account.usage"
@@ -634,6 +668,19 @@ public enum ComposeAgentSettingsItem {
   public static let compact = "session.compact"
   /// The select value meaning "the harness's own default".
   public static let defaultValue = "__inline_provider_default__"
+
+  /// Claude's and Codex's Auto: the harness approves routine actions itself.
+  public static let autoPermission = "auto"
+  /// Claude's and Codex's Full access.
+  public static let fullAccessPermissions: Set<String> = ["bypassPermissions", ":danger-full-access"]
+
+  /// A shield for the permission pill: checked for Auto, slashed for Full access.
+  public static func permissionSymbol(_ id: String?) -> String {
+    guard let id else { return "shield" }
+    if id == autoPermission { return "checkmark.shield" }
+    if fullAccessPermissions.contains(id) { return "shield.slash" }
+    return "shield"
+  }
 }
 
 public extension BotChatSettingsModel.Document {
