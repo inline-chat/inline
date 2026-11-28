@@ -1718,6 +1718,15 @@ export interface Block {
          */
         promptSuggestions: BlockPromptSuggestions;
     } | {
+        oneofKind: "embed";
+        /**
+         * A card for another Inline thread. Carries ids only: clients draw the
+         * target's live title and activity from what the viewer can see.
+         *
+         * @generated from protobuf field: BlockEmbed embed = 26;
+         */
+        embed: BlockEmbed;
+    } | {
         oneofKind: undefined;
     };
 }
@@ -3070,6 +3079,42 @@ export interface BlockPromptSuggestion {
      * @generated from protobuf field: optional string text = 2;
      */
     text?: string;
+}
+/**
+ * A card for another place in Inline, made from a thread link on a line of its
+ * own. The text range is the link as sent (its title), and the link's THREAD
+ * entity stays on it, so older clients show a working link. The block stores
+ * no title, members or preview: clients fill those from their own store and
+ * access, so a viewer who can't open the target sees only the fallback text.
+ *
+ * @generated from protobuf message BlockEmbed
+ */
+export interface BlockEmbed {
+    /**
+     * @generated from protobuf field: BlockText text = 1;
+     */
+    text?: BlockText;
+    /**
+     * @generated from protobuf oneof: target
+     */
+    target: {
+        oneofKind: "thread";
+        /**
+         * @generated from protobuf field: BlockEmbedThread thread = 2;
+         */
+        thread: BlockEmbedThread;
+    } | {
+        oneofKind: undefined;
+    };
+}
+/**
+ * @generated from protobuf message BlockEmbedThread
+ */
+export interface BlockEmbedThread {
+    /**
+     * @generated from protobuf field: int64 chat_id = 1;
+     */
+    chatId: bigint;
 }
 /**
  * @generated from protobuf message Message
@@ -23858,7 +23903,8 @@ class Block$Type extends MessageType<Block> {
             { no: 22, name: "review", kind: "message", oneof: "kind", T: () => BlockReview },
             { no: 23, name: "task_suggestion", kind: "message", oneof: "kind", T: () => BlockTaskSuggestion },
             { no: 24, name: "next_step", kind: "message", oneof: "kind", T: () => BlockNextStep },
-            { no: 25, name: "prompt_suggestions", kind: "message", oneof: "kind", T: () => BlockPromptSuggestions }
+            { no: 25, name: "prompt_suggestions", kind: "message", oneof: "kind", T: () => BlockPromptSuggestions },
+            { no: 26, name: "embed", kind: "message", oneof: "kind", T: () => BlockEmbed }
         ]);
     }
     create(value?: PartialMessage<Block>): Block {
@@ -24023,6 +24069,12 @@ class Block$Type extends MessageType<Block> {
                         promptSuggestions: BlockPromptSuggestions.internalBinaryRead(reader, reader.uint32(), options, (message.kind as any).promptSuggestions)
                     };
                     break;
+                case /* BlockEmbed embed */ 26:
+                    message.kind = {
+                        oneofKind: "embed",
+                        embed: BlockEmbed.internalBinaryRead(reader, reader.uint32(), options, (message.kind as any).embed)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -24110,6 +24162,9 @@ class Block$Type extends MessageType<Block> {
         /* BlockPromptSuggestions prompt_suggestions = 25; */
         if (message.kind.oneofKind === "promptSuggestions")
             BlockPromptSuggestions.internalBinaryWrite(message.kind.promptSuggestions, writer.tag(25, WireType.LengthDelimited).fork(), options).join();
+        /* BlockEmbed embed = 26; */
+        if (message.kind.oneofKind === "embed")
+            BlockEmbed.internalBinaryWrite(message.kind.embed, writer.tag(26, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -26943,6 +26998,110 @@ class BlockPromptSuggestion$Type extends MessageType<BlockPromptSuggestion> {
  * @generated MessageType for protobuf message BlockPromptSuggestion
  */
 export const BlockPromptSuggestion = new BlockPromptSuggestion$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class BlockEmbed$Type extends MessageType<BlockEmbed> {
+    constructor() {
+        super("BlockEmbed", [
+            { no: 1, name: "text", kind: "message", T: () => BlockText },
+            { no: 2, name: "thread", kind: "message", oneof: "target", T: () => BlockEmbedThread }
+        ]);
+    }
+    create(value?: PartialMessage<BlockEmbed>): BlockEmbed {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.target = { oneofKind: undefined };
+        if (value !== undefined)
+            reflectionMergePartial<BlockEmbed>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: BlockEmbed): BlockEmbed {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* BlockText text */ 1:
+                    message.text = BlockText.internalBinaryRead(reader, reader.uint32(), options, message.text);
+                    break;
+                case /* BlockEmbedThread thread */ 2:
+                    message.target = {
+                        oneofKind: "thread",
+                        thread: BlockEmbedThread.internalBinaryRead(reader, reader.uint32(), options, (message.target as any).thread)
+                    };
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: BlockEmbed, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* BlockText text = 1; */
+        if (message.text)
+            BlockText.internalBinaryWrite(message.text, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        /* BlockEmbedThread thread = 2; */
+        if (message.target.oneofKind === "thread")
+            BlockEmbedThread.internalBinaryWrite(message.target.thread, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message BlockEmbed
+ */
+export const BlockEmbed = new BlockEmbed$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class BlockEmbedThread$Type extends MessageType<BlockEmbedThread> {
+    constructor() {
+        super("BlockEmbedThread", [
+            { no: 1, name: "chat_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+    create(value?: PartialMessage<BlockEmbedThread>): BlockEmbedThread {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.chatId = 0n;
+        if (value !== undefined)
+            reflectionMergePartial<BlockEmbedThread>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: BlockEmbedThread): BlockEmbedThread {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int64 chat_id */ 1:
+                    message.chatId = reader.int64().toBigInt();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: BlockEmbedThread, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int64 chat_id = 1; */
+        if (message.chatId !== 0n)
+            writer.tag(1, WireType.Varint).int64(message.chatId);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message BlockEmbedThread
+ */
+export const BlockEmbedThread = new BlockEmbedThread$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class Message$Type extends MessageType<Message> {
     constructor() {

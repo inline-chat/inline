@@ -655,6 +655,9 @@ message Block {
     BlockTaskSuggestion task_suggestion = 23;
     BlockNextStep next_step = 24;
     BlockPromptSuggestions prompt_suggestions = 25;
+    // A card for another Inline thread. Carries ids only: clients draw the
+    // target's live title and activity from what the viewer can see.
+    BlockEmbed embed = 26;
   }
 }
 
@@ -1157,6 +1160,20 @@ message BlockPromptSuggestion {
   // text. At most 4,000 characters.
   optional string text = 2;
 }
+
+// A card for another place in Inline, made from a thread link on a line of its
+// own. The text range is the link as sent (its title), and the link's THREAD
+// entity stays on it, so older clients show a working link. The block stores
+// no title, members or preview: clients fill those from their own store and
+// access, so a viewer who can't open the target sees only the fallback text.
+message BlockEmbed {
+  BlockText text = 1;
+  oneof target {
+    BlockEmbedThread thread = 2;
+  }
+}
+
+message BlockEmbedThread { int64 chat_id = 1; }
 
 message Message {
   int64 id = 1;

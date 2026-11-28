@@ -5444,6 +5444,16 @@ public nonisolated struct Block: Sendable {
     set {kind = .promptSuggestions(newValue)}
   }
 
+  /// A card for another Inline thread. Carries ids only: clients draw the
+  /// target's live title and activity from what the viewer can see.
+  public var embed: BlockEmbed {
+    get {
+      if case .embed(let v)? = kind {return v}
+      return BlockEmbed()
+    }
+    set {kind = .embed(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Kind: Equatable, Sendable {
@@ -5480,6 +5490,9 @@ public nonisolated struct Block: Sendable {
     case taskSuggestion(BlockTaskSuggestion)
     case nextStep(BlockNextStep)
     case promptSuggestions(BlockPromptSuggestions)
+    /// A card for another Inline thread. Carries ids only: clients draw the
+    /// target's live title and activity from what the viewer can see.
+    case embed(BlockEmbed)
 
   }
 
@@ -7685,6 +7698,59 @@ public nonisolated struct BlockPromptSuggestion: Sendable {
 
   fileprivate var _label: BlockText? = nil
   fileprivate var _text: String? = nil
+}
+
+/// A card for another place in Inline, made from a thread link on a line of its
+/// own. The text range is the link as sent (its title), and the link's THREAD
+/// entity stays on it, so older clients show a working link. The block stores
+/// no title, members or preview: clients fill those from their own store and
+/// access, so a viewer who can't open the target sees only the fallback text.
+public nonisolated struct BlockEmbed: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var text: BlockText {
+    get {_text ?? BlockText()}
+    set {_text = newValue}
+  }
+  /// Returns true if `text` has been explicitly set.
+  public var hasText: Bool {self._text != nil}
+  /// Clears the value of `text`. Subsequent reads from it will return its default value.
+  public mutating func clearText() {self._text = nil}
+
+  public var target: BlockEmbed.OneOf_Target? = nil
+
+  public var thread: BlockEmbedThread {
+    get {
+      if case .thread(let v)? = target {return v}
+      return BlockEmbedThread()
+    }
+    set {target = .thread(newValue)}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum OneOf_Target: Equatable, Sendable {
+    case thread(BlockEmbedThread)
+
+  }
+
+  public init() {}
+
+  fileprivate var _text: BlockText? = nil
+}
+
+public nonisolated struct BlockEmbedThread: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var chatID: Int64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
 }
 
 public nonisolated struct Message: @unchecked Sendable {
@@ -33677,7 +33743,7 @@ nonisolated extension BlockText: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
 
 nonisolated extension Block: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "Block"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}paragraph\0\u{1}heading\0\u{1}code\0\u{1}list\0\u{1}separator\0\u{1}image\0\u{1}album\0\u{1}disclosure\0\u{1}footer\0\u{1}quote\0\u{1}table\0\u{1}math\0\u{1}diff\0\u{1}fields\0\u{1}steps\0\u{1}callout\0\u{1}meter\0\u{1}form\0\u{1}widget\0\u{3}plan_proposal\0\u{1}approval\0\u{1}review\0\u{3}task_suggestion\0\u{3}next_step\0\u{3}prompt_suggestions\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}paragraph\0\u{1}heading\0\u{1}code\0\u{1}list\0\u{1}separator\0\u{1}image\0\u{1}album\0\u{1}disclosure\0\u{1}footer\0\u{1}quote\0\u{1}table\0\u{1}math\0\u{1}diff\0\u{1}fields\0\u{1}steps\0\u{1}callout\0\u{1}meter\0\u{1}form\0\u{1}widget\0\u{3}plan_proposal\0\u{1}approval\0\u{1}review\0\u{3}task_suggestion\0\u{3}next_step\0\u{3}prompt_suggestions\0\u{1}embed\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -34010,6 +34076,19 @@ nonisolated extension Block: SwiftProtobuf.Message, SwiftProtobuf._MessageImplem
           self.kind = .promptSuggestions(v)
         }
       }()
+      case 26: try {
+        var v: BlockEmbed?
+        var hadOneofValue = false
+        if let current = self.kind {
+          hadOneofValue = true
+          if case .embed(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.kind = .embed(v)
+        }
+      }()
       default: break
       }
     }
@@ -34120,6 +34199,10 @@ nonisolated extension Block: SwiftProtobuf.Message, SwiftProtobuf._MessageImplem
     case .promptSuggestions?: try {
       guard case .promptSuggestions(let v)? = self.kind else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 25)
+    }()
+    case .embed?: try {
+      guard case .embed(let v)? = self.kind else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 26)
     }()
     case nil: break
     }
@@ -36319,6 +36402,87 @@ nonisolated extension BlockPromptSuggestion: SwiftProtobuf.Message, SwiftProtobu
   public static func ==(lhs: BlockPromptSuggestion, rhs: BlockPromptSuggestion) -> Bool {
     if lhs._label != rhs._label {return false}
     if lhs._text != rhs._text {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BlockEmbed: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = "BlockEmbed"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}text\0\u{1}thread\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._text) }()
+      case 2: try {
+        var v: BlockEmbedThread?
+        var hadOneofValue = false
+        if let current = self.target {
+          hadOneofValue = true
+          if case .thread(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.target = .thread(v)
+        }
+      }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._text {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    try { if case .thread(let v)? = self.target {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BlockEmbed, rhs: BlockEmbed) -> Bool {
+    if lhs._text != rhs._text {return false}
+    if lhs.target != rhs.target {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BlockEmbedThread: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = "BlockEmbedThread"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularInt64Field(value: &self.chatID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.chatID != 0 {
+      try visitor.visitSingularInt64Field(value: self.chatID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BlockEmbedThread, rhs: BlockEmbedThread) -> Bool {
+    if lhs.chatID != rhs.chatID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
