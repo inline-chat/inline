@@ -44,7 +44,7 @@
 - Send/open-chat and message-list paths are latency-sensitive; validate first-frame and scrolling performance when changing them.
 - Keep message rendering lightweight and pure: prepare required data before constructing rows; do no database/network reads, heavy setup, or menu fetching in view/cell construction.
 - Avoid `.receive(on: DispatchQueue.main)` after a GRDB observation when its initial value is needed for the first render; the hop defers delivery. Keep expensive observation work off the main thread.
-- For new macOS per-message content, use measured manual layout rather than `NSStackView` or auto-layout and such. However, apply geometry to Auto Layout-backed children such as `PlatformPhotoView` through constraints if needed, not direct `frame`/`bounds` changes.
+- For macOS per-message content, use measured manual layout (frames) rather than `NSStackView` or Auto Layout. Message rows are placed by frame; children such as `PlatformPhotoView` fill their bounds by autoresizing on macOS, so size them by frame too. Don't add constraints inside rows.
 - Prefer `.frame(maxWidth: .infinity, alignment: .leading)` over `Spacer()` solely to push one element away from another.
 - In bounded UIKit-hosted SwiftUI, set `hostingController.safeAreaRegions = []` unless the content should inherit the window safe area.
 - Gate Liquid Glass APIs to iOS/macOS 26+, group related effects in `GlassEffectContainer`, and use `.interactive()` only for controls.
