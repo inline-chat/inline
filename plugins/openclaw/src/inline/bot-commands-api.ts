@@ -3,6 +3,8 @@ export type InlineBotCommand = {
   description: string
   sort_order?: number
   sortOrder?: number
+  /** Argument placeholder: `<instruction>` is required, `[name]` is optional. */
+  args_hint?: string
 }
 
 type InlineBotApiResponse<T> = {

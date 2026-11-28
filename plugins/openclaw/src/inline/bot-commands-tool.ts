@@ -46,6 +46,11 @@ const InlineBotCommandsToolParameters = {
             type: "number",
             description: "Optional command ordering hint.",
           },
+          args_hint: {
+            type: "string",
+            description:
+              "Optional argument placeholder shown after the command (max 64). Start with `<` for a required argument (`<instruction>`) so apps insert the command instead of sending it bare; use `[name]` for an optional one.",
+          },
         },
         required: ["command", "description"],
       },
@@ -85,6 +90,7 @@ function normalizeCommands(raw: unknown): InlineBotCommand[] {
     const rawCommand = row.command
     const rawDescription = row.description
     const rawSortOrder = row.sort_order ?? row.sortOrder
+    const rawArgsHint = row.args_hint ?? row.argsHint
 
     if (typeof rawCommand !== "string" || typeof rawDescription !== "string") {
       throw new Error(`inline_bot_commands: commands[${index}] requires string command and description`)
@@ -112,11 +118,20 @@ function normalizeCommands(raw: unknown): InlineBotCommand[] {
     }
     seen.add(command)
 
+    if (rawArgsHint != null && typeof rawArgsHint !== "string") {
+      throw new Error(`inline_bot_commands: commands[${index}].args_hint must be a string`)
+    }
+    const argsHint = (rawArgsHint ?? "").replace(/\s+/g, " ").trim()
+    if (argsHint.length > 64) {
+      throw new Error(`inline_bot_commands: commands[${index}].args_hint must be <= 64 chars`)
+    }
+
     const sortOrder = parseSortOrder(rawSortOrder, index)
     return {
       command,
       description,
       ...(sortOrder !== index ? { sort_order: sortOrder } : {}),
+      ...(argsHint ? { args_hint: argsHint } : {}),
     }
   })
 }

@@ -115,12 +115,35 @@ async function setInlineBotCommandsWithRetry(params: {
   }
 }
 
+const INLINE_COMMAND_ARGS_HINT_LIMIT = 64
+
+type CommandArgsShape = {
+  acceptsArgs?: boolean
+  args?: ReadonlyArray<{ name?: unknown; required?: unknown }>
+}
+
+/**
+ * `<name>` for required arguments and `[name]` for optional ones, so Inline inserts commands that
+ * need input. Only typed arguments count: many specs accept free text they rarely need (`/status`),
+ * and those should keep sending on the first Enter.
+ */
+export function inlineArgsHintForCommandSpec(spec: CommandArgsShape): string | undefined {
+  const args = (spec.args ?? []).filter(
+    (arg): arg is { name: string; required?: unknown } => typeof arg?.name === "string" && arg.name.trim() !== "",
+  )
+  if (args.length === 0) return undefined
+  const hint = args.map((arg) => (arg.required === true ? `<${arg.name.trim()}>` : `[${arg.name.trim()}]`)).join(" ")
+  if (hint.length <= INLINE_COMMAND_ARGS_HINT_LIMIT) return hint
+  return args.some((arg) => arg.required === true) ? "<arguments>" : "[options]"
+}
+
 function appendUniqueCommand(
   out: InlineBotCommand[],
   seen: Set<string>,
   command: string,
   description: string,
   logger?: InlineCommandsSyncLogger,
+  argsHint?: string,
 ): void {
   const normalized = normalizeDynamicCommandName(command)
   if (!INLINE_COMMAND_NAME_RE.test(normalized) || seen.has(normalized)) return
@@ -136,7 +159,7 @@ function appendUniqueCommand(
     )
   }
   seen.add(normalized)
-  out.push({ command: normalized, description: trimmedDescription })
+  out.push({ command: normalized, description: trimmedDescription, ...(argsHint ? { args_hint: argsHint } : {}) })
 }
 
 function prioritizeRequiredInlineCommands(commands: InlineBotCommand[]): InlineBotCommand[] {
@@ -211,11 +234,25 @@ async function buildInlineNativeCommandsForConfig(params: {
 
   const resolved: InlineBotCommand[] = []
   for (const spec of nativeSpecs) {
-    appendUniqueCommand(resolved, seen, spec.name, spec.description, params.logger)
+    appendUniqueCommand(
+      resolved,
+      seen,
+      spec.name,
+      spec.description,
+      params.logger,
+      inlineArgsHintForCommandSpec(spec),
+    )
   }
 
   for (const spec of pluginSpecs) {
-    appendUniqueCommand(resolved, seen, spec.name, spec.description, params.logger)
+    appendUniqueCommand(
+      resolved,
+      seen,
+      spec.name,
+      spec.description,
+      params.logger,
+      inlineArgsHintForCommandSpec(spec as CommandArgsShape),
+    )
   }
 
   return resolved

@@ -69,7 +69,7 @@ describe("inline/bot-commands-tool", () => {
 
     const setResult = await tool?.execute("tool-1", {
       action: "set",
-      commands: [{ command: "weather", description: "Get weather", sort_order: 1 }],
+      commands: [{ command: "weather", description: "Get weather", sort_order: 1, args_hint: " <city> " }],
     })
     expect(setResult).toMatchObject({
       details: {
@@ -87,7 +87,7 @@ describe("inline/bot-commands-tool", () => {
     const setHeaders = setInit?.headers instanceof Headers ? setInit.headers : new Headers(setInit?.headers)
     expect(setHeaders.get("authorization")).toBe("Bearer inline-bot-token")
     expect(JSON.parse(String(setInit?.body))).toEqual({
-      commands: [{ command: "weather", description: "Get weather", sort_order: 1 }],
+      commands: [{ command: "weather", description: "Get weather", sort_order: 1, args_hint: "<city>" }],
     })
 
     const getResult = await tool?.execute("tool-2", { action: "get" })

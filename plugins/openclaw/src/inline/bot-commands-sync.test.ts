@@ -71,13 +71,16 @@ describe("inline/bot-commands-sync", () => {
     expect(setBody.commands).toContainEqual({
       command: "reasoning",
       description: "Toggle reasoning visibility.",
+      args_hint: "[mode]",
     })
+    expect(setBody.commands.find((entry) => entry.command === "help")).not.toHaveProperty("args_hint")
     expect(setBody.commands.find((entry) => entry.command === "subagents")?.description).toMatch(
       /subagent/i,
     )
     expect(setBody.commands).toContainEqual({
       command: "session",
       description: "Manage conversation bindings and session lifecycle settings.",
+      args_hint: "[action] [value]",
     })
   }, 30_000)
 
@@ -668,5 +671,19 @@ describe("inline/bot-commands-sync", () => {
     expect(logger.info).toHaveBeenCalledWith(
       '[inline] bot commands synced for account "default" (80 commands)',
     )
+  })
+  it("derives argument hints from OpenClaw command specs", async () => {
+    const { inlineArgsHintForCommandSpec } = await import("./bot-commands-sync")
+    expect(inlineArgsHintForCommandSpec({ acceptsArgs: false })).toBeUndefined()
+    expect(inlineArgsHintForCommandSpec({ acceptsArgs: true })).toBeUndefined()
+    expect(
+      inlineArgsHintForCommandSpec({
+        acceptsArgs: true,
+        args: [{ name: "prompt", required: true }, { name: "model" }],
+      }),
+    ).toBe("<prompt> [model]")
+    expect(
+      inlineArgsHintForCommandSpec({ acceptsArgs: true, args: [{ name: "x".repeat(70) }] }),
+    ).toBe("[options]")
   })
 })
