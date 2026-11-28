@@ -465,10 +465,8 @@ pub fn availability(capabilities: &[String], version: ClaudeVersion) -> Availabi
         )
         .with_op(OpKind::StopChild, Availability::Supported)
         .with_op(OpKind::Answer, Availability::Supported)
-        .with_op(
-            OpKind::Sample,
-            unavailable("the Claude speak gate is not wired yet"),
-        )
+        // The speak gate's side call: a forked, unsaved one-shot run.
+        .with_op(OpKind::Sample, Availability::Supported)
         .with_op(
             OpKind::McpAuth,
             unavailable("Claude MCP sign-in runs in the terminal (/mcp)"),
@@ -1001,6 +999,90 @@ struct SessionInner {
     /// Shared with the harness: set by a turn that needs sign-in, cleared by
     /// one that completes.
     signed_out: Arc<std::sync::atomic::AtomicBool>,
+    /// What a side call launches: this session's program, environment and
+    /// model.
+    sample: SampleSpec,
+}
+
+/// The launch a side call (`Op::Sample`) reuses.
+struct SampleSpec {
+    program: OsString,
+    env_set: Vec<(OsString, OsString)>,
+    env_remove: Vec<OsString>,
+    model: Option<String>,
+}
+
+/// How long the speak gate's side call may take.
+const SAMPLE_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Runs `prompt` against the session as it stands, the way Codex's
+/// `thread/sample` does: `claude -p` resumes a fork of it that is never
+/// saved, with no tools and no MCP servers, so it leaves no trace. The prompt
+/// goes on stdin (`--tools` takes several values and would swallow it).
+async fn sample(inner: &SessionInner, prompt: &str) -> Result<OpOutcome, OpError> {
+    use tokio::io::AsyncWriteExt as _;
+    let spec = &inner.sample;
+    let mut command = tokio::process::Command::new(&spec.program);
+    command
+        .args([
+            "-p",
+            "--resume",
+            inner.session_id.as_str(),
+            "--fork-session",
+            "--no-session-persistence",
+            "--output-format",
+            "json",
+            "--strict-mcp-config",
+            "--tools",
+            "",
+        ])
+        .current_dir(&inner.cwd)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(model) = &spec.model {
+        command.args(["--model", model]);
+    }
+    for name in &spec.env_remove {
+        command.env_remove(name);
+    }
+    for (name, value) in &spec.env_set {
+        command.env(name, value);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| OpError::Rejected(format!("could not start the side call: {error}")))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(prompt.as_bytes())
+            .await
+            .map_err(|error| OpError::Rejected(format!("side call input: {error}")))?;
+    }
+    let output = tokio::time::timeout(SAMPLE_TIMEOUT, child.wait_with_output())
+        .await
+        .map_err(|_| OpError::Rejected("the side call timed out".to_owned()))?
+        .map_err(|error| OpError::Rejected(format!("side call: {error}")))?;
+    sampled(&output.stdout, &output.stderr)
+}
+
+/// The text of a `claude -p --output-format json` result.
+fn sampled(stdout: &[u8], stderr: &[u8]) -> Result<OpOutcome, OpError> {
+    let result: Value = serde_json::from_slice(stdout).map_err(|_| {
+        OpError::Rejected(format!(
+            "the side call failed: {}",
+            String::from_utf8_lossy(stderr).trim()
+        ))
+    })?;
+    let text = result
+        .get("result")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if result.get("is_error").and_then(Value::as_bool) == Some(true) {
+        return Err(OpError::Rejected(format!("the side call failed: {text}")));
+    }
+    Ok(OpOutcome::Sampled { text })
 }
 
 impl SessionInner {
@@ -1153,6 +1235,15 @@ impl ClaudeSession {
             detaching: std::sync::atomic::AtomicBool::new(false),
             version,
             signed_out,
+            sample: {
+                let spec = options.command();
+                SampleSpec {
+                    program: spec.program,
+                    env_set: spec.env_set,
+                    env_remove: spec.env_remove,
+                    model: options.model.clone(),
+                }
+            },
         });
         *slot.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(Arc::downgrade(&inner));
         let pump = Arc::downgrade(&inner);
@@ -1580,6 +1671,13 @@ impl Session for ClaudeSession {
                     });
                     return Ok(OpOutcome::Accepted { native });
                 }
+                // As Codex: a side call reads finished turns only.
+                Op::Sample { prompt } => {
+                    if self.inner.mapper().turn().is_some() {
+                        return Err(OpError::Rejected("a turn is running".to_owned()));
+                    }
+                    return sample(&self.inner, prompt).await;
+                }
                 Op::Interrupt { .. } => {
                     let changed = self
                         .inner
@@ -1760,5 +1858,36 @@ mod launch_tests {
             .cli_arguments();
         assert!(!args.contains(&"--chrome".to_owned()));
         assert!(!args.iter().any(|arg| arg.starts_with("--mcp-config")));
+    }
+}
+
+#[cfg(test)]
+mod sample_tests {
+    use super::*;
+
+    #[test]
+    fn a_side_call_returns_its_result_text_or_why_it_failed() {
+        let ok = br#"{"type":"result","subtype":"success","is_error":false,"result":"{\"speak\": false}"}"#;
+        assert_eq!(
+            sampled(ok, b"").unwrap(),
+            OpOutcome::Sampled {
+                text: "{\"speak\": false}".to_owned()
+            }
+        );
+        let refused = br#"{"type":"result","is_error":true,"result":"No conversation found"}"#;
+        assert!(matches!(
+            sampled(refused, b""),
+            Err(OpError::Rejected(reason)) if reason.contains("No conversation found")
+        ));
+        assert!(matches!(
+            sampled(b"", b"Invalid API key"),
+            Err(OpError::Rejected(reason)) if reason.contains("Invalid API key")
+        ));
+    }
+
+    #[test]
+    fn claude_offers_the_speak_gate_side_call() {
+        let matrix = availability(&[], CORE_FLOOR);
+        assert!(matrix.op(OpKind::Sample).is_supported());
     }
 }
