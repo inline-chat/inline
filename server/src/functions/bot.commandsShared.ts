@@ -4,6 +4,7 @@ import { userNotDeleted, users, type DbUser } from "@in/server/db/schema/users"
 import { and, eq } from "drizzle-orm"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import type { BotCommand } from "@inline-chat/protocol/core"
+import { normalizeBotCommandArgsHint, type NormalizedBotCommand } from "@in/server/db/models/botCommands"
 
 const BOT_COMMAND_RE = /^[a-z0-9_]+$/
 const BOT_COMMAND_LIMIT = 100
@@ -27,9 +28,7 @@ export async function getOwnedBotOrThrow(botUserId: number, currentUserId: numbe
   return bot
 }
 
-export function normalizeProtocolBotCommands(
-  commands: BotCommand[] | undefined,
-): Array<{ command: string; description: string; sortOrder: number }> {
+export function normalizeProtocolBotCommands(commands: BotCommand[] | undefined): NormalizedBotCommand[] {
   if (!commands) {
     return []
   }
@@ -43,6 +42,7 @@ export function normalizeProtocolBotCommands(
   return commands.map((command, index) => {
     const normalizedCommand = command.command.trim()
     const normalizedDescription = command.description.trim()
+    const argsHint = normalizeBotCommandArgsHint(command.argsHint)
 
     if (
       normalizedCommand.length < 1 ||
@@ -50,6 +50,7 @@ export function normalizeProtocolBotCommands(
       !BOT_COMMAND_RE.test(normalizedCommand) ||
       normalizedDescription.length < 1 ||
       normalizedDescription.length > 256 ||
+      argsHint === undefined ||
       seenCommands.has(normalizedCommand)
     ) {
       throw RealtimeRpcError.BadRequest()
@@ -61,6 +62,7 @@ export function normalizeProtocolBotCommands(
       command: normalizedCommand,
       description: normalizedDescription,
       sortOrder: command.sortOrder ?? index,
+      argsHint,
     }
   })
 }
@@ -69,10 +71,12 @@ export function toProtocolBotCommand(input: {
   command: string
   description: string
   sortOrder?: number | null
+  argsHint?: string | null
 }): BotCommand {
   return {
     command: input.command,
     description: input.description,
     sortOrder: input.sortOrder ?? undefined,
+    argsHint: input.argsHint ?? undefined,
   }
 }

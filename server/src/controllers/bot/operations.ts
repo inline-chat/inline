@@ -74,7 +74,11 @@ import {
 } from "@inline-chat/protocol/core"
 import { db } from "@in/server/db"
 import { ChatModel } from "@in/server/db/models/chats"
-import { BotCommandsModel } from "@in/server/db/models/botCommands"
+import {
+  BotCommandsModel,
+  normalizeBotCommandArgsHint,
+  type NormalizedBotCommand,
+} from "@in/server/db/models/botCommands"
 import { BotSkillsModel } from "@in/server/db/models/botSkills"
 import { MembersModel } from "@in/server/db/models/members"
 import { MessageModel, type DbFullMessage } from "@in/server/db/models/messages"
@@ -211,10 +215,12 @@ const toBotCommand = (row: {
   readonly command: string
   readonly description: string
   readonly sortOrder?: number | null | undefined
+  readonly argsHint?: string | null | undefined
 }): BotCommand => ({
   command: row.command,
   description: row.description,
   sort_order: row.sortOrder ?? undefined,
+  args_hint: row.argsHint ?? undefined,
 })
 
 const toBotSkill = (row: {
@@ -332,13 +338,7 @@ const normalizeInputId = (
   return Number.isSafeInteger(parsed) ? parsed : undefined
 }
 
-const normalizeBotCommandsInput = (
-  value: unknown,
-): Array<{
-  command: string
-  description: string
-  sortOrder: number
-}> => {
+const normalizeBotCommandsInput = (value: unknown): NormalizedBotCommand[] => {
   const parsed = parseMaybeJsonValue(value)
   if (
     !Array.isArray(parsed) ||
@@ -356,7 +356,9 @@ const normalizeBotCommandsInput = (
     const rawCommand = item["command"]
     const rawDescription = item["description"]
     const rawSortOrder = item["sort_order"]
+    const argsHint = normalizeBotCommandArgsHint(item["args_hint"])
     if (
+      argsHint === undefined ||
       typeof rawCommand !== "string" ||
       typeof rawDescription !== "string"
     ) {
@@ -396,7 +398,7 @@ const normalizeBotCommandsInput = (
       sortOrder = parsedSortOrder
     }
 
-    return { command, description, sortOrder }
+    return { command, description, sortOrder, argsHint }
   })
 }
 

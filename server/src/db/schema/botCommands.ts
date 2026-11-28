@@ -13,6 +13,8 @@ export const botCommands = pgTable(
 
     command: varchar("command", { length: 32 }).notNull(),
     description: varchar("description", { length: 256 }).notNull(),
+    /** Argument placeholder such as `<instruction>` (required) or `[name]` (optional). */
+    argsHint: varchar("args_hint", { length: 64 }),
     sortOrder: integer("sort_order").notNull().default(0),
 
     createdAt: timestamp("created_at", { mode: "date", precision: 3 }).defaultNow().notNull(),

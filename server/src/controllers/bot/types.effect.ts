@@ -238,6 +238,12 @@ export const BotCommand = Schema.Struct({
     description:
       "Optional order in the command menu. Lower values appear first.",
   }),
+  args_hint: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(64)).annotate({
+      description:
+        "Argument placeholder shown after the command, up to 64 characters. Start it with `<` (`<instruction>`) for a required argument: apps then insert the command instead of sending it bare. Use `[name]` for an optional one. Omit it for commands without arguments.",
+    }),
+  ),
 }).annotate({
   identifier: "BotCommand",
   description: "A command advertised by the bot.",

@@ -2,6 +2,28 @@ import { db } from "@in/server/db"
 import { botCommands, type DbBotCommand } from "@in/server/db/schema"
 import { and, asc, eq, inArray } from "drizzle-orm"
 
+export const BOT_COMMAND_ARGS_HINT_LIMIT = 64
+
+export type NormalizedBotCommand = {
+  command: string
+  description: string
+  sortOrder: number
+  argsHint: string | null
+}
+
+/**
+ * Trims an argument placeholder and folds inner whitespace. Empty means the command takes no
+ * arguments. Returns `undefined` when the hint isn't a string or is too long, so each API can
+ * report its own bad-request error.
+ */
+export function normalizeBotCommandArgsHint(value: unknown): string | null | undefined {
+  if (value === undefined || value === null) return null
+  if (typeof value !== "string") return undefined
+  const hint = value.replace(/\s+/g, " ").trim()
+  if (hint.length === 0) return null
+  return hint.length > BOT_COMMAND_ARGS_HINT_LIMIT ? undefined : hint
+}
+
 export const BotCommandsModel = {
   async getForBotUserId(botUserId: number): Promise<DbBotCommand[]> {
     return db
@@ -38,7 +60,7 @@ export const BotCommandsModel = {
 
   async replaceForBotUserId(
     botUserId: number,
-    commands: Array<{ command: string; description: string; sortOrder: number }>,
+    commands: NormalizedBotCommand[],
   ): Promise<DbBotCommand[]> {
     return db.transaction(async (tx) => {
       await tx.delete(botCommands).where(eq(botCommands.botUserId, botUserId))
@@ -55,6 +77,7 @@ export const BotCommandsModel = {
             botUserId,
             command: command.command,
             description: command.description,
+            argsHint: command.argsHint,
             sortOrder: command.sortOrder,
             createdAt: now,
             updatedAt: now,

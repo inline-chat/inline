@@ -691,6 +691,7 @@ describe("Effect Bot routes", () => {
               command: " deploy ",
               description: " Deploy the latest build ",
               sort_order: "10",
+              args_hint: "<environment>",
             },
           ],
         }),
@@ -734,6 +735,7 @@ describe("Effect Bot routes", () => {
             command: "deploy",
             description: "Deploy the latest build",
             sort_order: 10,
+            args_hint: "<environment>",
           },
         ],
       })

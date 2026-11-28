@@ -55,6 +55,41 @@ describe("bot commands", () => {
     expect(getResult.commands.map((command) => command.sortOrder)).toEqual([10, 20])
   })
 
+  test("argument hints round-trip, fold whitespace, and clear when blank", async () => {
+    const created = await createBot({ name: "Hint Commands Bot", username: "hintcommandstestbot" }, creatorContext)
+    const botUserId = created.bot?.id ?? 0n
+
+    const setResult = await setBotCommands(
+      {
+        botUserId,
+        commands: [
+          { command: "queue", description: "Queue work", argsHint: "  <instruction>\n " },
+          { command: "model", description: "Choose the model", argsHint: "[name]" },
+          { command: "status", description: "Show status", argsHint: "   " },
+        ],
+      },
+      creatorContext,
+    )
+    expect(setResult.commands.map((command) => command.argsHint)).toEqual(["<instruction>", "[name]", undefined])
+
+    const getResult = await getBotCommands({ botUserId }, creatorContext)
+    expect(getResult.commands.map((command) => command.argsHint)).toEqual(["<instruction>", "[name]", undefined])
+  })
+
+  test("setBotCommands rejects argument hints over 64 characters", async () => {
+    const created = await createBot({ name: "Long Hint Bot", username: "longhintcommandstestbot" }, creatorContext)
+
+    await expect(
+      setBotCommands(
+        {
+          botUserId: created.bot?.id ?? 0n,
+          commands: [{ command: "queue", description: "Queue work", argsHint: `<${"x".repeat(64)}>` }],
+        },
+        creatorContext,
+      ),
+    ).rejects.toThrow()
+  })
+
   test("setBotCommands rejects non-owner", async () => {
     const created = await createBot({ name: "Private Commands Bot", username: "privatecommandstestbot" }, creatorContext)
 
