@@ -201,7 +201,7 @@ export class InlineUploadAdmissionCapacityError extends Error {}
 export class InlineUploadAdmissionOwnerInvalidError extends Error {}
 export class InlineUploadStorageConflictError extends Error {}
 
-type InlineUploadPublicationFile = {
+export type InlineUploadPublicationFile = {
   record: {
     fileUniqueId: string
     userId: number
@@ -232,6 +232,8 @@ export type InlineUploadPublication = {
       stripped: Buffer | null
       strippedIv: Buffer | null
       strippedTag: Buffer | null
+      /** Smaller versions the server made, each its own stored file. */
+      sizes?: InlineUploadPublicationPhotoSize[]
     }
     | {
       kind: "video"
@@ -256,6 +258,15 @@ export type InlineUploadPublication = {
     }
 }
 
+export type InlineUploadPublicationPhotoSize = {
+  type: "c" | "d" | "e"
+  width: number
+  height: number
+  file: InlineUploadPublicationFile
+  /** Range hashes of the stored bytes, when the write recorded them. */
+  partHashes?: Buffer
+}
+
 export const inlineUploadFileUniqueId = (
   upload: { uploadId: Uint8Array; kind: string },
 ): string => {
@@ -273,6 +284,24 @@ export const inlineUploadFileUniqueId = (
     .digest("base64url")
     .slice(0, 21)
   return `IN${typePrefix}${digest}`
+}
+
+/**
+ * The file identity of a size the server makes from an uploaded photo. Like the photo's own,
+ * it follows from the upload, so a retried publication writes and records the same file.
+ */
+export const inlineUploadPhotoSizeFileUniqueId = (
+  upload: { uploadId: Uint8Array },
+  type: InlineUploadPublicationPhotoSize["type"],
+): string => {
+  const digest = createHash("sha256")
+    .update("photo-size:")
+    .update(type)
+    .update(":")
+    .update(upload.uploadId)
+    .digest("base64url")
+    .slice(0, 21)
+  return `INP${digest}`
 }
 
 export const inlineUploadPublicationPath = (fileUniqueId: string): string =>
@@ -1199,6 +1228,33 @@ export class InlineUploadRepository {
               width: publication.media.width,
               height: publication.media.height,
             })
+            for (const size of publication.media.sizes ?? []) {
+              if (size.file.record.userId !== upload.userId || size.file.record.fileType !== "photo" ||
+                  size.file.path !== inlineUploadPublicationPath(size.file.record.fileUniqueId)) {
+                throw new InlineUploadPublicationConflictError()
+              }
+              const [insertedSizeFile] = await tx.insert(files)
+                .values(size.file.record)
+                .onConflictDoNothing({ target: files.fileUniqueId })
+                .returning()
+              const sizeFile = insertedSizeFile ?? (await tx.select().from(files)
+                .where(eq(files.fileUniqueId, size.file.record.fileUniqueId))
+                .for("update")
+                .limit(1))[0]
+              if (!sizeFile) throw new InlineUploadPublicationConflictError()
+              assertPublicationFileMatches(sizeFile, size.file)
+              if (size.partHashes) {
+                await tx.insert(filePartHashes).values({ fileId: sizeFile.id, hashes: size.partHashes })
+                  .onConflictDoNothing({ target: filePartHashes.fileId })
+              }
+              await tx.insert(photoSizes).values({
+                fileId: sizeFile.id,
+                photoId: photo.id,
+                size: size.type,
+                width: size.width,
+                height: size.height,
+              })
+            }
             mediaId = photo.id
           }
           break

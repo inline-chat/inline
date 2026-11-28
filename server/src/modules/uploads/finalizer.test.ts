@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto"
 import sharp from "sharp"
 import { describe, expect, test } from "bun:test"
-import type {
-  InlineUploadPartRecord,
-  InlineUploadRecord,
+import {
+  inlineUploadFileUniqueId,
+  inlineUploadPhotoSizeFileUniqueId,
+  inlineUploadPublicationPath,
+  type InlineUploadPartRecord,
+  type InlineUploadRecord,
 } from "@in/server/db/models/inlineUploads"
 import { UploadIntegrityError, UploadMediaFinalizer } from "./finalizer"
 import type { UploadPartStore } from "./partStore"
@@ -321,5 +324,120 @@ describe("native upload finalizer integrity", () => {
     expect(stored).toHaveLength(0)
     expect(publication.file.record.fileSize).toBe(jpeg.length)
     expect(publication.media).toMatchObject({ kind: "photo", width: 80, height: 120, format: "jpeg" })
+  })
+
+  describe("photo sizes", () => {
+    const cameraPhoto = async () => {
+      const jpeg = Uint8Array.from(await sharp({
+        create: { width: 1600, height: 1200, channels: 3, background: { r: 10, g: 20, b: 30 } },
+      }).jpeg().toBuffer())
+      return {
+        jpeg,
+        upload: {
+          ...upload, id: 41, uploadId: Buffer.alloc(16, 3), kind: "photo", fileName: "camera.jpg",
+          mimeType: "image/jpeg", byteCount: BigInt(jpeg.length), sha256: createHash("sha256").update(jpeg).digest(),
+          resultFileUniqueId: null,
+        } as unknown as InlineUploadRecord,
+      }
+    }
+    const recordingStore = () => {
+      const paths: string[] = []
+      const store = async (...args: Parameters<typeof prepareFileObjectRecord>) => {
+        paths.push(args[4]!.path)
+        return prepareFileObjectRecord(...args)
+      }
+      return {
+        paths,
+        store: async (file: File, fileType: Parameters<typeof prepareFileObjectRecord>[1],
+          metadata: Parameters<typeof prepareFileObjectRecord>[2], context: { userId: number },
+          identity?: Parameters<typeof prepareFileObjectRecord>[4]) =>
+          store(file.size, fileType, metadata, context, identity),
+      }
+    }
+
+    test("a published photo carries its sizes, each stored under the upload's own identity", async () => {
+      const { jpeg, upload: photo } = await cameraPhoto()
+      const { paths, store } = recordingStore()
+      const finalizer = new UploadMediaFinalizer(unusedStore, async () => {}, store)
+      const publication = await finalizer.prepareBufferedPublication({
+        upload: photo, frames: [jpeg], assertOwnership: async () => {},
+      })
+      if (publication.media.kind !== "photo") throw new Error("expected a photo")
+      const sizes = publication.media.sizes ?? []
+      expect(sizes.map((size) => [size.type, size.width, size.height])).toEqual([
+        ["e", 1280, 960], ["d", 800, 600], ["c", 320, 240],
+      ])
+      for (const size of sizes) {
+        const id = inlineUploadPhotoSizeFileUniqueId(photo, size.type)
+        expect(id).toMatch(/^INP[A-Za-z0-9_-]{21}$/)
+        expect(size.file.record).toMatchObject({ fileUniqueId: id, userId: 7, fileType: "photo", mimeType: "image/jpeg" })
+        expect(size.file.path).toBe(inlineUploadPublicationPath(id))
+      }
+      // The original was stored by the worker; only the three sizes were written here.
+      expect(paths.sort()).toEqual(sizes.map((size) => size.file.path).sort())
+      expect(new Set([inlineUploadFileUniqueId(photo), ...sizes.map((size) => size.file.record.fileUniqueId)]).size).toBe(4)
+    })
+
+    test("a photo whose sizes fail still publishes with its full size", async () => {
+      const { jpeg, upload: photo } = await cameraPhoto()
+      const finalizer = new UploadMediaFinalizer(unusedStore, async () => {}, async () => {
+        throw new Error("storage down")
+      })
+      const publication = await finalizer.prepareBufferedPublication({
+        upload: photo, frames: [jpeg], assertOwnership: async () => {},
+      })
+      expect(publication.media).toMatchObject({ kind: "photo", width: 1600, height: 1200, sizes: [] })
+    })
+
+    test("sizes that stored publish even when another size failed", async () => {
+      const { jpeg, upload: photo } = await cameraPhoto()
+      const finalizer = new UploadMediaFinalizer(unusedStore, async () => {}, async (...args) => {
+        if (args[4]!.fileUniqueId === inlineUploadPhotoSizeFileUniqueId(photo, "d")) throw new Error("storage blip")
+        return prepareFileObjectRecord(args[0].size, args[1], args[2], args[3], args[4])
+      })
+      const publication = await finalizer.prepareBufferedPublication({
+        upload: photo, frames: [jpeg], assertOwnership: async () => {},
+      })
+      expect(publication.media.kind === "photo" && publication.media.sizes?.map((size) => size.type)).toEqual(["e", "c"])
+    })
+
+    test("sizes made before the finish are used, not made again", async () => {
+      const { jpeg, upload: photo } = await cameraPhoto()
+      const { paths, store } = recordingStore()
+      let renders = 0
+      const finalizer = new UploadMediaFinalizer(unusedStore, async () => {}, store, async (bytes) => {
+        renders += 1
+        const { renderPhotoSizes } = await import("@in/server/modules/files/photoSizes")
+        return renderPhotoSizes(bytes)
+      })
+      finalizer.warmPhotoSizes(photo, jpeg)
+      finalizer.warmPhotoSizes(photo, jpeg)
+      const publication = await finalizer.prepareBufferedPublication({
+        upload: photo, frames: [jpeg], assertOwnership: async () => {},
+      })
+      expect(renders).toBe(1)
+      expect(paths).toHaveLength(3)
+      expect(publication.media.kind === "photo" && publication.media.sizes?.length).toBe(3)
+    })
+
+    test("discarding a photo removes its sizes after any early write lands", async () => {
+      const { jpeg, upload } = await cameraPhoto()
+      const photo = { ...upload, resultFileUniqueId: inlineUploadFileUniqueId(upload) } as InlineUploadRecord
+      const events: string[] = []
+      const finalizer = new UploadMediaFinalizer(unusedStore, async (key) => { events.push(`remove ${key}`) },
+        async (...args) => {
+          await new Promise((resolve) => setTimeout(resolve, 20))
+          events.push(`store ${args[4]!.path}`)
+          return prepareFileObjectRecord(args[0].size, args[1], args[2], args[3], args[4])
+        })
+      finalizer.warmPhotoSizes(photo, jpeg)
+      await finalizer.discardPublication(photo)
+      const removed = events.filter((event) => event.startsWith("remove")).map((event) => event.slice(7))
+      expect(removed.sort()).toEqual([photo.resultFileUniqueId!, ...["c", "d", "e"].map((type) =>
+        inlineUploadPhotoSizeFileUniqueId(photo, type as "c"))]
+        .map((id) => `files/${inlineUploadPublicationPath(id)}`).sort())
+      expect(events.findIndex((event) => event.startsWith("remove")))
+        .toBeGreaterThan(events.findLastIndex((event) => event.startsWith("store")))
+    })
   })
 })

@@ -434,6 +434,7 @@ export class NativeUploadWorker {
         contentType: upload.mimeType,
         signal,
       })
+      this.finalizer.warmPhotoSizes?.(upload, bytes)
       return true
     } catch (error) {
       if (!signal?.aborted) log.warn("Native upload early store failed", { error, uploadDbId: upload.id })
@@ -1175,6 +1176,8 @@ export class NativeUploadWorker {
       })
       if (recorded === "stale") throw new UploadOwnershipLostError()
       if (!retain) this.#blockBuffer.release(upload.id, block.first, block.count)
+      // Every byte of the photo is here before its finish: its smaller sizes start now.
+      if (known) this.finalizer.warmPhotoSizes?.(upload, bytes)
       return work
     }
     const storageUploadId = await this.#storageSession(work, signal, lockToken)

@@ -12,6 +12,7 @@ import {
   InlineUploadPublicationConflictError,
   InlineUploadRepository,
   inlineUploadFileUniqueId,
+  inlineUploadPhotoSizeFileUniqueId,
   inlineUploadPublicationPath,
   type InlineUploadPublication,
   type InlineUploadRecord,
@@ -20,12 +21,16 @@ import {
   documents,
   files,
   inlineUploads,
+  messages,
   photoSizes,
   videos,
   voices,
 } from "@in/server/db/schema"
 import { encrypt } from "@in/server/modules/encryption/encryption"
 import { makeAuthorizationKeyCipher } from "@in/server/modules/inlineProtocol/keyCipher"
+import { FileModel } from "@in/server/db/models/files"
+import { resolveDownloadFile } from "@in/server/modules/files/downloadAccess"
+import { encodePhoto } from "@in/server/realtime/encoders/encodePhoto"
 
 setDefaultTimeout(60_000)
 
@@ -447,6 +452,85 @@ describe("native upload repository", () => {
             : await db.select().from(voices).where(eq(voices.fileId, storedFile.id))
       expect(mediaRows).toHaveLength(1)
     }
+  })
+
+  test("publishes a photo's sizes as their own files, listed with the photo and readable through its message", async () => {
+    const user = await testUtils.createUser("native-upload-photo-sizes@example.com")
+    const recipient = await testUtils.createUser("native-upload-photo-sizes-recipient@example.com")
+    const stranger = await testUtils.createUser("native-upload-photo-sizes-stranger@example.com")
+    const account = await testUtils.createSessionForUser(user.id)
+    const owner = { userId: user.id, accountSessionId: account.session.id }
+    const repository = new InlineUploadRepository()
+    const bytes = new Uint8Array([7, 8, 9])
+    const created = await repository.create(owner, {
+      clientUploadId: new Uint8Array(16).fill(0x61),
+      fileName: "camera.jpg",
+      mimeType: "image/jpeg",
+      byteCount: BigInt(bytes.length),
+      sha256: createHash("sha256").update(bytes).digest(),
+      kind: "photo",
+    })
+    await repository.acceptPartFast({
+      uploadId: created.upload.uploadId, owner, uploadDbId: created.upload.id,
+      partIndex: 0, ...partIntegrity(bytes), objectKey: "photo-sizes-part",
+    })
+    expect((await repository.requestFinish(created.upload.uploadId, owner)).kind).toBe("queued")
+    const claim = await repository.claimProcessing(created.upload.id)
+    if (!claim) throw new Error("Expected an upload finalization claim")
+    const base = publicationFor(claim.upload)
+    if (base.media.kind !== "photo") throw new Error("Expected a photo publication")
+    const sizeFile = (type: "c" | "e", width: number, height: number) => {
+      const fileUniqueId = inlineUploadPhotoSizeFileUniqueId(claim.upload, type)
+      const path = inlineUploadPublicationPath(fileUniqueId)
+      const encryptedPath = encrypt(path)
+      const encryptedName = encrypt(`camera-${type}.jpg`)
+      return {
+        type, width, height,
+        partHashes: Buffer.alloc(32, type.charCodeAt(0)),
+        file: {
+          record: {
+            fileUniqueId, userId: user.id,
+            pathEncrypted: encryptedPath.encrypted, pathIv: encryptedPath.iv, pathTag: encryptedPath.authTag,
+            nameEncrypted: encryptedName.encrypted, nameIv: encryptedName.iv, nameTag: encryptedName.authTag,
+            fileType: "photo" as const, fileSize: width, width, height, mimeType: "image/jpeg",
+          },
+          path,
+          fileName: `camera-${type}.jpg`,
+        },
+      }
+    }
+    const result = await repository.publishComplete({
+      uploadDbId: claim.upload.id,
+      lockToken: claim.lockToken,
+      publication: {
+        ...base,
+        media: { ...base.media, width: 1600, height: 1200, sizes: [sizeFile("e", 1280, 960), sizeFile("c", 320, 240)] },
+      },
+    })
+    if (!result) throw new Error("Expected the photo to publish")
+
+    const photo = await FileModel.getPhotoById(BigInt(result.mediaId))
+    if (!photo) throw new Error("Expected the published photo")
+    const encoded = encodePhoto({ photo })
+    // The photo keeps the full size's identity; each size carries its own.
+    expect(encoded.fileUniqueId).toBe(result.fileUniqueId)
+    expect(encoded.sizes.map((size) => [size.type, size.w, size.h, size.fileUniqueId]).sort()).toEqual([
+      ["c", 320, 240, inlineUploadPhotoSizeFileUniqueId(claim.upload, "c")],
+      ["e", 1280, 960, inlineUploadPhotoSizeFileUniqueId(claim.upload, "e")],
+      // Sizes report their file's dimensions; this fixture's full file records none.
+      ["f", 0, 0, result.fileUniqueId],
+    ])
+
+    const chat = await testUtils.createChat(null, "Photo sizes", "thread", false, user.id)
+    await testUtils.addParticipant(chat!.id, recipient.id)
+    await db.insert(messages).values({
+      messageId: 1, chatId: chat!.id, fromId: user.id, photoId: result.mediaId, date: new Date(),
+    })
+    const small = inlineUploadPhotoSizeFileUniqueId(claim.upload, "c")
+    const location = { chatId: BigInt(chat!.id), messageId: 1n }
+    expect((await resolveDownloadFile(small, recipient.id, location))?.fileUniqueId).toBe(small)
+    expect(await resolveDownloadFile(small, stranger.id, location)).toBeUndefined()
+    expect(await resolveDownloadFile(small, recipient.id)).toBeUndefined()
   })
 
   test("cancel is idempotent and terminal", async () => {

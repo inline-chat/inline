@@ -7,8 +7,10 @@ import { getR2 } from "@in/server/libs/r2"
 import { FileModel } from "@in/server/db/models/files"
 import {
   inlineUploadFileUniqueId,
+  inlineUploadPhotoSizeFileUniqueId,
   inlineUploadPublicationPath,
   type InlineUploadPublication,
+  type InlineUploadPublicationPhotoSize,
   type InlineUploadPartRecord,
   type InlineUploadRecord,
 } from "@in/server/db/models/inlineUploads"
@@ -22,6 +24,7 @@ import {
 } from "@in/server/modules/files/metadata"
 import { FILES_PATH_PREFIX } from "@in/server/modules/files/path"
 import { generateStrippedThumbnail } from "@in/server/modules/files/strippedThumbnail"
+import { DERIVED_PHOTO_SIZES, renderPhotoSizes } from "@in/server/modules/files/photoSizes"
 import { FileTypes } from "@in/server/modules/files/types"
 import { FileByteLengthError } from "@in/server/modules/files/readFileBytes"
 import { encodeDocument } from "@in/server/realtime/encoders/encodeDocument"
@@ -33,6 +36,9 @@ import type { UploadPartStore } from "./partStore"
 
 const log = new Log("modules/uploads/finalizer")
 const PART_READ_CONCURRENCY = 4
+/** A warmed photo's sizes wait this long for its finish. */
+const PHOTO_SIZES_WARM_TTL_MS = 10 * 60_000
+const PHOTO_SIZES_WARM_LIMIT = 256
 
 // Keep a rolling, ordered window instead of waiting for an entire batch's
 // slowest read before scheduling more work. All failures are observed and
@@ -100,6 +106,11 @@ export interface MediaUploadFinalizer {
     signal?: AbortSignal
   }): Promise<InlineUploadPublication>
   discardPublication(upload: InlineUploadRecord): Promise<void>
+  /**
+   * Starts making a photo's smaller sizes from bytes held before its finish, so publication
+   * finds them ready. Never throws; publication makes them itself when this didn't finish.
+   */
+  warmPhotoSizes?(upload: InlineUploadRecord, bytes: Uint8Array): void
   project(
     kind: InlineUploadRecord["kind"],
     fileUniqueId: string,
@@ -144,7 +155,94 @@ export class UploadMediaFinalizer implements MediaUploadFinalizer {
       await r2.file(key).delete()
     },
     private readonly storeFileObject: typeof uploadFileObject = uploadFileObject,
+    private readonly renderSizes: typeof renderPhotoSizes = renderPhotoSizes,
   ) {}
+
+  readonly #warmSizes = new Map<string, {
+    promise: Promise<InlineUploadPublicationPhotoSize[] | undefined>
+    expiresAt: number
+  }>()
+
+  warmPhotoSizes(upload: InlineUploadRecord, bytes: Uint8Array): void {
+    if (upload.kind !== "photo" || (upload.mimeType !== "image/jpeg" && upload.mimeType !== "image/png")) return
+    const key = upload.resultFileUniqueId ?? inlineUploadFileUniqueId(upload)
+    const now = Date.now()
+    for (const [entryKey, entry] of this.#warmSizes) {
+      if (entry.expiresAt <= now) this.#warmSizes.delete(entryKey)
+    }
+    if (this.#warmSizes.has(key) || this.#warmSizes.size >= PHOTO_SIZES_WARM_LIMIT) return
+    const promise = this.#storePhotoSizes(bytes, upload).catch((error: unknown) => {
+      log.warn("Native upload photo sizes could not be made early", { error, uploadDbId: upload.id })
+      return undefined
+    })
+    this.#warmSizes.set(key, { promise, expiresAt: now + PHOTO_SIZES_WARM_TTL_MS })
+  }
+
+  /** Sizes for a photo being published: the warmed ones when ready, else made now. Never throws. */
+  async #photoSizesFor(
+    file: File,
+    upload: InlineUploadRecord,
+    signal?: AbortSignal,
+  ): Promise<InlineUploadPublicationPhotoSize[]> {
+    const key = upload.resultFileUniqueId ?? inlineUploadFileUniqueId(upload)
+    const warmed = this.#warmSizes.get(key)
+    this.#warmSizes.delete(key)
+    if (warmed && warmed.expiresAt > Date.now()) {
+      const sizes = await warmed.promise
+      if (sizes) return sizes
+    }
+    try {
+      return await this.#storePhotoSizes(new Uint8Array(await file.arrayBuffer()), upload, signal)
+    } catch (error) {
+      // The photo publishes with its full size alone; viewers load that, as before.
+      if (!signal?.aborted) log.warn("Native upload photo sizes failed", { error, uploadDbId: upload.id })
+      return []
+    }
+  }
+
+  async #storePhotoSizes(
+    bytes: Uint8Array,
+    upload: InlineUploadRecord,
+    signal?: AbortSignal,
+  ): Promise<InlineUploadPublicationPhotoSize[]> {
+    const rendered = await this.renderSizes(bytes)
+    throwIfAborted(signal)
+    const stem = (upload.fileName.replace(/\.[^.]*$/, "") || "photo")
+    const stored = await Promise.allSettled(rendered.map(async (size) => {
+      const extension = size.mimeType === "image/png" ? "png" : "jpg"
+      const fileUniqueId = inlineUploadPhotoSizeFileUniqueId(upload, size.type)
+      const path = inlineUploadPublicationPath(fileUniqueId)
+      const metadata = {
+        width: size.width,
+        height: size.height,
+        extension,
+        mimeType: size.mimeType,
+        fileName: `${stem}-${size.type}.${extension}`,
+      }
+      const file = new File([size.bytes as BlobPart], metadata.fileName, { type: size.mimeType })
+      const prepared = await this.storeFileObject(
+        file, FileTypes.PHOTO, metadata, { userId: upload.userId }, { fileUniqueId, path }, signal,
+      )
+      return {
+        type: size.type,
+        width: size.width,
+        height: size.height,
+        file: { record: prepared.dbFile, path, fileName: metadata.fileName },
+        partHashes: prepared.partHashes,
+      } satisfies InlineUploadPublicationPhotoSize
+    }))
+    // Publish every size that stored: clients use any subset, and a stored size left without a
+    // row would never be cleaned up once the photo completes.
+    for (const result of stored) {
+      if (result.status === "rejected" && !signal?.aborted) {
+        log.warn("Native upload photo size failed", { error: result.reason, uploadDbId: upload.id })
+      }
+    }
+    if (stored.every((result) => result.status === "rejected") && rendered.length > 0) {
+      throw (stored[0] as PromiseRejectedResult).reason
+    }
+    return stored.flatMap((result) => result.status === "fulfilled" ? [result.value] : [])
+  }
 
   async preparePublication(input: {
     upload: InlineUploadRecord
@@ -344,7 +442,15 @@ export class UploadMediaFinalizer implements MediaUploadFinalizer {
   async discardPublication(upload: InlineUploadRecord): Promise<void> {
     const fileUniqueId = upload.resultFileUniqueId
     if (!fileUniqueId) return
-    await this.removePublication(`${FILES_PATH_PREFIX}/${inlineUploadPublicationPath(fileUniqueId)}`)
+    const keys = [fileUniqueId]
+    if (upload.kind === "photo") {
+      // A size made early here must land before its key is removed.
+      const warmed = this.#warmSizes.get(fileUniqueId)
+      this.#warmSizes.delete(fileUniqueId)
+      await warmed?.promise
+      keys.push(...DERIVED_PHOTO_SIZES.map((size) => inlineUploadPhotoSizeFileUniqueId(upload, size.type)))
+    }
+    await Promise.all(keys.map((key) => this.removePublication(`${FILES_PATH_PREFIX}/${inlineUploadPublicationPath(key)}`)))
   }
 
   async #preparePublication(
@@ -364,16 +470,31 @@ export class UploadMediaFinalizer implements MediaUploadFinalizer {
         // stored and verified at this key; rewriting them here breaks that
         // integrity contract. Clients strip camera and location metadata
         // before hashing; the HTTP upload path still strips on the server.
-        const stripped = await generateStrippedThumbnail(file).catch((error) => {
-          log.warn("Failed to generate stripped thumbnail for native upload", {
-            error,
-            userId: upload.userId,
-          })
-          return null
+        const sizesStartedAt = Date.now()
+        let sizesMs = 0
+        const [strippedResult, fileResult, sizesResult] = await Promise.allSettled([
+          generateStrippedThumbnail(file).catch((error) => {
+            log.warn("Failed to generate stripped thumbnail for native upload", {
+              error,
+              userId: upload.userId,
+            })
+            return null
+          }),
+          this.#prepareFileObject(file, FileTypes.PHOTO, metadata, upload, signal, alreadyStored),
+          this.#photoSizesFor(file, upload, signal).finally(() => { sizesMs = Date.now() - sizesStartedAt }),
+        ])
+        // Every write settled first, so a failure leaves no size landing after its discard.
+        if (fileResult.status === "rejected") throw fileResult.reason
+        const stripped = strippedResult.status === "fulfilled" ? strippedResult.value : null
+        const sizes = sizesResult.status === "fulfilled" ? sizesResult.value : []
+        log.debug("UPLOAD_TRACE phase=photo_sizes", {
+          uploadDbId: upload.id,
+          sizes: sizes.map((size) => size.type).join(","),
+          sizesMs,
         })
         const encryptedStripped = stripped ? encryptBinary(stripped.bytes) : null
         return {
-          file: await this.#prepareFileObject(file, FileTypes.PHOTO, metadata, upload, signal, alreadyStored),
+          file: fileResult.value,
           media: {
             kind: "photo",
             format: metadata.mimeType === "image/jpeg" ? "jpeg" : "png",
@@ -382,6 +503,7 @@ export class UploadMediaFinalizer implements MediaUploadFinalizer {
             stripped: encryptedStripped?.encrypted ?? null,
             strippedIv: encryptedStripped?.iv ?? null,
             strippedTag: encryptedStripped?.authTag ?? null,
+            sizes,
           },
         }
       }
