@@ -349,13 +349,16 @@ public final class PlatformPhotoView: PlatformView {
   }
 
   private func updateImageIfNeeded() {
-    guard let photoInfo = pendingPhotoInfo else {
+    guard let photoInfo = displayedPhotoInfo() else {
       clearImage()
       showPlaceholder()
       return
     }
+    // Until layout gives the view a size, nothing says which size fills it; fetching the full
+    // photo then would waste the bytes the smaller sizes save.
+    let canDownload = photoInfo.displayBox != nil
 
-    if shouldDownloadBestPhoto(photoInfo) {
+    if canDownload, shouldDownloadBestPhoto(photoInfo) {
       requestDownloadIfNeeded(photoInfo)
     }
 
@@ -363,7 +366,7 @@ public final class PlatformPhotoView: PlatformView {
       if !imageView.hasImage {
         showPlaceholder()
       }
-      requestDownloadIfNeeded(photoInfo)
+      if canDownload { requestDownloadIfNeeded(photoInfo) }
       return
     }
 
@@ -545,7 +548,7 @@ public final class PlatformPhotoView: PlatformView {
         }
         // Try a deterministic download or a smaller local representation once;
         // failed URLs remain fenced until the photo metadata changes.
-        if let photo = self.pendingPhotoInfo {
+        if let photo = self.displayedPhotoInfo(), photo.displayBox != nil {
           self.requestDownloadIfNeeded(photo)
           self.updateImageIfNeeded()
         }
@@ -647,7 +650,7 @@ public final class PlatformPhotoView: PlatformView {
       // A rich message can remain byte-for-byte equal after its photo downloads.
       // Refresh this view directly instead of relying on a message-list reload.
       guard let self, self.currentPhotoId == photoInfo.photo.photoId,
-            self.pendingPhotoInfo?.downloadSourceKey() == source,
+            self.displayedPhotoInfo()?.downloadSourceKey() == source,
             self.downloadRequestedSource == source else { return }
       if let repaired {
         self.failedLoadURLs.remove(repaired)
@@ -663,6 +666,15 @@ public final class PlatformPhotoView: PlatformView {
     else { return false }
 
     return cachedPhotoURL(photoInfo) == nil
+  }
+
+  /// The photo drawn at this view's current size in pixels, so the size helpers pick the
+  /// smallest server size that fills it. No box before layout.
+  private func displayedPhotoInfo() -> PhotoInfo? {
+    guard let photoInfo = pendingPhotoInfo else { return nil }
+    guard bounds.width > 0, bounds.height > 0 else { return photoInfo.displayed(in: nil) }
+    let points = PlatformPhotoLoadPolicy.bucketedTargetSize(bounds.size)
+    return photoInfo.displayed(in: PhotoPixelBox(points: points, scale: backingScaleFactor()))
   }
 
   private func localDisplayUrl(for photoInfo: PhotoInfo) -> URL? {

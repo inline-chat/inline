@@ -78,6 +78,24 @@ struct FileCachePhotoSourceTests {
     }
   }
 
+  @Test("a bubble's small size and the viewer's full size download side by side")
+  func sizesDownloadApart() async throws {
+    try await withCache { cache, probe in
+      let sized = PhotoInfo(photo: Photo(id: 9, photoId: 71, format: .jpeg), sizes: [
+        PhotoSize(photoId: 9, type: "f", width: 1600, height: 1200, size: 400_000, cdnUrl: "https://example.com/f.jpg"),
+        PhotoSize(photoId: 9, type: "d", width: 800, height: 600, size: 90_000, cdnUrl: "https://example.com/d.jpg"),
+      ])
+      await cache.download(photo: sized.displayed(in: PhotoPixelBox(width: 640, height: 480)))
+      try await probe.waitForStarts(1)
+      // The viewer neither joins nor replaces the bubble's transfer.
+      await cache.download(photo: sized)
+      try await probe.waitForStarts(2)
+      #expect(await probe.started == ["https://example.com/d.jpg", "https://example.com/f.jpg"])
+      #expect(await probe.isPending("https://example.com/d.jpg"))
+      await cache.cancelDownload(photoId: 71)
+    }
+  }
+
   private func photo(_ url: String) -> PhotoInfo {
     PhotoInfo(photo: Photo(id: 9, photoId: 71, format: .jpeg), sizes: [
       PhotoSize(photoId: 9, type: "f", width: 100, height: 100, size: 200, cdnUrl: url),

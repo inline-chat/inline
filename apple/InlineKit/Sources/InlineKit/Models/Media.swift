@@ -417,10 +417,29 @@ public extension AppDatabase {
 
 // MARK: - Full Types
 
+/// A view's drawn size in pixels (points × screen scale).
+public struct PhotoPixelBox: Hashable, Sendable {
+  public var width: Int
+  public var height: Int
+
+  public init(width: Int, height: Int) {
+    self.width = max(0, width)
+    self.height = max(0, height)
+  }
+
+  public init(points: CGSize, scale: CGFloat) {
+    self.init(width: Int((points.width * scale).rounded(.up)), height: Int((points.height * scale).rounded(.up)))
+  }
+}
+
 public struct PhotoInfo: Codable, Equatable, FetchableRecord, Hashable, PersistableRecord, Sendable, Identifiable {
   public var id: Int64 { photo.id ?? photo.photoId }
   public var photo: Photo
   public var sizes: [PhotoSize]
+  /// The box the photo is drawn in, when a smaller server size can fill it. Not stored. Nil means
+  /// the full photo (the viewer, saving, sharing, uploads): every size helper then resolves to
+  /// `bestPhotoSize()` as before.
+  public var displayBox: PhotoPixelBox? = nil
 
   // coding keys
   public enum CodingKeys: String, CodingKey {
@@ -431,6 +450,45 @@ public struct PhotoInfo: Codable, Equatable, FetchableRecord, Hashable, Persista
   public init(photo: Photo, sizes: [PhotoSize] = []) {
     self.photo = photo
     self.sizes = sizes
+  }
+
+  /// This photo drawn in `box`; the size helpers below then pick the size that fills it.
+  public func displayed(in box: PhotoPixelBox?) -> PhotoInfo {
+    var copy = self
+    copy.displayBox = box
+    return copy
+  }
+
+  /// A size this much smaller than the box still fills it; views reuse an image within it too.
+  public static let displayUpscaleTolerance: Double = 1.08
+
+  /// The size to show for `displayBox`: the smallest local file that fills it (the sender's own
+  /// file, or a size already downloaded), else the smallest server size that fills it, else the
+  /// largest size. Without a box, `bestPhotoSize()`.
+  public func displayPhotoSize() -> PhotoSize? {
+    guard let box = displayBox, box.width > 0, box.height > 0 else { return bestPhotoSize() }
+    let best = bestPhotoSize()
+    let regular = sizes.filter { $0.type != "s" && photoAvailabilityPriority($0) > 0 }
+    func fills(_ size: PhotoSize) -> Bool {
+      guard let width = size.width, let height = size.height, width > 0, height > 0 else {
+        // An unmeasured size fills only as the largest one.
+        return size.type == best?.type
+      }
+      return Double(width) * Self.displayUpscaleTolerance >= Double(box.width)
+        && Double(height) * Self.displayUpscaleTolerance >= Double(box.height)
+    }
+    func area(_ size: PhotoSize) -> Int { max((size.width ?? 0) * (size.height ?? 0), 0) }
+    let filling = regular.filter(fills)
+    if let local = filling.filter({ $0.localPath?.isEmpty == false }).min(by: { area($0) < area($1) }) {
+      return local
+    }
+    // Downloading needs a server identity or a link; the largest size stays the fallback.
+    if let remote = filling.filter({ $0.cdnUrl?.isEmpty == false || $0.fileUniqueId?.isEmpty == false })
+      .min(by: { area($0) < area($1) })
+    {
+      return remote
+    }
+    return best
   }
 
   // helpers
@@ -478,7 +536,7 @@ public struct PhotoInfo: Codable, Equatable, FetchableRecord, Hashable, Persista
   /// only for choosing among files that are already materialized on the client.
   public func localPhotoSizeCandidates() -> [PhotoSize] {
     var candidates: [PhotoSize] = []
-    if let best = bestPhotoSize(), best.localPath?.isEmpty == false {
+    if let best = displayPhotoSize(), best.localPath?.isEmpty == false {
       candidates.append(best)
     }
 
@@ -501,7 +559,7 @@ public struct PhotoInfo: Codable, Equatable, FetchableRecord, Hashable, Persista
   }
 
   public func downloadSourceKey() -> PhotoDownloadSourceKey? {
-    guard let size = bestPhotoSize(), let cdnURL = size.cdnUrl, !cdnURL.isEmpty else { return nil }
+    guard let size = displayPhotoSize(), let cdnURL = size.cdnUrl, !cdnURL.isEmpty else { return nil }
     return PhotoDownloadSourceKey(
       photoID: photo.photoId,
       sizeType: size.type,
@@ -532,6 +590,8 @@ public struct PhotoInfo: Codable, Equatable, FetchableRecord, Hashable, Persista
   private func photoTypePriority(_ type: String) -> Int {
     switch type {
     case "f":
+      return 5
+    case "e":
       return 4
     case "d":
       return 3

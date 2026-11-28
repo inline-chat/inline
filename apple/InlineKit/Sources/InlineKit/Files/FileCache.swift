@@ -41,14 +41,22 @@ public actor FileCache: Sendable {
   private let nativePhotoLoader: NativePhotoLoader?
   private let log = Log.scoped("FileCache")
 
-  private var downloadingPhotos: [Int64: Task<URL?, Never>] = [:]
-  private var downloadGenerations: [Int64: UUID] = [:]
-  private var downloadSources: [Int64: PhotoDownloadSourceKey] = [:]
-  private var recentFailures: [Int64: (source: PhotoDownloadSourceKey, until: Date)] = [:]
+  /// Transfers run per photo and size: a bubble's small size and the viewer's full size are two
+  /// files and never join or replace each other.
+  struct PhotoDownloadKey: Hashable, CustomStringConvertible {
+    let photoID: Int64
+    let sizeType: String
+    var description: String { "\(photoID)/\(sizeType)" }
+  }
+
+  private var downloadingPhotos: [PhotoDownloadKey: Task<URL?, Never>] = [:]
+  private var downloadGenerations: [PhotoDownloadKey: UUID] = [:]
+  private var downloadSources: [PhotoDownloadKey: PhotoDownloadSourceKey] = [:]
+  private var recentFailures: [PhotoDownloadKey: (source: PhotoDownloadSourceKey, until: Date)] = [:]
   private let linkRefresher: MediaLinkRefresher
   private var resetTask: Task<Void, Never>?
   // TODO: Create a message asset downloader middleware over the file cache which tracks messages and downloads, but for now we do it in this file directly
-  var messagesToReload: [Int64: Set<Message>] = [:]
+  var messagesToReload: [PhotoDownloadKey: Set<Message>] = [:]
 
   init(
     database: AppDatabase = .shared,
@@ -85,7 +93,7 @@ public actor FileCache: Sendable {
     }
   }
 
-  private func finishDownload(_ id: Int64, generation: UUID) {
+  private func finishDownload(_ id: PhotoDownloadKey, generation: UUID) {
     guard downloadGenerations[id] == generation else { return }
     downloadingPhotos[id] = nil
     downloadGenerations[id] = nil
@@ -96,14 +104,17 @@ public actor FileCache: Sendable {
 
   /// Cancel download for a specific photo
   public func cancelDownload(photoId: Int64) {
-    if let task = downloadingPhotos[photoId] {
-      task.cancel()
-      // Keep the task until its cleanup finishes so a replacement can drain it.
-    } else {
-      downloadGenerations[photoId] = nil
+    let keys = Set(downloadingPhotos.keys).union(downloadGenerations.keys).filter { $0.photoID == photoId }
+    for key in keys {
+      if let task = downloadingPhotos[key] {
+        task.cancel()
+        // Keep the task until its cleanup finishes so a replacement can drain it.
+      } else {
+        downloadGenerations[key] = nil
+      }
+      downloadSources[key] = nil
+      messagesToReload[key] = nil
     }
-    downloadSources[photoId] = nil
-    messagesToReload[photoId] = nil
     log.debug("Cancelled download for photo \(photoId)")
   }
 
@@ -137,11 +148,13 @@ public actor FileCache: Sendable {
 
   /// Wait for a specific photo download to finish
   public func waitForDownload(photoId: Int64) async {
-    _ = await downloadingPhotos[photoId]?.value
+    for task in downloadingPhotos.filter({ $0.key.photoID == photoId }).values {
+      _ = await task.value
+    }
   }
 
   public func waitForDownload(photo: PhotoInfo) async {
-    _ = await downloadingPhotos[Self.photoCacheID(photo)]?.value
+    _ = await downloadingPhotos[Self.downloadKey(photo)]?.value
   }
 
   /// Resolves the deterministic cache file used by `download(photo:)` without
@@ -168,7 +181,7 @@ public actor FileCache: Sendable {
     photo: PhotoInfo,
     fileExists: (String) -> Bool = FileManager.default.fileExists(atPath:)
   ) -> [URL] {
-    guard photo.bestPhotoSize() != nil else { return [] }
+    guard photo.displayPhotoSize() != nil else { return [] }
     var result: [URL] = []
     var seen = Set<URL>()
     func append(_ url: URL) {
@@ -190,7 +203,7 @@ public actor FileCache: Sendable {
     photo: PhotoInfo,
     fileExists: (String) -> Bool
   ) -> [URL] {
-    guard let size = photo.bestPhotoSize() else { return [] }
+    guard let size = photo.displayPhotoSize() else { return [] }
     let directory = FileHelpers.getLocalCacheDirectory(for: .photos, createIfNeeded: false)
     var result: [URL] = []
     var seen = Set<URL>()
@@ -213,8 +226,12 @@ public actor FileCache: Sendable {
     photo.photo.photoId
   }
 
+  static func downloadKey(_ photo: PhotoInfo) -> PhotoDownloadKey {
+    PhotoDownloadKey(photoID: photoCacheID(photo), sizeType: photo.displayPhotoSize()?.type ?? "")
+  }
+
   private static func photoLocalPath(_ photo: PhotoInfo) -> String {
-    let sizeType = (photo.bestPhotoSize()?.type ?? "").addingPercentEncoding(
+    let sizeType = (photo.displayPhotoSize()?.type ?? "").addingPercentEncoding(
       withAllowedCharacters: CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
     ) ?? ""
     return "IMG-server-" + String(photoCacheID(photo)) + "-" + sizeType + photo.photo.format.toExt()
@@ -224,7 +241,7 @@ public actor FileCache: Sendable {
   /// `PhotoSize` values. Persist onto the existing local row instead of saving
   /// that detached value, because `PhotoSize.photoId` is a local foreign key.
   static func persistDownloadedPhotoPath(_ localPath: String, for photo: PhotoInfo, in db: Database) throws {
-    guard let selectedSize = photo.bestPhotoSize() else { throw FileCacheError.failedToSave }
+    guard let selectedSize = photo.displayPhotoSize() else { throw FileCacheError.failedToSave }
     guard let localPhotoID = try Photo.filter(Photo.Columns.photoId == photo.photo.photoId).fetchOne(db)?.id
     else { throw FileCacheError.failedToSave }
     let updated = try PhotoSize
@@ -257,6 +274,7 @@ public actor FileCache: Sendable {
   private func startDownload(photo: PhotoInfo, reloadMessageOnFinish: Message?) -> Task<URL?, Never>? {
     guard resetTask == nil else { return nil }
     let photoID = Self.photoCacheID(photo)
+    let key = Self.downloadKey(photo)
 
     // Validate the remote location before retaining a message for a future reload.
     guard let source = photo.downloadSourceKey(),
@@ -268,21 +286,21 @@ public actor FileCache: Sendable {
 
     // Register the message for reloading if provided
     if let message = reloadMessageOnFinish {
-      if messagesToReload[photoID] == nil {
-        messagesToReload[photoID] = Set<Message>()
+      if messagesToReload[key] == nil {
+        messagesToReload[key] = Set<Message>()
       }
-      messagesToReload[photoID]?.insert(message)
+      messagesToReload[key]?.insert(message)
       log.debug("Registered message \(message.id) for reload when photo \(photoID) downloads")
     }
 
     // A photo that just failed is not retried until its link changes or the cooldown ends.
-    if let failure = recentFailures[photoID] {
+    if let failure = recentFailures[key] {
       if failure.until > Date(), failure.source == source { return nil }
-      recentFailures[photoID] = nil
+      recentFailures[key] = nil
     }
 
-    let previousTask = downloadingPhotos[photoID]
-    if previousTask != nil, let running = downloadSources[photoID],
+    let previousTask = downloadingPhotos[key]
+    if previousTask != nil, let running = downloadSources[key],
        running == source || !Self.shouldReplace(running: running, with: source)
     {
       // Same file with an older or equal link: views holding a stale snapshot join the
@@ -295,25 +313,26 @@ public actor FileCache: Sendable {
     log.debug("downloading photo \(photoID) for message \(reloadMessageOnFinish?.id ?? 0)")
 
     let generation = UUID()
-    downloadGenerations[photoID] = generation
-    downloadSources[photoID] = source
+    downloadGenerations[key] = generation
+    downloadSources[key] = source
     let task = Task<URL?, Never> {
       // A superseded transfer may be awaiting persistence with file cleanup
       // still pending. Drain it before replacing the same canonical file.
       _ = await previousTask?.value
-      guard !Task.isCancelled, downloadGenerations[photoID] == generation else {
-        finishDownload(photoID, generation: generation)
+      guard !Task.isCancelled, downloadGenerations[key] == generation else {
+        finishDownload(key, generation: generation)
         return nil
       }
       return await downloadWithRetries(
         photo: photo,
         photoID: photoID,
+        key: key,
         remoteURL: remoteURL,
         reloadMessage: reloadMessageOnFinish,
         generation: generation
       )
     }
-    downloadingPhotos[photoID] = task
+    downloadingPhotos[key] = task
     return task
   }
 
@@ -377,9 +396,9 @@ public actor FileCache: Sendable {
     return min(seconds, 60)
   }
 
-  private func recordFailure(_ photoID: Int64, cooldown: TimeInterval) {
-    guard let source = downloadSources[photoID] else { return }
-    recentFailures[photoID] = (source, Date().addingTimeInterval(cooldown))
+  private func recordFailure(_ key: PhotoDownloadKey, cooldown: TimeInterval) {
+    guard let source = downloadSources[key] else { return }
+    recentFailures[key] = (source, Date().addingTimeInterval(cooldown))
   }
 
   /// Re-fetches the photo's message and returns the photo again if a newer link arrived. A
@@ -387,6 +406,7 @@ public actor FileCache: Sendable {
   /// newer link: the photo is read either way, and its link used if it has not expired.
   private func refreshedPhoto(
     photoID: Int64,
+    displayBox: PhotoPixelBox?,
     reloadMessage: Message?,
     staleURL: URL
   ) async -> (photo: PhotoInfo, url: URL, source: PhotoDownloadSourceKey)? {
@@ -406,14 +426,16 @@ public actor FileCache: Sendable {
     }
     guard let owner else { return nil }
     let refreshed = await linkRefresher.refresh(peer: owner.peer, messageId: owner.messageId)
-    let fresh = try? await database.dbWriter.read { db in
+    let stored = try? await database.dbWriter.read { db in
       try Photo
         .filter(Photo.Columns.photoId == photoID)
         .including(all: Photo.sizes.forKey(PhotoInfo.CodingKeys.sizes))
         .asRequest(of: PhotoInfo.self)
         .fetchOne(db)
     }
-    guard let fresh, let source = fresh.downloadSourceKey(),
+    // The re-read photo is drawn in the same box; without it the full size would be chosen.
+    let shown = stored?.displayed(in: displayBox)
+    guard let fresh = shown, let source = fresh.downloadSourceKey(),
           let url = URL(string: source.cdnURL), url != staleURL,
           refreshed || !MediaLinkExpiry.isExpired(url)
     else { return nil }
@@ -423,6 +445,7 @@ public actor FileCache: Sendable {
   private func downloadWithRetries(
     photo: PhotoInfo,
     photoID: Int64,
+    key: PhotoDownloadKey,
     remoteURL initialURL: URL,
     reloadMessage: Message?,
     generation: UUID
@@ -435,9 +458,9 @@ public actor FileCache: Sendable {
     var current = photo
     var remoteURL = initialURL
     var refreshedLink = false
-    let expectedBytes = Int64(photo.bestPhotoSize()?.size ?? 0)
+    let expectedBytes = Int64(photo.displayPhotoSize()?.size ?? 0)
     defer {
-      finishDownload(photoID, generation: generation)
+      finishDownload(key, generation: generation)
       DownloadTelemetry.record(
         outcome, transport: transport, downloadID: "photo_\(photoID)", expectedBytes: expectedBytes,
         startedAt: startedAt, attempts: transport == .cdn ? attempt : nil, afterFallback: afterFallback
@@ -448,7 +471,7 @@ public actor FileCache: Sendable {
     // can authorize it (a reply preview passes its parent message, which does not). It needs no
     // link, so expiry and re-signing do not apply. Any failure falls back to the CDN below: the
     // signed link is its own authority, so a native refusal never blocks the photo.
-    if let nativePhotoLoader, let size = current.bestPhotoSize(), let fileID = size.fileUniqueId,
+    if let nativePhotoLoader, let size = current.displayPhotoSize(), let fileID = size.fileUniqueId,
        let reloadMessage, reloadMessage.photoId == photoID, reloadMessage.messageId > 0, reloadMessage.chatId > 0
     {
       var location = FileMessageLocation()
@@ -462,13 +485,13 @@ public actor FileCache: Sendable {
           let data = try Data(contentsOf: file)
           guard !data.isEmpty else { throw AttemptFailure.empty }
           transport = .native
-          guard let url = try await persistPhoto(data, photo: current, photoID: photoID, generation: generation) else { return nil }
+          guard let url = try await persistPhoto(data, photo: current, key: key, generation: generation) else { return nil }
           outcome = .success
           return url
         }
       } catch {
         try? FileManager.default.removeItem(at: staging)
-        if Self.isCancellation(error) || Task.isCancelled || downloadGenerations[photoID] != generation {
+        if Self.isCancellation(error) || Task.isCancelled || downloadGenerations[key] != generation {
           transport = .native
           return nil
         }
@@ -482,16 +505,16 @@ public actor FileCache: Sendable {
     }
 
     while true {
-      guard !Task.isCancelled, downloadGenerations[photoID] == generation else { return nil }
+      guard !Task.isCancelled, downloadGenerations[key] == generation else { return nil }
 
       // An expired link cannot succeed; get a fresh one before spending a request on it.
       if !refreshedLink, MediaLinkExpiry.isExpired(remoteURL) {
         refreshedLink = true
-        if let fresh = await refreshedPhoto(photoID: photoID, reloadMessage: reloadMessage, staleURL: remoteURL) {
-          guard downloadGenerations[photoID] == generation else { return nil }
+        if let fresh = await refreshedPhoto(photoID: photoID, displayBox: current.displayBox, reloadMessage: reloadMessage, staleURL: remoteURL) {
+          guard downloadGenerations[key] == generation else { return nil }
           current = fresh.photo
           remoteURL = fresh.url
-          downloadSources[photoID] = fresh.source
+          downloadSources[key] = fresh.source
           log.debug("Refreshed expired link for photo \(photoID) before downloading")
         }
         continue
@@ -506,50 +529,50 @@ public actor FileCache: Sendable {
         }
         guard !data.isEmpty else { throw AttemptFailure.empty }
 
-        guard let localUrl = try await persistPhoto(data, photo: current, photoID: photoID, generation: generation) else {
+        guard let localUrl = try await persistPhoto(data, photo: current, key: key, generation: generation) else {
           return nil
         }
         outcome = .success
         return localUrl
       } catch {
         if Self.isCancellation(error) || Task.isCancelled { return nil }
-        guard downloadGenerations[photoID] == generation else { return nil }
+        guard downloadGenerations[key] == generation else { return nil }
 
         switch Self.classify(error) {
           case let .linkRejected(status):
             if !refreshedLink {
               refreshedLink = true
-              if let fresh = await refreshedPhoto(photoID: photoID, reloadMessage: reloadMessage, staleURL: remoteURL) {
-                guard downloadGenerations[photoID] == generation else { return nil }
+              if let fresh = await refreshedPhoto(photoID: photoID, displayBox: current.displayBox, reloadMessage: reloadMessage, staleURL: remoteURL) {
+                guard downloadGenerations[key] == generation else { return nil }
                 current = fresh.photo
                 remoteURL = fresh.url
-                downloadSources[photoID] = fresh.source
+                downloadSources[key] = fresh.source
                 log.debug("Photo \(photoID) link was rejected (HTTP \(status)); retrying with a fresh link")
                 continue
               }
             }
             log.warning("Photo \(photoID) link was rejected (HTTP \(status)) and no fresher link is available")
             outcome = .failed(.init(name: "http", code: status))
-            recordFailure(photoID, cooldown: Self.terminalFailureCooldown)
+            recordFailure(key, cooldown: Self.terminalFailureCooldown)
             return nil
 
           case .notFound:
             log.warning("Photo \(photoID) not found (404); not retrying")
             outcome = .notFound
-            recordFailure(photoID, cooldown: Self.terminalFailureCooldown)
+            recordFailure(key, cooldown: Self.terminalFailureCooldown)
             return nil
 
           case .permanent:
             log.error("Photo \(photoID) download failed", error: error)
             outcome = .failed(Self.telemetryClass(error))
-            recordFailure(photoID, cooldown: Self.terminalFailureCooldown)
+            recordFailure(key, cooldown: Self.terminalFailureCooldown)
             return nil
 
           case let .transient(retryAfter):
             guard attempt < Self.maxTransientAttempts else {
               log.error("Failed to download photo \(photoID) after \(attempt) attempts", error: error)
               outcome = .failed(Self.telemetryClass(error))
-              recordFailure(photoID, cooldown: Self.transientFailureCooldown)
+              recordFailure(key, cooldown: Self.transientFailureCooldown)
               return nil
             }
             let delay = retryAfter ?? Self.retryDelay(afterAttempt: attempt)
@@ -562,9 +585,9 @@ public actor FileCache: Sendable {
 
   /// Writes a downloaded photo to its cache file, records it, and reloads the messages showing
   /// it. Nil when this transfer was superseded or canceled.
-  private func persistPhoto(_ data: Data, photo current: PhotoInfo, photoID: Int64, generation: UUID) async throws -> URL? {
+  private func persistPhoto(_ data: Data, photo current: PhotoInfo, key: PhotoDownloadKey, generation: UUID) async throws -> URL? {
     try Task.checkCancellation()
-    guard downloadGenerations[photoID] == generation else { return nil }
+    guard downloadGenerations[key] == generation else { return nil }
 
     let localPath = Self.photoLocalPath(current)
     let localUrl = FileCache.getUrl(for: .photos, localPath: localPath)
@@ -581,7 +604,7 @@ public actor FileCache: Sendable {
     try data.write(to: localUrl, options: .atomic)
 
     try Task.checkCancellation()
-    guard downloadGenerations[photoID] == generation else { return nil }
+    guard downloadGenerations[key] == generation else { return nil }
     let persisted = current
     try await database.dbWriter.write { db in
       try Self.persistDownloadedPhotoPath(localPath, for: persisted, in: db)
@@ -589,12 +612,12 @@ public actor FileCache: Sendable {
     // Once persistence commits, the cache file is referenced state even if
     // cancellation wins before the UI reload notification.
     shouldRemoveLocalFile = false
-    recentFailures[photoID] = nil
-    guard downloadGenerations[photoID] == generation else { return nil }
-    log.debug("Saved downloaded photo \(photoID) (\(data.count) bytes)")
+    recentFailures[key] = nil
+    guard downloadGenerations[key] == generation else { return nil }
+    log.debug("Saved downloaded photo \(key) (\(data.count) bytes)")
 
-    await reloadAllMessagesForPhoto(photoID, generation: generation)
-    guard !Task.isCancelled, downloadGenerations[photoID] == generation else { return nil }
+    await reloadAllMessagesForPhoto(key, generation: generation)
+    guard !Task.isCancelled, downloadGenerations[key] == generation else { return nil }
     return localUrl
   }
 
@@ -617,7 +640,7 @@ public actor FileCache: Sendable {
       .messageUpdated(message: message, peer: message.peerId, animated: true)
   }
 
-  private func reloadAllMessagesForPhoto(_ photoId: Int64, generation: UUID) async {
+  private func reloadAllMessagesForPhoto(_ photoId: PhotoDownloadKey, generation: UUID) async {
     var notified = Set<Message>()
     while !Task.isCancelled, downloadGenerations[photoId] == generation {
       guard let message = messagesToReload[photoId]?.popFirst() else { return }
@@ -630,7 +653,7 @@ public actor FileCache: Sendable {
   }
 
   func retainedReloadMessageCount(photoId: Int64) -> Int {
-    messagesToReload[photoId]?.count ?? 0
+    messagesToReload.filter { $0.key.photoID == photoId }.values.reduce(0) { $0 + $1.count }
   }
 
   // MARK: - Download Helpers

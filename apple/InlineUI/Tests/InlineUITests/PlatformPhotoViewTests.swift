@@ -273,6 +273,7 @@ struct PlatformPhotoViewTests {
     let probe = DownloadProbe()
     defer { probe.finishAll() }
     let view = PlatformPhotoView(cachedPhotoURL: probe.cachedURL, downloadPhoto: probe.download)
+    view.frame = CGRect(x: 0, y: 0, width: 100, height: 100)
     view.setPhoto(remotePhoto(id: 48))
     try await waitUntil { probe.pending[48] != nil }
     let initialChecks = probe.cacheChecks[48, default: 0]
@@ -287,6 +288,7 @@ struct PlatformPhotoViewTests {
     let probe = DownloadProbe()
     defer { probe.finishAll() }
     let view = PlatformPhotoView(cachedPhotoURL: probe.cachedURL, downloadPhoto: probe.download)
+    view.frame = CGRect(x: 0, y: 0, width: 100, height: 100)
     view.setPhoto(remotePhoto(id: 49))
     try await waitUntil { probe.pending[49] != nil }
     view.setPhoto(remotePhoto(id: 50))
@@ -306,6 +308,7 @@ struct PlatformPhotoViewTests {
   func samePhotoMetadataCanRetryDownload() async throws {
     let probe = ImmediateDownloadProbe()
     let view = PlatformPhotoView(cachedPhotoURL: { _ in nil }, downloadPhoto: probe.download)
+    view.frame = CGRect(x: 0, y: 0, width: 100, height: 100)
     view.setPhoto(remotePhoto(id: 52, cdnURL: "https://example.com/first.jpg"))
     try await waitUntil { probe.startedURLs.count == 1 }
 
@@ -324,6 +327,7 @@ struct PlatformPhotoViewTests {
     defer { probe.finishAll() }
     let first = "https://example.com/first.jpg", second = "https://example.com/second.jpg"
     let view = PlatformPhotoView(cachedPhotoURL: probe.cachedURL, downloadPhoto: probe.download)
+    view.frame = CGRect(x: 0, y: 0, width: 100, height: 100)
     view.setPhoto(remotePhoto(id: 53, cdnURL: first))
     try await waitUntil { probe.pending[first] != nil }
     view.setPhoto(remotePhoto(id: 53, cdnURL: second))
@@ -334,6 +338,26 @@ struct PlatformPhotoViewTests {
     #expect(probe.cacheChecks == checks)
     probe.finish(second)
     try await waitUntil { probe.cacheChecks > checks }
+  }
+
+  @Test("a laid-out view downloads the smallest size that fills it, and nothing before layout")
+  func downloadsTheSizeThatFills() async throws {
+    let probe = ImmediateDownloadProbe()
+    let view = PlatformPhotoView(cachedPhotoURL: { _ in nil }, downloadPhoto: probe.download)
+    let photo = PhotoInfo(photo: Photo(photoId: 54, format: .jpeg), sizes: [
+      PhotoSize(photoId: 54, type: "f", width: 1600, height: 1200, size: 400_000, cdnUrl: "https://example.com/f.jpg"),
+      PhotoSize(photoId: 54, type: "d", width: 800, height: 600, size: 90_000, cdnUrl: "https://example.com/d.jpg"),
+      PhotoSize(photoId: 54, type: "c", width: 320, height: 240, size: 15_000, cdnUrl: "https://example.com/c.jpg"),
+    ])
+    view.setPhoto(photo)
+    for _ in 0 ..< 20 { await Task.yield() }
+    #expect(probe.startedURLs.isEmpty)
+
+    // 100 points is at most 300 pixels: the 320 size fills it.
+    view.frame = CGRect(x: 0, y: 0, width: 100, height: 75)
+    view.setPhoto(photo)
+    try await waitUntil { probe.startedURLs.count == 1 }
+    #expect(probe.startedURLs == ["https://example.com/c.jpg"])
   }
 
   @Test("only explicit persisted paths may refer to legacy local-ID filenames")
@@ -359,7 +383,7 @@ struct PlatformPhotoViewTests {
     var startedURLs: [String] = []
 
     func download(_ photo: PhotoInfo, _ message: Message?) async -> URL? {
-      if let url = photo.bestPhotoSize()?.cdnUrl { startedURLs.append(url) }
+      if let url = photo.displayPhotoSize()?.cdnUrl { startedURLs.append(url) }
       return nil
     }
   }
