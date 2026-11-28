@@ -731,6 +731,8 @@ export type BotCommand = {
   command: string
   description: string
   sort_order?: number
+  /** Argument placeholder: `<instruction>` is required, `[name]` is optional. Omit for no arguments. */
+  args_hint?: string
 }
 
 export type BotSkill = {
