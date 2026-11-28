@@ -684,6 +684,7 @@ pub(super) fn agent_command_catalog(provider_id: &str) -> Vec<proto::BotCommand>
             command: command.to_string(),
             description: description.to_string(),
             sort_order: i32::try_from(index).ok(),
+            args_hint: None,
         })
         .collect();
     }
@@ -733,8 +734,25 @@ pub(super) fn agent_command_catalog(provider_id: &str) -> Vec<proto::BotCommand>
             command: command.to_string(),
             description: description.to_string(),
             sort_order: i32::try_from(index).ok(),
+            args_hint: agent_command_args_hint(command).map(str::to_owned),
         })
         .collect()
+}
+
+/// The placeholder apps show after a command. `<…>` is required, so apps insert the command
+/// rather than sending it bare; `[…]` is optional. Commands without one send on selection.
+fn agent_command_args_hint(command: &str) -> Option<&'static str> {
+    Some(match command {
+        "queue" => "<instruction>",
+        "folder" => "[path]",
+        "projects" => "[project]",
+        "model" => "[model]",
+        "reasoning" => "[effort]",
+        "permissions" => "[mode]",
+        "threads" => "[auto|on|off|reset]",
+        "share" => "[@person]",
+        _ => return None,
+    })
 }
 
 async fn sync_agent_command_catalog(
@@ -853,6 +871,26 @@ mod tests {
             ..Default::default()
         };
         assert!(canonical_owner_dm_chat_id(&thread, 42).is_err());
+    }
+
+    #[test]
+    fn command_catalog_hints_arguments() {
+        let catalog = agent_command_catalog("claude");
+        let hint = |name: &str| {
+            catalog
+                .iter()
+                .find(|command| command.command == name)
+                .and_then(|command| command.args_hint.clone())
+        };
+        assert_eq!(hint("queue").as_deref(), Some("<instruction>"));
+        assert_eq!(hint("model").as_deref(), Some("[model]"));
+        assert_eq!(hint("status"), None);
+        assert!(
+            catalog
+                .iter()
+                .filter_map(|command| command.args_hint.as_deref())
+                .all(|hint| hint.len() <= 64)
+        );
     }
 
     #[test]

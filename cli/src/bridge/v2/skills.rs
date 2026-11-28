@@ -346,11 +346,15 @@ fn command_menu(base: Vec<proto::BotCommand>, skills: &[Skill]) -> Vec<Value> {
     let mut menu = base
         .iter()
         .map(|command| {
-            json!({
+            let mut entry = json!({
                 "command": command.command,
                 "description": command.description,
                 "sort_order": command.sort_order,
-            })
+            });
+            if let Some(hint) = &command.args_hint {
+                entry["args_hint"] = json!(hint);
+            }
+            entry
         })
         .collect::<Vec<_>>();
     for skill in skills {
@@ -373,6 +377,7 @@ fn command_menu(base: Vec<proto::BotCommand>, skills: &[Skill]) -> Vec<Value> {
             "command": command,
             "description": truncated(&description, COMMAND_DESCRIPTION_LIMIT).trim_end(),
             "sort_order": menu.len(),
+            "args_hint": "[task]",
         }));
     }
     menu
@@ -752,6 +757,7 @@ mod tests {
             command: "help".to_owned(),
             description: "Show agent commands".to_owned(),
             sort_order: Some(0),
+            args_hint: None,
         }];
         let long = "x".repeat(33);
         let skills = [
@@ -773,6 +779,8 @@ mod tests {
             256
         );
         assert_eq!(menu[2]["description"], "Run the bare skill");
+        assert!(menu[0].get("args_hint").is_none());
+        assert_eq!(menu[1]["args_hint"], "[task]");
     }
 
     #[test]
