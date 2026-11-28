@@ -43,6 +43,20 @@ struct BlockContentSpanTests {
     #expect(BlockContentSpan.span(of: .with { $0.separator = .init() }) == nil)
   }
 
+  @Test("A thread embed covers its link text and reconciles as its own kind")
+  func embedSpan() {
+    let text = "See\n\nPlanning"
+    let embed = Block.with {
+      $0.embed = .with {
+        $0.text = range(text, of: "Planning")
+        $0.thread = .with { $0.chatID = 42 }
+      }
+    }
+    #expect(string(BlockContentSpan.span(of: embed), in: text) == "Planning")
+    let blocks: [Block] = [.with { $0.paragraph = range(text, of: "See") }, embed]
+    #expect(string(BlockContentSpan.fallbackRange(at: 1, in: blocks, text: text as NSString), in: text) == "Planning")
+  }
+
   @Test("A known kind falls back to its own span")
   func knownFallback() {
     let text = "Intro\n\n  Approve the plan?  \n\nOutro"

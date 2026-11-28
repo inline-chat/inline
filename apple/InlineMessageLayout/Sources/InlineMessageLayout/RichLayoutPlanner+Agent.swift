@@ -765,6 +765,29 @@ extension RichBuilder {
     )
   }
 
+  // MARK: - Thread embed
+
+  mutating func appendEmbed(_ embed: RichEmbed, path: RichPath, x: CGFloat, width: CGFloat) -> Bool {
+    let m = metrics
+    let rtl = embed.isRightToLeft
+    let inner = max(1, width - m.cardHorizontalInset * 2)
+    var parts = CardParts()
+    var cy = m.cardVerticalInset
+    cy += appendHeader(
+      symbol: .named(embed.symbol, tone: .accent),
+      title: embed.title,
+      chip: nil,
+      to: &parts,
+      x: m.cardHorizontalInset,
+      top: cy,
+      width: inner,
+      isRightToLeft: rtl
+    )
+    cy += m.cardSectionSpacing
+    cy += appendActions([], status: embed.open, to: &parts, x: m.cardHorizontalInset, top: cy, width: inner, isRightToLeft: rtl)
+    return appendCard(.embed, parts: parts, path: path, x: x, top: y, width: width, height: cy + m.cardVerticalInset, isRightToLeft: rtl)
+  }
+
   // MARK: - Next step
 
   mutating func appendNextStep(_ step: RichNextStep, path: RichPath, x: CGFloat, width: CGFloat) -> Bool {

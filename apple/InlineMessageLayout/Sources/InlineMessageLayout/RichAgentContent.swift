@@ -387,6 +387,21 @@ public struct RichReview: Hashable, Sendable {
 }
 
 /// Work the agent proposes to run on its own, as a new thread.
+/// A card for another thread. The title is the link as sent; `open` taps through to it.
+public struct RichEmbed: Hashable, Sendable {
+  public var symbol: String
+  public var title: MessageText
+  public var open: RichStatusLine
+  public var isRightToLeft: Bool
+
+  public init(symbol: String, title: MessageText, open: RichStatusLine, isRightToLeft: Bool = false) {
+    self.symbol = symbol
+    self.title = title
+    self.open = open
+    self.isRightToLeft = isRightToLeft
+  }
+}
+
 public struct RichTaskSuggestion: Hashable, Sendable {
   public var symbol: String
   public var title: MessageText
@@ -565,6 +580,8 @@ public extension RichLayout {
       case approval
       case review
       case taskSuggestion
+      /// A thread card: the same bordered chrome as a task suggestion.
+      case embed
       /// A quiet box.
       case nextStep
     }

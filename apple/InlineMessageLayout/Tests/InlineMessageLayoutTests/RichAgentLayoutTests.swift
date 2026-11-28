@@ -330,6 +330,20 @@ struct RichAgentLayoutTests {
     Self.expectInside(layout)
   }
 
+  @Test("A thread embed is a bordered card whose open row taps through to the thread")
+  func embed() throws {
+    let embed = RichEmbed(
+      symbol: "bubble.left.and.bubble.right",
+      title: t("Set up Hermes and OpenClaw"),
+      open: RichStatusLine(text: t("Open thread", size: 14), tap: .openThread(id: 13_416))
+    )
+    let layout = try Self.layout([.embed(embed)])
+    let card = try #require(Self.card(layout.nodes[0]))
+    #expect(card.style == .embed)
+    #expect(card.parts.contains { $0.tap == .openThread(id: 13_416) })
+    Self.expectInside(layout)
+  }
+
   @Test("A blocking next step leads with its waiting chip")
   func nextStep() throws {
     let step = RichNextStep(

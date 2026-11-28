@@ -764,7 +764,7 @@ public struct Message: FetchableRecord, Identifiable, Codable, Hashable, Persist
           try materializeBlockPhotos(db, blocks: approval.children, materializedPhotoIDs: &materializedPhotoIDs)
         case .paragraph, .heading, .code, .separator, .footer, .table, .math,
              .diff, .fields, .steps, .meter, .form, .review, .taskSuggestion,
-             .nextStep, .promptSuggestions, nil:
+             .nextStep, .promptSuggestions, .embed, nil:
           break
       }
     }

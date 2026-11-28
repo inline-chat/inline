@@ -53,6 +53,7 @@ public enum BlockContentNodeKind: Hashable, Sendable {
   case taskSuggestion
   case nextStep
   case promptSuggestions
+  case embed
 }
 
 public struct BlockContentReconciliation: Equatable, Sendable {
@@ -257,6 +258,8 @@ public enum BlockContentReconciler {
         return [Node(path: path, kind: .nextStep)]
       case .promptSuggestions:
         return [Node(path: path, kind: .promptSuggestions)]
+      case .embed:
+        return [Node(path: path, kind: .embed)]
       }
     }
   }

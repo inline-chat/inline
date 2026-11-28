@@ -98,6 +98,8 @@ public enum BlockContentSpan {
       span.add(step.question)
     case let .promptSuggestions(prompts)?:
       for prompt in prompts.prompts { span.add(prompt.label) }
+    case let .embed(embed)?:
+      span.add(embed.text)
     case nil:
       break
     }

@@ -101,6 +101,8 @@ public enum BlockContentDirection {
     switch block.kind {
     case let .paragraph(text)?, let .footer(text)?:
       text.hasIsRtl ? text.isRtl : nil
+    case let .embed(embed)?:
+      embed.text.hasIsRtl ? embed.text.isRtl : nil
     case let .heading(heading)?:
       heading.text.hasIsRtl ? heading.text.isRtl : nil
     case let .list(list)?:
@@ -188,6 +190,10 @@ public enum BlockContentDirection {
       case var .footer(text)?:
         let tally = leaf(&text)
         block.kind = .footer(text)
+        return tally
+      case var .embed(embed)?:
+        let tally = leaf(&embed.text)
+        block.kind = .embed(embed)
         return tally
       case var .heading(heading)?:
         let tally = leaf(&heading.text)

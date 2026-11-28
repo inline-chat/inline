@@ -23,6 +23,8 @@ public indirect enum RichBlock: Hashable, Sendable {
   case approval(RichApproval)
   case review(RichReview)
   case taskSuggestion(RichTaskSuggestion)
+  /// A card for another thread.
+  case embed(RichEmbed)
   case nextStep(RichNextStep)
   case promptSuggestions(RichPromptSuggestions)
   case form(RichForm)

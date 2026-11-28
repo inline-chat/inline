@@ -233,6 +233,8 @@ struct RichBuilder {
       return appendReview(review, path: path, x: x, width: width)
     case let .taskSuggestion(task):
       return appendTaskSuggestion(task, path: path, x: x, width: width)
+    case let .embed(embed):
+      return appendEmbed(embed, path: path, x: x, width: width)
     case let .nextStep(step):
       return appendNextStep(step, path: path, x: x, width: width)
     case let .promptSuggestions(prompts):
