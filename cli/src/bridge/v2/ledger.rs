@@ -178,6 +178,11 @@ impl Ledger {
                  child_chat_id INTEGER NOT NULL,
                  text TEXT NOT NULL,
                  created_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS v2_defaults (
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL,
+                 updated_at INTEGER NOT NULL
              );",
         )?;
         Ok(Self {
@@ -264,6 +269,29 @@ impl Ledger {
             "INSERT INTO v2_threads (chat_id, settings, bound, updated_at) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (chat_id) DO UPDATE SET settings = ?2, bound = ?3, updated_at = ?4",
             params![chat_id, settings, bound, now_seconds()],
+        )?;
+        Ok(())
+    }
+
+    /// The agent's default for new threads, such as the permission mode a
+    /// person last picked.
+    pub(crate) fn default_value(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        connection
+            .query_row(
+                "SELECT value FROM v2_defaults WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    pub(crate) fn save_default_value(&self, key: &str, value: &str) -> rusqlite::Result<()> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        connection.execute(
+            "INSERT INTO v2_defaults (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (key) DO UPDATE SET value = ?2, updated_at = ?3",
+            params![key, value, now_seconds()],
         )?;
         Ok(())
     }
@@ -722,6 +750,27 @@ mod tests {
             )]
         );
     }
+    #[test]
+    fn agent_defaults_survive_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.sqlite");
+        {
+            let ledger = Ledger::open(&path).unwrap();
+            assert_eq!(ledger.default_value("permission_mode").unwrap(), None);
+            ledger
+                .save_default_value("permission_mode", "auto")
+                .unwrap();
+            ledger
+                .save_default_value("permission_mode", "bypassPermissions")
+                .unwrap();
+        }
+        let ledger = Ledger::open(&path).unwrap();
+        assert_eq!(
+            ledger.default_value("permission_mode").unwrap().as_deref(),
+            Some("bypassPermissions")
+        );
+    }
+
     #[test]
     fn pending_outputs_and_moved_choices_survive_reopening_in_order() {
         let dir = tempfile::tempdir().unwrap();

@@ -5,8 +5,8 @@
 //! session works there. Item IDs match what the apps already read
 //! (`ComposeAgentSettingsItem`).
 
-use inline_agent_bridge::DriverUsageWindow;
 use inline_agent_bridge::harness::{Catalog, SettingsChange};
+use inline_agent_bridge::{DriverSettingOption, DriverUsageWindow};
 use inline_client::{
     AgentConfigurationCatalog, AgentModelCatalog, AgentModelOption, AgentProjectCatalog,
     AgentReasoningCatalog, AgentReasoningEffortOption, BotCapability, BotCapabilityKind,
@@ -147,6 +147,9 @@ pub(crate) struct DocumentFacts<'a> {
     pub usage: &'a [DriverUsageWindow],
     /// This thread's context fill, once a turn reported it.
     pub context: Option<ContextUsage>,
+    /// The permission mode a thread without its own pick runs in: the one
+    /// the agent's person last picked, else Full access.
+    pub permission_default: Option<&'a str>,
 }
 
 /// How full a thread's context window is.
@@ -194,17 +197,9 @@ pub(crate) fn document(facts: &DocumentFacts<'_>) -> BotChatSettingsDocument {
         ));
     }
     if !catalog.permission_modes.is_empty() {
-        agent.push(select(
-            ITEM_PERMISSIONS,
-            "Permissions",
-            settings.permission_mode.as_deref(),
-            catalog.permission_modes.iter().map(|mode| {
-                (
-                    mode.value.clone(),
-                    mode.label.clone(),
-                    mode.description.clone(),
-                )
-            }),
+        agent.push(permissions_item(
+            catalog,
+            permission_shown(settings, facts.permission_default),
         ));
     }
     let mut session: Vec<BotChatSettingsItem> = facts
@@ -260,6 +255,78 @@ pub(crate) fn document(facts: &DocumentFacts<'_>) -> BotChatSettingsDocument {
         revision: revision(facts),
         sections,
     }
+}
+
+/// Claude's and Codex's Auto: the harness approves routine actions itself.
+pub(crate) const PERMISSION_AUTO: &str = "auto";
+/// Claude's and Codex's Full access, the mode a thread runs in until its
+/// person picks another.
+pub(crate) const PERMISSION_FULL_ACCESS: [&str; 2] = ["bypassPermissions", ":danger-full-access"];
+/// The agent default the ledger keeps for new threads.
+pub(crate) const DEFAULT_PERMISSION_KEY: &str = "permission_mode";
+
+/// The permission mode the chain shows for a thread: its pick, else the
+/// agent's default.
+fn permission_shown<'a>(settings: &'a SettingsChange, default: Option<&'a str>) -> Option<&'a str> {
+    settings
+        .permission_mode
+        .as_deref()
+        .filter(|mode| !mode.is_empty())
+        .or(default)
+}
+
+/// The choices the chain offers: Auto and Full access when the harness has
+/// them, else every mode it lists. Other modes stay reachable with
+/// `/permissions`.
+pub(crate) fn chain_permission_modes(catalog: &Catalog) -> Vec<&DriverSettingOption> {
+    let find = |values: &[&str]| {
+        catalog
+            .permission_modes
+            .iter()
+            .find(|mode| !mode.disabled && values.contains(&mode.value.as_str()))
+    };
+    let primary: Vec<&DriverSettingOption> =
+        [find(&[PERMISSION_AUTO]), find(&PERMISSION_FULL_ACCESS)]
+            .into_iter()
+            .flatten()
+            .collect();
+    if primary.is_empty() {
+        catalog.permission_modes.iter().collect()
+    } else {
+        primary
+    }
+}
+
+/// Permissions as a select. With a mode to show there is no "Default":
+/// the thread runs in the mode shown.
+fn permissions_item(catalog: &Catalog, shown: Option<&str>) -> BotChatSettingsItem {
+    let mut item = select(
+        ITEM_PERMISSIONS,
+        "Permissions",
+        shown,
+        chain_permission_modes(catalog).into_iter().map(|mode| {
+            (
+                mode.value.clone(),
+                mode.label.clone(),
+                mode.description.clone(),
+            )
+        }),
+    );
+    if shown.is_some()
+        && let BotChatSettingsControl::Select { options, .. } = &mut item.control
+    {
+        options.retain(|option| option.value != DEFAULT_VALUE);
+    }
+    item
+}
+
+/// A pick to keep as the agent's default for new threads: a mode, never a
+/// return to the harness default.
+pub(crate) fn permission_pick(change: &SettingsChange) -> Option<&str> {
+    change
+        .permission_mode
+        .as_deref()
+        .filter(|mode| !mode.is_empty())
 }
 
 /// One read-only item per usage window, 5-hour first, in the harness's
@@ -442,7 +509,7 @@ fn revision(facts: &DocumentFacts<'_>) -> String {
         "{}|{}|{}|{}|{}|{}|{}|{}|{}",
         settings.model.as_deref().unwrap_or(""),
         settings.effort.as_deref().unwrap_or(""),
-        settings.permission_mode.as_deref().unwrap_or(""),
+        permission_shown(settings, facts.permission_default).unwrap_or(""),
         models.join(","),
         facts.can_compact,
         facts.compact_supported,
@@ -706,7 +773,7 @@ pub(crate) fn problem(
 mod tests {
     use std::path::Path;
 
-    use inline_agent_bridge::{DriverModelOption, DriverSettingOption};
+    use inline_agent_bridge::DriverModelOption;
 
     use super::*;
 
@@ -773,6 +840,7 @@ mod tests {
             compact_supported: true,
             usage: &[],
             context: None,
+            permission_default: None,
         }
     }
 
@@ -970,6 +1038,70 @@ mod tests {
                 .unwrap_or_else(|| panic!("{id}: {value} among its options"));
             assert!(chosen.disabled, "{id}: shown, not offered");
         }
+    }
+
+    #[test]
+    fn permissions_offer_auto_and_full_access_and_show_the_agents_default() {
+        let mut catalog = catalog();
+        catalog.permission_modes = [
+            "default",
+            "acceptEdits",
+            "auto",
+            "bypassPermissions",
+            "plan",
+        ]
+        .into_iter()
+        .map(option)
+        .collect();
+        let permissions = |document: &BotChatSettingsDocument| {
+            let item = document
+                .sections
+                .iter()
+                .flat_map(|section| &section.items)
+                .find(|item| item.id == ITEM_PERMISSIONS)
+                .expect("permissions");
+            let BotChatSettingsControl::Select { value, options } = &item.control else {
+                panic!("select");
+            };
+            (
+                value.clone(),
+                options
+                    .iter()
+                    .map(|option| option.value.clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let unpicked = SettingsChange::default();
+        let mut shown = facts(&catalog, &unpicked);
+        shown.permission_default = Some("auto");
+        let auto = document(&shown);
+        assert_eq!(
+            permissions(&auto),
+            (
+                "auto".to_owned(),
+                vec!["auto".to_owned(), "bypassPermissions".to_owned()]
+            )
+        );
+        // A new default is a new revision, so a stale pick is refused.
+        shown.permission_default = Some("bypassPermissions");
+        let full = document(&shown);
+        assert_eq!(permissions(&full).0, "bypassPermissions");
+        assert_ne!(auto.revision, full.revision);
+        // The thread's own pick wins over the agent's default.
+        let picked = SettingsChange {
+            permission_mode: Some("auto".to_owned()),
+            ..SettingsChange::default()
+        };
+        let mut own = facts(&catalog, &picked);
+        own.permission_default = Some("bypassPermissions");
+        assert_eq!(permissions(&document(&own)).0, "auto");
+        // Only a mode becomes the default, never a return to the harness's.
+        assert_eq!(permission_pick(&picked), Some("auto"));
+        let cleared = SettingsChange {
+            permission_mode: Some(String::new()),
+            ..SettingsChange::default()
+        };
+        assert_eq!(permission_pick(&cleared), None);
     }
 
     #[test]
