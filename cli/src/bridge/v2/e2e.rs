@@ -2308,6 +2308,244 @@ async fn wait_card(
     }
 }
 
+/// The imported thread as the iOS harness draws it (`--timeline-harness-bridge`)
+/// and as Markdown, from Inline's own stored messages.
+async fn dump_thread(
+    owner: &InlineClient,
+    chat_id: i64,
+    owner_user_id: i64,
+    out: &std::path::Path,
+    name: &str,
+) {
+    use base64::Engine as _;
+    use prost::Message as _;
+    let result = owner
+        .invoke_rpc(
+            proto::Method::GetChatHistory,
+            proto::rpc_call::Input::GetChatHistory(proto::GetChatHistoryInput {
+                peer_id: Some(super::api::chat_peer(chat_id)),
+                limit: Some(100),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    let proto::rpc_result::Result::GetChatHistory(history) = result else {
+        panic!("unexpected result");
+    };
+    let mut messages = history.messages;
+    messages.sort_by_key(|message| message.id);
+    let encode = |bytes: Vec<u8>| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let mut markdown = String::new();
+    let items: Vec<Value> = messages
+        .iter()
+        .map(|message| {
+            let who = if message.from_id == owner_user_id { "Owner" } else { "Bot" };
+            let when = chrono::DateTime::from_timestamp(message.date, 0)
+                .map(|time| time.format("%Y-%m-%d %H:%M").to_string())
+                .unwrap_or_default();
+            let text = message.message.clone().unwrap_or_default();
+            markdown.push_str(&format!(
+                "---\n**{who}** · {when} · id {} · blocks {}\n\n{text}\n\n",
+                message.id,
+                message.block_content.as_ref().map_or(0, |content| content.blocks.len())
+            ));
+            json!({
+                "label": format!("{who} {}", message.id),
+                "text": text,
+                "blocks": message.block_content.as_ref().map(|content| encode(content.encode_to_vec())),
+                "entities": message.entities.as_ref().map(|entities| encode(entities.encode_to_vec())),
+            })
+        })
+        .collect();
+    std::fs::write(
+        out.join(format!("{name}.messages.json")),
+        serde_json::to_string_pretty(&json!({"agent": name, "messages": items})).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(out.join(format!("{name}.md")), markdown).unwrap();
+}
+
+/// Opens forks of this machine's real sessions in Inline, with the real
+/// `claude` and `codex` and their real models, and asks each a question
+/// about what came before (opt-in; spends model usage):
+/// `INLINE_V2_E2E_REAL_CLAUDE=<session>` and/or
+/// `INLINE_V2_E2E_REAL_CODEX=<thread>`, `INLINE_V2_E2E_REAL_OUT=<dir>`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the server side and spends real model usage"]
+async fn real_sessions_open_in_inline() {
+    let _ = env_logger::builder()
+        .is_test(true)
+        .parse_filters("inline::bridge::v2=info,inline_client=warn")
+        .try_init();
+    let bot_user_id: i64 = env("INLINE_V2_E2E_BOT_USER_ID").parse().unwrap();
+    let owner_user_id: i64 = env("INLINE_V2_E2E_OWNER_USER_ID").parse().unwrap();
+    let dm_chat_id: i64 = env("INLINE_V2_E2E_DM_CHAT_ID").parse().unwrap();
+    // The server's test environment sets dummy keys, which would replace the
+    // machine's own Claude and Codex sign-ins.
+    // SAFETY: before Claude or Codex starts.
+    unsafe {
+        std::env::remove_var("ANTHROPIC_API_KEY");
+        std::env::remove_var("OPENAI_API_KEY");
+    }
+    let out = std::path::PathBuf::from(env("INLINE_V2_E2E_REAL_OUT"));
+    std::fs::create_dir_all(&out).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let owner = client(dir.path(), "owner", &env("INLINE_V2_E2E_OWNER_TOKEN")).await;
+    let question = "Without running any tools: in two or three sentences, what did I first ask you in this conversation, and what did you end up doing?";
+    let cases: Vec<(&str, String, Vocabulary)> = [
+        (
+            "claude",
+            std::env::var("INLINE_V2_E2E_REAL_CLAUDE").ok(),
+            Vocabulary::Claude,
+        ),
+        (
+            "codex",
+            std::env::var("INLINE_V2_E2E_REAL_CODEX").ok(),
+            Vocabulary::Codex,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(name, id, vocabulary)| Some((name, id?, vocabulary)))
+    .collect();
+    for (name, session, vocabulary) in cases {
+        let run_dir = dir.path().join(name);
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let (stop, running, _bot) = match vocabulary {
+            Vocabulary::Claude => {
+                ClaudeBridge {
+                    dir: run_dir.clone(),
+                    folder: run_dir.clone(),
+                    config_dir: run_dir.join("unused"),
+                    api_base_url: String::new(),
+                    owner: owner.clone(),
+                    owner_user_id,
+                    bot_user_id,
+                    dm_chat_id,
+                }
+                .start()
+                .await
+            }
+            _ => {
+                std::fs::create_dir_all(run_dir.join("other-project")).unwrap();
+                CodexBridge {
+                    dir: run_dir.clone(),
+                    folder: run_dir.clone(),
+                    owner: owner.clone(),
+                    owner_user_id,
+                    bot_user_id,
+                    dm_chat_id,
+                }
+                .start()
+                .await
+            }
+        };
+        let (paste, instance, provider) = match vocabulary {
+            Vocabulary::Claude => (
+                format!("claude --resume {session}"),
+                "e2e-claude",
+                proto::AgentSessionProvider::Claude,
+            ),
+            _ => (
+                format!("codex resume {session}"),
+                "e2e-installation",
+                proto::AgentSessionProvider::Codex,
+            ),
+        };
+        let opened_before = bot_texts(&owner, dm_chat_id, bot_user_id)
+            .await
+            .iter()
+            .filter(|(_, text)| text.contains("Opened"))
+            .count();
+        let started = std::time::Instant::now();
+        send(&owner, dm_chat_id, &paste).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+        let thread = loop {
+            let result = owner
+                .connect_agent_session(proto::ConnectAgentSessionInput {
+                    bot_user_id,
+                    provider: provider as i32,
+                    instance_ref: instance.to_owned(),
+                    session_ref: session.clone(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            if let Some(proto::peer::Type::Chat(chat)) = result
+                .agent_session
+                .and_then(|session| session.peer_id?.r#type)
+            {
+                break chat.chat_id;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{name}: never opened"
+            );
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        };
+        // The import finishes when the DM says so.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+        while bot_texts(&owner, dm_chat_id, bot_user_id)
+            .await
+            .iter()
+            .filter(|(_, text)| text.contains("Opened"))
+            .count()
+            == opened_before
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{name}: import never finished"
+            );
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        eprintln!("{name}: imported in {:?}", started.elapsed());
+        dump_thread(
+            &owner,
+            thread,
+            owner_user_id,
+            &out,
+            &format!("{name}-imported"),
+        )
+        .await;
+        let before = chat_messages(&owner, thread)
+            .await
+            .last()
+            .map_or(0, |message| message.0);
+        let asked = std::time::Instant::now();
+        send(&owner, thread, question).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+        let answer = loop {
+            let texts = bot_texts(&owner, thread, bot_user_id).await;
+            if let Some((_, text)) = texts.iter().find(|(id, text)| {
+                *id > before
+                    && text.len() > 40
+                    && !text.starts_with("Working")
+                    && !text.contains("Worked for")
+            }) {
+                break text.clone();
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{name}: no answer; bot said {texts:#?}"
+            );
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        };
+        // Let the answer finish streaming.
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        eprintln!("{name}: answered in {:?}: {answer}", asked.elapsed());
+        dump_thread(
+            &owner,
+            thread,
+            owner_user_id,
+            &out,
+            &format!("{name}-after"),
+        )
+        .await;
+        let _ = stop.send(());
+        let _ = running.await;
+    }
+}
+
 /// Every message of a chat, oldest first: (id, sender, time, text).
 async fn chat_messages(owner: &InlineClient, chat_id: i64) -> Vec<(i64, i64, i64, String)> {
     let page = owner
@@ -3712,6 +3950,9 @@ impl ClaudeBridge {
             executable.clone(),
             env!("CARGO_PKG_VERSION"),
         );
+        // No fake API: the machine's own Claude Code, sign-in and sessions
+        // (`real_sessions_open_in_inline`).
+        let real = self.api_base_url.is_empty();
         config.env = vec![
             (
                 "ANTHROPIC_BASE_URL".into(),
@@ -3736,6 +3977,12 @@ impl ClaudeBridge {
         config.model = Some("claude-sonnet-4-5".to_owned());
         // Ask before tools, so approvals become cards.
         config.permission_mode = "default".to_owned();
+        if real {
+            config.env = vec![("DISABLE_AUTOUPDATER".into(), "1".into())];
+            config.model = Some("sonnet".to_owned());
+            // A real session in a real folder: it may read, never change.
+            config.permission_mode = "plan".to_owned();
+        }
         config.host_tools = Some(tools.configuration());
         let harness: Arc<dyn HarnessDriver> = Arc::new(
             inline_agent_driver_claude::harness::ClaudeHarness::new(config),
