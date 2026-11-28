@@ -6,6 +6,7 @@ import struct InlineProtocol.BlockApproval
 import struct InlineProtocol.BlockCallout
 import enum InlineProtocol.BlockDecisionState
 import struct InlineProtocol.BlockDiff
+import struct InlineProtocol.BlockEmbed
 import struct InlineProtocol.BlockFields
 import struct InlineProtocol.BlockForm
 import struct InlineProtocol.BlockFormField
@@ -508,6 +509,26 @@ extension MessageRichContent.Builder {
       status: status,
       isMuted: state == .expired || state == .superseded,
       isRightToLeft: task.hasIsRtl && task.isRtl
+    ))
+  }
+
+  // MARK: Thread embed
+
+  /// A card for another thread. The block carries only the thread's id; the title is the link
+  /// as sent, which keeps its THREAD entity.
+  mutating func embed(_ embed: BlockEmbed, block: Block, path: RichPath) -> RichBlock? {
+    guard case let .thread(thread)? = embed.target, thread.chatID > 0,
+          let title = slice(embed.text, font: titleFont), title.length > 0 else { return nil }
+    recordSpan(of: block, at: path)
+    return .embed(RichEmbed(
+      symbol: "bubble.left.and.bubble.right",
+      title: title,
+      open: RichStatusLine(
+        symbol: .named("arrow.up.forward.circle", tone: .accent),
+        text: plain("Open thread", font: .systemFont(ofSize: size * 0.86, weight: .medium), color: style.accentColor),
+        tap: .openThread(id: thread.chatID)
+      ),
+      isRightToLeft: embed.text.hasIsRtl && embed.text.isRtl
     ))
   }
 

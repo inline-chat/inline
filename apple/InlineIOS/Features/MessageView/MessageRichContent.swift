@@ -360,6 +360,8 @@ struct MessageRichContent {
         return self.review(review, block: block, path: path)
       case let .taskSuggestion(task)?:
         return self.taskSuggestion(task, block: block, path: path)
+      case let .embed(embed)?:
+        return self.embed(embed, block: block, path: path)
       case let .nextStep(step)?:
         return self.nextStep(step, block: block, path: path)
       case let .promptSuggestions(prompts)?:

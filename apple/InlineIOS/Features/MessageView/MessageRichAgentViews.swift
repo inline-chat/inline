@@ -122,7 +122,7 @@ final class RichCardView: UIView {
       fill = tint.withAlphaComponent(0.08)
       border = tint.withAlphaComponent(0.22)
       radius = 10
-    case .plan, .approval, .review, .taskSuggestion:
+    case .plan, .approval, .review, .taskSuggestion, .embed:
       fill = palette.subtleFill
       border = palette.separator
     case .nextStep:

@@ -139,6 +139,16 @@ struct AgentBlocksCatalogTests {
       .with { $0.promptSuggestions = .with { $0.prompts = prompts } },
     ])))
 
+    var embedText = Builder()
+    let embedIntro = embedText.add("The Pro setup is blocked on the OpenClaw install. Here's where it stands:")
+    var embed = BlockEmbed()
+    embed.text = embedText.add("Set up Hermes and OpenClaw")
+    embed.thread = .with { $0.chatID = 13_416 }
+    entries.append(("thread embed", message(8_012, embedText, [
+      .with { $0.paragraph = embedIntro },
+      .with { $0.embed = embed },
+    ])))
+
     var formText = Builder()
     var form = BlockForm()
     form.formID = "setup"
