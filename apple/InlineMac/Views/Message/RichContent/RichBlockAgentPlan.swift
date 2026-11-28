@@ -267,10 +267,10 @@ struct RichBlockFormNode: Codable, Hashable {
   var isRTL: Bool
 }
 
-// MARK: - Agent cards (plan proposal, approval, task suggestion, next step)
+// MARK: - Agent cards (plan proposal, approval, task suggestion, next step, thread embed)
 
 enum RichBlockAgentCardKind: String, Codable, Hashable {
-  case planProposal, approval, taskSuggestion, nextStep
+  case planProposal, approval, taskSuggestion, nextStep, embed
 }
 
 enum RichBlockDecisionState: String, Codable, Hashable {

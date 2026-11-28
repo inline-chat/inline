@@ -1031,6 +1031,8 @@ final class RichBlockLayoutPlanner {
         return layout(nextStep: step, path: path, x: x, width: width, inheritedDirection: inheritedDirection)
       case let .promptSuggestions(prompts):
         return appendPromptChips(prompts, path: path, x: x, width: width, inheritedDirection: inheritedDirection)
+      case let .embed(embed):
+        return layout(embed: embed, path: path, x: x, width: width, inheritedDirection: inheritedDirection)
       }
     }
 

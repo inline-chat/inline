@@ -330,6 +330,7 @@ private enum DeveloperMessageCatalogSection: String, CaseIterable, Identifiable 
         .init(.richTaskSuggestion, "Task suggestion", "A new-thread card with Start and Dismiss"),
         .init(.richNextStep, "Next step", "Recap, the one question and its buttons, waiting on you"),
         .init(.richPromptSuggestions, "Prompt suggestions", "Chips that put a prompt in the message box"),
+        .init(.richThreadEmbed, "Thread embed", "A thread link on its own line, as a card that opens the thread"),
         .init(.richQuestionnaire, "Questionnaire", "Header chips, a recommended option, previews and Other"),
         .init(.richUnknownBlock, "Unknown block kind", "A kind newer than this build shows its text; the rest stays rich"),
       ]
@@ -440,6 +441,7 @@ private enum DeveloperMessageCatalogKind: String, Identifiable {
   case richTaskSuggestion
   case richNextStep
   case richPromptSuggestions
+  case richThreadEmbed
   case richQuestionnaire
   case richUnknownBlock
   case groupStart
@@ -558,6 +560,8 @@ private enum DeveloperMessageCatalogFactory {
       return richFixture(id: id, content: richNextStep())
     case .richPromptSuggestions:
       return richFixture(id: id, content: richPromptSuggestions())
+    case .richThreadEmbed:
+      return richFixture(id: id, content: richThreadEmbed())
     case .richQuestionnaire:
       return richFixture(id: id, content: richQuestionnaire())
     case .richUnknownBlock:
@@ -1239,6 +1243,15 @@ private enum DeveloperMessageCatalogFactory {
       prompts.append(prompt)
     }
     return builder.finish(blocks: [paragraphBlock(answer), .with { $0.promptSuggestions = .with { $0.prompts = prompts } }])
+  }
+
+  private static func richThreadEmbed() -> RichCatalogFixture {
+    var builder = RichCatalogTextBuilder()
+    let intro = builder.segment("The Pro setup is blocked on the OpenClaw install. Here's where it stands:")
+    var embed = BlockEmbed()
+    embed.text = builder.segment("Set up Hermes and OpenClaw")
+    embed.thread = .with { $0.chatID = 13_416 }
+    return builder.finish(blocks: [paragraphBlock(intro), .with { $0.embed = embed }])
   }
 
   private static func richQuestionnaire() -> RichCatalogFixture {

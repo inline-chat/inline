@@ -195,6 +195,7 @@ extension RichBlockLayoutPlanner.Builder {
     case (.taskSuggestion, .accepted): String(localized: "Started")
     case (.taskSuggestion, .declined): String(localized: "Dismissed")
     case (.nextStep, .accepted), (.nextStep, .declined): String(localized: "Answered")
+    case (.embed, .accepted), (.embed, .declined): nil
     case (_, .expired): String(localized: "Expired")
     case (_, .superseded): String(localized: "Replaced by a newer request")
     }
@@ -536,6 +537,42 @@ extension RichBlockLayoutPlanner.Builder {
     }
     appendActions(actions, note: nil, path: path, card: card, isRTL: isRTL)
     claimedActionIDs.formUnion(task.actionIds)
+    endCard(card)
+    return true
+  }
+
+  // MARK: Thread embed
+
+  /// A card for another thread. The block carries only the thread's id; its title is the
+  /// link as sent, which keeps its THREAD entity, so the title opens the thread too.
+  mutating func layout(
+    embed: InlineProtocol.BlockEmbed,
+    path: BlockContentPath,
+    x: CGFloat,
+    width: CGFloat,
+    inheritedDirection: Bool?
+  ) -> Bool {
+    guard case let .thread(thread)? = embed.target, thread.chatID > 0,
+          let title = validRange(embed.text) else { return false }
+    let isRTL = embed.text.hasIsRtl ? embed.text.isRtl : (inheritedDirection ?? false)
+    let card = beginCard(
+      .embed,
+      path: path,
+      symbolName: "bubble.left.and.bubble.right",
+      title: title,
+      titleLiteral: nil,
+      chip: nil,
+      x: x,
+      width: width,
+      isRTL: isRTL
+    )
+    appendActions(
+      [.init(title: String(localized: "Open thread"), style: .standard, effect: .open(chatID: thread.chatID, userID: nil), frame: .zero)],
+      note: nil,
+      path: path,
+      card: card,
+      isRTL: isRTL
+    )
     endCard(card)
     return true
   }
