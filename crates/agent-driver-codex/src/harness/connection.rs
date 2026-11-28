@@ -1337,8 +1337,10 @@ async fn dispatch(
                 .expect("mapper poisoned")
                 .connection_lost();
             session.emit_all(events);
+            // Offline, as Claude reports its exit: the bridge lets the
+            // session go and a later input opens it on a new app-server.
             session.emit_all(vec![Event::State {
-                state: RunState::Unknown,
+                state: RunState::Offline,
             }]);
         }
         // A peer that failed closed leaves a live process nobody can talk to.

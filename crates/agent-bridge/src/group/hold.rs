@@ -376,6 +376,8 @@ pub fn release_event(released: &Released) -> Option<HoldEvent> {
 pub fn run_state_event(state: &RunState) -> Option<HoldEvent> {
     match state {
         RunState::Released => Some(HoldEvent::NativeReleased),
+        // The process exited or the app-server connection closed.
+        RunState::Offline => Some(HoldEvent::Detached),
         RunState::HeldElsewhere { by } => Some(HoldEvent::AcquireConflict { by: by.clone() }),
         _ => None,
     }
@@ -1463,6 +1465,13 @@ mod tests {
             run_state_event(&RunState::Released),
             Some(HoldEvent::NativeReleased)
         );
+        // A lost app-server connection (or a Claude exit) lets the session go
+        // instead of leaving a release to fail on a closed peer.
+        assert_eq!(
+            run_state_event(&RunState::Offline),
+            Some(HoldEvent::Detached)
+        );
+        assert_eq!(run_state_event(&RunState::Unknown), None);
 
         // An Unsubscribed receipt leaves the explicit release showing
         // "releasing": no handoff instruction yet.

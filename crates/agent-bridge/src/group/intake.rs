@@ -153,19 +153,18 @@ pub fn classify_addressee(message: &GroupMessage, bot_user_id: i64) -> Addressee
     let human = !message.author.kind.is_agent();
     let reason = if message.mentions_user(bot_user_id) {
         Some(DirectReason::Mention)
-    } else if message
-        .reply_to
-        .is_some_and(|reply| reply.author_user_id == bot_user_id)
-    {
-        Some(DirectReason::Reply)
-    } else if human && message.via == SentVia::WorkBar {
-        Some(DirectReason::WorkBar)
-    } else if human && message.conversation == Conversation::Dm {
-        Some(DirectReason::Dm)
-    } else if human && message.conversation == Conversation::WorkThread {
-        Some(DirectReason::WorkThread)
+    } else if let Some(reply) = message.reply_to {
+        if reply.author_user_id == bot_user_id {
+            Some(DirectReason::Reply)
+        } else if reply.author_user_id != message.author.user_id {
+            // A reply to another participant is for them, even in this
+            // agent's DM or work thread: several agents can share it.
+            return AddresseeKind::Others;
+        } else {
+            structural_reason(message, human)
+        }
     } else {
-        None
+        structural_reason(message, human)
     };
 
     match (reason, command) {
@@ -176,6 +175,20 @@ pub fn classify_addressee(message: &GroupMessage, bot_user_id: i64) -> Addressee
         // An unqualified command with no other addressing is for no one in
         // particular; several agents may share the thread.
         (None, _) => AddresseeKind::Unaddressed,
+    }
+}
+
+/// Direct input by where a human sent it: the work bar, the DM, or the work
+/// thread. Agents always need a mention or a reply.
+fn structural_reason(message: &GroupMessage, human: bool) -> Option<DirectReason> {
+    if human && message.via == SentVia::WorkBar {
+        Some(DirectReason::WorkBar)
+    } else if human && message.conversation == Conversation::Dm {
+        Some(DirectReason::Dm)
+    } else if human && message.conversation == Conversation::WorkThread {
+        Some(DirectReason::WorkThread)
+    } else {
+        None
     }
 }
 
@@ -599,9 +612,50 @@ mod tests {
         let reply = reply_to(message(human(ALICE), Conversation::Group, "why?"), ME);
         assert_eq!(classify_addressee(&reply, ME), me(DirectReason::Reply));
         let reply_other = reply_to(message(human(ALICE), Conversation::Group, "why?"), OWNER);
+        assert_eq!(classify_addressee(&reply_other, ME), AddresseeKind::Others);
+    }
+
+    #[test]
+    fn a_reply_to_another_participant_is_for_them_even_in_my_threads() {
+        for conversation in [
+            Conversation::WorkThread,
+            Conversation::Dm,
+            Conversation::Group,
+        ] {
+            let to_agent = reply_to(message(human(OWNER), conversation, "ship it"), OTHER_BOT);
+            assert_eq!(classify_addressee(&to_agent, ME), AddresseeKind::Others);
+            assert_eq!(
+                decide_intake(facts(&to_agent)),
+                IntakeDecision::Observe {
+                    reason: ObserveReason::AddressedToOthers,
+                    consider: false,
+                }
+            );
+        }
+        // Replying to your own message keeps the place's addressing.
+        let own = reply_to(
+            message(human(OWNER), Conversation::WorkThread, "also"),
+            OWNER,
+        );
+        assert_eq!(classify_addressee(&own, ME), me(DirectReason::WorkThread));
+        let own_dm = reply_to(message(human(OWNER), Conversation::Dm, "also"), OWNER);
+        assert_eq!(classify_addressee(&own_dm, ME), me(DirectReason::Dm));
+        // A mention of me still wins over the reply target.
+        let mentioned = mention(
+            reply_to(
+                message(
+                    human(OWNER),
+                    Conversation::WorkThread,
+                    "ok, and @claude check",
+                ),
+                OTHER_BOT,
+            ),
+            "@claude",
+            ME,
+        );
         assert_eq!(
-            classify_addressee(&reply_other, ME),
-            AddresseeKind::Unaddressed
+            classify_addressee(&mentioned, ME),
+            me(DirectReason::Mention)
         );
     }
 
