@@ -2665,6 +2665,29 @@ async fn codex_opens_a_session_from_the_machine() {
     let _ = running.await;
 }
 
+/// A chat's direct child threads, as the owner sees them.
+async fn child_threads(owner: &InlineClient, parent: i64) -> Vec<i64> {
+    let chats = owner
+        .invoke_rpc(
+            proto::Method::GetChats,
+            proto::rpc_call::Input::GetChats(proto::GetChatsInput {
+                include_subthreads: Some(true),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    let proto::rpc_result::Result::GetChats(chats) = chats else {
+        panic!("unexpected result");
+    };
+    chats
+        .chats
+        .iter()
+        .filter(|chat| chat.parent_chat_id == Some(parent))
+        .map(|chat| chat.id)
+        .collect()
+}
+
 /// Runs one turn of a Claude Code session outside Inline, as `claude -p`
 /// in the bridge's isolated config, and returns the session id.
 async fn claude_turn_outside_inline(
@@ -2738,7 +2761,7 @@ async fn claude_opens_a_session_from_the_machine() {
     let session = claude_turn_outside_inline(
         &bridge,
         None,
-        "E2E_OUTSIDE_PROMPT list the files\n@tool Bash {\"command\": \"ls\", \"description\": \"List files\"}",
+        "E2E_OUTSIDE_PROMPT list the files\n@text E2E_NOTE looking first\n@tool Bash {\"command\": \"ls\", \"description\": \"List files\"}",
     )
     .await;
     eprintln!("outside session {session}");
@@ -2793,8 +2816,23 @@ async fn claude_opens_a_session_from_the_machine() {
     );
     assert!(messages[1].2 >= before - 5);
     assert_eq!(messages[2].1, bot_user_id);
+    // The narration folds under the turn's work; the answer is the message.
     assert!(messages[2].3.contains("FAKE-DONE"), "{messages:#?}");
     assert!(messages[2].3.contains("Ran 1 command"), "{messages:#?}");
+    assert!(
+        messages[2].3.contains("E2E_NOTE looking first"),
+        "{messages:#?}"
+    );
+    assert!(
+        !messages[2].3.contains("<details>"),
+        "the fold renders: {messages:#?}"
+    );
+    let note = messages[2].3.find("E2E_NOTE").unwrap();
+    let answer = messages[2].3.find("FAKE-DONE").unwrap();
+    assert!(
+        note < answer,
+        "the notes come before the answer: {messages:#?}"
+    );
 
     // 3. A message in the thread resumes the same session.
     let served_before = api.served().len();
@@ -2826,6 +2864,108 @@ async fn claude_opens_a_session_from_the_machine() {
         resumed,
         "the resumed session still has the outside conversation"
     );
+
+    // 3b. `/fork` continues the conversation in a new thread; this one stays.
+    send(&owner, thread_chat, "/fork\n@text E2E_CLAUDE_FORKED").await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let fork = loop {
+        if let Some(fork) = child_threads(&owner, thread_chat).await.first().copied() {
+            break fork;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "/fork opened no thread"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    let fork_texts = wait_for(
+        &api,
+        &owner,
+        fork,
+        bot_user_id,
+        "the fork's answer",
+        |texts| {
+            texts
+                .iter()
+                .any(|(_, text)| text.contains("E2E_CLAUDE_FORKED"))
+        },
+    )
+    .await;
+    assert!(
+        fork_texts
+            .iter()
+            .any(|(_, text)| text.contains("Forked from")),
+        "{fork_texts:#?}"
+    );
+    let forked = api
+        .served()
+        .iter()
+        .rev()
+        .find(|served| {
+            served.body["messages"]
+                .to_string()
+                .contains("E2E_CLAUDE_FORKED")
+        })
+        .map(|served| served.body["messages"].to_string())
+        .unwrap();
+    assert!(
+        forked.contains("E2E_OUTSIDE_PROMPT"),
+        "the fork has the conversation"
+    );
+    let fork_session = owner
+        .get_agent_session(proto::GetAgentSessionInput {
+            peer_id: Some(super::api::chat_peer(fork)),
+            bot_user_id,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .connection
+        .unwrap()
+        .session_ref;
+    assert_ne!(fork_session, session, "the fork is its own session");
+
+    // 3c. While Inline still holds the session open, a turn taken elsewhere
+    // comes in, and Inline lets its process go so the next message sees it.
+    claude_turn_outside_inline(
+        &bridge,
+        Some(&session),
+        "E2E_WHILE_HELD_PROMPT\n@text E2E_WHILE_HELD",
+    )
+    .await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while !chat_messages(&owner, thread_chat)
+        .await
+        .iter()
+        .any(|message| message.3.contains("E2E_WHILE_HELD_PROMPT"))
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the held-time turn never synced"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let served_before = api.served().len();
+    send(&owner, thread_chat, "after\n@text E2E_CLAUDE_SEES_IT").await;
+    wait_for(
+        &api,
+        &owner,
+        thread_chat,
+        bot_user_id,
+        "the answer after the outside turn",
+        |texts| {
+            texts
+                .iter()
+                .any(|(_, text)| text.contains("E2E_CLAUDE_SEES_IT"))
+        },
+    )
+    .await;
+    let saw = api.served()[served_before..].iter().any(|served| {
+        served.body["messages"]
+            .to_string()
+            .contains("E2E_WHILE_HELD_PROMPT")
+    });
+    assert!(saw, "the next Inline turn knows the turn taken elsewhere");
 
     // 4. Inline lets it go; a turn in the terminal comes in on its own,
     // and Inline's own turn is not imported again.

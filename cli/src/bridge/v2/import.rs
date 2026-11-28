@@ -51,8 +51,10 @@ pub(crate) struct Row {
 }
 
 /// The rows for `turns`, oldest first: each person's message as its own
-/// row, the agent's prose between them as one row with the turn's work in a
-/// closing line. `skip_inline` leaves out turns Inline delivered.
+/// row, and the agent's prose between them as one row. Its last piece is the
+/// message; the pieces before it are the agent's working notes, folded under
+/// a summary of the turn's work as the native apps fold them.
+/// `skip_inline` leaves out turns Inline delivered.
 pub(crate) fn rows(turns: &[HistoryTurn], skip_inline: bool, fallback_at: i64) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut last_at = 0;
@@ -60,8 +62,6 @@ pub(crate) fn rows(turns: &[HistoryTurn], skip_inline: bool, fallback_at: i64) -
         if skip_inline && turn.from_inline {
             continue;
         }
-        let first_row = rows.len();
-        let mut reply: Option<Row> = None;
         let mut at_of = |at: Option<i64>| {
             let at = at
                 .or(turn.ended_at)
@@ -71,13 +71,16 @@ pub(crate) fn rows(turns: &[HistoryTurn], skip_inline: bool, fallback_at: i64) -
             last_at = at;
             at
         };
+        // The agent's prose since the person last spoke: (ref, text, time).
+        let mut prose: Vec<(String, String, i64)> = Vec::new();
+        let mut turn_rows = Vec::new();
         for entry in &turn.entries {
             match entry.role {
                 HistoryRole::User => {
-                    if let Some(reply) = reply.take() {
-                        rows.push(reply);
+                    if let Some(row) = reply_row(std::mem::take(&mut prose), None, turn) {
+                        turn_rows.push(row);
                     }
-                    rows.push(Row {
+                    turn_rows.push(Row {
                         role: HistoryRole::User,
                         item_ref: entry.item_ref.clone(),
                         text: entry.text.clone(),
@@ -86,53 +89,62 @@ pub(crate) fn rows(turns: &[HistoryTurn], skip_inline: bool, fallback_at: i64) -
                     });
                 }
                 HistoryRole::Assistant => {
-                    let at = at_of(entry.at);
-                    match &mut reply {
-                        Some(reply) => {
-                            reply.text.push_str("\n\n");
-                            reply.text.push_str(&entry.text);
-                            reply.at = at;
-                        }
-                        None => {
-                            reply = Some(Row {
-                                role: HistoryRole::Assistant,
-                                item_ref: entry.item_ref.clone(),
-                                text: entry.text.clone(),
-                                at,
-                                complete: turn.complete,
-                            });
-                        }
-                    }
+                    prose.push((entry.item_ref.clone(), entry.text.clone(), at_of(entry.at)));
                 }
             }
         }
-        if let Some(summary) = steps_line(&turn.steps) {
-            let footer = format!("_{summary}_");
-            match &mut reply {
-                Some(reply) => {
-                    reply.text.push_str("\n\n");
-                    reply.text.push_str(&footer);
-                }
-                None => {
-                    reply = Some(Row {
-                        role: HistoryRole::Assistant,
-                        item_ref: format!("inline-import:steps:{}", turn.id),
-                        text: footer,
-                        at: at_of(turn.ended_at),
-                        complete: turn.complete,
-                    });
-                }
-            }
+        // The turn's work belongs with its last reply.
+        let steps = steps_line(&turn.steps);
+        let end_at = at_of(turn.ended_at);
+        if let Some(row) = reply_row(prose, steps.as_deref(), turn) {
+            turn_rows.push(row);
+        } else if let Some(steps) = steps {
+            turn_rows.push(Row {
+                role: HistoryRole::Assistant,
+                item_ref: format!("inline-import:steps:{}", turn.id),
+                text: format!("_{steps}_"),
+                at: end_at,
+                complete: turn.complete,
+            });
         }
-        if let Some(reply) = reply {
-            rows.push(reply);
-        }
-        // A turn whose prose is still growing is not final.
-        for row in &mut rows[first_row..] {
-            row.complete = turn.complete;
-        }
+        rows.extend(turn_rows);
     }
     rows.into_iter().flat_map(split).collect()
+}
+
+/// One reply row: the last piece of prose, with the earlier ones folded
+/// above it and the turn's work in the fold's title or a footer.
+fn reply_row(
+    prose: Vec<(String, String, i64)>,
+    steps: Option<&str>,
+    turn: &HistoryTurn,
+) -> Option<Row> {
+    let (first_ref, _, _) = prose.first()?.clone();
+    let (_, answer, at) = prose.last()?.clone();
+    let notes: Vec<&str> = prose[..prose.len() - 1]
+        .iter()
+        .map(|(_, text, _)| text.as_str())
+        .collect();
+    let mut text = String::new();
+    if notes.is_empty() {
+        text.push_str(&answer);
+        if let Some(steps) = steps {
+            text.push_str(&format!("\n\n<footer>{steps}</footer>"));
+        }
+    } else {
+        let summary = steps.unwrap_or("Working notes");
+        text.push_str(&format!(
+            "<details>\n<summary>{summary}</summary>\n\n{}\n</details>\n\n{answer}",
+            notes.join("\n\n")
+        ));
+    }
+    Some(Row {
+        role: HistoryRole::Assistant,
+        item_ref: first_ref,
+        text,
+        at,
+        complete: turn.complete,
+    })
 }
 
 /// Rows of turns worth sending again on a catch-up: those that ended near or
@@ -184,8 +196,8 @@ pub(crate) fn steps_line(steps: &HistorySteps) -> Option<String> {
 }
 
 /// Splits a row too long for one Inline message at line breaks, closing and
-/// reopening a code fence it cuts through. Later parts get their own item
-/// identities.
+/// reopening a code fence or a fold it cuts through. Later parts get their own
+/// item identities.
 fn split(row: Row) -> Vec<Row> {
     if row.text.encode_utf16().count() <= PART_UTF16 && row.text.len() <= limits::MAX_TEXT_BYTES / 2
     {
@@ -195,16 +207,24 @@ fn split(row: Row) -> Vec<Row> {
     let mut current = String::new();
     let mut units = 0;
     let mut fence: Option<String> = None;
+    // Inside the working-notes fold.
+    let mut folded = false;
     for line in row.text.split_inclusive('\n') {
         let line_units = line.encode_utf16().count();
         if units + line_units > PART_UTF16 && !current.is_empty() {
-            if let Some(open) = &fence {
+            if fence.is_some() {
                 current.push_str("\n```\n");
-                parts.push(std::mem::take(&mut current));
+            }
+            if folded {
+                current.push_str("\n</details>\n");
+            }
+            parts.push(std::mem::take(&mut current));
+            if folded {
+                current.push_str("<details>\n<summary>Working notes, continued</summary>\n\n");
+            }
+            if let Some(open) = &fence {
                 current.push_str(open);
                 current.push('\n');
-            } else {
-                parts.push(std::mem::take(&mut current));
             }
             units = current.encode_utf16().count();
         }
@@ -227,6 +247,12 @@ fn split(row: Row) -> Vec<Row> {
                 Some(_) => None,
                 None => Some(trimmed.trim_end().to_owned()),
             };
+        } else if fence.is_none() {
+            match trimmed.trim_end() {
+                "<details>" => folded = true,
+                "</details>" => folded = false,
+                _ => {}
+            }
         }
         current.push_str(line);
         units += line_units;
@@ -687,7 +713,7 @@ mod tests {
         assert_eq!(rows[1].item_ref, "a1");
         assert_eq!(
             rows[1].text,
-            "Looking.\n\nFixed.\n\n_Ran 3 commands · edited 1 file_"
+            "<details>\n<summary>Ran 3 commands · edited 1 file</summary>\n\nLooking.\n</details>\n\nFixed."
         );
         assert_eq!(rows[1].at, 120);
     }
@@ -737,6 +763,53 @@ mod tests {
         let mut running = turn("t1", vec![entry(HistoryRole::User, "u1", "go", 1)], false);
         running.complete = false;
         assert!(!rows(&[running], false, 0)[0].complete);
+    }
+
+    #[test]
+    fn a_single_reply_keeps_its_work_in_a_footer() {
+        let mut only = turn(
+            "t1",
+            vec![
+                entry(HistoryRole::User, "u1", "go", 1),
+                entry(HistoryRole::Assistant, "a1", "Done.", 2),
+            ],
+            false,
+        );
+        only.steps.commands = 2;
+        let rows = rows(&[only], false, 0);
+        assert_eq!(rows[1].text, "Done.\n\n<footer>Ran 2 commands</footer>");
+    }
+
+    #[test]
+    fn a_split_through_the_notes_closes_and_reopens_the_fold() {
+        let mut text = String::from("<details>\n<summary>Ran 1 command</summary>\n\n");
+        let line = "n".repeat(1000) + "\n";
+        for _ in 0..70 {
+            text.push_str(&line);
+        }
+        text.push_str("</details>\n\nThe answer.");
+        let parts = split(Row {
+            role: HistoryRole::Assistant,
+            item_ref: "a".to_owned(),
+            text,
+            at: 1,
+            complete: true,
+        });
+        assert_eq!(parts.len(), 2);
+        for part in &parts {
+            assert_eq!(
+                part.text.matches("<details>").count(),
+                part.text.matches("</details>").count(),
+                "{}",
+                &part.text[..40]
+            );
+        }
+        assert!(
+            parts[1]
+                .text
+                .starts_with("<details>\n<summary>Working notes, continued</summary>")
+        );
+        assert!(parts[1].text.ends_with("The answer."));
     }
 
     #[test]

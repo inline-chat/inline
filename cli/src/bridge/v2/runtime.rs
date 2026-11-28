@@ -24,7 +24,7 @@ use inline_agent_bridge::harness::{
     OutputMode, RuntimeHealth, SettingsChange, SetupReason, UserId,
 };
 use inline_agent_bridge::harness::{SessionQuery, SessionSummary};
-use inline_agent_bridge::{ProviderSessionId, SessionPageCursor};
+use inline_agent_bridge::{ProviderSessionId, SessionPageCursor, TurnId};
 use inline_client::store::ClientStore;
 use inline_client::{
     AnswerBotChatSettingsRequest, AnswerMessageActionRequest, BotCapability,
@@ -3168,7 +3168,8 @@ impl Runtime {
             }
         }
         let control = match group.command().map(|(name, _)| name) {
-            Some("new") => return self.new_thread(group, grants, participation).await,
+            Some("new") => return self.new_thread(group, grants, participation, false).await,
+            Some("fork") => return self.new_thread(group, grants, participation, true).await,
             Some("sessions") => return self.sessions_picker(group).await,
             Some("stop") => Some(Control::Stop),
             Some("pause") => Some(Control::Pause),
@@ -4076,11 +4077,19 @@ impl Runtime {
                 })
             })
             .map(|record| {
+                // A work holding the session open, which must reopen it to
+                // see turns that arrive from elsewhere.
+                let work = self
+                    .works
+                    .get(&record.chat_id)
+                    .filter(|work| !work.task.is_finished())
+                    .map(|work| work.tx.clone());
                 (
                     record.clone(),
                     self.thread_settings
                         .get(&record.chat_id)
                         .and_then(|settings| settings.folder.clone()),
+                    work,
                 )
             })
             .collect();
@@ -4089,13 +4098,29 @@ impl Runtime {
         }
         let agent = self.agent.clone();
         tokio::spawn(async move {
-            for (record, folder) in idle {
+            for (record, folder, work) in idle {
                 let pass = tokio::time::timeout(
                     Duration::from_secs(60),
                     super::import::pass(&agent, record.chat_id, folder.as_deref()),
                 )
                 .await;
                 match pass {
+                    // Turns came in from another client: a session this
+                    // bridge still holds open would answer without them, so
+                    // it lets go quietly and the next message resumes it
+                    // from what is on disk.
+                    Ok(Ok(Some(pass))) if pass.created > 0 => {
+                        if let Some(work) = work {
+                            let (reply, _) = oneshot::channel();
+                            let _ = work
+                                .send(Command::Control {
+                                    control: Control::Release(ReleaseCause::Stale),
+                                    actor: agent.owner_user_id,
+                                    reply,
+                                })
+                                .await;
+                        }
+                    }
                     Ok(Ok(_)) => {}
                     Ok(Err(error)) => {
                         log::warn!(target: "inline::bridge::v2", "import catch-up failed chat={}: {error}", record.chat_id)
@@ -4126,23 +4151,70 @@ impl Runtime {
         }
     }
 
+    /// The session `/fork` forks here: the work's own when it runs, else the
+    /// one Inline records for the thread.
+    async fn fork_source(&mut self, chat_id: i64) -> Option<(ProviderSessionId, Option<TurnId>)> {
+        if let Some(point) = self
+            .works
+            .get(&chat_id)
+            .filter(|work| !work.task.is_finished())
+            .and_then(WorkHandle::fork_point)
+        {
+            return Some(point);
+        }
+        let result = self
+            .agent
+            .owner
+            .lookup(proto::GetAgentSessionInput {
+                peer_id: Some(chat_peer(chat_id)),
+                bot_user_id: self.config.bot_user_id,
+                ..Default::default()
+            })
+            .await
+            .ok()?;
+        let session_ref = result.connection?.session_ref;
+        ProviderSessionId::new(session_ref)
+            .ok()
+            .map(|session| (session, None))
+            .or_else(|| self.v1_session(chat_id).map(|(session, _)| (session, None)))
+    }
+
     /// `/new`: a new Inline thread under this chat with a fresh native session.
+    /// `/fork`: one whose session forks this thread's conversation so far;
+    /// this thread and its session go on unchanged.
     async fn new_thread(
         &mut self,
         group: &GroupMessage,
         grants: Grants,
         participation: Option<proto::AgentParticipation>,
+        fork: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         if !grants.permits(Operation::StartWork) {
             return Ok(());
         }
+        let fork_point = if fork {
+            match self.fork_source(group.chat_id).await {
+                Some(point) => Some(point),
+                None => {
+                    self.reply(
+                        group.chat_id,
+                        group.message_id,
+                        "There's no session here to fork yet. Send a message first, or use /new.",
+                    )
+                    .await;
+                    return Ok(());
+                }
+            }
+        } else {
+            None
+        };
         let created = self
             .agent
             .bot
             .create_reply_thread(CreateReplyThreadRequest {
                 parent_chat_id: InlineId::new(group.chat_id),
                 parent_message_id: Some(InlineId::new(group.message_id)),
-                title: None,
+                title: fork.then(|| format!("{} fork", self.config.agent_name)),
                 description: None,
                 emoji: None,
                 participants: Vec::new(),
@@ -4158,7 +4230,8 @@ impl Runtime {
             .get(&group.chat_id)
             .and_then(|settings| settings.folder.clone())
         {
-            let folder = if workspaces::is_managed(&folder) {
+            // A fork works where its session did, so it resumes there.
+            let folder = if workspaces::is_managed(&folder) && !fork {
                 workspaces::allocate(&self.config.agent_name, chat_id)?
             } else {
                 folder
@@ -4166,13 +4239,45 @@ impl Runtime {
             self.thread_settings.entry(chat_id).or_default().folder = Some(folder);
             self.save_thread(chat_id);
         }
+        if fork {
+            // The fork keeps this thread's model, reasoning and permissions.
+            if let Some(settings) = self.thread_settings.get(&group.chat_id).cloned() {
+                self.thread_settings.insert(chat_id, settings);
+                self.save_thread(chat_id);
+            }
+            let text = format!(
+                "Forked from [this conversation](inline://chat?id={}). Continue here; the original goes on there.",
+                group.chat_id
+            );
+            if let Err(error) = api::send_doc(
+                &self.agent.bot,
+                chat_id,
+                None,
+                &super::doc::Doc::markdown(&text),
+                None,
+                Notify::Silent,
+            )
+            .await
+            {
+                log::warn!(target: "inline::bridge::v2", "fork notice failed: {error}");
+            }
+        }
+        // The whole conversation so far, as the apps fork it: a point inside
+        // it needs `--resume-session-at`, which newer Claude Code hides.
+        let known = match fork_point {
+            Some((session, _)) => Known {
+                fork_from: Some(session),
+                ..Known::default()
+            },
+            None => Known::default(),
+        };
         let mode = self.effective_mode(participation.as_ref());
         self.works.insert(
             chat_id,
             super::work::spawn(
                 self.agent.clone(),
                 chat_id,
-                Known::default(),
+                known,
                 mode,
                 self.thread_settings
                     .get(&chat_id)
@@ -5533,6 +5638,7 @@ fn mentioned_users(message: &GroupMessage) -> Vec<i64> {
 /// names are not forwarded.
 pub(super) const INLINE_COMMANDS: &[&str] = &[
     "new",
+    "fork",
     "sessions",
     "stop",
     "pause",
@@ -5635,6 +5741,7 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
          /queue <message> · run it after the current turn\n\
          /compact, /clear · shrink or reset the session's context\n\
          /new <task> · a new thread with a fresh session\n\
+         /fork [message] · continue this conversation in a new thread; this one stays as it is\n\
          {sessions}\
          /follow, /unfollow · answer every message in this thread, or only mentions and replies\n\
          /share @name, /unshare @name · who may use me (owner)\n\
