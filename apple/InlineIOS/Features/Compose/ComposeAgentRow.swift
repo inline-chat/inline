@@ -22,8 +22,8 @@ struct ComposeAgentRowHost: View {
 }
 
 /// The row under the text in the agent card: plus, the Agent, its folder
-/// before the first turn, model and reasoning menus, then context and the
-/// stop or resume circle. Send and voice stay UIKit, after the row.
+/// before the first turn, model, reasoning and permissions menus, then
+/// context and the stop or resume circle. Send and voice stay UIKit, after the row.
 struct ComposeAgentRow: View {
   @ObservedObject var model: ComposeAgentChainModel
   @ObservedObject private var grants = AgentGrantStore.shared
@@ -91,6 +91,21 @@ struct ComposeAgentRow: View {
         )
       }
 
+      // The row is tight on a phone: the shield alone, its name in the menu.
+      if let title = model.permissionTitle {
+        ComposeAgentOptionMenu(
+          title: title,
+          systemImage: model.permissionSymbol,
+          automaticTitle: nil,
+          options: model.permissionOptions,
+          selection: model.selectedPermissionID,
+          isDisabled: !model.canEditPermissions,
+          accessibilityName: "Permissions",
+          showsTitle: false,
+          select: model.selectPermission
+        )
+      }
+
       Spacer(minLength: 0)
 
       if showsUsage {
@@ -117,6 +132,7 @@ struct ComposeAgentRow: View {
       model.isBeforeFirstTurn && model.projectTitle != nil && !model.projectOptions.isEmpty,
       model.modelTitle != nil,
       model.reasoningTitle != nil,
+      model.permissionTitle != nil,
       showsUsage,
       model.runWork != nil,
     ]
@@ -138,6 +154,8 @@ struct ComposeAgentOptionMenu: View {
   let selection: String?
   let isDisabled: Bool
   let accessibilityName: String
+  /// Off for a glyph-only label, such as the permissions shield.
+  var showsTitle = true
   let select: (String?) -> Void
 
   var body: some View {
@@ -163,8 +181,10 @@ struct ComposeAgentOptionMenu: View {
           Image(systemName: systemImage)
             .font(.system(size: 12, weight: .medium))
         }
-        Text(title)
-          .truncationMode(.tail)
+        if showsTitle {
+          Text(title)
+            .truncationMode(.tail)
+        }
         Image(systemName: "chevron.down")
           .font(.system(size: 9, weight: .semibold))
           .opacity(0.7)
