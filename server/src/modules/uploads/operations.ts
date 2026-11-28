@@ -16,6 +16,7 @@ import {
 } from "@inline-chat/protocol/core"
 import { createHash } from "node:crypto"
 import { MAX_FILE_SIZE } from "@in/server/config"
+import { isProd } from "@in/server/env"
 import { decodedDocumentName, MEDIA_UPLOAD_MAX_BYTES } from "@in/server/modules/files/metadata"
 import {
   BLOCKS_STORAGE_FORMAT,
@@ -1082,7 +1083,9 @@ export const nativeUploadOperations = new NativeUploadOperations(
     storeEarly: (upload, bytes, signal) => nativeUploadWorker.storeEarly(upload, bytes, signal),
     intake: new UploadPartIntake({ isStorageOutage: isPartStorageOutage }),
     pieces: new UploadPieceAssembler(),
-    storageFormat: () => process.uptime() * 1_000 >= BLOCKS_CREATE_AFTER_UPTIME_MS ? BLOCKS_STORAGE_FORMAT : "identity_v1",
+    // Development has no deploy overlap, and `--watch` restarts the process on every edit.
+    storageFormat: () => !isProd ||
+      process.uptime() * 1_000 >= BLOCKS_CREATE_AFTER_UPTIME_MS ? BLOCKS_STORAGE_FORMAT : "identity_v1",
     blockBuffer: uploadBlockBuffer,
     flush: (uploadDbId, signal) => nativeUploadWorker.flush(uploadDbId, signal),
   },
