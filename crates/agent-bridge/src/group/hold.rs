@@ -195,11 +195,15 @@ pub enum ReleaseCause {
     OpenInApp,
     /// The idle rule; silent, never with live work.
     Idle,
+    /// The native session changed in another client; silent, never with live
+    /// work. The next input reopens it from what the harness stored, so the
+    /// agent sees those turns.
+    Stale,
 }
 
 impl ReleaseCause {
     pub const fn is_explicit(self) -> bool {
-        !matches!(self, Self::Idle)
+        !matches!(self, Self::Idle | Self::Stale)
     }
 
     const fn is_handoff(self) -> bool {
@@ -655,6 +659,22 @@ impl HoldMachine {
                         last_activity_ms,
                         live,
                     }
+                }
+            }
+            // A session that changed elsewhere is let go only between turns.
+            (
+                S::Held {
+                    last_activity_ms,
+                    live,
+                },
+                E::ReleaseRequested { request },
+            ) if request.cause == ReleaseCause::Stale => {
+                if live.is_idle() {
+                    return self.detach(request, Vec::new(), Vec::new(), now, effects);
+                }
+                S::Held {
+                    last_activity_ms,
+                    live,
                 }
             }
             (
@@ -1690,6 +1710,45 @@ mod tests {
                 assert!(machine.admits());
             }
         }
+    }
+
+    #[test]
+    fn a_session_changed_elsewhere_is_let_go_quietly_only_between_turns() {
+        let mut machine = claude();
+        held(&mut machine, 0);
+        machine.handle(HoldEvent::Activity { live: busy() }, 0);
+        assert!(machine.handle(release(ReleaseCause::Stale), MIN).is_empty());
+        assert!(machine.admits(), "live work keeps its session");
+
+        let mut machine = claude();
+        held(&mut machine, 0);
+        assert_eq!(
+            machine.handle(release(ReleaseCause::Stale), MIN),
+            [HoldEffect::CloseStdin {
+                kill_after_ms: 10_000
+            }]
+        );
+        // The next input waits, then reopens the session from disk.
+        machine.handle(
+            HoldEvent::AcquireRequested {
+                input: Some(input("next")),
+            },
+            MIN + 1,
+        );
+        assert_eq!(
+            machine.handle(HoldEvent::Detached, MIN + 2),
+            [
+                HoldEffect::Released {
+                    cause: ReleaseCause::Stale,
+                    receipts: Vec::new()
+                },
+                HoldEffect::Acquire
+            ]
+        );
+        assert!(
+            !ReleaseCause::Stale.is_explicit(),
+            "nothing is posted about it"
+        );
     }
 
     #[test]

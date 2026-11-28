@@ -10,7 +10,7 @@
 //! - Otherwise its text is scanned for directives, one per line:
 //!   `@tool <Name> <json input>` replies with that tool call (several lines
 //!   give parallel calls), `@sleep <ms>` delays the reply, `@text <words>`
-//!   replies with those words.
+//!   replies with those words (before the calls, when both are given).
 //! - Anything else: text `FAKE-OK` followed by the texts the model saw.
 //!
 //! Directives are honoured only when the request offers that tool, so side
@@ -251,6 +251,11 @@ fn plan_reply(body: &Value) -> Plan {
         }
     }
     if !blocks.is_empty() {
+        // `@text` beside `@tool`: prose before the calls, as the agent
+        // narrates its work.
+        if let Some(text) = text {
+            blocks.insert(0, json!({"type": "text", "text": text}));
+        }
         return Plan {
             blocks,
             stop_reason: "tool_use",
