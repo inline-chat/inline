@@ -174,6 +174,9 @@ pub(crate) struct Renderer {
     /// `final_answer`).
     final_answer: Option<String>,
     answer_pieces: Vec<(String, String)>,
+    /// The turn's partial answers (Codex `partial_answer`), by item: shown in
+    /// order like commentary, and the answer only when no final one comes.
+    partial_answers: Vec<(String, String)>,
     interactions: HashMap<InteractionId, Interaction>,
     /// The changes an open approval is about, for its card when it closes.
     card_diffs: HashMap<InteractionId, Vec<FileDiff>>,
@@ -220,6 +223,7 @@ impl Renderer {
             pending_text: None,
             final_answer: None,
             answer_pieces: Vec::new(),
+            partial_answers: Vec::new(),
             interactions: HashMap::new(),
             card_diffs: HashMap::new(),
             card_answers: HashMap::new(),
@@ -346,6 +350,7 @@ impl Renderer {
                     self.turn_inputs = inputs.clone();
                     self.final_answer = None;
                     self.answer_pieces.clear();
+                    self.partial_answers.clear();
                     self.pending_text = None;
                     self.plan = None;
                     self.proposed_plan = None;
@@ -397,6 +402,7 @@ impl Renderer {
                     // Codex goes on after it and writes another, and only
                     // the last would otherwise be posted.
                     self.answer_pieces.clear();
+                    self.partial_answers.clear();
                     if let Some(answer) = self
                         .final_answer
                         .take()
@@ -515,6 +521,18 @@ impl Renderer {
             self.friendly_item(item, &id, ops);
             return;
         }
+        // A message to the person now is its own message, between the work
+        // before it and the work after.
+        if is_message && item.parent.is_none() && item.phase == Some(AgentMessagePhase::Delivered) {
+            if let ItemUpdate::Completed {
+                body: ItemBody::Message { text, .. },
+                ..
+            } = &item.update
+            {
+                self.deliver_now(text, now, ops);
+            }
+            return;
+        }
         if !is_message {
             self.flush_pending_update(ops);
         }
@@ -581,6 +599,16 @@ impl Renderer {
             if row.phase == Some(AgentMessagePhase::FinalAnswer) {
                 let text = text.clone();
                 self.add_answer_piece(&id, text);
+            } else if row.phase == Some(AgentMessagePhase::PartialAnswer) {
+                let text = text.clone();
+                match self
+                    .partial_answers
+                    .iter_mut()
+                    .find(|(piece, _)| *piece == id)
+                {
+                    Some(piece) => piece.1 = text,
+                    None => self.partial_answers.push((id.clone(), text)),
+                }
             } else if row.phase.is_none() {
                 self.pending_text = Some((id.clone(), text.clone()));
             }
@@ -786,7 +814,13 @@ impl Renderer {
         match body {
             ItemBody::Message { text, .. } => match item.phase {
                 Some(AgentMessagePhase::FinalAnswer) => self.add_answer_piece(id, text.clone()),
-                Some(AgentMessagePhase::Commentary) => ops.push(update(text)),
+                // Shown where it was written, as Codex does; only the final
+                // answer is the turn's.
+                Some(
+                    AgentMessagePhase::Commentary
+                    | AgentMessagePhase::PartialAnswer
+                    | AgentMessagePhase::Delivered,
+                ) => ops.push(update(text)),
                 _ => {
                     self.flush_pending_update(ops);
                     self.pending_text = Some((id.to_owned(), text.clone()));
@@ -821,6 +855,27 @@ impl Renderer {
             .collect::<Vec<_>>()
             .join("\n\n");
         self.final_answer = Some(joined);
+    }
+
+    /// Posts a message the agent sent mid-turn: the progress so far ends
+    /// above it (or goes, if it shows nothing) and the next output starts a
+    /// new one below, as after a steer.
+    fn deliver_now(&mut self, text: &str, now: u64, ops: &mut Vec<RenderOp>) {
+        if text.trim().is_empty() {
+            return;
+        }
+        self.flush_pending_update(ops);
+        let unposted = if self.slot_shows_nothing() {
+            self.slot.take().map(|slot| slot.id)
+        } else {
+            let elapsed = self.slot_elapsed(now);
+            self.end_slot(elapsed, "Worked for", false, ops);
+            None
+        };
+        ops.push(update(text));
+        if let Some(slot) = unposted {
+            ops.push(RenderOp::DeleteProgress { slot });
+        }
     }
 
     /// A held text was not the turn's last, so it was an update.
@@ -1056,6 +1111,25 @@ impl Renderer {
                 slot.rows.retain(|row| row.id != id);
             }
             self.final_answer = Some(text);
+        }
+        // A turn that ended on partial answers alone (stopped, or no final
+        // phase came): they are its answer, posted once, not left folded
+        // in the progress.
+        let partials = std::mem::take(&mut self.partial_answers);
+        if self.final_answer.is_none() && self.mode == OutputMode::Detailed && !partials.is_empty()
+        {
+            if let Some(slot) = &mut self.slot {
+                slot.rows
+                    .retain(|row| !partials.iter().any(|(id, _)| *id == row.id));
+            }
+            self.final_answer = Some(
+                partials
+                    .iter()
+                    .map(|(_, text)| text.trim())
+                    .filter(|text| !text.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            );
         }
         let verb = match outcome {
             TurnOutcome::Interrupted => "Stopped after",
@@ -4520,6 +4594,153 @@ mod tests {
         assert_eq!(
             finals(&ops),
             vec!["The first result is ready.\n\nThe second result is ready.".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_partial_answer_stays_where_it_was_written_and_only_the_final_is_the_answer() {
+        let events = |mode| {
+            let mut renderer = Renderer::new(mode, Vocabulary::Codex, "Codex");
+            run(
+                &mut renderer,
+                vec![
+                    (0, turn(TurnPhase::Started { inputs: vec![] })),
+                    (
+                        1,
+                        completed(
+                            "p1",
+                            message("The first result is ready."),
+                            Some(AgentMessagePhase::PartialAnswer),
+                        ),
+                    ),
+                    (2, command("c1")),
+                    (
+                        3,
+                        completed(
+                            "a1",
+                            message("The first result is ready. The second is too."),
+                            Some(AgentMessagePhase::FinalAnswer),
+                        ),
+                    ),
+                    (4, finished(None, TurnOutcome::Completed)),
+                ],
+            )
+        };
+        // The restated answer goes out once; the partial stays in the work,
+        // above the command it came before.
+        let detailed = events(OutputMode::Detailed);
+        assert_eq!(
+            finals(&detailed),
+            vec!["The first result is ready. The second is too.".to_owned()]
+        );
+        let progress = detailed
+            .iter()
+            .rev()
+            .find_map(|op| match op {
+                RenderOp::EndProgress { doc, .. } => Some(doc.text.clone()),
+                _ => None,
+            })
+            .expect("the progress ends");
+        let partial = progress
+            .find("The first result is ready.")
+            .expect("partial shown");
+        let ran = progress.find("Ran cargo test").expect("command shown");
+        assert!(partial < ran, "{progress}");
+        // Friendly shows it as an update, in order, then the answer.
+        let friendly = events(OutputMode::Friendly);
+        let texts: Vec<String> = friendly
+            .iter()
+            .filter_map(|op| match op {
+                RenderOp::Update { doc } | RenderOp::Final { doc } => Some(doc.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "The first result is ready.".to_owned(),
+                "The first result is ready. The second is too.".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_message_sent_mid_turn_goes_out_at_once_and_is_not_part_of_the_answer() {
+        let mut renderer = Renderer::new(OutputMode::Detailed, Vocabulary::Codex, "Codex");
+        let ops = run(
+            &mut renderer,
+            vec![
+                (0, turn(TurnPhase::Started { inputs: vec![] })),
+                (1_000, command("c1")),
+                (
+                    5_000,
+                    completed(
+                        "call-1",
+                        message("Blocked on the approval card above."),
+                        Some(AgentMessagePhase::Delivered),
+                    ),
+                ),
+                (8_000, command("c2")),
+                (
+                    9_000,
+                    completed(
+                        "a1",
+                        message("Setup is blocked on the approval card."),
+                        Some(AgentMessagePhase::FinalAnswer),
+                    ),
+                ),
+                (9_000, finished(None, TurnOutcome::Completed)),
+            ],
+        );
+        let shape: Vec<String> = ops
+            .iter()
+            .filter_map(|op| match op {
+                RenderOp::EndProgress { slot, doc } => Some(format!(
+                    "end {slot}: {}",
+                    doc.text.lines().next().unwrap_or_default()
+                )),
+                RenderOp::Update { doc } => Some(format!("update: {}", doc.text)),
+                RenderOp::Final { doc } => Some(format!("answer: {}", doc.text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                "end 1: Worked for 5s".to_owned(),
+                "update: Blocked on the approval card above.".to_owned(),
+                "end 2: Worked for 1s".to_owned(),
+                "answer: Setup is blocked on the approval card.".to_owned(),
+            ],
+            "{ops:?}"
+        );
+    }
+
+    #[test]
+    fn a_turn_that_ends_on_a_partial_answer_posts_it_as_the_answer() {
+        let mut renderer = Renderer::new(OutputMode::Detailed, Vocabulary::Codex, "Codex");
+        let ops = run(
+            &mut renderer,
+            vec![
+                (0, turn(TurnPhase::Started { inputs: vec![] })),
+                (
+                    1,
+                    completed(
+                        "p1",
+                        message("Half of it."),
+                        Some(AgentMessagePhase::PartialAnswer),
+                    ),
+                ),
+                (2, finished(None, TurnOutcome::Completed)),
+            ],
+        );
+        assert_eq!(finals(&ops), vec!["Half of it.".to_owned()]);
+        assert!(
+            !ops.iter().any(|op| matches!(
+                op,
+                RenderOp::EndProgress { doc, .. } if doc.text.contains("Half of it.")
+            )),
+            "posted once: {ops:?}"
         );
     }
 

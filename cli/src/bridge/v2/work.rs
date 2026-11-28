@@ -1024,8 +1024,9 @@ impl Actor {
     }
 
     /// Runs the speak gate on a ready batch: the harness's own side call
-    /// decides whether a reply would clearly help. Without one (Claude today)
-    /// active participation behaves as mentions-only.
+    /// decides whether a reply would clearly help (Codex `thread/sample`, a
+    /// forked unsaved `claude -p`). Without one (ACP) active participation
+    /// behaves as mentions-only.
     async fn consider_now(&mut self) {
         let now = now_ms();
         let Some(session) = self.held_session() else {

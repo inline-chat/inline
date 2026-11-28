@@ -1962,6 +1962,39 @@ async fn codex_round_trip_through_inline() {
     )
     .await;
     settle(&model).await;
+    // A reply to another participant's message is for them, even in a
+    // thread whose plain messages reach this agent: several agents share it.
+    let other_bot = client(
+        dir.path(),
+        "other-bot-follow",
+        &env("INLINE_V2_E2E_OTHER_BOT_TOKEN"),
+    )
+    .await;
+    owner
+        .add_chat_participant(inline_client::AddChatParticipantRequest {
+            chat_id: InlineId::new(followed),
+            user_id: InlineId::new(other_bot_id),
+        })
+        .await
+        .unwrap();
+    let theirs = other_bot
+        .send_text(in_followed("the other agent's note".to_owned()))
+        .await
+        .unwrap()
+        .message_id
+        .expect("the other agent's message id")
+        .get();
+    let requests_before = model.request_count();
+    let mut to_them = in_followed("thanks, that settles it".to_owned());
+    to_them.reply_to_message_id = Some(InlineId::new(theirs));
+    owner.send_text(to_them).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(
+        model.request_count(),
+        requests_before,
+        "a reply to another agent's message woke this agent"
+    );
+    other_bot.shutdown().await.unwrap();
     owner
         .send_text(in_followed(format!(
             "[@Codex](inline://user?id={bot_user_id}) stop following this thread"

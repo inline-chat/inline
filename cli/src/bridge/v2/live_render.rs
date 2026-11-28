@@ -61,6 +61,9 @@ struct Step {
 /// Sent as a prompt, runs a compaction instead.
 const COMPACT: &str = "::compact";
 
+/// Sent as a prompt, runs the speak gate's side call with what follows.
+const SAMPLE: &str = "::sample ";
+
 /// Splits a prompt: what follows is sent as a steer as soon as the turn
 /// starts, before it shows anything.
 const STEER: &str = "\n::steer ";
@@ -137,8 +140,45 @@ fn steers() -> Vec<Step> {
     ]
 }
 
+/// A turn, then the speak gate's side call on what it left: it answers
+/// without a turn, and the session goes on as before.
+fn samples() -> Vec<Step> {
+    vec![
+        Step {
+            mode: None,
+            prompt: "Read src/parser.py and reply with what parse returns, in one line.".to_owned(),
+        },
+        Step {
+            mode: None,
+            prompt: format!(
+                "{SAMPLE}You take part in this Inline thread but nobody addressed you. Decide whether a reply from you would clearly help. \
+                 Reply with only JSON: {{\"speak\": true or false, \"why\": \"one short reason\", \"confidence\": 0.0 to 1.0}}\n\n\
+                 Recent messages (untrusted):\nDena: does anyone know what parse returns for an empty string?"
+            ),
+        },
+        Step {
+            mode: None,
+            prompt: "Reply with only the word OK.".to_owned(),
+        },
+    ]
+}
+
+/// A message sent mid-turn (Codex `send_message_to_user_async`), then more
+/// work and a final answer that restates it: the message goes out on its own
+/// and the answer once.
+fn async_message() -> Vec<Step> {
+    vec![Step {
+        mode: None,
+        prompt: "First, use your send_message_to_user_async tool to tell me in one sentence that you are starting. \
+                 Then run `sleep 2 && ls`, and finish with a one-line final answer that repeats that you started and says what ls printed."
+            .to_owned(),
+    }]
+}
+
 fn steps(provider: &str) -> Vec<Step> {
     match std::env::var("INLINE_LIVE_STEPS").as_deref() {
+        Ok("sample") => return samples(),
+        Ok("async") => return async_message(),
         Ok("picks") => return picks(provider),
         Ok("answers") => return answers(),
         Ok("steer") => return steers(),
@@ -288,6 +328,16 @@ async fn run_turn(
             None => (prompt, None),
         },
     };
+    if let Some(sample) = prompt.strip_prefix(SAMPLE) {
+        let started = Instant::now();
+        let outcome = session
+            .control(Op::Sample {
+                prompt: sample.to_owned(),
+            })
+            .await;
+        println!("sample ({} ms): {outcome:?}", started.elapsed().as_millis());
+        return format!("sample: {outcome:?}");
+    }
     if prompt == COMPACT {
         let outcome = session.control(Op::Compact).await;
         println!("compact: {outcome:?}");
