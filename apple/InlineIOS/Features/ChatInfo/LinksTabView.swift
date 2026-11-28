@@ -146,7 +146,7 @@ final class ChatInfoResourceLinksModel {
     let photo = row.photoInfo
     let thumbnail: ChatInfoResourceThumbnailContent? =
       photo?.hasDisplayablePreview == true || InlineTinyThumbnailDecoder.strippedBytes(from: photo) != nil
-        ? ChatInfoResourceThumbnailContent(photo: photo)
+        ? ChatInfoResourceThumbnailContent(photo: photo, side: 48)
         : nil
     let monogram = (preview?.displaySource ?? host ?? title).first.map { String($0).uppercased() } ?? "#"
 

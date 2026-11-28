@@ -6,6 +6,7 @@ import Nuke
 import NukeExtensions
 import NukeUI
 import Foundation
+import UIKit
 
 
 actor ImagePrefetcher {
@@ -142,7 +143,10 @@ actor ImagePrefetcher {
     /// Prefetch a single image for a message
     /// - Parameter message: Message containing the image to prefetch
     private func prefetchImage(for message: FullMessage) async {
-        guard let photoInfo = message.photoInfo else { return }
+        // The size the bubble will show, not the full photo.
+        guard let photoInfo = await MainActor.run(body: {
+            NewPhotoView.displayedPhotoInfo(for: message, scale: UIScreen.main.scale)
+        }) else { return }
         
         let photoId = photoInfo.id
         
@@ -152,14 +156,14 @@ actor ImagePrefetcher {
         }
         
         // First try local path
-        if let photoSize = photoInfo.bestPhotoSize(), let localPath = photoSize.localPath {
+        if let photoSize = photoInfo.displayPhotoSize(), let localPath = photoSize.localPath {
             prefetchedPhotoIDs.insert(photoId)
             let localUrl = FileCache.getUrl(for: .photos, localPath: localPath)
             await prefetchLocalImage(url: localUrl, photoId: photoId)
         }
         // If not available locally, start downloading
         else {
-            let sizeBytes = photoInfo.bestPhotoSize()?.size.map(Int64.init)
+            let sizeBytes = photoInfo.displayPhotoSize()?.size.map(Int64.init)
             guard await AutoDownloadPolicy.shouldDownload(kind: .media, sizeBytes: sizeBytes) else {
                 return
             }
@@ -175,7 +179,7 @@ actor ImagePrefetcher {
                 if Task.isCancelled { return }
 
                 // After download, prefetch the local image
-                if let photoSize = photoInfo.bestPhotoSize(), let localPath = photoSize.localPath {
+                if let photoSize = photoInfo.displayPhotoSize(), let localPath = photoSize.localPath {
                     let localUrl = FileCache.getUrl(for: .photos, localPath: localPath)
                     await self.prefetchLocalImage(url: localUrl, photoId: photoId)
                 }

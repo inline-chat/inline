@@ -23,9 +23,11 @@ struct ChatInfoResourceThumbnailContent: Equatable {
 }
 
 extension ChatInfoResourceThumbnailContent {
-  /// The best stored size of a photo: its file when it's on disk, else the CDN.
-  init(photo: PhotoInfo?, badgeText: String? = nil, accessibilityLabel: String? = nil) {
-    let size = photo?.bestPhotoSize()
+  /// A photo's stored size for a tile of `side` points (the smallest size that fills it), or the
+  /// full photo without a side: its file when it's on disk, else the CDN.
+  init(photo: PhotoInfo?, side: CGFloat? = nil, badgeText: String? = nil, accessibilityLabel: String? = nil) {
+    let box = side.map { PhotoPixelBox(points: CGSize(width: $0, height: $0), scale: UIScreen.main.scale) }
+    let size = photo?.displayed(in: box).displayPhotoSize()
     let local = size?.localPath.flatMap { $0.isEmpty ? nil : ChatInfoResourceFiles.photoURL(localPath: $0) }
     let remote = size?.cdnUrl.flatMap { $0.isEmpty ? nil : URL(string: $0) }
     self.init(

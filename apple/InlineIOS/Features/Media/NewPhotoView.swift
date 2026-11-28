@@ -78,9 +78,15 @@ final class NewPhotoView: UIView {
   /// narrow rows, so the view takes this size instead of its own when set.
   var plannedSize: CGSize? {
     didSet {
-      if plannedSize != oldValue { setupImageConstraints() }
+      guard plannedSize != oldValue else { return }
+      setupImageConstraints()
+      // An album tile learns its frame after its photo: load the size that fills the tile.
+      if displayedPhotoInfo(for: fullMessage)?.displayPhotoSize() != shownSize { updateImage() }
     }
   }
+
+  /// The size the image was last requested at, to notice when a new frame needs another one.
+  private var shownSize: InlineKit.PhotoSize?
 
   /// Set when this photo reaches the bubble's bottom edge: the image continues past the view's
   /// bounds into the tail, and overlays stay on the bubble's body.
@@ -401,7 +407,8 @@ final class NewPhotoView: UIView {
 
     if
       prev.photoInfo?.id == fullMessage.photoInfo?.id,
-      prev.photoInfo?.bestPhotoSize()?.localPath == fullMessage.photoInfo?.bestPhotoSize()?.localPath
+      displayedPhotoInfo(for: prev)?.displayPhotoSize()?.localPath
+        == displayedPhotoInfo(for: fullMessage)?.displayPhotoSize()?.localPath
     {
       Log.shared.debug("not reloading image view")
       return
@@ -416,10 +423,11 @@ final class NewPhotoView: UIView {
   }
 
   private func updateImage() {
+    shownSize = displayedPhotoInfo(for: fullMessage)?.displayPhotoSize()
     if let url = imageLocalUrl() {
       setImageRequest(for: url)
     } else {
-      if let photoInfo = fullMessage.photoInfo {
+      if let photoInfo = displayedPhotoInfo(for: fullMessage) {
         Task.detached(priority: .userInitiated) { [weak self] in
           guard let self else { return }
 
@@ -453,8 +461,31 @@ final class NewPhotoView: UIView {
     imageView.transition = tinyThumbnailBackgroundView.isHidden ? nil : .fadeIn(duration: Self.imageFadeDuration)
   }
 
+  /// The photo drawn at this bubble's size in pixels, so it loads the smallest server size that
+  /// fills the bubble (or the sender's own file). Unmeasured photos keep the full size.
+  private func displayedPhotoInfo(for message: FullMessage) -> PhotoInfo? {
+    let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
+    if let plannedSize, plannedSize.width > 0, plannedSize.height > 0 {
+      return message.photoInfo?.displayed(in: PhotoPixelBox(points: plannedSize, scale: scale))
+    }
+    return Self.displayedPhotoInfo(for: message, scale: scale)
+  }
+
+  /// Shared with the prefetcher, so it fetches the size the bubble will show.
+  static func displayedPhotoInfo(for message: FullMessage, scale: CGFloat) -> PhotoInfo? {
+    guard let photoInfo = message.photoInfo else { return nil }
+    guard let best = photoInfo.bestPhotoSize(), let width = best.width, let height = best.height,
+          width > 0, height > 0
+    else { return photoInfo }
+    var points = Self.displaySize(width: width, height: height, hasCaption: message.message.text?.isEmpty == false)
+    if message.message.isSticker == true {
+      points = CGSize(width: points.width / 2, height: points.height / 2)
+    }
+    return photoInfo.displayed(in: PhotoPixelBox(points: points, scale: scale))
+  }
+
   private func imageLocalUrl() -> URL? {
-    guard let photoSize = fullMessage.photoInfo?.bestPhotoSize() else { return nil }
+    guard let photoSize = displayedPhotoInfo(for: fullMessage)?.displayPhotoSize() else { return nil }
 
     if let localPath = photoSize.localPath {
       let url = FileCache.getUrl(for: .photos, localPath: localPath)
@@ -475,7 +506,10 @@ final class NewPhotoView: UIView {
 
   @objc private func handleTap() {
     guard fullMessage.message.isSticker != true else { return }
-    guard let url = imageLocalUrl() ?? imageCdnUrl() else { return }
+    // The viewer opens the full photo, not the size the bubble shows.
+    guard let photoInfo = fullMessage.photoInfo,
+          let url = MediaGalleryURLs.photo(photoInfo).primary ?? imageLocalUrl() ?? imageCdnUrl()
+    else { return }
 
     if let onTap {
       onTap(fullMessage, imageView, imageView.imageView.image, url)

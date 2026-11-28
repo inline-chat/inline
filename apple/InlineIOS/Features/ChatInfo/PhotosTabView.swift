@@ -107,6 +107,9 @@ struct ChatInfoResourceMediaItem: Identifiable, Equatable {
   let media: MediaMessage
   let thumbnail: ChatInfoResourceThumbnailContent
 
+  /// About the widest tile: three columns at least 110 points wide on a phone.
+  static let tileSide: CGFloat = 140
+
   @MainActor
   init(media: MediaMessage, index: Int) {
     id = media.id
@@ -117,12 +120,14 @@ struct ChatInfoResourceMediaItem: Identifiable, Equatable {
       let duration = video.video.duration.flatMap { $0 > 0 ? ChatInfoResourceFormat.duration($0) : nil }
       thumbnail = ChatInfoResourceThumbnailContent(
         photo: video.thumbnail,
+        side: Self.tileSide,
         badgeText: duration,
         accessibilityLabel: [String(localized: "Video"), duration, date].compactMap(\.self).joined(separator: ", ")
       )
     } else {
       thumbnail = ChatInfoResourceThumbnailContent(
         photo: media.photo,
+        side: Self.tileSide,
         accessibilityLabel: [String(localized: "Photo"), date].joined(separator: ", ")
       )
     }

@@ -133,21 +133,29 @@ struct MediaGalleryItem: Hashable {
   /// The photo the chat bubble already decoded, from the memory cache. Bubbles load the local
   /// file with this request, so a photo that's been on screen opens without waiting.
   var bubbleCachedImage: UIImage? {
-    guard kind == .photo, let mediaURL, mediaURL.isFileURL else { return nil }
-    let request = ImageRequest(url: mediaURL, processors: [.resize(width: 300)])
+    guard kind == .photo,
+          let fileURL = [mediaURL, fallbackURL].compactMap({ $0 }).first(where: \.isFileURL)
+    else { return nil }
+    let request = ImageRequest(url: fileURL, processors: [.resize(width: 300)])
     return ImagePipeline.shared.cache.cachedImage(for: request, caches: .memory)?.image
   }
 }
 
 enum MediaGalleryURLs {
-  /// A local file first (no disk check, so this stays cheap), with the CDN as fallback.
+  /// The full photo: its local file first (no disk check, so this stays cheap), with the CDN as
+  /// fallback. A smaller size a bubble downloaded is only the fallback for a remote full photo;
+  /// it is never opened as the photo itself while the full one can be fetched.
   static func photo(_ info: PhotoInfo) -> (primary: URL?, fallback: URL?) {
-    let best = info.bestPhotoSize()
+    let full = info.displayed(in: nil)
+    let best = full.bestPhotoSize()
     let cdn = best?.cdnUrl.flatMap(URL.init(string:))
-    if let localPath = info.localPhotoSizeCandidates().first?.localPath {
+    let smallerLocal = full.localPhotoSizeCandidates().first?.localPath
+      .map { FileCache.getUrl(for: .photos, localPath: $0) }
+    if let localPath = best?.localPath, !localPath.isEmpty {
       return (FileCache.getUrl(for: .photos, localPath: localPath), cdn)
     }
-    return (cdn, nil)
+    if let cdn { return (cdn, smallerLocal) }
+    return (smallerLocal, nil)
   }
 
   static func video(_ info: VideoInfo) -> (primary: URL?, fallback: URL?) {
