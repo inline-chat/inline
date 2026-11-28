@@ -94,6 +94,9 @@ function annotateBlock(
       return annotateLeafText(text, block.kind.heading.text, emitLeafDirection)
     case "footer":
       return annotateLeafText(text, block.kind.footer, emitLeafDirection)
+    case "embed":
+      if (!block.kind.embed.text) return undefined
+      return annotateLeafText(text, block.kind.embed.text, emitLeafDirection)
     case "math":
       clearTextDirection(block.kind.math)
       return undefined

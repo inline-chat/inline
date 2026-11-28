@@ -1,4 +1,4 @@
-import { MessageEntities, MessageEntity_Type, type BlockContent, type MessageEntity } from "@inline-chat/protocol/core"
+import { MessageEntities, MessageEntity_Type, type Block, type BlockContent, type MessageEntity } from "@inline-chat/protocol/core"
 import { db } from "@in/server/db"
 import { botAgents, lower, userNotDeleted, users } from "@in/server/db/schema"
 import { processMessageText } from "@in/server/modules/message/processText"
@@ -785,6 +785,55 @@ const parseMissingMentionEntitiesByUsername = async ({
   }
 }
 
+/** A thread link alone in its paragraph (or alone in a plain message) becomes a thread card.
+ * The link's text and THREAD entity stay where they were, so the card's fallback is the
+ * working link older clients already draw. */
+export const embedLoneThreadLinks = (
+  text: string,
+  entities: MessageEntities | undefined,
+  content: BlockContent | undefined,
+): BlockContent | undefined => {
+  const threads = (entities?.entities ?? []).filter(
+    (entity) => entity.type === MessageEntity_Type.THREAD && entity.entity.oneofKind === "thread",
+  )
+  if (threads.length === 0) return content
+  const loneThread = (offset: number, length: number): MessageEntity | undefined => {
+    let start = offset
+    let end = offset + length
+    while (start < end && /\s/.test(text[start]!)) start += 1
+    while (end > start && /\s/.test(text[end - 1]!)) end -= 1
+    return threads.find((entity) => Number(entity.offset) === start && Number(entity.offset + entity.length) === end)
+  }
+  const embed = (entity: MessageEntity, isRtl: boolean | undefined): Block | undefined => {
+    if (entity.entity.oneofKind !== "thread") return undefined
+    return {
+      kind: {
+        oneofKind: "embed",
+        embed: {
+          text: { offset: entity.offset, length: entity.length, isRtl },
+          target: { oneofKind: "thread", thread: { chatId: entity.entity.thread.chatId } },
+        },
+      },
+    }
+  }
+  if (!content) {
+    const entity = loneThread(0, text.length)
+    const block = entity ? embed(entity, undefined) : undefined
+    return block ? { blocks: [block] } : undefined
+  }
+  let changed = false
+  const blocks = content.blocks.map((block) => {
+    if (block.kind.oneofKind !== "paragraph") return block
+    const paragraph = block.kind.paragraph
+    const entity = loneThread(Number(paragraph.offset), Number(paragraph.length))
+    const replacement = entity ? embed(entity, paragraph.isRtl) : undefined
+    if (!replacement) return block
+    changed = true
+    return replacement
+  })
+  return changed ? { ...content, blocks } : content
+}
+
 export const processOutgoingText = async (
   input: ProcessOutgoingTextInput,
 ): Promise<ProcessOutgoingTextOutput> => {
@@ -857,10 +906,12 @@ export const processOutgoingText = async (
     protectedRanges,
   })
 
+  const blockContent = embedLoneThreadLinks(text, entities, parsedBlocks?.blockContent)
+
   return {
     text,
     entities,
-    blockContent: parsedBlocks?.blockContent,
+    blockContent,
     blockImageSources: parsedBlocks?.imageSources,
     blockContentFallbackReason: blockResult?.kind === "fallback" ? blockResult.reason : undefined,
     blockContentWarnings: parsedBlocks?.warnings,

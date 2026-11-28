@@ -1090,6 +1090,22 @@ export function validateBlockContent(
           }
           break
         }
+        case "embed": {
+          const embed = block.kind.embed
+          if (depth > 0) throw new Error("Embeds must be top-level blocks")
+          validateRequiredText(embed.text)
+          switch (embed.target.oneofKind) {
+            case "thread":
+              if (embed.target.thread.chatId <= 0n) throw new Error("Invalid embed thread")
+              break
+            case undefined:
+              throw new Error("Missing embed target")
+            default:
+              embed.target satisfies never
+              throw new Error("Missing embed target")
+          }
+          break
+        }
         case "quote":
           if (block.kind.quote.children.length === 0) throw new Error("Empty block quote")
           visit(block.kind.quote.children, depth + 1, listDepth, suppressLeafDirection)
@@ -1200,6 +1216,7 @@ export function blockChildren(block: Block): readonly Block[] {
     case "taskSuggestion":
     case "nextStep":
     case "promptSuggestions":
+    case "embed":
     case undefined:
       return []
     default:
@@ -1372,6 +1389,9 @@ export function blockTextSpan(block: Block): BlockTextSpan | undefined {
     case "promptSuggestions":
       for (const prompt of block.kind.promptSuggestions.prompts) add(prompt.label)
       break
+    case "embed":
+      add(block.kind.embed.text)
+      break
     case undefined:
       break
     default:
@@ -1388,6 +1408,7 @@ const fallbackOrderedKinds = new Set<Block["kind"]["oneofKind"]>([
   "taskSuggestion",
   "nextStep",
   "promptSuggestions",
+  "embed",
 ])
 
 /**

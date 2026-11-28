@@ -59,7 +59,7 @@ import {
   notificationText,
 } from "@in/server/modules/notifications/messagePreview"
 import { notificationPhotoUrl } from "@in/server/modules/notifications/notificationPhoto"
-import { processOutgoingText } from "@in/server/modules/message/processOutgoingText"
+import { embedLoneThreadLinks, processOutgoingText } from "@in/server/modules/message/processOutgoingText"
 import { prepareBlockContent, type PreparedBlockContent } from "@in/server/modules/message/blockContentStorage"
 import { validateBotBlockContent } from "@in/server/modules/message/botBlockContent"
 import { getPreviewRoutesFromMessage, processUrlPreviews } from "@in/server/modules/urlPreview/processUrlPreview"
@@ -371,12 +371,14 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
     botBlockContent = validateBotBlockContent(text, input.botBlockContent)
   }
   const trustedBlockContent = input.blockContent ?? botBlockContent
+  // Again after title links resolve, so a lone link to a thread made by title is a card too.
+  const outgoingBlockContent = text ? embedLoneThreadLinks(text, entities, outgoingText?.blockContent) : undefined
   const parsedBlockContent = trustedBlockContent
     ? { blockContent: trustedBlockContent, imageSources: [] }
-    : outgoingText?.blockContent
+    : outgoingBlockContent
     ? {
-        blockContent: outgoingText.blockContent,
-        imageSources: outgoingText.blockImageSources ?? [],
+        blockContent: outgoingBlockContent,
+        imageSources: outgoingText?.blockImageSources ?? [],
       }
     : undefined
   if (text && parsedBlockContent) {

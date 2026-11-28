@@ -694,6 +694,16 @@ const encodeBlocks = (input: {
           })),
           is_rtl: trueOrUndefined(block.kind.promptSuggestions.isRtl),
         }]
+      case "embed": {
+        const embed = block.kind.embed
+        if (embed.target.oneofKind !== "thread" || !embed.text) return []
+        return [{
+          type: "embed",
+          text: richText(embed.text),
+          chat_id: Number(embed.target.thread.chatId),
+          is_rtl: trueOrUndefined(embed.text.isRtl),
+        }]
+      }
       case undefined:
         return []
       default:

@@ -12,7 +12,7 @@ import { getUpdateGroupFromInputPeer, type UpdateGroup } from "../modules/update
 import { RealtimeUpdates } from "../realtime/message"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import type { UpdateSeqAndDate } from "@in/server/db/models/updates"
-import { processOutgoingText } from "@in/server/modules/message/processOutgoingText"
+import { embedLoneThreadLinks, processOutgoingText } from "@in/server/modules/message/processOutgoingText"
 import { prepareBlockContent, type PreparedBlockContent } from "@in/server/modules/message/blockContentStorage"
 import { normalizeAndValidateMessageActions, validateBlockActionReferences } from "@in/server/modules/message/messageActions"
 import { validateBotBlockContent } from "@in/server/modules/message/botBlockContent"
@@ -137,7 +137,11 @@ export const editMessage = async (input: Input, context: FunctionContext): Promi
 
   let preparedBlockContent: PreparedBlockContent | null | undefined =
     input.text === undefined ? undefined : null
-  const nextBlockContent = botBlockContent ?? outgoingText.blockContent
+  // Again after title links resolve, so a lone link to a thread made by title is a card too.
+  const nextBlockContent = botBlockContent
+    ?? (input.text === undefined
+      ? outgoingText.blockContent
+      : embedLoneThreadLinks(outgoingText.text, entities, outgoingText.blockContent))
   if (input.text !== undefined && nextBlockContent) {
     try {
       preparedBlockContent = prepareBlockContent({

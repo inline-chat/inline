@@ -607,6 +607,14 @@ export const BotRichBlock: Schema.Codec<NeutralBotRichBlock> = Schema.suspend(
       }))),
       is_rtl: OptionalTrue,
     }).annotate({ description: "Chips that put a prompt in the viewer's composer." }),
+    Schema.Struct({
+      type: Schema.Literal("embed"),
+      text: BotRichText,
+      chat_id: ChatId,
+      is_rtl: OptionalTrue,
+    }).annotate({
+      description: "A card for another thread, made from a thread link on a line of its own. The text is the link as sent.",
+    }),
   ], { mode: "oneOf" }),
 ).annotate({
   identifier: "BotRichBlock",
