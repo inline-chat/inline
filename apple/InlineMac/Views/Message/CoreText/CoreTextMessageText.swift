@@ -6,12 +6,13 @@ import InlineProtocol
 import Synchronization
 
 /// Inline's Core Text renderer for message text: what it supports, and the text and layout it
-/// draws. Behind the "Core Text Message Text" experiment; rich content and anything below that
-/// it doesn't draw yet stay on `MessageTextView`.
+/// draws. Behind the "Core Text Message Text" setting (on by default on tip, `AppSettings.newMessageRenderingDefault`);
+/// text it doesn't draw yet stays on `MessageTextView`.
 enum CoreTextMessageText {
   static let defaultsKey = "experimental.coreTextMessageText"
 
-  /// Read from defaults so the size calculator can ask off the main actor.
+  /// Read from defaults so the size calculator can ask off the main actor; the rollout default is registered at
+  /// launch (`AppDelegate.registerMacGlobalSettings`).
   static var isEnabled: Bool { UserDefaults.standard.bool(forKey: defaultsKey) }
 
   /// Whether a message with these entities can be drawn here, decided before its text is built.

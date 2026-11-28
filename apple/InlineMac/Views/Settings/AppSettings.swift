@@ -154,9 +154,39 @@ final class AppSettings: ObservableObject {
   static let showGridInSidebarKey = "showGridInSidebar"
   static let richTextInlineMathEnabledKey = "experimental.richTextInlineMathEnabled"
   static let messageWidgetsEnabledKey = "experimental.messageWidgetsEnabled"
-  static let stableChatRouteEnabledKey = "experimental.stableChatRouteEnabled"
   static let coreTextMessageTextEnabledKey = CoreTextMessageText.defaultsKey
   static let timelineMessageListEnabledKey = "experimental.macTimelineList"
+
+  /// Core Text message text and the new message list are on by default on the tip channel (and in Xcode debug
+  /// builds) while they roll out (rollout plan, 2026-11-27): a user who hasn't chosen follows this, the setting
+  /// stays as the way back. Beta follows once tip is clean; then both settings and the old paths go.
+  static var newMessageRenderingDefault: Bool {
+    #if SPARKLE
+    UpdateController.loadChannel() == .tip
+    #elseif DEBUG
+    true
+    #else
+    false
+    #endif
+  }
+
+  /// The rollout defaults, registered at launch so readers that go to `UserDefaults` directly (the size calculator,
+  /// off the main actor) agree with these settings.
+  static var newMessageRenderingRegisteredDefaults: [String: Any] {
+    let on = newMessageRenderingDefault
+    return [coreTextMessageTextEnabledKey: on, timelineMessageListEnabledKey: on]
+  }
+
+  /// A stored choice, or a launch argument (`-experimental.macTimelineList YES`, which arrives as a string), else
+  /// the rollout default.
+  private static func newMessageRenderingFlag(_ key: String) -> Bool {
+    switch UserDefaults.standard.object(forKey: key) {
+    case let value as Bool: value
+    case let value as String: (value as NSString).boolValue
+    case let value as NSNumber: value.boolValue
+    default: newMessageRenderingDefault
+    }
+  }
   static let sidebarSortKey = "sidebarSort"
   static let messageDoubleClickActionKey = "messageDoubleClickAction"
   static let messageHoldActionKey = "messageHoldAction"
@@ -536,16 +566,8 @@ final class AppSettings: ObservableObject {
     }
   }
 
-  /// Keeps one chat route (toolbar and AppKit chat host) alive across chat switches instead of
-  /// rebuilding it per chat. Off until it has been checked against the per-chat route.
-  @Published var stableChatRouteEnabled: Bool {
-    didSet {
-      UserDefaults.standard.set(stableChatRouteEnabled, forKey: Self.stableChatRouteEnabledKey)
-    }
-  }
-
-  /// Draws plain message text with Inline's Core Text renderer instead of NSTextView. Rich
-  /// messages keep NSTextView. Off until it reaches parity.
+  /// Draws message text (plain messages and rich paragraphs) with Inline's Core Text renderer instead of
+  /// NSTextView. Default per `newMessageRenderingDefault`.
   @Published var coreTextMessageTextEnabled: Bool {
     didSet {
       UserDefaults.standard.set(coreTextMessageTextEnabled, forKey: Self.coreTextMessageTextEnabledKey)
@@ -555,7 +577,7 @@ final class AppSettings: ObservableObject {
   }
 
   /// The new message list (TimelineAppKit): no table view, rows placed around the reading row, every change
-  /// in one transaction. Read when a chat opens. Off until it reaches parity with the table list.
+  /// in one transaction. Read when a chat opens. Default per `newMessageRenderingDefault`.
   @Published var timelineMessageListEnabled: Bool {
     didSet {
       UserDefaults.standard.set(timelineMessageListEnabled, forKey: Self.timelineMessageListEnabledKey)
@@ -654,10 +676,8 @@ final class AppSettings: ObservableObject {
       unreadBadgeStyle = .defaultValue
     }
     messageWidgetsEnabled = UserDefaults.standard.object(forKey: Self.messageWidgetsEnabledKey) as? Bool ?? false
-    stableChatRouteEnabled = UserDefaults.standard.object(forKey: Self.stableChatRouteEnabledKey) as? Bool ?? false
-    coreTextMessageTextEnabled = UserDefaults.standard.object(forKey: Self.coreTextMessageTextEnabledKey) as? Bool ?? false
-    // `bool(forKey:)` also reads a launch argument (`-experimental.macTimelineList YES`), which arrives as a string.
-    timelineMessageListEnabled = UserDefaults.standard.bool(forKey: Self.timelineMessageListEnabledKey)
+    coreTextMessageTextEnabled = Self.newMessageRenderingFlag(Self.coreTextMessageTextEnabledKey)
+    timelineMessageListEnabled = Self.newMessageRenderingFlag(Self.timelineMessageListEnabledKey)
     richTextInlineMathEnabled = UserDefaults.standard.object(
       forKey: Self.richTextInlineMathEnabledKey
     ) as? Bool ?? false

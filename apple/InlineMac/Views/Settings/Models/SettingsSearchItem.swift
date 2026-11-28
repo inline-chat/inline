@@ -104,7 +104,6 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
   case inlineMathAttachments
   case messageWidgets
   case quickForward
-  case stableChatRoute
   case coreTextMessageText
   case timelineMessageList
   case fileBrowser
@@ -170,7 +169,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
       .updates
 #endif
     case .newThreadAgentPicker, .sidebarAgentRowNewThread, .inlineMathAttachments,
-         .messageWidgets, .quickForward, .stableChatRoute, .coreTextMessageText, .timelineMessageList,
+         .messageWidgets, .quickForward, .coreTextMessageText, .timelineMessageList,
          .fileBrowser, .uploadWhileWriting:
       .experimental
     case .syncEngine, .appPermissions, .connectionSecurity, .macDevtools, .onboarding, .playground,
@@ -255,7 +254,6 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .inlineMathAttachments: "Inline Math Attachments"
     case .messageWidgets: "Message Widgets"
     case .quickForward: "Quick Forward"
-    case .stableChatRoute: "Faster Chat Switching"
     case .coreTextMessageText: "Core Text Message Text"
     case .timelineMessageList: "New Message List"
     case .fileBrowser: "File Browser"
@@ -322,7 +320,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .newThreadAgentPicker, .sidebarAgentRowNewThread, .inlineMathAttachments,
          .messageWidgets:
       "Agents"
-    case .quickForward, .stableChatRoute, .coreTextMessageText, .timelineMessageList: "Messages"
+    case .quickForward, .coreTextMessageText, .timelineMessageList: "Messages"
     case .fileBrowser, .uploadWhileWriting: "Files"
     case .syncEngine, .appPermissions, .connectionSecurity, .macDevtools, .onboarding, .playground: "Tools"
     case .appCache, .mediaCache, .dismissedPopovers: "Recovery"
@@ -408,7 +406,6 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .inlineMathAttachments: ["latex", "formula", "math"]
     case .messageWidgets: ["html", "widget", "visualization", "chart"]
     case .quickForward: ["forward"]
-    case .stableChatRoute: ["performance", "speed", "switch", "toolbar"]
     case .coreTextMessageText: ["performance", "renderer", "text", "scroll", "core text"]
     case .timelineMessageList: ["message list", "timeline", "scroll", "performance", "animation"]
     case .fileBrowser: ["files window", "browse"]

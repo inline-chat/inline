@@ -198,15 +198,6 @@ class ChatViewAppKit: NSViewController {
     startDeferredObservationIfNeeded()
   }
 
-  /// Runs `work` after this chat's first messages are on screen (its frame committed), or at once without Nav3.
-  func afterFirstMessages(_ work: @escaping () -> Void) {
-    guard let nav3 = dependencies.nav3 else {
-      DispatchQueue.main.async(execute: work)
-      return
-    }
-    nav3.afterFirstMessages(peer: peerId, work)
-  }
-
   override func viewDidLayout() {
     viewDidLayoutCount += 1
     let shouldSignpost = viewDidLayoutCount <= 20
@@ -397,6 +388,9 @@ class ChatViewAppKit: NSViewController {
       PerformanceTrace.setDiagnosticTag(
         "messages.list", value: AppSettings.shared.timelineMessageListEnabled ? "timeline" : "table"
       )
+      PerformanceTrace.setDiagnosticTag(
+        "messages.text", value: AppSettings.shared.coreTextMessageTextEnabled ? "coretext" : "textkit"
+      )
       if AppSettings.shared.timelineMessageListEnabled {
         messageListVC_ = TimelineMessageListAppKit(
           dependencies: dependencies,
@@ -557,9 +551,7 @@ class ChatViewAppKit: NSViewController {
     }
   }
 
-  /// `removingViews: false` leaves the views where they are for the caller to take out of the window later (a chat
-  /// switch does it after the incoming chat's first frame).
-  private func clearCurrentViews(removingViews: Bool = true) {
+  private func clearCurrentViews() {
     closeInChatSearch()
     centeredChatsCancellable?.cancel()
     centeredChatsCancellable = nil
@@ -568,18 +560,18 @@ class ChatViewAppKit: NSViewController {
     // Remove any non-controller views
     if let messageListVC {
       messageListVC.dispose()
-      if removingViews { messageListVC.view.removeFromSuperview() }
+      messageListVC.view.removeFromSuperview()
       messageListVC.removeFromParent()
     }
 
     // Remove child view controllers properly
     for child in children {
-      if removingViews { child.view.removeFromSuperview() }
+      child.view.removeFromSuperview()
       child.removeFromParent()
     }
 
     compose?.messageList = nil
-    if removingViews { compose?.removeFromSuperview() }
+    compose?.removeFromSuperview()
 
     // Reset all references
     spinnerVC = nil
@@ -592,10 +584,8 @@ class ChatViewAppKit: NSViewController {
     super.viewWillDisappear()
   }
 
-  /// Ends the chat. `removingViews: false` keeps its views in its view (out of their controllers) for the caller to
-  /// take out of the window: taking a chat's view tree out of the window tells every view, about 7 ms in the
-  /// timeline journey's chat switches, which a switch does after the incoming chat's first frame.
-  func dispose(removingViews: Bool = true) {
+  /// Ends the chat.
+  func dispose() {
     guard !isDisposed else { return }
     isDisposed = true
     toolbarState?.isContentUnavailable = false
@@ -605,7 +595,7 @@ class ChatViewAppKit: NSViewController {
     chatItemCancellable = nil
     viewModel.dispose()
     removeObservers()
-    clearCurrentViews(removingViews: removingViews)
+    clearCurrentViews()
   }
 
   deinit {

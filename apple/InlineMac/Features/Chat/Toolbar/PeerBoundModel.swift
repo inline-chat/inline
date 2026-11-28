@@ -2,16 +2,10 @@ import Combine
 import Foundation
 import InlineKit
 
-// A stable chat route keeps its toolbar items across chat switches: giving them a per-chat `.id`
-// would make NSToolbar rebuild every item's view on each switch. Views that own a per-chat model
-// hold it through one of these instead, and get the model for the peer they are rendering.
-//
-// The swap happens while the view reads its model in `body`, so the first frame of the new chat
-// already shows the new chat's model. Nothing is published during the swap; the outgoing model
-// lives until the next run loop turn so its teardown stays out of the switch's frame.
-//
-// Long-lived closures (registered commands, callbacks kept by other objects) must read `current`
-// instead of calling `model(for:)` with the peer they captured, which may be an older chat.
+// Holders for a toolbar view's per-chat model. The chat route is rebuilt per chat, so in practice the peer never
+// changes under a view; the holders still give the model for the peer being rendered, and `PeerBoundBox` makes its
+// model on first read (see below). They came from the stable chat route experiment (removed 2026-11-28); the
+// toolbar is due to be replaced, so they stay until then.
 
 /// Holds the current chat's `ObservableObject` model and forwards its changes to the view.
 @MainActor

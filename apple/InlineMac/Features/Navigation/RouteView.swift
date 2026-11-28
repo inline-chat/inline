@@ -27,10 +27,8 @@ struct RouteView: View {
       }
 
     case let .chat(peer):
-      // With the stable route, one chat route view (and its toolbar items) survives chat switches and
-      // swaps the chat inside it; otherwise every chat rebuilds the route from scratch.
       ChatRouteView(peer: peer)
-        .id(settings.stableChatRouteEnabled ? "chat-route" : peer.toString())
+        .id(peer.toString())
 
     case let .chatInfo(peer, query):
       ChatInfoRouteView(peer: peer, query: query)

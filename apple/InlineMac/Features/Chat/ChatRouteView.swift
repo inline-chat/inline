@@ -15,11 +15,9 @@ struct ChatRouteView: View {
   @ObservedObject private var botPresenceController = BotPresenceController.shared
   @ObservedObject private var settings = AppSettings.shared
   @State private var chatToolbarState = ChatToolbarState()
-  /// Per-chat models, swapped when a stable route moves to another chat (see `PeerBoundModel`).
+  /// Per-chat models, made on first read (see `PeerBoundModel`).
   @State private var botChatSettingsBox: PeerBoundBox<BotChatSettingsCoordinator>
   @StateObject private var agentThreadToolbarHost: PeerBoundObject<AgentThreadToolbarModel>
-  /// The chat this route last showed, so a stable route can leave it when the peer changes.
-  @State private var shownPeer: Peer?
   @State private var toolbarDialog: InlineKit.Dialog?
   @State private var navigationTitle = ""
   @State private var userGroupMentionTarget: UserGroupMentionTarget?
@@ -72,9 +70,8 @@ struct ChatRouteView: View {
       .ignoresSafeArea(.all, edges: .vertical)
       // MessageListAppKit captures its render style at construction. Replacing the
       // controller avoids mutating a live message renderer when the setting changes.
-      // The stable route keeps its host across chats and swaps the chat inside it.
       .id(
-        "chat-\(settings.stableChatRouteEnabled ? "route" : peer.toString())-\(settings.messageRenderStyle.rawValue)-inline-math:\(settings.richTextInlineMathEnabled)-widgets:\(settings.messageWidgetsEnabled)-ct-text:\(settings.coreTextMessageTextEnabled)-timeline:\(settings.timelineMessageListEnabled)"
+        "chat-\(peer.toString())-\(settings.messageRenderStyle.rawValue)-inline-math:\(settings.richTextInlineMathEnabled)-widgets:\(settings.messageWidgetsEnabled)-ct-text:\(settings.coreTextMessageTextEnabled)-timeline:\(settings.timelineMessageListEnabled)"
       )
       .frame(minWidth: Theme.chatViewMinWidth, maxWidth: .infinity, maxHeight: .infinity)
       .chatScrollEdgeEffect()
@@ -111,22 +108,9 @@ struct ChatRouteView: View {
           }
         }
       }
-      .onChange(of: peer.toString(), initial: true) { oldPeer, newPeer in
-        if oldPeer == newPeer {
-          navigationTitle = fallbackTitle
-        } else {
-          // Only a stable route outlives its chat; a per-chat route is rebuilt instead. The title
-          // bar reports the new chat's title itself, so the window title never falls back to
-          // "Chat" in between.
-          if let shownPeer, shownPeer != peer {
-            leaveChat(shownPeer)
-          }
-          toolbarDialog = nil
-          userGroupMentionTarget = nil
-          botAgentMentionTarget = nil
-          chatToolbarState.dismissPresentation()
-        }
-        shownPeer = peer
+      .onAppear {
+        // The route is rebuilt per chat (its `.id` above), so the peer never changes under it.
+        navigationTitle = fallbackTitle
         syncChatMenuContext(dependencies: dependencies)
       }
       .onChange(of: toolbarDialog) { _, _ in
@@ -154,7 +138,6 @@ struct ChatRouteView: View {
         leaveChat(peer)
         agentThreadToolbarModel.cancel()
         botChatSettingsCoordinator.cancel()
-        shownPeer = nil
       }
       .onReceive(
         NotificationCenter.default
@@ -365,26 +348,13 @@ struct ChatRouteView: View {
     }
   }
 
-  @ViewBuilder
   private func chatHost(dependencies: AppDependencies) -> some View {
-    if settings.stableChatRouteEnabled {
-      AppKitRouteViewController<ChatRouteContainerController>(
-        make: { ChatRouteContainerController() },
-        update: { container in
-          container.show(peer: peer) { makeChatView(dependencies: dependencies) }
-        },
-        dismantle: { container in
-          container.dispose()
-        }
-      )
-    } else {
-      AppKitRouteViewController<ChatViewAppKit>(
-        make: { makeChatView(dependencies: dependencies) },
-        dismantle: { controller in
-          controller.dispose()
-        }
-      )
-    }
+    AppKitRouteViewController<ChatViewAppKit>(
+      make: { makeChatView(dependencies: dependencies) },
+      dismantle: { controller in
+        controller.dispose()
+      }
+    )
   }
 
   private func makeChatView(dependencies: AppDependencies) -> ChatViewAppKit {
@@ -422,7 +392,7 @@ struct ChatRouteView: View {
     )
   }
 
-  /// Ends the per-chat registrations for `chatPeer`: on disappear, and when a stable route moves on.
+  /// Ends the per-chat registrations for `chatPeer` when the route goes away.
   private func leaveChat(_ chatPeer: Peer) {
     BotPresenceController.shared.clearContext(peer: chatPeer)
     if let mainWindowID {

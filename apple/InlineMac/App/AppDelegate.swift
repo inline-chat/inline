@@ -337,6 +337,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   private func registerMacGlobalSettings() {
+    UserDefaults.standard.register(defaults: AppSettings.newMessageRenderingRegisteredDefaults)
     UserDefaults.standard.register(defaults: [
       // NSTableView row-height estimation is broken for variable-height rows on AppKit.
       // Keep this off so message list layout stays stable.
