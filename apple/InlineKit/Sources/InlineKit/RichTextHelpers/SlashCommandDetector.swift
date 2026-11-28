@@ -85,14 +85,16 @@ public final class SlashCommandDetector {
     range: NSRange,
     with commandText: String,
     targetBotUserId: Int64? = nil,
-    trailingText: String = " "
+    trailingText: String = " ",
+    marksBotCommand: Bool = true
   ) -> (newAttributedText: NSAttributedString, newCursorPosition: Int) {
     let replacement = commandText + trailingText
     let mutable = NSMutableAttributedString(attributedString: attributedText)
     mutable.replaceCharacters(in: range, with: replacement)
 
+    // App commands stay plain text: a bot command entity would send them to the chat on Return.
     let commandLength = (commandText as NSString).length
-    if commandLength > 0 {
+    if marksBotCommand, commandLength > 0 {
       mutable.addAttribute(
         .botCommand,
         value: commandText,

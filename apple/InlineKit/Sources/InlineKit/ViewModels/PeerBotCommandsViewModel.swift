@@ -423,6 +423,29 @@ public struct PeerBotCommandSuggestion: Identifiable, Hashable, Sendable {
   public let botDisplayName: String
   public let botUserInfo: UserInfo
   public let isAmbiguous: Bool
+  public let argsHint: ComposeCommandArgsHint?
+
+  public init(
+    command: String,
+    description: String,
+    normalizedCommand: String,
+    botId: Int64,
+    botUsername: String?,
+    botDisplayName: String,
+    botUserInfo: UserInfo,
+    isAmbiguous: Bool,
+    argsHint: ComposeCommandArgsHint? = nil
+  ) {
+    self.command = command
+    self.description = description
+    self.normalizedCommand = normalizedCommand
+    self.botId = botId
+    self.botUsername = botUsername
+    self.botDisplayName = botDisplayName
+    self.botUserInfo = botUserInfo
+    self.isAmbiguous = isAmbiguous
+    self.argsHint = argsHint
+  }
 
   public var id: String {
     "\(botId):\(normalizedCommand)"
@@ -450,7 +473,8 @@ public struct PeerBotCommandSuggestion: Identifiable, Hashable, Sendable {
       botUsername: botUsername,
       botDisplayName: botDisplayName,
       botUserInfo: botUserInfo,
-      isAmbiguous: true
+      isAmbiguous: true,
+      argsHint: argsHint
     )
   }
 }
@@ -583,6 +607,38 @@ public final class PeerBotCommandsViewModel {
     case .loaded:
       return !isCacheFresh(for: peer)
     }
+  }
+
+  /// The argument hint for the command `text` starts with, when only whitespace follows it, so
+  /// compose can draw it after the caret. `/name` alone still shows the picker, so it gets none.
+  public func pendingArgsHint(in text: String) -> ComposeCommandArgsHint? {
+    guard let command = ComposeLeadingCommand(text), command.hasTrailingSpace, command.argument.isEmpty else {
+      return nil
+    }
+    return argsHint(for: command)
+  }
+
+  /// The required argument `text` is missing: `/queue` with nothing after it. Compose keeps it
+  /// instead of sending, since the bot could only answer with its usage.
+  public func missingRequiredArgsHint(in text: String) -> ComposeCommandArgsHint? {
+    guard let command = ComposeLeadingCommand(text), command.argument.isEmpty,
+          let hint = argsHint(for: command), hint.isRequired
+    else { return nil }
+    return hint
+  }
+
+  /// App commands win a bare name, as they do on send; `@bot` picks that bot's command.
+  public func argsHint(for command: ComposeLeadingCommand) -> ComposeCommandArgsHint? {
+    if command.bot == nil, let inline = InlineCommandRegistry.commands(for: peer).first(where: {
+      $0.command == command.name
+    }) {
+      return inline.argsHint
+    }
+    return suggestions.first { suggestion in
+      guard suggestion.normalizedCommand == command.name else { return false }
+      guard let bot = command.bot else { return true }
+      return suggestion.botUsername?.lowercased() == bot
+    }?.argsHint
   }
 
   /// Bot commands for this peer, ranked by `ComposeCommandSearch`.
@@ -754,7 +810,8 @@ public final class PeerBotCommandsViewModel {
           botUsername: botUsername,
           botDisplayName: botDisplayName,
           botUserInfo: botUserInfo,
-          isAmbiguous: (countsByNormalizedCommand[normalizedCommand] ?? 0) > 1
+          isAmbiguous: (countsByNormalizedCommand[normalizedCommand] ?? 0) > 1,
+          argsHint: command.hasArgsHint ? ComposeCommandArgsHint(command.argsHint) : nil
         )
       }
     }
