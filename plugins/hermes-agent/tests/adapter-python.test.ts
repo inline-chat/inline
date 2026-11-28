@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
+import { python } from "./python"
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const nodeBin = spawnSync("which", ["node"], { encoding: "utf8" }).stdout.trim() || "node"
@@ -6063,6 +6064,81 @@ async def assert_callback_state_lifecycle():
         assert answers[-1] == ("interaction-owner", "Denied")
     finally:
         del sys.modules["gateway.approval_actor"]
+
+    # Hermes 0.23.2+: the resolvers no longer check who answers. Every prompt asks the host's
+    # answerer rule first; a refused tap leaves the prompt live and never reaches its resolver.
+    approval_actor = types.ModuleType("gateway.approval_actor")
+    asked = []
+    def refuse_seven(name):
+        def helper(*args, extra=None, **kwargs):
+            asked.append((name, args, kwargs))
+            actor = next((arg for arg in reversed(args) if isinstance(arg, str)), "")
+            return "Ada" if actor == "7" else None
+        return helper
+    approval_actor.approval_refusal = refuse_seven("approval")
+    approval_actor.clarify_refusal = refuse_seven("clarify")
+    approval_actor.slash_confirm_refusal = refuse_seven("slash")
+    approval_actor.picker_refusal = refuse_seven("picker")
+    approval_actor.update_prompt_refusal = refuse_seven("update")
+    approval_actor.refusal_text = lambda requester: f"Only {requester} can answer this"
+    sys.modules["gateway.approval_actor"] = approval_actor
+    try:
+        card_calls.clear()
+        adapter._approval_sessions["approval-choice"] = "session-choice"
+        adapter._approval_request_ids["approval-choice"] = "request-5"
+        assert await adapter._handle_approval_action({**action_event("appr:approval-choice:deny", "i-a"), "actorUserId": "7"})
+        # The clicked choice reaches Hermes so its /deny gate is checked before anything resolves.
+        assert asked[-1] == ("approval", ("session-choice", "7"), {"request_id": "request-5", "choice": "deny"})
+        assert answers[-1] == ("i-a", "Only Ada can answer this") and card_calls == []
+        assert adapter._approval_sessions["approval-choice"] == "session-choice"
+
+        adapter._clarify_sessions["clarify-x"] = "session-c"
+        assert await adapter._handle_clarify_action({**action_event("cl:clarify-x:0", "i-c"), "actorUserId": "7"})
+        assert asked[-1][0] == "clarify" and answers[-1] == ("i-c", "Only Ada can answer this")
+        assert adapter._clarify_sessions["clarify-x"] == "session-c"
+
+        adapter._slash_sessions["confirm-x"] = "session-s"
+        assert await adapter._handle_slash_action({**action_event("sc:once:confirm-x", "i-s"), "actorUserId": "7"})
+        assert asked[-1] == ("slash", ("session-s", "confirm-x", "7"), {})
+        assert answers[-1] == ("i-s", "Only Ada can answer this") and adapter._slash_sessions["confirm-x"] == "session-s"
+        del adapter._slash_sessions["confirm-x"]
+
+        def on_choice(chat_id, value):
+            raise AssertionError("another member applied the opener's choice")
+        adapter._choice_picker_sessions["pick-x"] = {
+            "target": {"chatId": "10"}, "message_id": "20", "created_at": time.monotonic(),
+            "choices": [{"value": "a", "label": "A"}], "on_choice_selected": on_choice,
+        }
+        assert await adapter._handle_choice_picker_action({**action_event("cp:pick-x:0", "i-p"), "actorUserId": "7"})
+        assert asked[-1][0] == "picker" and asked[-1][1][0] is on_choice
+        assert answers[-1] == ("i-p", "Only Ada can answer this") and "pick-x" in adapter._choice_picker_sessions
+        del adapter._choice_picker_sessions["pick-x"]
+
+        adapter._update_prompt_sessions["upd-x"] = {"target": {"chatId": "10"}, "message_id": "20", "created_at": time.monotonic()}
+        assert await adapter._handle_update_prompt_action({**action_event("up:upd-x:y", "i-u"), "actorUserId": "7"})
+        assert asked[-1] == ("update", ("7",), {}) and answers[-1] == ("i-u", "Only Ada can answer this")
+        assert "upd-x" in adapter._update_prompt_sessions
+        del adapter._update_prompt_sessions["upd-x"]
+
+        def on_model(*args, **kwargs):
+            raise AssertionError("another member switched the opener's model")
+        adapter._model_picker_sessions["model-x"] = {"target": {"chatId": "10"}, "message_id": "20", "on_model_selected": on_model}
+        assert await adapter._handle_model_picker_action({**action_event("mx:model-x", "i-m"), "actorUserId": "7"})
+        assert asked[-1][0] == "picker" and asked[-1][1][0] is on_model
+        assert answers[-1] == ("i-m", "Only Ada can answer this") and "model-x" in adapter._model_picker_sessions
+        del adapter._model_picker_sessions["model-x"]
+
+        # A helper that fails refuses instead of opening the prompt to everyone.
+        def broken(*args, **kwargs):
+            raise RuntimeError("host bug")
+        approval_actor.clarify_refusal = broken
+        assert await adapter._handle_clarify_action({**action_event("cl:clarify-x:0", "i-b"), "actorUserId": "42"})
+        assert answers[-1] == ("i-b", "This prompt could not be checked. Try again.")
+    finally:
+        del sys.modules["gateway.approval_actor"]
+        adapter._clarify_sessions.pop("clarify-x", None)
+        adapter._approval_sessions.pop("approval-choice", None)
+        adapter._approval_request_ids.pop("approval-choice", None)
     del approval.resolve_gateway_approval_card
 
     adapter._slash_sessions["confirm-2"] = "session-3"
@@ -6361,6 +6437,21 @@ async def assert_inline_lifecycle_events():
     }))
     assert system_events[-1].text == "message:edited:updated"
     assert system_events[-1].source.chat_type == "dm"
+    assert not hasattr(system_events[-1], "edit_revision")  # hosts without the field get none
+
+    # Hermes 0.23.2+ admits an edit under its message id only with a revision of its own.
+    MessageEvent.__dataclass_fields__ = {"edit_revision": object()}
+    try:
+        await system_adapter._on_inbound(json.dumps({
+            "kind": "message.edit", "chatId": "30", "seq": 25, "date": "104",
+            "message": {"id": "40", "fromId": "u1", "chatId": "30",
+                "peerId": {"type": {"oneofKind": "user", "user": {"userId": "u1"}}},
+                "message": "updated again", "date": "103"},
+        }))
+        assert system_events[-1].text == "message:edited:updated again"
+        assert system_events[-1].edit_revision == "s25"
+    finally:
+        del MessageEvent.__dataclass_fields__
 
 asyncio.run(assert_inline_lifecycle_events())
 
@@ -7033,6 +7124,94 @@ async def assert_bot_settings_document_and_mutation():
 
 asyncio.run(assert_bot_settings_document_and_mutation())
 
+async def assert_admin_lists_gate_direct_settings():
+    # Typing /model goes through Hermes' admin lists; the settings sheet and Inline-handled
+    # commands must apply the same lists instead of only "may talk to the bot".
+    gated = types.ModuleType("gateway.slash_access")
+
+    class Policy:
+        def __init__(self, admins, commands):
+            self.admins, self.commands = admins, commands
+
+        def is_admin(self, user_id):
+            return str(user_id) in self.admins
+
+        def can_run(self, user_id, command):
+            return self.is_admin(user_id) or command in self.commands
+
+    gated.policy_from_extra = lambda extra, scope: Policy(
+        set(extra.get("group_allow_admin_from") or []), set(extra.get("group_user_allowed_commands") or []))
+    sys.modules["gateway.slash_access"] = gated
+    try:
+        adapter = InlineAdapter(PlatformConfig(extra={**base_extra, "group_allow_admin_from": ["admin"]}))
+        assert adapter._may_run_command("member", "group", "model") is False
+        assert adapter._may_run_command("admin", "group", "model") is True
+
+        calls = []
+        async def fake_sidecar(path, body):
+            calls.append((path, body))
+            return {"ok": True, "result": {}}
+        adapter._sidecar_call = fake_sidecar
+
+        class Runner:
+            async def _handle_model_command(self, event):
+                raise AssertionError("a non-admin reached /model")
+
+            def _apply_reasoning_selection(self, *args):
+                raise AssertionError("a non-admin reached reasoning")
+
+        context = {
+            "access": "full", "scope_id": "42", "chat_id": "42", "actor_id": "member", "chat_type": "group",
+            "is_reply_thread": False, "following": True, "reply_threads": "auto", "can_set_reply_threads": False,
+            "can_set_model": False, "can_set_reasoning": False, "can_set_following": False,
+            "can_set_default_model": False, "runner": Runner(), "source": object(), "session_key": "k",
+            "current_model": "a", "default_model": "b", "model_map": {"a": ("p", "a"), "b": ("p", "b")},
+            "model_options": [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}],
+            "reasoning": "low", "reasoning_options": [{"value": "low", "label": "Low"}, {"value": "high", "label": "High"}],
+        }
+        items = {item["id"]: item for section in adapter._bot_settings_document(context)["sections"] for item in section["items"]}
+        for item_id in ("model", "reasoning", "following"):
+            assert items[item_id]["disabled"] is True and "admin" in items[item_id]["disabledReason"]
+        assert "model-default" not in items
+        for item_id, value in (
+            ("model", {"oneofKind": "stringValue", "stringValue": "b"}),
+            ("model-default", {"oneofKind": "stringValue", "stringValue": "a"}),
+            ("reasoning", {"oneofKind": "stringValue", "stringValue": "high"}),
+            ("following", {"oneofKind": "boolValue", "boolValue": False}),
+        ):
+            try:
+                await adapter._apply_bot_setting({"itemId": item_id, "value": {"value": value}}, context)
+            except ValueError as exc:
+                assert "authorized" in str(exc) or "unavailable" in str(exc), exc
+            else:
+                raise AssertionError(f"{item_id} changed without admin access")
+        assert calls == []
+
+        sent = []
+        async def capture_send(chat_id, content, reply_to=None, metadata=None, **kwargs):
+            sent.append(content)
+            return SendResult(success=True, message_id="s1")
+        adapter.send = capture_send
+        assert await adapter._handle_follow_command(chat_id="42", msg_id="1", from_id="member", text="/follow",
+            chat_type="group", thread_id=None)
+        assert calls == [] and "needs access" in sent[-1]
+        async def no_sync(**kwargs):
+            raise AssertionError("a non-admin ran /inline_sync")
+        adapter._sync_inline_catalogs = no_sync
+        assert await adapter._handle_inline_maintenance_command(chat_id="42", msg_id="2", text="/inline_sync",
+            thread_id=None, from_id="member", chat_type="group")
+        assert "needs access" in sent[-1]
+
+        # A command the operator lets non-admins run works for them again.
+        adapter.config.extra["group_user_allowed_commands"] = ["follow"]
+        assert await adapter._handle_follow_command(chat_id="42", msg_id="3", from_id="member", text="/follow",
+            chat_type="group", thread_id=None)
+        assert calls[-1] == ("/follow-mode", {"target": {"chatId": "42"}, "mode": "following"})
+    finally:
+        sys.modules["gateway.slash_access"] = open_slash_access
+
+asyncio.run(assert_admin_lists_gate_direct_settings())
+
 async def assert_bot_settings_dashboard():
     adapter = InlineAdapter(PlatformConfig(extra=base_extra))
     context = {
@@ -7399,12 +7578,37 @@ async def assert_widget_call_turn():
 
 asyncio.run(assert_widget_call_turn())
 
+async def assert_sidecar_timeout_is_an_unknown_outcome():
+    adapter = InlineAdapter(PlatformConfig(extra=trusted_extra))
+    posts = []
+
+    class SlowClient:
+        async def post(self, url, json=None, headers=None, timeout=None):
+            posts.append((url, timeout))
+            # httpx read timeouts often carry an empty message.
+            raise httpx.TimeoutException("")
+
+    adapter._http_client = SlowClient()
+    result = await adapter._send_sidecar("/send", {"target": {"chatId": "10"}, "text": "answer"})
+    assert result.success is False
+    # Hermes' _send_with_retry must neither retry nor post the plain-text fallback.
+    assert adapter._send_retry_is_final(result)
+    assert "timed out" in (result.error or "")
+    assert len(posts) == 1 and posts[0][1] is None
+
+    # A large upload runs inside one sidecar call; it gets a deadline well past the RPC timeout.
+    posts.clear()
+    await adapter._send_sidecar("/send-attachment", {"target": {"chatId": "10"}, "path": "/tmp/x"})
+    assert len(posts) == 1 and posts[0][1] is not None and posts[0][1] >= 300
+
+asyncio.run(assert_sidecar_timeout_is_an_unknown_outcome())
+
 print("adapter python smoke ok")
 `
 
 describe("python adapter smoke", () => {
   it("imports adapter and enforces access policy helpers", () => {
-    const result = spawnSync("python3", ["-"], {
+    const result = spawnSync(python, ["-"], {
       cwd: packageRoot,
       encoding: "utf8",
       input: script,

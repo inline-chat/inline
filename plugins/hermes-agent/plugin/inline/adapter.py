@@ -90,6 +90,8 @@ _INBOUND_ACCESS_LOOKUP_TIMEOUT_SECONDS = 30.0
 _INBOUND_RETRY_INITIAL_SECONDS = 1.0
 _MAX_INBOUND_DELIVERIES = 16
 _INBOUND_DISPATCH_TIMEOUT_SECONDS = 300.0
+# Uploads of up to the 300 MB cap run inside one sidecar call; wait for them past the RPC timeout.
+_ATTACHMENT_SIDECAR_TIMEOUT_SECONDS = 10 * 60.0
 _SIDECAR_AUTH_EXIT = 78
 # Telegram's drop_pending_on_cold_boot, for Inline: updates the server recorded
 # before this gateway process started are acknowledged without waking the agent.
@@ -2036,6 +2038,14 @@ class InlineAdapter(BasePlatformAdapter):
             return chat_type == "dm"
         return policy.can_run(actor_id, "threads")
 
+    def _may_run_command(self, actor_id: str, chat_type: str, command: str) -> bool:
+        """Settings an Inline surface changes directly (cards, settings sheet, intercepted commands)
+        follow the same admin lists as typing the Hermes command. Without lists everyone may."""
+        policy = self._slash_access_policy(chat_type)
+        if policy is None:
+            return chat_type == "dm"
+        return bool(policy.can_run(actor_id, command))
+
     def _may_open_dashboard(self, actor_id: str, chat_type: str) -> bool:
         """The dashboard manages the whole Hermes install, so only Hermes admins get it. Without
         admin lists Hermes treats everyone as admin, and so does this."""
@@ -2248,7 +2258,11 @@ class InlineAdapter(BasePlatformAdapter):
             "following": None if chat_type == "dm" else self._chat_follow_mode_following(info),
             "reply_threads": self._reply_thread_mode_for_chat(scope_chat_id) if can_set_reply_threads else None,
             "can_set_reply_threads": can_set_reply_threads,
-            "can_set_default_model": can_modify,
+            "can_set_model": bool(can_modify) and self._may_run_command(actor_id, chat_type, "model"),
+            "can_set_reasoning": bool(can_modify) and self._may_run_command(actor_id, chat_type, "reasoning"),
+            "can_set_following": bool(can_modify) and self._may_run_command(actor_id, chat_type, "follow"),
+            # The default model applies to every session of the install: admins only.
+            "can_set_default_model": bool(can_modify) and self._may_open_dashboard(actor_id, chat_type),
             "can_open_dashboard": bool(can_modify) and self._may_open_dashboard(actor_id, chat_type),
             "source": source,
             "runner": runner,
@@ -2431,12 +2445,17 @@ class InlineAdapter(BasePlatformAdapter):
         disabled = context.get("access") != "full"
         disabled_reason = "Only an authorized Hermes controller can change this."
         common = {"disabled": disabled, **({"disabledReason": disabled_reason} if disabled else {})}
+        admin_only = {"disabled": True, "disabledReason": "Only a Hermes admin can change this."}
+
+        def gated(flag: str) -> Dict[str, Any]:
+            return common if disabled or context.get(flag) is not False else admin_only
+
         runtime_items: List[Dict[str, Any]] = []
         model_options = context.get("model_options") or []
         current_model = context.get("current_model")
         if current_model and model_options:
             runtime_items.append({
-                "id": "model", "label": "Model", "description": "This session.", **common,
+                "id": "model", "label": "Model", "description": "This session.", **gated("can_set_model"),
                 "control": {"oneofKind": "select", "select": {
                     "value": current_model,
                     "options": [{**option, "disabled": False} for option in model_options],
@@ -2450,7 +2469,7 @@ class InlineAdapter(BasePlatformAdapter):
         reasoning_options = context.get("reasoning_options") or []
         if context.get("reasoning") and reasoning_options:
             runtime_items.append({
-                "id": "reasoning", "label": "Reasoning", **common,
+                "id": "reasoning", "label": "Reasoning", **gated("can_set_reasoning"),
                 "control": {"oneofKind": "select", "select": {
                     "value": context["reasoning"],
                     "options": [{**option, "disabled": False} for option in reasoning_options],
@@ -2483,7 +2502,7 @@ class InlineAdapter(BasePlatformAdapter):
         sections: List[Dict[str, Any]] = [{"id": "runtime", "items": runtime_items}]
         if context.get("following") is not None:
             sections.append({"id": "attention", "items": [{
-                "id": "following", "label": "Following", "description": "Wake on eligible activity.", **common,
+                "id": "following", "label": "Following", "description": "Wake on eligible activity.", **gated("can_set_following"),
                 "control": {"oneofKind": "toggle", "toggle": {"value": bool(context.get("following"))}},
             }]})
         if context.get("can_set_reply_threads"):
@@ -2600,6 +2619,8 @@ class InlineAdapter(BasePlatformAdapter):
         if item_id == "following" and value_body.get("oneofKind") == "boolValue":
             if context.get("following") is None:
                 raise ValueError("following unavailable")
+            if context.get("can_set_following") is False:
+                raise ValueError("following is not authorized")
             enabled = bool(value_body.get("boolValue"))
             await self._sidecar_call("/follow-mode", {
                 "target": {"chatId": context["chat_id"]},
@@ -2618,6 +2639,8 @@ class InlineAdapter(BasePlatformAdapter):
         if runner is None or source is None:
             raise ValueError("runtime unavailable")
         if item_id in {"model", "model-default"}:
+            if context.get("can_set_model") is False:
+                raise ValueError("model changes are not authorized")
             if item_id == "model-default" and not context.get("can_set_default_model"):
                 raise ValueError("default model unavailable")
             selection = context.get("current_model") if item_id == "model-default" else value_body.get("stringValue")
@@ -2643,6 +2666,8 @@ class InlineAdapter(BasePlatformAdapter):
                 raise RuntimeError(str(result))
             return
         if item_id == "reasoning" and value_body.get("oneofKind") == "stringValue":
+            if context.get("can_set_reasoning") is False:
+                raise ValueError("reasoning changes are not authorized")
             selected = str(value_body.get("stringValue") or "")
             if selected not in {option.get("value") for option in context.get("reasoning_options") or []}:
                 raise ValueError("reasoning unavailable")
@@ -2898,6 +2923,12 @@ class InlineAdapter(BasePlatformAdapter):
         if args:
             await self.send(chat_id, f"Usage: `/{command}`", reply_to=msg_id, metadata=metadata)
             return True
+        if not self._may_run_command(from_id, chat_type, command):
+            await self.send(
+                chat_id, f"`/{command}` needs access to it in this bot's Hermes settings.",
+                reply_to=msg_id, metadata=metadata,
+            )
+            return True
 
         mode = "following" if command == "follow" else "unfollowed"
         target = {"userId": from_id} if chat_type == "dm" else {"chatId": chat_id}
@@ -2930,6 +2961,8 @@ class InlineAdapter(BasePlatformAdapter):
         msg_id: str,
         text: str,
         thread_id: Optional[str],
+        from_id: str = "",
+        chat_type: str = "dm",
     ) -> bool:
         match = _INLINE_MAINTENANCE_COMMAND_RE.match(str(text or "").strip())
         if not match:
@@ -2943,6 +2976,8 @@ class InlineAdapter(BasePlatformAdapter):
 
         if command == "inline_version":
             body = _inline_version_text(self._last_catalog_sync)
+        elif not self._may_run_command(from_id, chat_type, command):
+            body = f"`/{command}` needs access to it in this bot's Hermes settings."
         else:
             status = await self._sync_inline_catalogs(reason="manual")
             failed = [name for name in ("commands", "skills") if status[name]["state"] == "failed"]
@@ -2985,7 +3020,11 @@ class InlineAdapter(BasePlatformAdapter):
             self._set_fatal_error("NODE_UNSUPPORTED", node_error, retryable=False)
             self._release_bot_lock()
             return False
-        self._http_client = httpx.AsyncClient(timeout=30.0, trust_env=False)
+        from . import tools as _inline_tools
+
+        # Outlive the sidecar's own RPC timeout so its outcomeUnknown answer arrives instead of a
+        # client-side timeout that cannot say whether Inline already posted the message.
+        self._http_client = httpx.AsyncClient(timeout=_inline_tools._sidecar_timeout_seconds(), trust_env=False)
         if self._autostart_sidecar:
             try:
                 await self._start_sidecar()
@@ -3788,6 +3827,8 @@ class InlineAdapter(BasePlatformAdapter):
             msg_id=msg_id,
             text=text,
             thread_id=thread_id,
+            from_id=from_id,
+            chat_type=chat_type,
         ):
             return
         text = _normalize_inline_plugin_command_text(text)
@@ -3930,8 +3971,16 @@ class InlineAdapter(BasePlatformAdapter):
             # A person's message mid-turn steers the work: the progress message ends here and
             # later work starts a new one. Hermes' steer mode reports nothing itself.
             self._activity_split(session_chat_id, str(thread_id or ""), msg_id)
+        event_fields = getattr(MessageEvent, "__dataclass_fields__", {})
+        optional_fields: Dict[str, Any] = {}
+        if answer_from_bot and "reply_expected" in event_fields:
+            optional_fields["reply_expected"] = False
+        if edit and "edit_revision" in event_fields:
+            # An edit re-sends its message id with new text. Without a revision Hermes' native
+            # admission sees a conflicting duplicate and refuses it (Hermes 0.23.2+).
+            optional_fields["edit_revision"] = _inline_edit_revision(event, msg, text)
         await self.handle_message(MessageEvent(
-            **({"reply_expected": False} if answer_from_bot and "reply_expected" in getattr(MessageEvent, "__dataclass_fields__", {}) else {}),
+            **optional_fields,
             text=text,
             message_type=message_type,
             source=source,
@@ -5445,6 +5494,11 @@ class InlineAdapter(BasePlatformAdapter):
         if not session_key:
             await self._finish_action(event, "Prompt expired", "Clarification expired.")
             return True
+        refusal = self._host_refusal("clarify_refusal", clarify_id, str(event.get("actorUserId") or "").strip())
+        if refusal:
+            # Someone else's question: leave the card live for the person it asks.
+            await self._answer_action(str(event.get("interactionId") or ""), refusal)
+            return True
         if choice == "other":
             try:
                 from tools.clarify_gateway import mark_awaiting_text
@@ -5497,7 +5551,7 @@ class InlineAdapter(BasePlatformAdapter):
         try:
             request_id = self._approval_request_ids.get(approval_id)
             actor_id = str(event.get("actorUserId") or "").strip()
-            refusal = self._approval_refusal(session_key, actor_id, request_id)
+            refusal = self._approval_refusal(session_key, actor_id, request_id, choice)
             if refusal:
                 # Another member's approval: leave the card live for the requester.
                 await self._answer_action(str(event.get("interactionId") or ""), refusal)
@@ -5545,21 +5599,47 @@ class InlineAdapter(BasePlatformAdapter):
         match = _APPROVAL_FENCE_PATTERN.search(text)
         return match.group(2).strip() if match else ""
 
-    def _approval_refusal(self, session_key: str, actor_id: str, request_id: Optional[str]) -> Optional[str]:
+    def _approval_refusal(
+        self, session_key: str, actor_id: str, request_id: Optional[str], choice: Optional[str] = None,
+    ) -> Optional[str]:
         """Hermes' approver rule (``approvals.approvers``) for a tap, or None when it may answer.
-        Hosts without the rule leave it to the chat access check every action already passed."""
+        The clicked choice lets Hermes check that answer's own command (/approve or /deny) up
+        front, so a refused tap leaves the card live instead of resolving nothing."""
+        return self._host_refusal("approval_refusal", session_key, actor_id, request_id=request_id, choice=choice)
+
+    def _host_refusal(self, helper: str, *args: Any, **kwargs: Any) -> Optional[str]:
+        """Hermes' "who may answer this prompt" rule (``gateway.approval_actor``): None when the
+        actor may answer, else the text to show them. Since Hermes 0.23.2 the resolvers no longer
+        check the answerer themselves; each adapter asks first. Hosts without a helper leave it
+        to the chat access check every action already passed. Keywords an older helper does not
+        take are dropped; a helper that fails refuses, so a broken host never opens a prompt."""
         try:
-            from gateway.approval_actor import approval_refusal
+            from gateway import approval_actor
         except ImportError:
             return None
-        requester = approval_refusal(session_key, actor_id, extra=self.config.extra, request_id=request_id)
+        fn = getattr(approval_actor, helper, None)
+        if not callable(fn):
+            return None
+        try:
+            params = inspect.signature(fn).parameters
+            if not any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values()):
+                kwargs = {key: value for key, value in kwargs.items() if key in params}
+            if "extra" in params or not params:
+                kwargs["extra"] = self.config.extra
+            requester = fn(*args, **kwargs)
+        except Exception as exc:
+            self._report_error(f"action.{helper}", exc)
+            logger.warning("[inline] Hermes %s failed (%s); refusing the tap", helper, type(exc).__name__)
+            return "This prompt could not be checked. Try again."
         if not requester:
             return None
-        try:
-            from gateway.approval_actor import refusal_text
-            return str(refusal_text(requester))
-        except ImportError:
-            return f"Only {requester} can answer this approval."
+        text_fn = getattr(approval_actor, "refusal_text", None)
+        if callable(text_fn):
+            try:
+                return str(text_fn(requester))
+            except Exception:
+                pass
+        return f"Only {requester} can answer this."
 
     def _resolve_approval(self, session_key: str, choice: str, request_id: Optional[str], actor_id: str) -> int:
         """Resolve only the request the card was sent for; once it settled (timeout, /approve)
@@ -5586,6 +5666,12 @@ class InlineAdapter(BasePlatformAdapter):
             return False
         if not session_key:
             await self._finish_action(event, "Prompt expired", "Confirmation expired.")
+            return True
+        refusal = self._host_refusal(
+            "slash_confirm_refusal", session_key, confirm_id, str(event.get("actorUserId") or "").strip(),
+        )
+        if refusal:
+            await self._answer_action(str(event.get("interactionId") or ""), refusal)
             return True
         try:
             from tools import slash_confirm as slash_confirm_mod
@@ -5714,6 +5800,10 @@ class InlineAdapter(BasePlatformAdapter):
             self._choice_picker_sessions.pop(picker_id, None)
             await self._finish_action(event, "Picker expired", "Selection expired; no change was made.")
             return True
+        refusal = self._host_refusal("picker_refusal", callback, str(event.get("actorUserId") or "").strip())
+        if refusal:
+            await self._answer_action(interaction_id, refusal)
+            return True
 
         # Claim the picker before awaiting the callback so concurrent taps cannot
         # apply the same setting more than once.
@@ -5756,6 +5846,10 @@ class InlineAdapter(BasePlatformAdapter):
             return True
         if answer not in {"y", "n"}:
             await self._answer_action(interaction_id, "Invalid response")
+            return True
+        refusal = self._host_refusal("update_prompt_refusal", str(event.get("actorUserId") or "").strip())
+        if refusal:
+            await self._answer_action(interaction_id, refusal)
             return True
 
         try:
@@ -5807,6 +5901,13 @@ class InlineAdapter(BasePlatformAdapter):
             return True
         if not self._action_matches_state_target(event, state):
             await self._answer_action(interaction_id, "Picker expired")
+            return True
+        refusal = self._host_refusal(
+            "picker_refusal", state.get("on_model_selected"), str(event.get("actorUserId") or "").strip(),
+        )
+        if refusal:
+            # The opener's picker: another member can neither browse, apply nor cancel it.
+            await self._answer_action(interaction_id, refusal)
             return True
 
         if kind == "mp":
@@ -7145,7 +7246,10 @@ class InlineAdapter(BasePlatformAdapter):
 
     async def _send_sidecar(self, path: str, body: Dict[str, Any]) -> SendResult:
         try:
-            data = await self._sidecar_call(path, body)
+            if path == "/send-attachment":
+                data = await self._sidecar_call(path, body, timeout=_ATTACHMENT_SIDECAR_TIMEOUT_SECONDS)
+            else:
+                data = await self._sidecar_call(path, body)
             result = data.get("result") or {}
             target = body.get("target")
             if isinstance(target, dict):
@@ -7169,15 +7273,29 @@ class InlineAdapter(BasePlatformAdapter):
                 retry_after=float(retry_after) if retry_after and retry_after > 0 else None,
             )
         except Exception as exc:
+            if httpx is not None and isinstance(exc, httpx.TimeoutException):
+                # The write may still land after this call gives up (often with an empty message).
+                # Report it as an unknown outcome so Hermes neither retries nor sends the plain fallback.
+                return _send_result(
+                    success=False,
+                    error="Inline sidecar timed out; the message may still have been sent",
+                    raw_response={"outcomeUnknown": True},
+                    retryable=False,
+                    error_kind="unknown",
+                )
             self._report_error("sidecar.send", exc)
             return _send_result(success=False, error=str(exc), retryable=self._is_retryable_error(str(exc)))
 
-    async def _sidecar_call(self, path: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    async def _sidecar_call(self, path: str, body: Dict[str, Any], timeout: Optional[float] = None) -> Dict[str, Any]:
         if self._http_client is None:
             raise RuntimeError("Inline adapter not connected")
         headers = {"X-Hermes-Sidecar-Token": self._sidecar_token}
         url = f"{self._sidecar_base_url()}{path}"
-        resp = await self._http_client.post(url, json={k: v for k, v in body.items() if v is not None}, headers=headers)
+        payload = {k: v for k, v in body.items() if v is not None}
+        if timeout is None:
+            resp = await self._http_client.post(url, json=payload, headers=headers)
+        else:
+            resp = await self._http_client.post(url, json=payload, headers=headers, timeout=timeout)
         try:
             data = resp.json() or {}
         except Exception as exc:
@@ -7197,6 +7315,16 @@ def _agent_action_turn_message_id(agent_action: Optional[Dict[str, Any]], msg_id
     if not agent_action or inline_widget_call(agent_action) is not None:
         return msg_id
     return build_inline_agent_action_turn_id(agent_action.get("messageId"), agent_action.get("interactionId"))
+
+
+def _inline_edit_revision(event: Dict[str, Any], msg: Dict[str, Any], text: str) -> str:
+    """Identity of one edit: the update's seq is unique per edit and stable on redelivery;
+    without one, the edit date plus the edited text tell edits apart."""
+    seq = str(event.get("seq") or "").strip()
+    if seq:
+        return f"s{seq}"
+    stamp = str(msg.get("editDate") or event.get("date") or "")
+    return f"{stamp}.{hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]}"
 
 
 def _send_result(**kwargs: Any) -> SendResult:

@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
+import { python } from "./python"
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -595,7 +596,7 @@ print("activity python ok")
 
 describe("python adapter output modes", () => {
   it("draws Detailed progress from Hermes hooks and folds interim messages", () => {
-    const result = spawnSync("python3", ["-"], {
+    const result = spawnSync(python, ["-"], {
       cwd: packageRoot,
       encoding: "utf8",
       input: script,

@@ -58300,8 +58300,8 @@ class InlineUserDirectory {
   lookupTimeouts = new Map;
   hydratedChats = new Map;
   chatFetches = new Map;
-  directoryExpiresAt = 0;
-  directoryFetch = null;
+  fetchedUsers = new Map;
+  userFetches = new Map;
   ttlMs;
   maxProfiles;
   now;
@@ -58326,7 +58326,7 @@ class InlineUserDirectory {
       return { profile: cached, provenanceVerified: true };
     }
     if (params.direct) {
-      const directoryHydrated = await this.hydrateDirectory();
+      const directoryHydrated = await this.hydrateUser(params.userId);
       const resolved = this.getFresh(userId);
       return {
         ...hasDisplayIdentity(resolved) ? { profile: resolved } : {},
@@ -58341,7 +58341,7 @@ class InlineUserDirectory {
           provenanceVerified: chatHydrated || participant.bot != null
         };
       }
-      const directoryHydrated = await this.hydrateDirectory();
+      const directoryHydrated = await this.hydrateUser(params.userId);
       const resolved = this.getFresh(userId);
       return {
         ...hasDisplayIdentity(resolved) ? { profile: resolved } : {},
@@ -58376,7 +58376,7 @@ class InlineUserDirectory {
     }
     if (evicted) {
       this.hydratedChats.clear();
-      this.directoryExpiresAt = 0;
+      this.fetchedUsers.clear();
     }
   }
   getFresh(userId) {
@@ -58436,26 +58436,34 @@ class InlineUserDirectory {
       throw error;
     }
   }
-  async hydrateDirectory() {
-    if (this.directoryExpiresAt > this.now())
+  async hydrateUser(userId) {
+    const key = userId.toString();
+    const fetchedUntil = this.fetchedUsers.get(key) ?? 0;
+    if (fetchedUntil > this.now())
       return true;
-    if (this.directoryFetch)
-      return this.directoryFetch;
+    const existing = this.userFetches.get(key);
+    if (existing)
+      return existing;
     const fetch2 = (async () => {
-      const result = await this.invokeLookup(Method.GET_CHATS, {
-        oneofKind: "getChats",
-        getChats: {}
+      const result = await this.invokeLookup(Method.GET_USERS, {
+        oneofKind: "getUsers",
+        getUsers: { userIds: [userId] }
       });
-      this.remember(readUsers(result, "getChats"));
-      this.directoryExpiresAt = this.now() + this.ttlMs;
+      this.remember(readUsers(result, "getUsers"));
+      this.fetchedUsers.delete(key);
+      this.fetchedUsers.set(key, this.now() + this.ttlMs);
+      while (this.fetchedUsers.size > this.maxProfiles) {
+        const oldest = this.fetchedUsers.keys().next().value;
+        if (oldest == null)
+          break;
+        this.fetchedUsers.delete(oldest);
+      }
       return true;
     })().catch((error) => {
-      this.onError?.("getChats", error);
+      this.onError?.("getUsers", error);
       return false;
-    }).finally(() => {
-      this.directoryFetch = null;
-    });
-    this.directoryFetch = fetch2;
+    }).finally(() => this.userFetches.delete(key));
+    this.userFetches.set(key, fetch2);
     return await fetch2;
   }
 }
@@ -60930,6 +60938,10 @@ function normalizePositiveMb(value, fallback, name) {
   }
   return parsed;
 }
+var MOCK_DIRECTORY_USERS = [
+  { id: 42n, firstName: "Grace", lastName: "Hopper", username: "grace" },
+  { id: 111n, firstName: "Ada", lastName: "Lovelace", username: "ada" }
+];
 
 class MockInlineClient {
   closed = false;
@@ -61204,12 +61216,15 @@ class MockInlineClient {
     if (method === Method.GET_CHATS) {
       return {
         oneofKind: "getChats",
-        getChats: {
-          users: [
-            { id: 42n, firstName: "Grace", lastName: "Hopper", username: "grace" },
-            { id: 111n, firstName: "Ada", lastName: "Lovelace", username: "ada" }
-          ]
-        }
+        getChats: { users: MOCK_DIRECTORY_USERS }
+      };
+    }
+    if (method === Method.GET_USERS) {
+      const request = input;
+      const wanted = new Set((request?.getUsers?.userIds ?? []).map(String));
+      return {
+        oneofKind: "getUsers",
+        getUsers: { users: MOCK_DIRECTORY_USERS.filter((user) => wanted.has(String(user.id))) }
       };
     }
     if (method === Method.ADD_REACTION) {

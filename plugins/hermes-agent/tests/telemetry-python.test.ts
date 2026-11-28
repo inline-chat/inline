@@ -2,9 +2,9 @@ import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
+import { python } from "./python"
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
-const python = spawnSync("which", ["python3"], { encoding: "utf8" }).stdout.trim() || "python3"
 
 describe("Hermes Python adapter error telemetry", () => {
   it("sends raw exception paths without credentials or user context", () => {

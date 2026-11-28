@@ -5,6 +5,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { describeHealthFailure, main } from "../src/install.js"
+import { python } from "./python"
 
 const dirs: string[] = []
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
@@ -473,7 +474,7 @@ def broken():
 manager.discover_and_load = broken
 assert cli._compatibility_status() == {"ok": False, "reason": "loader_unavailable"}
 `
-    const result = spawnSync("python3", ["-c", script], { encoding: "utf8" })
+    const result = spawnSync(python, ["-c", script], { encoding: "utf8" })
     expect(result.status, result.stderr).toBe(0)
     expect(result.stdout).not.toContain("secret-token")
   })
