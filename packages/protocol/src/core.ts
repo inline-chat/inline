@@ -10700,6 +10700,16 @@ export interface BotCommand {
      * @generated from protobuf field: optional int32 sort_order = 3;
      */
     sortOrder?: number;
+    /**
+     * Argument placeholder shown after the command, up to 64 characters. A hint
+     * that starts with "<" (`<instruction>`) marks a required argument, so
+     * clients insert the command instead of sending it bare; any other hint
+     * (`[name]`) is optional. Empty or absent means the command takes no
+     * arguments and sends on selection.
+     *
+     * @generated from protobuf field: optional string args_hint = 4;
+     */
+    argsHint?: string;
 }
 /**
  * @generated from protobuf message BotSkill
@@ -45503,7 +45513,8 @@ class BotCommand$Type extends MessageType<BotCommand> {
         super("BotCommand", [
             { no: 1, name: "command", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
             { no: 2, name: "description", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
-            { no: 3, name: "sort_order", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ }
+            { no: 3, name: "sort_order", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ },
+            { no: 4, name: "args_hint", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
         ]);
     }
     create(value?: PartialMessage<BotCommand>): BotCommand {
@@ -45528,6 +45539,9 @@ class BotCommand$Type extends MessageType<BotCommand> {
                 case /* optional int32 sort_order */ 3:
                     message.sortOrder = reader.int32();
                     break;
+                case /* optional string args_hint */ 4:
+                    message.argsHint = reader.string();
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -45549,6 +45563,9 @@ class BotCommand$Type extends MessageType<BotCommand> {
         /* optional int32 sort_order = 3; */
         if (message.sortOrder !== undefined)
             writer.tag(3, WireType.Varint).int32(message.sortOrder);
+        /* optional string args_hint = 4; */
+        if (message.argsHint !== undefined)
+            writer.tag(4, WireType.LengthDelimited).string(message.argsHint);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);

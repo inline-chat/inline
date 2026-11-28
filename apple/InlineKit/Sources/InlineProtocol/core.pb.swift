@@ -18669,11 +18669,26 @@ public nonisolated struct BotCommand: Sendable {
   /// Clears the value of `sortOrder`. Subsequent reads from it will return its default value.
   public mutating func clearSortOrder() {self._sortOrder = nil}
 
+  /// Argument placeholder shown after the command, up to 64 characters. A hint
+  /// that starts with "<" (`<instruction>`) marks a required argument, so
+  /// clients insert the command instead of sending it bare; any other hint
+  /// (`[name]`) is optional. Empty or absent means the command takes no
+  /// arguments and sends on selection.
+  public var argsHint: String {
+    get {_argsHint ?? String()}
+    set {_argsHint = newValue}
+  }
+  /// Returns true if `argsHint` has been explicitly set.
+  public var hasArgsHint: Bool {self._argsHint != nil}
+  /// Clears the value of `argsHint`. Subsequent reads from it will return its default value.
+  public mutating func clearArgsHint() {self._argsHint = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _sortOrder: Int32? = nil
+  fileprivate var _argsHint: String? = nil
 }
 
 public nonisolated struct BotSkill: Sendable {
@@ -53495,7 +53510,7 @@ nonisolated extension GetExternalProfilePhotoResult: SwiftProtobuf.Message, Swif
 
 nonisolated extension BotCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "BotCommand"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}command\0\u{1}description\0\u{3}sort_order\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}command\0\u{1}description\0\u{3}sort_order\0\u{3}args_hint\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -53506,6 +53521,7 @@ nonisolated extension BotCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       case 1: try { try decoder.decodeSingularStringField(value: &self.command) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.description_p) }()
       case 3: try { try decoder.decodeSingularInt32Field(value: &self._sortOrder) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self._argsHint) }()
       default: break
       }
     }
@@ -53525,6 +53541,9 @@ nonisolated extension BotCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     try { if let v = self._sortOrder {
       try visitor.visitSingularInt32Field(value: v, fieldNumber: 3)
     } }()
+    try { if let v = self._argsHint {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 4)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -53532,6 +53551,7 @@ nonisolated extension BotCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if lhs.command != rhs.command {return false}
     if lhs.description_p != rhs.description_p {return false}
     if lhs._sortOrder != rhs._sortOrder {return false}
+    if lhs._argsHint != rhs._argsHint {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

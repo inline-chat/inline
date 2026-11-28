@@ -3986,6 +3986,12 @@ message BotCommand {
   string command = 1;
   string description = 2;
   optional int32 sort_order = 3;
+  // Argument placeholder shown after the command, up to 64 characters. A hint
+  // that starts with "<" (`<instruction>`) marks a required argument, so
+  // clients insert the command instead of sending it bare; any other hint
+  // (`[name]`) is optional. Empty or absent means the command takes no
+  // arguments and sends on selection.
+  optional string args_hint = 4;
 }
 
 message BotSkill {
