@@ -49,6 +49,8 @@ export type InlineReadGuardClient = {
   getChat(params: { chatId: bigint }): Promise<InlineChatLookup>
   /** User ids with a direct or group grant on this chat (getChatParticipants). */
   listChatParticipantIds(params: { chatId: bigint }): Promise<readonly bigint[]>
+  /** Whether this user is a member of the space with public-chat access (getSpaceMembers). */
+  canAccessPublicChats(params: { spaceId: bigint; userId: bigint }): Promise<boolean>
 }
 
 /** Where a chat lives: its space, or the top-level chat its threads hang off. */
@@ -57,7 +59,7 @@ type InlineChatScope = {
   spaceId: bigint | null
   parentChatId: bigint | null
   rootChatId: bigint
-  /** Public space chat: every space member can read it and its threads. */
+  /** Public space chat: space members with public-chat access can read it and its threads. */
   rootIsPublic: boolean
   /** Set when the root chat is the bot's DM with this user. */
   rootDmUserId: bigint | null
@@ -144,15 +146,19 @@ async function hasParticipant(
 
 /**
  * Mirrors the server's chat access for the asker, not the bot: a direct or
- * group grant on the chat, or for a thread, on its parent. Public space chats
- * are open to the space, which the asker shares through the current chat.
+ * group grant on the chat, or for a thread, on its parent. A public space chat
+ * and its threads are open to the space's members with public-chat access;
+ * members who have it turned off (guests) can't read them even with a grant.
  */
 async function isTargetMember(
   params: Pick<InlineReadGuardParams, "client" | "fence">,
   target: InlineChatScope,
   userId: bigint,
 ): Promise<boolean> {
-  if (target.rootIsPublic) return true
+  if (target.rootIsPublic && target.spaceId != null) {
+    params.fence()
+    return await params.client.canAccessPublicChats({ spaceId: target.spaceId, userId })
+  }
   if (await hasParticipant(params, target.chatId, userId)) return true
   return target.parentChatId != null && (await hasParticipant(params, target.parentChatId, userId))
 }
@@ -215,11 +221,15 @@ export async function assertInlineReadAllowed(params: InlineReadGuardParams): Pr
     deny("of another chat needs the asking Inline user")
   }
   if (!(await isTargetMember(params, target, BigInt(requester)))) {
-    deny("of a chat the asker isn't a participant of is not allowed")
+    deny(
+      target.rootIsPublic
+        ? "of a public chat needs the asker's public-chat access in its space"
+        : "of a chat the asker isn't a participant of is not allowed",
+    )
   }
 }
 
-/** Guard lookups through a live Inline client: getChat plus getChatParticipants. */
+/** Guard lookups through a live Inline client: getChat, getChatParticipants and getSpaceMembers. */
 export function createInlineReadGuardClient(
   client: Pick<InlineSdkClient, "getChat" | "invokeRaw">,
 ): InlineReadGuardClient {
@@ -240,6 +250,19 @@ export function createInlineReadGuardClient(
         ...(result.getChatParticipants.participants ?? []).map((participant) => participant.userId),
         ...(result.getChatParticipants.users ?? []).map((user) => user.id),
       ]
+    },
+    canAccessPublicChats: async ({ spaceId, userId }) => {
+      const result = await client.invokeRaw(Method.GET_SPACE_MEMBERS, {
+        oneofKind: "getSpaceMembers",
+        getSpaceMembers: { spaceId },
+      })
+      if (result.oneofKind !== "getSpaceMembers") {
+        throw new Error(
+          `inline action: expected getSpaceMembers result, got ${String(result.oneofKind)}`,
+        )
+      }
+      const member = (result.getSpaceMembers.members ?? []).find((entry) => entry.userId === userId)
+      return member?.canAccessPublicChats === true
     },
   }
 }

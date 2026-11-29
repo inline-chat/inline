@@ -13,7 +13,9 @@ const dmPeer = (userId: bigint) => ({ type: { oneofKind: "user", user: { userId 
 const groupPeer = (chatId: bigint) => ({ type: { oneofKind: "chat", chat: { chatId } } })
 
 // Space 9: private chats 100 (42, 77, 88) and 200 (42, 77), public chat 250;
-// threads 110 under 100, 210 under 200 (no direct grants), 220 under 200 granted to 88.
+// threads 110 under 100, 210 under 200 (no direct grants), 220 under 200 granted to 88,
+// 260 under 250 granted to guest 66.
+// Space 9 members 42, 77, 88 can open public chats; guest 66 can't.
 // Space 8: chat 300.
 // Home group 400 (no space; 42, 77) with threads 410, 420. Home group 500.
 // Bot DM with user 42 is chat 600, with thread 610 under it. DM with user 43 is 700.
@@ -23,7 +25,8 @@ const CHATS: Chat[] = [
   { chatId: 200n, spaceId: 9n, peer: groupPeer(200n), participants: [42n, 77n] },
   { chatId: 210n, parentChatId: 200n },
   { chatId: 220n, spaceId: 9n, parentChatId: 200n, participants: [88n] },
-  { chatId: 250n, spaceId: 9n, peer: groupPeer(250n), isPublic: true },
+  { chatId: 250n, spaceId: 9n, peer: groupPeer(250n), isPublic: true, participants: [66n] },
+  { chatId: 260n, spaceId: 9n, parentChatId: 250n, participants: [66n] },
   { chatId: 300n, spaceId: 8n, peer: groupPeer(300n), participants: [42n] },
   { chatId: 400n, peer: groupPeer(400n), participants: [42n, 77n] },
   { chatId: 410n, parentChatId: 400n },
@@ -33,6 +36,15 @@ const CHATS: Chat[] = [
   { chatId: 610n, parentChatId: 600n },
   { chatId: 700n, peer: dmPeer(43n) },
 ]
+
+const SPACE_MEMBERS: Record<string, { userId: bigint; canAccessPublicChats: boolean }[]> = {
+  "9": [
+    { userId: 42n, canAccessPublicChats: true },
+    { userId: 66n, canAccessPublicChats: false },
+    { userId: 77n, canAccessPublicChats: true },
+    { userId: 88n, canAccessPublicChats: true },
+  ],
+}
 
 function harness() {
   const order: string[] = []
@@ -49,6 +61,10 @@ function harness() {
     listChatParticipantIds: vi.fn(async ({ chatId }: { chatId: bigint }) => {
       order.push(`participants:${chatId}`)
       return CHATS.find((entry) => entry.chatId === chatId)?.participants ?? []
+    }),
+    canAccessPublicChats: vi.fn(async ({ spaceId, userId }: { spaceId: bigint; userId: bigint }) => {
+      order.push(`spaceMembers:${spaceId}`)
+      return SPACE_MEMBERS[String(spaceId)]?.find((member) => member.userId === userId)?.canAccessPublicChats === true
     }),
   }
   return { order, fence, client }
@@ -138,10 +154,46 @@ describe("inline/read-authority guard", () => {
     await expect(threadGrant.promise).resolves.toBeUndefined()
   })
 
-  it("treats a public space chat as open to the asker without a participants lookup", async () => {
+  it("opens a public space chat and its threads to members with public-chat access", async () => {
     const run = await check({ current: { chat: "100" }, target: { kind: "chat", chatId: 250n }, requester: "88" })
     await expect(run.promise).resolves.toBeUndefined()
     expect(run.client.listChatParticipantIds).not.toHaveBeenCalled()
+    expect(run.order).toEqual(["fence", "getChat:100", "fence", "getChat:250", "fence", "spaceMembers:9"])
+    const thread = await check({ current: { chat: "100" }, target: { kind: "chat", chatId: 260n }, requester: "42" })
+    await expect(thread.promise).resolves.toBeUndefined()
+  })
+
+  it("keeps public chats closed to members without public-chat access, even with a grant", async () => {
+    // Matches the server: a guest is refused a public chat whatever its participants say.
+    const guest = await check({ current: { chat: "100" }, target: { kind: "chat", chatId: 250n }, requester: "66" })
+    await expect(guest.promise).rejects.toThrow(/public chat needs the asker's public-chat access/)
+    const guestThread = await check({ current: { chat: "100" }, target: { kind: "chat", chatId: 260n }, requester: "66" })
+    await expect(guestThread.promise).rejects.toThrow(/public chat needs the asker's public-chat access/)
+    expect(guestThread.client.listChatParticipantIds).not.toHaveBeenCalled()
+    const stranger = await check({ current: { chat: "100" }, target: { kind: "chat", chatId: 250n }, requester: "55" })
+    await expect(stranger.promise).rejects.toThrow(/public chat needs the asker's public-chat access/)
+  })
+
+  it("asks getSpaceMembers whether the asker can open public chats", async () => {
+    const { createInlineReadGuardClient } = await import("./read-authority")
+    const invokeRaw = vi.fn(async () => ({
+      oneofKind: "getSpaceMembers",
+      getSpaceMembers: {
+        members: [
+          { id: 1n, spaceId: 9n, userId: 42n, date: 0n, canAccessPublicChats: true },
+          { id: 2n, spaceId: 9n, userId: 66n, date: 0n, canAccessPublicChats: false },
+        ],
+        users: [],
+      },
+    }))
+    const guard = createInlineReadGuardClient({ getChat: vi.fn(), invokeRaw } as any)
+    await expect(guard.canAccessPublicChats({ spaceId: 9n, userId: 42n })).resolves.toBe(true)
+    await expect(guard.canAccessPublicChats({ spaceId: 9n, userId: 66n })).resolves.toBe(false)
+    await expect(guard.canAccessPublicChats({ spaceId: 9n, userId: 55n })).resolves.toBe(false)
+    expect(invokeRaw).toHaveBeenCalledWith(expect.any(Number), {
+      oneofKind: "getSpaceMembers",
+      getSpaceMembers: { spaceId: 9n },
+    })
   })
 
   it("allows sibling threads under the same home group", async () => {

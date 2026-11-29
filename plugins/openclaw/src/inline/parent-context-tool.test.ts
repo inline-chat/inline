@@ -82,6 +82,12 @@ describe("inline/parent-context-tool", () => {
       if (input.oneofKind === "getChatParticipants") {
         return { oneofKind: "getChatParticipants", getChatParticipants: { participants: [{ userId: 99n }], users: [] } }
       }
+      if (input.oneofKind === "getSpaceMembers") {
+        return {
+          oneofKind: "getSpaceMembers",
+          getSpaceMembers: { members: [{ userId: 52n, canAccessPublicChats: true }], users: [] },
+        }
+      }
       if (input.oneofKind === "getChat") {
         // Reply thread 400 hangs off the private group 300 in another space.
         return { oneofKind: "getChat", getChat: { chat: { id: 400n, parentChatId: 300n, parentMessageId: 1n } } }
