@@ -89,6 +89,11 @@ while [[ ! -e "$JDIR/$label-done" ]] && (( $(date +%s) < deadline )); do
   # The runner asks to be the active app (gestures that need a key window). An app can't activate itself from the
   # background and LaunchServices activation from a script is refused, so: one real click on the empty title bar
   # spot the runner names, through the HID tap, holding the lab's POINTER slot for it; the pointer goes back.
+  for request in "$JDIR/$label"-*.record; do
+    read -r rect secs < "$request"
+    screencapture -x -v -V "$secs" -R"$rect" "${request:r}.mov" >/dev/null 2>&1 &
+    rm -f "$request"
+  done
   for request in "$JDIR/$label"-*.activate; do
     point=$(head -1 "$request")
     if [[ -n $point && -x $CLICK ]] && "$LAB/claim" POINTER "timeline-journey $label activation click" >/dev/null; then
@@ -103,7 +108,8 @@ while [[ ! -e "$JDIR/$label-done" ]] && (( $(date +%s) < deadline )); do
   sleep 0.05
 done
 [[ -e "$JDIR/$label-done" ]] || echo "$label: runner did not finish"
-cp "$JDIR/$label".jsonl "$JDIR/$label"-*.png "$JDIR/$label-runner.log" "$OUT/" 2>/dev/null
+wait
+cp "$JDIR/$label".jsonl "$JDIR/$label"-*.png "$JDIR/$label"-*.mov "$JDIR/$label-runner.log" "$OUT/" 2>/dev/null
 kill -TERM $pid 2>/dev/null
 echo "$label: end load $(sysctl -n vm.loadavg)"
 python3 "$D/report.py" "$OUT/$label.jsonl"
