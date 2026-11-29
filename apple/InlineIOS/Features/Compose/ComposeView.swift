@@ -1240,8 +1240,17 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
        !hasPendingVideos,
        !hasActiveUploads,
        !hasBotCommandEntity,
-       let action = InlineCommandRegistry.action(forStandaloneText: rawText) {
-      performInlineCommand(action)
+       let invocation = InlineCommandRegistry.invocation(forStandaloneText: rawText) {
+      performInlineCommand(invocation.action, argument: invocation.argument)
+      return
+    }
+    // `/queue` alone can only get the bot's usage back: keep it and point at the missing argument.
+    if !isEditing,
+       !hasForward,
+       !hasAttachmentItems,
+       !hasPendingVideos,
+       let missing = autocompleteManager?.missingRequiredCommandArgsHint(in: rawText) {
+      autocompleteManager?.flagMissingCommandArgs(missing)
       return
     }
 
@@ -1505,7 +1514,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     }
   }
 
-  func performInlineCommand(_ action: InlineCommandAction) {
+  func performInlineCommand(_ action: InlineCommandAction, argument: String = "") {
     guard inlineCommandTask == nil,
           let executeInlineCommand,
           let peerId
@@ -1515,10 +1524,8 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     let invocationAttributedText = NSAttributedString(
       attributedString: textView.attributedText ?? NSAttributedString()
     )
-    let normalizedInvocation = invocationText.trimmingCharacters(in: .whitespacesAndNewlines)
     let state = ChatState.shared.getState(peer: invocationPeerId)
-    guard normalizedInvocation.hasPrefix("/"),
-          !normalizedInvocation.dropFirst().contains(where: { $0.isWhitespace }),
+    guard InlineCommandRegistry.canRun(action, fromText: invocationText),
           state.editingMessageId == nil,
           state.forwardContext == nil,
           attachmentItems.isEmpty,
@@ -1532,7 +1539,15 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
       guard let self else { return }
       defer { inlineCommandTask = nil }
       do {
-        guard let execution = try await executeInlineCommand(action),
+        let execution: InlineCommandExecution?
+        if action == .renameThread, !argument.isEmpty, let threadId = invocationPeerId.asThreadId() {
+          // `/rename New title` renames in place; bare `/rename` opens title editing.
+          _ = try await Api.realtime.send(.updateChatInfo(chatID: threadId, title: argument, emoji: nil))
+          execution = .completed
+        } else {
+          execution = try await executeInlineCommand(action)
+        }
+        guard let execution,
               window != nil,
               self.peerId == invocationPeerId
         else { return }

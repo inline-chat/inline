@@ -358,6 +358,11 @@ enum MessageViewActions {
   }
 
   private static func sendBotCommand(_ command: String, message: FullMessage) {
+    // Commands that take arguments go into compose instead of getting the bot's usage back.
+    if PeerBotCommandsStore.shared.commandTakesArguments(command, peer: message.message.peerId) {
+      MessageComposeRequests.shared.post(command, from: message.message)
+      return
+    }
     var entity = MessageEntity()
     entity.type = .botCommand
     entity.offset = 0

@@ -49,6 +49,8 @@ final class ComposeAutocompleteManager: NSObject {
   private var presentationSession: PresentationSession?
 
   private var completionView: ComposeAutocompleteCompletionView?
+  private let commandArgsHintView = ComposeCommandArgsHintView()
+  private var commandHintLoadTask: Task<Void, Never>?
   private weak var textView: UITextView?
   private weak var parentView: UIView?
   private weak var anchorView: UIView?
@@ -107,6 +109,7 @@ final class ComposeAutocompleteManager: NSObject {
 
   func handleTextChange(in textView: UITextView) -> Bool {
     completionView?.setKeyboardSelectionVisible(false)
+    refreshCommandArgsHint(in: textView)
     guard textView.isFirstResponder,
           let match = detectMatchAtCursor(in: textView)
     else {
@@ -125,6 +128,34 @@ final class ComposeAutocompleteManager: NSObject {
     viewModel.update(match: match)
     loadCommandsIfNeeded(for: match)
     return true
+  }
+
+  /// The required argument `text` is missing (`/queue` alone). Compose keeps the text instead of
+  /// sending it, since the bot could only answer with its usage.
+  func missingRequiredCommandArgsHint(in text: String) -> ComposeCommandArgsHint? {
+    commandViewModel.missingRequiredArgsHint(in: text)
+  }
+
+  func flagMissingCommandArgs(_ hint: ComposeCommandArgsHint) {
+    guard let textView else { return }
+    dismissCompletion()
+    commandArgsHintView.flagMissing(hint, in: textView)
+  }
+
+  /// Draws the argument placeholder after a command that takes one (`/queue ▏instruction`).
+  func refreshCommandArgsHint(in textView: UITextView) {
+    let text = textView.text ?? ""
+    commandArgsHintView.update(hint: commandViewModel.pendingArgsHint(in: text), in: textView)
+    // A restored draft or a typed `/queue ` may come before the picker ever loaded the catalog.
+    guard text.first == "/", commandViewModel.loadState == .idle, commandHintLoadTask == nil else { return }
+    let commandViewModel = commandViewModel
+    commandHintLoadTask = Task { @MainActor [weak self, weak textView] in
+      await commandViewModel.ensureLoaded()
+      guard let self else { return }
+      commandHintLoadTask = nil
+      guard let textView else { return }
+      commandArgsHintView.update(hint: commandViewModel.pendingArgsHint(in: textView.text ?? ""), in: textView)
+    }
   }
 
   func handleIncomingText(_ text: String) {
@@ -539,9 +570,9 @@ final class ComposeAutocompleteManager: NSObject {
     let replacedRange = match.range
     let currentAttributedText = textView.attributedText ?? NSAttributedString()
 
-    if case .inlineCommand = item.payload, activation == .completionOnly {
-      // App-owned commands must never be materialized as compose text on Tab: a later Send could
-      // misroute that text to a bot or the chat instead of executing the local action.
+    if case let .inlineCommand(command) = item.payload, command.argsHint == nil, activation == .completionOnly {
+      // App-owned commands without arguments are never materialized as compose text on Tab: a
+      // later Send could misroute that text to a bot or the chat instead of running the action.
       dismissCompletion()
       return
     }
@@ -567,8 +598,17 @@ final class ComposeAutocompleteManager: NSObject {
       )
       apply(result.newAttributedText, cursorPosition: result.newCursorPosition, to: textView)
 
-    case .inlineCommand:
-      break
+    case let .inlineCommand(command):
+      // `/rename` takes a title, so it goes into compose as plain text with its hint after it.
+      if command.argsHint != nil {
+        let result = slashCommandDetector.replaceSlashCommand(
+          in: currentAttributedText,
+          range: match.range,
+          with: "/\(command.command)",
+          marksBotCommand: false
+        )
+        apply(result.newAttributedText, cursorPosition: result.newCursorPosition, to: textView)
+      }
 
     case let .thread(chatId, _, title):
       let result = if match.kind == .threadNumber,
@@ -615,6 +655,7 @@ final class ComposeAutocompleteManager: NSObject {
     }
 
     dismissCompletion()
+    refreshCommandArgsHint(in: textView)
     delegate?.composeAutocompleteManager(
       self,
       didInsert: item,
@@ -792,7 +833,7 @@ final class ComposeAutocompleteManager: NSObject {
         return ComposeAutocompleteItem(
           id: "command-\(suggestion.id)",
           kind: .command,
-          title: "/\(command.command)",
+          title: Self.commandTitle(command.command, hint: command.argsHint),
           subtitle: subtitle,
           avatarUserInfo: command.botUserInfo,
           payload: .command(command)
@@ -801,12 +842,18 @@ final class ComposeAutocompleteManager: NSObject {
         return ComposeAutocompleteItem(
           id: "command-\(suggestion.id)",
           kind: .command,
-          title: "/\(command.command)",
+          title: Self.commandTitle(command.command, hint: command.argsHint),
           subtitle: command.description,
           showsAppIcon: true,
           payload: .inlineCommand(command)
         )
     }
+  }
+
+  /// `/queue <instruction>`: the hint tells people the command wants more before they pick it.
+  private static func commandTitle(_ command: String, hint: ComposeCommandArgsHint?) -> String {
+    guard let hint else { return "/\(command)" }
+    return "/\(command) \(hint.text)"
   }
 }
 
@@ -858,9 +905,10 @@ extension ComposeView: ComposeAutocompleteManagerDelegate {
     activation: ComposeAutocompleteSelectionActivation
   ) {
     switch item.payload {
-    case .command where activation == .primary:
+    // Commands that take arguments stay in compose, with their hint after the caret.
+    case let .command(command) where activation == .primary && command.argsHint == nil:
       sendMessage()
-    case let .inlineCommand(command) where activation == .primary:
+    case let .inlineCommand(command) where activation == .primary && command.argsHint == nil:
       performInlineCommand(command.action)
     case .command, .inlineCommand, .mention, .thread, .externalResource, .emoji:
       // Inserting text programmatically skips textViewDidChange; a leading
