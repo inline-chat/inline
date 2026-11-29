@@ -204,7 +204,7 @@ impl Agent {
 /// releasing an ACP session actually terminates its process.
 fn idle_release_for(vocabulary: Vocabulary) -> IdleRelease {
     match vocabulary {
-        Vocabulary::Codex => IdleRelease::codex(None),
+        Vocabulary::Codex => IdleRelease::codex(inline_agent_bridge::group::CODEX_IDLE_WINDOW),
         Vocabulary::Claude | Vocabulary::OpenCode | Vocabulary::Amp => {
             IdleRelease::claude(inline_agent_bridge::group::CLAUDE_IDLE_WINDOW)
         }
@@ -530,6 +530,7 @@ pub(crate) fn spawn(
         cards: HashMap::new(),
         card_by_interaction: HashMap::new(),
         release_card: None,
+        release_notice: None,
         offers: HashMap::new(),
         slots: HashMap::new(),
         edits: HashMap::new(),
@@ -687,6 +688,9 @@ struct Actor {
     cards: HashMap<i64, Card>,
     card_by_interaction: HashMap<InteractionId, i64>,
     release_card: Option<i64>,
+    /// The "Releasing…" reply an explicit release posts at once; the
+    /// confirmation and how to continue replace it.
+    release_notice: Option<i64>,
     offers: HashMap<InputId, i64>,
     slots: HashMap<u32, i64>,
     edits: HashMap<u32, PendingEdit>,
@@ -1616,9 +1620,28 @@ impl Actor {
                 None
             }
             HoldEffect::ProbeHolder => self.probe().await,
-            HoldEffect::ReleaseStarted { .. } => None,
+            HoldEffect::ReleaseStarted { .. } => {
+                let agent = &self.agent.agent_name;
+                if self.release_notice.is_some() {
+                    self.notice(&format!(
+                        "Still releasing {agent}; this takes a few seconds."
+                    ))
+                    .await;
+                } else {
+                    self.release_notice = self
+                        .notice(&format!(
+                            "Releasing {agent}. How to continue follows once it lets go."
+                        ))
+                        .await;
+                }
+                None
+            }
             HoldEffect::ReleaseAbandoned => {
                 self.close_release_card().await;
+                if let Some(notice) = self.release_notice.take() {
+                    self.edit(notice, &paragraph("Release cancelled."), None)
+                        .await;
+                }
                 None
             }
             HoldEffect::ConfirmRelease { live, .. } => {
@@ -2789,7 +2812,13 @@ impl Actor {
                 }
             }
         }
-        self.send(&builder.finish(), None, Notify::Normal).await;
+        let doc = builder.finish();
+        match self.release_notice.take() {
+            Some(notice) => self.edit(notice, &doc, None).await,
+            None => {
+                self.send(&doc, None, Notify::Normal).await;
+            }
+        }
     }
 
     // ---------------------------------------------------------------
@@ -5384,6 +5413,7 @@ pub(crate) mod recovery_tests {
             cards: HashMap::new(),
             card_by_interaction: HashMap::new(),
             release_card: None,
+            release_notice: None,
             offers: HashMap::new(),
             slots: HashMap::new(),
             edits: HashMap::new(),

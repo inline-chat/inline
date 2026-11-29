@@ -1,9 +1,11 @@
 //! Hold, release and acquire for one native session (spec §4.6).
 //!
-//! - **Hold** while the session works. When it is idle with no live work,
-//!   Codex is unsubscribed and the app-server unloads the thread after the
-//!   user's own `thread_unload_delay_secs`; Claude has no idle unload, so stdin
-//!   is closed after an Inline idle window (1800 s by default).
+//! - **Hold** while the session works, and through an Inline idle window
+//!   after it, so follow-ups find it warm. Then Codex is unsubscribed and the
+//!   app-server unloads the thread at once (Inline opens every Codex thread
+//!   with `thread_unload_delay_secs = 0`); Claude's stdin is closed. The idle
+//!   window is Inline's, not the harness's, so an explicit release never
+//!   waits on a native timer.
 //! - **The idle timer never releases live work** ([`LiveWork::is_idle`]).
 //! - **Explicit release wins.** `/release`, "Continue in terminal" and "Open
 //!   in app" stop Inline's admission at once; new input stays pending in
@@ -37,12 +39,13 @@ use crate::harness::{
     RunState, UserId,
 };
 
-/// Claude's idle window: Inline-chosen to match Codex's default unload delay,
-/// tunable.
+/// Claude's idle window: Inline-chosen, tunable. A Claude process costs more
+/// to restart than a Codex thread, so it stays longer.
 pub const CLAUDE_IDLE_WINDOW: Duration = Duration::from_secs(1_800);
-/// Codex's own default for `thread_unload_delay_secs`, shown while waiting for
-/// `thread/closed` when the user's config does not set it.
-pub const CODEX_DEFAULT_UNLOAD_DELAY: Duration = Duration::from_secs(1_800);
+/// Codex's idle window: how long an idle thread stays subscribed, and so
+/// loaded, before Inline lets it go. Matches Codex's own default
+/// `thread_unload_delay_secs`, which Inline replaced with zero.
+pub const CODEX_IDLE_WINDOW: Duration = Duration::from_secs(60);
 /// How long the Claude process this bridge owns may take to exit after stdin
 /// closes before it is killed.
 pub const CLAUDE_EXIT_GRACE: Duration = Duration::from_secs(10);
@@ -60,9 +63,9 @@ fn millis(duration: Duration) -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IdleRelease {
-    /// Codex: unsubscribe when idle; the app-server unloads the thread after
-    /// the user's own delay and reports `thread/closed`.
-    Unsubscribe { native_unload_delay_ms: u64 },
+    /// Codex: unsubscribe after the idle window; the app-server then unloads
+    /// the thread at once and reports `thread/closed`.
+    Unsubscribe { idle_window_ms: u64 },
     /// Claude: close stdin after the idle window, then kill after the grace.
     CloseStdin {
         idle_window_ms: u64,
@@ -71,13 +74,9 @@ pub enum IdleRelease {
 }
 
 impl IdleRelease {
-    /// `thread_unload_delay_secs` from the user's Codex config, if set.
-    pub fn codex(thread_unload_delay_secs: Option<u64>) -> Self {
+    pub fn codex(idle_window: Duration) -> Self {
         Self::Unsubscribe {
-            native_unload_delay_ms: thread_unload_delay_secs
-                .map_or(millis(CODEX_DEFAULT_UNLOAD_DELAY), |secs| {
-                    secs.saturating_mul(1_000)
-                }),
+            idle_window_ms: millis(idle_window),
         }
     }
 
@@ -90,8 +89,9 @@ impl IdleRelease {
 
     const fn idle_after_ms(self) -> u64 {
         match self {
-            Self::Unsubscribe { .. } => 0,
-            Self::CloseStdin { idle_window_ms, .. } => idle_window_ms,
+            Self::Unsubscribe { idle_window_ms } | Self::CloseStdin { idle_window_ms, .. } => {
+                idle_window_ms
+            }
         }
     }
 }
@@ -1100,6 +1100,16 @@ impl HoldMachine {
                     phase,
                 }
             }
+            // A repeat explicit release: the one under way goes on, and the
+            // person hears that it is.
+            (state @ S::Detaching { .. }, E::ReleaseRequested { request: explicit })
+                if explicit.cause.is_explicit() =>
+            {
+                effects.push(HoldEffect::ReleaseStarted {
+                    cause: explicit.cause,
+                });
+                state
+            }
             // The harness's own confirmation, or the process exiting.
             (
                 S::Detaching {
@@ -1355,7 +1365,7 @@ mod tests {
     const MIN: u64 = 60_000;
 
     fn codex() -> HoldMachine {
-        HoldMachine::new(IdleRelease::codex(None))
+        HoldMachine::new(IdleRelease::codex(CODEX_IDLE_WINDOW))
     }
 
     fn claude() -> HoldMachine {
@@ -1490,17 +1500,11 @@ mod tests {
     }
 
     #[test]
-    fn codex_policy_uses_the_users_unload_delay() {
+    fn both_harnesses_idle_on_inlines_own_window() {
         assert_eq!(
-            IdleRelease::codex(None),
+            IdleRelease::codex(CODEX_IDLE_WINDOW),
             IdleRelease::Unsubscribe {
-                native_unload_delay_ms: 1_800_000
-            }
-        );
-        assert_eq!(
-            IdleRelease::codex(Some(120)),
-            IdleRelease::Unsubscribe {
-                native_unload_delay_ms: 120_000
+                idle_window_ms: 60_000
             }
         );
         assert_eq!(
@@ -1509,6 +1513,36 @@ mod tests {
                 idle_window_ms: 1_800_000,
                 exit_grace_ms: 10_000
             }
+        );
+    }
+
+    #[test]
+    fn an_explicit_codex_release_unsubscribes_at_once_and_a_repeat_is_answered() {
+        let mut machine = codex();
+        held(&mut machine, 0);
+        let request = ReleaseRequest::new(ReleaseCause::Command, Some(UserId(7)));
+        assert_eq!(
+            machine.handle(HoldEvent::ReleaseRequested { request }, 1_000),
+            [
+                HoldEffect::ReleaseStarted {
+                    cause: ReleaseCause::Command
+                },
+                HoldEffect::Unsubscribe
+            ]
+        );
+        assert_eq!(
+            machine.handle(HoldEvent::ReleaseRequested { request }, 2_000),
+            [HoldEffect::ReleaseStarted {
+                cause: ReleaseCause::Command
+            }]
+        );
+        assert!(matches!(machine.state(), HoldState::Detaching { .. }));
+        assert_eq!(
+            machine.handle(HoldEvent::NativeReleased, 3_000),
+            [HoldEffect::Released {
+                cause: ReleaseCause::Command,
+                receipts: Vec::new()
+            }]
         );
     }
 
@@ -1549,8 +1583,10 @@ mod tests {
             },
             11 * MIN,
         );
+        // Warm through Inline's idle window, then let go.
+        assert!(machine.handle(HoldEvent::Tick, 11 * MIN + 5_000).is_empty());
         assert_eq!(
-            machine.handle(HoldEvent::Tick, 11 * MIN + 5_000),
+            machine.handle(HoldEvent::Tick, 12 * MIN),
             [HoldEffect::Unsubscribe]
         );
         // Unsubscribed is not released: no amount of time changes that.

@@ -44,8 +44,17 @@ fn insert_permissions(params: &mut Map<String, Value>, mode: &str) {
 
 /// The request that starts, resumes or forks a thread. `dynamic_tools` are
 /// Inline's tools, offered to a new thread.
+/// Codex's per-thread config key for how long an unsubscribed, idle thread
+/// stays loaded.
+const THREAD_UNLOAD_DELAY_SECS: &str = "thread_unload_delay_secs";
+
 pub(crate) fn open_request(spec: &OpenSpec, dynamic_tools: Option<Value>) -> Request {
     let mut config = crate::driver::inline_thread_config();
+    // Inline keeps the thread warm itself while idle (`IdleRelease::codex`),
+    // so the app-server unloads it as soon as Inline unsubscribes. A release
+    // then frees Codex's writer lock in seconds instead of after Codex's own
+    // unload delay. Codex resolves this per thread when it loads.
+    config.insert(THREAD_UNLOAD_DELAY_SECS.to_owned(), json!(0));
     // `thread/start` and `thread/resume` take no effort of their own.
     if let Some(effort) = &spec.settings.effort {
         config.insert("model_reasoning_effort".to_owned(), json!(effort));
@@ -534,6 +543,38 @@ mod tests {
                 .starts_with("<inline-context untrusted=\"true\">\nConversation in Inline chat 5")
         );
         assert_eq!(passive.params["items"][0]["role"], "user");
+    }
+
+    #[test]
+    fn every_open_unloads_the_thread_as_soon_as_inline_lets_go() {
+        use inline_agent_bridge::ProviderSessionId;
+        use inline_agent_bridge::harness::{OutputMode, SettingsChange};
+
+        let spec = |mode| OpenSpec {
+            mode,
+            folder: "/tmp/project".into(),
+            settings: SettingsChange::default(),
+            instructions: None,
+            title: None,
+            after: None,
+            output_mode: OutputMode::Detailed,
+        };
+        let session = ProviderSessionId::new("thread-1").expect("id");
+        for mode in [
+            OpenMode::Start,
+            OpenMode::Resume {
+                session: session.clone(),
+            },
+            OpenMode::Fork { session, at: None },
+        ] {
+            let request = open_request(&spec(mode), None);
+            assert_eq!(
+                request.params["config"]["thread_unload_delay_secs"],
+                json!(0),
+                "{}",
+                request.method
+            );
+        }
     }
 
     #[test]
