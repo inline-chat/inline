@@ -1776,6 +1776,278 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     blockedEdges.removeAll()
   }
 
+  // MARK: - Sending
+
+  /// How a message sent from the composer arrives: from the text it was typed as (the composer's text, moving to its
+  /// place in the list), or rising from below as other arrivals do.
+  enum SendArrival: String {
+    /// Starts on the composer's text: the text becomes the message.
+    case text
+    /// Rises from below and fades in, as an incoming message does.
+    case rise
+
+    static var current: SendArrival {
+      #if DEBUG
+      if let raw = UserDefaults.standard.string(forKey: "TimelineSendArrival"), let value = SendArrival(rawValue: raw) {
+        return value
+      }
+      #endif
+      return .text
+    }
+  }
+
+  /// The timing a sent message arrives on: the rows above make room and the composer changes height on it too.
+  static var sendTiming: TimelineTiming {
+    #if DEBUG
+    switch UserDefaults.standard.string(forKey: "TimelineSendTiming") {
+      case "spring": return .standard
+      case "quick": return .spring(mass: 1, stiffness: 900, damping: 60, duration: 0.3)
+      default: break
+    }
+    #endif
+    let (c1x, c1y, c2x, c2y) = SendMotion.controlPoints
+    return .curve(duration: SendMotion.duration, c1x: c1x, c1y: c1y, c2x: c2x, c2y: c2y)
+  }
+
+  /// Whether the composer's text, pictured, stays in the composer until the message shows and then leaves with it.
+  static var sendGhost: Bool {
+    #if DEBUG
+    if UserDefaults.standard.object(forKey: "TimelineSendGhost") != nil {
+      return UserDefaults.standard.bool(forKey: "TimelineSendGhost")
+    }
+    #endif
+    return true
+  }
+
+  /// A send from the composer whose message has not shown yet: where its text was, the picture standing in for it,
+  /// and the composer's height change waiting for the message.
+  private struct OutgoingArrival {
+    var text: OutgoingTextGeometry
+    var at: CFTimeInterval
+    var ghost: SendGhostView?
+    var land: @MainActor () -> Void
+  }
+
+  private var outgoingArrival: OutgoingArrival?
+  /// Set while the composer lands a send's height change: the list takes that height in the arrival's own change.
+  private var landingSend = false
+  /// An outgoing arrival waits this long for its row (the optimistic write lands 2 to 4 frames after Return).
+  private static let outgoingArrivalWindow: CFTimeInterval = 0.3
+
+  /// At the newest message, a send arrives from the composer. The composer keeps its height until the message shows;
+  /// then the composer, the list's inset and the message move on one timing from the same frame (following the
+  /// composer's frames, the list was already moving when the row came: the row sagged 28 pt, and the composer's edge
+  /// ran ahead of the rows). Further up, the send goes to the newest message as a jump and arrives as any message does.
+  func prepareOutgoingArrival(
+    text: OutgoingTextGeometry, ghost: NSImage?, over composer: NSView?, land: @escaping @MainActor () -> Void
+  ) -> Bool {
+    dropOutgoingArrival(animated: false)
+    let layout = list.timelineLayout
+    guard SendArrival.current != .rise, !text.frame.isEmpty, hasPlacedInitialRows, !list.isTracking,
+          !list.isFlinging, layout.isAtBottom || (layout.distanceToNewest.map { $0 <= 44 } ?? false),
+          messageSelectionInset == nil
+    else { return false }
+    var picture: SendGhostView?
+    // Inside the composer, clipped to it: the text leaves through the composer's edge, where the row carries on.
+    if Self.sendGhost, let ghost, let composer {
+      let clip = SendGhostClip(frame: composer.bounds)
+      composer.addSubview(clip, positioned: .above, relativeTo: nil)
+      let view = SendGhostView(frame: clip.convert(text.frame, from: nil).insetBy(dx: -2, dy: -2), image: ghost)
+      clip.addSubview(view)
+      picture = view
+    }
+    outgoingArrival = OutgoingArrival(text: text, at: CACurrentMediaTime(), ghost: picture, land: land)
+    // Lands the composer if the row does not come.
+    DispatchQueue.main.asyncAfter(deadline: .now() + Self.outgoingArrivalWindow) { [weak self] in
+      guard let self, let pending = outgoingArrival, CACurrentMediaTime() - pending.at >= Self.outgoingArrivalWindow
+      else { return }
+      dropOutgoingArrival(animated: true)
+    }
+    #if DEBUG
+    Self.lastSendArrival = SendArrivalTrace(preparedAt: CACurrentMediaTime(), text: text, ghost: ghost)
+    #endif
+    return true
+  }
+
+  /// A send whose row did not come (or a new one replacing it): the picture fades, the composer takes its height and
+  /// the list follows it.
+  private func dropOutgoingArrival(animated: Bool) {
+    guard let pending = outgoingArrival else { return }
+    outgoingArrival = nil
+    if let ghost = pending.ghost {
+      let clip = ghost.superview
+      if animated {
+        NSAnimationContext.runAnimationGroup { context in
+          context.duration = 0.15
+          ghost.animator().alphaValue = 0
+        } completionHandler: { clip?.removeFromSuperview() }
+      } else {
+        clip?.removeFromSuperview()
+      }
+    }
+    pending.land()
+  }
+
+  /// The arrival start for an update adding the message just sent, if this is it. The composer lands its height
+  /// change now, and the list takes it in the same change (`bottomInset`).
+  private func outgoingArrivalStart(
+    for update: MessagesProgressiveViewModel.MessagesChangeSet
+  ) -> ((RowID, NSView, CGRect) -> TimelineArrivalStart?)? {
+    guard let pending = outgoingArrival,
+          case let .added(added, _) = update, added.contains(where: { $0.message.out == true })
+    else { return nil }
+    outgoingArrival = nil
+    landingSend = true
+    pending.land()
+    landingSend = false
+    composeInsetShown = nil
+    composerFollowEnd?.cancel()
+    composerFollowEnd = nil
+    let fadesGhost = renderStyle == .bubble
+    return { [weak self] id, row, frame in
+      guard let self, case .message = id, let found = message(for: id), found.message.message.out == true,
+            let start = sendArrivalStart(row: row, frame: frame, text: pending.text)
+      else {
+        pending.ghost?.superview?.removeFromSuperview()
+        return nil
+      }
+      if let ghost = pending.ghost {
+        send(ghost, by: start.offset, fades: fadesGhost, timing: Self.sendTiming, sideways: start.sideways)
+      }
+      return start
+    }
+  }
+
+  /// The picture of the sent text leaves with its row, on the row's track, clipped to the composer: inside it the
+  /// picture shows (the row is under the composer's glass there), past its edge the row does. Bubbles fade it out
+  /// early: the row there is a bubble, not text on the composer.
+  private func send(
+    _ ghost: SendGhostView, by offset: CGSize, fades: Bool, timing: TimelineTiming, sideways: TimelineTiming?
+  ) {
+    guard let layer = ghost.layer, let host = ghost.superview else {
+      ghost.superview?.removeFromSuperview()
+      return
+    }
+    // The row moves from `offset` to its place; the picture from where it is to the same place.
+    let down: CGFloat = host.isFlipped ? offset.height : -offset.height
+    ghost.setFrameOrigin(NSPoint(x: ghost.frame.minX - offset.width, y: ghost.frame.minY - down))
+    layer.addTrack(sideways ?? timing, keyPath: "position.x", from: offset.width)
+    layer.addTrack(timing, keyPath: "position.y", from: down)
+    if fades {
+      let fade = CABasicAnimation(keyPath: "opacity")
+      fade.fromValue = 1
+      fade.toValue = 0
+      fade.duration = 0.15
+      fade.fillMode = .forwards
+      fade.isRemovedOnCompletion = false
+      layer.add(fade, forKey: "send.ghost.fade")
+    }
+    var duration: CGFloat = SendMotion.duration
+    switch timing {
+      case let .curve(value, _, _, _, _), let .spring(_, _, _, value): duration = value
+      case .none: break
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + Double(duration) + 0.05) { host.removeFromSuperview() }
+  }
+
+  /// From the composer's text to the message's text in its row: the last baselines and the glyphs' leading edges meet.
+  private func sendArrivalStart(row: NSView, frame: CGRect, text: OutgoingTextGeometry) -> TimelineArrivalStart? {
+    guard let view = Self.messageText(in: row) else { return nil }
+    let lines = Self.textBaselines(in: view)
+    let inRow = row.convert(NSPoint(x: lines.leading, y: lines.last), from: view)
+    let rowLast = CGPoint(x: frame.minX + inRow.x, y: frame.minY + (row.isFlipped ? inRow.y : row.bounds.height - inRow.y))
+    let sourceLast = list.convert(NSPoint(x: text.leading, y: text.lastBaseline), from: nil)
+    let offset = CGSize(width: sourceLast.x - rowLast.x, height: sourceLast.y - rowLast.y)
+    #if DEBUG
+    Self.lastSendArrival?.arrivedAt = CACurrentMediaTime()
+    Self.lastSendArrival?.settledLast = rowLast
+    Self.lastSendArrival?.offset = offset
+    #endif
+    // Sideways (an outgoing bubble crosses to the trailing edge, 330 to 580 pt) on a quicker ease out: on the send
+    // motion's tail it crept the last 75 pt for 0.2 s after the bubble had reached its height.
+    return TimelineArrivalStart(offset: offset, sideways: Self.sendSidewaysTiming)
+  }
+
+  /// The sideways part of a send's arrival: settles within about 0.3 s.
+  static var sendSidewaysTiming: TimelineTiming {
+    .curve(duration: 0.3, c1x: 0.25, c1y: 0.8, c2x: 0.3, c2y: 1)
+  }
+
+  /// Clips the picture of a sent text to the composer it is added to, following the composer's size.
+  final class SendGhostClip: NSView {
+    override init(frame: NSRect) {
+      super.init(frame: frame)
+      autoresizingMask = [.width, .height]
+      clipsToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  }
+
+  /// A picture of the text a send left the composer with, standing in for it until the message shows.
+  final class SendGhostView: NSView {
+    init(frame: NSRect, image: NSImage) {
+      super.init(frame: frame)
+      wantsLayer = true
+      layer?.contents = image
+      layer?.contentsGravity = .resize
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  }
+
+  /// Where a message text view's glyphs start and its first and last baselines, in its own coordinates: from the
+  /// laid-out lines of Core Text glyphs (the view's box is taller than its lines: aligned on it, a sent text's picture
+  /// sat half a line off the row's), else the view's bottom left.
+  static func textBaselines(in text: NSView) -> (leading: CGFloat, first: CGFloat, last: CGFloat) {
+    guard let glyph = text as? CoreTextGlyphView, let first = glyph.textLayout.lines.first,
+          let last = glyph.textLayout.lines.last
+    else {
+      let bottom = text.isFlipped ? text.bounds.maxY : text.bounds.minY
+      return (text.bounds.minX, bottom, bottom)
+    }
+    // Lines are laid out top-down from the text's top left, drawn inset by the glyph view's bleed (the view is outset
+    // by it; without it the row's text landed 6 pt right of and below the composer text's picture).
+    let bleed = CoreTextMessageView.bleed
+    func y(_ topDown: CGFloat) -> CGFloat { glyph.isFlipped ? topDown + bleed : glyph.bounds.height - topDown - bleed }
+    let leading = (glyph.textLayout.lines.map(\.frame.minX).min() ?? 0) + bleed
+    return (leading, y(first.baseline), y(last.baseline))
+  }
+
+  /// The view drawing a message row's text: Core Text glyphs, else a rich block's text view, else the message text.
+  static func messageText(in root: NSView) -> NSView? {
+    var stack = [root]
+    var fallback: NSView?
+    while !stack.isEmpty {
+      let view = stack.removeFirst()
+      if let glyph = view as? CoreTextGlyphView, !glyph.textLayout.lines.isEmpty { return glyph }
+      if fallback == nil, view is MessageTextView || view is CoreTextMessageView { fallback = view }
+      stack.append(contentsOf: view.subviews)
+    }
+    return fallback
+  }
+
+  #if DEBUG
+  /// The last send's arrival, for the journey lab: when the composer sent, where its text was, when the row came and
+  /// where it starts.
+  struct SendArrivalTrace {
+    var preparedAt: CFTimeInterval
+    var text: OutgoingTextGeometry
+    var ghost: NSImage?
+    var arrivedAt: CFTimeInterval?
+    var settledLast: CGPoint?
+    var offset: CGSize?
+  }
+
+  static var lastSendArrival: SendArrivalTrace?
+  #endif
+
   // MARK: - Data
 
   private static func traceLabel(_ update: MessagesProgressiveViewModel.MessagesChangeSet) -> String {
@@ -1847,8 +2119,12 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       scroll = .to(target, .center)
       if !timing.isAnimated { timing = .standard }
     }
+    let arrival = arrives && timing.isAnimated ? outgoingArrivalStart(for: update) : nil
+    if arrival != nil { timing = Self.sendTiming }
     list.apply(TimelineTransaction(
-      rows: chatRows.rows, coverage: coverage(), scroll: scroll, changed: changed, timing: timing, arrives: arrives
+      rows: chatRows.rows, coverage: coverage(), scroll: scroll,
+      bottomInset: arrival != nil ? bottomInset : nil, changed: changed, timing: timing, arrives: arrives,
+      arrival: arrival
     ))
     if let landed { highlightWhenLanded(landed, revision: jumpRevision, delay: 0.4) }
     pruneMessageSelection() // selection
@@ -3090,6 +3366,13 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       updateFloatingButtonPositions(animate: false)
     }
     guard hasPlacedInitialRows else { return }
+    // The composer landing a send's height: the arrival's change takes it.
+    if landingSend { return }
+    // A send at the newest message: the list keeps its inset until the message shows, then moves to this one with it.
+    if outgoingArrival != nil, messageSelectionInset == nil {
+      composeInsetShown = composeInsetShown ?? (list.bottomInset - Theme.messageListBottomInset)
+      return
+    }
     // An animated change: the list follows the composer's height as it is shown, frame by frame, rather than running
     // its own curve beside it. On its own curve the list started a frame before the composer (whose constraint
     // animation runs on the main thread) and led it by up to 19 pt opening a reply (journey `reply`).
@@ -3113,7 +3396,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
   }
 
   func composerHeightDidChange(_ height: CGFloat) {
-    guard composeInsetShown != nil, !isDisposed, hasPlacedInitialRows else { return }
+    guard composeInsetShown != nil, outgoingArrival == nil, !isDisposed, hasPlacedInitialRows else { return }
     composeInsetShown = height
     list.setInsets(bottom: bottomInset, timing: .none)
     if abs(height - composeInset) < 0.25 { endComposerFollow(apply: false) }
@@ -3161,6 +3444,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
 
   func dispose() {
     guard !isDisposed else { return }
+    dropOutgoingArrival(animated: false)
     textSelection.uninstall() // selection
     // Leaving the chat: where the reader is, for the next open.
     saveReadingPlace()

@@ -340,7 +340,94 @@ class ComposeTextEditor: NSView {
     heightConstraint.animator().constant = height
   }
 
+  /// The typed text's laid-out lines in window coordinates, clipped to what the editor shows: where a message sent
+  /// from here starts its arrival in the list. Nil with no text.
+  func textGeometryInWindow() -> OutgoingTextGeometry? {
+    guard textView.window != nil, textView.string.isEmpty == false,
+          let textLayoutManager = textView.textLayoutManager else { return nil }
+    let origin = textView.textContainerOrigin
+    let visible = textView.visibleRect
+    var union = NSRect.null
+    var leading = CGFloat.greatestFiniteMagnitude
+    var last: CGFloat?
+    textLayoutManager.enumerateTextLayoutFragments(
+      from: textLayoutManager.documentRange.location, options: [.ensuresLayout]
+    ) { fragment in
+      let fragmentFrame = fragment.layoutFragmentFrame
+      for line in fragment.textLineFragments where line.characterRange.length > 0 {
+        // Text view coordinates (flipped): the line's box and its glyphs' origin (the baseline).
+        let box = line.typographicBounds.offsetBy(dx: fragmentFrame.minX + origin.x, dy: fragmentFrame.minY + origin.y)
+        guard box.intersects(visible) else { continue }
+        union = union.union(box)
+        let glyphs = NSPoint(x: box.minX + line.glyphOrigin.x, y: box.minY + line.glyphOrigin.y)
+        leading = min(leading, glyphs.x)
+        last = glyphs.y
+      }
+      return true
+    }
+    guard let last else { return nil }
+    let inView = union.intersection(visible)
+    guard !inView.isEmpty else { return nil }
+    let baseline = textView.convert(NSPoint(x: leading, y: last), to: nil)
+    return OutgoingTextGeometry(frame: textView.convert(inView, to: nil), leading: baseline.x, lastBaseline: baseline.y)
+  }
+
+  /// A picture of the text at `frame` (window coordinates, from `textGeometryInWindow`), without the caret: it stands
+  /// in for the sent text until the message shows in the list.
+  func textSnapshot(at frame: NSRect) -> NSImage? {
+    let rect = textView.convert(frame, from: nil).insetBy(dx: -2, dy: -2).intersection(textView.bounds)
+    guard !rect.isEmpty, let layer = textView.layer else { return nil }
+    // The layer tree, not `cacheDisplay`: TextKit 2 draws its lines in sublayers, which the view's own drawing misses
+    // (the picture came out empty).
+    let scale = textView.window?.backingScaleFactor ?? 2
+    guard let context = CGContext(
+      data: nil, width: Int((rect.width * scale).rounded(.up)), height: Int((rect.height * scale).rounded(.up)),
+      bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else { return nil }
+    context.scaleBy(x: scale, y: scale)
+    if textView.isFlipped {
+      context.translateBy(x: 0, y: rect.height)
+      context.scaleBy(x: 1, y: -1)
+    }
+    context.translateBy(x: -rect.minX, y: -rect.minY)
+    // Without the caret.
+    let carets = textView.subviews.filter { $0 is NSTextInsertionIndicator && !$0.isHidden }
+    for caret in carets { caret.isHidden = true }
+    layer.render(in: context)
+    for caret in carets { caret.isHidden = false }
+    guard let image = context.makeImage() else { return nil }
+    return NSImage(cgImage: image, size: rect.size)
+  }
+
+
   var isPlaceholderVisible: Bool = false
+
+  /// Hides the caret for `seconds`: after a send, while the sent text leaves the composer it would ride down through it.
+  func hideCaret(for seconds: Double) {
+    guard caretHiddenUntil == nil else {
+      caretHiddenUntil = CACurrentMediaTime() + seconds
+      return
+    }
+    let color = textView.insertionPointColor
+    textView.insertionPointColor = .clear
+    caretHiddenUntil = CACurrentMediaTime() + seconds
+    func restoreWhenDue() {
+      DispatchQueue.main.asyncAfter(deadline: .now() + max(0.01, (caretHiddenUntil ?? 0) - CACurrentMediaTime())) {
+        [weak self] in
+        guard let self, let until = caretHiddenUntil else { return }
+        if CACurrentMediaTime() < until { return restoreWhenDue() }
+        caretHiddenUntil = nil
+        textView.insertionPointColor = color
+      }
+    }
+    restoreWhenDue()
+  }
+
+  private var caretHiddenUntil: CFTimeInterval?
+  /// How long the next showing of the placeholder waits (once): after a send, until the sent text has left the
+  /// composer, instead of sliding in under it.
+  var nextPlaceholderDelay: CFTimeInterval = 0
 
   func showPlaceholder(_ show: Bool) {
     if isPlaceholderVisible == show, !(show && placeholder.superview == nil) { return }
@@ -383,6 +470,11 @@ class ComposeTextEditor: NSView {
     animation.animations = [fade, move]
     animation.duration = show ? 0.2 : 0.1
     animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+    if show, nextPlaceholderDelay > 0 {
+      animation.beginTime = CACurrentMediaTime() + nextPlaceholderDelay
+      animation.fillMode = .backwards
+    }
+    nextPlaceholderDelay = 0
 
     CATransaction.begin()
     CATransaction.setDisableActions(true)

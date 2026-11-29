@@ -321,6 +321,17 @@ class GlassComposeAppKit: NSView {
 
   // Features
   private var feature_animateHeightChanges = false // for now until fixing how to update list view smoothly
+
+  /// Edits that change the composer's height animate it with the new message list, which follows the composer's
+  /// frames (`composerHeightDidChange`); the table list's inset jittered behind an animated composer.
+  private var animatesEditHeightChanges: Bool {
+    guard AppSettings.shared.timelineMessageListEnabled, window?.isVisible == true,
+          !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return false }
+    #if DEBUG
+    if UserDefaults.standard.bool(forKey: "ComposeHeightUnanimated") { return false }
+    #endif
+    return true
+  }
   private var isHandlingStickerInsertion = false
   private lazy var paragraphDirectionController = ComposeParagraphDirectionController(textView: textEditor.textView)
   private let stickerDetector = ComposeStickerDetector()
@@ -2329,7 +2340,13 @@ class GlassComposeAppKit: NSView {
     return height
   }
 
-  func updateHeight(animate: Bool = false, voicePhase: ComposeVoiceRecordingPhase? = nil) {
+  /// How an animated height change moves: edits ease out quickly; a send moves with the list (`SendMotion`).
+  enum HeightMotion {
+    case edit
+    case send
+  }
+
+  func updateHeight(animate: Bool = false, voicePhase: ComposeVoiceRecordingPhase? = nil, motion: HeightMotion = .edit) {
     let isVoiceActive = voicePhase.map { $0 != .idle }
     let textEditorHeight = getTextViewHeight(isVoiceActive: isVoiceActive)
     let wrapperHeight = getHeight(isVoiceActive: isVoiceActive)
@@ -2344,8 +2361,14 @@ class GlassComposeAppKit: NSView {
       CATransaction.commit()
 
       NSAnimationContext.runAnimationGroup { context in
-        context.duration = 0.2
-        context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        switch motion {
+          case .edit:
+            context.duration = 0.2
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+          case .send:
+            context.duration = SendMotion.duration
+            context.timingFunction = SendMotion.timingFunction
+        }
         context.allowsImplicitAnimation = true
         // Disable screen updates during animation setup
         // NSAnimationContext.beginGrouping()
@@ -2668,7 +2691,7 @@ class GlassComposeAppKit: NSView {
   }
 
   /// Clear, reset height
-  func clear() {
+  func clear(animateHeight: Bool = false, updatesHeight: Bool = true) {
     voiceViewModel.cancel()
     switch usage {
       case .chat:
@@ -2693,7 +2716,7 @@ class GlassComposeAppKit: NSView {
     updateSendButtonIfNeeded()
 
     // must be last call
-    updateHeight()
+    if updatesHeight { updateHeight(animate: animateHeight) }
   }
 
   /// Send the message
@@ -2897,8 +2920,26 @@ class GlassComposeAppKit: NSView {
       }
     }
 
-    // Clear immediately
-    clear()
+    // The sent message's arrival starts on the text it was typed as (text sends only: with attachments the row is
+    // media first). The composer keeps its height until the message shows, then changes it with the list on the send
+    // motion.
+    var landsWithArrival = false
+    if editingMessageId == nil, forwardContext == nil, attachmentItemsSnapshot.isEmpty, hasText,
+       animatesEditHeightChanges, let text = textEditor.textGeometryInWindow(), let messageList
+    {
+      landsWithArrival = messageList.prepareOutgoingArrival(
+        text: text, ghost: textEditor.textSnapshot(at: text.frame), over: self,
+        land: { [weak self] in self?.updateHeight(animate: true, motion: .send) }
+      )
+    }
+
+    // Clear immediately (the placeholder comes back once the sent text has left)
+    if landsWithArrival {
+      textEditor.nextPlaceholderDelay = Double(SendMotion.duration) * 0.75
+      textEditor.hideCaret(for: Double(SendMotion.duration) * 0.75)
+    }
+    clear(animateHeight: animatesEditHeightChanges, updatesHeight: !landsWithArrival)
+    textEditor.nextPlaceholderDelay = 0
 
     // Cancel typing
     Task {
@@ -3696,7 +3737,8 @@ extension GlassComposeAppKit: NSTextViewDelegate, ComposeTextViewDelegate {
     textViewContentHeight = calculateContentHeight(for: textView)
   }
 
-  func updateHeightIfNeeded(for textView: NSTextView, animate: Bool = false) {
+  func updateHeightIfNeeded(for textView: NSTextView, animate: Bool? = nil) {
+    let animate = animate ?? animatesEditHeightChanges
     let currentTextHeight = max(textEditor.minHeight, textViewHeight)
     let nextTextHeight = glassTextViewHeight(for: textView)
     if abs(currentTextHeight - nextTextHeight) < 0.5 {
