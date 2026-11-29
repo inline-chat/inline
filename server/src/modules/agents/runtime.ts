@@ -144,7 +144,7 @@ export async function reportAgentRuntime(
     // The durable updates commit with the change, so a crash cannot drop them
     // while later heartbeats see nothing changed.
     const live = changed
-      ? await enqueueRuntimeChange(tx, saved, ownerUserId, await runtimeAudience(bot.id, ownerUserId))
+      ? await enqueueRuntimeChange(tx, saved, ownerUserId, await runtimeAudience(bot.id, ownerUserId, tx))
       : []
     return { row: saved, live }
   })
@@ -189,21 +189,22 @@ const MAX_RUNTIME_AUDIENCE_CHATS = 200
 const MAX_RUNTIME_AUDIENCE_USERS = 500
 
 /** People in chats where the agent takes part or has work, besides the owner and the bot. */
-export async function runtimeAudience(botUserId: number, ownerUserId: number): Promise<number[]> {
+export async function runtimeAudience(botUserId: number, ownerUserId: number, tx?: Transaction): Promise<number[]> {
+  const query = tx ?? db
   const [participating, working] = await Promise.all([
-    db.select({ chatId: agentParticipations.chatId }).from(agentParticipations)
+    query.select({ chatId: agentParticipations.chatId }).from(agentParticipations)
       .where(eq(agentParticipations.botUserId, botUserId))
       .orderBy(desc(agentParticipations.updatedAt)).limit(MAX_RUNTIME_AUDIENCE_CHATS),
-    db.select({ chatId: agentSessions.chatId }).from(agentSessions)
+    query.select({ chatId: agentSessions.chatId }).from(agentSessions)
       .where(eq(agentSessions.botUserId, botUserId))
       .orderBy(desc(agentSessions.updatedAt)).limit(MAX_RUNTIME_AUDIENCE_CHATS),
   ])
   const chatIds = [...new Set([...participating, ...working].map((row) => row.chatId))].slice(0, MAX_RUNTIME_AUDIENCE_CHATS)
   if (chatIds.length === 0) return []
-  const chatRows = await db.select().from(chats).where(inArray(chats.id, chatIds))
+  const chatRows = await query.select().from(chats).where(inArray(chats.id, chatIds))
   const users = new Set<number>()
   for (const chat of chatRows) {
-    for (const userId of await chatRecipientUserIds(chat)) {
+    for (const userId of await chatRecipientUserIds(chat, tx)) {
       if (userId !== ownerUserId && userId !== botUserId) users.add(userId)
       if (users.size >= MAX_RUNTIME_AUDIENCE_USERS) return [...users]
     }

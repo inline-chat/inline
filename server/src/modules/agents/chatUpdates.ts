@@ -25,12 +25,12 @@ export async function insertChatUpdate(
   return { chat: lockedChat, durable }
 }
 
-export async function chatRecipientUserIds(chat: DbChat): Promise<number[]> {
+export async function chatRecipientUserIds(chat: DbChat, tx?: Transaction): Promise<number[]> {
   if (chat.type === "private") {
     const ids = [chat.minUserId, chat.maxUserId].filter((id): id is number => id !== null)
-    return UsersModel.getActiveUserIds([...new Set(ids)])
+    return UsersModel.getActiveUserIds([...new Set(ids)], tx)
   }
-  return getEffectiveAccessUserIds(chat)
+  return getEffectiveAccessUserIds(chat, tx)
 }
 
 /** Live delivery after commit, with the chat peer encoded for each recipient. */

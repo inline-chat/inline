@@ -52,8 +52,8 @@ export async function getGroupParticipantUserIds(chatId: number): Promise<number
   return uniqueIds(rows.map((row) => row.userId))
 }
 
-export async function getEffectiveAccessUserIds(chat: DbChat): Promise<number[]> {
-  const access = await getEffectiveChatAccessUserIds(db, [chat.id], { committed: true })
+export async function getEffectiveAccessUserIds(chat: DbChat, tx?: Transaction): Promise<number[]> {
+  const access = await getEffectiveChatAccessUserIds(tx ?? db, [chat.id], { committed: tx === undefined })
   return Array.from(access.get(chat.id) ?? [])
 }
 

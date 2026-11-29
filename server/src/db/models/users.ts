@@ -16,7 +16,7 @@ export class UsersModel {
     return user?.deleted === true
   }
 
-  static async getActiveUserIds(userIds: number[]): Promise<number[]> {
+  static async getActiveUserIds(userIds: number[], tx?: Transaction): Promise<number[]> {
     const uniqueUserIds = [...new Set(userIds.filter((id) => Number.isSafeInteger(id) && id > 0))]
     if (uniqueUserIds.length === 0) {
       return []
@@ -24,7 +24,7 @@ export class UsersModel {
 
     // One binding keeps the SQL shape stable across recipient counts. bigint
     // also lets unknown protocol IDs beyond int4 simply miss the indexed key.
-    const rows = await db
+    const rows = await (tx ?? db)
       .select({ id: users.id })
       .from(users)
       .where(and(sql`${users.id} = any(${sql.param(uniqueUserIds)}::bigint[])`, userNotDeleted()))
