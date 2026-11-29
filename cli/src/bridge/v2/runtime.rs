@@ -3303,7 +3303,8 @@ impl Runtime {
             Some("stop") => Some(Control::Stop),
             Some("pause") => Some(Control::Pause),
             Some("resume") => Some(Control::Resume),
-            Some("release") => Some(Control::Release(ReleaseCause::Command)),
+            // `/close` is the v1 name, kept so habits and old menus still work.
+            Some("release" | "close") => Some(Control::Release(ReleaseCause::Command)),
             Some("terminal") if !self.config.acp => {
                 Some(Control::Release(ReleaseCause::ContinueInTerminal))
             }
@@ -5811,6 +5812,7 @@ pub(super) const INLINE_COMMANDS: &[&str] = &[
     "pause",
     "resume",
     "release",
+    "close",
     "terminal",
     "queue",
     "model",
@@ -6076,6 +6078,7 @@ mod tests {
             "review",
             "undo",
             "compact",
+            "close",
         ] {
             assert!(INLINE_COMMANDS.contains(&name), "{name} is Inline's");
         }

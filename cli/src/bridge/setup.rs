@@ -721,7 +721,7 @@ pub(super) fn agent_command_catalog(provider_id: &str) -> Vec<proto::BotCommand>
                 ("sessions", "Browse Codex sessions"),
                 ("open", "Browse Codex sessions"),
                 ("resume", "Resume this linked Codex session"),
-                ("close", "Release Codex from Inline"),
+                ("release", "Close this session, keeping its history"),
             ],
         );
     } else if provider_id == "claude" {
@@ -899,7 +899,7 @@ mod tests {
             .into_iter()
             .map(|command| command.command)
             .collect::<Vec<_>>();
-        for required in ["projects", "sessions", "open", "close"] {
+        for required in ["projects", "sessions", "open", "release"] {
             assert!(commands.iter().any(|command| command == required));
         }
         assert!(!commands.iter().any(|command| command == "history"));
@@ -914,7 +914,7 @@ mod tests {
         for required in ["projects", "history"] {
             assert!(commands.iter().any(|command| command == required));
         }
-        for unsupported in ["sessions", "open", "close"] {
+        for unsupported in ["sessions", "open", "close", "release"] {
             assert!(!commands.iter().any(|command| command == unsupported));
         }
     }

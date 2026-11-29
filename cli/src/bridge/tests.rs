@@ -956,7 +956,7 @@ fn agent_command_catalog_is_stable_and_within_server_limits() {
         .into_iter()
         .map(|command| command.command)
         .collect::<Vec<_>>();
-    for required in ["projects", "sessions", "open", "resume", "stop", "close"] {
+    for required in ["projects", "sessions", "open", "resume", "stop", "release"] {
         assert!(codex_names.iter().any(|name| name == required));
     }
 }
