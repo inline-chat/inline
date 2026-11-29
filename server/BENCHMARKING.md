@@ -219,10 +219,11 @@ automatic correctness proof or a promise of production latency savings.
 
 ## Prepared query policy
 
-The default `INLINE_DATABASE_PREPARED_QUERIES=access` prepares only the existing
-`sync.replay` and `sync.sidecars` access family. Its 100 batch lengths per source
-fit a 200-signature budget. Other Drizzle queries retain unnamed execution and
-custom planning. Rows and authorization decisions are never cached.
+The default `INLINE_DATABASE_PREPARED_QUERIES=access` prepares the chat-access
+family (every access source, ID lists padded to 14 lengths, at most 152 shapes)
+and the fixed-text hot statements registered with `preparedShape` (at most 48).
+Other Drizzle queries retain unnamed execution and custom planning. Rows and
+authorization decisions are never cached.
 
 `INLINE_DATABASE_PREPARED_QUERIES=all-custom` opts into broader scalar/ordinary-array
 preparation, including transactions, savepoints and reserved clients. Startup

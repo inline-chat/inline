@@ -1,4 +1,5 @@
 import { db } from "@in/server/db"
+import { preparedShape } from "@in/server/db/preparedQueries"
 import { UsersModel } from "@in/server/db/models/users"
 import {
   chatParticipantGroups,
@@ -62,11 +63,11 @@ export async function hasDirectParticipantGrant(
   userId: number,
   query: ThreadAccessQuery = db,
 ): Promise<boolean> {
-  const participant = await query
+  const participant = await preparedShape("chatParticipants.grant", query
     .select({ id: chatParticipants.id })
     .from(chatParticipants)
     .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
-    .limit(1)
+    .limit(1))
 
   const exists = participant.length > 0
   if (exists && query === db) {

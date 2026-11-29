@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm"
 import { ConnectionError_Reason } from "@inline-chat/protocol/core"
 import { db } from "@in/server/db"
+import { preparedShape } from "@in/server/db/preparedQueries"
 import { sessions, users, type DbSession } from "@in/server/db/schema"
 import { InlineError } from "@in/server/types/errors"
 import { hashToken } from "@in/server/utils/auth"
@@ -64,12 +65,13 @@ export const getUserIdFromToken = async (
   const tokenUserId = parseTokenUserId(token)
   const tokenHash = hashToken(token)
   const credentialFingerprint = getCredentialFingerprint(tokenHash)
-  const [row] = await db
+  // Every authenticated request runs this; preparing it skips per-call parse and plan.
+  const [row] = await preparedShape("auth.session.byToken", db
     .select({ session: sessions, userDeleted: users.deleted, userBot: users.bot })
     .from(sessions)
     .leftJoin(users, eq(sessions.userId, users.id))
     .where(eq(sessions.tokenHash, tokenHash))
-    .limit(1)
+    .limit(1))
   const session = row?.session
 
   if (!session || tokenUserId === undefined) {

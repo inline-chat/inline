@@ -81,10 +81,17 @@ the execution cost of real requests. Do not enable prepared statements globally
 without qualifying the actual PgBouncer configuration, changing batch shapes,
 transactions and deployment overlap.
 
-The shared query client now prepares only tagged `sync.replay` and
-`sync.sidecars` access queries with at most 301 parameters (100 chat IDs used
-three times, plus one user). Their two sources yield at most 200 statement
-shapes per connection. Larger batches retain the existing driver behavior. The same bounded policy
+The shared query client prepares every tagged chat-access query (all
+`accessQuerySources`) with at most 301 parameters (100 chat IDs used three
+times, plus one user), and a short registry of fixed-text hot statements named
+with `preparedShape` (session by token, chat by id, current Space membership,
+direct thread participant, history pages, and attachment and agent-session
+hydration). Access and hydration ID lists are padded with `padIdList` to 14
+lengths, so each source has a few shapes. Access takes at most 152 of the 200
+statements per connection, and the registry keeps the other 48. Larger batches
+retain the existing driver behavior. These run under the default plan cache,
+so repeated executions reuse a generic plan. Admit only statements whose plan
+is right for every binding: key lookups and ordered index ranges. The same bounded policy
 also applies to transactions, savepoints and reserved clients. Explicit `prepare: false` is respected. This caches
 plans, never permissions or results. Production PgBouncer was verified to use
 transaction mode with `max_prepared_statements=200`; keep this capability when

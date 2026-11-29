@@ -1,5 +1,6 @@
 import { and, eq, isNull } from "drizzle-orm"
 import { db } from "@in/server/db"
+import { preparedShape } from "@in/server/db/preparedQueries"
 import { members, spaces, users } from "@in/server/db/schema"
 import { AccessGuardsCache } from "@in/server/modules/authorization/accessGuardsCache"
 import { connectionManager } from "@in/server/ws/connections"
@@ -19,7 +20,7 @@ export async function getCurrentSpaceMembership(
   userId: number,
   query: MembershipQuery = db,
 ) {
-  const [current] = await query
+  const [current] = await preparedShape("members.current", query
     .select({ member: members })
     .from(members)
     .innerJoin(spaces, eq(spaces.id, members.spaceId))
@@ -28,7 +29,7 @@ export async function getCurrentSpaceMembership(
       eq(members.userId, userId),
       isNull(spaces.deleted),
     ))
-    .limit(1)
+    .limit(1))
   return current?.member
 }
 

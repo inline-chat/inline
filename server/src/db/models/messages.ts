@@ -9,6 +9,7 @@ import {
 } from "@inline-chat/protocol/core"
 import { cleanMultilinePreviewText, cleanPreviewText } from "@inline-chat/url-preview"
 import { db } from "@in/server/db"
+import { padIdList, preparedShape } from "@in/server/db/preparedQueries"
 import { ModelError } from "@in/server/db/models/_errors"
 import { ChatModel } from "@in/server/db/models/chats"
 import {
@@ -340,11 +341,13 @@ async function getAttachmentsByMessageGlobalIds(
     return byMessageId
   }
 
-  const attachments = await (tx ?? db)._query.messageAttachments.findMany({
-    where: inArray(messageAttachments.messageId, ids),
+  // Padded ids keep this hydration to a few prepared shapes; IN ignores duplicates.
+  const paddedIds = padIdList(ids)
+  const attachments = await preparedShape(`messages.attachments.${paddedIds.length}`, (tx ?? db)._query.messageAttachments.findMany({
+    where: inArray(messageAttachments.messageId, paddedIds),
     orderBy: asc(messageAttachments.id),
     with: messageAttachmentRelations,
-  })
+  }))
 
   for (const attachment of attachments) {
     if (attachment.messageId === null) {
@@ -385,7 +388,8 @@ async function addAgentSessionInfo(
   const globalIds = Array.from(new Set(messagesList.map((message) => message.globalId)))
   if (globalIds.length === 0) return messagesList
 
-  const rows = await (tx ?? db)
+  const paddedIds = padIdList(globalIds)
+  const rows = await preparedShape(`messages.agentSessions.${paddedIds.length}`, (tx ?? db)
     .select({
       messageGlobalId: agentSessionMessages.messageGlobalId,
       agentSessionId: agentSessionMessages.agentSessionId,
@@ -395,7 +399,7 @@ async function addAgentSessionInfo(
     })
     .from(agentSessionMessages)
     .innerJoin(agentSessions, eq(agentSessions.id, agentSessionMessages.agentSessionId))
-    .where(inArray(agentSessionMessages.messageGlobalId, globalIds))
+    .where(inArray(agentSessionMessages.messageGlobalId, paddedIds)))
 
   const byMessageGlobalId = new Map<bigint, AgentSessionMessageInfo>()
   const ambiguousMessageGlobalIds = new Set<bigint>()
@@ -469,12 +473,13 @@ async function getMessages(inputPeer: InputPeer, input: GetMessagesInput): Promi
       : Promise.resolve(rows)
 
   if (mode === "latest") {
-    const latestMessages = await (input.tx ?? db)._query.messages.findMany({
+    // History pages are prepared: (chat_id, message_id) ordering serves every chat.
+    const latestMessages = await preparedShape("messages.history.latest", (input.tx ?? db)._query.messages.findMany({
       where: eq(messages.chatId, chatId),
       orderBy: desc(messages.messageId),
       limit: input.limit ?? 60,
       with: fullMessageRelations,
-    })
+    }))
 
     return processMessages(await completeAlbums(latestMessages, { older: true, newer: false }), input.tx)
   }
@@ -483,14 +488,14 @@ async function getMessages(inputPeer: InputPeer, input: GetMessagesInput): Promi
     const beforeId = input.beforeId ?? input.offsetId
     const beforeIdNumber = beforeId ? Number(beforeId) : undefined
 
-    const olderMessages = await (input.tx ?? db)._query.messages.findMany({
+    const olderMessages = await preparedShape(beforeIdNumber ? "messages.history.older" : "messages.history.latest", (input.tx ?? db)._query.messages.findMany({
       where: beforeIdNumber
         ? and(eq(messages.chatId, chatId), lt(messages.messageId, beforeIdNumber))
         : eq(messages.chatId, chatId),
       orderBy: desc(messages.messageId),
       limit: input.limit ?? 60,
       with: fullMessageRelations,
-    })
+    }))
 
     return processMessages(await completeAlbums(olderMessages, { older: true, newer: false }), input.tx)
   }
@@ -502,12 +507,12 @@ async function getMessages(inputPeer: InputPeer, input: GetMessagesInput): Promi
 
     const afterIdNumber = Number(input.afterId)
 
-    const newerMessagesAsc = await (input.tx ?? db)._query.messages.findMany({
+    const newerMessagesAsc = await preparedShape("messages.history.newer", (input.tx ?? db)._query.messages.findMany({
       where: and(eq(messages.chatId, chatId), gt(messages.messageId, afterIdNumber)),
       orderBy: asc(messages.messageId),
       limit: input.limit ?? 60,
       with: fullMessageRelations,
-    })
+    }))
 
     newerMessagesAsc.reverse()
     return processMessages(await completeAlbums(newerMessagesAsc, { older: false, newer: true }), input.tx)

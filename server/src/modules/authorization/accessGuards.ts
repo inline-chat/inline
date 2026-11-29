@@ -1,5 +1,6 @@
 import { chatParticipants, chats, users, type DbChat } from "@in/server/db/schema"
 import { db } from "@in/server/db"
+import { preparedShape } from "@in/server/db/preparedQueries"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { hasThreadAccessGrant } from "@in/server/modules/authorization/threadAccess"
 import { AccessGuardsCache } from "@in/server/modules/authorization/accessGuardsCache"
@@ -243,6 +244,7 @@ async function ensureThreadAccessGrant(chatId: number, userId: number, query: Ac
 }
 
 async function getChatByIdFrom(chatId: number, query: AccessQuery): Promise<DbChat | undefined> {
-  const [chat] = await query.select().from(chats).where(eq(chats.id, chatId)).limit(1)
+  // Shared text with other plain chat-by-id reads, which reuse the same plan.
+  const [chat] = await preparedShape("chats.byId", query.select().from(chats).where(eq(chats.id, chatId)).limit(1))
   return chat
 }

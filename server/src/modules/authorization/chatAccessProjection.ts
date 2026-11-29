@@ -2,6 +2,7 @@ import { db } from "@in/server/db"
 import type { Transaction } from "@in/server/db/types"
 import { sql, type SQL } from "drizzle-orm"
 import { accessQueryTag, databaseDiagnostics, type AccessQuerySource } from "@in/server/db/databaseDiagnostics"
+import { padIdList } from "@in/server/db/preparedQueries"
 import { Log } from "@in/server/utils/log"
 import { canSampleStoredChatAccess } from "./chatAccessTrust"
 
@@ -105,15 +106,16 @@ export function storedChatAccessSql(chatIds: readonly number[], userIds?: readon
   if (ids.length === 0 || constrainedUserIds?.length === 0) {
     return sql`select null::integer as "chatId", null::integer as "userId" where false`
   }
+  // Padded lists keep each source to a few prepared shapes (see padIdList).
   const userFilter = constrainedUserIds === undefined
     ? sql``
-    : sql`and a.user_id in (${sql.join(constrainedUserIds, sql`, `)})`
+    : sql`and a.user_id in (${sql.join(padIdList(constrainedUserIds), sql`, `)})`
   return sql`
     select a.chat_id as "chatId", a.user_id as "userId"
     from chat_access a
     join chats c on c.id = a.chat_id
     join users u on u.id = a.user_id
-    where a.chat_id in (${sql.join(ids, sql`, `)})
+    where a.chat_id in (${sql.join(padIdList(ids), sql`, `)})
       ${userFilter}
       and u.deleted is distinct from true
     order by a.chat_id, a.user_id
@@ -163,10 +165,12 @@ export function effectiveChatAccessSql(chatIds: readonly number[], userIds?: rea
   if (ids.length === 0 || constrainedUserIds?.length === 0) {
     return sql`select null::integer as "chatId", null::integer as "userId" where false`
   }
-  const chatIdList = sql.join(ids, sql`, `)
+  // Prepared with plan reuse (every access source is admitted), so padded
+  // lists keep each source to a few shapes instead of one per batch length.
+  const chatIdList = sql.join(padIdList(ids), sql`, `)
   const userFilter = constrainedUserIds === undefined
     ? sql``
-    : sql`and access."userId" in (${sql.join(constrainedUserIds, sql`, `)})`
+    : sql`and access."userId" in (${sql.join(padIdList(constrainedUserIds), sql`, `)})`
   return sql`
     with recursive ancestors as (
       select
