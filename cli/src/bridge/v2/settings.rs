@@ -265,6 +265,25 @@ pub(crate) const PERMISSION_FULL_ACCESS: [&str; 2] = ["bypassPermissions", ":dan
 /// The agent default the ledger keeps for new threads.
 pub(crate) const DEFAULT_PERMISSION_KEY: &str = "permission_mode";
 
+/// Whether a new thread may be pinned to `mode`: the harness lists it and its
+/// host allows it. A listing without permission modes can't say, so it may.
+pub(crate) fn permission_allowed(catalog: &Catalog, mode: &str) -> bool {
+    catalog.permission_modes.is_empty()
+        || catalog
+            .permission_modes
+            .iter()
+            .any(|known| known.value == mode && !known.disabled)
+}
+
+/// The harness lists `mode` but its host forbids it, as Codex does for a
+/// profile its managed requirements disallow: a session in it is refused.
+pub(crate) fn permission_forbidden(catalog: &Catalog, mode: &str) -> bool {
+    catalog
+        .permission_modes
+        .iter()
+        .any(|known| known.value == mode && known.disabled)
+}
+
 /// The permission mode the chain shows for a thread: its pick, else the
 /// agent's default.
 fn permission_shown<'a>(settings: &'a SettingsChange, default: Option<&'a str>) -> Option<&'a str> {
@@ -635,6 +654,11 @@ pub(crate) fn invocation(
                     .any(|known| &known.value == mode)
             {
                 return Err("That permission mode is not available.");
+            }
+            if let Some(mode) = &chosen
+                && permission_forbidden(catalog, mode)
+            {
+                return Err("This machine doesn't allow that permission mode.");
             }
             change.permission_mode = Some(chosen.unwrap_or_default());
         }
@@ -1255,6 +1279,34 @@ mod tests {
                 .all(|item| item.id != ITEM_REASONING)
         );
         assert_ne!(first.revision, second.revision);
+    }
+
+    #[test]
+    fn forbidden_permission_modes_are_never_pinned_or_picked() {
+        let mut catalog = catalog();
+        catalog.permission_modes = vec![
+            option("default"),
+            DriverSettingOption {
+                disabled: true,
+                ..option("bypassPermissions")
+            },
+        ];
+        assert!(permission_allowed(&catalog, "default"));
+        assert!(!permission_allowed(&catalog, "bypassPermissions"));
+        assert!(!permission_allowed(&catalog, "unlisted"));
+        assert!(permission_forbidden(&catalog, "bypassPermissions"));
+        assert!(!permission_forbidden(&catalog, "unlisted"));
+        // A listing without permission modes can't say.
+        catalog.permission_modes.clear();
+        assert!(permission_allowed(&catalog, "bypassPermissions"));
+
+        let mut catalog = self::catalog();
+        catalog.permission_modes[1].disabled = true;
+        let value = BotSettingsValue::String("bypassPermissions".to_owned());
+        assert_eq!(
+            invocation(ITEM_PERMISSIONS, Some(&value), &catalog),
+            Err("This machine doesn't allow that permission mode.")
+        );
     }
 
     #[test]

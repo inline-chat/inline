@@ -896,6 +896,149 @@ async fn a_thread_permission_choice_survives_a_restart() {
     cleanup.tasks.push(restarted.works.remove(&9).unwrap().task);
 }
 
+/// A listing where the host's requirements forbid Full access, as a managed
+/// Codex host reports it, with Plan still allowed.
+fn full_access_forbidden(runtime: &mut Runtime) {
+    let mode = |value: &str, disabled: bool| DriverSettingOption {
+        value: value.into(),
+        label: value.into(),
+        description: None,
+        disabled,
+    };
+    runtime.catalog = Some((
+        tokio::time::Instant::now(),
+        Catalog {
+            permission_modes: vec![mode("bypassPermissions", true), mode("plan", false)],
+            ..Default::default()
+        },
+    ));
+}
+
+async fn opened_permission(
+    runtime: &mut Runtime,
+    harness: &FakeHarness,
+    chat_id: i64,
+    message: i64,
+) -> Option<String> {
+    runtime.ensure_work(chat_id, None).await.unwrap();
+    let (id, command) = input(runtime, message);
+    runtime.works[&chat_id].tx.send(command).await.unwrap();
+    until(|| state(runtime, &id) == Some(InputState::Accepted)).await;
+    harness
+        .opened
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .settings
+        .permission_mode
+        .clone()
+}
+
+#[tokio::test]
+async fn a_forbidden_full_access_default_is_never_pinned() {
+    let (mut runtime, harness, mut cleanup) = fixture(false);
+    full_access_forbidden(&mut runtime);
+    // The session opens in the harness's own default, and nothing forbidden is kept.
+    assert_eq!(opened_permission(&mut runtime, &harness, 9, 15).await, None);
+    assert_eq!(
+        runtime
+            .thread_settings
+            .get(&9)
+            .and_then(|settings| settings.permission_mode.clone()),
+        None
+    );
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+#[tokio::test]
+async fn a_pinned_mode_the_host_now_forbids_falls_back_to_an_allowed_default() {
+    let (mut runtime, harness, mut cleanup) = fixture(false);
+    full_access_forbidden(&mut runtime);
+    runtime
+        .agent
+        .ledger
+        .save_default_value(settings::DEFAULT_PERMISSION_KEY, "plan")
+        .unwrap();
+    // Pinned before the host's requirements changed.
+    runtime
+        .thread_settings
+        .entry(9)
+        .or_default()
+        .permission_mode = Some("bypassPermissions".into());
+    runtime.save_thread(9);
+    assert_eq!(
+        opened_permission(&mut runtime, &harness, 9, 15)
+            .await
+            .as_deref(),
+        Some("plan")
+    );
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+    // The fix is saved, so a restart doesn't open in the forbidden mode again.
+    drop(runtime);
+    let restarted = super::faults::runtime(&mut cleanup, harness.clone());
+    assert_eq!(
+        restarted
+            .thread_settings
+            .get(&9)
+            .and_then(|settings| settings.permission_mode.as_deref()),
+        Some("plan")
+    );
+}
+
+#[tokio::test]
+async fn a_forbidden_saved_default_is_not_widened_to_full_access() {
+    let (mut runtime, harness, mut cleanup) = fixture(false);
+    let mode = |value: &str, disabled: bool| DriverSettingOption {
+        value: value.into(),
+        label: value.into(),
+        description: None,
+        disabled,
+    };
+    runtime.catalog = Some((
+        tokio::time::Instant::now(),
+        Catalog {
+            permission_modes: vec![mode("plan", true), mode("bypassPermissions", false)],
+            ..Default::default()
+        },
+    ));
+    runtime
+        .agent
+        .ledger
+        .save_default_value(settings::DEFAULT_PERMISSION_KEY, "plan")
+        .unwrap();
+    assert_eq!(opened_permission(&mut runtime, &harness, 9, 15).await, None);
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+#[tokio::test]
+async fn a_forbidden_mode_cannot_be_picked() {
+    let (mut runtime, _harness, _cleanup) = fixture(false);
+    full_access_forbidden(&mut runtime);
+    let reply = runtime
+        .command(9, 1, Grants::OWNER, "permissions", "bypassPermissions", &[])
+        .await;
+    assert!(
+        reply.contains("doesn't allow that permission mode"),
+        "{reply}"
+    );
+    assert_eq!(
+        runtime
+            .thread_settings
+            .get(&9)
+            .and_then(|settings| settings.permission_mode.clone()),
+        None
+    );
+    assert_eq!(
+        runtime
+            .agent
+            .ledger
+            .default_value(settings::DEFAULT_PERMISSION_KEY)
+            .unwrap(),
+        None
+    );
+}
+
 #[tokio::test]
 async fn a_stream_gap_is_not_proof_of_non_delivery() {
     let (mut runtime, harness, mut cleanup) = fixture(false);

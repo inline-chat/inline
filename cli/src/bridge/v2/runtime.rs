@@ -1674,8 +1674,10 @@ impl Runtime {
     }
 
     /// The permission mode a thread without its own pick runs in: the mode
-    /// the agent's person last picked, else Full access.
-    fn permission_default(&self) -> Option<String> {
+    /// the agent's person last picked, else Full access. None when the host
+    /// doesn't allow that mode: the thread then runs in the harness's own
+    /// default, never in a broader mode than the person picked.
+    fn permission_default(&self, catalog: &Catalog) -> Option<String> {
         let saved = self
             .agent
             .ledger
@@ -1685,11 +1687,13 @@ impl Runtime {
             })
             .ok()
             .flatten();
-        saved.or_else(|| match self.config.vocabulary {
-            Vocabulary::Claude => Some(settings::PERMISSION_FULL_ACCESS[0].to_owned()),
-            Vocabulary::Codex => Some(settings::PERMISSION_FULL_ACCESS[1].to_owned()),
-            Vocabulary::OpenCode | Vocabulary::Amp => None,
-        })
+        saved
+            .or_else(|| match self.config.vocabulary {
+                Vocabulary::Claude => Some(settings::PERMISSION_FULL_ACCESS[0].to_owned()),
+                Vocabulary::Codex => Some(settings::PERMISSION_FULL_ACCESS[1].to_owned()),
+                Vocabulary::OpenCode | Vocabulary::Amp => None,
+            })
+            .filter(|mode| settings::permission_allowed(catalog, mode))
     }
 
     /// Keeps a person's permission pick as the agent's default for new
@@ -1709,22 +1713,28 @@ impl Runtime {
 
     /// A new session runs in its thread's permission mode. A thread without
     /// a pick takes the agent's default, kept so its chain shows what runs
-    /// even after the default changes.
-    fn pin_permissions(&mut self, chat_id: i64) {
-        if self
+    /// even after the default changes. A mode the host has since forbidden
+    /// is dropped, or every open and retry would be refused.
+    async fn pin_permissions(&mut self, chat_id: i64) {
+        let catalog = self.catalog().await;
+        let pinned = self
             .thread_settings
             .get(&chat_id)
-            .is_some_and(|settings| settings.permission_mode.is_some())
-        {
+            .and_then(|settings| settings.permission_mode.clone());
+        if let Some(mode) = &pinned {
+            if !settings::permission_forbidden(&catalog, mode) {
+                return;
+            }
+            log::warn!(target: "inline::bridge::v2", "chat={chat_id} drops permission mode {mode}: this machine doesn't allow it");
+        }
+        let mode = self.permission_default(&catalog);
+        if pinned.is_none() && mode.is_none() {
             return;
         }
-        let Some(mode) = self.permission_default() else {
-            return;
-        };
         self.thread_settings
             .entry(chat_id)
             .or_default()
-            .permission_mode = Some(mode);
+            .permission_mode = mode;
         self.save_thread(chat_id);
     }
 
@@ -2288,7 +2298,7 @@ impl Runtime {
             .lock()
             .ok()
             .and_then(|contexts| contexts.get(&chat_id).copied());
-        let permission_default = self.permission_default();
+        let permission_default = self.permission_default(catalog);
         settings::document(&settings::DocumentFacts {
             catalog,
             settings: self.thread_settings.get(&chat_id).unwrap_or(&default),
@@ -3788,7 +3798,7 @@ impl Runtime {
         // first: its session's registration must name it.
         self.is_own_thread(chat_id).await;
         let result = self.lookup_work(chat_id).await?;
-        self.pin_permissions(chat_id);
+        self.pin_permissions(chat_id).await;
         let mut settings = self
             .thread_settings
             .get(&chat_id)
@@ -4138,7 +4148,7 @@ impl Runtime {
         let link = format!("[{}](inline://chat?id={chat_id})", link_text(&title));
         // The work resumes the session on the first message here, after the
         // import (one pass at a time per thread).
-        self.pin_permissions(chat_id);
+        self.pin_permissions(chat_id).await;
         let mode = self.effective_mode(None);
         self.works.insert(
             chat_id,
@@ -4432,7 +4442,7 @@ impl Runtime {
             },
             None => Known::default(),
         };
-        self.pin_permissions(chat_id);
+        self.pin_permissions(chat_id).await;
         let mode = self.effective_mode(participation.as_ref());
         self.works.insert(
             chat_id,
@@ -5126,7 +5136,7 @@ impl Runtime {
         settings.folder = folder;
         self.thread_settings.insert(child, settings);
         self.save_thread(child);
-        self.pin_permissions(child);
+        self.pin_permissions(child).await;
         let settings = self
             .thread_settings
             .get(&child)
