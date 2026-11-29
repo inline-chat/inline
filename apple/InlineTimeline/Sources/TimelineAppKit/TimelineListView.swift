@@ -186,11 +186,15 @@ public struct TimelineTransaction<ID: Hashable & Sendable> {
   public var arrives: Bool
   /// A jump to rows that are not near: the side they lie on when the rows cannot tell.
   public var towards: TimelineEdge?
+  /// Where an arriving row starts instead of rising from below (a message sent from the composer starts on the text
+  /// it was typed as). Asked for the newest arriving row once it is made and laid out, with its settled frame in the
+  /// list; rows arriving with it start as far below as it does.
+  public var arrival: ((ID, NSView, CGRect) -> TimelineArrivalStart?)?
 
   public init(
     rows: [ID]? = nil, coverage: TimelineCoverage? = nil, scroll: TimelineScroll<ID> = .preserve,
     topInset: CGFloat? = nil, bottomInset: CGFloat? = nil, changed: Set<ID> = [], timing: TimelineTiming = .none,
-    arrives: Bool = true, towards: TimelineEdge? = nil
+    arrives: Bool = true, towards: TimelineEdge? = nil, arrival: ((ID, NSView, CGRect) -> TimelineArrivalStart?)? = nil
   ) {
     self.rows = rows
     self.coverage = coverage
@@ -201,6 +205,22 @@ public struct TimelineTransaction<ID: Hashable & Sendable> {
     self.timing = timing
     self.arrives = arrives
     self.towards = towards
+    self.arrival = arrival
+  }
+}
+
+/// Where an arriving row shows first, from its settled place: `offset` on screen (down and right are positive), and
+/// whether it fades in (a row coming from text already on screen does not). `sideways`, when given, times the
+/// horizontal part on its own (a long sideways move on the change's timing creeps to its end).
+public struct TimelineArrivalStart {
+  public var offset: CGSize
+  public var fades: Bool
+  public var sideways: TimelineTiming?
+
+  public init(offset: CGSize, fades: Bool = false, sideways: TimelineTiming? = nil) {
+    self.offset = offset
+    self.fades = fades
+    self.sideways = sideways
   }
 }
 
@@ -826,7 +846,10 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
     {
       timing = .none
     }
-    perform(update, timing: timing, changed: transaction.changed, jump: jump, arrives: transaction.arrives)
+    perform(
+      update, timing: timing, changed: transaction.changed, jump: jump, arrives: transaction.arrives,
+      arrival: transaction.arrival
+    )
     if takesOverFlight { onScrollEnded?() }
     if case let .to(id, alignment) = transaction.scroll, timing.isAnimated {
       jumpTarget = (id, alignment, CACurrentMediaTime() + timing.duration)
@@ -978,10 +1001,12 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
 
   func perform(
     _ update: TimelineUpdate<ID>, timing: TimelineTiming, changed: Set<ID>, jump: TimelineEdge?? = nil,
-    arrives: Bool = true
+    arrives: Bool = true, arrival: ((ID, NSView, CGRect) -> TimelineArrivalStart?)? = nil
   ) {
     guard !isApplying else {
-      queued.append { [weak self] in self?.perform(update, timing: timing, changed: changed, jump: jump, arrives: arrives) }
+      queued.append { [weak self] in
+        self?.perform(update, timing: timing, changed: changed, jump: jump, arrives: arrives, arrival: arrival)
+      }
       return
     }
     isApplying = true
@@ -997,7 +1022,7 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
     if case let .by(delta) = update.scroll { scrolled = delta }
     commit(
       change, timing: timing, changed: changed, scrolled: scrolled, jump: jump, arrives: arrives,
-      indicatorMoves: update.scroll != .preserve ? extentBefore : nil
+      indicatorMoves: update.scroll != .preserve ? extentBefore : nil, arrival: arrival
     )
     lastPerformDuration = CACurrentMediaTime() - began
     totalPerformDuration += lastPerformDuration
@@ -1011,7 +1036,8 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
 
   func commit(
     _ change: TimelineChange<ID>, timing: TimelineTiming, changed: Set<ID>, scrolled: CGFloat, jump: TimelineEdge??,
-    arrives: Bool, indicatorMoves: TimelineIndicator.Extent?
+    arrives: Bool, indicatorMoves: TimelineIndicator.Extent?,
+    arrival: ((ID, NSView, CGRect) -> TimelineArrivalStart?)? = nil
   ) {
     let layout = change.layout
     let width = layout.viewport.width
@@ -1062,6 +1088,8 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
         rise += placement.height * Self.insertionRise
       }
     }
+    // With a host start for the arrival, the rising rows are moved once all of them are made (after the loop).
+    var deferredArrivals: [(placement: TimelinePlacement<ID>, slot: Slot)] = []
 
     CATransaction.begin()
     CATransaction.setDisableActions(true)
@@ -1153,6 +1181,11 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
         place(slot, y: y, width: width, height: placement.height)
         slot.row.layoutSubtreeIfNeeded()
         if animates, carousel == nil {
+          // With a host start for the arrival, rows rising at the newest end move once all of them are made (below).
+          if arrival != nil, rising.contains(placement.id) {
+            deferredArrivals.append((placement, slot))
+            continue
+          }
           var offset = change.offsets[placement.id] ?? 0
           if arrives, change.inserted.contains(placement.id) {
             if rising.contains(placement.id) { offset += rise }
@@ -1165,6 +1198,37 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
           slot.view.layer?.addTrack(timing, keyPath: "position.y", from: offset + originDelta)
           rowStarts[placement.id] = offset
         }
+      }
+    }
+
+    // The host's start for the newest arriving row (a message sent from the composer starts on its text): the rows
+    // arriving with it start as far below, joined to it; only the newest moves sideways or skips the fade.
+    if !deferredArrivals.isEmpty {
+      var start: TimelineArrivalStart?
+      if let arrival, let newest = deferredArrivals.last {
+        start = arrival(
+          newest.placement.id, newest.slot.row,
+          CGRect(x: 0, y: newest.placement.y, width: width, height: newest.placement.height)
+        )
+      }
+      // The host's offset is from the row's place on screen; the change's own offsets (where a new row would start,
+      // under the rows above as they were) are kept between the rows arriving together.
+      let lift = start.map { start in
+        start.offset.height - (deferredArrivals.last.flatMap { change.offsets[$0.placement.id] } ?? 0)
+      } ?? rise
+      for (placement, slot) in deferredArrivals {
+        let isNewest = placement.id == deferredArrivals.last?.placement.id
+        let offset = (change.offsets[placement.id] ?? 0) + lift
+        if let arriving = rows.pin(placement.id, slot.row).flatMap({ pinsShown[$0.spanStart] }) {
+          avatarArrivals[placement.id] = (from: arriving, offset: offset)
+        } else if start == nil || !isNewest || start?.fades == true {
+          Self.fade(slot.view.layer, from: 0, to: 1, duration: Self.insertionFade)
+        }
+        if isNewest, let start {
+          slot.view.layer?.addTrack(start.sideways ?? timing, keyPath: "position.x", from: start.offset.width)
+        }
+        slot.view.layer?.addTrack(timing, keyPath: "position.y", from: offset + originDelta)
+        rowStarts[placement.id] = offset
       }
     }
 
