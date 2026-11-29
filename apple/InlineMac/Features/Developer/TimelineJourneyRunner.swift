@@ -68,6 +68,7 @@ enum TimelineJourneyRunner {
     Scenario(name: "edit", run: runEdit),
     Scenario(name: "delete", run: runDelete),
     Scenario(name: "send", run: runSend),
+    Scenario(name: "send-anim", run: runSendAnim),
     Scenario(name: "arrive", run: runArrive),
     Scenario(name: "resize", run: runResize),
     Scenario(name: "composer", run: runComposer),
@@ -1210,6 +1211,205 @@ enum TimelineJourneyRunner {
     j.result["sendFromHistory"] = fromHistory
     j.result["sendFromHistoryNewestVisible"] = shown.map { $0.maxY <= list.bounds.height + 1 && $0.minY >= 0 } ?? false
     await j.capture("sent-from-history")
+  }
+
+  /// Sends from the composer at the newest row, as the reader sends (typed, then the composer's own send), for the
+  /// send animation lab: short, wrapping, three and eight lines, and a send while two screens up. Per frame from the
+  /// send: the composer's height, the list's bottom inset, the sent row's text on screen against where the composer's
+  /// text was. Run once per variant (`EXTRA_ARGS="-TimelineSendArrival text -TimelineSendTiming soft"`); each case is
+  /// recorded as a video of the window (`*.mov`) when the external capturer runs.
+  static func runSendAnim(_ j: Journey) async {
+    await j.show(sendChat)
+    guard let list = j.list() else { return j.fail("no timeline list") }
+    await j.untilRest(list)
+    j.result["style"] = AppSettings.shared.messageRenderStyle.rawValue
+    // Variants: arrival/timing/ghost/composer ("before" is the shipped behaviour: a rise and an unanimated composer).
+    let variants = (TimelineJourneyRunner.argument("--send-anim-variants")
+      ?? "before,rise/standard/0/1,text/standard/0/1,text/standard/1/1,text/quick/1/1,text/soft/1/1,text/bouncy/1/1")
+      .components(separatedBy: ",")
+    let only = TimelineJourneyRunner.argument("--send-anim-cases")?.components(separatedBy: ",")
+    let allCases: [(name: String, text: String, fromHistory: Bool)] = [
+      ("short", "Sounds good 👍", false),
+      ("wrap", "I checked the numbers again and the second option still looks better to me, mostly because it keeps the rollout simple and lets us ship the fix before Friday.", false),
+      ("three", "Three things before the call:\nthe draft is in the doc\nand the review is tomorrow", false),
+      ("eight", (1 ... 8).map { "Line \($0) of a longer note" }.joined(separator: "\n"), false),
+      ("history", "Sent while reading history", true),
+    ]
+    let cases = allCases.filter { only?.contains($0.name) ?? true }
+    var runs: [[String: Any]] = []
+    for variant in variants {
+      let parts = variant == "before" ? ["rise", "standard", "0", "0"] : variant.components(separatedBy: "/")
+      let defaults = UserDefaults.standard
+      defaults.set(parts[0], forKey: "TimelineSendArrival")
+      defaults.set(parts.count > 1 ? parts[1] : "standard", forKey: "TimelineSendTiming")
+      defaults.set(parts.count > 2 ? parts[2] == "1" : true, forKey: "TimelineSendGhost")
+      defaults.set(parts.count > 3 ? parts[3] == "0" : false, forKey: "ComposeHeightUnanimated")
+      j.note("send-anim variant \(variant)")
+      var results = await runSendAnimCases(j, list: list, cases: cases, tag: variant.replacingOccurrences(of: "/", with: "-"))
+      for index in results.indices { results[index]["variant"] = variant }
+      runs.append(["variant": variant, "cases": results])
+    }
+    for key in ["TimelineSendArrival", "TimelineSendTiming", "TimelineSendGhost", "ComposeHeightUnanimated"] {
+      UserDefaults.standard.removeObject(forKey: key)
+    }
+    j.result["runs"] = runs
+  }
+
+  /// Renders a layer tree as it shows now (presentation values: animations at this moment) at half size, as a PNG.
+  /// Glass and other backdrop effects do not render; positions, text and opacity do.
+  static func renderPresented(_ layer: CALayer, size: CGSize, to url: URL) {
+    let scale: CGFloat = 1
+    guard let context = CGContext(
+      data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else { return }
+    context.setFillColor(NSColor.windowBackgroundColor.cgColor)
+    context.fill(CGRect(origin: .zero, size: CGSize(width: size.width * scale, height: size.height * scale)))
+    context.scaleBy(x: scale, y: scale)
+    if layer.isGeometryFlipped {
+      context.translateBy(x: 0, y: size.height)
+      context.scaleBy(x: 1, y: -1)
+    }
+    (layer.presentation() ?? layer).render(in: context)
+    guard let image = context.makeImage() else { return }
+    try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: url)
+  }
+
+  static func runSendAnimCases(
+    _ j: Journey, list: List, cases: [(name: String, text: String, fromHistory: Bool)], tag: String
+  ) async -> [[String: Any]] {
+    let captureFrames = CommandLine.arguments.contains("--send-anim-frames")
+    var results: [[String: Any]] = []
+    for item in cases {
+      if item.fromHistory {
+        for _ in 0 ..< 2 {
+          await j.flick(list, dy: 30, count: 8)
+          await j.untilRest(list)
+        }
+      }
+      guard let editor = Journey.largestVisible(ComposeNSTextView.self, in: j.window.contentView),
+            let compose = Journey.largestVisible(ComposeAppKit.self, in: j.window.contentView),
+            let glass = Journey.largestVisible(GlassComposeAppKit.self, in: j.window.contentView)
+      else {
+        j.fail("no composer")
+        return results
+      }
+      j.window.makeFirstResponder(editor)
+      editor.insertText(item.text, replacementRange: NSRange(location: NSNotFound, length: 0))
+      await Journey.sleep(ms: 600)
+      await j.untilRest(list)
+      let composeBefore = compose.frame.height
+      let insetBefore = list.bottomInset
+      let source = editor.window.flatMap { _ in
+        (Journey.largestVisible(ComposeTextEditor.self, in: j.window.contentView))?.textGeometryInWindow()
+      }
+      // The composer text's last baseline at its leading edge, in the list.
+      let sourceInList = source.map { list.convert(NSPoint(x: $0.leading, y: $0.lastBaseline), from: nil) }
+      let before = Set(list.placedViews.map { "\($0.0)" })
+      j.record("\(tag)-\(item.name)", seconds: 2.6)
+      await Journey.sleep(ms: 900)
+
+      var series: [[Double]] = []
+      var arrivedMs: Double = -1
+      var newRow: Row?
+      var textGoneMs: Double = -1
+      let t0 = Journey.now()
+      let probe = FrameProbe()
+      probe.perFrame = {
+        CATransaction.flush()
+        let t = Journey.now() - t0
+        // The sent message: the chat's newest, once it is not the one before the send.
+        if newRow == nil, let newest = try? PerfHarnessFixture.newestMessage(peer: sendChat),
+           !before.contains("\(Row.message(id: newest.globalId))"), list.view(for: .message(id: newest.globalId)) != nil
+        {
+          newRow = .message(id: newest.globalId)
+        }
+        if textGoneMs < 0, editor.string.isEmpty { textGoneMs = t }
+        var textBottom: Double = -1
+        var textLeft: Double = -1
+        var opacity: Double = -1
+        var rowBottom: Double = -1
+        if let newRow, let row = list.view(for: newRow) {
+          if arrivedMs < 0 { arrivedMs = t }
+          // The row text's last baseline at its leading edge, as shown.
+          if let text = TimelineMessageListAppKit.messageText(in: row), let frame = list.presentedFrame(of: text) {
+            let lines = TimelineMessageListAppKit.textBaselines(in: text)
+            let y = text.isFlipped ? lines.last : text.bounds.height - lines.last
+            textBottom = Double(frame.minY + y)
+            textLeft = Double(frame.minX + lines.leading)
+          }
+          rowBottom = list.presentedFrame(for: newRow).map { Double($0.maxY) } ?? -1
+          opacity = Double(row.superview?.layer?.presentation()?.opacity ?? -1)
+        }
+        // The window as it shows now (its presentation layer tree), for filmstrips that need no screen.
+        if captureFrames, t < 450, let content = j.window.contentView, let layer = content.layer {
+          Self.renderPresented(layer, size: content.bounds.size, to: j.outDir.appendingPathComponent(
+            String(format: "%@-send-anim-%@-%@-f%03d.png", j.label, tag, item.name, Int(t))
+          ))
+        }
+        // The composer's top edge as shown, in the list (the composer's height animates by layout, frame by frame).
+        let composerTop = Double(list.convert(NSPoint(x: 0, y: compose.frame.height), from: compose).y)
+        series.append([
+          t.rounded(), Journey.round(Double(compose.frame.height)), Journey.round(Double(list.bottomInset)),
+          Journey.round(textBottom), Journey.round(textLeft), Journey.round(opacity), Journey.round(rowBottom),
+          Journey.round(composerTop),
+        ])
+      }
+      probe.start(on: j.window)
+      glass.send()
+      await Journey.sleep(ms: 1100)
+      await j.untilRest(list)
+      var stats = probe.stop()
+      stats["case"] = item.name
+      stats["lines"] = item.text.components(separatedBy: "\n").count
+      stats["composeBefore"] = Journey.round(Double(composeBefore))
+      stats["composeAfter"] = Journey.round(Double(compose.frame.height))
+      stats["insetBefore"] = Journey.round(Double(insetBefore))
+      stats["insetAfter"] = Journey.round(Double(list.bottomInset))
+      stats["arrivedMs"] = Journey.round(arrivedMs)
+      stats["textGoneMs"] = Journey.round(textGoneMs)
+      if let sourceInList {
+        stats["sourceText"] = [Journey.round(Double(sourceInList.x)), Journey.round(Double(sourceInList.y))]
+      }
+      // The first frame showing the row: its text's last baseline against the composer text's.
+      if let first = series.first(where: { $0[3] >= 0 }), let sourceInList {
+        stats["startErrorY"] = Journey.round(first[3] - Double(sourceInList.y))
+        stats["startErrorX"] = Journey.round(first[4] - Double(sourceInList.x))
+      }
+      // Motion quality: the largest step of the text between frames, frames with neither text showing (the composer
+      // cleared, the row not there or not yet opaque), when the text came within 0.5 pt of its rest.
+      let shown = series.filter { $0[3] >= 0 }
+      let steps = zip(shown, shown.dropFirst()).map { abs($1[3] - $0[3]) }
+      stats["maxStepPt"] = Journey.round(steps.max() ?? 0)
+      if let rest = shown.last?[3] {
+        stats["overshootPt"] = Journey.round(shown.map { rest - $0[3] }.max().map { max(0, $0) } ?? 0)
+        stats["settleMs"] = shown.last(where: { abs($0[3] - rest) > 0.5 }).map { $0[0] } ?? 0
+      }
+      stats["blankFrames"] = series.filter { $0[0] >= textGoneMs && textGoneMs >= 0 && ($0[3] < 0 || $0[5] < 0.5) }.count
+      if let last = series.last {
+        stats["endGapPt"] = Journey.round(Double(list.bounds.height) - last[2] - last[6])
+      }
+      stats["series"] = series
+      if let trace = TimelineMessageListAppKit.lastSendArrival, let settled = trace.settledLast {
+        // Where the row's text was at the arrival's start (in its settled place) against where it rests.
+        stats["settledAtStart"] = [Journey.round(Double(settled.x)), Journey.round(Double(settled.y))]
+        if let last = series.last { stats["restText"] = [last[4], last[3]] }
+      }
+      if let ghost = TimelineMessageListAppKit.lastSendArrival?.ghost, let tiff = ghost.tiffRepresentation,
+         let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+      {
+        try? png.write(to: j.outDir.appendingPathComponent("\(j.label)-send-anim-\(tag)-\(item.name)-ghost.png"))
+      }
+      TimelineMessageListAppKit.lastSendArrival = nil
+      results.append(stats)
+      await Journey.sleep(ms: 400)
+      if item.fromHistory {
+        // Back to the newest message for the next variant.
+        await j.flick(list, dy: -60, count: 12)
+        await j.untilRest(list)
+      }
+    }
+    return results
   }
 
   /// Arrivals while the list rests on the newest row it has: an incoming message, a pending send (a direct write,
@@ -2575,6 +2775,19 @@ final class Journey {
       note("capture \(tag): no external capturer, drawing in-app")
     }
     drawInApp(to: png)
+  }
+
+  /// A video of the window for `seconds`, started by the external capturer (`screencapture -v`) as soon as it can,
+  /// about half a second after this call; not waited for.
+  func record(_ tag: String, seconds: Double) {
+    guard captureMode == "external" else { return }
+    let request = outDir.appendingPathComponent("\(label)-\(scenario)-\(tag).record")
+    // `screencapture -R` takes the global top-left rect.
+    let top = NSScreen.screens.first?.frame.maxY ?? 0
+    let frame = window.frame
+    let rect = "\(Int(frame.minX)),\(Int(top - frame.maxY)),\(Int(frame.width)),\(Int(frame.height))"
+    try? Data("\(rect) \(seconds)\n".utf8).write(to: request)
+    pendingCaptures.append(request)
   }
 
   /// A capture requested now and taken by the external capturer as soon as it can (mid-motion); not waited for.
