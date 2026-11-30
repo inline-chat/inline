@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
-use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, io};
 
 use crate::errors::CliError;
@@ -178,7 +177,10 @@ fn prepare_directory_attachment(
     }
     let (zip_path, zip_name) = zip_directory(path, data_dir)?;
     let size = fs::metadata(&zip_path)?.len();
-    ensure_attachment_size(&zip_name, size, quiet)?;
+    if let Err(error) = ensure_attachment_size(&zip_name, size, quiet) {
+        let _ = fs::remove_file(&zip_path);
+        return Err(error);
+    }
 
     Ok(PreparedAttachment {
         upload_path: zip_path.clone(),
@@ -225,11 +227,13 @@ fn prepare_file_attachment(
     if matches!(file_type, UploadFileType::Video) {
         if let Some(metadata) = probe_video_metadata(path) {
             video_metadata = Some(metadata);
-        } else if !quiet {
-            eprintln!(
-                "Warning: could not read video metadata for {}. Uploading as document.",
-                display_name
-            );
+        } else {
+            if !quiet {
+                eprintln!(
+                    "Warning: could not read video metadata for {}. Uploading as document.",
+                    display_name
+                );
+            }
             file_type = UploadFileType::Document;
         }
     }
@@ -292,19 +296,21 @@ fn zip_directory(
         .filter(|value| !value.trim().is_empty())
         .unwrap_or("folder");
     let zip_name = format!("{}.zip", folder_name);
-    let zip_path = data_dir.join(format!("{}-{}.zip", folder_name, current_epoch_seconds()));
-
-    let file = fs::File::create(&zip_path)?;
-    let mut zip = zip::ZipWriter::new(file);
+    // A unique file per upload: two folders with the same name never share one,
+    // and a failed zip is removed when `archive` drops.
+    let archive = tempfile::Builder::new()
+        .prefix(&format!("{}-", folder_name))
+        .suffix(".zip")
+        .tempfile_in(data_dir)?;
+    let mut zip = zip::ZipWriter::new(archive.reopen()?);
     let options = zip::write::FileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
         .unix_permissions(0o644);
 
     let mut has_entries = false;
-    for entry in walkdir::WalkDir::new(dir)
-        .into_iter()
-        .filter_map(Result::ok)
-    {
+    for entry in walkdir::WalkDir::new(dir) {
+        // An unreadable entry fails the upload rather than leaving it out of the zip.
+        let entry = entry?;
         if entry.path() == dir {
             continue;
         }
@@ -334,6 +340,7 @@ fn zip_directory(
         return Err(CliError::invalid_args("Folder has no files to upload.").into());
     }
 
+    let zip_path = archive.into_temp_path().keep()?;
     Ok((zip_path, zip_name))
 }
 
@@ -403,13 +410,6 @@ fn bounded_video_probe(
     }
 }
 
-fn current_epoch_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
 #[derive(serde::Deserialize)]
 struct FfprobeOutput {
     streams: Vec<FfprobeStream>,
@@ -426,6 +426,56 @@ struct FfprobeStream {
 mod tests {
     use super::*;
     use inline_sdk::api::UploadFileResult;
+
+    #[test]
+    fn same_named_folders_zip_to_separate_files() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("data");
+        let first = root.path().join("a").join("photos");
+        let second = root.path().join("b").join("photos");
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        fs::write(first.join("one.txt"), b"first").unwrap();
+        fs::write(second.join("two.txt"), b"second").unwrap();
+
+        let (first_zip, first_name) = zip_directory(&first, &data_dir).unwrap();
+        let (second_zip, second_name) = zip_directory(&second, &data_dir).unwrap();
+
+        assert_eq!(first_name, "photos.zip");
+        assert_eq!(second_name, "photos.zip");
+        assert_ne!(first_zip, second_zip);
+        let entries = |path: &Path| {
+            let mut archive = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+            (0..archive.len())
+                .map(|index| archive.by_index(index).unwrap().name().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(entries(&first_zip), vec!["one.txt"]);
+        assert_eq!(entries(&second_zip), vec!["two.txt"]);
+    }
+
+    #[test]
+    fn a_failed_zip_leaves_nothing_behind() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("data");
+        let empty = root.path().join("empty");
+        fs::create_dir_all(&empty).unwrap();
+
+        assert!(zip_directory(&empty, &data_dir).is_err());
+        assert_eq!(fs::read_dir(&data_dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn an_unreadable_video_uploads_as_a_document_in_quiet_mode() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("clip.mp4");
+        fs::write(&path, b"not a video").unwrap();
+
+        let prepared = prepare_file_attachment(&path, 11, false, true).unwrap();
+
+        assert!(matches!(prepared.file_type, UploadFileType::Document));
+        assert!(prepared.video_metadata.is_none());
+    }
 
     #[test]
     fn metadata_probe_kills_a_stalled_child_within_its_own_deadline() {
