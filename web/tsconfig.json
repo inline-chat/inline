@@ -4,6 +4,7 @@
   ],
   "exclude": [
     "dist",
+    "tooling/serve.ts",
     "**/node_modules"
   ],
   "compilerOptions": {

@@ -3,30 +3,16 @@ import babel from "@rolldown/plugin-babel"
 import stylex from "@stylexjs/unplugin"
 import react, { reactCompilerPreset } from "@vitejs/plugin-react"
 import { defineConfig, type HtmlTagDescriptor, type Plugin } from "vite"
+import { contentSecurityPolicy as hostingPolicy, headersFile } from "./tooling/hosting-headers"
 import { serviceWorkerPlugin } from "./tooling/service-worker-plugin"
 
-// The production document policy. Hosting adds the header-only directives
-// (frame-ancestors, report-to); everything a meta tag can carry lives here so
-// a static build is locked down wherever it is served.
-const contentSecurityPolicy = [
-  "default-src 'self'",
-  // sqlite-wasm compiles WebAssembly; nothing else may evaluate code.
-  "script-src 'self' 'wasm-unsafe-eval'",
-  "style-src 'self'",
-  "img-src 'self' data: blob: https:",
-  "media-src 'self' blob: https:",
-  "font-src 'self'",
-  "connect-src 'self' https://api.inline.chat wss://api.inline.chat",
-  "worker-src 'self'",
-  "object-src 'none'",
-  "base-uri 'none'",
-  "form-action 'none'",
-  "require-trusted-types-for 'script'",
-  // One named policy, which only mints same-origin script URLs for the core
-  // worker and the service worker (src/sw/trusted-script-url.ts). No default
-  // policy is allowed, so nothing else can pass a string to a script sink.
-  "trusted-types inline-script-url",
-].join("; ")
+// The production document policy, from the hosting headers
+// (tooling/hosting-headers.ts). A meta tag cannot carry `frame-ancestors`;
+// the hosting header does.
+const contentSecurityPolicy = hostingPolicy()
+  .split("; ")
+  .filter((directive) => !directive.startsWith("frame-ancestors"))
+  .join("; ")
 
 const sourceDirectory = new URL("./src", import.meta.url).pathname
 const packagesDirectory = new URL("./packages", import.meta.url).pathname
@@ -60,6 +46,10 @@ function appearanceBoot(): Plugin {
 function documentPolicy(): Plugin {
   return {
     name: "inline-document-policy",
+    generateBundle() {
+      // Static hosts that read `_headers` (Cloudflare, Netlify) send the full policy, the worker's included.
+      this.emitFile({ type: "asset", fileName: "_headers", source: headersFile() })
+    },
     transformIndexHtml(_html, context): HtmlTagDescriptor[] {
       if (context.server) {
         // StyleX serves its dev stylesheet from a virtual endpoint.
