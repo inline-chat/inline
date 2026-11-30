@@ -3347,6 +3347,8 @@ actor BucketActor {
   private weak var sync: Sync?
   private let fetchLimiter: FetchLimiter
   private let sleepBeforeRetry: @Sendable (Duration) async throws -> Void
+  /// Waits out the live-gap grace; tests drive it instead of the wall clock.
+  private let sleepForLiveGapGrace: @Sendable (Duration) async throws -> Void
   private let accountMutationToken: AuthAccountMutationToken?
 
   var key: BucketKey
@@ -3417,7 +3419,8 @@ actor BucketActor {
     accountMutationToken: AuthAccountMutationToken?,
     liveGapGrace: Duration = .zero,
     prefetchesCatchUpPages: Bool = false,
-    sleepBeforeRetry: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    sleepBeforeRetry: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+    sleepForLiveGapGrace: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
   ) {
     self.liveGapGrace = liveGapGrace
     self.prefetchesCatchUpPages = prefetchesCatchUpPages
@@ -3428,6 +3431,7 @@ actor BucketActor {
     self.sync = sync
     self.fetchLimiter = fetchLimiter
     self.sleepBeforeRetry = sleepBeforeRetry
+    self.sleepForLiveGapGrace = sleepForLiveGapGrace
     self.accountMutationToken = accountMutationToken
   }
 
@@ -3700,10 +3704,11 @@ actor BucketActor {
     liveGapGraceGeneration &+= 1
     let generation = liveGapGraceGeneration
     let grace = liveGapGrace
+    let sleep = sleepForLiveGapGrace
     log.trace("waiting \(grace) for live delivery before catch-up for bucket \(key)")
     liveGapGraceTask = Task { [weak self] in
       do {
-        try await Task.sleep(for: grace)
+        try await sleep(grace)
       } catch {
         return
       }
