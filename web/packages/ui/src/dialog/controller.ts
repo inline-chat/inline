@@ -113,8 +113,12 @@ export class DialogController {
           event.preventDefault()
           if (this.#options.closeOnEscape ?? true) this.close("escape")
         }),
-        // A form with method="dialog" closes the element directly.
-        listen(dialog, "close", () => this.close("native")),
+        // A form with method="dialog" closes the element directly. The event is
+        // queued: one from our own hide (a detach and attach of the same element,
+        // as React's StrictMode does with refs) arrives after the dialog opened again.
+        listen(dialog, "close", () => {
+          if (!dialog.open) this.close("native")
+        }),
       ]
       return () => {
         disposeAll(disposers)
