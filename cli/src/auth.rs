@@ -248,22 +248,6 @@ impl AuthStore {
         self.write_secrets(&secrets)
     }
 
-    #[allow(dead_code)] // Retained for explicit credential inspection and compatibility tooling.
-    pub fn load_inline_protocol_temporary(
-        &self,
-    ) -> Result<Option<InlineProtocolAuthorization>, AuthError> {
-        let Some(secrets) = self.read_secrets_for_current_api()? else {
-            return Ok(None);
-        };
-        if secrets.logout_in_progress {
-            return Ok(None);
-        }
-        secrets
-            .inline_protocol_temporary
-            .map(TryInto::try_into)
-            .transpose()
-    }
-
     pub fn load_inline_protocol_authorizations(
         &self,
     ) -> Result<Option<(InlineProtocolAuthorization, InlineProtocolAuthorization)>, AuthError> {
