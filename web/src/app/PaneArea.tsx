@@ -7,6 +7,7 @@
  */
 
 import { useSignal } from "@inline/reactive/react"
+import { Button } from "@inline/ui/react"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
@@ -36,10 +37,23 @@ function ChatPaneView(props: PaneViewProps) {
 }
 
 function EmptyPane(props: PaneViewProps) {
+  const workspace = props.shell.session.workspace
+  const items = useSignal(props.shell.session.sidebar.items)
+  const ready = useSignal(props.shell.sidebarReady)
+  // A new account has nothing yet: say what to do first.
+  const fresh = ready && items.length === 0
   return (
     <div {...stylex.props(styles.pane)}>
       <TitleStrip leading={props.leading} />
-      <p {...stylex.props(styles.centered)}>No chat selected</p>
+      <div {...stylex.props(styles.centered, styles.column)}>
+        <p {...stylex.props(styles.text, fresh && styles.welcome)}>{fresh ? "Welcome to Inline" : "No chat selected"}</p>
+        {fresh ? <p {...stylex.props(styles.text)}>Start a thread, message someone, or bring your team into a space.</p> : null}
+        <div {...stylex.props(styles.quickActions)}>
+          <Button onClick={() => void workspace.open({ kind: "newThread" })}>New Thread</Button>
+          <Button onClick={() => props.shell.openQuickSearch()}>New Message</Button>
+          <Button onClick={() => void workspace.open({ kind: "createSpace" })}>Create or Join a Space</Button>
+        </div>
+      </div>
     </div>
   )
 }
@@ -230,6 +244,19 @@ const styles = stylex.create({
   },
   text: {
     margin: 0,
+    textAlign: "center",
+  },
+  welcome: {
+    color: color.label,
+    fontSize: font.sizeTitle2,
+    fontWeight: font.weightSemibold,
+  },
+  quickActions: {
+    display: "flex",
+    flexWrap: "wrap",
+    justifyContent: "center",
+    gap: space.sm,
+    marginBlockStart: space.md,
   },
   path: {
     fontFamily: font.familyMono,
