@@ -27,7 +27,7 @@ import { getApiBaseUrl, getServerUrl } from "@inline/config"
 import { CORE_PROTOCOL_VERSION } from "@inline/core-protocol"
 import type { UserID } from "@inline/ids"
 import { Log, LogRingBuffer } from "@inline/log"
-import { createWebPlatform } from "@inline/platform"
+import { createWebPlatform, writeClipboardText, type ClipboardDocument } from "@inline/platform"
 import { browserClock, browserScheduler, effect, signal } from "@inline/reactive"
 import { browserClock as timelineClock, browserFrames } from "@inline/timeline"
 import type { AppearanceController } from "@inline/ui/theme"
@@ -378,15 +378,15 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
       }
     },
     openExternal: (url) => void platform.links.openExternal(url),
-    copyText: async (text) => {
-      // TODO(contract): the platform has no clipboard capability yet (Electron would use its own).
-      try {
-        await navigator.clipboard.writeText(text)
-        return true
-      } catch {
-        return false
-      }
-    },
+    // The Clipboard API, or a selected textarea where it is refused (platform `writeClipboardText`, after tweb).
+    copyText: (text) =>
+      writeClipboardText(
+        {
+          ...(navigator.clipboard ? { clipboard: navigator.clipboard } : {}),
+          document: document as unknown as ClipboardDocument,
+        },
+        text,
+      ),
     parseAppLink: (href) => parseLink(href),
     safeUrl: (url) => safeLink(url, { bareDomain: true })?.href ?? null,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
