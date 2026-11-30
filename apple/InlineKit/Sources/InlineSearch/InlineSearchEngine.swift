@@ -205,15 +205,16 @@ actor InlineSearchEngine {
     messageCount: Int
   ) -> Int? {
     let user = snapshot.item.displayUserInfo?.user
+    // A chat matches on its own name: its title or the person's username, and their email only
+    // when the query has an "@". Space names, the last message and the email domain matched
+    // every coworker's DM; message search covers what was said.
     let fields = [
       InlineSearchRanker.Field(snapshot.title, weight: 5),
-      InlineSearchRanker.Field(snapshot.spaceTitle, weight: 2),
-      InlineSearchRanker.Field(snapshot.preview, weight: 1),
       InlineSearchRanker.Field(user?.username, weight: 5),
-      InlineSearchRanker.Field(user?.email, weight: 2),
+      InlineSearchRanker.Field(query.raw.contains("@") ? user?.email : nil, weight: 2),
     ]
 
-    guard let matchScore = InlineSearchRanker.score(query: query, fields: fields) else {
+    guard let matchScore = InlineSearchRanker.score(query: query, fields: fields, accepting: chatNameMatch) else {
       return nil
     }
 
@@ -221,6 +222,18 @@ actor InlineSearchEngine {
       messageCount: messageCount,
       lastDate: snapshot.sortDate
     )
+  }
+
+  /// Word-start matches always count; substrings from three characters; never fuzzy letters.
+  private static func chatNameMatch(_ tier: InlineSearchMatchTier, query: InlineSearchRanker.PreparedQuery) -> Bool {
+    switch tier {
+      case .exact, .fieldPrefix, .tokenPrefix:
+        true
+      case .substring, .compact:
+        query.compact.count >= 3
+      case .fuzzy:
+        false
+    }
   }
 
   private static func searchMessages(
