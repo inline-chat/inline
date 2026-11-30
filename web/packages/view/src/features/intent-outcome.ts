@@ -76,6 +76,8 @@ export type ActionOutcome =
       readonly sessions?: IntentResult["sessions"]
       /** A `botCommands`'s commands. */
       readonly commands?: IntentResult["commands"]
+      /** An `unreadActivity`'s message IDs, oldest first. */
+      readonly messageIds?: IntentResult["messageIds"]
     }
   | ActionRejection
   | ActionUncertain
@@ -170,6 +172,7 @@ export const actionOutcomeOf = (result: IntentResult, what: string): ActionOutco
         ...(result.link ? { link: result.link } : {}),
         ...(result.sessions ? { sessions: result.sessions } : {}),
         ...(result.commands ? { commands: result.commands } : {}),
+        ...(result.messageIds ? { messageIds: result.messageIds } : {}),
       }
     case "rejected":
       return rejection(result.tx, what, result.reason ?? "server", result.message)

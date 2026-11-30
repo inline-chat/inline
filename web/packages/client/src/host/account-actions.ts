@@ -20,7 +20,17 @@ import {
   type RpcResult,
 } from "@inline-chat/protocol/core"
 import type { BotCommandInfo, DeviceSession, Intent, IntentResult, TxId } from "@inline/core-protocol"
-import { chatId as toChatId, protocolId, spaceId as toSpaceId, userId as toUserId, type ChatID, type SpaceID, type UserID } from "@inline/ids"
+import {
+  chatId as toChatId,
+  messageId as toMessageId,
+  protocolId,
+  spaceId as toSpaceId,
+  userId as toUserId,
+  type ChatID,
+  type MessageID,
+  type SpaceID,
+  type UserID,
+} from "@inline/ids"
 import type { Db } from "../database"
 import { DbObjectKind } from "../database/models"
 import { DbQueryPlanType } from "../database/types"
@@ -62,6 +72,8 @@ export type AccountActionIntent = Extract<
       | "deleteChat"
       | "forwardMessages"
       | "pinMessage"
+      | "unreadActivity"
+      | "readActivity"
   }
 >
 
@@ -84,6 +96,8 @@ export const ACCOUNT_ACTION_INTENTS = new Set<Intent["kind"]>([
   "deleteChat",
   "forwardMessages",
   "pinMessage",
+  "unreadActivity",
+  "readActivity",
 ])
 
 export type AccountActionsAccount = {
@@ -280,6 +294,15 @@ const valid = (intent: AccountActionIntent): boolean => {
       )
     case "pinMessage":
       return isPositiveId(intent.chatId) && isPositiveId(intent.messageId)
+    case "unreadActivity":
+      return isPositiveId(intent.chatId)
+    case "readActivity":
+      return (
+        isPositiveId(intent.chatId) &&
+        (intent.messageIds ?? []).length <= 500 &&
+        (intent.messageIds ?? []).every(isPositiveId) &&
+        ((intent.messageIds ?? []).length > 0 || intent.allMentions === true || intent.allReactions === true)
+      )
   }
 }
 
@@ -691,6 +714,39 @@ const perform = async (
           peerId: inputPeerForChat(db, intent.chatId),
           messageId: intent.messageId,
           unpin: intent.unpin === true,
+        }),
+      )
+      return confirmed()
+    }
+
+    case "unreadActivity": {
+      let messageIds: MessageID[] = []
+      await realtime.execute(
+        new RpcQueryTransaction(
+          Method.GET_UNREAD_ACTIVITY,
+          {
+            oneofKind: "getUnreadActivity",
+            getUnreadActivity: { peerId: inputPeerForChat(db, intent.chatId), reactions: intent.reactions === true, limit: 100 },
+          },
+          (result) => {
+            if (result?.oneofKind !== "getUnreadActivity") throw new Error("invalid")
+            messageIds = result.getUnreadActivity.messageIds.map((id) => toMessageId(id))
+          },
+        ),
+      )
+      return confirmed({ messageIds })
+    }
+
+    case "readActivity": {
+      await realtime.execute(
+        new RpcActionTransaction(Method.READ_ACTIVITY, {
+          oneofKind: "readActivity",
+          readActivity: {
+            peerId: inputPeerForChat(db, intent.chatId),
+            messageIds: (intent.messageIds ?? []).map((id) => BigInt(id)),
+            allMentions: intent.allMentions === true,
+            allReactions: intent.allReactions === true,
+          },
         }),
       )
       return confirmed()

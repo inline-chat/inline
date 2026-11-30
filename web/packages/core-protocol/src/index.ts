@@ -654,6 +654,10 @@ export type Intent =
   | { kind: "forwardMessages"; chatId: ChatID; messageIds: MessageID[]; toChatId: ChatID }
   /** Pin or unpin a message for everyone in the chat. */
   | { kind: "pinMessage"; chatId: ChatID; messageId: MessageID; unpin?: boolean }
+  /** The chat's unread mentions (and replies), or the viewer's messages with unseen reactions, oldest first. Online. */
+  | { kind: "unreadActivity"; chatId: ChatID; reactions?: boolean }
+  /** Mark mentions and reactions seen: these messages, or every one of a kind. Online; the server's update brings the counts. */
+  | { kind: "readActivity"; chatId: ChatID; messageIds?: MessageID[]; allMentions?: boolean; allReactions?: boolean }
   /** Merge into the account's settings. Durable; `UPDATE_USER_SETTINGS`. */
   | { kind: "updateUserSettings"; patch: UserSettingsPatch }
   /** A chat's notification mode; `default` follows the account's. Durable. */
@@ -827,6 +831,8 @@ export type IntentResult = {
   sessions?: DeviceSession[]
   /** For a `confirmed` `botCommands`. */
   commands?: BotCommandInfo[]
+  /** For a `confirmed` `unreadActivity`: message IDs, oldest first. */
+  messageIds?: MessageID[]
   /** For a `rejected` account action: a short reason a person can read, when the server gave a known one. */
   message?: string
 }
