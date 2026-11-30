@@ -74,6 +74,8 @@ export type ActionOutcome =
       readonly link?: string
       /** A `listSessions`'s devices. */
       readonly sessions?: IntentResult["sessions"]
+      /** A `botCommands`'s commands. */
+      readonly commands?: IntentResult["commands"]
     }
   | ActionRejection
   | ActionUncertain
@@ -167,6 +169,7 @@ export const actionOutcomeOf = (result: IntentResult, what: string): ActionOutco
         ...(result.created ? { created: result.created } : {}),
         ...(result.link ? { link: result.link } : {}),
         ...(result.sessions ? { sessions: result.sessions } : {}),
+        ...(result.commands ? { commands: result.commands } : {}),
       }
     case "rejected":
       return rejection(result.tx, what, result.reason ?? "server", result.message)

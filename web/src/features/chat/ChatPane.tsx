@@ -46,6 +46,7 @@ import { ComposerEmojiSlot } from "./composer-emoji"
 import { ChatContent } from "./chat-content"
 import { ChatFind } from "./chat-find"
 import { ChatMentions } from "./chat-mentions"
+import { ChatCommands } from "./chat-commands"
 import { ChatPaneModel, paneDestination, type OpenChat } from "./chat-pane-model"
 import { ChatHeader } from "./ChatHeader"
 import { createRenderItem } from "./ChatMessages"
@@ -192,9 +193,10 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
     [chat],
   )
   const attachments = useModel(() => shell.attachments?.forChat(chat.chatId), [chat])
-  const composer = useModel(
-    () =>
-      createChatComposer({
+  const commands = useModel(() => new ChatCommands(session, chat.chatId), [chat])
+  const composer = useModel(() => {
+    const listed = combinedSuggest(mentions.suggest, shell.emoji)
+    return createChatComposer({
         chat,
         paneId,
         safeUrl: services.safeUrl,
@@ -204,14 +206,13 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         sendKey: services.preferences.sendKey,
         actions: shell.messageActions,
         peekRow: (key) => session.client.store.peekRow(key),
-        // One `suggest` for both lists: `@` people and `:` emoji.
-        suggest: combinedSuggest(mentions.suggest, shell.emoji),
+        // One `suggest` for every list: `@` people, `:` emoji and `/` bot commands.
+        suggest: (trigger) => (trigger.kind === "command" ? commands.suggest(trigger) : listed(trigger)),
         onAccepted: (request) => void mentions.afterSend(request.entities),
         reporter: createComposeReporter({ chatId: chat.chatId, clock: browserClock(), client: session.client }),
         ...(attachments && shell.attachments ? { attachments: { model: attachments, session: shell.attachments } } : {}),
-      }),
-    [chat, surface, mentions, attachments],
-  )
+      })
+  }, [chat, surface, mentions, attachments, commands])
   // The emoji button beside send: a stand-in of the same size until the pickers' code is here.
   const emojiSlot = useModel(() => {
     const emoji = shell.emoji

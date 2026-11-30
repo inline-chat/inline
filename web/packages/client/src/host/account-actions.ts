@@ -19,8 +19,8 @@ import {
   type RpcCall,
   type RpcResult,
 } from "@inline-chat/protocol/core"
-import type { DeviceSession, Intent, IntentResult, TxId } from "@inline/core-protocol"
-import { chatId as toChatId, protocolId, spaceId as toSpaceId, type ChatID, type SpaceID, type UserID } from "@inline/ids"
+import type { BotCommandInfo, DeviceSession, Intent, IntentResult, TxId } from "@inline/core-protocol"
+import { chatId as toChatId, protocolId, spaceId as toSpaceId, userId as toUserId, type ChatID, type SpaceID, type UserID } from "@inline/ids"
 import type { Db } from "../database"
 import { DbObjectKind } from "../database/models"
 import { DbQueryPlanType } from "../database/types"
@@ -50,6 +50,7 @@ export type AccountActionIntent = Extract<
       | "updateProfile"
       | "setProfilePhoto"
       | "listSessions"
+      | "botCommands"
       | "revokeSession"
       | "createSpace"
       | "joinSpaceByInvite"
@@ -71,6 +72,7 @@ export const ACCOUNT_ACTION_INTENTS = new Set<Intent["kind"]>([
   "updateProfile",
   "setProfilePhoto",
   "listSessions",
+  "botCommands",
   "revokeSession",
   "createSpace",
   "joinSpaceByInvite",
@@ -229,6 +231,8 @@ const valid = (intent: AccountActionIntent): boolean => {
       )
     case "listSessions":
       return true
+    case "botCommands":
+      return isPositiveId(intent.chatId)
     case "revokeSession":
       return typeof intent.sessionId === "string" && /^[1-9]\d{0,18}$/.test(intent.sessionId)
     case "setProfilePhoto":
@@ -425,6 +429,35 @@ const perform = async (
         }),
       )
       return confirmed({ sessions })
+    }
+
+    case "botCommands": {
+      let commands: BotCommandInfo[] = []
+      await realtime.execute(
+        new RpcQueryTransaction(
+          Method.GET_PEER_BOT_COMMANDS,
+          { oneofKind: "getPeerBotCommands", getPeerBotCommands: { peerId: inputPeerForChat(db, intent.chatId) } },
+          (result) => {
+            if (result?.oneofKind !== "getPeerBotCommands") throw new Error("invalid")
+            commands = result.getPeerBotCommands.bots.flatMap((entry) => {
+              const bot = entry.bot
+              if (!bot) return []
+              const botName = [bot.firstName, bot.lastName].filter(Boolean).join(" ") || bot.username || "Bot"
+              return [...entry.commands]
+                .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
+                .map((command) => ({
+                  command: command.command,
+                  description: command.description,
+                  ...(command.argsHint ? { argsHint: command.argsHint } : {}),
+                  botUserId: toUserId(bot.id),
+                  botName,
+                  ...(bot.username ? { botUsername: bot.username } : {}),
+                }))
+            })
+          },
+        ),
+      )
+      return confirmed({ commands })
     }
 
     case "revokeSession": {

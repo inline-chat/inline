@@ -621,6 +621,8 @@ export type Intent =
   | { kind: "openDirectChat"; userId: UserID }
   /** A reply thread on a message; `created.chatId` (an existing one is returned). */
   | { kind: "createReplyThread"; chatId: ChatID; messageId: MessageID; title?: string }
+  /** The bot commands available in a chat (`GET_PEER_BOT_COMMANDS`); `commands`. */
+  | { kind: "botCommands"; chatId: ChatID }
   /** The account's signed-in devices; `sessions`. */
   | { kind: "listSessions" }
   /** Sign another device out (`REVOKE_SESSION`). */
@@ -784,6 +786,16 @@ export type IntentRejection =
    */
   | "offline"
 
+/** A bot's slash command in a chat (`botCommands`). */
+export type BotCommandInfo = {
+  command: string
+  description: string
+  argsHint?: string
+  botUserId: UserID
+  botName: string
+  botUsername?: string
+}
+
 /** A signed-in device of the account (`listSessions`). */
 export type DeviceSession = {
   id: string
@@ -813,6 +825,8 @@ export type IntentResult = {
   link?: string
   /** For a `confirmed` `listSessions`. */
   sessions?: DeviceSession[]
+  /** For a `confirmed` `botCommands`. */
+  commands?: BotCommandInfo[]
   /** For a `rejected` account action: a short reason a person can read, when the server gave a known one. */
   message?: string
 }
