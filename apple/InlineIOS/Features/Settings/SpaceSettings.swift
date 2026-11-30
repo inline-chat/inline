@@ -8,7 +8,7 @@ import SwiftUI
 struct SpaceSettingsView: View {
   let spaceId: Int64
   let usesRouterNavigation: Bool
-  @EnvironmentObject private var navigation: Navigation
+  @Environment(Router.self) private var router
   @EnvironmentObject private var data: DataManager
   @EnvironmentStateObject private var viewModel: FullSpaceViewModel
   @StateObject private var urlPreviewExclusions: SpaceUrlPreviewExclusionsViewModel
@@ -153,9 +153,9 @@ struct SpaceSettingsView: View {
           } else {
             try await data.leaveSpace(spaceId: spaceId)
           }
-          navigation.pop()
-
-          TabsManager.shared.setSelectedTab(.chats)
+          // The space and its screens are gone: return to the tab's root, which drops the
+          // space from its picker on its own.
+          router.popToRoot()
         } catch {
           Log.shared.error("Failed to \(isCreator ? "delete" : "leave") space", error: error)
         }
