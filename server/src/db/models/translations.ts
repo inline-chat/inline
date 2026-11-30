@@ -13,7 +13,10 @@ export const TranslationModel = {
 export type InputTranslation = Omit<ProcessedMessageTranslation, "id">
 export type InsertTranslationsResult = {
   persistedTranslations: InputTranslation[]
+  /** For messages that no longer exist. */
   skippedTranslations: InputTranslation[]
+  /** Refused because a translation of a newer message revision is already stored. */
+  staleTranslations: InputTranslation[]
 }
 
 /**
@@ -24,6 +27,7 @@ async function insertTranslations(inputTranslations: InputTranslation[]): Promis
     return {
       persistedTranslations: [],
       skippedTranslations: [],
+      staleTranslations: [],
     }
   }
 
@@ -65,9 +69,6 @@ async function insertTranslations(inputTranslations: InputTranslation[]): Promis
 
     const existingMessageKeys = new Set(existingMessages.map((message) => `${message.chatId}:${message.messageId}`))
 
-    const persistedTranslations = inputTranslations.filter((translation) =>
-      existingMessageKeys.has(`${translation.chatId}:${translation.messageId}`),
-    )
     const skippedTranslations = inputTranslations.filter(
       (translation) => !existingMessageKeys.has(`${translation.chatId}:${translation.messageId}`),
     )
@@ -76,8 +77,11 @@ async function insertTranslations(inputTranslations: InputTranslation[]): Promis
       existingMessageKeys.has(`${translation.chatId}:${translation.messageId}`),
     )
 
+    // Only rows the upsert actually wrote: a late job for an older message revision is refused
+    // by the guard below and must not be reported (and returned to the client) as saved.
+    let written: { chatId: number; messageId: number; language: string }[] = []
     if (dbTranslationsToPersist.length > 0) {
-      await tx
+      written = await tx
         .insert(translations)
         .values(dbTranslationsToPersist)
         .onConflictDoUpdate({
@@ -95,11 +99,22 @@ async function insertTranslations(inputTranslations: InputTranslation[]): Promis
             entities: sql.raw(`excluded.${translations.entities.name}`),
           },
         })
+        .returning({ chatId: translations.chatId, messageId: translations.messageId, language: translations.language })
     }
+    const writtenKeys = new Set(written.map((row) => `${row.chatId}:${row.messageId}:${row.language}`))
+    const persistedTranslations = inputTranslations.filter((translation) =>
+      writtenKeys.has(`${translation.chatId}:${translation.messageId}:${translation.language}`),
+    )
+    const staleTranslations = inputTranslations.filter(
+      (translation) =>
+        existingMessageKeys.has(`${translation.chatId}:${translation.messageId}`) &&
+        !writtenKeys.has(`${translation.chatId}:${translation.messageId}:${translation.language}`),
+    )
 
     return {
       persistedTranslations,
       skippedTranslations,
+      staleTranslations,
     }
   })
 }
