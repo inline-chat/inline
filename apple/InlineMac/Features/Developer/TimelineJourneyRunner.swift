@@ -69,6 +69,7 @@ enum TimelineJourneyRunner {
     Scenario(name: "delete", run: runDelete),
     Scenario(name: "send", run: runSend),
     Scenario(name: "send-anim", run: runSendAnim),
+    Scenario(name: "send-photo", run: runSendPhoto),
     Scenario(name: "arrive", run: runArrive),
     Scenario(name: "resize", run: runResize),
     Scenario(name: "composer", run: runComposer),
@@ -1273,6 +1274,42 @@ enum TimelineJourneyRunner {
     (layer.presentation() ?? layer).render(in: context)
     guard let image = context.makeImage() else { return }
     try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: url)
+  }
+
+  /// A photo pasted into the composer and sent, as the reader sends one: its pending message shows in the list
+  /// (`photoShown`), with the photo on it (`photoOnMessage`). The upload fails here (no server); the pending message
+  /// is what this checks.
+  static func runSendPhoto(_ j: Journey) async {
+    await j.show(sendChat)
+    guard let list = j.list() else { return j.fail("no timeline list") }
+    await j.untilRest(list)
+    guard let glass = Journey.largestVisible(GlassComposeAppKit.self, in: j.window.contentView) else {
+      return j.fail("no composer")
+    }
+    let image = NSImage(size: NSSize(width: 800, height: 600), flipped: false) { rect in
+      NSColor.systemTeal.setFill()
+      rect.fill()
+      NSColor.white.setFill()
+      NSBezierPath(ovalIn: rect.insetBy(dx: 250, dy: 150)).fill()
+      return true
+    }
+    let before = try? PerfHarnessFixture.newestMessage(peer: sendChat)
+    glass.handleImageDropOrPaste(image, nil)
+    // The attachment is prepared off the main thread.
+    await Journey.sleep(ms: 2000)
+    let t0 = Journey.now()
+    glass.send()
+    var sent: PerfHarnessFixture.MessageRef?
+    _ = await j.until(3000) {
+      sent = try? PerfHarnessFixture.newestMessage(peer: sendChat)
+      guard let sent, sent != before else { return false }
+      return list.view(for: .message(id: sent.globalId)) != nil
+    }
+    j.result["shownMs"] = sent.map { _ in Journey.round(Journey.now() - t0) } ?? -1
+    j.result["photoShown"] = sent.map { $0 != before && list.view(for: .message(id: $0.globalId)) != nil } ?? false
+    j.result["photoOnMessage"] = sent?.photoId != nil
+    await Journey.sleep(ms: 800)
+    await j.capture("sent")
   }
 
   static func runSendAnimCases(
