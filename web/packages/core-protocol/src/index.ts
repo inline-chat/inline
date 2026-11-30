@@ -648,6 +648,10 @@ export type Intent =
   | { kind: "inviteToSpace"; spaceId: SpaceID; email?: string; userId?: UserID; role?: "member" | "admin" }
   /** Leave a space. */
   | { kind: "leaveSpace"; spaceId: SpaceID }
+  /** A space member's role (Mac Member Management): admin, member, or guest (a member without the space's public threads). Admins and the owner. Online. */
+  | { kind: "setMemberRole"; spaceId: SpaceID; userId: UserID; role: "admin" | "member" | "guest" }
+  /** Remove a member from a space; `block` also keeps them from coming back through a link. Online. */
+  | { kind: "removeMember"; spaceId: SpaceID; userId: UserID; block?: boolean }
   /** Rename a thread or change its emoji. */
   | { kind: "updateChatInfo"; chatId: ChatID; title?: string; emoji?: string }
   /** Delete a thread for everyone (space admins and creators). */

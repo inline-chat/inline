@@ -6,11 +6,12 @@
  */
 
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
-import { rowKey, type ChatRow } from "@inline/core-protocol"
+import { rowKey, type ChatRow, type MemberRow } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { useModel, useSignal } from "@inline/reactive/react"
 import { pickFiles, type PickFilesDocument } from "@inline/platform"
-import { Avatar, Button, TextField } from "@inline/ui/react"
+import { LazyContextMenu } from "@inline/ui"
+import { Avatar, Button, IconButton, LazyMenuContent, TextField } from "@inline/ui/react"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -241,6 +242,76 @@ export function JoinPublicSpacePane(props: Common & { handle: string }) {
 // ---------------------------------------------------------------------------
 // A space: invite link and invitations by email
 
+/** "Owner", "Admin", "Guest" (a member without the space's public threads), or nothing for a member. */
+const roleLabel = (member: MemberRow): string =>
+  member.role === "owner" ? "Owner" : member.role === "admin" ? "Admin" : member.canAccessPublicChats === false ? "Guest" : ""
+
+const roleOf = (member: MemberRow): "admin" | "member" | "guest" =>
+  member.role === "admin" ? "admin" : member.canAccessPublicChats === false ? "guest" : "member"
+
+/** A member's actions for admins and the owner (Mac Member Management): role, Remove, Block and Remove. */
+function MemberMenu(props: {
+  member: MemberRow
+  name: string
+  disabled: boolean
+  setRole: (role: "admin" | "member" | "guest") => void
+  remove: (block: boolean) => void
+}) {
+  const menu = useModel(
+    () =>
+      new LazyContextMenu({
+        label: `${props.name} actions`,
+        items: () => {
+          const current = roleOf(props.member)
+          const role = (value: "admin" | "member" | "guest", label: string) => ({
+            type: "radio" as const,
+            id: value,
+            label,
+            checked: current === value,
+            onSelect: () => {
+              if (current !== value) props.setRole(value)
+            },
+          })
+          return [
+            role("admin", "Admin"),
+            role("member", "Member"),
+            role("guest", "Guest"),
+            { type: "separator" as const, id: "danger" },
+            { type: "item" as const, id: "remove", label: "Remove from Space…", destructive: true, onSelect: () => props.remove(false) },
+            { type: "item" as const, id: "block", label: "Block and Remove…", destructive: true, onSelect: () => props.remove(true) },
+          ]
+        },
+      }),
+    [props.member, props.name],
+  )
+  return (
+    <>
+      <IconButton
+        label={`Actions for ${props.name}`}
+        icon={<MoreIcon />}
+        size="small"
+        disabled={props.disabled}
+        aria-haspopup="menu"
+        onClick={(event) => {
+          const rect = event.currentTarget.getBoundingClientRect()
+          menu.openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0, returnFocus: event.currentTarget })
+        }}
+      />
+      <LazyMenuContent menu={menu} />
+    </>
+  )
+}
+
+function MoreIcon() {
+  return (
+    <svg width={14} height={14} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false">
+      <circle cx="3.5" cy="8" r="1.4" />
+      <circle cx="8" cy="8" r="1.4" />
+      <circle cx="12.5" cy="8" r="1.4" />
+    </svg>
+  )
+}
+
 export function SpacePane(props: Common & { spaceId: SpaceID }) {
   const model = useModel(() => new SpaceInvites(props.session, props.spaceId), [props.session, props.spaceId])
   const row = useSignal(model.space)
@@ -254,6 +325,12 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
   // View-local: Leave asks once.
   const [confirmLeave, setConfirmLeave] = useState(false)
   const isOwner = members.some(({ member }) => member.userId === props.session.userId && member.role === "owner")
+  const canManage = members.some(
+    ({ member }) => member.userId === props.session.userId && (member.role === "owner" || member.role === "admin"),
+  )
+  const managing = useSignal(model.memberForm.busy)
+  // View-local: a removal waiting for its confirmation.
+  const [removing, setRemoving] = useState<{ userId: UserID; name: string; block: boolean } | undefined>(undefined)
   const leave = async () => {
     if (!confirmLeave) {
       setConfirmLeave(true)
@@ -332,7 +409,7 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
             {members.map(({ member, user }) => {
               const name = user ? userDisplayName(user) : "Member"
               return (
-                <li key={member.id}>
+                <li key={member.id} {...stylex.props(styles.memberItem)}>
                   <button
                     type="button"
                     onClick={() => props.session.workspace.open({ kind: "user", userId: member.userId })}
@@ -342,14 +419,48 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
                     <span dir="auto" {...stylex.props(styles.memberName)}>
                       {name}
                     </span>
-                    {member.role && member.role !== "member" ? (
-                      <span {...stylex.props(styles.description)}>{member.role === "owner" ? "Owner" : "Admin"}</span>
-                    ) : null}
+                    <span {...stylex.props(styles.description)}>{roleLabel(member)}</span>
                   </button>
+                  {canManage && member.userId !== props.session.userId && member.role !== "owner" ? (
+                    <MemberMenu
+                      member={member}
+                      name={name}
+                      disabled={managing}
+                      setRole={(role) =>
+                        void model.memberForm.run({ kind: "setMemberRole", spaceId: props.spaceId, userId: member.userId, role }, "change their role")
+                      }
+                      remove={(block) => setRemoving({ userId: member.userId, name, block })}
+                    />
+                  ) : null}
                 </li>
               )
             })}
           </ul>
+          <ErrorText form={model.memberForm} />
+          {removing ? (
+            <div role="alertdialog" aria-label="Remove member" {...stylex.props(styles.actions, styles.start)}>
+              <p dir="auto" {...stylex.props(styles.description)}>
+                {removing.block
+                  ? `Remove ${removing.name} and keep them from joining again through a link?`
+                  : `Remove ${removing.name} from this space? They lose its threads.`}
+              </p>
+              <Button
+                variant="destructive"
+                disabled={managing}
+                onClick={() => {
+                  const target = removing
+                  setRemoving(undefined)
+                  void model.memberForm.run(
+                    { kind: "removeMember", spaceId: props.spaceId, userId: target.userId, ...(target.block ? { block: true } : {}) },
+                    "remove them",
+                  )
+                }}
+              >
+                {removing.block ? "Block and Remove" : "Remove"}
+              </Button>
+              <Button onClick={() => setRemoving(undefined)}>Cancel</Button>
+            </div>
+          ) : null}
         </section>
       ) : null}
       {members.length > 0 && !isOwner ? (
@@ -668,11 +779,13 @@ const styles = stylex.create({
   },
   deviceRow: { display: "flex", alignItems: "center", gap: space.sm, paddingBlock: space.xs },
   memberList: { listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" },
+  memberItem: { display: "flex", alignItems: "center", gap: space.xs },
   memberRow: {
     display: "flex",
     alignItems: "center",
     gap: space.sm,
-    inlineSize: "100%",
+    flexGrow: 1,
+    minInlineSize: 0,
     paddingBlock: space.xs,
     paddingInline: space.xs,
     borderWidth: 0,

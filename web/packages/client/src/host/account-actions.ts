@@ -74,6 +74,8 @@ export type AccountActionIntent = Extract<
       | "pinMessage"
       | "unreadActivity"
       | "readActivity"
+      | "setMemberRole"
+      | "removeMember"
   }
 >
 
@@ -98,6 +100,8 @@ export const ACCOUNT_ACTION_INTENTS = new Set<Intent["kind"]>([
   "pinMessage",
   "unreadActivity",
   "readActivity",
+  "setMemberRole",
+  "removeMember",
 ])
 
 export type AccountActionsAccount = {
@@ -294,6 +298,10 @@ const valid = (intent: AccountActionIntent): boolean => {
       )
     case "pinMessage":
       return isPositiveId(intent.chatId) && isPositiveId(intent.messageId)
+    case "setMemberRole":
+      return isPositiveId(intent.spaceId) && isPositiveId(intent.userId) && ["admin", "member", "guest"].includes(intent.role)
+    case "removeMember":
+      return isPositiveId(intent.spaceId) && isPositiveId(intent.userId)
     case "unreadActivity":
       return isPositiveId(intent.chatId)
     case "readActivity":
@@ -634,6 +642,47 @@ const perform = async (
         ),
       )
       return confirmed(chatId !== undefined ? { created: { chatId } } : {})
+    }
+
+    case "setMemberRole": {
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.UPDATE_MEMBER_ACCESS,
+          {
+            oneofKind: "updateMemberAccess",
+            updateMemberAccess: {
+              spaceId: protocolId(intent.spaceId),
+              userId: protocolId(intent.userId),
+              role: {
+                role:
+                  intent.role === "admin"
+                    ? { oneofKind: "admin", admin: {} }
+                    : { oneofKind: "member", member: { canAccessPublicChats: intent.role === "member" } },
+              },
+            },
+          },
+          (result, writer) => {
+            if (result?.oneofKind === "updateMemberAccess") applyUpdates(writer, result.updateMemberAccess.updates)
+          },
+        ),
+      )
+      return confirmed()
+    }
+
+    case "removeMember": {
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.DELETE_MEMBER,
+          {
+            oneofKind: "deleteMember",
+            deleteMember: { spaceId: protocolId(intent.spaceId), userId: protocolId(intent.userId), blockJoin: intent.block === true },
+          },
+          (result, writer) => {
+            if (result?.oneofKind === "deleteMember") applyUpdates(writer, result.deleteMember.updates)
+          },
+        ),
+      )
+      return confirmed()
     }
 
     case "leaveSpace": {

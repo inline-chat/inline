@@ -131,6 +131,8 @@ export class SpaceInvites {
   readonly invited = signal<readonly string[]>([])
   /** The space's members with their user rows, as the core lists them (owner and admins first). */
   readonly members: ReadSignal<readonly { member: MemberRow; user: UserRow | undefined }[]>
+  /** Role changes and removals (admins and the owner). */
+  readonly memberForm: ActionForm
   readonly #unsubscribe: () => void
 
   constructor(
@@ -140,6 +142,7 @@ export class SpaceInvites {
     this.form = new ActionForm(session)
     this.emailForm = new ActionForm(session)
     this.leaveForm = new ActionForm(session)
+    this.memberForm = new ActionForm(session)
     const handle = session.client.subscribe({ kind: "spaces" })
     const roster = session.client.subscribe({ kind: "spaceMembers", spaceId })
     this.#unsubscribe = () => {
@@ -193,6 +196,7 @@ export class SpaceInvites {
     this.form.dispose()
     this.emailForm.dispose()
     this.leaveForm.dispose()
+    this.memberForm.dispose()
     this.#unsubscribe()
   }
 }
