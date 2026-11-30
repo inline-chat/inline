@@ -4,6 +4,7 @@ import { decrypt } from "@in/server/modules/encryption/encryption"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import type { InputTranslation } from "@in/server/db/models/translations"
 import { Encryption2 } from "@in/server/modules/encryption/encryption2"
+import { displayMessageText } from "@in/server/modules/message/displayText"
 
 export const encodeTranslation = ({ translation }: { translation: DbTranslation }): MessageTranslation => {
   // Decrypt translation
@@ -23,7 +24,7 @@ export const encodeTranslation = ({ translation }: { translation: DbTranslation 
   let translationProto: MessageTranslation = {
     messageId: BigInt(translation.messageId),
     language: translation.language,
-    translation: translationText ?? "",
+    translation: displayMessageText(translationText ?? ""),
     date: encodeDateStrict(translation.date),
     msgRev: BigInt(translation.msgRev),
     entities,
@@ -40,7 +41,7 @@ export const encodeUnencryptedTranslation = ({
   return {
     messageId: BigInt(translation.messageId),
     language: translation.language,
-    translation: translation.translation ?? "",
+    translation: displayMessageText(translation.translation ?? ""),
     date: encodeDateStrict(translation.date),
     msgRev: BigInt(translation.msgRev),
     entities: translation.entities ?? { entities: [] },

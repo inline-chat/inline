@@ -153,6 +153,36 @@ describe("translateMessages authorization", () => {
     expect(result.translations).toHaveLength(MAX_TRANSLATE_MESSAGE_IDS)
   })
 
+  test("sends NUL to the provider as U+FFFD in translated and context messages", async () => {
+    const userA = await testUtils.createUser(nextEmail("nul-a"))
+    const userB = await testUtils.createUser(nextEmail("nul-b"))
+    const chat = await testUtils.createPrivateChat(userA, userB)
+    if (!chat) throw new Error("Failed to create DM")
+    await db.insert(messages).values(
+      ["earlier\0 context", "bonjour\0 tout\0"].map((text, index) => {
+        const encrypted = encryptMessage(text)
+        return {
+          chatId: chat.id,
+          fromId: userB.id,
+          messageId: index + 1,
+          textEncrypted: encrypted.encrypted,
+          textIv: encrypted.iv,
+          textTag: encrypted.authTag,
+        }
+      }),
+    )
+    provider.mockImplementation(translateChunk)
+
+    await translateMessages(
+      { peerId: chatPeer(chat.id), messageIds: [2], language: "en" },
+      { currentUserId: userA.id, currentSessionId: 1 },
+    )
+
+    const [input] = (provider.mock.calls as [TranslationCallInput][])[0]!
+    expect(input.messages.map((message) => message.text)).toEqual(["bonjour\uFFFD tout\uFFFD"])
+    expect(input.contextMessages?.map((message) => message.text)).toEqual(["earlier\uFFFD context"])
+  })
+
   test("rate-limits provider calls per user", async () => {
     const { chat, ids, context } = await dmWithMessages("rate", MAX_TRANSLATE_MESSAGE_IDS)
     // An empty reply saves nothing, so every request goes back to the provider.
