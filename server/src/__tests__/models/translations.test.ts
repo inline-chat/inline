@@ -109,4 +109,30 @@ describe("TranslationModel.insertTranslations", () => {
 
     expect(storedTranslation?.entities).toBeNull()
   })
+
+  test("a late translation of an older revision is refused and not reported as saved", async () => {
+    const user = await testUtils.createUser("stale-translation@test.com")
+    const chat = await testUtils.createTestChat()
+    await testUtils.createTestMessage({ messageId: 1, chatId: chat.id, fromId: user.id, text: "edited" })
+    const translation = (msgRev: number, text: string): InputTranslation => ({
+      chatId: chat.id, messageId: 1, translation: text, entities: null, language: "es", date: new Date(), msgRev,
+    })
+
+    // The edit's translation (rev 1) lands first; the original's (rev 0) job finishes later.
+    const newer = await TranslationModel.insertTranslations([translation(1, "editado")])
+    expect(newer.persistedTranslations).toHaveLength(1)
+    const late = await TranslationModel.insertTranslations([translation(0, "original")])
+
+    expect(late.persistedTranslations).toHaveLength(0)
+    expect(late.staleTranslations.map((t) => t.msgRev)).toEqual([0])
+    expect(late.skippedTranslations).toHaveLength(0)
+    const [stored] = await db.select().from(schema.translations).where(eq(schema.translations.chatId, chat.id))
+    expect(stored!.msgRev).toBe(1)
+    expect(decrypt({ encrypted: stored!.translation!, iv: stored!.translationIv!, authTag: stored!.translationTag! }))
+      .toBe("editado")
+
+    // The same revision again still writes (a retry of the current job).
+    const retry = await TranslationModel.insertTranslations([translation(1, "editado otra vez")])
+    expect(retry.persistedTranslations).toHaveLength(1)
+  })
 })

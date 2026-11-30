@@ -202,9 +202,11 @@ export async function translateMessages(
     // Insert translations
     let persistedTranslations: typeof messageTranslations = []
     let skippedTranslations: typeof messageTranslations = []
+    let staleTranslations: typeof messageTranslations = []
 
     try {
-      ;({ persistedTranslations, skippedTranslations } = await TranslationModel.insertTranslations(messageTranslations))
+      ;({ persistedTranslations, skippedTranslations, staleTranslations } =
+        await TranslationModel.insertTranslations(messageTranslations))
     } catch (error) {
       log.error("Failed to insert translations", {
         error,
@@ -219,6 +221,11 @@ export async function translateMessages(
         skippedMessageIds: skippedTranslations.map((translation) => translation.messageId),
         persistedCount: persistedTranslations.length,
       })
+    }
+
+    if (staleTranslations.length > 0) {
+      // A newer revision's translation is stored; this job's output is left out of the response.
+      log.info("Dropped translations of older message revisions", { staleCount: staleTranslations.length })
     }
 
     // Combine new and existing translations
