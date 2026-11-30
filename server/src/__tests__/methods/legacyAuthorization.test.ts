@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { handler as addMember } from "@in/server/methods/addMember"
 import { handler as addReaction } from "@in/server/methods/addReaction"
 import { handler as createThread } from "@in/server/methods/createThread"
@@ -12,6 +12,7 @@ import type { HandlerContext } from "@in/server/controllers/helpers"
 import { and, asc, eq } from "drizzle-orm"
 import { UpdateBucket } from "@in/server/db/schema/updates"
 import { UpdatesModel } from "@in/server/db/models/updates"
+import { Updates } from "@in/server/modules/updates/updates"
 
 const makeContext = (userId: number): HandlerContext => ({
   currentUserId: userId,
@@ -111,5 +112,33 @@ describe("legacy method authorization", () => {
     await expect(
       deleteMessage({ chatId: chat.id, messageId: msg.messageId, peerThreadId: chat.id }, makeContext(viewer.id)),
     ).rejects.toMatchObject({ type: "PEER_INVALID" })
+  })
+
+  test("the legacy add reaction route validates the emoji and sends the reaction update", async () => {
+    const owner = await testUtils.createUser("legacy-reaction-owner@example.com")
+    const chat = await testUtils.createChat(null, "Legacy reactions", "thread", false, owner.id)
+    if (!chat) throw new Error("chat not created")
+    await testUtils.addParticipant(chat.id, owner.id)
+    const msg = await testUtils.createTestMessage({ messageId: 1, chatId: chat.id, fromId: owner.id, text: "hi" })
+
+    await expect(
+      addReaction({ chatId: chat.id, messageId: msg.messageId, emoji: "not an emoji" }, makeContext(owner.id)),
+    ).rejects.toMatchObject({ type: "BAD_REQUEST" })
+    expect(await db.select().from(schema.reactions).where(eq(schema.reactions.chatId, chat.id))).toHaveLength(0)
+
+    // Like the realtime path, it pushes the reaction to the chat's other devices.
+    const pushes = spyOn(Updates.shared, "pushUpdate")
+    try {
+      const added = await addReaction({ chatId: chat.id, messageId: msg.messageId, emoji: " 👍 " }, makeContext(owner.id))
+      expect(added.reaction).toMatchObject({ emoji: "👍", userId: owner.id, messageId: msg.messageId, chatId: chat.id })
+      const pushed = pushes.mock.calls.flatMap(([updates]) => updates.map((update) => update.update.oneofKind))
+      expect(pushed).toContain("updateReaction")
+    } finally {
+      pushes.mockRestore()
+    }
+
+    // Adding it again returns the stored reaction instead of failing.
+    const again = await addReaction({ chatId: chat.id, messageId: msg.messageId, emoji: "👍" }, makeContext(owner.id))
+    expect(again.reaction.emoji).toBe("👍")
   })
 })
