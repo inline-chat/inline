@@ -114,6 +114,31 @@ describe("SessionsModel push sessions", () => {
     ])
   })
 
+  test("loads push sessions for many users at once, the same as one by one", async () => {
+    const first = await testUtils.createUser("batch-push-first@test.com")
+    const second = await testUtils.createUser("batch-push-second@test.com")
+    const none = await testUtils.createUser("batch-push-none@test.com")
+    const ios = await testUtils.createSessionForUser(first.id, { clientType: "ios" })
+    const android = await testUtils.createSessionForUser(second.id, { clientType: "android" })
+    const revoked = await testUtils.createSessionForUser(second.id, { clientType: "ios" })
+    await SessionsModel.updatePushNotificationDetails(ios.session.id, { applePushToken: "first-token" })
+    await SessionsModel.updatePushNotificationDetails(android.session.id, {
+      applePushToken: "ExponentPushToken[second]",
+      pushNotificationProvider: "expo_android",
+    })
+    await SessionsModel.updatePushNotificationDetails(revoked.session.id, { applePushToken: "revoked-token" })
+    await db.update(schema.sessions).set({ revoked: new Date() }).where(eq(schema.sessions.id, revoked.session.id))
+
+    const batch = await SessionsModel.getValidPushSessionsByUserIds([first.id, second.id, none.id, first.id])
+
+    for (const user of [first, second]) {
+      expect(batch.get(user.id)).toEqual(await SessionsModel.getValidPushSessionsByUserId(user.id))
+    }
+    expect(batch.get(second.id)?.map((session) => session.id)).toEqual([android.session.id])
+    expect(batch.has(none.id)).toBe(false)
+    expect((await SessionsModel.getValidPushSessionsByUserIds([])).size).toBe(0)
+  })
+
   test("does not update push details for revoked sessions", async () => {
     const user = await testUtils.createUser("revoked-push-update@test.com")
     const session = await testUtils.createSessionForUser(user.id, { clientType: "ios" })
