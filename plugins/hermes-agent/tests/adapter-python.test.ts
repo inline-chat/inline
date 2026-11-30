@@ -7643,6 +7643,154 @@ assert _normalize_inline_command_description("😀" * 200) == "😀" * 128
 assert _normalize_inline_command_description("a" + "😀" * 200) == "a" + "😀" * 127
 assert _normalize_inline_command_description("plain") == "plain"
 
+async def assert_bot_settings_session_model_reads():
+    # Hermes >= 0.23.2 exposes the conversation's model and picker rows on the adapter; the sheet
+    # prefers them and reads GatewayRunner._session_model_overrides only on hosts without them.
+    import threading
+    touched = []
+    picker_module = types.ModuleType("hermes_cli.model_switch_providers")
+    legacy_picker_calls = []
+    def legacy_picker(**kwargs):
+        legacy_picker_calls.append(kwargs)
+        return [{"slug": "anthropic", "models": ["legacy-a", "picked-model"]}]
+    picker_module.list_picker_providers = legacy_picker
+    reasoning_calls = []
+
+    class Runner:
+        def __init__(self, overrides=None):
+            self.overrides = overrides
+        @property
+        def _session_model_overrides(self):
+            touched.append("_session_model_overrides")
+            return self.overrides if self.overrides is not None else {}
+        def _session_key_for_source(self, source):
+            return f"private:{source.chat_id}"
+        def _resident_agent_for(self, session_key):
+            return None
+        def _resolve_session_reasoning_config(self, *, source, session_key, model):
+            reasoning_calls.append((session_key, model))
+            return {"enabled": True, "effort": "high"}
+
+    saved = (sys.modules.get("hermes_cli.model_switch_providers"),
+             getattr(gateway_cli, "load_config_readonly", None),
+             getattr(hermes_constants, "VALID_REASONING_EFFORTS", None),
+             inline_adapter_module._BOT_SETTINGS_MODEL_READ_TIMEOUT_SECONDS)
+    sys.modules["hermes_cli.model_switch_providers"] = picker_module
+    gateway_cli.load_config_readonly = lambda: {"model": {"default": "default-model", "provider": "openrouter"}}
+    hermes_constants.VALID_REASONING_EFFORTS = ("low", "medium", "high")
+
+    def make_adapter(runner):
+        adapter = InlineAdapter(PlatformConfig(extra=base_extra))
+        async def chat_info(chat_id, **kwargs):
+            return {"id": chat_id, "peer": {"type": {"oneofKind": "chat"}}}
+        adapter._get_chat_info = chat_info
+        adapter._actor_authorization = lambda *args, **kwargs: True
+        adapter._bot_settings_runner = lambda: runner
+        return adapter
+
+    try:
+        # Public API present: used off the event loop, private state and picker untouched.
+        adapter = make_adapter(Runner())
+        loop_thread = threading.current_thread()
+        settings_calls, picker_calls = [], []
+        def get_settings(source):
+            settings_calls.append((source.chat_id, threading.current_thread() is not loop_thread))
+            return {"session_key": f"public:{source.chat_id}", "model": "picked-model",
+                    "provider": "anthropic", "base_url": "https://display.example/v1"}
+        def list_providers(source, *, max_models=100, include_moa=True):
+            picker_calls.append((source.chat_id, max_models, include_moa, threading.current_thread() is not loop_thread))
+            return [{"slug": "anthropic", "name": "Anthropic", "models": ["picked-model", "other-model"],
+                     "total_models": 2, "is_current": True}]
+        adapter.get_session_model_settings = get_settings
+        adapter.list_session_model_picker_providers = list_providers
+        context = await adapter._bot_settings_context({"chatId": "42", "actorUserId": "u1"})
+        assert context["session_key"] == "public:42", context
+        assert context["current_model"] == "anthropic\tpicked-model"
+        assert context["default_model"] == "openrouter\tdefault-model"
+        assert [option["value"] for option in context["model_options"]] == [
+            "anthropic\tpicked-model", "anthropic\tother-model", "openrouter\tdefault-model",
+        ]
+        assert context["reasoning"] == "high"
+        assert reasoning_calls[-1] == ("public:42", "picked-model")
+        assert settings_calls == [("42", True)]
+        assert picker_calls == [("42", 100, True, True)]
+        assert touched == [] and legacy_picker_calls == []
+        assert adapter._bot_settings_model_catalog_cache is None
+        # The picker cache is per conversation: a reopen hits it, another chat does not.
+        await adapter._bot_settings_context({"chatId": "42", "actorUserId": "u1"})
+        assert len(picker_calls) == 1
+        other = await adapter._bot_settings_context({"chatId": "43", "actorUserId": "u1"})
+        assert other["session_key"] == "public:43"
+        assert [call[0] for call in picker_calls] == ["42", "43"]
+        assert touched == [] and legacy_picker_calls == []
+
+        # None from either accessor means a rejected route: no model rows, no private fallback.
+        adapter = make_adapter(Runner({"private:42": {"model": "stale", "provider": "stale"}}))
+        adapter.get_session_model_settings = lambda source: None
+        adapter.list_session_model_picker_providers = list_providers
+        picker_calls.clear()
+        reasoning_calls.clear()
+        context = await adapter._bot_settings_context({"chatId": "42", "actorUserId": "u1"})
+        assert context["access"] == "full"
+        assert "current_model" not in context and "session_key" not in context and "reasoning" not in context
+        assert context["model_options"] == [] and picker_calls == [] and reasoning_calls == []
+        assert touched == [] and legacy_picker_calls == []
+        adapter.get_session_model_settings = get_settings
+        adapter.list_session_model_picker_providers = lambda source, **kwargs: picker_calls.append(source.chat_id)
+        for _ in range(2):
+            context = await adapter._bot_settings_context({"chatId": "42", "actorUserId": "u1"})
+            assert "current_model" not in context and context["model_options"] == []
+        assert picker_calls == ["42", "42"]  # A rejected route is never cached.
+        assert touched == [] and legacy_picker_calls == []
+
+        # A slow settings read is bounded and hides the rows.
+        inline_adapter_module._BOT_SETTINGS_MODEL_READ_TIMEOUT_SECONDS = 0.01
+        adapter.get_session_model_settings = lambda source: time.sleep(0.2) or get_settings(source)
+        started = time.monotonic()
+        context = await adapter._bot_settings_context({"chatId": "42", "actorUserId": "u1"})
+        assert time.monotonic() - started < 0.15
+        assert "current_model" not in context and context["model_options"] == []
+        inline_adapter_module._BOT_SETTINGS_MODEL_READ_TIMEOUT_SECONDS = saved[3]
+
+        # Older hosts without the public API keep the private runner path and shared cache.
+        adapter = make_adapter(Runner({"private:42": {"model": "picked-model", "provider": "anthropic",
+                                                     "base_url": "https://raw.example/v1"}}))
+        assert adapter._bot_settings_public_model_api() is None
+        reasoning_calls.clear()
+        context = await adapter._bot_settings_context({"chatId": "42", "actorUserId": "u1"})
+        assert context["session_key"] == "private:42"
+        assert context["current_model"] == "anthropic\tpicked-model"
+        assert context["default_model"] == "openrouter\tdefault-model"
+        assert [option["value"] for option in context["model_options"]] == [
+            "anthropic\tpicked-model", "anthropic\tlegacy-a", "openrouter\tdefault-model",
+        ]
+        assert reasoning_calls == [("private:42", "picked-model")]
+        assert touched == ["_session_model_overrides"]
+        assert len(legacy_picker_calls) == 1
+        assert legacy_picker_calls[0]["current_provider"] == "anthropic"
+        assert legacy_picker_calls[0]["current_base_url"] == "https://raw.example/v1"
+        assert adapter._bot_settings_model_catalog_cache is not None
+        assert adapter._bot_settings_session_catalog_cache == {}
+        # Only one of the two accessors (a partial canary host) still uses the private path.
+        adapter.get_session_model_settings = get_settings
+        assert adapter._bot_settings_public_model_api() is None
+    finally:
+        if saved[0] is None:
+            sys.modules.pop("hermes_cli.model_switch_providers", None)
+        else:
+            sys.modules["hermes_cli.model_switch_providers"] = saved[0]
+        if saved[1] is None:
+            del gateway_cli.load_config_readonly
+        else:
+            gateway_cli.load_config_readonly = saved[1]
+        if saved[2] is None:
+            del hermes_constants.VALID_REASONING_EFFORTS
+        else:
+            hermes_constants.VALID_REASONING_EFFORTS = saved[2]
+        inline_adapter_module._BOT_SETTINGS_MODEL_READ_TIMEOUT_SECONDS = saved[3]
+
+asyncio.run(assert_bot_settings_session_model_reads())
+
 print("adapter python smoke ok")
 `
 
