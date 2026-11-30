@@ -2649,6 +2649,35 @@ describe("mcp tool server", () => {
   })
 
   it.each([
+    { tool: "conversations.create", scope: "messages:write", arguments: { title: "Roadmap", spaceId: "9223372036854775808" }, field: "spaceId" },
+    { tool: "conversations.list", scope: "messages:read", arguments: { afterChatId: "9223372036854775808" }, field: "afterChatId" },
+    { tool: "messages.list", scope: "messages:read", arguments: { chatId: "7", offsetId: "9223372036854775808" }, field: "offsetId" },
+    { tool: "messages.send", scope: "messages:write", arguments: { chatId: "7", text: "hi", replyToMsgId: "9223372036854775808" }, field: "replyToMsgId" },
+  ].flatMap((testCase) => (["legacy", "submission-v2"] as const).map((contractVersion) => ({ ...testCase, contractVersion }))))(
+    "$tool names $field in its invalid ID error ($contractVersion)",
+    async ({ tool, scope, arguments: args, field, contractVersion }) => {
+      const createChat = vi.fn<InlineApi["createChat"]>()
+      const listChats = vi.fn<NonNullable<InlineApi["listChats"]>>()
+      const recentMessages = vi.fn<InlineApi["recentMessages"]>()
+      const sendMessage = vi.fn<InlineApi["sendMessage"]>()
+      const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {})
+      try {
+        const server = createInlineMcpServer({ grant, inline: createInlineStub({ createChat, listChats, recentMessages, sendMessage }), contractVersion })
+        const authInfo = createAuthInfo([scope])
+        const { transport, sent } = await connectAndInitialize(server, authInfo)
+        await sendRequest(transport, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: tool, arguments: args } } as any, { authInfo })
+        const response = await waitForResponse(sent, 2)
+        expect(response.result.isError).toBe(true)
+        expect(response.result.content[0].text).toContain(`invalid ${field}`)
+        expect(response.result.content[0].text).not.toContain("invalid chatId")
+        for (const fn of [createChat, listChats, recentMessages, sendMessage]) expect(fn).not.toHaveBeenCalled()
+      } finally {
+        infoSpy.mockRestore()
+      }
+    },
+  )
+
+  it.each([
     { since: "2026-02-31", until: undefined, error: "calendar date does not exist" },
     { since: "2026-02-31T00:00:00Z", until: undefined, error: "calendar date does not exist" },
     { since: "2026-02-29T12:00:00+03:30", until: undefined, error: "calendar date does not exist" },
