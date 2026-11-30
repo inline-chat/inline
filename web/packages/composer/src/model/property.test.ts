@@ -268,7 +268,8 @@ describe("random edit sequences", () => {
   const fixed = Number(process.env["COMPOSER_SEED"] ?? Number.NaN)
   const seeds = Number.isFinite(fixed) ? [fixed] : Array.from({ length: 300 }, (_, i) => 1000 + i)
 
+  // 36,000 steps: about 2 s alone, past the 5 s default on a busy machine.
   it(`keep every invariant (${seeds.length} seeds × 120 steps)`, () => {
     for (const seed of seeds) runSequence(seed, 120)
-  })
+  }, 30_000)
 })

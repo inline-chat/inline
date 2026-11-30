@@ -132,9 +132,16 @@ function Preview(props: { item: SidebarItem }) {
     )
   }
   if (preview.kind === "message") {
+    // Threads name the sender first, as the Mac sidebar does ("Wendy: text").
     return (
       <span dir="auto" {...stylex.props(styles.preview)}>
-        {preview.text}
+        {preview.sender ? (
+          <>
+            <bdi>{preview.sender}</bdi>: <bdi>{preview.text}</bdi>
+          </>
+        ) : (
+          preview.text
+        )}
       </span>
     )
   }
