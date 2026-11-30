@@ -101,6 +101,15 @@ class ComposeNSTextView: NSTextView {
       return
     }
 
+    // Ctrl-N / Ctrl-P move through an open mention, command or autocomplete menu; with no menu
+    // open they keep their text-editing meaning (next / previous line).
+    if let isForward = Self.completionNavigationDirection(for: event),
+       let delegate = delegate as? ComposeTextViewDelegate,
+       delegate.textViewDidPressCompletionNavigation(self, isForward: isForward)
+    {
+      return
+    }
+
     // Handle arrow up key
     if event.keyCode == 126 {
       if let delegate = delegate as? ComposeTextViewDelegate {
@@ -160,6 +169,16 @@ class ComposeNSTextView: NSTextView {
     super.keyDown(with: event)
   }
 
+  /// Ctrl-N is forward and Ctrl-P is back, by character so other keyboard layouts match too.
+  static func completionNavigationDirection(for event: NSEvent) -> Bool? {
+    guard event.modifierFlags.intersection([.command, .control, .option, .shift]) == [.control] else { return nil }
+    switch event.charactersIgnoringModifiers?.lowercased() {
+      case "n": return true
+      case "p": return false
+      default: return nil
+    }
+  }
+
   private func handleReturnKey(_ event: NSEvent) -> Bool {
     guard let delegate = delegate as? ComposeTextViewDelegate else { return false }
     let actionModifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -170,7 +189,6 @@ class ComposeNSTextView: NSTextView {
     } else if !event.modifierFlags.contains(.shift), !event.modifierFlags.contains(.control),
               !event.modifierFlags.contains(.option)
     {
-      // TODO: Improve this logic to only call return if actually return handler handles it
       return delegate.textViewDidPressReturn(self)
     }
     return false
