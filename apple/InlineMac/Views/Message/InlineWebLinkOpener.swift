@@ -12,6 +12,38 @@ enum InlineWebLinkOpener {
     return NSWorkspace.shared.open(url)
   }
 
+  /// Schemes a link in a message opens without asking: the web and mail. Anything else hands the
+  /// link to whichever app claims the scheme (file shares, terminals, other apps' actions).
+  static let schemesOpenedWithoutAsking: Set<String> = ["http", "https", "mailto"]
+
+  /// Opens a link someone put in a message. Web and mail links open as before; any other scheme
+  /// asks first, showing the full link and the app it would open in.
+  @MainActor
+  static func openFromMessage(_ url: URL) {
+    guard let scheme = url.scheme?.lowercased() else { return }
+    if schemesOpenedWithoutAsking.contains(scheme) {
+      open(url)
+      return
+    }
+    guard let app = NSWorkspace.shared.urlForApplication(toOpen: url) else {
+      let alert = NSAlert()
+      alert.messageText = "No app can open this link"
+      alert.informativeText = url.absoluteString
+      alert.addButton(withTitle: "OK")
+      alert.runModal()
+      return
+    }
+    let appName = FileManager.default.displayName(atPath: app.path)
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = "Open this link in \(appName)?"
+    alert.informativeText = "\(url.absoluteString)\n\nThis link isn't a web page. Continue only if you expected it."
+    alert.addButton(withTitle: "Open")
+    alert.addButton(withTitle: "Cancel")
+    guard alert.runModal() == .alertFirstButtonReturn else { return }
+    NSWorkspace.shared.open(url)
+  }
+
   /// Routes an Inline web link through the app's URL handler. Returns false for any other URL.
   @MainActor
   static func openInApp(_ url: URL) -> Bool {
