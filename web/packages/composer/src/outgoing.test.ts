@@ -105,6 +105,13 @@ describe("prepareOutgoingText", () => {
     expect(performance.now() - started).toBeLessThan(500)
   })
 
+  it("marks bot commands as the mac does, not paths", () => {
+    expect(pick("/summarize now, then /plan@claude_bot and ls /usr/bin or a/b").entities).toEqual([
+      { type: "botCommand", text: "/summarize" },
+      { type: "botCommand", text: "/plan@claude_bot" },
+    ])
+  })
+
   it("does not empty a message made only of markers", () => {
     expect(prepareOutgoingText("****").text).toBe("****")
   })

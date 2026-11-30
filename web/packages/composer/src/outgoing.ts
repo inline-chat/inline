@@ -143,6 +143,25 @@ const detect = (state: OutgoingText, pattern: RegExp, type: "url" | "email"): Ou
 }
 
 /**
+ * `/command` or `/command@bot` at the start or after whitespace, 1 to 32
+ * identifier characters, not followed by `/` (a path): the Mac's
+ * `botCommandRange`.
+ */
+const BOT_COMMAND = /(?<![^ \t\n\r])\/[A-Za-z0-9_]{1,32}(?:@[A-Za-z0-9_]+)?(?![A-Za-z0-9_/])/g
+
+const detectBotCommands = (state: OutgoingText): OutgoingText => {
+  const found: Entity[] = []
+  BOT_COMMAND.lastIndex = 0
+  for (let match = BOT_COMMAND.exec(state.text); match; match = BOT_COMMAND.exec(state.text)) {
+    const start = match.index
+    const stop = start + match[0].length
+    if (state.entities.some((entity) => overlaps(start, stop, entity))) continue
+    found.push({ type: "botCommand", offset: start, length: match[0].length })
+  }
+  return { text: state.text, entities: [...state.entities, ...found] }
+}
+
+/**
  * The text and entities to send for what the composer holds. Text that is
  * all whitespace after the markers are removed is returned as it was, so a
  * message is never emptied by its formatting.
@@ -156,6 +175,7 @@ export const prepareOutgoingText = (text: string, entities: readonly Entity[] = 
   state = detect(state, URL_PATTERN, "url")
   for (const rule of RULES.slice(3)) state = applyRule(state, rule)
   if (state.text.trim().length === 0) return { text, entities: [...entities] }
+  state = detectBotCommands(state)
   state.entities.sort((a, b) => a.offset - b.offset || b.length - a.length)
   return state
 }
