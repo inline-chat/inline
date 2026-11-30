@@ -12,6 +12,7 @@
  */
 
 import type { Dispose } from "@inline/reactive"
+import { AccountSettings } from "@inline/view/features"
 import { attachBadge, createNotificationController, type AttachNotificationsOptions } from "../features/notifications"
 
 export type MessageNotificationsOptions = Omit<AttachNotificationsOptions, "storage">
@@ -23,6 +24,7 @@ export const attachMessageNotifications = (options: MessageNotificationsOptions)
     badge: platform.badge,
     ...(options.badgeEnabled ? { enabled: options.badgeEnabled } : {}),
   })
+  const account = new AccountSettings({ client: session.client })
   const controller = createNotificationController({
     session,
     notifications: platform.notifications,
@@ -31,11 +33,13 @@ export const attachMessageNotifications = (options: MessageNotificationsOptions)
     ...(options.role ? { role: options.role } : {}),
     ...(options.channel ? { channel: options.channel } : {}),
     ...(options.contextId !== undefined ? { contextId: options.contextId } : {}),
-    ...(options.settings ? { settings: options.settings } : {}),
+    // The account-wide mode (Settings > Notifications, or another device), unless the caller overrides it.
+    settings: { globalMode: () => account.notificationMode.peek(), ...options.settings },
     ...(options.onSound ? { onSound: options.onSound } : {}),
   })
   return () => {
     controller.dispose()
+    account.dispose()
     stopBadge()
     try {
       options.channel?.close?.()

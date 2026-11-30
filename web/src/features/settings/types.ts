@@ -21,6 +21,8 @@ export type SettingsAccount = {
   readonly profileEditor?: import("react").ReactNode
   /** The account's other signed-in devices, with Sign Out (the account panes' `DeviceSessions`). */
   readonly devices?: import("react").ReactNode
+  /** Which messages notify on every device (Settings > Notifications; the account panes' `NotificationModePicker`). */
+  readonly notificationMode?: import("react").ReactNode
 }
 
 export type SettingsViewProps = {

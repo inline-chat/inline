@@ -3,6 +3,7 @@
 import { userGesture, type Platform } from "@inline/platform"
 import { useSignal } from "@inline/reactive/react"
 import { Button } from "@inline/ui/react"
+import type { ReactNode } from "react"
 import type { PermissionPrompt } from "../../notifications"
 import { permissionCopy } from "../format"
 import type { PreferencesStore } from "../preferences"
@@ -14,6 +15,8 @@ export function NotificationsPage(props: {
   preferences: PreferencesStore
   platform: Platform
   prompt: PermissionPrompt
+  /** Which messages notify, for the whole account (needs a session). */
+  accountMode?: ReactNode
 }) {
   const { preferences, prompt } = props
   const permission = useSignal(prompt.permission)
@@ -44,6 +47,8 @@ export function NotificationsPage(props: {
           )}
         />
       </Section>
+
+      {props.accountMode ? <Section title="Messages">{props.accountMode}</Section> : null}
 
       <Section title="Sound">
         <Row

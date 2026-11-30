@@ -134,7 +134,15 @@ function PageContent(props: { model: SettingsModel; page: SettingsPageId; view: 
     case "appearance":
       return <AppearancePage model={model} appearance={view.appearance} />
     case "notifications":
-      return <NotificationsPage model={model} preferences={view.preferences} platform={view.platform} prompt={props.prompt} />
+      return (
+        <NotificationsPage
+          model={model}
+          preferences={view.preferences}
+          platform={view.platform}
+          prompt={props.prompt}
+          {...(view.account?.notificationMode ? { accountMode: view.account.notificationMode } : {})}
+        />
+      )
     case "data":
       return <DataPage model={model} platform={view.platform} {...(view.onClearCachedMedia ? { onClearCachedMedia: view.onClearCachedMedia } : {})} />
     case "hotkeys":
