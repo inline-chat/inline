@@ -82,6 +82,7 @@ export function Shell(props: { services: AppServices; session: AccountSession })
         layers: () => shell.messageActions.loadLayers(),
         quickSearch: () => shell.loadQuickSearch(),
         settings: () => views.settings.load(),
+        accountPanes: () => views.accountPanes.load(),
         ...(shell.emoji ? { emoji: shell.emoji } : {}),
       }),
     })

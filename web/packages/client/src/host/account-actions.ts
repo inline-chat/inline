@@ -1,0 +1,540 @@
+/**
+ * Online account actions: making and changing chats, spaces and the
+ * profile, the requests the Mac app sends straight to the server and waits
+ * on (`createChat`, `getChat` for a DM, `createSubthread`, `updateProfile`,
+ * `changeUsername`, `createSpace`, `joinSpaceByInviteToken`,
+ * `getSpaceInviteLink`, `inviteToSpace`, `leaveSpace`, `updateChatInfo`,
+ * `deleteChat`, `forwardMessages`, `pinMessage`).
+ *
+ * None is durable: each needs a connection (offline it is `rejected` with
+ * `offline` before anything is sent), is sent once, and settles `confirmed`
+ * after its result is committed, carrying what it made (`created`) or a
+ * `link`. A refusal the server names (a taken username, a bad invite)
+ * carries a short readable `message`.
+ */
+import {
+  Method,
+  RpcError_Code,
+  type InputPeer,
+  type RpcCall,
+  type RpcResult,
+} from "@inline-chat/protocol/core"
+import type { Intent, IntentResult, TxId } from "@inline/core-protocol"
+import { chatId as toChatId, protocolId, spaceId as toSpaceId, type ChatID, type SpaceID, type UserID } from "@inline/ids"
+import type { Db } from "../database"
+import { DbObjectKind } from "../database/models"
+import { isPositiveId } from "../queries/validate"
+import type { RealtimeClient } from "../realtime/realtime"
+import {
+  TransactionFailure,
+  type Transaction,
+} from "../realtime/transactions"
+import { createSubthread } from "../realtime/transactions/create-subthread"
+import { ForwardMessagesTransaction } from "../realtime/transactions/forward-messages"
+import { GetChatTransaction } from "../realtime/transactions/get-chat"
+import { upsertChat, upsertDialog, upsertSpace, upsertUser } from "../realtime/transactions/mappers"
+import { pinMessage } from "../realtime/transactions/pin-message"
+import { updateDialogOpen } from "../realtime/transactions/update-dialog-open"
+import { Mutation, Query } from "../realtime/transactions/transaction"
+import { applyUpdates } from "../realtime/updates"
+import { dialogForChat, inputPeerForChat } from "./peers"
+
+export type AccountActionIntent = Extract<
+  Intent,
+  {
+    kind:
+      | "createThread"
+      | "openDirectChat"
+      | "createReplyThread"
+      | "updateProfile"
+      | "createSpace"
+      | "joinSpaceByInvite"
+      | "spaceInviteLink"
+      | "inviteToSpace"
+      | "leaveSpace"
+      | "updateChatInfo"
+      | "deleteChat"
+      | "forwardMessages"
+      | "pinMessage"
+  }
+>
+
+export const ACCOUNT_ACTION_INTENTS = new Set<Intent["kind"]>([
+  "createThread",
+  "openDirectChat",
+  "createReplyThread",
+  "updateProfile",
+  "createSpace",
+  "joinSpaceByInvite",
+  "spaceInviteLink",
+  "inviteToSpace",
+  "leaveSpace",
+  "updateChatInfo",
+  "deleteChat",
+  "forwardMessages",
+  "pinMessage",
+])
+
+export type AccountActionsAccount = {
+  readonly userId: UserID
+  readonly db: Db
+  readonly realtime: RealtimeClient
+  /** Fetch the chat catalog again (after joining or leaving a space). */
+  refreshCatalog?(): void
+}
+
+type Report = (result: IntentResult) => void
+
+/**
+ * One RPC whose result is applied in the commit that settles it. Transient:
+ * the realtime client refuses it offline and never replays it.
+ */
+class RpcActionTransaction implements Transaction<Record<string, never>> {
+  readonly kind = Mutation({ transient: true })
+  readonly context = {}
+  constructor(
+    readonly method: Method,
+    private readonly rpcInput: RpcCall["input"],
+    private readonly applyResult: (result: RpcResult["result"] | undefined, db: Db) => void = () => undefined,
+  ) {}
+  input(): RpcCall["input"] {
+    return this.rpcInput
+  }
+  apply(result: RpcResult["result"] | undefined, db: Db) {
+    this.applyResult(result, db)
+  }
+}
+
+/** A read the server answers without side effects (an invite link). */
+class RpcQueryTransaction extends RpcActionTransaction {
+  override readonly kind = Query()
+}
+
+const MAX_TITLE = 1_024
+const MAX_EMOJI = 64
+
+const text = (value: unknown, max: number): value is string =>
+  typeof value === "string" && value.length <= max
+
+const optionalText = (value: unknown, max: number) => value === undefined || text(value, max)
+
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+/** What a person reads when the server refuses an action for a reason it names. */
+const refusalMessage = (code: number | undefined): string | undefined => {
+  switch (code) {
+    case RpcError_Code.USERNAME_TAKEN:
+      return "That username is taken."
+    case RpcError_Code.USERNAME_INVALID:
+      return "Usernames use letters, numbers and underscores, and start and end with a letter or number."
+    case RpcError_Code.FIRST_NAME_INVALID:
+      return "Enter a first name."
+    case RpcError_Code.SPACE_INVITE_INVALID:
+      return "This invite link is invalid or has expired."
+    case RpcError_Code.USER_ALREADY_MEMBER:
+      return "They're already a member."
+    case RpcError_Code.EMAIL_INVALID:
+      return "Enter a valid email address."
+    case RpcError_Code.SPACE_ADMIN_REQUIRED:
+      return "Only space admins can do that."
+    case RpcError_Code.SPACE_OWNER_REQUIRED:
+      return "Only the space owner can do that."
+    case RpcError_Code.PEER_ID_INVALID:
+    case RpcError_Code.CHAT_ID_INVALID:
+      return "This chat isn't available."
+    case RpcError_Code.RATE_LIMIT:
+      return "Too many attempts. Wait a minute and try again."
+    default:
+      return undefined
+  }
+}
+
+const failure = (tx: TxId, error: unknown): IntentResult => {
+  if (error instanceof TransactionFailure) {
+    if (error.kind === "not-connected" || error.kind === "stopped") {
+      return { tx, status: "rejected", reason: "offline" }
+    }
+    if (error.kind === "timeout" || error.kind === "ambiguous-result") {
+      return { tx, status: "uncertain" }
+    }
+    if (error.kind === "rpc-error") {
+      const message = refusalMessage(error.errorCode)
+      return { tx, status: "rejected", reason: "server", ...(message ? { message } : {}) }
+    }
+    if (error.kind === "invalid") return { tx, status: "rejected", reason: "invalid" }
+  }
+  return { tx, status: "rejected", reason: "server" }
+}
+
+const userPeer = (userId: UserID): InputPeer => ({
+  type: { oneofKind: "user", user: { userId: protocolId(userId) } },
+})
+
+const chatOf = (db: Db, id: ChatID) => db.get(db.ref(DbObjectKind.Chat, id))
+
+/**
+ * Keep a chat the user just made or started in the inbox, as the Mac's
+ * `NewThreadAction` does (`updateDialogOpen(open: true)`). Best effort: the
+ * chat exists either way.
+ */
+const keepOpen = async (account: AccountActionsAccount, chatId: ChatID) => {
+  const dialog = dialogForChat(account.db, chatId)
+  if (dialog?.open === true || dialog?.pinned === true) return
+  try {
+    await account.realtime.execute(updateDialogOpen({ peerId: inputPeerForChat(account.db, chatId), open: true }))
+  } catch {
+    // The row still shows as the selected chat's temporary row.
+  }
+}
+
+/** Validates an intent; undefined when it is malformed. */
+const valid = (intent: AccountActionIntent): boolean => {
+  switch (intent.kind) {
+    case "createThread":
+      return (
+        text(intent.title, MAX_TITLE) &&
+        intent.title.trim().length > 0 &&
+        optionalText(intent.emoji, MAX_EMOJI) &&
+        (intent.spaceId === undefined || isPositiveId(intent.spaceId)) &&
+        (intent.participantIds ?? []).every(isPositiveId) &&
+        (intent.participantIds ?? []).length <= 100
+      )
+    case "openDirectChat":
+      return isPositiveId(intent.userId)
+    case "createReplyThread":
+      return isPositiveId(intent.chatId) && isPositiveId(intent.messageId) && optionalText(intent.title, MAX_TITLE)
+    case "updateProfile":
+      return (
+        optionalText(intent.firstName, 64) &&
+        optionalText(intent.lastName, 64) &&
+        optionalText(intent.bio, 1_000) &&
+        optionalText(intent.username, 64) &&
+        (intent.firstName === undefined || intent.firstName.trim().length > 0)
+      )
+    case "createSpace":
+      return text(intent.name, 256) && intent.name.trim().length > 0
+    case "joinSpaceByInvite":
+      return text(intent.token, 512) && intent.token.trim().length > 0
+    case "spaceInviteLink":
+    case "leaveSpace":
+      return isPositiveId(intent.spaceId)
+    case "inviteToSpace":
+      return (
+        isPositiveId(intent.spaceId) &&
+        (intent.userId !== undefined
+          ? isPositiveId(intent.userId)
+          : typeof intent.email === "string" && EMAIL.test(intent.email.trim()))
+      )
+    case "updateChatInfo":
+      return (
+        isPositiveId(intent.chatId) &&
+        optionalText(intent.title, MAX_TITLE) &&
+        optionalText(intent.emoji, MAX_EMOJI) &&
+        (intent.title === undefined || intent.title.trim().length > 0)
+      )
+    case "deleteChat":
+      return isPositiveId(intent.chatId)
+    case "forwardMessages":
+      return (
+        isPositiveId(intent.chatId) &&
+        isPositiveId(intent.toChatId) &&
+        Array.isArray(intent.messageIds) &&
+        intent.messageIds.length > 0 &&
+        intent.messageIds.length <= 100 &&
+        intent.messageIds.every(isPositiveId)
+      )
+    case "pinMessage":
+      return isPositiveId(intent.chatId) && isPositiveId(intent.messageId)
+  }
+}
+
+export const runAccountAction = async (
+  account: AccountActionsAccount,
+  tx: TxId,
+  intent: AccountActionIntent,
+  report: Report,
+): Promise<void> => {
+  if (!valid(intent)) {
+    report({ tx, status: "rejected", reason: "invalid" })
+    return
+  }
+  if (account.realtime.connectionState !== "connected") {
+    report({ tx, status: "rejected", reason: "offline" })
+    return
+  }
+  try {
+    report(await perform(account, tx, intent))
+  } catch (error) {
+    console.warn("[AccountActions]", intent.kind, error)
+    report(failure(tx, error))
+  }
+}
+
+const perform = async (
+  account: AccountActionsAccount,
+  tx: TxId,
+  intent: AccountActionIntent,
+): Promise<IntentResult> => {
+  const { realtime, db } = account
+  const confirmed = (extra: Partial<IntentResult> = {}): IntentResult => ({ tx, status: "confirmed", ...extra })
+
+  switch (intent.kind) {
+    case "createThread": {
+      const isPublic = intent.spaceId !== undefined && (intent.isPublic ?? true)
+      // Home and private threads list their people, the creator included; public space threads list none.
+      const participants = isPublic
+        ? []
+        : [...new Set([account.userId, ...(intent.participantIds ?? [])])]
+      const created = await realtime.createThread({
+        title: intent.title.trim(),
+        ...(intent.emoji?.trim() ? { emoji: intent.emoji.trim() } : {}),
+        isPublic,
+        ...(intent.spaceId !== undefined ? { spaceId: intent.spaceId } : {}),
+        participants,
+      })
+      await keepOpen(account, created)
+      return confirmed({ created: { chatId: created } })
+    }
+
+    case "openDirectChat": {
+      let found: ChatID | undefined
+      const transaction = new GetChatTransaction({ peerId: userPeer(intent.userId) })
+      const apply = transaction.apply.bind(transaction)
+      transaction.apply = (result, writer) => {
+        apply(result, writer)
+        if (result?.oneofKind === "getChat" && result.getChat.chat) found = toChatId(result.getChat.chat.id)
+      }
+      await realtime.execute(transaction)
+      if (found === undefined) return { tx, status: "rejected", reason: "server" }
+      await keepOpen(account, found)
+      return confirmed({ created: { chatId: found } })
+    }
+
+    case "createReplyThread": {
+      const transaction = createSubthread({
+        parentChatId: intent.chatId,
+        parentMessageId: intent.messageId,
+        ...(intent.title?.trim() ? { title: intent.title.trim() } : {}),
+      })
+      const result = await realtime.execute(transaction)
+      return confirmed({ created: { chatId: transaction.createdChatId(result) } })
+    }
+
+    case "updateProfile": {
+      const { firstName, lastName, bio, username } = intent
+      if (firstName !== undefined || lastName !== undefined || bio !== undefined) {
+        await realtime.execute(
+          new RpcActionTransaction(
+            Method.UPDATE_PROFILE,
+            {
+              oneofKind: "updateProfile",
+              updateProfile: {
+                ...(firstName !== undefined ? { firstName: firstName.trim() } : {}),
+                ...(lastName !== undefined ? { lastName: lastName.trim() } : {}),
+                ...(bio !== undefined ? { bio: bio.trim() } : {}),
+              },
+            },
+            (result, writer) => {
+              if (result?.oneofKind !== "updateProfile") throw new Error("invalid")
+              if (result.updateProfile.user) upsertUser(writer, result.updateProfile.user)
+              applyUpdates(writer, result.updateProfile.updates)
+            },
+          ),
+        )
+      }
+      if (username !== undefined) {
+        await realtime.execute(
+          new RpcActionTransaction(
+            Method.CHANGE_USERNAME,
+            { oneofKind: "changeUsername", changeUsername: { username: username.trim().replace(/^@/, "") } },
+            (result, writer) => {
+              if (result?.oneofKind !== "changeUsername") throw new Error("invalid")
+              if (result.changeUsername.user) upsertUser(writer, result.changeUsername.user)
+              applyUpdates(writer, result.changeUsername.updates)
+            },
+          ),
+        )
+      }
+      return confirmed()
+    }
+
+    case "createSpace": {
+      let created: { spaceId?: SpaceID; chatId?: ChatID } = {}
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.CREATE_SPACE,
+          { oneofKind: "createSpace", createSpace: { name: intent.name.trim() } },
+          (result, writer) => {
+            if (result?.oneofKind !== "createSpace" || !result.createSpace.space) throw new Error("invalid")
+            const value = result.createSpace
+            upsertSpace(writer, value.space!)
+            if (value.chat) upsertChat(writer, value.chat)
+            if (value.dialog) upsertDialog(writer, value.dialog)
+            created = {
+              spaceId: toSpaceId(value.space!.id),
+              ...(value.chat ? { chatId: toChatId(value.chat.id) } : {}),
+            }
+          },
+        ),
+      )
+      account.refreshCatalog?.()
+      return confirmed({ created })
+    }
+
+    case "joinSpaceByInvite": {
+      let spaceId: SpaceID | undefined
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.JOIN_SPACE_BY_INVITE_TOKEN,
+          { oneofKind: "joinSpaceByInviteToken", joinSpaceByInviteToken: { token: intent.token.trim() } },
+          (result, writer) => {
+            if (result?.oneofKind !== "joinSpaceByInviteToken") throw new Error("invalid")
+            const space = result.joinSpaceByInviteToken.space
+            if (space) {
+              upsertSpace(writer, space)
+              spaceId = toSpaceId(space.id)
+            }
+          },
+        ),
+      )
+      account.refreshCatalog?.()
+      return confirmed(spaceId !== undefined ? { created: { spaceId } } : {})
+    }
+
+    case "spaceInviteLink": {
+      let link: string | undefined
+      const spaceId = protocolId(intent.spaceId)
+      await realtime.execute(
+        new RpcQueryTransaction(
+          Method.GET_SPACE_INVITE_LINK,
+          { oneofKind: "getSpaceInviteLink", getSpaceInviteLink: { spaceId } },
+          (result) => {
+            if (result?.oneofKind !== "getSpaceInviteLink") throw new Error("invalid")
+            link = result.getSpaceInviteLink.link?.url
+          },
+        ),
+      )
+      if (!link) {
+        // A private space has no link until an admin turns it on (the Mac's "Create Link").
+        await realtime.execute(
+          new RpcActionTransaction(
+            Method.SET_SPACE_INVITE_LINK_ENABLED,
+            { oneofKind: "setSpaceInviteLinkEnabled", setSpaceInviteLinkEnabled: { spaceId, enabled: true } },
+            (result) => {
+              if (result?.oneofKind !== "setSpaceInviteLinkEnabled") throw new Error("invalid")
+              link = result.setSpaceInviteLinkEnabled.link?.url
+            },
+          ),
+        )
+      }
+      return link ? confirmed({ link }) : { tx, status: "rejected", reason: "server" }
+    }
+
+    case "inviteToSpace": {
+      let chatId: ChatID | undefined
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.INVITE_TO_SPACE,
+          {
+            oneofKind: "inviteToSpace",
+            inviteToSpace: {
+              spaceId: protocolId(intent.spaceId),
+              role:
+                intent.role === "admin"
+                  ? { role: { oneofKind: "admin", admin: {} } }
+                  : { role: { oneofKind: "member", member: { canAccessPublicChats: true } } },
+              via:
+                intent.userId !== undefined
+                  ? { oneofKind: "userId", userId: protocolId(intent.userId) }
+                  : { oneofKind: "email", email: intent.email!.trim() },
+            },
+          },
+          (result, writer) => {
+            if (result?.oneofKind !== "inviteToSpace") throw new Error("invalid")
+            const value = result.inviteToSpace
+            if (value.user) upsertUser(writer, value.user)
+            if (value.chat) {
+              upsertChat(writer, value.chat)
+              chatId = toChatId(value.chat.id)
+            }
+            if (value.dialog) upsertDialog(writer, value.dialog)
+          },
+        ),
+      )
+      return confirmed(chatId !== undefined ? { created: { chatId } } : {})
+    }
+
+    case "leaveSpace": {
+      await realtime.execute(
+        new RpcActionTransaction(Method.LEAVE_SPACE, {
+          oneofKind: "leaveSpace",
+          leaveSpace: { spaceId: protocolId(intent.spaceId) },
+        }),
+      )
+      account.refreshCatalog?.()
+      return confirmed()
+    }
+
+    case "updateChatInfo": {
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.UPDATE_CHAT_INFO,
+          {
+            oneofKind: "updateChatInfo",
+            updateChatInfo: {
+              chatId: protocolId(intent.chatId),
+              ...(intent.title !== undefined ? { title: intent.title.trim() } : {}),
+              ...(intent.emoji !== undefined ? { emoji: intent.emoji.trim() } : {}),
+            },
+          },
+          (result, writer) => {
+            if (result?.oneofKind !== "updateChatInfo") throw new Error("invalid")
+            if (result.updateChatInfo.chat) upsertChat(writer, result.updateChatInfo.chat)
+          },
+        ),
+      )
+      return confirmed()
+    }
+
+    case "deleteChat": {
+      const peerId = inputPeerForChat(db, intent.chatId)
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.DELETE_CHAT,
+          { oneofKind: "deleteChat", deleteChat: { peerId } },
+          (_result, writer) => {
+            // The chat and its dialog go with it; the server's update says the same later.
+            const dialog = dialogForChat(writer, intent.chatId)
+            if (dialog) writer.delete(writer.ref(DbObjectKind.Dialog, dialog.id))
+            if (chatOf(writer, intent.chatId)) writer.delete(writer.ref(DbObjectKind.Chat, intent.chatId))
+          },
+        ),
+      )
+      return confirmed()
+    }
+
+    case "forwardMessages": {
+      await realtime.execute(
+        new ForwardMessagesTransaction({
+          fromChatId: intent.chatId,
+          fromPeerId: inputPeerForChat(db, intent.chatId),
+          toPeerId: inputPeerForChat(db, intent.toChatId),
+          messageIds: intent.messageIds,
+          shareForwardHeader: true,
+        }),
+      )
+      return confirmed({ created: { chatId: intent.toChatId } })
+    }
+
+    case "pinMessage": {
+      await realtime.execute(
+        pinMessage({
+          peerId: inputPeerForChat(db, intent.chatId),
+          messageId: intent.messageId,
+          unpin: intent.unpin === true,
+        }),
+      )
+      return confirmed()
+    }
+  }
+}

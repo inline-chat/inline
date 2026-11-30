@@ -17,6 +17,8 @@ export type SettingsAccount = {
   readonly deviceName: string
   /** `app.signOut()`. Called after the user confirms. */
   readonly signOut: () => void | Promise<unknown>
+  /** Edits the name and username, under the profile (the account panes' `ProfileEditor`). */
+  readonly profileEditor?: import("react").ReactNode
 }
 
 export type SettingsViewProps = {

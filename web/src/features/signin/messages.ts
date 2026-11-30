@@ -55,6 +55,12 @@ export const errorMessage = (error: SignInError, method: SignInMethod | null): s
         : "Sign-in didn't finish. Try again."
     case "providerStateMismatch":
       return "This sign-in was started somewhere else or has expired. Start again from this tab."
+    case "nameInvalid":
+      return "Enter your first name."
+    case "usernameInvalid":
+      return "Usernames use letters, numbers and underscores, and start and end with a letter or number."
+    case "usernameTaken":
+      return "That username is taken. Try another one."
     case "server":
       return "Something went wrong on our side. Try again in a moment."
   }
@@ -72,6 +78,9 @@ export const isFieldError = (error: SignInError): boolean => {
     case "invalidInvite":
     case "invalidEmail":
     case "invalidPhone":
+    case "nameInvalid":
+    case "usernameInvalid":
+    case "usernameTaken":
       return true
     default:
       return false
@@ -97,6 +106,8 @@ export const pendingLabel = (pending: PendingAction): string => {
       return "Starting sign-in"
     case "providerRedeem":
       return "Finishing sign-in"
+    case "saveProfile":
+      return "Saving profile"
     case "signOut":
       return "Signing out"
   }

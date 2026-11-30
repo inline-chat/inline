@@ -80,6 +80,7 @@ import { consumeDraft, saveDraft } from "./drafts"
 import { PARTICIPANT_INTENTS, runParticipantIntent, type ParticipantIntent } from "./participants"
 import { SEND_TX_RECORD, newHostRecordId, writeHostRecord } from "./durable"
 import { runSettingsIntent, SETTINGS_INTENTS, type SettingsIntent } from "./settings-intents"
+import { ACCOUNT_ACTION_INTENTS, runAccountAction, type AccountActionIntent } from "./account-actions"
 import { hasErrorNamed } from "./errors"
 import type { MessageIdentity } from "./message-identity"
 import type { PendingOverlay } from "./overlay"
@@ -100,6 +101,8 @@ export type IntentAccount = {
   retrySync(): void
   /** The server refused a participant change: fetch the chat's roster again. */
   refreshRoster?(chatId: ChatID): void
+  /** Fetch the chat catalog again (after joining or leaving a space). */
+  refreshCatalog?(): void
   /**
    * A `sendText`'s transaction ID is committed with its outbox entry
    * (`MessageRow.tx`); the account drops the record once the send leaves the
@@ -242,6 +245,7 @@ const SUPPORTED = new Set<Intent["kind"]>([
   "retrySend",
   "composeAction",
   ...PARTICIPANT_INTENTS,
+  ...ACCOUNT_ACTION_INTENTS,
 ])
 
 const COMPOSE_ACTIONS = new Set<string>([
@@ -276,6 +280,9 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
   if (intent.kind === "updateUserSettings") {
     return await runSettingsIntent(account, tx, intent, report, options.now)
   }
+  if (ACCOUNT_ACTION_INTENTS.has(intent.kind)) {
+    return await runAccountAction(account, tx, intent as AccountActionIntent, report)
+  }
   if (intent.kind === "attachFile" || intent.kind === "discardAttachment") {
     if (!account.sends) {
       report(result(tx, "rejected", { reason: "unsupported" }))
@@ -288,7 +295,7 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
     report(result(tx, "confirmed"))
     return
   }
-  if (!isPositiveId(intent.chatId)) {
+  if (!("chatId" in intent) || !isPositiveId(intent.chatId)) {
     report(result(tx, "rejected", { reason: "invalid" }))
     return
   }

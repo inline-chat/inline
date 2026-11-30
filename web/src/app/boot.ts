@@ -219,7 +219,13 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     createSignIn: (deps) =>
       new LazySignIn(() =>
         authFlows().then(({ module, api }) =>
-          module.createSignInModel({ api, authStore, clock: module.systemClock, signOut: deps.signOut }),
+          module.createSignInModel({
+            api,
+            authStore,
+            clock: module.systemClock,
+            signOut: deps.signOut,
+            timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+          }),
         ),
       ),
     signInHold: {
@@ -298,6 +304,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     shell: loadable(() => chunkImporters.shell().then((module) => module.Shell)),
     quickSearch: loadable(chunkImporters.quickSearch),
     settings: loadable(chunkImporters.settings),
+    accountPanes: loadable(chunkImporters.accountPanes),
     content: loadable(chunkImporters.content),
     find: loadable(chunkImporters.find),
     mentions: loadable(chunkImporters.mentions),

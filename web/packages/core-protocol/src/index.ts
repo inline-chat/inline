@@ -599,6 +599,46 @@ export type Intent =
       formId: string
       values: FormSubmissionValue[]
     }
+  /**
+   * Online account actions (`host/account-actions.ts`). Each needs a
+   * connection, is sent once, and is not durable: offline it is `rejected`
+   * with `offline`. `confirmed` carries what it made in `created` (a chat,
+   * a space) or a `link`.
+   */
+  /** A new thread, at home or in a space; `created.chatId`. */
+  | {
+      kind: "createThread"
+      title: string
+      emoji?: string
+      spaceId?: SpaceID
+      participantIds?: UserID[]
+      /** In a space: visible to every member. Default true in a space, false at home. */
+      isPublic?: boolean
+    }
+  /** The direct chat with a person, made when missing; `created.chatId`. */
+  | { kind: "openDirectChat"; userId: UserID }
+  /** A reply thread on a message; `created.chatId` (an existing one is returned). */
+  | { kind: "createReplyThread"; chatId: ChatID; messageId: MessageID; title?: string }
+  /** The signed-in user's name, bio and username. Fields left out are kept. */
+  | { kind: "updateProfile"; firstName?: string; lastName?: string; bio?: string; username?: string }
+  /** A new space with its first thread; `created.spaceId` and `created.chatId`. */
+  | { kind: "createSpace"; name: string }
+  /** Join with an invite link's token; `created.spaceId`. */
+  | { kind: "joinSpaceByInvite"; token: string }
+  /** The space's invite link; `link`. */
+  | { kind: "spaceInviteLink"; spaceId: SpaceID }
+  /** Add someone to a space by email or by user ID; `created.chatId` is their DM when the server made one. */
+  | { kind: "inviteToSpace"; spaceId: SpaceID; email?: string; userId?: UserID; role?: "member" | "admin" }
+  /** Leave a space. */
+  | { kind: "leaveSpace"; spaceId: SpaceID }
+  /** Rename a thread or change its emoji. */
+  | { kind: "updateChatInfo"; chatId: ChatID; title?: string; emoji?: string }
+  /** Delete a thread for everyone (space admins and creators). */
+  | { kind: "deleteChat"; chatId: ChatID }
+  /** Forward messages to another chat, with the forward header. */
+  | { kind: "forwardMessages"; chatId: ChatID; messageIds: MessageID[]; toChatId: ChatID }
+  /** Pin or unpin a message for everyone in the chat. */
+  | { kind: "pinMessage"; chatId: ChatID; messageId: MessageID; unpin?: boolean }
   /** Merge into the account's settings. Durable; `UPDATE_USER_SETTINGS`. */
   | { kind: "updateUserSettings"; patch: UserSettingsPatch }
   /** A chat's notification mode; `default` follows the account's. Durable. */
@@ -739,6 +779,12 @@ export type IntentResult = {
   rows?: RowKey[]
   /** For a `confirmed` `invokeAction` or `submitForm`: the bot's answer, if it gave one in time. */
   answer?: ActionAnswer
+  /** For a `confirmed` account action: what it made or opened. */
+  created?: { chatId?: ChatID; spaceId?: SpaceID }
+  /** For a `confirmed` `spaceInviteLink`. */
+  link?: string
+  /** For a `rejected` account action: a short reason a person can read, when the server gave a known one. */
+  message?: string
 }
 
 // ---------------------------------------------------------------------------

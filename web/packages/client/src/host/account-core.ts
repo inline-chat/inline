@@ -27,7 +27,7 @@ import { CommittedView, VIEW_KINDS, type ReplicaView } from "../queries/view"
 import { RealtimeClient, type RealtimeClientOptions } from "../realtime/realtime"
 import type { SyncEngine } from "../realtime/sync"
 import { logOutOnServer } from "../realtime/transactions/log-out-rpc"
-import { getChatParticipants, getSpaceMembers, getUserSettings } from "../realtime/transactions"
+import { getChatParticipants, getChats, getMe, getSpaceMembers, getUserSettings } from "../realtime/transactions"
 import {
   deleteHostRecord,
   hostRecordPayload,
@@ -344,6 +344,7 @@ export class AccountCore implements QueryAccount {
 
     this.detach.push(
       realtime.onConnectionState((state) => {
+        if (state === "connected") this.ensureCatalog()
         this.media?.setOnline(state === "connected")
         this.chatMedia.setOnline(state === "connected")
         if (state !== "connected") this.compose.clearIncoming()
@@ -601,6 +602,52 @@ export class AccountCore implements QueryAccount {
       ),
     )
   }
+
+  private catalogState: "idle" | "loading" | "done" = "idle"
+  private catalogAttempts = 0
+
+  /**
+   * The chat catalog (`getChats`) once per session after the first
+   * connection, as the Mac app does at launch (`AppDependencies`'s initial
+   * `GetChatsTransaction`). The update log alone rebuilds chats and dialogs
+   * but not each chat's last message, which the sidebar previews need.
+   */
+  ensureCatalog() {
+    if (this.catalogState !== "idle" || this.stopping) return
+    this.catalogState = "loading"
+    this.catalogAttempts += 1
+    void this.options.track(
+      Promise.all([this.realtime.execute(getChats()), this.realtime.execute(getMe())]).then(
+        () => {
+          this.catalogState = "done"
+          if (this.catalogRefreshQueued) {
+            this.catalogRefreshQueued = false
+            this.refreshCatalog()
+          }
+        },
+        (error: unknown) => {
+          this.catalogState = "idle"
+          this.options.logger.warn("catalog.fetch.failed", { error, attempt: this.catalogAttempts })
+          if (this.catalogAttempts < 4 && !this.stopping) {
+            setTimeout(() => this.ensureCatalog(), 1_000 * 2 ** this.catalogAttempts)
+          }
+        },
+      ),
+    )
+  }
+
+  /** Fetch the catalog again now (a space was joined, made or left). */
+  refreshCatalog() {
+    if (this.catalogState === "loading") {
+      this.catalogRefreshQueued = true
+      return
+    }
+    this.catalogState = "idle"
+    this.catalogAttempts = 0
+    this.ensureCatalog()
+  }
+
+  private catalogRefreshQueued = false
 
   /** Fetch the account's settings once per session when the replica has none. */
   ensureSettings() {

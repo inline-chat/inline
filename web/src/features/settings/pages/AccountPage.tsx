@@ -54,6 +54,7 @@ export function AccountPage(props: { model: SettingsModel; account: SettingsAcco
             <Note>Loading your account…</Note>
           )}
         </Row>
+        {props.account.profileEditor ? <div {...stylex.props(styles.editor)}>{props.account.profileEditor}</div> : null}
       </Section>
 
       <Section title="Account">
@@ -102,6 +103,7 @@ export function AccountPage(props: { model: SettingsModel; account: SettingsAcco
 
 const styles = stylex.create({
   profile: { display: "flex", alignItems: "center", gap: space.lg, paddingBlock: space.xs },
+  editor: { paddingBlock: space.md, paddingInline: space.lg, maxInlineSize: 420 },
   names: { display: "flex", flexDirection: "column", gap: space.xxs, minInlineSize: 0 },
   name: { fontSize: font.sizeTitle3, fontWeight: font.weightSemibold, color: color.label },
   secondary: { fontSize: font.sizeCallout, color: color.secondaryLabel },

@@ -1,0 +1,389 @@
+/**
+ * The account panes: New Thread, Create a Space, an invitation (`/invite/<token>`),
+ * a space's members and invitations, and a person's profile. Each pane's
+ * logic is in `form-model.ts`; these views read signals and forward input.
+ * Form values are read from the form on submit (no controlled inputs).
+ */
+
+import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
+import type { SpaceID, UserID } from "@inline/ids"
+import { useModel, useSignal } from "@inline/reactive/react"
+import { Avatar, Button, TextField } from "@inline/ui/react"
+import { color } from "@inline/ui/tokens/color.stylex"
+import { font } from "@inline/ui/tokens/font.stylex"
+import { radius } from "@inline/ui/tokens/radius.stylex"
+import { space } from "@inline/ui/tokens/space.stylex"
+import type { AccountSession } from "@inline/view/features"
+import * as stylex from "@stylexjs/stylex"
+import type { FormEvent, ReactNode } from "react"
+import { ActionForm, inviteTokenFrom, SpaceInvites, SpacesList, UserProfile } from "./form-model"
+
+type Common = {
+  readonly session: AccountSession
+  /** Write text to the clipboard. */
+  readonly copyText?: (text: string) => void
+}
+
+const value = (form: HTMLFormElement, name: string): string => {
+  const element = form.elements.namedItem(name)
+  return element instanceof HTMLInputElement || element instanceof HTMLSelectElement ? element.value : ""
+}
+
+const focusOnMount = (element: HTMLInputElement | null) => {
+  if (element) queueMicrotask(() => element.focus({ preventScroll: true }))
+}
+
+function Page(props: { title: string; description?: ReactNode; children: ReactNode }) {
+  return (
+    <div {...stylex.props(styles.page)}>
+      <div {...stylex.props(styles.column)}>
+        <h1 {...stylex.props(styles.title)}>{props.title}</h1>
+        {props.description ? <p {...stylex.props(styles.description)}>{props.description}</p> : null}
+        {props.children}
+      </div>
+    </div>
+  )
+}
+
+function ErrorText(props: { form: ActionForm }) {
+  const error = useSignal(props.form.error)
+  return (
+    <p role="alert" aria-live="polite" {...stylex.props(styles.error, !error && styles.hidden)}>
+      {error ?? ""}
+    </p>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// New thread
+
+export function NewThreadPane(props: Common & { spaceId?: SpaceID }) {
+  const form = useModel(() => new ActionForm(props.session), [props.session])
+  const list = useModel(() => new SpacesList(props.session), [props.session])
+  const spaces = useSignal(list.spaces)
+  const busy = useSignal(form.busy)
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const element = event.currentTarget
+    const title = value(element, "title").trim()
+    if (!title) return form.fail("Give the thread a title.")
+    const where = value(element, "space")
+    const spaceId = where && where !== "home" ? (where as unknown as SpaceID) : undefined
+    const emoji = value(element, "emoji").trim()
+    const outcome = await form.run(
+      { kind: "createThread", title, ...(emoji ? { emoji } : {}), ...(spaceId !== undefined ? { spaceId } : {}) },
+      "create the thread",
+    )
+    const chatId = outcome?.created?.chatId
+    if (chatId !== undefined) props.session.workspace.replace({ kind: "chat", chatId })
+  }
+  return (
+    <Page title="New Thread" description="Start a conversation about one topic. You can add people after it's made.">
+      <form onSubmit={(event) => void submit(event)} {...stylex.props(styles.form)}>
+        <TextField ref={focusOnMount} label="Title" name="title" maxLength={200} autoComplete="off" disabled={busy} onInput={() => form.clearError()} />
+        <TextField label="Emoji (optional)" name="emoji" maxLength={8} autoComplete="off" disabled={busy} style={styles.short} />
+        <label {...stylex.props(styles.field)}>
+          <span {...stylex.props(styles.label)}>Where</span>
+          <select key={spaces.length} name="space" defaultValue={props.spaceId !== undefined ? String(props.spaceId) : "home"} disabled={busy} {...stylex.props(styles.select)}>
+            <option value="home">Home (only people you add)</option>
+            {spaces.map((row) => (
+              <option key={row.id} value={String(row.id)}>
+                {row.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <ErrorText form={form} />
+        <div {...stylex.props(styles.actions)}>
+          <Button type="submit" variant="primary" disabled={busy}>
+            {busy ? "Creating…" : "Create Thread"}
+          </Button>
+        </div>
+      </form>
+    </Page>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Create a space
+
+export function CreateSpacePane(props: Common) {
+  const form = useModel(() => new ActionForm(props.session), [props.session])
+  const busy = useSignal(form.busy)
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const name = value(event.currentTarget, "name").trim()
+    if (!name) return form.fail("Give the space a name.")
+    const outcome = await form.run({ kind: "createSpace", name }, "create the space")
+    const spaceId = outcome?.created?.spaceId
+    if (spaceId !== undefined) props.session.workspace.replace({ kind: "space", spaceId, page: "members" })
+  }
+  return (
+    <Page title="Create a Space" description="A space is where your team's threads live. Invite people once it's made.">
+      <form onSubmit={(event) => void submit(event)} {...stylex.props(styles.form)}>
+        <TextField ref={focusOnMount} label="Space name" name="name" maxLength={100} autoComplete="organization" disabled={busy} onInput={() => form.clearError()} />
+        <ErrorText form={form} />
+        <div {...stylex.props(styles.actions)}>
+          <Button type="submit" variant="primary" disabled={busy}>
+            {busy ? "Creating…" : "Create Space"}
+          </Button>
+        </div>
+      </form>
+      <JoinSpaceForm session={props.session} />
+    </Page>
+  )
+}
+
+/** Join with an invite link someone shared. */
+function JoinSpaceForm(props: Common & { token?: string }) {
+  const form = useModel(() => new ActionForm(props.session), [props.session])
+  const busy = useSignal(form.busy)
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const token = props.token ?? inviteTokenFrom(value(event.currentTarget, "link"))
+    if (!token) return form.fail("Paste the invite link you were sent.")
+    const outcome = await form.run({ kind: "joinSpaceByInvite", token }, "join the space")
+    if (!outcome) return
+    const spaceId = outcome.created?.spaceId
+    if (spaceId !== undefined) props.session.workspace.replace({ kind: "space", spaceId, page: "members" })
+    else props.session.workspace.replace({ kind: "allChats" })
+  }
+  return (
+    <form onSubmit={(event) => void submit(event)} {...stylex.props(styles.form, !props.token && styles.secondaryForm)}>
+      {props.token ? null : (
+        <>
+          <h2 {...stylex.props(styles.subtitle)}>Have an invite link?</h2>
+          <TextField label="Invite link" name="link" placeholder="https://inline.chat/invite/…" autoComplete="off" disabled={busy} onInput={() => form.clearError()} />
+        </>
+      )}
+      <ErrorText form={form} />
+      <div {...stylex.props(styles.actions)}>
+        <Button type="submit" variant={props.token ? "primary" : "secondary"} disabled={busy}>
+          {busy ? "Joining…" : "Join Space"}
+        </Button>
+      </div>
+    </form>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Invitation (`/invite/<token>`)
+
+export function InvitePane(props: Common & { token: string }) {
+  return (
+    <Page title="You're invited" description="Join the space to see its threads and chat with its members.">
+      <JoinSpaceForm session={props.session} token={props.token} />
+    </Page>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// A space: invite link and invitations by email
+
+export function SpacePane(props: Common & { spaceId: SpaceID }) {
+  const model = useModel(() => new SpaceInvites(props.session, props.spaceId), [props.session, props.spaceId])
+  const row = useSignal(model.space)
+  const link = useSignal(model.link)
+  const busy = useSignal(model.form.busy)
+  const sending = useSignal(model.emailForm.busy)
+  const invited = useSignal(model.invited)
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const element = event.currentTarget
+    if (await model.inviteEmail(value(element, "email"))) element.reset()
+  }
+  return (
+    <Page title={row?.name ?? "Space"} description="Invite people with a link or by email.">
+      <section {...stylex.props(styles.form)}>
+        <h2 {...stylex.props(styles.subtitle)}>Invite link</h2>
+        {link ? (
+          <div {...stylex.props(styles.linkRow)}>
+            <code dir="ltr" {...stylex.props(styles.link)}>
+              {link}
+            </code>
+            {props.copyText ? (
+              <Button onClick={() => props.copyText?.(link)}>Copy</Button>
+            ) : null}
+          </div>
+        ) : (
+          <div {...stylex.props(styles.actions, styles.start)}>
+            <Button onClick={() => void model.loadLink()} disabled={busy}>
+              {busy ? "Getting Link…" : "Show Invite Link"}
+            </Button>
+          </div>
+        )}
+        <ErrorText form={model.form} />
+      </section>
+      <form onSubmit={(event) => void submit(event)} {...stylex.props(styles.form, styles.secondaryForm)}>
+        <h2 {...stylex.props(styles.subtitle)}>Invite by email</h2>
+        <TextField label="Email" name="email" type="email" autoComplete="off" readOnly={sending} onInput={() => model.emailForm.clearError()} />
+        <ErrorText form={model.emailForm} />
+        {invited.length > 0 ? (
+          <p {...stylex.props(styles.description)}>Invited: {invited.join(", ")}</p>
+        ) : null}
+        <div {...stylex.props(styles.actions)}>
+          <Button type="submit" variant="primary" disabled={sending}>
+            {sending ? "Sending…" : "Send Invitation"}
+          </Button>
+        </div>
+      </form>
+      <div {...stylex.props(styles.actions, styles.start, styles.secondaryForm)}>
+        <Button onClick={() => props.session.workspace.open({ kind: "newThread", spaceId: props.spaceId })}>New Thread in This Space</Button>
+      </div>
+    </Page>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// A person's profile
+
+export function UserPane(props: Common & { userId: UserID }) {
+  const profile = useModel(() => new UserProfile(props.session, props.userId), [props.session, props.userId])
+  const form = useModel(() => new ActionForm(props.session), [props.session])
+  const user = useSignal(profile.user)
+  const busy = useSignal(form.busy)
+  const name = user ? userDisplayName(user) : ""
+  const isMe = props.userId === props.session.userId
+  const message = async () => {
+    const outcome = await form.run({ kind: "openDirectChat", userId: props.userId }, "open the chat")
+    const chatId = outcome?.created?.chatId
+    if (chatId !== undefined) props.session.workspace.replace({ kind: "chat", chatId })
+  }
+  return (
+    <Page title="">
+      <div {...stylex.props(styles.profile)}>
+        {user ? <Avatar name={name} seed={userAvatarSeed(user)} src={user.photoUrl} size="large" label={`${name}'s photo`} /> : null}
+        <h1 dir="auto" {...stylex.props(styles.title)}>
+          {name}
+        </h1>
+        {user?.username ? (
+          <p dir="auto" {...stylex.props(styles.description)}>
+            @{user.username}
+          </p>
+        ) : null}
+        <ErrorText form={form} />
+        {isMe ? null : (
+          <Button variant="primary" onClick={() => void message()} disabled={busy}>
+            {busy ? "Opening…" : "Send Message"}
+          </Button>
+        )}
+      </div>
+    </Page>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Profile editor (Settings > Account)
+
+export function ProfileEditor(props: Common) {
+  const form = useModel(() => new ActionForm(props.session), [props.session])
+  const me = useSignal(props.session.me)
+  const busy = useSignal(form.busy)
+  const done = useSignal(form.done)
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const element = event.currentTarget
+    const firstName = value(element, "firstName").trim()
+    if (!firstName) return form.fail("Enter a first name.")
+    const lastName = value(element, "lastName").trim()
+    const username = value(element, "username").trim().replace(/^@/, "")
+    const outcome = await form.run(
+      {
+        kind: "updateProfile",
+        firstName,
+        lastName,
+        ...(username && username !== (me?.username ?? "") ? { username } : {}),
+      },
+      "save your profile",
+    )
+    void outcome
+  }
+  if (!me) return null
+  return (
+    <form key={me.id} onSubmit={(event) => void submit(event)} {...stylex.props(styles.form)}>
+      <TextField label="First name" name="firstName" defaultValue={me.firstName ?? ""} maxLength={64} autoComplete="given-name" disabled={busy} onInput={() => form.clearError()} />
+      <TextField label="Last name" name="lastName" defaultValue={me.lastName ?? ""} maxLength={64} autoComplete="family-name" disabled={busy} />
+      <TextField
+        label="Username"
+        name="username"
+        defaultValue={me.username ?? ""}
+        maxLength={64}
+        autoComplete="username"
+        autoCapitalize="off"
+        spellCheck={false}
+        dir="ltr"
+        disabled={busy}
+        onInput={() => form.clearError()}
+      />
+      <ErrorText form={form} />
+      <div {...stylex.props(styles.actions)}>
+        {done ? <span role="status" {...stylex.props(styles.description)}>Saved</span> : null}
+        <Button type="submit" variant="primary" disabled={busy}>
+          {busy ? "Saving…" : "Save"}
+        </Button>
+      </div>
+    </form>
+  )
+}
+
+const styles = stylex.create({
+  page: {
+    blockSize: "100%",
+    overflow: "auto",
+    backgroundColor: color.windowBackground,
+  },
+  column: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.lg,
+    maxInlineSize: 440,
+    marginInline: "auto",
+    paddingBlock: space.xxl,
+    paddingInline: space.xl,
+    fontFamily: font.familySystem,
+    color: color.label,
+  },
+  title: { margin: 0, fontSize: font.sizeTitle2, fontWeight: font.weightSemibold },
+  subtitle: { margin: 0, fontSize: font.sizeBody, fontWeight: font.weightSemibold },
+  description: { margin: 0, fontSize: font.sizeCallout, color: color.secondaryLabel },
+  form: { display: "flex", flexDirection: "column", gap: space.md },
+  secondaryForm: {
+    paddingBlockStart: space.lg,
+    borderBlockStartWidth: 1,
+    borderBlockStartStyle: "solid",
+    borderBlockStartColor: color.separator,
+  },
+  short: { maxInlineSize: 160 },
+  field: { display: "flex", flexDirection: "column", gap: space.xs },
+  label: { fontSize: font.sizeCallout, fontWeight: font.weightMedium, color: color.label },
+  select: {
+    blockSize: 30,
+    paddingInline: space.sm,
+    borderRadius: radius.control,
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: color.controlBorder,
+    backgroundColor: color.control,
+    color: color.label,
+    fontFamily: font.familySystem,
+    fontSize: font.sizeBody,
+  },
+  actions: { display: "flex", alignItems: "center", justifyContent: "flex-end", gap: space.sm },
+  start: { justifyContent: "flex-start" },
+  error: { margin: 0, minBlockSize: "1.2em", fontSize: font.sizeCallout, color: color.destructive },
+  hidden: { visibility: "hidden" },
+  linkRow: { display: "flex", alignItems: "center", gap: space.sm },
+  link: {
+    flexGrow: 1,
+    minInlineSize: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    paddingBlock: space.xs,
+    paddingInline: space.sm,
+    borderRadius: radius.control,
+    backgroundColor: color.control,
+    fontSize: font.sizeCallout,
+  },
+  profile: { display: "flex", flexDirection: "column", alignItems: "center", gap: space.md, textAlign: "center" },
+})

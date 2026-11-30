@@ -159,9 +159,13 @@ const validateCreateThreadInput = (
       : parseInlineId<"space">(input.spaceId, {
           positive: true,
         })
+  // A public space thread has no participant list (every member sees it);
+  // a home or private thread names its people (server createChat rules).
+  const publicSpaceThread = input.isPublic === true && input.spaceId != null
   if (
     typeof input.isPublic !== "boolean" ||
-    participants.length === 0 ||
+    (participants.length === 0 && !publicSpaceThread) ||
+    (participants.length > 0 && publicSpaceThread) ||
     participants.length > 100 ||
     participants.some((participant) => participant == null) ||
     (input.title != null && typeof input.title !== "string") ||
@@ -1299,7 +1303,7 @@ export class RealtimeClient {
     const continuation = this.transactionContinuations.get(wrapper.id)
     this.transactionContinuations.delete(wrapper.id)
 
-    const error = TransactionErrors.rpcError(rpcError.code, rpcError.message)
+    const error = TransactionErrors.rpcError(rpcError.code, rpcError.message, rpcError.errorCode)
     try {
       await this.commitTransactionFailure(
         wrapper.id,

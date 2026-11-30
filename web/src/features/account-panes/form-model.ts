@@ -1,0 +1,176 @@
+/**
+ * Models for the account panes (new thread, create space, invitation, space
+ * members, profile): framework-free, one per pane, disposed with it.
+ *
+ * `ActionForm` runs one online account action at a time through the
+ * session's store client and follows it to its final result, keeping
+ * `busy` and a readable `error`; the view reads both and renders nothing
+ * else stateful.
+ */
+
+import type { Intent, RowKey, SpaceRow, UserRow } from "@inline/core-protocol"
+import { rowKey } from "@inline/core-protocol"
+import type { SpaceID, UserID } from "@inline/ids"
+import { computed, signal, type ReadSignal } from "@inline/reactive"
+import type { AccountSession } from "@inline/view/features"
+import { actionHandle, type ActionOutcome } from "@inline/view/features"
+
+export type ConfirmedOutcome = Extract<ActionOutcome, { status: "confirmed" }>
+
+/** One action at a time, with its busy state and the last error's text. */
+export class ActionForm {
+  readonly #busy = signal(false)
+  readonly #error = signal<string | undefined>(undefined)
+  readonly #done = signal(false)
+  #disposed = false
+
+  constructor(private readonly session: AccountSession) {}
+
+  get busy(): ReadSignal<boolean> {
+    return this.#busy
+  }
+
+  get error(): ReadSignal<string | undefined> {
+    return this.#error
+  }
+
+  /** True after the last action was confirmed, until the next input or action. */
+  get done(): ReadSignal<boolean> {
+    return this.#done
+  }
+
+  clearError(): void {
+    if (this.#error.peek() !== undefined) this.#error.set(undefined)
+    if (this.#done.peek()) this.#done.set(false)
+  }
+
+  /** Show a local validation message. */
+  fail(text: string): void {
+    this.#error.set(text)
+  }
+
+  /**
+   * Send `intent` and wait for its final result. Resolves with the confirmed
+   * outcome, or undefined after a refusal (whose text is in `error`).
+   * `what` names the action after "Couldn't": "create the thread".
+   */
+  async run(intent: Intent, what: string): Promise<ConfirmedOutcome | undefined> {
+    if (this.#busy.peek() || this.#disposed) return undefined
+    this.#busy.set(true)
+    this.#error.set(undefined)
+    this.#done.set(false)
+    try {
+      const { client, intents } = this.session
+      const handle = actionHandle(client.intent(intent), what, { store: client.store, tracker: intents })
+      const outcome = await handle.outcome
+      if (this.#disposed) return undefined
+      if (outcome.status === "confirmed") {
+        this.#done.set(true)
+        return outcome
+      }
+      this.#error.set(outcome.notice.text === "The server refused it." ? `Couldn't ${what}.` : outcome.notice.text)
+      return undefined
+    } finally {
+      if (!this.#disposed) this.#busy.set(false)
+    }
+  }
+
+  dispose(): void {
+    this.#disposed = true
+  }
+}
+
+/** The account's spaces, for a space picker. Subscribes while the pane is open. */
+export class SpacesList {
+  readonly spaces: ReadSignal<readonly SpaceRow[]>
+  readonly #unsubscribe: () => void
+
+  constructor(session: AccountSession) {
+    const handle = session.client.subscribe({ kind: "spaces" })
+    const store = session.client.store
+    this.#unsubscribe = () => handle.unsubscribe()
+    this.spaces = computed(() =>
+      handle.list
+        .get()
+        .map((key: RowKey) => store.rowByKey(key).get() as SpaceRow | undefined)
+        .filter((row): row is SpaceRow => row?.kind === "space"),
+    )
+  }
+
+  dispose(): void {
+    this.#unsubscribe()
+  }
+}
+
+/** One person's row, subscribed while the pane is open. */
+export class UserProfile {
+  readonly user: ReadSignal<UserRow | undefined>
+  readonly #unsubscribe: () => void
+
+  constructor(session: AccountSession, userId: UserID) {
+    const handle = session.client.subscribe({ kind: "user", userId })
+    this.#unsubscribe = () => handle.unsubscribe()
+    const row = session.client.store.rowByKey(rowKey("user", userId))
+    this.user = computed(() => row.get() as UserRow | undefined)
+  }
+
+  dispose(): void {
+    this.#unsubscribe()
+  }
+}
+
+/** One space's row and its invite link, loaded on request. */
+export class SpaceInvites {
+  readonly space: ReadSignal<SpaceRow | undefined>
+  readonly link = signal<string | undefined>(undefined)
+  /** The invite link's request. */
+  readonly form: ActionForm
+  /** The email invitation's request, apart so one does not block the other. */
+  readonly emailForm: ActionForm
+  readonly invited = signal<readonly string[]>([])
+  readonly #unsubscribe: () => void
+
+  constructor(
+    session: AccountSession,
+    readonly spaceId: SpaceID,
+  ) {
+    this.form = new ActionForm(session)
+    this.emailForm = new ActionForm(session)
+    const handle = session.client.subscribe({ kind: "spaces" })
+    this.#unsubscribe = () => handle.unsubscribe()
+    const row = session.client.store.rowByKey(rowKey("space", spaceId))
+    this.space = computed(() => row.get() as SpaceRow | undefined)
+  }
+
+  async loadLink(): Promise<void> {
+    const outcome = await this.form.run({ kind: "spaceInviteLink", spaceId: this.spaceId }, "get the invite link")
+    if (outcome?.link) this.link.set(outcome.link)
+  }
+
+  async inviteEmail(email: string): Promise<boolean> {
+    const value = email.trim()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+      this.emailForm.fail("Enter a valid email address.")
+      return false
+    }
+    const outcome = await this.emailForm.run({ kind: "inviteToSpace", spaceId: this.spaceId, email: value }, "send the invitation")
+    if (!outcome) return false
+    this.invited.set([...this.invited.peek(), value])
+    return true
+  }
+
+  dispose(): void {
+    this.form.dispose()
+    this.emailForm.dispose()
+    this.#unsubscribe()
+  }
+}
+
+/** The token of an invite link or a bare token, or undefined. */
+export const inviteTokenFrom = (value: string): string | undefined => {
+  const text = value.trim()
+  if (!text) return undefined
+  const match = /\/(?:invite|join)\/([A-Za-z0-9_-]{6,256})\/?(?:[?#].*)?$/.exec(text)
+  if (match) return match[1]
+  return /^[A-Za-z0-9_-]{6,256}$/.test(text) ? text : undefined
+}

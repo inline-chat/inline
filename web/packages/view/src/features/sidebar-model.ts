@@ -220,7 +220,8 @@ export class SidebarModel {
     this.mode = { get: () => this.#mode.get(), peek: () => this.#mode.peek() }
     this.#handle = signal<SubscriptionHandle>(this.#subscribe(this.#mode.peek()))
     this.ready = computed(() => this.#isAnswered(this.#handle.get()))
-    this.items = computed(
+    this.selectedChatId = computed(() => destinationChatId(this.#workspace.focusedDestination.get()))
+    const listed = computed(
       () => {
         const current = this.#handle.get()
         const previous = this.#previous.get()
@@ -229,7 +230,27 @@ export class SidebarModel {
       },
       { equals: sameKeys },
     )
-    this.selectedChatId = computed(() => destinationChatId(this.#workspace.focusedDestination.get()))
+    // Rule 7: the inbox also shows the selected chat when it is not open or
+    // pinned, as a temporary row at the top (Mac `makeTemporaryItems`).
+    const temporaryKey = computed(() => {
+      if (this.#mode.get() !== "inbox") return undefined
+      const chatId = this.selectedChatId.get()
+      if (chatId === undefined) return undefined
+      const chat = this.#client.store.rowByKey(rowKey("chat", chatId)).get() as ChatRow | undefined
+      if (!chat?.dialogId) return undefined
+      const key = rowKey("dialog", chat.dialogId)
+      const dialog = this.#client.store.rowByKey(key).get() as DialogRow | undefined
+      if (!dialog || dialog.archived || dialog.open || dialog.pinned) return undefined
+      return key
+    })
+    this.items = computed(
+      () => {
+        const keys = listed.get()
+        const extra = temporaryKey.get()
+        return extra === undefined || keys.includes(extra) ? keys : [extra, ...keys]
+      },
+      { equals: sameKeys },
+    )
     this.canSelectAdjacent = computed(() => this.items.get().length > 0)
     this.prominentUnread = computed(
       () => {

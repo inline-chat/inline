@@ -44,6 +44,7 @@ export type PendingAction =
   | "checkInvite"
   | "providerStart"
   | "providerRedeem"
+  | "saveProfile"
   | "signOut"
 
 /** One send per contact per minute (otpDeliveryBudget.ts:26). */
@@ -53,6 +54,9 @@ export const RESEND_COOLDOWN_MS = 60_000
 export const EMAIL_CODE_LIFETIME_MS = 10 * 60_000
 
 export const INVITE_CODE_LENGTH = 8
+
+/** The server's username rule (`server/src/utils/normalize.ts`, `isValidUsername`), checked before sending. */
+export const USERNAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_]{0,62}[a-zA-Z0-9]$/
 
 export type ProviderSignInOptions = {
   crypto: CryptoLike
@@ -81,6 +85,8 @@ export type SignInModelOptions = {
    */
   codeLifetimeMs?: { email: number | null; phone: number | null }
   resendCooldownMs?: number
+  /** The device's IANA time zone, saved with the new profile. */
+  timeZone?: () => string | undefined
 }
 
 export interface SignInModel {
@@ -113,6 +119,11 @@ export interface SignInModel {
   startProvider(provider: ProviderName): Promise<string | null>
   /** Call once at boot with the current URL; does nothing without hand-off parameters. */
   completeProvider(returnUrl: string): Promise<void>
+  /**
+   * Saves the new account's name and optional username, then finishes setup
+   * (the Mac onboarding's profile and username steps, in one form).
+   */
+  submitProfile(input: { firstName: string; lastName: string; username: string }): Promise<void>
   finishSetup(): void
   back(): Promise<void>
   clearError(): void
@@ -164,6 +175,8 @@ class SignInModelImpl implements SignInModel {
   private codeSentAt = 0
   /** A code the server took but answered with "invite required". */
   private codeAwaitingInvite: string | null = null
+  /** The signed-in session's token, for the setup step's profile save. */
+  private sessionToken: string | null = null
 
   constructor(private readonly options: SignInModelOptions) {
     this.api = options.api
@@ -427,6 +440,32 @@ class SignInModelImpl implements SignInModel {
     await this.completeLogin(result.value)
   }
 
+  async submitProfile(input: { firstName: string; lastName: string; username: string }) {
+    if (this.step.peek() !== "setup") return
+    const firstName = input.firstName.trim()
+    const lastName = input.lastName.trim()
+    const username = input.username.trim().replace(/^@/, "")
+    if (!firstName) return this.localError({ kind: "nameInvalid" })
+    if (username && !USERNAME_PATTERN.test(username)) return this.localError({ kind: "usernameInvalid" })
+    const token = this.sessionToken
+    if (!token) return this.localError({ kind: "server", status: 401, code: null })
+    const generation = this.begin("saveProfile")
+    if (generation === null) return
+    const timeZone = this.options.timeZone?.()
+    const result = await this.api.updateProfile(token, {
+      firstName,
+      lastName: lastName || null,
+      username: username || null,
+      ...(timeZone ? { timeZone } : {}),
+    })
+    if (!this.isCurrent(generation)) return
+    if (!result.ok) return this.fail(result.error)
+    batch(() => {
+      this.userSignal.set(result.value)
+      this.go([...this.pathSignal.peek(), "done"])
+    })
+  }
+
   finishSetup() {
     if (this.step.peek() !== "setup" || this.pendingSignal.peek() !== null) return
     this.go([...this.pathSignal.peek(), "done"])
@@ -500,6 +539,7 @@ class SignInModelImpl implements SignInModel {
   }
 
   private async completeLogin(session: LoginSession) {
+    this.sessionToken = session.token
     const saved = this.authStore.login({ token: session.token, userId: session.userId })
     batch(() => {
       this.userIdSignal.set(session.userId)
@@ -566,6 +606,7 @@ class SignInModelImpl implements SignInModel {
     this.challengeToken = null
     this.phoneE164 = null
     this.codeAwaitingInvite = null
+    this.sessionToken = null
     this.cancelTick()
     batch(() => {
       this.methodSignal.set(null)

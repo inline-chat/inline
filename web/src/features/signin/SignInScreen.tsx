@@ -643,36 +643,81 @@ function SetupStep(props: StepProps) {
   const error = useSignal(props.model.error)
   const method = useSignal(props.model.method)
   const user = useSignal(props.model.user)
-  const contact = useSignal(props.model.contact)
-  const name = displayName(user, contact)
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const form = event.currentTarget
+    await props.model.submitProfile({
+      firstName: fieldValue(form, "firstName"),
+      lastName: fieldValue(form, "lastName"),
+      username: fieldValue(form, "username"),
+    })
+    if (props.model.error.peek() && props.model.step.peek() === "setup") {
+      const kind = props.model.error.peek()?.kind
+      const target = form.elements.namedItem(kind === "nameInvalid" ? "firstName" : "username")
+      if (target instanceof HTMLInputElement) {
+        target.focus()
+        target.select()
+      }
+    }
+  }
+  const nameError = error?.kind === "nameInvalid"
+  const usernameError = error?.kind === "usernameInvalid" || error?.kind === "usernameTaken"
   return (
     <StepFrame
-      title="Your account is ready"
-      body={
-        name ? (
-          <>
-            You're signed in as <Contact value={name} />.
-          </>
-        ) : (
-          "You're signed in."
-        )
-      }
+      title="Set up your profile"
+      body="This is how people see you in Inline."
       messageId={props.messageId}
       message={errorOf(error, method)}
       busy={pending !== null}
-      actions={
-        <Button
-          ref={focusOnMount}
-          variant="primary"
-          size="large"
-          style={styles.wide}
-          disabled={pending !== null}
-          onClick={() => props.model.finishSetup()}
-        >
-          Continue
-        </Button>
-      }
-    />
+      onSubmit={(event) => void submit(event)}
+      actions={<SubmitButton label="Continue" pending={pending} busyFor={["saveProfile"]} />}
+    >
+      <Field
+        ref={focusOnMount}
+        label="First name"
+        name="firstName"
+        autoComplete="given-name"
+        enterKeyHint="next"
+        maxLength={64}
+        defaultValue={user?.firstName ?? ""}
+        readOnly={pending !== null}
+        invalid={nameError}
+        messageId={props.messageId}
+        onInput={() => {
+          if (error) props.model.clearError()
+        }}
+      />
+      <Field
+        label="Last name (optional)"
+        name="lastName"
+        autoComplete="family-name"
+        enterKeyHint="next"
+        maxLength={64}
+        defaultValue={user?.lastName ?? ""}
+        readOnly={pending !== null}
+        invalid={false}
+        messageId={props.messageId}
+      />
+      <Field
+        label="Username (optional)"
+        hint="People can find and mention you with it."
+        name="username"
+        autoComplete="username"
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellCheck={false}
+        dir="ltr"
+        enterKeyHint="go"
+        maxLength={64}
+        defaultValue={user?.username ?? ""}
+        readOnly={pending !== null}
+        invalid={usernameError}
+        messageId={props.messageId}
+        onInput={() => {
+          if (error) props.model.clearError()
+        }}
+      />
+    </StepFrame>
   )
 }
 

@@ -30,6 +30,7 @@ const contentSecurityPolicy = [
 
 const sourceDirectory = new URL("./src", import.meta.url).pathname
 const packagesDirectory = new URL("./packages", import.meta.url).pathname
+const protocolSourceDirectory = new URL("../packages/protocol/src", import.meta.url).pathname
 
 const appearanceBootPath = new URL("./packages/ui/src/theme/boot.js", import.meta.url)
 
@@ -225,9 +226,13 @@ export default defineConfig({
     serviceWorkerPlugin({ buildId, killSwitch: process.env.INLINE_SW_KILL === "1" }),
   ],
   resolve: {
-    alias: {
-      "~": sourceDirectory,
-    },
+    alias: [
+      { find: /^~(?=\/)/, replacement: sourceDirectory },
+      // The published protocol package resolves to its built `dist`; the app
+      // compiles its sources directly so no prebuild step is needed.
+      { find: /^@inline-chat\/protocol$/, replacement: `${protocolSourceDirectory}/index.ts` },
+      { find: /^@inline-chat\/protocol\/(.*)$/, replacement: `${protocolSourceDirectory}/$1` },
+    ],
     dedupe: ["react", "react-dom"],
   },
   // sqlite-wasm locates its .wasm file relative to its own module; pre-bundling

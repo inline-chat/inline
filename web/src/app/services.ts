@@ -22,6 +22,7 @@ import type { LayersChunk } from "./layers-chunk"
 import type { QuickSearchChunk } from "./quick-search-chunk"
 import type { AppRuntime } from "./runtime"
 import type { SettingsChunk } from "./settings-chunk"
+import type { AccountPanesChunk } from "./account-panes-chunk"
 import type { Shell } from "./Shell"
 import type { LazySignIn } from "./signin-loader"
 import type { Loadable } from "./views"
@@ -39,6 +40,7 @@ export type AppViews = {
   readonly shell: Loadable<typeof Shell>
   readonly quickSearch: Loadable<QuickSearchChunk>
   readonly settings: Loadable<SettingsChunk>
+  readonly accountPanes: Loadable<AccountPanesChunk>
   readonly content: Loadable<ContentChunk>
   readonly find: Loadable<FindChunk>
   readonly mentions: Loadable<MentionsChunk>

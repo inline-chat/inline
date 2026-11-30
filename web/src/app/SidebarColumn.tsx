@@ -4,15 +4,16 @@
  * over the session's `SidebarModel`), and the account footer with Sign Out.
  */
 
-import { useElement, useSignal } from "@inline/reactive/react"
-import { Button, IconButton } from "@inline/ui/react"
+import { useElement, useModel, useSignal } from "@inline/reactive/react"
+import { LazyContextMenu } from "@inline/ui"
+import { IconButton, LazyMenuContent } from "@inline/ui/react"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { userDisplayName } from "@inline/chat-ui"
 import * as stylex from "@stylexjs/stylex"
 import { FOCUS_REGION_ATTRIBUTE } from "./focus"
-import { SidebarIcon } from "./icons"
+import { GearIcon, PlusIcon, SidebarIcon } from "./icons"
 import { SidebarView } from "../features/sidebar"
 import type { AppServices } from "./services"
 import type { ShellModel } from "./shell-model"
@@ -27,7 +28,12 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
       <TitleStrip
         tone="sidebar"
         leading={<SidebarToggle shell={shell} />}
-        trailing={<UpdateButton services={services} />}
+        trailing={
+          <>
+            <UpdateButton services={services} />
+            <NewButton shell={shell} />
+          </>
+        }
       >
         <StripTitle>Inline</StripTitle>
       </TitleStrip>
@@ -58,16 +64,64 @@ export function SidebarToggle(props: { shell: ShellModel }) {
   )
 }
 
+/**
+ * New Thread, New Message (Quick Search's people), Create or Join a Space:
+ * the Mac sidebar's "+" menu. The menu's code is the shared menu kit chunk.
+ */
+function NewButton(props: { shell: ShellModel }) {
+  const { shell } = props
+  const menu = useModel(() => {
+    const workspace = shell.session.workspace
+    return new LazyContextMenu({
+      label: "New",
+      items: [
+        { type: "item", id: "thread", label: "New Thread", onSelect: () => void workspace.open({ kind: "newThread" }) },
+        { type: "item", id: "message", label: "New Message…", onSelect: () => shell.openQuickSearch() },
+        { type: "separator", id: "spaces" },
+        { type: "item", id: "space", label: "Create or Join a Space", onSelect: () => void workspace.open({ kind: "createSpace" }) },
+      ],
+    })
+  }, [shell])
+  return (
+    <>
+      <IconButton
+        label="New"
+        icon={<PlusIcon />}
+        size="small"
+        aria-haspopup="menu"
+        onClick={(event) => {
+          const button = event.currentTarget
+          const rect = button.getBoundingClientRect()
+          menu.openAt(
+            { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+            { keyboard: event.detail === 0, returnFocus: button },
+          )
+        }}
+      />
+      <LazyMenuContent menu={menu} />
+    </>
+  )
+}
+
 function AccountFooter(props: { services: AppServices; shell: ShellModel }) {
   const me = useSignal(props.shell.session.me)
+  const workspace = props.shell.session.workspace
   return (
     <footer {...stylex.props(styles.footer)}>
-      <span {...stylex.props(styles.name)}>
+      <button
+        type="button"
+        {...stylex.props(styles.name)}
+        onClick={() => void workspace.open({ kind: "settings", page: "account" })}
+        title="Account settings"
+      >
         <span dir="auto">{me ? userDisplayName(me) : ""}</span>
-      </span>
-      <Button size="small" variant="plain" onClick={() => void props.services.runtime.signOut()}>
-        Sign Out
-      </Button>
+      </button>
+      <IconButton
+        label="Settings"
+        icon={<GearIcon />}
+        size="small"
+        onClick={() => void workspace.open({ kind: "settings" })}
+      />
     </footer>
   )
 }
@@ -98,6 +152,11 @@ const styles = stylex.create({
     borderBlockStartColor: color.separator,
   },
   name: {
+    appearance: "none",
+    borderWidth: 0,
+    backgroundColor: "transparent",
+    padding: 0,
+    cursor: "pointer",
     flexGrow: 1,
     textAlign: "start",
     minInlineSize: 0,

@@ -44,6 +44,9 @@ export type SignInError =
   | { kind: "providerCancelled" }
   | { kind: "providerFailed" }
   | { kind: "providerStateMismatch" }
+  | { kind: "nameInvalid" }
+  | { kind: "usernameInvalid" }
+  | { kind: "usernameTaken" }
   | { kind: "server"; status: number; code: string | null }
 
 export type SignInErrorKind = SignInError["kind"]
@@ -103,6 +106,11 @@ export type SignInApi = {
     ticket: string
     codeVerifier: string
   }): Promise<ApiResult<LoginSession>>
+  /** Saves the new account's profile (`POST /v1/updateProfile`). */
+  updateProfile(
+    token: string,
+    input: { firstName: string; lastName: string | null; username: string | null; timeZone?: string },
+  ): Promise<ApiResult<SignInUser>>
   /** Revokes the session on the server (`POST /v1/logout`). */
   logout(token: string): Promise<ApiResult<void>>
 }
@@ -170,6 +178,12 @@ export const mapErrorResponse = (
       return { kind: "accountDeactivated" }
     case "invalid_ticket":
       return { kind: "invalidTicket" }
+    case "FIRST_NAME_INVALID":
+      return { kind: "nameInvalid" }
+    case "USERNAME_INVALID":
+      return { kind: "usernameInvalid" }
+    case "USERNAME_TAKEN":
+      return { kind: "usernameTaken" }
   }
 
   return {
@@ -404,6 +418,19 @@ export const createSignInApi = (options: SignInApiOptions): SignInApi => {
         "/auth/provider/redeem",
         { ticket: input.ticket, code_verifier: input.codeVerifier },
         decodeSession,
+      ),
+
+    updateProfile: (token, input) =>
+      post(
+        "/updateProfile",
+        {
+          firstName: input.firstName,
+          lastName: input.lastName ?? "",
+          ...(input.username ? { username: input.username } : {}),
+          ...(input.timeZone ? { timeZone: input.timeZone } : {}),
+        },
+        (result) => decodeUser(record(result)["user"]),
+        token,
       ),
 
     logout: (token) => post("/logout", {}, () => undefined, token),

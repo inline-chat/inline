@@ -30,6 +30,7 @@ export const chunkImporters = {
   content: () => import("../features/chat/content-chunk"),
   quickSearch: () => import("./quick-search-chunk"),
   settings: () => import("./settings-chunk"),
+  accountPanes: () => import("./account-panes-chunk"),
   find: () => import("../features/chat/find-chunk"),
   mentions: () => import("../features/chat/mentions-chunk"),
   attachments: () => import("../features/chat/attachments-chunk"),
@@ -70,6 +71,7 @@ export const afterFirstPaint = [
   "emojiPickers",
   "quickSearch",
   "settings",
+  "accountPanes",
 ] as const satisfies readonly ChunkName[]
 
 /** The after-paint names `boot.ts` queues itself (before any shell exists). */

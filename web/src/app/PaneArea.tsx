@@ -94,11 +94,43 @@ function SettingsPaneView(props: PaneViewProps) {
   )
 }
 
+/** New Thread, Create a Space, an invitation, a space, a profile: the account panes chunk. */
+function AccountPaneView(props: PaneViewProps) {
+  const { destination, shell, services } = props
+  const session = shell.session
+  const copyText = (text: string) => {
+    void Promise.resolve(services.copyText(text)).then((copied) => {
+      if (copied !== false) shell.toasts.show({ title: "Copied" })
+    })
+  }
+  return (
+    <ChunkPane title={destinationTitle(destination)} leading={props.leading} chunk={services.views.accountPanes} failedText="This page couldn't load.">
+      {(chunk) => {
+        switch (destination.kind) {
+          case "newThread":
+            return <chunk.NewThreadPane key={String(destination.spaceId ?? "home")} session={session} spaceId={destination.spaceId} />
+          case "createSpace":
+            return <chunk.CreateSpacePane session={session} />
+          case "invite":
+            return <chunk.InvitePane key={destination.token} session={session} token={destination.token} />
+          case "space":
+            return <chunk.SpacePane key={destination.spaceId} session={session} spaceId={destination.spaceId} copyText={copyText} />
+          case "user":
+            return <chunk.UserPane key={destination.userId} session={session} userId={destination.userId} />
+          default:
+            return null
+        }
+      }}
+    </ChunkPane>
+  )
+}
+
 /** The registry: destination kind to view. */
 export const paneViews: Record<PaneViewKind, ComponentType<PaneViewProps>> = {
   chat: ChatPaneView,
   chatInfo: ChatInfoPaneView,
   settings: SettingsPaneView,
+  account: AccountPaneView,
   empty: EmptyPane,
   unbuilt: UnbuiltPane,
 }

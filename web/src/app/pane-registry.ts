@@ -13,7 +13,10 @@
 import { destinationChatId } from "@inline/view/features"
 import { encodeDestination, type Destination, type DestinationKind } from "@inline/view"
 
-export type PaneViewKind = "chat" | "chatInfo" | "settings" | "empty" | "unbuilt"
+export type PaneViewKind = "chat" | "chatInfo" | "settings" | "account" | "empty" | "unbuilt"
+
+/** Destinations the account panes chunk draws (`account-panes-chunk.ts`). */
+const accountKinds: ReadonlySet<DestinationKind> = new Set(["newThread", "createSpace", "invite", "space", "user"])
 
 const chatKinds: ReadonlySet<DestinationKind> = new Set(["chat", "message", "thread"])
 
@@ -21,6 +24,7 @@ export const paneViewKind = (destination: Destination): PaneViewKind => {
   if (destination.kind === "empty") return "empty"
   if (destination.kind === "settings") return "settings"
   if (destination.kind === "chatInfo") return "chatInfo"
+  if (accountKinds.has(destination.kind)) return "account"
   if (chatKinds.has(destination.kind) && destinationChatId(destination) !== undefined) return "chat"
   return "unbuilt"
 }

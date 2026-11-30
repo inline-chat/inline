@@ -68,6 +68,10 @@ export type ActionOutcome =
       readonly tx: TxId
       /** A bot's answer to a button or form, when it answered in time. Show a toast or an alert. */
       readonly answer?: ActionAnswer
+      /** What an account action made or opened (a chat, a space). */
+      readonly created?: IntentResult["created"]
+      /** A `spaceInviteLink`'s link. */
+      readonly link?: string
     }
   | ActionRejection
   | ActionUncertain
@@ -125,13 +129,22 @@ export const actionNotice = (what: string, reason: IntentRejection | "disposed" 
   }
 }
 
-const rejection = (tx: TxId, what: string, reason: IntentRejection | "disposed"): ActionRejection => ({
-  status: "rejected",
-  tx,
-  reason,
-  retryable: retryableReasons.has(reason),
-  notice: actionNotice(what, reason),
-})
+const rejection = (
+  tx: TxId,
+  what: string,
+  reason: IntentRejection | "disposed",
+  message?: string,
+): ActionRejection => {
+  const notice = actionNotice(what, reason)
+  return {
+    status: "rejected",
+    tx,
+    reason,
+    retryable: retryableReasons.has(reason),
+    // The server's named reason (a taken username) says more than "refused".
+    notice: message ? { ...notice, text: message } : notice,
+  }
+}
 
 const uncertain = (tx: TxId, what: string): ActionUncertain => ({
   status: "uncertain",
@@ -145,9 +158,15 @@ export const actionOutcomeOf = (result: IntentResult, what: string): ActionOutco
     case "accepted":
       return undefined
     case "confirmed":
-      return { status: "confirmed", tx: result.tx, ...(result.answer ? { answer: result.answer } : {}) }
+      return {
+        status: "confirmed",
+        tx: result.tx,
+        ...(result.answer ? { answer: result.answer } : {}),
+        ...(result.created ? { created: result.created } : {}),
+        ...(result.link ? { link: result.link } : {}),
+      }
     case "rejected":
-      return rejection(result.tx, what, result.reason ?? "server")
+      return rejection(result.tx, what, result.reason ?? "server", result.message)
     case "uncertain":
       return uncertain(result.tx, what)
   }
