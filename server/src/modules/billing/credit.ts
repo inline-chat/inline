@@ -93,14 +93,19 @@ export const prefetchRates = async (sub: Pick<DbBillingSubscription, "chargeCurr
   return (periodStart) => rates.get(periodStart.getTime()) ?? null
 }
 
+/** What a renewal run did: charges written, and whether it stopped on credit it couldn't price. */
+export type CreditRenewal = { charged: number; waitingForRate: boolean }
+
 /**
  * Draws due periods from credit for one credit plan, inside the caller's transaction.
  * Each period is charged once (unique per plan and period start). When credit can't cover a
  * whole period, it charges what's left and extends by that fraction; with no credit it stops
- * and the plan lapses at `paid_through`. Returns how many charges were written.
+ * and the plan lapses at `paid_through`. With credit but no BTC rate for the period, it stops
+ * with `waitingForRate`, so the sweep keeps the plan for the next run instead of ending it.
  */
-export const renewCreditPlan = async (tx: Transaction, subscriptionId: number, now = new Date(), rateFor: RateFor = () => null): Promise<number> => {
+export const renewCreditPlan = async (tx: Transaction, subscriptionId: number, now = new Date(), rateFor: RateFor = () => null): Promise<CreditRenewal> => {
   let charged = 0
+  let waitingForRate = false
   for (let i = 0; i < MAX_PERIODS_PER_RUN; i++) {
     const [sub] = await tx.select().from(billingSubscriptions).where(eq(billingSubscriptions.id, subscriptionId)).for("update")
     if (!sub || !isCreditPlan(sub)) break
@@ -111,7 +116,10 @@ export const renewCreditPlan = async (tx: Transaction, subscriptionId: number, n
     if (balance <= 0) break
     // Without the period's BTC rate, wait for the next sweep (renewal starts a day early).
     const full = periodCharge(sub, periodStart, rateFor)
-    if (!full) break
+    if (!full) {
+      waitingForRate = true
+      break
+    }
     const amount = Math.min(full.amount, balance)
     const fraction = amount / full.amount
     const inserted = await tx.insert(billingWalletEntries).values({
@@ -133,7 +141,7 @@ export const renewCreditPlan = async (tx: Transaction, subscriptionId: number, n
     charged += 1
     if (fraction < 1) break
   }
-  return charged
+  return { charged, waitingForRate }
 }
 
 /** Live credit plans whose paid period ends within the renewal window. */

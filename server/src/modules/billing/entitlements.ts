@@ -1,7 +1,7 @@
 import { db } from "@in/server/db"
 import { billingSubscriptions, spaces, users, type DbBillingSubscription } from "@in/server/db/schema"
 import type { Transaction } from "@in/server/db/types"
-import { and, eq, isNull, lt, ne, or, sql } from "drizzle-orm"
+import { and, eq, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm"
 import { enqueueProUpdate, type ProPush } from "./notify"
 
 export type Subject = { readonly userId: number; readonly spaceId?: undefined } | { readonly spaceId: number; readonly userId?: undefined }
@@ -70,8 +70,11 @@ export const refreshProFlag = async (tx: Transaction, subject: Subject, now = Da
   return changed.length > 0 ? enqueueProUpdate(tx, subject) : null
 }
 
-/** Ends live rows whose paid period (plus Stripe grace) is over. Returns affected subjects. */
-export const expireLapsedSubscriptions = async (tx: Transaction, now = new Date()): Promise<Subject[]> => {
+/**
+ * Ends live rows whose paid period (plus Stripe grace) is over, except `keep` (plans the sweep
+ * couldn't renew this run). Returns affected subjects.
+ */
+export const expireLapsedSubscriptions = async (tx: Transaction, now = new Date(), keep: number[] = []): Promise<Subject[]> => {
   const stripeCutoff = new Date(now.getTime() - STRIPE_RENEWAL_GRACE_MS)
   const lapsed = await tx.update(billingSubscriptions)
     .set({ endedAt: now, status: "expired", updatedAt: now })
@@ -81,6 +84,7 @@ export const expireLapsedSubscriptions = async (tx: Transaction, now = new Date(
         and(eq(billingSubscriptions.funding, "stripe"), lt(billingSubscriptions.paidThrough, stripeCutoff)),
         and(ne(billingSubscriptions.funding, "stripe"), lt(billingSubscriptions.paidThrough, now)),
       ),
+      keep.length > 0 ? notInArray(billingSubscriptions.id, keep) : undefined,
     ))
     .returning({ userId: billingSubscriptions.userId, spaceId: billingSubscriptions.spaceId })
   return lapsed.map(subjectOf)

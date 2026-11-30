@@ -332,6 +332,43 @@ describe("billing credit plans", () => {
     }
   })
 
+  test("a funded plan past its period waits for a BTC rate instead of lapsing, and one without credit lapses", async () => {
+    const { adminAddWalletEntry, adminStartCreditPlan } = await import("../../modules/billing/admin")
+    const { setBtcUsdForTests } = await import("../../modules/billing/btcPrice")
+    const funded = (await testUtils.createSpace("Rate Outage Space"))!
+    const empty = (await testUtils.createSpace("Empty Credit Space"))!
+    await adminAddWalletEntry({ spaceId: funded.id }, { currency: "btc", amount: 1_000_000, kind: "btc_topup", reference: "fake" }, null)
+    await adminAddWalletEntry({ spaceId: empty.id }, { currency: "btc", amount: 80_000, kind: "btc_topup", reference: "fake" }, null)
+    setBtcUsdForTests(() => 50_000)
+    try {
+      const plan = { plan: "team" as const, seats: 2, chargeCurrency: "btc" as const, chargeInterval: "month" as const }
+      const sub = await adminStartCreditPlan({ spaceId: funded.id }, plan, null)
+      const emptySub = await adminStartCreditPlan({ spaceId: empty.id }, plan, null)
+      const firstEnd = sub.paidThrough!.getTime()
+      const row = async (id: number) => (await db.select().from(billingSubscriptions).where(eq(billingSubscriptions.id, id)))[0]!
+
+      // The price source is down across the period end: the funded plan stays live, uncharged;
+      // the plan with no credit left lapses as before.
+      setBtcUsdForTests(() => null)
+      await sweepBilling(new Date(firstEnd + 60_000))
+      expect((await row(sub.id)).endedAt).toBeNull()
+      expect((await row(sub.id)).paidThrough!.getTime()).toBe(firstEnd)
+      expect((await row(emptySub.id)).endedAt).not.toBeNull()
+
+      // Once a rate is back, the next sweep charges the period and the plan carries on.
+      setBtcUsdForTests(() => 50_000)
+      await sweepBilling(new Date(firstEnd + 120_000))
+      const renewed = await row(sub.id)
+      expect(renewed.endedAt).toBeNull()
+      expect(renewed.paidThrough!.getTime()).toBeGreaterThan(firstEnd)
+      const charges = (await db.select().from(billingWalletEntries).where(eq(billingWalletEntries.spaceId, funded.id)))
+        .filter((e) => e.kind === "plan_charge")
+      expect(charges.map((e) => e.amount)).toEqual([-80_000, -80_000])
+    } finally {
+      setBtcUsdForTests(null)
+    }
+  })
+
   test("a top-up lets a live credit plan keep renewing, and MRR counts Stripe and credit plans", async () => {
     const { adminAddWalletEntry, adminFinancialsOverview, adminRecordPayment, adminStartCreditPlan } = await import("../../modules/billing/admin")
     const { sweepBilling } = await import("../../modules/billing/service")
