@@ -18,11 +18,10 @@
 import { rowKey, type MessageRow, type UserRow } from "@inline/core-protocol"
 import { userShortName } from "@inline/chat-ui"
 import type { MessageID } from "@inline/ids"
-import { pageVoiceEnv } from "@inline/platform"
-import { signal, type Dispose, type ReadSignal } from "@inline/reactive"
-import { VoiceMessage, type VoiceMessageOptions } from "./voice-message"
+import { effect, signal, type Dispose, type ReadSignal } from "@inline/reactive"
+import type { VoiceMessage, VoiceMessageOptions } from "./voice-message"
+import type { VoiceControl } from "../composer/model"
 import type { PaneId } from "@inline/view"
-import { prepareOutgoingText } from "@inline/composer"
 import { receivedMessageKey, type ComposerSendRequest } from "@inline/view/features"
 import type { SuggestFn } from "../composer/autocomplete"
 import { createComposerModel, type ComposerModel, type ComposerModelOptions, type MessagePreview } from "../composer/model"
@@ -89,7 +88,68 @@ const previewLine = (row: MessageRow): string => {
 
 export type ChatComposer = { readonly model: ComposerModel; dispose(): void }
 
+/** The browser records a voice type the server takes (`VOICE_MIME_TYPES` in `@inline/platform`), without loading the recorder. */
+const canRecordVoice = (): boolean =>
+  typeof MediaRecorder !== "undefined" &&
+  typeof navigator !== "undefined" &&
+  !!navigator.mediaDevices?.getUserMedia &&
+  ["audio/mp4", "audio/ogg;codecs=opus"].some((type) => MediaRecorder.isTypeSupported(type))
+
+/** The composer's voice control, whose recorder (`voice-message.ts`) loads on the first start. */
+const lazyVoice = (options: VoiceMessageOptions): VoiceControl & { dispose(): void } => {
+  const state = signal<"idle" | "starting" | "recording" | "stopping">("idle")
+  const elapsed = signal(0)
+  const level = signal(0)
+  const error = signal<string | null>(null)
+  let real: VoiceMessage | undefined
+  let loading: Promise<VoiceMessage | undefined> | undefined
+  let stopMirror: (() => void) | undefined
+  let disposed = false
+  const load = () =>
+    (loading ??= import("./voice-message").then(
+      ({ VoiceMessage }) => {
+        if (disposed) return undefined
+        real = new VoiceMessage(options)
+        const recorder = real.recorder
+        const source = real
+        stopMirror = effect(() => {
+          state.set(recorder.state.get())
+          elapsed.set(recorder.elapsed.get())
+          level.set(recorder.level.get())
+          error.set(source.error.get())
+        })
+        return real
+      },
+      () => {
+        error.set("Couldn't start recording.")
+        loading = undefined
+        return undefined
+      },
+    ))
+  return {
+    supported: true,
+    recorder: { state, elapsed, level },
+    error,
+    start: async () => {
+      await (await load())?.start()
+    },
+    cancel: () => real?.cancel(),
+    send: async () => (real ? real.send() : false),
+    dispose: () => {
+      disposed = true
+      stopMirror?.()
+      real?.dispose()
+    },
+  }
+}
+
+let outgoingModule: Promise<typeof import("@inline/composer/outgoing")> | undefined
+/** Markdown and links on the way out (`prepareOutgoingText`): its own chunk, fetched once. */
+const loadOutgoing = () => (outgoingModule ??= import("@inline/composer/outgoing"))
+
 export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
+  // Fetch the send-time text processing while the chat opens.
+  void loadOutgoing()
   const { chat } = deps
   const initial = chat.initialDraft()
   const peekRow = deps.peekRow
@@ -111,7 +171,9 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   }
   const base: ComposerModelOptions = {
     // Typed Markdown and plain links become entities on the way out (Mac `ProcessEntities`).
-    send: (request) => {
+    send: async (request) => {
+      // Loaded since the chat opened (not on the first frame); resolved by the first send.
+      const { prepareOutgoingText } = await loadOutgoing()
       const outgoing = prepareOutgoingText(request.text, request.entities)
       return chat.send({ ...request, text: outgoing.text, entities: outgoing.entities })
     },
@@ -130,16 +192,15 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   const onAccepted = deps.onAccepted
   // "Send as Silent" for this chat while it is open (the Mac compose menu's option).
   const silent = signal(false)
-  // Voice messages where the browser can record a type the server takes.
-  const voiceEnv = deps.voice ? pageVoiceEnv() : undefined
+  // Voice messages where the browser can record a type the server takes; the recorder's code
+  // loads on the first click of the microphone.
   // The voice send takes the composer's reply; the model is made just below.
   let replyHolder: ComposerModel | undefined
   const voice =
-    deps.voice && voiceEnv
-      ? new VoiceMessage({
+    deps.voice && canRecordVoice()
+      ? lazyVoice({
           ...deps.voice,
           chatId: chat.chatId,
-          env: voiceEnv,
           silent: () => silent.peek(),
           takeReply: () => {
             const reply = replyHolder?.composer.reply.peek()
@@ -151,7 +212,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   const model: ComposerModel = createComposerModel({
     ...withFiles,
     silent: { value: silent, set: (on) => silent.set(on) },
-    ...(voice?.supported ? { voice } : {}),
+    ...(voice ? { voice } : {}),
     send: async (request) => {
       // The message ends this user's typing at once (the Mac sends the stop with the message).
       if (request.kind === "send") reporter?.stopTyping()

@@ -4,4 +4,5 @@ export * from "./clipboard"
 export * from "./keys"
 export * from "./controller"
 export * from "./dom"
-export { prepareOutgoingText, type OutgoingText } from "./outgoing"
+// `prepareOutgoingText` is its own entry (`@inline/composer/outgoing`): the app loads it after the first paint.
+export type { OutgoingText } from "./outgoing"

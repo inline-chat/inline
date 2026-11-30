@@ -20,14 +20,15 @@ import {
   type MessageRow,
 } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
-import { MAX_VOICE_MS, VoiceRecorder, type VoiceRecorderEnv, type VoiceRecording } from "@inline/platform"
+import { MAX_VOICE_MS, pageVoiceEnv, VoiceRecorder, type VoiceRecorderEnv, type VoiceRecording } from "@inline/platform"
 import { signal, type ReadSignal, type StoreClient } from "@inline/reactive"
 
 export type VoiceMessageOptions = {
   readonly client: Pick<StoreClient, "intent" | "store">
   readonly chatId: ChatID
   readonly userId: UserID
-  readonly env: VoiceRecorderEnv
+  /** Default: the page's (`pageVoiceEnv`). */
+  readonly env?: VoiceRecorderEnv
   /** The reply the composer holds, taken when the voice note is sent (and then cleared). */
   readonly takeReply?: () => MessageID | undefined
   /** "Send as Silent" is on. */
@@ -49,7 +50,9 @@ export class VoiceMessage {
 
   constructor(options: VoiceMessageOptions) {
     this.#options = options
-    this.recorder = new VoiceRecorder(options.env)
+    const env = options.env ?? pageVoiceEnv()
+    if (!env) throw new Error("Voice recording is not available")
+    this.recorder = new VoiceRecorder(env)
   }
 
   get supported(): boolean {
