@@ -23,6 +23,7 @@ import {
   type CheckoutSubscriptionInfo,
 } from "./checkoutClient"
 import {
+  CREDIT_RENEWAL_GRACE_MS,
   endedStripeStatuses,
   expireLapsedSubscriptions,
   grantsAccess,
@@ -452,26 +453,33 @@ export const sweepBilling = async (now = new Date()) => {
   const pushes: ProPush[] = []
   // Credit plans renew first, so only plans whose credit ran out lapse below. A plan whose
   // renewal couldn't run (no BTC rate for a funded period, or an error) is kept for the next
-  // sweep rather than ended: it may well have the credit to continue.
+  // sweep rather than ended, for up to `CREDIT_RENEWAL_GRACE_MS` past its paid-through date,
+  // the same window in which it keeps access.
   const held: number[] = []
+  const renewed: Subject[] = []
+  const holdable = (paidThrough: Date | null | undefined) =>
+    !paidThrough || paidThrough.getTime() + CREDIT_RENEWAL_GRACE_MS > now.getTime()
   for (const id of await dueCreditPlanIds(now)) {
+    let sub: DbBillingSubscription | undefined
     try {
-      const [sub] = await db.select().from(billingSubscriptions).where(eq(billingSubscriptions.id, id))
+      ;[sub] = await db.select().from(billingSubscriptions).where(eq(billingSubscriptions.id, id))
       if (!sub) continue
       const rateFor = await prefetchRates(sub, now)
       const renewal = await db.transaction((tx) => renewCreditPlan(tx, id, now, rateFor))
-      if (renewal.waitingForRate) {
+      // A late charge after a long wait may have to restore the Pro flag.
+      if (renewal.charged > 0) renewed.push(subjectOf(sub))
+      if (renewal.waitingForRate && holdable(sub.paidThrough)) {
         held.push(id)
         log.warn("billing credit renewal waiting for a btc rate", { subscription: id })
       }
     } catch (error) {
-      held.push(id)
+      if (holdable(sub?.paidThrough)) held.push(id)
       log.error("billing credit renewal failed", { subscription: id, error })
     }
   }
   await db.transaction(async (tx) => {
-    for (const subject of await expireLapsedSubscriptions(tx, now, held)) {
-      const push = await refreshProFlag(tx, subject)
+    for (const subject of [...await expireLapsedSubscriptions(tx, now, held), ...renewed]) {
+      const push = await refreshProFlag(tx, subject, now.getTime())
       if (push) pushes.push(push)
     }
   })

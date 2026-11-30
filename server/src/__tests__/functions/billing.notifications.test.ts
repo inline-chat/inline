@@ -374,6 +374,9 @@ describe("billing credit plans", () => {
       expect((await row(sub.id)).endedAt).toBeNull()
       expect((await row(sub.id)).paidThrough!.getTime()).toBe(firstEnd)
       expect((await row(emptySub.id)).endedAt).not.toBeNull()
+      // A held plan keeps access while it waits.
+      const isPro = async (id: number) => (await db.select({ isPro: spaces.isPro }).from(spaces).where(eq(spaces.id, id)))[0]!.isPro
+      expect(await isPro(funded.id)).toBe(true)
 
       // Once a rate is back, the next sweep charges the period and the plan carries on.
       setBtcUsdForTests(() => 50_000)
@@ -384,6 +387,30 @@ describe("billing credit plans", () => {
       const charges = (await db.select().from(billingWalletEntries).where(eq(billingWalletEntries.spaceId, funded.id)))
         .filter((e) => e.kind === "plan_charge")
       expect(charges.map((e) => e.amount)).toEqual([-80_000, -80_000])
+      expect(await isPro(funded.id)).toBe(true)
+    } finally {
+      setBtcUsdForTests(null)
+    }
+  })
+
+  test("a credit plan held past the renewal grace window lapses", async () => {
+    const { adminAddWalletEntry, adminStartCreditPlan } = await import("../../modules/billing/admin")
+    const { setBtcUsdForTests } = await import("../../modules/billing/btcPrice")
+    const { CREDIT_RENEWAL_GRACE_MS } = await import("../../modules/billing/entitlements")
+    const space = (await testUtils.createSpace("Long Outage Space"))!
+    await adminAddWalletEntry({ spaceId: space.id }, { currency: "btc", amount: 1_000_000, kind: "btc_topup", reference: "fake" }, null)
+    setBtcUsdForTests(() => 50_000)
+    try {
+      const sub = await adminStartCreditPlan({ spaceId: space.id }, { plan: "team", seats: 2, chargeCurrency: "btc", chargeInterval: "month" }, null)
+      const firstEnd = sub.paidThrough!.getTime()
+      const row = async () => (await db.select().from(billingSubscriptions).where(eq(billingSubscriptions.id, sub.id)))[0]!
+      setBtcUsdForTests(() => null)
+      await sweepBilling(new Date(firstEnd + CREDIT_RENEWAL_GRACE_MS - 60_000))
+      expect((await row()).endedAt).toBeNull()
+      await sweepBilling(new Date(firstEnd + CREDIT_RENEWAL_GRACE_MS + 60_000))
+      expect((await row()).endedAt).not.toBeNull()
+      const [flag] = await db.select({ isPro: spaces.isPro }).from(spaces).where(eq(spaces.id, space.id))
+      expect(flag!.isPro).toBe(false)
     } finally {
       setBtcUsdForTests(null)
     }
