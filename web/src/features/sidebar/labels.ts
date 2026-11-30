@@ -12,12 +12,12 @@ export const DRAFT_LABEL = "Draft:"
 
 export const modeLabels: Record<SidebarMode, string> = {
   inbox: "Inbox",
-  all: "All chats",
+  all: "All",
   archived: "Archived",
 }
 
 /** The modes the switch offers, in order. */
-export const switchModes: readonly SidebarMode[] = ["inbox", "all"]
+export const switchModes: readonly SidebarMode[] = ["inbox", "all", "archived"]
 
 /**
  * The row's accessible name: everything the row shows, in reading order,
