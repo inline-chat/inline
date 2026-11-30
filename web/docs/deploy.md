@@ -21,8 +21,10 @@ PORT=8001 INLINE_WEB_EXTRA_CONNECT='http://localhost:8000 ws://localhost:8000' b
 
 Port 8001 is in the API's CORS list. `INLINE_WEB_EXTRA_CONNECT` must be empty for a real deploy.
 
-## Not done yet
+## Before the first deploy
 
-- Google and Apple sign-in need the server to accept `client_type=web` and an `https://app.inline.chat` return address.
+- The server change for Google and Apple sign-in on the web (`client_type=web` with a `return_to` from an allow-list: `https://app.inline.chat/`, and `http://localhost:8001/` outside production) must be deployed first; until then those buttons fail at the provider redirect.
 - Error reporting is off (no third-party script on the app origin).
 - The Docker image has not been built in CI.
+- Voice messages need `Permissions-Policy: microphone=(self)` (in the headers) and a browser that records `audio/mp4` (Chrome 126+, Safari) or `audio/ogg` (Firefox).
+- Message search covers the messages this browser has synced: the server's global search answers only bound-key (V3) sessions, and the web connects over V2.
