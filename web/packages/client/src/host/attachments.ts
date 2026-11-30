@@ -22,7 +22,7 @@
  *
  * Sends of one chat go out in the order they were accepted.
  */
-import type { InputMedia, UploadComplete } from "@inline-chat/protocol/core"
+import { MessageSendMode, type InputMedia, type UploadComplete } from "@inline-chat/protocol/core"
 import {
   ATTACHMENT_PREVIEW_MAX_BYTES,
   isAttachmentId,
@@ -375,6 +375,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
       ...(entities ? { entities } : {}),
       ...(intent.replyToMessageId ? { replyToMsgId: intent.replyToMessageId } : {}),
       ...(intent.groupedId ? { groupedId: BigInt(intent.groupedId) } : {}),
+      ...(intent.silent === true ? { silent: true } : {}),
     }
     const record: SendRecord = { id: newHostRecordId("mediaSend", now), tx, context, state: { stage: "uploading" } }
     this.uploads.set(context.randomId.toString(), { attachmentId: context.attachmentId, attachment: context.info })
@@ -634,6 +635,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
       ...(context.replyToMsgId ? { replyToMsgId: context.replyToMsgId } : {}),
       ...(context.entities ? { entities: context.entities } : {}),
       ...(context.groupedId ? { groupedId: context.groupedId } : {}),
+      ...(context.silent ? { sendMode: MessageSendMode.MODE_SILENT } : {}),
       status: MessageSendingStatus.Sending,
     })
     const chat = db.get(db.ref(DbObjectKind.Chat, context.chatId))

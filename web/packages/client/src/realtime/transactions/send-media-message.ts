@@ -1,5 +1,5 @@
 import type { InputMedia, InputPeer, MessageEntities, RpcCall, RpcResult } from "@inline-chat/protocol/core"
-import { Method } from "@inline-chat/protocol/core"
+import { MessageSendMode, Method } from "@inline-chat/protocol/core"
 import type { ChatID, MessageID } from "@inline/ids"
 import type { Db } from "../../database"
 import { applyUpdates } from "../updates"
@@ -18,6 +18,8 @@ export type SendMediaMessageContext = {
   replyToMsgId?: MessageID
   /** One album's photos and videos share it (`SendMessageInput.grouped_id`). */
   groupedId?: bigint
+  /** Without notifying the recipients. */
+  silent?: boolean
 }
 
 /**
@@ -48,6 +50,7 @@ export class SendMediaMessageTransaction implements Transaction<SendMediaMessage
         media: context.media,
         ...(context.entities ? { entities: context.entities } : {}),
         ...(context.groupedId ? { groupedId: context.groupedId } : {}),
+        ...(context.silent ? { sendMode: MessageSendMode.MODE_SILENT } : {}),
       },
     }
   }

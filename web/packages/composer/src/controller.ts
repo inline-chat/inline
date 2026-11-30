@@ -80,6 +80,8 @@ export type SendRequest = {
   revision: number
   replyTo?: ReplyTarget
   edit?: EditTarget
+  /** Send without notifying the recipients. Set by the host, not the controller. */
+  silent?: boolean
 }
 
 /**

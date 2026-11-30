@@ -448,6 +448,7 @@ const runSend = async (
     temporarySendDate: intent.date ?? Math.floor(now / 1000),
     ...(entities ? { entities } : {}),
     ...(intent.replyToMessageId ? { replyToMsgId: intent.replyToMessageId } : {}),
+    ...(intent.silent === true ? { silent: true } : {}),
   })
   const chatId = intent.chatId
   const clientKey = intent.clientKey

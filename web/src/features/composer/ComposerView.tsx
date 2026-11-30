@@ -11,7 +11,8 @@
 
 import type { ComposerClassNames } from "@inline/composer"
 import { useElement, useModel, useSignal } from "@inline/reactive/react"
-import { CloseIcon, IconButton } from "@inline/ui/react"
+import { LazyContextMenu } from "@inline/ui"
+import { CloseIcon, IconButton, LazyMenuContent } from "@inline/ui/react"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
@@ -22,7 +23,7 @@ import { useId, type MouseEvent, type ReactNode } from "react"
 import { AttachButton, AttachmentStrip } from "./AttachmentStrip"
 import type { ComposerAttachments } from "./attachments"
 import { composerSize } from "./composer.stylex"
-import { PendingIcon, SendIcon } from "./icons"
+import { PendingIcon, SendIcon, SilentIcon } from "./icons"
 import type { ComposerModel } from "./model"
 import { sendShortcut } from "./text"
 
@@ -123,27 +124,59 @@ function Placeholder(props: { model: ComposerModel; text: string; showHint: bool
   )
 }
 
+const noSilent = { get: () => false, peek: () => false }
+
 function SendButton(props: { model: ComposerModel }) {
   const { model } = props
   const canSend = useSignal(model.composer.canSend)
   const sending = useSignal(model.composer.sending)
   const editing = useSignal(model.composer.editing) !== null
   const sendKey = useSignal(model.sendKey)
+  const silent = useSignal(model.silent?.value ?? noSilent)
+  // A secondary click offers "Send as Silent" (the Mac compose menu's option), kept on until turned off.
+  const menu = useModel(() => {
+    const toggle = model.silent
+    if (!toggle) return undefined
+    return new LazyContextMenu({
+      label: "Send options",
+      items: () => [
+        {
+          type: "checkbox",
+          id: "silent",
+          label: "Send as Silent",
+          checked: toggle.value.peek(),
+          onCheckedChange: (checked: boolean) => toggle.set(checked),
+        },
+      ],
+    })
+  }, [model])
   return (
-    <IconButton
-      label={editing ? "Save" : "Send"}
-      icon={sending ? <PendingIcon /> : <SendIcon />}
-      // aria-disabled, not disabled: a disabled button drops keyboard focus mid-send.
-      aria-disabled={!canSend}
-      aria-busy={sending || undefined}
-      aria-keyshortcuts={sendShortcut(sendKey, model.platform)}
-      // Keep focus (and the caret) in the editor when the button is pressed with a pointer.
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={() => {
-        if (canSend) model.send()
-      }}
-      style={[styles.send, canSend || sending ? styles.sendReady : styles.sendIdle]}
-    />
+    <>
+      <IconButton
+        label={editing ? "Save" : silent ? "Send silently" : "Send"}
+        icon={sending ? <PendingIcon /> : silent && !editing ? <SilentIcon /> : <SendIcon />}
+        {...(menu ? { "aria-haspopup": "menu" as const } : {})}
+        onContextMenu={
+          menu
+            ? (event: MouseEvent<HTMLButtonElement>) => {
+                event.preventDefault()
+                menu.openAt({ x: event.clientX, y: event.clientY, width: 0, height: 0 }, { keyboard: false, returnFocus: event.currentTarget })
+              }
+            : undefined
+        }
+        // aria-disabled, not disabled: a disabled button drops keyboard focus mid-send.
+        aria-disabled={!canSend}
+        aria-busy={sending || undefined}
+        aria-keyshortcuts={sendShortcut(sendKey, model.platform)}
+        // Keep focus (and the caret) in the editor when the button is pressed with a pointer.
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => {
+          if (canSend) model.send()
+        }}
+        style={[styles.send, canSend || sending ? styles.sendReady : styles.sendIdle]}
+      />
+      {menu ? <LazyMenuContent menu={menu} /> : null}
+    </>
   )
 }
 

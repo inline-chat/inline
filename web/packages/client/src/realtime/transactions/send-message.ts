@@ -1,5 +1,5 @@
 import type { InputPeer, MessageEntities, RpcCall, RpcResult, SendMessageInput } from "@inline-chat/protocol/core"
-import { Method } from "@inline-chat/protocol/core"
+import { MessageSendMode, Method } from "@inline-chat/protocol/core"
 import type { ChatID, MessageID } from "@inline/ids"
 import type { Db } from "../../database"
 import { DbObjectKind, messageKey, MessageSendingStatus } from "../../database/models"
@@ -18,6 +18,8 @@ export type SendMessageContext = {
   randomId?: bigint
   temporaryMessageId?: MessageID
   temporarySendDate?: number
+  /** Without notifying the recipients (`MessageSendMode.MODE_SILENT`). */
+  silent?: boolean
 }
 
 export class SendMessageTransaction implements Transaction<SendMessageContext> {
@@ -56,6 +58,7 @@ export class SendMessageTransaction implements Transaction<SendMessageContext> {
       temporarySendDate: toBigInt(context.temporarySendDate),
       isSticker: context.isSticker,
       entities: context.entities,
+      ...(context.silent ? { sendMode: MessageSendMode.MODE_SILENT } : {}),
     }
 
     const input: RpcCall["input"] = { oneofKind: "sendMessage", sendMessage: payload }
@@ -83,6 +86,7 @@ export class SendMessageTransaction implements Transaction<SendMessageContext> {
       replyToMsgId: this.context.replyToMsgId,
       isSticker: this.context.isSticker,
       entities: this.context.entities,
+      ...(this.context.silent ? { sendMode: MessageSendMode.MODE_SILENT } : {}),
       status: MessageSendingStatus.Sending,
     })
 

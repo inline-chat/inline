@@ -67,3 +67,13 @@ export function RetryIcon(props: { size?: number }) {
     </svg>
   )
 }
+
+/** The Mac's `bell.slash`: sends do not notify. */
+export function SilentIcon(props: { size?: number }) {
+  const size = props.size ?? 14
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <path d="M5 5.5a3 3 0 0 1 5.6-1.5M11 7v2.5l1.5 2H5M3.5 11.5l1.5-2V7.5M6.75 13.25a1.5 1.5 0 0 0 2.5 0M2.5 2.5l11 11" />
+    </svg>
+  )
+}

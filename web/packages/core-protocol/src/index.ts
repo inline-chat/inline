@@ -565,6 +565,8 @@ export type Intent =
        * (a draft typed after the send stays). Absent: the draft is untouched.
        */
       draftRevision?: number
+      /** Send without notifying the recipients (Mac "Send as Silent", `MessageSendMode.MODE_SILENT`). */
+      silent?: boolean
     }
   | { kind: "editText"; chatId: ChatID; messageId: MessageID; text: string; entities?: Entity[] }
   | {
@@ -713,6 +715,8 @@ export type Intent =
       attachmentId: AttachmentId
       /** Photos and videos sent together share one (a decimal int64): drawn as one album (`MessageRow.groupedId`). */
       groupedId?: string
+      /** Send without notifying the recipients. */
+      silent?: boolean
       text?: string
       entities?: Entity[]
       replyToMessageId?: MessageID
@@ -993,6 +997,7 @@ export const optimisticMediaRow = (
     ...(intent.entities && intent.entities.length > 0 ? { entities: intent.entities } : {}),
     ...(intent.replyToMessageId ? { replyToMessageId: intent.replyToMessageId } : {}),
     ...(intent.groupedId ? { groupedId: intent.groupedId } : {}),
+    ...(intent.silent ? { silent: true } : {}),
     state: "sending",
     ...(media ? { media } : {}),
     upload: { attachmentId: intent.attachmentId, attachment },

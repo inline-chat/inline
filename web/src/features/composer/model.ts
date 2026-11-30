@@ -64,7 +64,12 @@ export type ComposerModelOptions = Omit<ComposerOptions, "onAutocompleteKey" | "
   errorText?: (reason: string) => string
   /** The autocomplete chunk, already loaded (tests, labs), or its loader. Default: loaded on the first trigger. */
   autocompleteChunk?: ComposerAutocompleteOptions["chunk"]
+  /** "Send as Silent" for this composer (Mac compose menu); the host adds it to each send. */
+  silent?: SilentToggle
 }
+
+/** Whether sends notify the recipients, as a toggle the send button's menu flips. */
+export type SilentToggle = { readonly value: ReadSignal<boolean>; set(on: boolean): void }
 
 export type SurfaceOptions = {
   /** Class names for lines, marks and atoms (StyleX output from the view). */
@@ -74,6 +79,8 @@ export type SurfaceOptions = {
 }
 
 export type ComposerModel = {
+  /** "Send as Silent", when the host offers it. */
+  readonly silent?: SilentToggle
   /** The composer package's controller: document, commands, send, reply, edit, drafts. */
   readonly composer: ComposerController
   readonly autocomplete: ComposerAutocomplete
@@ -135,6 +142,7 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     onEscapeEmpty,
     errorText: errorTextOption,
     autocompleteChunk,
+    silent,
     ...rest
   } = options
   const platform = platformOption ?? detectPlatform()
@@ -317,6 +325,7 @@ const build = (options: ComposerModelOptions): ComposerModel => {
   }
 
   return {
+    ...(silent ? { silent } : {}),
     composer,
     autocomplete: list,
     platform,

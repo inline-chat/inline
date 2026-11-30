@@ -392,12 +392,15 @@ export const mediaSendIntents = (input: {
   /** The composer's draft revision: consumed by the first send's commit (see `sendText.draftRevision`). */
   draftRevision?: number
   attachments: readonly { attachmentId: AttachmentId; clientKey: string; groupedId?: string }[]
+  /** Every send without notifying the recipients. */
+  silent?: boolean
 }): Array<{
   kind: "sendMedia"
   chatId: ChatID
   clientKey: string
   attachmentId: AttachmentId
   groupedId?: string
+  silent?: boolean
   text?: string
   entities?: Entity[]
   replyToMessageId?: MessageID
@@ -410,6 +413,7 @@ export const mediaSendIntents = (input: {
     clientKey: attachment.clientKey,
     attachmentId: attachment.attachmentId,
     ...(attachment.groupedId ? { groupedId: attachment.groupedId } : {}),
+    ...(input.silent ? { silent: true } : {}),
     ...(index === 0 && input.text ? { text: input.text } : {}),
     ...(index === 0 && input.entities && input.entities.length > 0 ? { entities: input.entities } : {}),
     ...(index === 0 && input.replyToMessageId ? { replyToMessageId: input.replyToMessageId } : {}),

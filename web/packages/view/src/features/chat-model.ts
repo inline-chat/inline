@@ -127,6 +127,8 @@ export type SendHandle = Promise<SendResult> & {
 }
 
 export type SendOptions = {
+  /** Without notifying the recipients (`sendText.silent`). */
+  silent?: boolean
   /**
    * The composer's document revision being sent. It goes on the intent
    * (`sendText.draftRevision`): the core deletes the chat's draft in the
@@ -147,6 +149,8 @@ export type ComposerSendRequest = {
   readonly replyTo?: { readonly messageId: MessageID }
   /** The message being edited, for `kind: "edit"`. */
   readonly edit?: { readonly messageId: MessageID }
+  /** Send without notifying the recipients. */
+  readonly silent?: boolean
 }
 export type ComposerSendOutcome = { status: "accepted" } | { status: "rejected"; reason?: string }
 
@@ -456,7 +460,7 @@ export class ChatModel {
   send(text: string, entities?: readonly Entity[], replyTo?: MessageID, options: SendOptions = {}): SendHandle {
     const uncertainKey = options.draftRevision !== undefined ? `${options.draftRevision}:${text}` : undefined
     const reused = uncertainKey !== undefined ? this.#uncertain.get(uncertainKey) : undefined
-    return this.#send(text, entities, replyTo, reused ?? this.#newClientKey(), uncertainKey, options.draftRevision)
+    return this.#send(text, entities, replyTo, reused ?? this.#newClientKey(), uncertainKey, options.draftRevision, options.silent === true)
   }
 
   /**
@@ -473,6 +477,7 @@ export class ChatModel {
     }
     const result = await this.send(request.text, request.entities, request.replyTo?.messageId, {
       draftRevision: request.revision,
+      ...(request.silent ? { silent: true } : {}),
     })
     return composerOutcome(result)
   }
@@ -484,6 +489,7 @@ export class ChatModel {
     clientKey: string,
     uncertainKey: string | undefined,
     draftRevision: number | undefined,
+    silent = false,
   ): SendHandle {
     const intent: Extract<Intent, { kind: "sendText" }> = {
       kind: "sendText",
@@ -494,6 +500,7 @@ export class ChatModel {
       ...(replyTo ? { replyToMessageId: replyTo } : {}),
       date: Math.floor(this.#now() / 1000),
       ...(draftRevision !== undefined ? { draftRevision } : {}),
+      ...(silent ? { silent: true } : {}),
     }
     const atLatest = this.window.peek().atLatest
     // A row appended to a window that does not end at latest would sit after

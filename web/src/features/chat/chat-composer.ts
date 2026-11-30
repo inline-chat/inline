@@ -18,7 +18,7 @@
 import { rowKey, type MessageRow, type UserRow } from "@inline/core-protocol"
 import { userShortName } from "@inline/chat-ui"
 import type { MessageID } from "@inline/ids"
-import type { Dispose, ReadSignal } from "@inline/reactive"
+import { signal, type Dispose, type ReadSignal } from "@inline/reactive"
 import type { PaneId } from "@inline/view"
 import { prepareOutgoingText } from "@inline/composer"
 import { receivedMessageKey, type ComposerSendRequest } from "@inline/view/features"
@@ -120,12 +120,15 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   const withFiles = attachments ? attachmentOptions(attachments.model, attachments.session, base) : base
   const reporter = deps.reporter
   const onAccepted = deps.onAccepted
+  // "Send as Silent" for this chat while it is open (the Mac compose menu's option).
+  const silent = signal(false)
   const model: ComposerModel = createComposerModel({
     ...withFiles,
+    silent: { value: silent, set: (on) => silent.set(on) },
     send: async (request) => {
       // The message ends this user's typing at once (the Mac sends the stop with the message).
       if (request.kind === "send") reporter?.stopTyping()
-      const outcome = await withFiles.send(request)
+      const outcome = await withFiles.send(request.kind === "send" && silent.peek() ? { ...request, silent: true } : request)
       if (outcome.status === "accepted" && request.kind === "send") onAccepted?.(request)
       return outcome
     },

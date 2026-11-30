@@ -637,3 +637,28 @@ describe("realtime transactions", () => {
     await client.stop()
   })
 })
+
+describe("silent sends", () => {
+  it("send MODE_SILENT for a text or media send marked silent, and nothing otherwise", async () => {
+    const { sendMessage } = await import("../transactions/send-message")
+    const { sendMediaMessage } = await import("../transactions/send-media-message")
+    const { MessageSendMode } = await import("@inline-chat/protocol/core")
+    const base = { chatId: "7" as never, randomId: 1n, temporarySendDate: 1 }
+    const text = (silent?: boolean) => {
+      const tx = sendMessage({ ...base, text: "hi", ...(silent ? { silent } : {}) })
+      const input = tx.input(tx.context)
+      return input.oneofKind === "sendMessage" ? input.sendMessage.sendMode : "none"
+    }
+    expect(text(true)).toBe(MessageSendMode.MODE_SILENT)
+    expect(text()).toBeUndefined()
+    const media = sendMediaMessage({
+      ...base,
+      peerId: { type: { oneofKind: "chat", chat: { chatId: 7n } } } as never,
+      temporaryMessageId: "-1" as never,
+      media: {} as never,
+      silent: true,
+    })
+    const input = media.input(media.context)
+    expect(input.oneofKind === "sendMessage" ? input.sendMessage.sendMode : "none").toBe(MessageSendMode.MODE_SILENT)
+  })
+})

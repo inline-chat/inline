@@ -74,6 +74,15 @@ const setup = (options: { tracker?: boolean } = {}) => {
 const keyOf = (row: MessageRow) => rowKeyOf(row)
 
 describe("ChatModel actions", () => {
+  it("sends silently when the composer's send asks for it (Mac Send as Silent)", async () => {
+    const s = setup()
+    await s.openWindow()
+    void s.model.sendFromComposer({ kind: "send", text: "quiet", entities: [], revision: 1, silent: true })
+    expect(s.lastIntent().intent).toMatchObject({ kind: "sendText", text: "quiet", silent: true })
+    void s.model.sendFromComposer({ kind: "send", text: "loud", entities: [], revision: 2 })
+    expect(s.lastIntent().intent).not.toHaveProperty("silent")
+  })
+
   it("edits: the text shows in the same task, then acceptance and confirmation", async () => {
     const s = setup()
     await s.openWindow()
