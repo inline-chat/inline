@@ -9,7 +9,7 @@ import Sparkle
 final class UpdateController {
   static let scheduledCheckInterval: TimeInterval = 60 * 60
   private static let modeDefaultsKey = "autoUpdateMode"
-  private static let channelDefaultsKey = "autoUpdateChannel"
+  nonisolated private static let channelDefaultsKey = "autoUpdateChannel"
 
   private(set) var phase: SoftwareUpdatePhase = .idle
   private(set) var lastCheckDate: Date?
@@ -571,7 +571,8 @@ final class UpdateController {
     return mode
   }
 
-  static func loadChannel() -> AutoUpdateChannel {
+  /// Reads only `UserDefaults` and the bundle, so settings defaults can ask for it off the main actor.
+  nonisolated static func loadChannel() -> AutoUpdateChannel {
     if let value = UserDefaults.standard.string(forKey: channelDefaultsKey) {
       if let channel = AutoUpdateChannel(rawValue: value) {
         return channel
