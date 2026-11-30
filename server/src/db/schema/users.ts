@@ -8,10 +8,13 @@ import {
   varchar,
   boolean,
   timestamp,
+  bigint,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core"
 import { pgSequence } from "drizzle-orm/pg-core"
 import { files, type DbFile } from "./files"
+import { photos } from "./media"
+import { encryptedBytes } from "./encrypted"
 import { relations } from "drizzle-orm/_relations"
 
 // custom lower function
@@ -49,7 +52,15 @@ export const users = pgTable(
     focused: boolean("focused"),
     focusUpdatedAt: timestamp("focus_updated_at", { mode: "date", precision: 3 }),
     date: timestamp("date", { mode: "date", precision: 3 }).defaultNow(),
+    /** The current photo's original. Kept for legacy encodes; photoId names the photo. */
     photoFileId: integer("photo_file_id").references((): AnyPgColumn => files.id),
+    /**
+     * The current profile photo: a square graph of the original "f" plus "a" 160, "c" 320 and
+     * "d" 800. Clients download sizes by (peer, photoId, size), so no size identity lives here.
+     */
+    photoId: bigint("photo_id", { mode: "number" }).references((): AnyPgColumn => photos.id),
+    /** Copy of the photo's stripped bytes, which every user object carries, so loaders need no join. */
+    photoStripped: encryptedBytes("photo_stripped", "user.photo_stripped"),
     pendingSetup: boolean("pending_setup").default(false),
     timeZone: varchar("time_zone", { length: 256 }),
     shareTimeZone: boolean("share_time_zone").default(true).notNull(),

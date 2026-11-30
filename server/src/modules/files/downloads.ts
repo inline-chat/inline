@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import type { GetFilePartInput, GetFilePartResult } from "@inline-chat/protocol/core"
+import type { FilePeerPhotoLocation, GetFilePartInput, GetFilePartResult } from "@inline-chat/protocol/core"
 import { getR2 } from "@in/server/libs/r2"
 import { decrypt } from "@in/server/modules/encryption/encryption"
 import { FILES_PATH_PREFIX } from "@in/server/config"
@@ -93,6 +93,16 @@ const traceRange = (trace: DownloadPartTrace): void => {
 
 const checkAbort = (signal?: AbortSignal) => signal?.throwIfAborted()
 
+const peerPhotoCacheKey = (location: FilePeerPhotoLocation): string => {
+  const peer = location.peerId?.type
+  const peerKey = peer?.oneofKind === "user" ? `u${peer.user.userId}` : peer?.oneofKind === "self" ? "self" : "other"
+  return `${peerKey}/${location.photoId}/${location.size}`
+}
+
+/** Identifies the requested file for traces and read-ahead: its ID, or the peer photo size it names. */
+const requestFileKey = (input: GetFilePartInput): string =>
+  input.peerPhoto ? `peer-photo:${peerPhotoCacheKey(input.peerPhoto)}:${input.fileUniqueId}` : input.fileUniqueId
+
 const readFromStorage = async (path: string, offset: number, length: number, signal?: AbortSignal) => {
   checkAbort(signal)
   const r2 = getR2()
@@ -162,7 +172,8 @@ export class NativeDownloadOperations {
     signal: AbortSignal,
   ): Promise<AuthorizedDownload> {
     const session = `${context.userId}:${context.sessionId}`
-    const key = `${session}:${input.fileUniqueId}:${input.message?.chatId ?? ""}:${input.message?.messageId ?? ""}`
+    const peerPhotoKey = input.peerPhoto ? peerPhotoCacheKey(input.peerPhoto) : ""
+    const key = `${session}:${input.fileUniqueId}:${input.message?.chatId ?? ""}:${input.message?.messageId ?? ""}:${peerPhotoKey}`
     const now = this.#now()
     const cached = this.#authorizations.get(key)
     if (cached && cached.expiresAt > now) {
@@ -172,7 +183,7 @@ export class NativeDownloadOperations {
       return { file: cached.file, partHashes: cached.partHashes, expiresAt: cached.expiresAt, cacheHit: true }
     }
     this.#authorizations.delete(key)
-    const file = await this.resolveFile(input.fileUniqueId, context.userId, input.message)
+    const file = await this.resolveFile(input.fileUniqueId, context.userId, input.message, input.peerPhoto)
     checkAbort(signal)
     // Start the TTL before the lookup so a slow query cannot increase the
     // accepted revocation lag. Missing/inaccessible results are never cached.
@@ -378,7 +389,10 @@ export class NativeDownloadOperations {
         !Number.isSafeInteger(context.sessionId) || context.sessionId <= 0) {
       throw RealtimeRpcError.Unauthenticated()
     }
-    if (!/^[A-Za-z0-9_-]{6,128}$/.test(input.fileUniqueId) ||
+    // A peer photo location names its file, so the file ID may be empty there and only there.
+    const fileIdValid = /^[A-Za-z0-9_-]{6,128}$/.test(input.fileUniqueId) ||
+      (input.fileUniqueId === "" && input.peerPhoto !== undefined && input.message === undefined)
+    if (!fileIdValid ||
         input.offset < 0n || input.offset > BigInt(Number.MAX_SAFE_INTEGER) ||
         !Number.isInteger(input.limit) || input.limit < 1 || input.limit > MAX_DOWNLOAD_PART_SIZE ||
         (input.message && [input.message.chatId, input.message.messageId].some(
@@ -391,7 +405,7 @@ export class NativeDownloadOperations {
     }
     this.#bytesInFlight += input.limit
     this.#sessions.set(context.sessionId, active + 1)
-    const traceKey = `download:${context.userId}:${context.sessionId}:${input.fileUniqueId}`
+    const traceKey = `download:${context.userId}:${context.sessionId}:${requestFileKey(input)}`
     const transfer = transferTraces.touch(traceKey, "download", context.inlineProtocol ? "v3" : "v2")
     let progress = this.#progress.get(transfer)
     if (!progress) {

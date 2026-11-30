@@ -7,6 +7,7 @@ import type { FunctionContext } from "@in/server/functions/_types"
 import type { UpdateBotProfileInput, UpdateBotProfileResult } from "@inline-chat/protocol/core"
 import { encodeBotWithAvatar, parseBotUserId, requireManageableBot } from "./bot.avatarHelpers"
 import { publishCacheInvalidation } from "@in/server/modules/cache/cluster"
+import { profilePhotoColumnsFor } from "@in/server/modules/users/profilePhoto"
 import { isValidUsername, normalizeUsername } from "@in/server/utils/normalize"
 import {
   getPublicHandleAvailability,
@@ -34,14 +35,14 @@ export const updateBotProfile = async (
   if (input.photoFileUniqueId !== undefined) {
     const trimmed = input.photoFileUniqueId.trim()
     if (!trimmed) {
-      updates.photoFileId = null
+      Object.assign(updates, await profilePhotoColumnsFor(null))
     } else {
       const file = await getFileByUniqueId(trimmed)
       if (!file || file.userId !== context.currentUserId) {
         throw RealtimeRpcError.BadRequest()
       }
 
-      updates.photoFileId = file.id
+      Object.assign(updates, await profilePhotoColumnsFor(file))
     }
   }
 

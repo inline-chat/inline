@@ -22,6 +22,8 @@ const userFixture = (): DbUserWithPhoto => ({
   focusUpdatedAt: null,
   date: new Date("2026-08-17T10:49:00Z"),
   photoFileId: null,
+  photoId: null,
+  photoStripped: null,
   pendingSetup: false,
   timeZone: "UTC",
   shareTimeZone: true,

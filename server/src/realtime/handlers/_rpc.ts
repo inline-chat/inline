@@ -142,6 +142,7 @@ import {
 import { searchUsersHandler } from "@in/server/realtime/handlers/users.search"
 import { getContactsHandler } from "@in/server/realtime/handlers/contacts.get"
 import { getUsersHandler } from "@in/server/realtime/handlers/users.get"
+import { getPeerPhotoHandler } from "@in/server/realtime/handlers/users.getPeerPhoto"
 import { inviteToInline } from "@in/server/functions/user.inviteToInline"
 import { resolveUrlPreviewHandler } from "@in/server/realtime/handlers/urlPreview.resolve"
 import {
@@ -1139,6 +1140,13 @@ export const handleRpcCall = async (call: RpcCall, handlerContext: HandlerContex
       }
       const result = await searchUsersHandler(call.input.searchUsers, handlerContext)
       return { oneofKind: "searchUsers", searchUsers: result }
+    }
+
+    case Method.GET_PEER_PHOTO: {
+      if (call.input.oneofKind !== "getPeerPhoto") {
+        throw RealtimeRpcError.BadRequest()
+      }
+      return { oneofKind: "getPeerPhoto", getPeerPhoto: await getPeerPhotoHandler(call.input.getPeerPhoto, handlerContext) }
     }
 
     case Method.GET_USERS: {

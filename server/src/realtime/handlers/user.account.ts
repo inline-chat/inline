@@ -26,6 +26,7 @@ import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import type { HandlerContext } from "@in/server/realtime/types"
 import { isValidUsername, normalizeUsername } from "@in/server/utils/normalize"
+import { profilePhotoColumnsFor } from "@in/server/modules/users/profilePhoto"
 import {
   externalProfilePhotoResolver,
   normalizeExternalUsername,
@@ -140,10 +141,8 @@ export const setProfilePhotoHandler = async (
     }
   }
 
-  const { user, update } = await updateUserAndPush(
-    context,
-    { photoFileId: photoFile?.id ?? null },
-  )
+  // The graph is built before the user row changes, so a failed build never clears the photo.
+  const { user, update } = await updateUserAndPush(context, await profilePhotoColumnsFor(photoFile ?? null))
   return { user: encodeUser({ user, photoFile, viewerUserId: context.userId }), updates: [update] }
 }
 

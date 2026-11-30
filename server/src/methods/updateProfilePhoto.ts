@@ -5,6 +5,7 @@ import { getFileByUniqueId } from "@in/server/db/models/files"
 import { users } from "@in/server/db/schema"
 import { eq } from "drizzle-orm"
 import { encodeUserInfo, TUserInfo } from "@in/server/api-types"
+import { profilePhotoColumnsFor } from "@in/server/modules/users/profilePhoto"
 
 type Context = {
   currentUserId: number
@@ -38,7 +39,7 @@ export const handler = async (
   }
 
   // Update user's profile photo
-  let user = await db.update(users).set({ photoFileId: file.id }).where(eq(users.id, currentUserId)).returning()
+  let user = await db.update(users).set(await profilePhotoColumnsFor(file)).where(eq(users.id, currentUserId)).returning()
 
   let user0 = user[0]
 

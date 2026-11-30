@@ -1,4 +1,5 @@
-import type { FileMessageLocation } from "@inline-chat/protocol/core"
+import type { FileMessageLocation, FilePeerPhotoLocation } from "@inline-chat/protocol/core"
+import { peerPhotoUserId, resolvePeerPhotoFile } from "@in/server/modules/users/peerPhotoAccess"
 import { eq, sql } from "drizzle-orm"
 import { db } from "@in/server/db"
 import { getFileByUniqueId } from "@in/server/db/models/files"
@@ -12,7 +13,16 @@ export async function resolveDownloadFile(
   fileUniqueId: string,
   userId: number,
   message?: FileMessageLocation,
+  peerPhoto?: FilePeerPhotoLocation,
 ) {
+  if (message && peerPhoto) return undefined
+  if (peerPhoto) {
+    // The location names the file; a file ID, when sent, must be the one it names.
+    const peerUserId = peerPhotoUserId(peerPhoto.peerId, userId)
+    if (peerUserId === undefined) return undefined
+    const file = await resolvePeerPhotoFile(peerUserId, peerPhoto.photoId, peerPhoto.size)
+    return file && (!fileUniqueId || file.fileUniqueId === fileUniqueId) ? file : undefined
+  }
   if (message && (message.chatId <= 0n || message.messageId <= 0n ||
       message.chatId > INLINE_TRANSFER_MAX_LOCATOR_ID || message.messageId > INLINE_TRANSFER_MAX_LOCATOR_ID)) {
     return undefined

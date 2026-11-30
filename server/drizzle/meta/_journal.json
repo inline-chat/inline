@@ -1303,6 +1303,13 @@
       "when": 1795895949392,
       "tag": "0185_bot-command-args-hint",
       "breakpoints": true
+    },
+    {
+      "idx": 186,
+      "version": "7",
+      "when": 1796036993432,
+      "tag": "0186_profile-photo-graph",
+      "breakpoints": true
     }
   ]
 }

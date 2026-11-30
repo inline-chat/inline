@@ -38,7 +38,7 @@ export const photoSizes = pgTable(
     id: bigint("id", { mode: "number" }).generatedAlwaysAsIdentity().primaryKey(),
     fileId: integer("file_id").references(() => files.id),
     photoId: bigint("photo_id", { mode: "number" }).references(() => photos.id),
-    size: text("size", { enum: ["b", "c", "d", "e", "f", "y", "x", "w", "v"] }),
+    size: text("size", { enum: ["a", "b", "c", "d", "e", "f", "y", "x", "w", "v"] }),
     width: integer("width"),
     height: integer("height"),
   },

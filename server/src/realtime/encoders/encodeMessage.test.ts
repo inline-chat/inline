@@ -95,6 +95,8 @@ const baseUser: DbUser = {
   focusUpdatedAt: null,
   date: new Date("2025-01-01T00:00:00Z"),
   photoFileId: null,
+  photoId: null,
+  photoStripped: null,
   pendingSetup: null,
   timeZone: null,
   nextThreadNumber: 1,

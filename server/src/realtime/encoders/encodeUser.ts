@@ -1,5 +1,5 @@
 import type { DbBotAvatarAsset, DbFile, DbUser } from "@in/server/db/schema"
-import { type FocusStatus, User, UserBadge_Kind, UserStatus_Status } from "@inline-chat/protocol/core"
+import { type FocusStatus, User, type UserProfilePhoto, UserBadge_Kind, UserStatus_Status } from "@inline-chat/protocol/core"
 import { encodeDate } from "@in/server/realtime/encoders/helpers"
 import { getSignedMediaPhotoUrl } from "@in/server/modules/files/path"
 import { encodeBotAvatar } from "@in/server/realtime/encoders/encodeBotAvatar"
@@ -77,16 +77,31 @@ export const encodeUser = ({
       user.bot === true && user.botCreatorId != null
         ? { owner: { oneofKind: "ownerUserId", ownerUserId: BigInt(user.botCreatorId) } }
         : undefined,
-    profilePhoto: cdnUrl
-      ? {
-          cdnUrl: cdnUrl,
-          fileUniqueId: photoFile?.fileUniqueId,
-        }
-      : undefined,
+    profilePhoto: encodeProfilePhoto(user, photoFile, cdnUrl),
     botAvatar:
       !min && botAvatar && botAvatarFile
         ? encodeBotAvatar({ avatar: botAvatar, file: botAvatarFile })
         : undefined,
+  }
+}
+
+/**
+ * The compact photo comes from the users row (photo_id, stripped), so it needs no join; clients
+ * download sizes by (peer, photo_id, size). The legacy original rides along for older clients; it
+ * needs the original's file, which loaders that don't join it leave out.
+ */
+const encodeProfilePhoto = (
+  user: DbUser,
+  photoFile: DbFile | undefined,
+  cdnUrl: string | undefined,
+): UserProfilePhoto | undefined => {
+  if (user.photoFileId == null) return undefined
+  if (user.photoId == null && !cdnUrl) return undefined
+  return {
+    photoId: user.photoId != null ? BigInt(user.photoId) : undefined,
+    strippedThumb: user.photoId != null ? user.photoStripped ?? undefined : undefined,
+    cdnUrl,
+    fileUniqueId: cdnUrl ? photoFile?.fileUniqueId : undefined,
   }
 }
 
