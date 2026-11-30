@@ -125,9 +125,10 @@ final class MentionedParticipantsAutoAddManager {
             break
 
           case let .autoAdd(userIds):
+            // Released once the add finishes: people who joined are participants from then on,
+            // and after a failed add the next mention tries again.
             let users = Self.userInfos(for: userIds, from: snapshot.users)
             await self?.autoAdd(Self.userItems(for: users), chatId: snapshot.chat.id)
-            releasedUserIds.subtract(userIds)
 
           case let .prompt(userIds):
             let users = Self.userInfos(for: userIds, from: snapshot.users)
@@ -140,7 +141,6 @@ final class MentionedParticipantsAutoAddManager {
             break
           case let .autoAdd(items):
             await self?.autoAdd(items, chatId: snapshot.chat.id)
-            releasedGroupIds.subtract(items.compactMap(\.group?.id))
           case let .prompt(items):
             promptItems.append(contentsOf: items)
             releasedGroupIds.subtract(items.compactMap(\.group?.id))
