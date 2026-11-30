@@ -28,6 +28,7 @@
 import { formatFileSize } from "@inline/chat-ui"
 import type { SendOutcome, SendRequest } from "@inline/composer"
 import {
+  albumGroupIds,
   ATTACHMENT_PREVIEW_MAX_BYTES,
   type AttachmentId,
   type AttachmentInfo,
@@ -558,6 +559,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     if (disposed) return { status: "rejected", reason: "unavailable" }
     for (const item of batchItems) item.clientKey ??= makeClientKey()
     const date = Math.floor(clock.now() / 1000)
+    const groupIds = albumGroupIds(infos.map((info) => info.kind))
     const intents = mediaSendIntents({
       chatId,
       ...(request.text ? { text: request.text } : {}),
@@ -566,7 +568,11 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
       date,
       // The first send's commit consumes the draft (the sidebar's "Draft:" goes with it), as for text.
       draftRevision: request.revision,
-      attachments: batchItems.map((item) => ({ attachmentId: item.view.id, clientKey: item.clientKey! })),
+      // Photos and videos sent together go as albums, as on the Mac.
+      attachments: batchItems.map((item, index) => {
+        const groupedId = groupIds[index]
+        return { attachmentId: item.view.id, clientKey: item.clientKey!, ...(groupedId ? { groupedId } : {}) }
+      }),
     })
     // Posted in order, in one task: the core accepts (and sends) them in this order. Each optimistic
     // row carries its intent's `tx`, the same row the core shows while the send is in the outbox

@@ -342,7 +342,8 @@ export class AttachmentCoordinator implements MediaSendIntents {
       (intent.text != null && (typeof intent.text !== "string" || intent.text.length > 4096)) ||
       (intent.entities != null && !isValidEntityList(intent.entities)) ||
       (intent.date != null && (!Number.isSafeInteger(intent.date) || intent.date < 0)) ||
-      (intent.draftRevision != null && !Number.isSafeInteger(intent.draftRevision))
+      (intent.draftRevision != null && !Number.isSafeInteger(intent.draftRevision)) ||
+      (intent.groupedId != null && (typeof intent.groupedId !== "string" || !/^[1-9]\d{0,18}$/.test(intent.groupedId)))
     ) {
       report(result(tx, "rejected", { reason: "invalid" }))
       return
@@ -373,6 +374,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
       ...(intent.text ? { text: intent.text } : {}),
       ...(entities ? { entities } : {}),
       ...(intent.replyToMessageId ? { replyToMsgId: intent.replyToMessageId } : {}),
+      ...(intent.groupedId ? { groupedId: BigInt(intent.groupedId) } : {}),
     }
     const record: SendRecord = { id: newHostRecordId("mediaSend", now), tx, context, state: { stage: "uploading" } }
     this.uploads.set(context.randomId.toString(), { attachmentId: context.attachmentId, attachment: context.info })
@@ -631,6 +633,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
       date: context.temporarySendDate,
       ...(context.replyToMsgId ? { replyToMsgId: context.replyToMsgId } : {}),
       ...(context.entities ? { entities: context.entities } : {}),
+      ...(context.groupedId ? { groupedId: context.groupedId } : {}),
       status: MessageSendingStatus.Sending,
     })
     const chat = db.get(db.ref(DbObjectKind.Chat, context.chatId))

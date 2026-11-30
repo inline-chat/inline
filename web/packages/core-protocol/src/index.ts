@@ -711,6 +711,8 @@ export type Intent =
       chatId: ChatID
       clientKey: string
       attachmentId: AttachmentId
+      /** Photos and videos sent together share one (a decimal int64): drawn as one album (`MessageRow.groupedId`). */
+      groupedId?: string
       text?: string
       entities?: Entity[]
       replyToMessageId?: MessageID
@@ -990,6 +992,7 @@ export const optimisticMediaRow = (
     text: intent.text ?? "",
     ...(intent.entities && intent.entities.length > 0 ? { entities: intent.entities } : {}),
     ...(intent.replyToMessageId ? { replyToMessageId: intent.replyToMessageId } : {}),
+    ...(intent.groupedId ? { groupedId: intent.groupedId } : {}),
     state: "sending",
     ...(media ? { media } : {}),
     upload: { attachmentId: intent.attachmentId, attachment },

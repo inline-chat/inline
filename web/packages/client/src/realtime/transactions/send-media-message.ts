@@ -16,6 +16,8 @@ export type SendMediaMessageContext = {
   text?: string
   entities?: MessageEntities
   replyToMsgId?: MessageID
+  /** One album's photos and videos share it (`SendMessageInput.grouped_id`). */
+  groupedId?: bigint
 }
 
 /**
@@ -45,6 +47,7 @@ export class SendMediaMessageTransaction implements Transaction<SendMediaMessage
         temporarySendDate: BigInt(context.temporarySendDate),
         media: context.media,
         ...(context.entities ? { entities: context.entities } : {}),
+        ...(context.groupedId ? { groupedId: context.groupedId } : {}),
       },
     }
   }

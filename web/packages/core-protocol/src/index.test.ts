@@ -319,3 +319,17 @@ describe("contract-2 additions (17 November)", () => {
     expect(ATTACHMENT_PREVIEW_MAX_BYTES).toBeGreaterThan(1024)
   })
 })
+
+describe("albumGroupIds (Mac albumSendRuns)", () => {
+  it("gives each run of two or more photos and videos one id, at most ten to a run", async () => {
+    const { albumGroupIds } = await import("./data")
+    let next = 0n
+    const random = () => ++next
+    expect(albumGroupIds(["photo", "video", "document", "photo", "photo"], random)).toEqual(["1", "1", undefined, "2", "2"])
+    expect(albumGroupIds(["photo", "document", "photo"], random)).toEqual([undefined, undefined, undefined])
+    const twelve = albumGroupIds(Array.from({ length: 12 }, () => "photo" as const), random)
+    expect(new Set(twelve.slice(0, 10)).size).toBe(1)
+    expect(twelve[10]).toBe(twelve[11])
+    expect(twelve[10]).not.toBe(twelve[0])
+  })
+})

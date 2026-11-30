@@ -391,12 +391,13 @@ export const mediaSendIntents = (input: {
   date?: number
   /** The composer's draft revision: consumed by the first send's commit (see `sendText.draftRevision`). */
   draftRevision?: number
-  attachments: readonly { attachmentId: AttachmentId; clientKey: string }[]
+  attachments: readonly { attachmentId: AttachmentId; clientKey: string; groupedId?: string }[]
 }): Array<{
   kind: "sendMedia"
   chatId: ChatID
   clientKey: string
   attachmentId: AttachmentId
+  groupedId?: string
   text?: string
   entities?: Entity[]
   replyToMessageId?: MessageID
@@ -408,12 +409,50 @@ export const mediaSendIntents = (input: {
     chatId: input.chatId,
     clientKey: attachment.clientKey,
     attachmentId: attachment.attachmentId,
+    ...(attachment.groupedId ? { groupedId: attachment.groupedId } : {}),
     ...(index === 0 && input.text ? { text: input.text } : {}),
     ...(index === 0 && input.entities && input.entities.length > 0 ? { entities: input.entities } : {}),
     ...(index === 0 && input.replyToMessageId ? { replyToMessageId: input.replyToMessageId } : {}),
     ...(input.date != null ? { date: input.date } : {}),
     ...(index === 0 && input.draftRevision != null ? { draftRevision: input.draftRevision } : {}),
   }))
+
+/** The most items one album holds (Mac `MessageAlbums.maxSize`). */
+export const ALBUM_SEND_MAX = 10
+
+/**
+ * Album ids for attachments sent together (Mac `albumSendRuns`): each run
+ * of consecutive photos and videos, at most ten, gets one random positive
+ * int64 when it has two or more; other items get none.
+ */
+export const albumGroupIds = (kinds: readonly AttachmentKind[], random: () => bigint = randomGroupedId): (string | undefined)[] => {
+  const ids: (string | undefined)[] = kinds.map(() => undefined)
+  let start = 0
+  while (start < kinds.length) {
+    if (kinds[start] !== "photo" && kinds[start] !== "video") {
+      start++
+      continue
+    }
+    let end = start
+    while (end + 1 < kinds.length && end + 1 - start < ALBUM_SEND_MAX && (kinds[end + 1] === "photo" || kinds[end + 1] === "video")) end++
+    if (end > start) {
+      const id = random().toString()
+      for (let i = start; i <= end; i++) ids[i] = id
+    }
+    start = end + 1
+  }
+  return ids
+}
+
+/** A random positive int64. */
+export const randomGroupedId = (): bigint => {
+  const bytes = new Uint8Array(8)
+  crypto.getRandomValues(bytes)
+  let value = 0n
+  for (const byte of bytes) value = (value << 8n) | BigInt(byte)
+  value &= 0x7fff_ffff_ffff_ffffn
+  return value === 0n ? 1n : value
+}
 
 // ---------------------------------------------------------------------------
 // Contract additions of 17 November (contract-2): shared media of a chat and
