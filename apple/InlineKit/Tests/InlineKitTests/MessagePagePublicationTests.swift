@@ -64,13 +64,59 @@ struct MessagePagePublicationTests {
     #expect(model.messages.first { $0.message.messageId == 230 }?.message.text == "Edited while paging")
     #expect(model.messagesByID[edited.id]?.message.text == "Edited while paging")
   }
+
+  @Test @MainActor
+  func reloadAtTheBottomKeepsAnOlderPageLoadedThere() async throws {
+    let fixture = try await PageFixture()
+    defer { fixture.close() }
+    let model = try await fixture.model()
+    defer { model.dispose() }
+    // Still at the bottom: a tall window shows more than the first screenful, and the
+    // list pages older before the reader scrolls away from the latest row.
+    #expect(await model.loadBatchAsync(at: .older))
+    let loaded = model.messages.map(\.message.messageId)
+    // More than the latest screenful a reload at the bottom used to keep.
+    #expect(loaded.count > MessagesProgressiveViewModel.defaultInitialLimit())
+    #expect(loaded.contains(300))
+
+    fixture.publisher.publisher.send(.reload(peer: .thread(id: 1), animated: false))
+    #expect(model.hasPendingReload)
+    try await model.waitForReloadToSettle()
+
+    #expect(model.messages.map(\.message.messageId) == loaded)
+  }
+
+  @Test @MainActor
+  func reloadAtTheBottomKeepsAnOlderPageWhenANewerRowArrives() async throws {
+    let fixture = try await PageFixture()
+    defer { fixture.close() }
+    let model = try await fixture.model()
+    defer { model.dispose() }
+    #expect(await model.loadBatchAsync(at: .older))
+    let loaded = model.messages.map(\.message.messageId)
+    #expect(loaded.count > MessagesProgressiveViewModel.defaultInitialLimit())
+
+    // A row committed after the page: the latest rows as many as the window held would
+    // push the page's oldest row out.
+    try await fixture.database.dbWriter.write { db in
+      var message = Message(
+        messageId: 301, fromId: 2, date: Date(timeIntervalSince1970: 301), text: "After the page",
+        peerUserId: nil, peerThreadId: 1, chatId: 1
+      )
+      try message.saveMessage(db)
+    }
+    fixture.publisher.publisher.send(.reload(peer: .thread(id: 1), animated: false))
+    #expect(model.hasPendingReload)
+    try await model.waitForReloadToSettle()
+
+    #expect(model.messages.map(\.message.messageId) == loaded + [301])
+  }
 }
 
 private extension MessagesProgressiveViewModel {
   /// A reader pages older after scrolling up, which the list reports before the page loads.
-  /// At the bottom, a reload returns to the latest screenful of rows by design (62 on a 768 pt
-  /// display, more on a taller one), so the reload that follows a page crossed by a publication
-  /// would drop the page and race these expectations.
+  /// The reload that follows a page crossed by a publication then reads the paged range.
+  /// (A page loaded at the bottom also survives it: `reloadAtTheBottomKeepsAnOlderPageLoadedThere`.)
   func leaveBottomForOlderPages() {
     setAtBottom(false)
   }
