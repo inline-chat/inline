@@ -59,11 +59,12 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
 
     // Recheck on every publication path, including expiry: logout can land mid-processing.
     // One record per request: what the extension could show, and whether it reached the screen.
-    let publish: (UNNotificationContent) -> Void = { published in
+    let publish: (UNNotificationContent, InlineNotificationDelivery.FinishReason) -> Void = { published, reason in
       let fence = accountFence.read()
       let isCurrent = admission.isCurrent(fence)
       var fields = hydration.healthFields
       fields["delivery_end"] = isCurrent ? "published" : "redacted"
+      fields["finish_reason"] = reason.rawValue
       ExtensionHealthOutbox.shared.record(Self.healthEvent, fields)
       guard !isCurrent else { return contentHandler(published) }
       let current = NotificationAccountAdmission.evaluate(userInfo: original.userInfo, fence: fence)
@@ -82,10 +83,8 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
       currentDelivery = delivery
       return previous
     }
-    if let previous, previous.isPending {
-      ExtensionHealthOutbox.shared.record(Self.healthEvent, ["delivery_end": "superseded"])
-      previous.finish()
-    }
+    // The previous request's own publish records its end, once, with reason superseded.
+    previous?.finish(reason: .superseded)
 
     let work = Task { @MainActor in
       await enrich(content, hydration: hydration, delivery: delivery) {
@@ -183,8 +182,8 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
   }
 
   override func serviceExtensionTimeWillExpire() {
-    ExtensionHealthOutbox.shared.record(Self.healthEvent, ["delivery_end": "expired"])
-    deliveryLock.withLock { currentDelivery }?.finish()
+    // Records "expired" only when it actually ends the request; a finished one has its record.
+    deliveryLock.withLock { currentDelivery }?.finish(reason: .expired)
   }
 }
 
