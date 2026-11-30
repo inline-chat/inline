@@ -26,7 +26,6 @@ import { MediaViewerHost, type MediaViewerChunkSource, type ViewerKeyboard } fro
 import { MessageActions, messageRowRect, type MessageLayersFactory } from "../features/chat/message-actions"
 import { registerFindCommands } from "../features/find/commands"
 import { chatSelectionText } from "../features/find/selection"
-import { downloadMessageFile, messageFileBlob } from "../features/chat/download"
 import type { ComposerModel } from "../features/composer/model"
 import { listenTypeAnywhere } from "../features/composer/type-anywhere"
 import type { QuickSearchWiring } from "../features/quick-search/wiring"
@@ -224,19 +223,26 @@ export class ShellModel {
               const media = target.row.media
               if (!media || target.messageId === undefined) return
               const messageId = target.messageId
-              void downloadMessageFile(
-                {
-                  client: this.session.client,
-                  target: () => ({ chatId: target.chatId, messageId }),
-                  toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
-                },
-                target.rowId,
-                media,
+              // The download code loads on first use (it is not on the first frame).
+              void import("../features/chat/download").then(({ downloadMessageFile }) =>
+                downloadMessageFile(
+                  {
+                    client: this.session.client,
+                    target: () => ({ chatId: target.chatId, messageId }),
+                    toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
+                  },
+                  target.rowId,
+                  media,
+                ),
               )
             },
             copyImage: (target: MessageTarget) => {
               if (target.messageId === undefined) return
-              const png = messageFileBlob(this.session.client, { chatId: target.chatId, messageId: target.messageId }).then((blob) => toPngBlob(blob))
+              const where = { chatId: target.chatId, messageId: target.messageId }
+              // Written at once with the PNG promised (Safari needs the write inside the click).
+              const png = import("../features/chat/download")
+                .then(({ messageFileBlob }) => messageFileBlob(this.session.client, where))
+                .then((blob) => toPngBlob(blob))
               const view = doc.defaultView
               const env = { clipboard: view?.navigator.clipboard, ClipboardItem: view?.ClipboardItem } as ClipboardImageEnv
               void writeClipboardImage(env, png).then((copied) =>
