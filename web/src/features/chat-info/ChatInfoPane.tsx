@@ -21,7 +21,11 @@ import { NOTIFICATION_CHOICES, type ChatInfoModel, type ControlId, type Notifica
 import type { ChatMediaTabId } from "./chat-media-model"
 import { ChatMediaTab } from "./ChatMediaTab"
 
-export function ChatInfoPane(props: { model: ChatInfoModel }) {
+export function ChatInfoPane(props: {
+  model: ChatInfoModel
+  /** More settings under the dialog's (rename and delete a thread), from the app. */
+  settingsExtra?: ReactNode
+}) {
   const tabs = useSignal(props.model.tabs)
   return (
     <section aria-label="Chat info" {...stylex.props(styles.pane)}>
@@ -34,14 +38,14 @@ export function ChatInfoPane(props: { model: ChatInfoModel }) {
             id === "participants" ? (
               <ParticipantsPanel model={props.model} />
             ) : id === "settings" ? (
-              <SettingsPanel model={props.model} />
+              <SettingsPanel model={props.model} extra={props.settingsExtra} />
             ) : (
               <ChatMediaTab model={props.model} tab={id as ChatMediaTabId} />
             )
           }
         />
       ) : (
-        <SettingsPanel model={props.model} />
+        <SettingsPanel model={props.model} extra={props.settingsExtra} />
       )}
     </section>
   )
@@ -295,7 +299,7 @@ const ParticipantRow = memo(function ParticipantRow(props: { model: ChatInfoMode
 
 // MARK: Settings
 
-function SettingsPanel(props: { model: ChatInfoModel }) {
+function SettingsPanel(props: { model: ChatInfoModel; extra?: ReactNode }) {
   const settings = useSignal(props.model.settings)
   return (
     <div {...stylex.props(styles.panel, styles.settings)}>
@@ -331,6 +335,7 @@ function SettingsPanel(props: { model: ChatInfoModel }) {
           Mark as Unread
         </Button>
       </SettingRow>
+      {props.extra}
     </div>
   )
 }

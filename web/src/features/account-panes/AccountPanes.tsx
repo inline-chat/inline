@@ -6,7 +6,7 @@
  */
 
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
-import type { SpaceID, UserID } from "@inline/ids"
+import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { useModel, useSignal } from "@inline/reactive/react"
 import { Avatar, Button, TextField } from "@inline/ui/react"
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -15,7 +15,7 @@ import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { AccountSession } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
-import type { FormEvent, ReactNode } from "react"
+import { useState, type FormEvent, type ReactNode } from "react"
 import { ActionForm, inviteTokenFrom, SpaceInvites, SpacesList, UserProfile } from "./form-model"
 
 type Common = {
@@ -321,6 +321,64 @@ export function UserPane(props: Common & { userId: UserID }) {
         )}
       </div>
     </Page>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Thread settings (chat info): rename, emoji, delete
+
+export function ThreadSettings(props: Common & { chatId: ChatID; title: string; emoji?: string | undefined }) {
+  const form = useModel(() => new ActionForm(props.session), [props.session])
+  const remove = useModel(() => new ActionForm(props.session), [props.session])
+  const busy = useSignal(form.busy)
+  const done = useSignal(form.done)
+  const deleting = useSignal(remove.busy)
+  // View-local: the delete button asks once before it deletes.
+  const [confirming, setConfirming] = useState(false)
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const element = event.currentTarget
+    const title = value(element, "title").trim()
+    if (!title) return form.fail("Give the thread a title.")
+    const emoji = value(element, "emoji").trim()
+    await form.run({ kind: "updateChatInfo", chatId: props.chatId, title, emoji }, "rename the thread")
+  }
+  const destroy = async () => {
+    if (!confirming) {
+      setConfirming(true)
+      return
+    }
+    const outcome = await remove.run({ kind: "deleteChat", chatId: props.chatId }, "delete the thread")
+    setConfirming(false)
+    if (outcome) props.session.workspace.replace({ kind: "empty" })
+  }
+  return (
+    <>
+      <form key={`${props.title}:${props.emoji ?? ""}`} onSubmit={(event) => void submit(event)} {...stylex.props(styles.form, styles.secondaryForm)}>
+        <h3 {...stylex.props(styles.subtitle)}>Thread</h3>
+        <TextField label="Title" name="title" defaultValue={props.title} maxLength={200} autoComplete="off" disabled={busy} onInput={() => form.clearError()} />
+        <TextField label="Emoji" name="emoji" defaultValue={props.emoji ?? ""} maxLength={8} autoComplete="off" disabled={busy} style={styles.short} />
+        <ErrorText form={form} />
+        <div {...stylex.props(styles.actions, styles.start)}>
+          <Button type="submit" disabled={busy}>
+            {busy ? "Saving…" : "Save"}
+          </Button>
+          {done ? <span role="status" {...stylex.props(styles.description)}>Saved</span> : null}
+        </div>
+      </form>
+      <div {...stylex.props(styles.form, styles.secondaryForm)}>
+        <ErrorText form={remove} />
+        <div {...stylex.props(styles.actions, styles.start)}>
+          <Button variant="destructive" onClick={() => void destroy()} disabled={deleting}>
+            {deleting ? "Deleting…" : confirming ? "Delete for Everyone" : "Delete Thread…"}
+          </Button>
+          {confirming && !deleting ? (
+            <Button onClick={() => setConfirming(false)}>Cancel</Button>
+          ) : null}
+        </div>
+        {confirming ? <p {...stylex.props(styles.description)}>The thread and its messages are deleted for everyone. This can't be undone.</p> : null}
+      </div>
+    </>
   )
 }
 

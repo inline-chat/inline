@@ -12,9 +12,11 @@
  */
 
 import type { ChatID } from "@inline/ids"
-import { useModel } from "@inline/reactive/react"
+import { useModel, useSignal } from "@inline/reactive/react"
 import type { ChatInfoTab, PaneId } from "@inline/view"
 import { ChatInfoPane, createChatInfoModel, type ChatInfoModel } from "../features/chat-info"
+import { ThreadSettings } from "../features/account-panes"
+import type { ChatRow } from "@inline/core-protocol"
 import { downloadMessageFile } from "../features/chat/download"
 import { createCoreMediaSources } from "../features/media/sources"
 import { chatInfoOptions } from "./chat-info-pane"
@@ -70,5 +72,15 @@ export function ChatInfoBody(props: {
     )
     return made
   }, [shell, props.paneId, props.chatId])
-  return <ChatInfoPane model={model} />
+  const session = shell.session
+  const chat = useSignal(session.client.store.row("chat", props.chatId)) as ChatRow | undefined
+  const isThread = chat !== undefined && chat.peerUserId === undefined
+  return (
+    <ChatInfoPane
+      model={model}
+      settingsExtra={
+        isThread ? <ThreadSettings session={session} chatId={props.chatId} title={chat.title ?? ""} emoji={chat.emoji} /> : null
+      }
+    />
+  )
 }
