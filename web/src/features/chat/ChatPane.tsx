@@ -21,8 +21,10 @@ import { useElement, useModel, useSignal } from "@inline/reactive/react"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
+import { shadow } from "@inline/ui/tokens/shadow.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { Button, IconButton } from "@inline/ui/react"
+import { Badge, Button, IconButton, LazyMenuContent } from "@inline/ui/react"
+import { LazyContextMenu } from "@inline/ui"
 import type { PaneId } from "@inline/view"
 import { actionHandle } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
@@ -48,6 +50,7 @@ import { ChatFind } from "./chat-find"
 import { ChatMentions } from "./chat-mentions"
 import { ChatCommands } from "./chat-commands"
 import { MessageSelection } from "./message-selection"
+import { ChatActivity, type ActivityKind } from "./chat-activity"
 import { ChatPaneModel, paneDestination, type OpenChat } from "./chat-pane-model"
 import { ChatHeader } from "./ChatHeader"
 import { createRenderItem } from "./ChatMessages"
@@ -261,6 +264,19 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
     const detach = shell.messageActions.registerSelection(chat.chatId, model)
     return Object.assign(model, { dispose: () => detach() })
   }, [chat])
+  // Unread mentions and reactions: "@" and "♥" above jump-to-latest (Mac `ActivityJumpButton`).
+  const activity = useModel(
+    () =>
+      new ChatActivity({
+        chatId: chat.chatId,
+        dialog: session.dialogFor(chat.chatId),
+        client: session.client,
+        intents: session.intents,
+        jumpTo: (messageId) => chat.timeline.jumpToMessage(messageId, { highlight: true }),
+        attentive: () => document.visibilityState === "visible" && document.hasFocus(),
+      }),
+    [chat],
+  )
   // Files dragged over the pane go to this chat's attachments, also while editing (the Mac's rule).
   const drop = useModel(() => chatDropTarget(attachments), [attachments])
   const dropRef = useElement(drop)
@@ -271,13 +287,15 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       const detachScroller = content.scroller(surface.element() ?? element)
       const detachToasts = shell.toasts.container.attach(element)
       const detachSelection = selection.attach(element)
+      const detachActivity = activity.watch(element)
       return () => {
+        detachActivity()
         detachSelection()
         detachScroller()
         if (typeof detachToasts === "function") detachToasts()
       }
     },
-    [content, surface, shell, selection],
+    [content, surface, shell, selection, activity],
   )
   const messageAreaRef = useElement(messageArea)
   // Hover quick actions and the context menu of this chat's rows; keyboard focus on a row
@@ -342,7 +360,16 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       />
       <div ref={messageAreaRef} {...{ [FOCUS_REGION_ATTRIBUTE]: "timeline" }} {...stylex.props(styles.timeline)}>
         <MessageActionsRegion controller={rowActions.controller} style={styles.rows}>
-          <TimelineView surface={surface} renderItem={renderItem} />
+          <TimelineView
+            surface={surface}
+            renderItem={renderItem}
+            floating={
+              <>
+                <ActivityButton activity={activity} kind="mention" />
+                <ActivityButton activity={activity} kind="reaction" />
+              </>
+            }
+          />
         </MessageActionsRegion>
         <FindLayer find={find} services={services} shell={shell} />
       </div>
@@ -367,6 +394,53 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         />
       </div>
       {attachments && <DropOverlay target={drop} />}
+    </div>
+  )
+}
+
+/** "@" or "♥" with the unread count: a click goes to the oldest; a secondary click offers Mark All as Read. */
+function ActivityButton(props: { activity: ChatActivity; kind: ActivityKind }) {
+  const { activity, kind } = props
+  const count = useSignal(kind === "mention" ? activity.mentions : activity.reactions)
+  const menu = useModel(
+    () =>
+      new LazyContextMenu({
+        label: kind === "mention" ? "Mentions" : "Reactions",
+        items: () => [{ type: "item", id: "readAll", label: "Mark All as Read", onSelect: () => activity.markAllRead(kind) }],
+      }),
+    [activity, kind],
+  )
+  if (count === 0) return null
+  const what = kind === "mention" ? (count === 1 ? "unread mention" : "unread mentions") : count === 1 ? "unread reaction" : "unread reactions"
+  return (
+    <div {...stylex.props(styles.activity)}>
+      <IconButton
+        label={`${count} ${what}`}
+        icon={
+          kind === "mention" ? (
+            <span aria-hidden="true" {...stylex.props(styles.activityAt)}>
+              @
+            </span>
+          ) : (
+            <span aria-hidden="true" {...stylex.props(styles.activityHeart)}>
+              ♥
+            </span>
+          )
+        }
+        size="large"
+        tabIndex={-1}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => void activity.next(kind)}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          menu.openAt({ x: event.clientX, y: event.clientY, width: 0, height: 0 }, { keyboard: false, returnFocus: event.currentTarget })
+        }}
+        style={styles.activityButton}
+      />
+      <span aria-hidden="true" {...stylex.props(styles.activityBadge)}>
+        <Badge tone="accent">{count > 99 ? "99+" : String(count)}</Badge>
+      </span>
+      <LazyMenuContent menu={menu} />
     </div>
   )
 }
@@ -573,6 +647,21 @@ const styles = stylex.create({
   },
   composer: {
     flexShrink: 0,
+  },
+  activity: { position: "relative" },
+  activityButton: {
+    borderRadius: radius.pill,
+    backgroundColor: { default: color.popoverBackground, ":hover": color.popoverBackground },
+    boxShadow: shadow.control,
+    backdropFilter: "blur(20px) saturate(1.6)",
+  },
+  activityAt: { fontSize: "16px", fontWeight: 600, color: color.accent, lineHeight: 1 },
+  activityHeart: { fontSize: "15px", color: "light-dark(#ff2d55, #ff375f)", lineHeight: 1 },
+  activityBadge: {
+    position: "absolute",
+    insetBlockStart: `calc(-1 * ${space.sm})`,
+    insetInlineEnd: `calc(-1 * ${space.xs})`,
+    pointerEvents: "none",
   },
   selectionBar: {
     display: "flex",

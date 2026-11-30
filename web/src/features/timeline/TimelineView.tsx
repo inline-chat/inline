@@ -42,6 +42,8 @@ export type TimelineViewProps = {
   label?: string
   /** Shown when the chat has no messages. */
   empty?: ReactNode
+  /** Floating buttons stacked above jump-to-latest (the chat's unread mentions and reactions). */
+  floating?: ReactNode
   style?: stylex.StyleXStyles
 }
 
@@ -53,6 +55,7 @@ export function TimelineView(props: TimelineViewProps) {
       <TimelineScroller surface={props.surface} renderItem={props.renderItem} label={props.label ?? "Messages"} />
       <TimelineStatus surface={props.surface} empty={props.empty} />
       <LatestButton surface={props.surface} />
+      {props.floating ? <div {...stylex.props(styles.floating)}>{props.floating}</div> : null}
     </div>
   )
 }
@@ -307,6 +310,16 @@ const styles = stylex.create({
     transitionProperty: "opacity, transform",
     transitionDuration: motion.durationSlow,
     transitionTimingFunction: motion.easeSpring,
+  },
+  // Above jump-to-latest, on its axis (Mac `ActivityJumpButton`).
+  floating: {
+    position: "absolute",
+    zIndex: 1,
+    insetInlineEnd: `calc(32px - ${size.controlLarge} / 2)`,
+    insetBlockEnd: `calc(10px + var(--timeline-inset-bottom, 0px) + ${size.controlLarge} + ${space.md})`,
+    display: "flex",
+    flexDirection: "column-reverse",
+    gap: space.md,
   },
   latestShown: {
     opacity: 1,
