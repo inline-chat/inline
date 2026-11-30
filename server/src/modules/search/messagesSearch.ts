@@ -51,27 +51,44 @@ type CountMessagesInput = Omit<SearchMessagesInput, "maxResults" | "beforeMessag
 
 /** Counts every message in the chat that matches, scanning the whole history once. */
 async function countMessagesInChat(input: CountMessagesInput): Promise<number> {
-  const matched = await searchMessagesInChat({
-    ...input,
-    maxResults: Number.MAX_SAFE_INTEGER,
-    batchSize: input.batchSize ?? COUNT_BATCH_SIZE,
+  // A running count: a chat with many matches doesn't hold every matching ID while it scans.
+  let count = 0
+  await scanMatches({ ...input, batchSize: input.batchSize ?? COUNT_BATCH_SIZE }, () => {
+    count += 1
+    return true
   })
-  return matched.length
+  return count
 }
 
 export type MessageMediaFilter = "photos" | "videos" | "photo_video" | "documents" | "links" | "voice_memos"
 
 async function searchMessagesInChat(input: SearchMessagesInput): Promise<bigint[]> {
-  if (input.maxResults <= 0 || (input.keywordGroups.length === 0 && input.mediaFilter !== "links")) {
-    return []
+  if (input.maxResults <= 0) return []
+  const matchedMessageIds: bigint[] = []
+  await scanMatches(input, (messageId) => {
+    matchedMessageIds.push(messageId)
+    return matchedMessageIds.length < input.maxResults
+  })
+  return matchedMessageIds
+}
+
+/**
+ * Walks the chat newest first in batches and calls `onMatch` for each matching message until it
+ * returns false or the history ends.
+ */
+async function scanMatches(
+  input: Omit<SearchMessagesInput, "maxResults">,
+  onMatch: (messageId: bigint) => boolean,
+): Promise<void> {
+  if (input.keywordGroups.length === 0 && input.mediaFilter !== "links") {
+    return
   }
 
   const batchSize = input.batchSize && input.batchSize > 0 ? input.batchSize : DEFAULT_BATCH_SIZE
-  const matchedMessageIds: bigint[] = []
   let cursor: number | undefined = input.beforeMessageId
 
-  while (matchedMessageIds.length < input.maxResults) {
-    let batch = await fetchSearchBatch(
+  while (true) {
+    const batch = await fetchSearchBatch(
       input.chatId,
       cursor,
       batchSize,
@@ -82,14 +99,10 @@ async function searchMessagesInChat(input: SearchMessagesInput): Promise<bigint[
     )
 
     if (batch.length === 0) {
-      break
+      return
     }
 
     for (const row of batch) {
-      if (matchedMessageIds.length >= input.maxResults) {
-        break
-      }
-
       if (
         input.mediaFilter === "links" &&
         !row.hasPreview &&
@@ -110,25 +123,19 @@ async function searchMessagesInChat(input: SearchMessagesInput): Promise<bigint[
         )
       )
         continue
-      if (input.keywordGroups.length === 0) {
-        matchedMessageIds.push(BigInt(row.messageId))
-        continue
+      if (input.keywordGroups.length > 0) {
+        const searchText = getSearchText(row)
+        if (!searchText || !matchesQueryGroups(searchText, input.keywordGroups)) {
+          continue
+        }
       }
-      const searchText = getSearchText(row)
-      if (!searchText) {
-        continue
-      }
-
-      if (matchesQueryGroups(searchText, input.keywordGroups)) {
-        matchedMessageIds.push(BigInt(row.messageId))
+      if (!onMatch(BigInt(row.messageId))) {
+        return
       }
     }
 
     cursor = batch[batch.length - 1]?.messageId
-    batch = []
   }
-
-  return matchedMessageIds
 }
 
 async function fetchSearchBatch(
