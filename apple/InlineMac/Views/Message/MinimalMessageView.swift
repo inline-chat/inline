@@ -1129,7 +1129,7 @@ class MinimalMessageViewAppKit: NSView {
 
     log.debug("Link clicked: \(MessageGestureTrace.url(url))")
     MessageGestureTrace.debug("MinimalMessageView.openTextURL messageId=\(message.messageId) action=openExternal url=\(MessageGestureTrace.url(url))")
-    NSWorkspace.shared.open(url)
+    InlineWebLinkOpener.openFromMessage(url)
   }
 
   @MainActor private func openInlineDeepLink(_ deepLink: InlineDeepLink) async {
