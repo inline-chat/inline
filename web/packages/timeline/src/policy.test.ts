@@ -212,6 +212,8 @@ describe("read marking (rule 4)", () => {
     ["no incoming message visible", { highestVisibleIncoming: undefined }, { kind: "none" }],
     ["never backwards", { readFrontier: mid(60) }, { kind: "none" }],
     ["read all only when ahead", { withinFollowZone: true, atLiveEnd: true, readFrontier: mid(100) }, { kind: "none" }],
+    ["marked unread: read all at the live end even with nothing new", { withinFollowZone: true, atLiveEnd: true, readFrontier: mid(100), unreadMark: true }, { kind: "readAll", maxId: mid(100) }],
+    ["marked unread in history: nothing new, nothing", { readFrontier: mid(60), unreadMark: true }, { kind: "none" }],
     ["nothing read yet", { readFrontier: undefined }, { kind: "readUpTo", maxId: mid(60) }],
   ])("%s", (_name, change, expected) => {
     const input = { ...ready, ...change } as ReadInput

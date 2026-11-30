@@ -85,6 +85,8 @@ export type ReadState = {
   unreadCount: number
   /** The dialog's read marker. */
   readMaxId?: MessageID
+  /** Marked unread by hand: reading at the live end clears it even with nothing new (Mac `readAllThrough`). */
+  unreadMark?: boolean
 }
 
 export type LatestButton = { visible: boolean; count: number }
@@ -575,6 +577,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       ...(visible !== undefined ? { highestVisibleIncoming: visible } : {}),
       ...(through !== undefined ? { contiguousThrough: through } : {}),
       ...(marker !== undefined ? { readFrontier: marker } : {}),
+      ...(readState.unreadMark ? { unreadMark: true } : {}),
     })
     if (decision.kind === "none") return
     readFrontier = decision.maxId
@@ -1472,9 +1475,12 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     open: guard(open),
     setItems: guard(setItems),
     setReadState: guard((state: ReadState) => {
+      const marked = state.unreadMark === true && readState.unreadMark !== true
       readState = state
       recount()
       refreshLatest()
+      // Marked unread while open at the bottom (another device, the sidebar menu): the next read pass clears it.
+      if (marked) evaluateRead()
     }),
     jumpToMessage: guard(jumpToMessage),
     jumpToLatest: guard(jumpToLatest),

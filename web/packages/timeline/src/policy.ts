@@ -254,6 +254,8 @@ export type ReadInput = {
   contiguousThrough?: MessageID
   /** Highest message already read or asked to be read. */
   readFrontier?: MessageID
+  /** The dialog is marked unread by hand: at the live end it is read again even with nothing new. */
+  unreadMark?: boolean
 }
 
 export type ReadDecision =
@@ -273,7 +275,7 @@ export const decideRead = (input: ReadInput): ReadDecision => {
   const ahead = (id: MessageID) => frontier === undefined || compareMessageIds(id, frontier) > 0
   if (input.withinFollowZone && input.atLiveEnd) {
     const newest = input.newestMessageId
-    return newest !== undefined && ahead(newest) ? { kind: "readAll", maxId: newest } : { kind: "none" }
+    return newest !== undefined && (ahead(newest) || input.unreadMark === true) ? { kind: "readAll", maxId: newest } : { kind: "none" }
   }
   const visible = input.highestVisibleIncoming
   if (visible === undefined || input.contiguousThrough === undefined) return { kind: "none" }

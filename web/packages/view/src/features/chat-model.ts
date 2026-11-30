@@ -88,7 +88,7 @@ export type ChatHeader = {
 }
 
 /** What the timeline controller's `setReadState` takes. */
-export type ChatReadState = { readonly unreadCount: number; readonly readMaxId?: MessageID }
+export type ChatReadState = { readonly unreadCount: number; readonly readMaxId?: MessageID; readonly unreadMark?: boolean }
 
 /**
  * The outcome of a send, from its first result.
@@ -213,6 +213,8 @@ export class ChatModel {
   readonly #draftSub: SubscriptionHandle
   #peerSub: SubscriptionHandle | undefined
   readonly #reads: ReadMarker
+  /** A read-all for a hand-set unread mark is on its way (one at a time). */
+  #clearingMark = false
   readonly #disposeScope: Dispose
   readonly #now: () => number
   readonly #newClientKey: () => string
@@ -299,7 +301,11 @@ export class ChatModel {
       () => {
         const dialog = options.dialog?.get()
         if (!dialog) return undefined
-        return { unreadCount: dialog.unreadCount, ...(dialog.readMaxId ? { readMaxId: dialog.readMaxId } : {}) }
+        return {
+          unreadCount: dialog.unreadCount,
+          ...(dialog.readMaxId ? { readMaxId: dialog.readMaxId } : {}),
+          ...(dialog.unreadMark ? { unreadMark: true } : {}),
+        }
       },
       { equals: plainEqual },
     )
@@ -763,6 +769,14 @@ export class ChatModel {
    */
   markRead(maxId: MessageID): void {
     if (this.#disposed) return
+    // A hand-set unread mark needs the read-all form; the frontier alone may not move.
+    if (this.readState.peek()?.unreadMark && !this.#clearingMark) {
+      this.#clearingMark = true
+      const done = () => {
+        this.#clearingMark = false
+      }
+      this.#client.intent({ kind: "readAll", chatId: this.chatId }).then(done, done)
+    }
     const certified = this.window.peek().certifiedThrough
     this.#reads.mark(certified !== undefined && compareMessageIds(maxId, certified) > 0 ? certified : maxId)
   }
