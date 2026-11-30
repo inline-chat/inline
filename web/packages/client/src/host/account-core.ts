@@ -627,6 +627,7 @@ export class AccountCore implements QueryAccount {
       Promise.all([this.realtime.execute(getChats({ fill: true })), this.realtime.execute(getMe())]).then(
         () => {
           this.catalogState = "done"
+          this.followPendingSetup()
           if (this.catalogRefreshQueued) {
             this.catalogRefreshQueued = false
             this.refreshCatalog()
@@ -641,6 +642,32 @@ export class AccountCore implements QueryAccount {
         },
       ),
     )
+  }
+
+  #setupTimer: ReturnType<typeof setTimeout> | undefined
+  #setupChecks = 0
+
+  /**
+   * A new account starts its session while its profile form is still on
+   * screen (the sign-in hold), so the first `getMe` predates the name. While
+   * the account is pending setup, read it again every few seconds (at most a
+   * few minutes) until the saved profile arrives.
+   */
+  private followPendingSetup() {
+    if (this.#setupTimer !== undefined || this.stopping) return
+    const me = this.committed.get(DbObjectKind.User, this.userId)
+    if (!me?.pendingSetup || this.#setupChecks >= 60) return
+    this.#setupChecks += 1
+    this.#setupTimer = setTimeout(() => {
+      this.#setupTimer = undefined
+      if (this.stopping || this.realtime.connectionState !== "connected") return
+      void this.options.track(
+        this.realtime.execute(getMe()).then(
+          () => this.followPendingSetup(),
+          () => this.followPendingSetup(),
+        ),
+      )
+    }, 3_000)
   }
 
   /** Fetch the catalog again now (a space was joined, made or left). */
@@ -926,6 +953,10 @@ export class AccountCore implements QueryAccount {
    * commits are flushed first (`Db.closePersistence`).
    */
   async stop(options: { erase?: boolean } = {}): Promise<void> {
+    if (this.#setupTimer !== undefined) {
+      clearTimeout(this.#setupTimer)
+      this.#setupTimer = undefined
+    }
     if (this.stopping) return
     this.stopping = true
     this.feed.stop()
