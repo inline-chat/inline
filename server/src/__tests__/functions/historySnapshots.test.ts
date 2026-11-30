@@ -8,6 +8,7 @@ import { queueMessageThreadLinkMaterialization } from "@in/server/modules/thread
 import * as threadLinks from "@in/server/modules/threadGraph/links"
 import {
   chats,
+  dialogs,
   documents,
   files,
   messageAttachments,
@@ -271,6 +272,15 @@ test("retained V1 send and delete participate in canonical durable chat sequenci
     "deleteMessages",
   ])
   expect(await db.select().from(messages).where(eq(messages.chatId, chat.id))).toHaveLength(0)
+})
+
+test("a V1 send into a DM gives the recipient a dialog when only the sender had one", async () => {
+  const { user, peer, chat } = await fixture()
+  await db.delete(dialogs).where(and(eq(dialogs.chatId, chat.id), eq(dialogs.userId, peer.id)))
+  const context = { currentUserId: user.id, currentSessionId: 1, ip: "127.0.0.1" }
+  await legacySend({ peerUserId: peer.id, text: "first", parseMarkdown: false }, context)
+  const [peerDialog] = await db.select().from(dialogs).where(and(eq(dialogs.chatId, chat.id), eq(dialogs.userId, peer.id)))
+  expect(peerDialog).toBeDefined()
 })
 
 test("released old Apple duplicate older cursors remain compatible", async () => {
