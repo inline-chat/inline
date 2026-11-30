@@ -118,6 +118,14 @@ const unavailableDocument = (): string => document({
   body: "<main><h1>Invite unavailable</h1></main>",
 })
 
+/** The same join in the web app (`app.inline.chat` mirrors these paths). */
+export const spaceJoinWebLink = (reference: SpaceJoinReference): string =>
+  reference.kind === "public_handle"
+    ? `${WEB_APP_ORIGIN}/s/${encodeURIComponent(reference.value)}`
+    : `${WEB_APP_ORIGIN}/invite/${encodeURIComponent(reference.value)}`
+
+export const WEB_APP_ORIGIN = "https://app.inline.chat"
+
 export const spaceJoinPageResponse = async (
   reference: SpaceJoinReference | null,
   includeBody = true,
@@ -134,7 +142,8 @@ export const spaceJoinPageResponse = async (
   const title = `Join ${name} on Inline`
   const description = `You’re invited to join ${name} on Inline.`
   const deepLink = spaceJoinDeepLink(reference)
-  const body = `<main><h1>${escapeHtml(title)}</h1><a href="${escapeHtml(deepLink)}">Open Inline</a><p><a href="/docs/downloads">Get Inline</a></p></main>`
+  const webLink = spaceJoinWebLink(reference)
+  const body = `<main><h1>${escapeHtml(title)}</h1><a href="${escapeHtml(deepLink)}">Open Inline</a><p><a href="${escapeHtml(webLink)}">Open in your browser</a> · <a href="/docs/downloads">Get Inline</a></p></main>`
   return new Response(includeBody ? document({ body, description, title }) : null, {
     headers: responseHeaders,
   })
