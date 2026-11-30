@@ -89,6 +89,16 @@ final class ChatRowListViewModel {
     rows.count
   }
 
+  /// The loaded window's edges by message ID, the cursors history pages from. Display order can
+  /// differ (a backdated message, or a pending one with a negative ID at the edge).
+  var oldestLoadedMessageId: Int64? {
+    progressiveViewModel.oldestLoadedMessageId
+  }
+
+  var newestLoadedMessageId: Int64? {
+    progressiveViewModel.newestLoadedMessageId
+  }
+
   var canLoadOlderFromLocal: Bool {
     progressiveViewModel.canLoadOlderFromLocal
   }

@@ -2229,7 +2229,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       }
       #endif
       if fetchesRemote {
-        let boundary = edge == .older ? chatRows.messages.first?.message.messageId : chatRows.messages.last?.message.messageId
+        let boundary = edge == .older ? chatRows.oldestLoadedMessageId : chatRows.newestLoadedMessageId
         guard let boundary, boundary > 0 else {
           blocks = true
           return
@@ -2277,7 +2277,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     let ranOut = edge == .older ? !chatRows.canLoadOlderFromLocal : !chatRows.canLoadNewerFromLocal
     let reachesEnd = edge == .older ? coverage().reachesOldest : coverage().reachesNewest
     guard ranOut, !reachesEnd else { return }
-    let boundary = edge == .older ? chatRows.messages.first?.message.messageId : chatRows.messages.last?.message.messageId
+    let boundary = edge == .older ? chatRows.oldestLoadedMessageId : chatRows.newestLoadedMessageId
     guard let boundary, boundary > 0 else { return }
     let peer = peerId
     remotePrefetches[edge] = Task { @MainActor [weak self] in

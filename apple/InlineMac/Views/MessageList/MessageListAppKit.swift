@@ -3438,11 +3438,12 @@ class MessageListAppKit: NSViewController {
         return
       }
 
+      // Page by message ID, not display order: a backdated or pending message can sit at the edge.
       let boundaryMessageIdBeforeLoad = switch direction {
         case .older:
-          messages.first?.message.messageId
+          chatRows.oldestLoadedMessageId
         case .newer:
-          messages.last?.message.messageId
+          chatRows.newestLoadedMessageId
       }
 
       log.trace("Loading \(loadDirectionLabel(direction)) batch")
