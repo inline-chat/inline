@@ -255,6 +255,7 @@ public extension Dialog {
     collapsedMaxId = nil
   }
 
+  /// Callers check `hasKnownPeer` first; `saveFull` does.
   init(from: InlineProtocol.Dialog) {
     switch from.peer.type {
       case let .chat(chat):
@@ -384,6 +385,11 @@ public extension Dialog {
 
 // MARK: - Save
 
+public enum DialogSaveError: Error {
+  /// A dialog whose peer kind this app version doesn't know, from a newer server.
+  case unknownPeer
+}
+
 public extension ApiDialog {
   @discardableResult
   func saveFull(
@@ -437,9 +443,15 @@ public extension ApiDialog {
 }
 
 public extension InlineProtocol.Dialog {
+  /// A peer this app version knows (a newer server may send kinds it doesn't).
+  var hasKnownPeer: Bool {
+    peer.type != nil
+  }
+
   @discardableResult
   /// - Parameter unreadCountIsOrdered: the chat snapshot that came with this dialog is at exactly
   ///   the local chat cursor, so its unread count covers the same messages this device applied.
+  /// - Throws: `DialogSaveError.unknownPeer` for a peer kind this version can't store.
   func saveFull(
     _ db: Database,
     preservingExistingReadState: Bool = false,
@@ -447,6 +459,7 @@ public extension InlineProtocol.Dialog {
   )
     throws -> Dialog
   {
+    guard hasKnownPeer else { throw DialogSaveError.unknownPeer }
     let existing = try? Dialog.fetchOne(db, id: Dialog.getDialogId(peerId: peer.toPeer()))
     if let existing {
       var newDialog = Dialog(from: self)

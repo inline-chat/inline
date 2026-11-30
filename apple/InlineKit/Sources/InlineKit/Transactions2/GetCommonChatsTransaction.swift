@@ -93,7 +93,7 @@ public struct GetCommonChatsTransaction: Transaction2 {
       try Chat.saveSidecar(protocolChat, in: db)
     }
 
-    for dialog in response.dialogs {
+    for dialog in response.dialogs where dialog.hasKnownPeer {
       _ = try dialog.saveFull(db)
     }
   }
