@@ -81,6 +81,12 @@ export function AccountPage(props: { model: SettingsModel; account: SettingsAcco
         />
       </Section>
 
+      {props.account.devices ? (
+        <Section title="Devices">
+          <div {...stylex.props(styles.editor)}>{props.account.devices}</div>
+        </Section>
+      ) : null}
+
       <Dialog
         controller={dialog}
         title="Sign Out?"

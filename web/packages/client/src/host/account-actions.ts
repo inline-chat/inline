@@ -19,7 +19,7 @@ import {
   type RpcCall,
   type RpcResult,
 } from "@inline-chat/protocol/core"
-import type { Intent, IntentResult, TxId } from "@inline/core-protocol"
+import type { DeviceSession, Intent, IntentResult, TxId } from "@inline/core-protocol"
 import { chatId as toChatId, protocolId, spaceId as toSpaceId, type ChatID, type SpaceID, type UserID } from "@inline/ids"
 import type { Db } from "../database"
 import { DbObjectKind } from "../database/models"
@@ -49,6 +49,8 @@ export type AccountActionIntent = Extract<
       | "createReplyThread"
       | "updateProfile"
       | "setProfilePhoto"
+      | "listSessions"
+      | "revokeSession"
       | "createSpace"
       | "joinSpaceByInvite"
       | "joinPublicSpace"
@@ -68,6 +70,8 @@ export const ACCOUNT_ACTION_INTENTS = new Set<Intent["kind"]>([
   "createReplyThread",
   "updateProfile",
   "setProfilePhoto",
+  "listSessions",
+  "revokeSession",
   "createSpace",
   "joinSpaceByInvite",
   "joinPublicSpace",
@@ -186,14 +190,17 @@ const chatOf = (db: Db, id: ChatID) => db.get(db.ref(DbObjectKind.Chat, id))
  * `NewThreadAction` does (`updateDialogOpen(open: true)`). Best effort: the
  * chat exists either way.
  */
-const keepOpen = async (account: AccountActionsAccount, chatId: ChatID) => {
+const keepOpen = (account: AccountActionsAccount, chatId: ChatID) => {
   const dialog = dialogForChat(account.db, chatId)
   if (dialog?.open === true || dialog?.pinned === true) return
-  try {
-    await account.realtime.execute(updateDialogOpen({ peerId: inputPeerForChat(account.db, chatId), open: true }))
-  } catch {
-    // The row still shows as the selected chat's temporary row.
-  }
+  // A thread made with a reserved ID is accepted before the server has it:
+  // the open waits for the chat (`requiresChatCreated`), as on the Mac. Durable,
+  // so it is not awaited here.
+  void account.realtime
+    .execute(updateDialogOpen({ peerId: inputPeerForChat(account.db, chatId), open: true, requiresChatCreated: true }))
+    .catch(() => {
+      // The row still shows as the selected chat's temporary row.
+    })
 }
 
 /** Validates an intent; undefined when it is malformed. */
@@ -220,6 +227,10 @@ const valid = (intent: AccountActionIntent): boolean => {
         optionalText(intent.username, 64) &&
         (intent.firstName === undefined || intent.firstName.trim().length > 0)
       )
+    case "listSessions":
+      return true
+    case "revokeSession":
+      return typeof intent.sessionId === "string" && /^[1-9]\d{0,18}$/.test(intent.sessionId)
     case "setProfilePhoto":
       return (
         typeof Blob !== "undefined" &&
@@ -322,7 +333,7 @@ const perform = async (
         ...(intent.spaceId !== undefined ? { spaceId: intent.spaceId } : {}),
         participants,
       })
-      await keepOpen(account, created)
+      keepOpen(account, created)
       return confirmed({ created: { chatId: created } })
     }
 
@@ -336,7 +347,7 @@ const perform = async (
       }
       await realtime.execute(transaction)
       if (found === undefined) return { tx, status: "rejected", reason: "server" }
-      await keepOpen(account, found)
+      keepOpen(account, found)
       return confirmed({ created: { chatId: found } })
     }
 
@@ -386,6 +397,40 @@ const perform = async (
           ),
         )
       }
+      return confirmed()
+    }
+
+    case "listSessions": {
+      let sessions: DeviceSession[] = []
+      await realtime.execute(
+        new RpcQueryTransaction(Method.GET_SESSIONS, { oneofKind: "getSessions", getSessions: {} }, (result) => {
+          if (result?.oneofKind !== "getSessions") throw new Error("invalid")
+          sessions = result.getSessions.sessions
+            .filter((session) => session.active)
+            .map((session) => ({
+              id: session.id.toString(),
+              clientType: session.clientType,
+              ...(session.deviceName ? { deviceName: session.deviceName } : {}),
+              ...(session.clientVersion ? { clientVersion: session.clientVersion } : {}),
+              ...(session.osVersion ? { osVersion: session.osVersion } : {}),
+              ...(session.city ? { city: session.city } : {}),
+              ...(session.country ? { country: session.country } : {}),
+              lastActiveAt: Number(session.lastActiveAt),
+              current: session.current,
+            }))
+            .sort((a, b) => Number(b.current) - Number(a.current) || b.lastActiveAt - a.lastActiveAt)
+        }),
+      )
+      return confirmed({ sessions })
+    }
+
+    case "revokeSession": {
+      await realtime.execute(
+        new RpcActionTransaction(Method.REVOKE_SESSION, {
+          oneofKind: "revokeSession",
+          revokeSession: { sessionId: BigInt(intent.sessionId) },
+        }),
+      )
       return confirmed()
     }
 

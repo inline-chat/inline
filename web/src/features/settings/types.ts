@@ -19,6 +19,8 @@ export type SettingsAccount = {
   readonly signOut: () => void | Promise<unknown>
   /** Edits the name and username, under the profile (the account panes' `ProfileEditor`). */
   readonly profileEditor?: import("react").ReactNode
+  /** The account's other signed-in devices, with Sign Out (the account panes' `DeviceSessions`). */
+  readonly devices?: import("react").ReactNode
 }
 
 export type SettingsViewProps = {

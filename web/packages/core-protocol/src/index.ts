@@ -621,6 +621,10 @@ export type Intent =
   | { kind: "openDirectChat"; userId: UserID }
   /** A reply thread on a message; `created.chatId` (an existing one is returned). */
   | { kind: "createReplyThread"; chatId: ChatID; messageId: MessageID; title?: string }
+  /** The account's signed-in devices; `sessions`. */
+  | { kind: "listSessions" }
+  /** Sign another device out (`REVOKE_SESSION`). */
+  | { kind: "revokeSession"; sessionId: string }
   /** A new profile photo for the signed-in user: uploaded, then set (`SET_PROFILE_PHOTO`). */
   | { kind: "setProfilePhoto"; file: Blob; fileName: string; mimeType: string }
   /** The signed-in user's name, bio and username. Fields left out are kept. */
@@ -780,6 +784,21 @@ export type IntentRejection =
    */
   | "offline"
 
+/** A signed-in device of the account (`listSessions`). */
+export type DeviceSession = {
+  id: string
+  clientType: string
+  deviceName?: string
+  clientVersion?: string
+  osVersion?: string
+  city?: string
+  country?: string
+  /** Seconds since the epoch. */
+  lastActiveAt: number
+  /** This browser. */
+  current: boolean
+}
+
 export type IntentResult = {
   tx: TxId
   status: IntentStatus
@@ -792,6 +811,8 @@ export type IntentResult = {
   created?: { chatId?: ChatID; spaceId?: SpaceID }
   /** For a `confirmed` `spaceInviteLink`. */
   link?: string
+  /** For a `confirmed` `listSessions`. */
+  sessions?: DeviceSession[]
   /** For a `rejected` account action: a short reason a person can read, when the server gave a known one. */
   message?: string
 }

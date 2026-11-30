@@ -9,7 +9,7 @@
 import { useModel, useSignal } from "@inline/reactive/react"
 import type { Destination } from "@inline/view"
 import { detectPlatform } from "@inline/view"
-import { ProfileEditor } from "../features/account-panes"
+import { DeviceSessions, ProfileEditor } from "../features/account-panes"
 import { SettingsView } from "../features/settings"
 import type { PaneViewProps } from "./PaneArea"
 import { SettingsPaneModel } from "./settings-pane"
@@ -41,7 +41,11 @@ export function SettingsBody(props: Omit<PaneViewProps, "leading">) {
       appearance={services.appearance}
       platform={services.platform}
       preferences={services.preferences}
-      account={{ ...account, profileEditor: <ProfileEditor session={shell.session} /> }}
+      account={{
+        ...account,
+        profileEditor: <ProfileEditor session={shell.session} />,
+        devices: <DeviceSessions session={shell.session} />,
+      }}
       shortcuts={model.shortcuts}
       {...(prompt ? { notificationPrompt: prompt } : {})}
       buildId={services.buildId}

@@ -8,10 +8,10 @@
  * else stateful.
  */
 
-import type { Intent, MemberRow, RowKey, SpaceRow, UserRow } from "@inline/core-protocol"
+import type { DeviceSession, Intent, MemberRow, RowKey, SpaceRow, UserRow } from "@inline/core-protocol"
 import { rowKey } from "@inline/core-protocol"
 import type { SpaceID, UserID } from "@inline/ids"
-import { computed, signal, type ReadSignal } from "@inline/reactive"
+import { computed, effect, signal, untracked, type ReadSignal } from "@inline/reactive"
 import type { AccountSession } from "@inline/view/features"
 import { actionHandle, type ActionOutcome } from "@inline/view/features"
 
@@ -196,4 +196,39 @@ export const inviteTokenFrom = (value: string): string | undefined => {
   const match = /\/(?:invite|join)\/([A-Za-z0-9_-]{6,256})\/?(?:[?#].*)?$/.exec(text)
   if (match) return match[1]
   return /^[A-Za-z0-9_-]{6,256}$/.test(text) ? text : undefined
+}
+
+/** The account's signed-in devices: loaded when made, refreshed after a sign-out. */
+export class DeviceList {
+  readonly sessions = signal<readonly DeviceSession[] | undefined>(undefined)
+  readonly form: ActionForm
+  readonly revoking = signal<string | undefined>(undefined)
+
+  readonly #stop: () => void
+
+  constructor(session: AccountSession) {
+    this.form = new ActionForm(session)
+    // Loads once connected (a settings page opened at startup is often first).
+    this.#stop = effect(() => {
+      if (session.coreResource.get()?.connection !== "connected" || this.sessions.peek() !== undefined || this.form.busy.peek()) return
+      void untracked(() => this.load())
+    })
+  }
+
+  async load(): Promise<void> {
+    const outcome = await this.form.run({ kind: "listSessions" }, "list your devices")
+    if (outcome?.sessions) this.sessions.set(outcome.sessions)
+  }
+
+  async signOut(sessionId: string): Promise<void> {
+    this.revoking.set(sessionId)
+    const outcome = await this.form.run({ kind: "revokeSession", sessionId }, "sign the device out")
+    this.revoking.set(undefined)
+    if (outcome) this.sessions.set((this.sessions.peek() ?? []).filter((device) => device.id !== sessionId))
+  }
+
+  dispose(): void {
+    this.#stop()
+    this.form.dispose()
+  }
 }

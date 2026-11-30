@@ -1,2 +1,2 @@
-export { CreateSpacePane, InvitePane, JoinPublicSpacePane, NewThreadPane, ProfileEditor, SpacePane, ThreadSettings, UserPane } from "./AccountPanes"
-export { ActionForm, inviteTokenFrom, SpaceInvites, SpacesList, UserProfile } from "./form-model"
+export { CreateSpacePane, DeviceSessions, InvitePane, JoinPublicSpacePane, NewThreadPane, ProfileEditor, SpacePane, ThreadSettings, UserPane } from "./AccountPanes"
+export { ActionForm, DeviceList, inviteTokenFrom, SpaceInvites, SpacesList, UserProfile } from "./form-model"

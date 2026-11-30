@@ -17,7 +17,7 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import type { AccountSession } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { useState, type FormEvent, type ReactNode } from "react"
-import { ActionForm, inviteTokenFrom, SpaceInvites, SpacesList, UserProfile } from "./form-model"
+import { ActionForm, DeviceList, inviteTokenFrom, SpaceInvites, SpacesList, UserProfile } from "./form-model"
 
 type Common = {
   readonly session: AccountSession
@@ -336,6 +336,66 @@ export function UserPane(props: Common & { userId: UserID }) {
 }
 
 // ---------------------------------------------------------------------------
+// Signed-in devices (Settings > Account)
+
+const clientLabel = (clientType: string): string => {
+  switch (clientType) {
+    case "web":
+      return "Web"
+    case "macos":
+      return "Mac"
+    case "ios":
+      return "iPhone or iPad"
+    case "android":
+      return "Android"
+    case "windows":
+      return "Windows"
+    case "linux":
+      return "Linux"
+    default:
+      return clientType
+  }
+}
+
+export function DeviceSessions(props: Common) {
+  const list = useModel(() => new DeviceList(props.session), [props.session])
+  const sessions = useSignal(list.sessions)
+  const revoking = useSignal(list.revoking)
+  const loading = useSignal(list.form.busy)
+  return (
+    <div {...stylex.props(styles.form)}>
+      <ErrorText form={list.form} />
+      {sessions === undefined ? (
+        <p {...stylex.props(styles.description)}>{loading ? "Loading devices…" : "Devices aren't available offline."}</p>
+      ) : (
+        <ul {...stylex.props(styles.memberList)}>
+          {sessions.map((device) => {
+            const place = [device.city, device.country].filter(Boolean).join(", ")
+            const when = new Date(device.lastActiveAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+            return (
+              <li key={device.id} {...stylex.props(styles.deviceRow)}>
+                <span {...stylex.props(styles.memberName)}>
+                  <span dir="auto">{device.deviceName ?? clientLabel(device.clientType)}</span>
+                  <span {...stylex.props(styles.description)}>
+                    {" · "}
+                    {device.current ? "This device" : `${clientLabel(device.clientType)}${place ? `, ${place}` : ""} · ${when}`}
+                  </span>
+                </span>
+                {device.current ? null : (
+                  <Button size="small" variant="destructive" disabled={revoking !== undefined} onClick={() => void list.signOut(device.id)}>
+                    {revoking === device.id ? "Signing Out…" : "Sign Out"}
+                  </Button>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
 // Thread settings (chat info): rename, emoji, delete
 
 export function ThreadSettings(props: Common & { chatId: ChatID; title: string; emoji?: string | undefined }) {
@@ -527,6 +587,7 @@ const styles = stylex.create({
     backgroundColor: color.control,
     fontSize: font.sizeCallout,
   },
+  deviceRow: { display: "flex", alignItems: "center", gap: space.sm, paddingBlock: space.xs },
   memberList: { listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" },
   memberRow: {
     display: "flex",

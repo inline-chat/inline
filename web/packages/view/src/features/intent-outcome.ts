@@ -72,6 +72,8 @@ export type ActionOutcome =
       readonly created?: IntentResult["created"]
       /** A `spaceInviteLink`'s link. */
       readonly link?: string
+      /** A `listSessions`'s devices. */
+      readonly sessions?: IntentResult["sessions"]
     }
   | ActionRejection
   | ActionUncertain
@@ -164,6 +166,7 @@ export const actionOutcomeOf = (result: IntentResult, what: string): ActionOutco
         ...(result.answer ? { answer: result.answer } : {}),
         ...(result.created ? { created: result.created } : {}),
         ...(result.link ? { link: result.link } : {}),
+        ...(result.sessions ? { sessions: result.sessions } : {}),
       }
     case "rejected":
       return rejection(result.tx, what, result.reason ?? "server", result.message)
