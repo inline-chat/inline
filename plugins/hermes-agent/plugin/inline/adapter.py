@@ -765,7 +765,8 @@ def _normalize_inline_command_description(raw: str) -> str:
 def _normalize_inline_command_args_hint(raw: Any) -> str:
     """Inline shows this after the command; `<…>` makes apps insert it instead of sending bare."""
     hint = re.sub(r"\s+", " ", str(raw or "")).strip()
-    if len(hint) <= _INLINE_COMMAND_ARGS_HINT_LIMIT:
+    # The server counts UTF-16 units (JS `.length`), so an emoji is two.
+    if len(hint.encode("utf-16-le")) // 2 <= _INLINE_COMMAND_ARGS_HINT_LIMIT:
         return hint
     # Hermes' longest hints list every subcommand; keep only whether an argument is required.
     return "<arguments>" if hint.startswith("<") else "[options]"
@@ -7328,6 +7329,13 @@ class InlineAdapter(BasePlatformAdapter):
                 retry_after=float(retry_after) if retry_after and retry_after > 0 else None,
             )
         except Exception as exc:
+            if httpx is not None and isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout)):
+                # The request never reached the sidecar, so nothing was sent: a retry is safe.
+                return _send_result(
+                    success=False,
+                    error=f"Inline sidecar was not reached: {type(exc).__name__}",
+                    retryable=True,
+                )
             if httpx is not None and isinstance(exc, httpx.TimeoutException):
                 # The write may still land after this call gives up (often with an empty message).
                 # Report it as an unknown outcome so Hermes neither retries nor sends the plain fallback.

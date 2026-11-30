@@ -283,6 +283,12 @@ class AsyncClient:
 httpx.AsyncClient = AsyncClient
 httpx.Timeout = lambda *args, **kwargs: None
 httpx.TimeoutException = TimeoutError
+class _ConnectTimeout(TimeoutError):
+    pass
+class _PoolTimeout(TimeoutError):
+    pass
+httpx.ConnectTimeout = _ConnectTimeout
+httpx.PoolTimeout = _PoolTimeout
 
 sys.modules["gateway"] = gateway
 sys.modules["gateway.config"] = config
@@ -334,7 +340,7 @@ sys.path.insert(0, "plugin")
 
 import inline.adapter as inline_adapter_module
 from inline.adapter import InlineAdapter, _apply_yaml_config, _env_enablement, _inline_menu_commands, _inline_skill_catalog, _inline_version_text, _install_inline_display_defaults, _normalize_inline_plugin_command_text, _parse_inline_target_ref, _resolve_inline_targeted_command, _standalone_send, _target_from_chat_id, _validate_inline_target_ref
-from inline.adapter import register, validate_config
+from inline.adapter import register, validate_config, _normalize_inline_command_args_hint
 from inline import cli as inline_cli
 from inline import tools as inline_tools
 from inline.message_actions import (
@@ -7611,6 +7617,27 @@ async def assert_sidecar_timeout_is_an_unknown_outcome():
     assert len(posts) == 1 and posts[0][1] is not None and posts[0][1] >= 300
 
 asyncio.run(assert_sidecar_timeout_is_an_unknown_outcome())
+
+async def assert_unsent_timeout_is_retryable():
+    adapter = InlineAdapter(PlatformConfig(extra=trusted_extra))
+
+    class UnreachableClient:
+        async def post(self, url, json=None, headers=None, timeout=None):
+            # The pool had no free connection: nothing reached the sidecar.
+            raise httpx.PoolTimeout("")
+
+    adapter._http_client = UnreachableClient()
+    result = await adapter._send_sidecar("/send", {"target": {"chatId": "10"}, "text": "answer"})
+    assert result.success is False
+    assert result.retryable is True
+    assert not adapter._send_retry_is_final(result)
+
+asyncio.run(assert_unsent_timeout_is_retryable())
+
+assert _normalize_inline_command_args_hint("<" + "a" * 62 + ">") == "<" + "a" * 62 + ">"
+# 32 emoji are 64 UTF-16 units, as the server counts; 33 are over.
+assert _normalize_inline_command_args_hint("😀" * 32) == "😀" * 32
+assert _normalize_inline_command_args_hint("😀" * 33) == "[options]"
 
 print("adapter python smoke ok")
 `
