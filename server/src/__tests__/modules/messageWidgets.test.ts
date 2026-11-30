@@ -6,7 +6,7 @@ import { MessageModel } from "@in/server/db/models/messages"
 import { UpdatesModel } from "@in/server/db/models/updates"
 import { updates, users } from "@in/server/db/schema"
 import { UpdateBucket } from "@in/server/db/schema/updates"
-import { invokeMessageAction } from "@in/server/functions/messages.invokeMessageAction"
+import { invokeMessageAction, resetWidgetCallLimitsForTests, WIDGET_CALL_LIMITS } from "@in/server/functions/messages.invokeMessageAction"
 import { sendMessage } from "@in/server/functions/messages.sendMessage"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { and, eq } from "drizzle-orm"
@@ -38,6 +38,7 @@ describe("message widgets", () => {
   let peer: InputPeer
 
   beforeEach(async () => {
+    resetWidgetCallLimitsForTests()
     const [owner, bot, viewer] = await Promise.all(["owner", "bot", "viewer"].map((name) =>
       testUtils.createUser(`widget-${name}-${crypto.randomUUID()}@example.com`)))
     botId = bot!.id
@@ -117,5 +118,28 @@ describe("message widgets", () => {
     expect(payload.userMessageActionInvoked.data).toHaveLength(0)
     expect(payload.userMessageActionInvoked.widgetCall?.name).toBe("pick")
     expect(new TextDecoder().decode(payload.userMessageActionInvoked.widgetCall?.payload)).toBe("{\"month\":8}")
+  })
+
+  test("widget calls are rate limited per widget and per person", async () => {
+    const messageId = sentMessageId(await send(botId, widgetMarkdown, true))
+    const call = (userId: number) => invokeMessageAction({
+      peerId: peer,
+      messageId,
+      actionId: "revenue",
+      widgetCall: { name: "pick", payload: new TextEncoder().encode("{}") },
+    }, testUtils.functionContext({ userId }))
+
+    for (let i = 0; i < WIDGET_CALL_LIMITS.perWidget.max; i++) await call(viewerId)
+    await rejects(call(viewerId), RpcError_Code.RATE_LIMIT)
+    // Another person's budget is their own.
+    await call(botId)
+
+    // A malformed call doesn't use the budget: it fails validation first.
+    resetWidgetCallLimitsForTests()
+    await rejects(invokeMessageAction({
+      peerId: peer, messageId, actionId: "revenue", widgetCall: { name: "pick", payload: new TextEncoder().encode("{not json") },
+    }, testUtils.functionContext({ userId: viewerId })), RpcError_Code.BAD_REQUEST)
+    for (let i = 0; i < WIDGET_CALL_LIMITS.perWidget.max; i++) await call(viewerId)
+    await rejects(call(viewerId), RpcError_Code.RATE_LIMIT)
   })
 })
