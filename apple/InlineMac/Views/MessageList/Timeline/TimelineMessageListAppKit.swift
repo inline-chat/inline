@@ -1904,6 +1904,14 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     composerFollowEnd?.cancel()
     composerFollowEnd = nil
     let fadesGhost = renderStyle == .bubble
+    // The list calls the closure below only when rows rise in at the newest end; when none do (a status notice is the
+    // newest row, or the update puts no row there) nothing else removes the picture, so it goes once the motion is
+    // surely over. Removing it twice is harmless.
+    if let clip = pending.ghost?.superview {
+      DispatchQueue.main.asyncAfter(deadline: .now() + Double(SendMotion.duration) + 0.4) { [weak clip] in
+        clip?.removeFromSuperview()
+      }
+    }
     return { [weak self] id, row, frame in
       guard let self, case .message = id, let found = message(for: id), found.message.message.out == true,
             let start = sendArrivalStart(row: row, frame: frame, text: pending.text)
