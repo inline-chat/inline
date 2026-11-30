@@ -149,7 +149,8 @@ struct IntegrationOptionsView: View {
     do {
       let fetchedDatabases = try await InlineRPCClient.shared.notionDatabases(spaceID: spaceId)
 
-      if !areDatabasesEqual(fetchedDatabases, databases) {
+      // Whole entries, so a renamed or re-iconed source updates too, not only added or removed ones.
+      if fetchedDatabases != databases {
         if let encodedData = try? JSONEncoder().encode(fetchedDatabases) {
           UserDefaults.standard.set(encodedData, forKey: databasesCacheKey)
         }
@@ -253,12 +254,4 @@ struct IntegrationOptionsView: View {
     }
   }
 
-  private func areDatabasesEqual(_ db1: [NotionSimplifiedDatabase], _ db2: [NotionSimplifiedDatabase]) -> Bool {
-    guard db1.count == db2.count else { return false }
-
-    let ids1 = Set(db1.map(\.id))
-    let ids2 = Set(db2.map(\.id))
-
-    return ids1 == ids2
-  }
 }
