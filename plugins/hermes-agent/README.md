@@ -443,6 +443,7 @@ Access control follows Hermes' native platform model:
 | `INLINE_REPLY_CONTEXT_LIMIT` | Max messages in the anchored window around a replied-to Inline message. Must be `0` through `50`; defaults to `10`. |
 | `INLINE_OBSERVED_CONTEXT_LIMIT` | Max unmentioned group messages kept in the observed-context buffer. Must be `0` through `100`; defaults to `20`. |
 | `INLINE_OBSERVE_UNMENTIONED_MESSAGES` | Buffers unmentioned group messages that pass chat/user policy but do not wake the bot. Defaults to `true`; set to `false` to disable. |
+| `INLINE_DROP_PENDING_ON_COLD_BOOT` | Skips messages, edits, reactions and membership changes the server recorded more than 60 seconds before the gateway started, so a restart or lost SDK cursor does not answer them. Updates without a date still pass. Defaults to `true`; set to `false` to answer them. |
 | `INLINE_CONTEXT_HISTORY_LIMIT` | Legacy compatibility shortcut. `0` maps to `INLINE_CONTEXT_BACKFILL=off`; `1` through `20` maps to `always` with that thread-context limit. Prefer the explicit settings above. |
 | `INLINE_SETTINGS_PATH` | JSON settings file for per-chat `/threads` overrides. `/threads` shows native Auto/On buttons; `reset` clears the chat override back to the global default. Defaults next to `INLINE_STATE_PATH`; `.env`-like paths are refused. |
 | `INLINE_SYSTEM_EVENTS` | Delivers Inline lifecycle events such as edits, deletes, and participant changes as synthetic messages. Defaults to `false`. With it on and `INLINE_REACTION_TRIGGERS` unset, every reaction is delivered too. |
@@ -493,7 +494,7 @@ Equivalent Hermes YAML can use `allow_from`, `allowed_users`,
 `group_allow_from`, `dm_policy`, `group_policy`, `require_mention`,
 `strict_mention`, `allowed_chats`, `free_response_chats`, `reply_threads`,
 `context_backfill`, `thread_context_limit`, `reply_context_limit`,
-`observed_context_limit`, `observe_unmentioned_messages`, `settings_path`,
+`observed_context_limit`, `observe_unmentioned_messages`, `drop_pending_on_cold_boot`, `settings_path`,
 `system_events`, `reaction_triggers`, `reactions`, and `agent_reactions` under the Inline platform config. Operational settings such
 as `base_url`, `parse_markdown`, `media_max_mb`, `upload_max_mb`,
 `state_path`, `sidecar_port`, `connect_timeout_ms`, `sync_commands`,
