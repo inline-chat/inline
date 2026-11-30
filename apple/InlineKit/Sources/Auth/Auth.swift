@@ -7,13 +7,18 @@ import Logger
 public final class Auth: ObservableObject, @unchecked Sendable {
   public static let shared: Auth = {
     if TestProcess.isRunning { return Auth(mockAuthenticated: false) }
-    #if DEBUG
-    // The chat info harness renders as user 1 on an in-memory database; nothing reaches the server.
-    if CommandLine.arguments.contains("--peerinfo-harness") { return Auth(mockAuthenticated: true) }
-    // So does the macOS perf harness, on seeded synthetic chats.
-    if CommandLine.arguments.contains("--perf-harness") { return Auth(mockAuthenticated: true) }
-    #endif
+    if isDebugHarness { return Auth(mockAuthenticated: true) }
     return Auth()
+  }()
+
+  /// The debug harnesses sign in a mocked fixture user: the chat info harness renders as user 1 on an in-memory
+  /// database, the macOS perf harness on seeded synthetic chats; nothing reaches the server.
+  private static let isDebugHarness: Bool = {
+    #if DEBUG
+    CommandLine.arguments.contains("--peerinfo-harness") || CommandLine.arguments.contains("--perf-harness")
+    #else
+    false
+    #endif
   }()
 
   private let log = Log.scoped("Auth")
@@ -253,7 +258,9 @@ public final class Auth: ObservableObject, @unchecked Sendable {
   }
 
   public nonisolated static func getCurrentUserId() -> Int64? {
-    if TestProcess.isRunning { return shared.getCurrentUserId() }
+    // In tests and the harnesses the signed-in user is the mocked one; the stored account's id is someone else there
+    // (in the perf harness a photo send wrote the stored account as its sender, unknown to the fixture database).
+    if TestProcess.isRunning || isDebugHarness { return shared.getCurrentUserId() }
     let key = "\(AuthKeychainConfig.userDefaultsPrefix(mocked: false))userId"
     guard let number = UserDefaults.standard.object(forKey: key) as? NSNumber else { return nil }
     return number.int64Value

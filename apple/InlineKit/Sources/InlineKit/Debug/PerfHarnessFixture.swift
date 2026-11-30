@@ -597,6 +597,7 @@ public enum PerfHarnessFixture {
     public let messageId: Int64
     public let globalId: Int64
     public let text: String
+    public var photoId: Int64? = nil
   }
 
   /// The chat's messages with ids in `ids` (all of them when nil), oldest first.
@@ -619,7 +620,9 @@ public enum PerfHarnessFixture {
             .order(Column("date").desc, Column("messageId").desc).fetchOne(db),
             let globalId = message.globalId
       else { return nil }
-      return MessageRef(messageId: message.messageId, globalId: globalId, text: message.text ?? "")
+      return MessageRef(
+        messageId: message.messageId, globalId: globalId, text: message.text ?? "", photoId: message.photoId
+      )
     }
   }
 
