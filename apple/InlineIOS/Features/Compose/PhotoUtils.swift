@@ -463,6 +463,16 @@ extension ComposeView: UIImagePickerControllerDelegate, UINavigationControllerDe
     do {
       let fileName = PHAssetResource.assetResources(for: asset)
         .first { $0.type == .photo || $0.type == .fullSizePhoto }?.originalFilename
+      // An animated GIF keeps moving: it goes the way a pasted or picked GIF does, not through the
+      // photo materializer, which would keep only its first frame as a JPEG.
+      if asset.playbackStyle == .imageAnimated {
+        let gifURL = FileManager.default.temporaryDirectory
+          .appendingPathComponent(UUID().uuidString)
+          .appendingPathExtension("gif")
+        try data.write(to: gifURL)
+        defer { try? FileManager.default.removeItem(at: gifURL) }
+        return .success(try await AttachmentMediaMaterializer.animatedImage(gifURL, originalFileName: fileName))
+      }
       let mediaItem = try await AttachmentMediaMaterializer.photo(.data(data), originalFileName: fileName)
       return .success(mediaItem)
     } catch {
