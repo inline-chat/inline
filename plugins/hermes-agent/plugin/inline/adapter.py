@@ -757,16 +757,26 @@ def _normalize_inline_plugin_command_text(text: str) -> str:
 def _normalize_inline_command_description(raw: str) -> str:
     description = strip_markdown(str(raw or "")).strip()
     description = re.sub(r"\s+", " ", description)
-    if len(description) > _INLINE_COMMAND_DESCRIPTION_LIMIT:
-        description = description[:_INLINE_COMMAND_DESCRIPTION_LIMIT].rstrip()
+    # The server counts UTF-16 units (JS `.length`): cut there, never inside an emoji.
+    if _utf16_units(description) > _INLINE_COMMAND_DESCRIPTION_LIMIT:
+        units = 0
+        for index, character in enumerate(description):
+            units += 2 if ord(character) > 0xFFFF else 1
+            if units > _INLINE_COMMAND_DESCRIPTION_LIMIT:
+                description = description[:index].rstrip()
+                break
     return description
+
+
+def _utf16_units(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
 
 
 def _normalize_inline_command_args_hint(raw: Any) -> str:
     """Inline shows this after the command; `<…>` makes apps insert it instead of sending bare."""
     hint = re.sub(r"\s+", " ", str(raw or "")).strip()
     # The server counts UTF-16 units (JS `.length`), so an emoji is two.
-    if len(hint.encode("utf-16-le")) // 2 <= _INLINE_COMMAND_ARGS_HINT_LIMIT:
+    if _utf16_units(hint) <= _INLINE_COMMAND_ARGS_HINT_LIMIT:
         return hint
     # Hermes' longest hints list every subcommand; keep only whether an argument is required.
     return "<arguments>" if hint.startswith("<") else "[options]"
