@@ -84,3 +84,15 @@ export {
   type ClipboardTextarea,
   type PngEnv,
 } from "./web/clipboard"
+export {
+  frameLevel,
+  MAX_VOICE_MS,
+  MIN_VOICE_MS,
+  pageVoiceEnv,
+  VoiceRecorder,
+  voiceMimeType,
+  waveformFromLevels,
+  type VoiceRecorderEnv,
+  type VoiceRecorderState,
+  type VoiceRecording,
+} from "./web/voice-recorder"

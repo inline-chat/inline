@@ -253,6 +253,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
       typeof intent.mimeType !== "string" ||
       intent.mimeType.length > 255 ||
       (intent.as !== undefined && !["photo", "video", "document", "voice"].includes(intent.as)) ||
+      (intent.waveform !== undefined && (!(intent.waveform instanceof Uint8Array) || intent.waveform.length > 256)) ||
       !dimension(intent.width) ||
       !dimension(intent.height) ||
       !dimension(intent.duration) ||
@@ -298,6 +299,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
       ...(width ? { width: Math.round(width) } : {}),
       ...(height ? { height: Math.round(height) } : {}),
       ...(intent.duration ? { duration: Math.round(intent.duration) } : {}),
+      ...(kind === "voice" && intent.waveform?.length ? { waveform: intent.waveform.slice() } : {}),
       ...(preview ? { preview } : {}),
     }
     const stored: StoredAttachment = { id: intent.attachmentId, info, createdAt: now }
@@ -320,7 +322,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
               },
             }
           : kind === "voice" && info.duration
-            ? { metadata: { kind: "voice" as const, value: { duration: info.duration, waveform: new Uint8Array() } } }
+            ? { metadata: { kind: "voice" as const, value: { duration: info.duration, waveform: info.waveform ?? new Uint8Array() } } }
             : {}),
       })
     } catch (error) {

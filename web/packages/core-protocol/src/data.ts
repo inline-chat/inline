@@ -215,6 +215,8 @@ export type AttachmentInfo = {
   height?: number
   /** Seconds, for video and voice. */
   duration?: number
+  /** A voice message's waveform, samples 0 to 255. */
+  waveform?: Uint8Array
   /** A tiny JPEG (a few hundred bytes) for a photo or video's first frame. */
   preview?: Uint8Array
 }

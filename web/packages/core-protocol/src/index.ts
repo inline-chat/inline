@@ -710,6 +710,8 @@ export type Intent =
       width?: number
       height?: number
       duration?: number
+      /** A voice message's waveform: samples 0 to 255, at most 256. */
+      waveform?: Uint8Array
       /**
        * A tiny JPEG of the first frame the UI made (a video's poster frame),
        * at most `ATTACHMENT_PREVIEW_MAX_BYTES`. The core makes photo previews
@@ -1063,7 +1065,13 @@ export const localMedia = (attachment: AttachmentInfo): MediaContent | undefined
     case "voice":
       return {
         kind: "voice",
-        voice: { id: local, duration: attachment.duration ?? 0, size: attachment.size, mimeType: attachment.mimeType },
+        voice: {
+          id: local,
+          duration: attachment.duration ?? 0,
+          size: attachment.size,
+          mimeType: attachment.mimeType,
+          ...(attachment.waveform ? { waveform: attachment.waveform } : {}),
+        },
       }
   }
 }
