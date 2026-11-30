@@ -3412,17 +3412,25 @@ extension LegacyComposeAppKit: ComposeImplementation, ComposeAttachmentOwner {
   private func syncAttachmentEscHandler() {
     let wantsHandler = window != nil && attachments.hasAttachments
     if wantsHandler, attachmentEscUnsubscribe == nil {
-      attachmentEscUnsubscribe = dependencies.keyMonitor?.addHandler(
-        for: .escape,
+      attachmentEscUnsubscribe = dependencies.keyMonitor?.addEscapeHandler(
         key: "compose_attachments_\(peerId)",
         handler: { [weak self] _ in
-          self?.attachments.removeLastAttachment()
+          guard let self, !textInputOutsideHasFocus() else { return false }
+          attachments.removeLastAttachment()
+          return true
         }
       )
     } else if !wantsHandler, let unsubscribe = attachmentEscUnsubscribe {
       unsubscribe()
       attachmentEscUnsubscribe = nil
     }
+  }
+
+  /// Another composer or text field in this window is being typed in, so its Escape isn't ours.
+  private func textInputOutsideHasFocus() -> Bool {
+    guard let responder = window?.firstResponder as? NSView else { return false }
+    let isTextInput = responder is NSText || responder is NSTextField
+    return isTextInput && !responder.isDescendant(of: self)
   }
 
   func hostWillMove(toSuperview newSuperview: NSView?) {
