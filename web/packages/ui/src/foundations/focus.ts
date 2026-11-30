@@ -172,9 +172,16 @@ export const activateFocusScope = (container: HTMLElement, options: FocusScopeOp
   }
 
   const initial = options.initialFocus
-  if (initial !== "none" && !contains(container, activeElementOf(doc))) {
-    const explicit = initial === undefined ? container.querySelector<HTMLElement>("[autofocus]") : resolveTarget(initial)
-    if (!focusElement(explicit ?? undefined)) focusFirst()
+  if (initial !== "none") {
+    // A target the caller named wins even when focus is already inside: a
+    // modal `<dialog>` focuses its first control (often Close) on `showModal`.
+    const named = initial === undefined ? undefined : resolveTarget(initial)
+    if (named && contains(container, named) && activeElementOf(doc) !== named) {
+      focusElement(named)
+    } else if (!contains(container, activeElementOf(doc))) {
+      const explicit = initial === undefined ? container.querySelector<HTMLElement>("[autofocus]") : named
+      if (!focusElement(explicit ?? undefined)) focusFirst()
+    }
   }
   return scope
 }
