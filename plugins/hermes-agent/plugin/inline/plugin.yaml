@@ -116,6 +116,10 @@ optional_env:
     description: "Buffer unmentioned group messages that pass policy but do not wake the bot (true/false, default true)"
     prompt: "Observe unmentioned group context? (true/false)"
     password: false
+  - name: INLINE_DROP_PENDING_ON_COLD_BOOT
+    description: "Skip messages, edits, reactions and membership changes recorded more than 60 seconds before the gateway started, so a restart does not answer them (true/false, default true)"
+    prompt: "Skip updates from before the gateway started? (true/false)"
+    password: false
   - name: INLINE_CONTEXT_HISTORY_LIMIT
     description: "Legacy compatibility shortcut: 0 disables automatic history, 1-20 restores always-on recent history"
     prompt: "Legacy context history limit"

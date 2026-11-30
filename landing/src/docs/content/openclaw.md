@@ -21,7 +21,7 @@ Install the plugin that matches your OpenClaw version:
 
 | OpenClaw                                          | Inline plugin | Install                                                                                     |
 | ------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------- |
-| `2026.11.1` and newer                             | `1.0.0-alpha.1`       | `openclaw plugins install npm:@inline-openclaw/inline@1.0.0-alpha.1 --force --accept-capabilities`  |
+| `2026.11.1` and newer                             | `1.0.0-alpha.4` | `openclaw plugins install npm:@inline-openclaw/inline@1.0.0-alpha.4 --force --accept-capabilities` |
 | `2026.8.2` through `2026.10.x`                    | `0.0.72`      | `openclaw plugins install npm:@inline-openclaw/inline@0.0.72 --force --accept-capabilities` |
 | `2026.7.x` (`>=2026.7.1`)                         | `0.0.63`      | `openclaw plugins install @inline-openclaw/inline@0.0.63 --force`                           |
 | `2026.6.x` (`>=2026.6.11`, including `2026.6.34`) | `0.0.63`      | `openclaw plugins install @inline-openclaw/inline@0.0.63 --force`                           |

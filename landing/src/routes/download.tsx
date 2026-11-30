@@ -7,9 +7,9 @@ import styleCssUrl from "../landing/styles/style.css?url"
 const TESTFLIGHT_URL = "https://testflight.apple.com/join/FkC3f7fz"
 
 const DOC_LINKS = [
-  { title: "MCP", label: "Setup", href: "/docs/mcp#quick-setup" },
+  { title: "MCP", label: "Setup", href: "/docs/mcp#connect" },
   { title: "OpenClaw", label: "Install", href: "/docs/openclaw#install" },
-  { title: "Hermes", label: "Install", href: "/docs/hermes#install" },
+  { title: "Hermes", label: "Install", href: "/docs/hermes#connect-inline" },
   { title: "CLI", label: "Install", href: "/docs/cli#install" },
 ]
 
