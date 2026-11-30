@@ -27,7 +27,7 @@
     "db:encrypt-content": "bun scripts/encrypt-content.ts",
     "db:dangerously-reset-db": "bun scripts/reset-db.ts",
     "db:generate": "drizzle-kit generate --schema src/db/schema/index.ts --out drizzle --dialect postgresql --name",
-    "db:push": "drizzle-kit push --schema src/db/schema/index.ts --dialect postgresql",
+    "db:push": "bun scripts/db-push.ts",
     "db:drop": "drizzle-kit drop --out drizzle",
     "db:studio": "drizzle-kit studio --port 8010 --schema src/db/schema/index.ts --out drizzle --dialect postgresql",
     "inline-protocol:keys": "bun scripts/inline-protocol-keys.ts",

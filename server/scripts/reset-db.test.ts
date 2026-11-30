@@ -1,5 +1,5 @@
-import { describe, expect, it } from "bun:test"
-import { validateDevelopmentResetTarget } from "./reset-db"
+import { describe, expect, it, test } from "bun:test"
+import { validateDevelopmentResetTarget, validateLocalDatabaseTarget } from "./reset-db"
 
 const developmentEnvironment = {
   nodeEnv: "development",
@@ -63,5 +63,26 @@ describe("development database reset guard", () => {
         developmentEnvironment,
       ),
     ).toThrow("DATABASE_URL must use the postgres or postgresql protocol.")
+  })
+})
+
+describe("validateLocalDatabaseTarget", () => {
+  const local = { nodeEnv: "development" }
+
+  test("allows any database on this machine", () => {
+    expect(validateLocalDatabaseTarget("postgres://me@localhost:5432/inline_test", "push the schema to", local).pathname)
+      .toBe("/inline_test")
+    expect(validateLocalDatabaseTarget("postgresql://127.0.0.1/scratch", "push the schema to", local).hostname)
+      .toBe("127.0.0.1")
+  })
+
+  test("refuses remote hosts, production and CI, naming the command", () => {
+    expect(() => validateLocalDatabaseTarget("postgres://db.example.com/inline", "push the schema to", local))
+      .toThrow("Refusing to push the schema to a database on non-local host 'db.example.com'.")
+    expect(() => validateLocalDatabaseTarget("postgres://localhost/inline", "push the schema to", { nodeEnv: "production" }))
+      .toThrow("Refusing to push the schema to a database in production or CI.")
+    expect(() => validateLocalDatabaseTarget("postgres://localhost/inline", "push the schema to", { ci: "true" }))
+      .toThrow("production or CI")
+    expect(() => validateLocalDatabaseTarget(undefined, "push the schema to", local)).toThrow("DATABASE_URL is not defined.")
   })
 })
