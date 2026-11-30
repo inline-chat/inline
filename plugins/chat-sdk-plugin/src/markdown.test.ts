@@ -201,3 +201,79 @@ test("widgets and agent blocks rebuild as Markdown instead of disappearing", () 
     ].join("\n\n"),
   )
 })
+
+test("plan, approval, review and suggestion blocks keep their text", () => {
+  expect(
+    richBlocksToMarkdown([
+      {
+        type: "plan_proposal",
+        title: "Migrate auth",
+        blocks: [{ type: "list", items: [{ label: "1", value: 1, blocks: [{ type: "paragraph", text: "Add table" }] }] }],
+        state: "accepted",
+      },
+      {
+        type: "approval",
+        subject: "command",
+        title: "Run tests",
+        command: "bun test",
+        cwd: "/repo",
+        reason: "Verify the change",
+        blocks: [{ type: "fields", fields: [{ label: "Scope", value: "server" }] }],
+        state: "pending",
+      },
+      {
+        type: "review",
+        verdict: "needs_attention",
+        summary: "One issue",
+        findings: [
+          {
+            title: "Missing null check",
+            body: "Crashes on empty input",
+            priority: "p1",
+            path: "src/a.ts",
+            start_line: 3,
+            end_line: 5,
+            outcome: "no_change_needed",
+          },
+          { title: "Nit" },
+        ],
+      },
+      { type: "task_suggestion", title: "Fix flaky test", brief: "Retry logic", started_peer_id: { chat_id: 9 } },
+      { type: "next_step", recap: "Done with the patch", question: "Ship it?", is_blocking: true },
+      { type: "prompt_suggestions", prompts: [{ label: "Explain" }, { label: "Write tests", text: "Write tests for this" }] },
+      { type: "embed", text: "Release", chat_id: 7 },
+    ]),
+  ).toBe(
+    [
+      "**Migrate auth**",
+      "1. Add table",
+      "*Accepted*",
+      "**Run tests**",
+      "```\nbun test\n```",
+      "**Directory**: `/repo`",
+      "Verify the change",
+      "**Scope**: server",
+      "**Review**",
+      "**Verdict**: Needs attention",
+      "One issue",
+      "- **P1** Missing null check `src/a.ts:3-5` (no change needed)\n  \n  Crashes on empty input\n- Nit",
+      "**Fix flaky test**",
+      "Retry logic",
+      "[[Started thread]](inline://chat?id=9)",
+      "Done with the patch",
+      "**Ship it?**",
+      "- Explain\n- Write tests",
+      "[[Release]](inline://chat?id=7)",
+    ].join("\n\n"),
+  )
+})
+
+test("unknown block and inline kinds fall back to their text instead of empty sections", () => {
+  const future = [
+    { type: "paragraph", text: "before" },
+    { type: "future_card", title: "Heads up", summary: { type: "sparkle", text: "shiny" }, blocks: [{ type: "paragraph", text: "inner" }] },
+    { type: "future_blank", value: 3 },
+    { type: "paragraph", text: "after" },
+  ] as unknown as BotRichBlock[]
+  expect(richBlocksToMarkdown(future)).toBe("before\n\n**Heads up**\n\nshiny\n\ninner\n\nafter")
+})

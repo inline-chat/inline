@@ -54,18 +54,55 @@ export function richTextToMarkdown(value: BotRichText): string {
       return `[${text}](inline://user?id=${value.user.id})`
     case "chat_link":
       return `[[${text}]](inline://chat?id=${value.chat_id})`
-    // Preserve labels for native references with no documented Markdown URL encoding.
+    // Preserve labels for native references with no documented Markdown URL encoding, and for newer kinds.
     case "mention":
     case "bot_command":
     case "thread_title":
     case "group_mention":
+    default:
       return text
   }
 }
 
+const decisionLabels: Record<string, string> = {
+  accepted: "Accepted",
+  declined: "Declined",
+  expired: "Expired",
+  superseded: "Superseded",
+}
+const verdictLabels: Record<string, string> = {
+  correct: "Correct",
+  incorrect: "Incorrect",
+  needs_attention: "Needs attention",
+}
+/** A settled decision reads as a trailing italic line; pending requests need no label. */
+const decision = (state: string | undefined) => (state && decisionLabels[state] ? `*${decisionLabels[state]}*` : "")
+const sections = (...parts: string[]) => parts.filter(Boolean).join("\n\n")
+const indent = (text: string, marker: string) =>
+  marker + text.split("\n").map((line, index) => (index === 0 ? line : " ".repeat(marker.length) + line)).join("\n")
+
+function isRichText(value: unknown): value is BotRichText {
+  if (typeof value === "string") return true
+  if (Array.isArray(value)) return value.every(isRichText)
+  return typeof value === "object" && value !== null && "type" in value && "text" in value && isRichText(value.text)
+}
+
+/** Kinds newer than this adapter keep their obvious text instead of vanishing. */
+function unknownBlockToMarkdown(block: Record<string, unknown>): string {
+  const text = (key: string) => {
+    const value = block[key]
+    return isRichText(value) ? richTextToMarkdown(value) : ""
+  }
+  return sections(
+    text("title") && `**${text("title")}**`,
+    ...["text", "label", "summary", "recap", "question", "brief", "reason"].map(text),
+    Array.isArray(block.blocks) ? richBlocksToMarkdown(block.blocks as BotRichBlock[]) : "",
+  )
+}
+
 export function richBlocksToMarkdown(blocks: BotRichBlock[]): string {
   return blocks
-    .map((block) => {
+    .map((block): string => {
       switch (block.type) {
         case "paragraph":
           return richTextToMarkdown(block.text)
@@ -157,8 +194,62 @@ export function richBlocksToMarkdown(blocks: BotRichBlock[]): string {
             block.title ? `**${richTextToMarkdown(block.title)}**` : "",
             ...block.fields.map((field) => `- ${richTextToMarkdown(field.label)}`),
           ].filter(Boolean).join("\n")
+        case "plan_proposal":
+          return sections(
+            `**${block.title ? richTextToMarkdown(block.title) : "Plan"}**`,
+            richBlocksToMarkdown(block.blocks),
+            decision(block.state),
+          )
+        case "approval":
+          return sections(
+            `**${richTextToMarkdown(block.title)}**`,
+            block.command ? code(plain(block.command), true) : "",
+            block.cwd ? `**Directory**: ${code(plain(block.cwd))}` : "",
+            block.reason ? richTextToMarkdown(block.reason) : "",
+            richBlocksToMarkdown(block.blocks),
+            decision(block.state),
+          )
+        case "review":
+          return sections(
+            `**${block.title ? richTextToMarkdown(block.title) : "Review"}**`,
+            block.verdict ? `**Verdict**: ${verdictLabels[block.verdict] ?? block.verdict}` : "",
+            block.summary ? richTextToMarkdown(block.summary) : "",
+            block.findings
+              .map((finding) => {
+                const lines = finding.start_line
+                  ? `:${finding.start_line}${finding.end_line && finding.end_line !== finding.start_line ? `-${finding.end_line}` : ""}`
+                  : ""
+                const head = [
+                  finding.priority ? `**${finding.priority.toUpperCase()}**` : "",
+                  richTextToMarkdown(finding.title),
+                  finding.path ? code(`${plain(finding.path)}${lines}`) : "",
+                  finding.outcome ? `(${finding.outcome.replace(/_/g, " ")})` : "",
+                ].filter(Boolean).join(" ")
+                return indent(sections(head, finding.body ? richTextToMarkdown(finding.body) : ""), "- ")
+              })
+              .join("\n"),
+          )
+        case "task_suggestion":
+          return sections(
+            `**${richTextToMarkdown(block.title)}**`,
+            block.brief ? richTextToMarkdown(block.brief) : "",
+            block.started_peer_id?.chat_id ? `[[Started thread]](inline://chat?id=${block.started_peer_id.chat_id})` : "",
+            decision(block.state),
+          )
+        case "next_step":
+          return sections(
+            richTextToMarkdown(block.recap),
+            block.question ? `**${richTextToMarkdown(block.question)}**` : "",
+          )
+        case "prompt_suggestions":
+          return block.prompts.map((prompt) => `- ${richTextToMarkdown(prompt.label)}`).join("\n")
+        case "embed":
+          return `[[${richTextToMarkdown(block.text)}]](inline://chat?id=${block.chat_id})`
+        default:
+          return unknownBlockToMarkdown(block as Record<string, unknown>)
       }
     })
+    .filter(Boolean)
     .join("\n\n")
 }
 
