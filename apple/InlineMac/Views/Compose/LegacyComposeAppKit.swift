@@ -1856,8 +1856,8 @@ class LegacyComposeAppKit: NSView {
           _ = await Api.realtime.sendQueued(
             .sendMessage(
               text: text,
-              peerId: self.peerId,
-              chatId: self.chatId ?? 0, // FIXME: chatId fallback
+              peerId: destinationPeerId,
+              chatId: destinationChatId,
               replyToMsgId: nil,
               isSticker: nil,
               entities: entities,
@@ -1869,12 +1869,12 @@ class LegacyComposeAppKit: NSView {
         do {
           let result = try await Api.realtime.send(.forwardMessages(
             fromPeerId: forwardContext.fromPeerId,
-            toPeerId: self.peerId,
+            toPeerId: destinationPeerId,
             messageIds: forwardContext.messageIds
           ))
 
           if case let .forwardMessages(response) = result, response.updates.isEmpty {
-            _ = await Api.realtime.sendQueued(.getChatHistory(peer: self.peerId))
+            _ = await Api.realtime.sendQueued(.getChatHistory(peer: destinationPeerId))
           }
         } catch {
           self.log.error("Forward failed", error: error)
@@ -1894,7 +1894,7 @@ class LegacyComposeAppKit: NSView {
             .sendMessage(
               text: text,
               peerId: destinationPeerId,
-              chatId: destinationChatId, // FIXME: chatId fallback
+              chatId: destinationChatId,
               replyToMsgId: replyToMsgId,
               isSticker: nil,
               entities: entities,
@@ -1903,20 +1903,6 @@ class LegacyComposeAppKit: NSView {
           )
         }
       }
-      // let _ = Transactions.shared.mutate(
-      //   transaction:
-      //   .sendMessage(
-      //     TransactionSendMessage(
-      //       text: text,
-      //       peerId: self.peerId,
-      //       chatId: self.chatId ?? 0, // FIXME: chatId fallback
-      //       mediaItems: [],
-      //       replyToMsgId: replyToMsgId,
-      //       isSticker: nil,
-      //       entities: entities
-      //     )
-      //   )
-      // )
     }
 
     // With image/file/video
