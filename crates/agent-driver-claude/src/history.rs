@@ -692,7 +692,7 @@ mod tests {
 /// `INLINE_HISTORY_LAB=<session id>[,<id>…] cargo test -p inline-agent-driver-claude --lib history_lab -- --ignored --nocapture`
 #[cfg(test)]
 #[test]
-#[ignore]
+#[ignore = "lab: reads the local Claude Code store; set INLINE_HISTORY_LAB"]
 fn history_lab() {
     let store = crate::sessions::SessionStore::resolve(&[]).expect("a Claude Code store");
     for id in std::env::var("INLINE_HISTORY_LAB")
