@@ -21,6 +21,9 @@ final class RichBlockTableNodeView: RichBlockRenderableView {
   private var cellViews: [Int: RichBlockTextSurface] = [:]
   private var cells: [RichBlockLayoutPlan.TableNode.Cell] = []
   private var contentWidth: CGFloat = 0
+  /// A table this view hasn't shown yet: a wide right-to-left one starts scrolled to its first
+  /// column, on the right.
+  private var startsAtLeadingEdge = true
 
   override var orderedTextSurfaces: [RichBlockTextSurface] {
     cells.indices.compactMap { cellViews[$0] }
@@ -43,7 +46,10 @@ final class RichBlockTableNodeView: RichBlockRenderableView {
 
   override func apply(node: RichBlockLayoutPlan.Node, context: RichBlockRenderContext) {
     guard case let .table(table) = node.kind else { return }
-    let preservedOffset = scrollView.contentView.bounds.minX
+    let preservedOffset = startsAtLeadingEdge && table.isRTL
+      ? CGFloat.greatestFiniteMagnitude
+      : scrollView.contentView.bounds.minX
+    startsAtLeadingEdge = false
     cells = table.cells
     contentWidth = table.contentWidth
     canvasView.apply(
@@ -115,6 +121,7 @@ final class RichBlockTableNodeView: RichBlockRenderableView {
     }
     cells = []
     contentWidth = 0
+    startsAtLeadingEdge = true
     canvasView.apply(cells: [], separatorColor: .clear, headerFillColor: .clear)
     restoreHorizontalOffset(0)
   }
