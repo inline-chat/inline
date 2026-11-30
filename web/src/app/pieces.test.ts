@@ -1,4 +1,4 @@
-import type { ChatID, MessageID, UserID } from "@inline/ids"
+import type { ChatID, MessageID, SpaceID, UserID } from "@inline/ids"
 import { CommandRegistry, type Destination } from "@inline/view"
 import { describe, expect, it } from "vitest"
 import { buildDiagnostics } from "./diagnostics"
@@ -26,17 +26,24 @@ describe("pane registry", () => {
     expect(paneViewKind({ kind: "settings", page: "appearance" })).toBe("settings")
   })
 
+  it("shows the account panes for making, joining and people", () => {
+    const account: Destination[] = [
+      { kind: "user", userId: "3" as UserID },
+      { kind: "newThread" },
+      { kind: "createSpace" },
+      { kind: "invite", token: "secret-token" },
+      { kind: "space", spaceId: "4" as SpaceID, page: "members" },
+    ]
+    for (const destination of account) expect(paneViewKind(destination)).toBe("account")
+  })
+
   it("shows the empty pane for nothing selected and the unbuilt pane for everything else", () => {
     expect(paneViewKind({ kind: "empty" })).toBe("empty")
     const others: Destination[] = [
-      { kind: "user", userId: "3" as UserID },
       { kind: "search", query: "x" },
       { kind: "allChats" },
       { kind: "archived" },
-      { kind: "newThread" },
-      { kind: "createSpace" },
       { kind: "joinSpace", handle: "acme" },
-      { kind: "invite", token: "secret-token" },
     ]
     for (const destination of others) expect(paneViewKind(destination)).toBe("unbuilt")
   })

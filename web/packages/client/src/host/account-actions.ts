@@ -265,7 +265,6 @@ export const runAccountAction = async (
   try {
     report(await perform(account, tx, intent))
   } catch (error) {
-    console.warn("[AccountActions]", intent.kind, error)
     report(failure(tx, error))
   }
 }

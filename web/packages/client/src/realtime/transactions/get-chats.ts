@@ -1,18 +1,35 @@
 import { GetChatsInput, Method, type RpcResult } from "@inline-chat/protocol/core"
 import type { Db } from "../../database"
-import { DbObjectKind } from "../../database/models"
+import { DbObjectKind, messageKey } from "../../database/models"
+import { chatId, messageId } from "@inline/ids"
+import type { Message } from "@inline-chat/protocol/core"
 import { DbQueryPlanType } from "../../database/types"
 import { Query } from "./transaction"
 import type { Transaction } from "./transaction"
 import { upsertChat, upsertDialog, upsertMessage, upsertSpace, upsertUser } from "./mappers"
 import { putDialogFolder } from "../updates/dialog-state"
 
-export type GetChatsContext = {}
+const protocolMessageKey = (message: Message) => messageKey(chatId(message.chatId), messageId(message.id))
+
+export type GetChatsContext = {
+  /**
+   * Install only what the replica lacks: chats, dialogs and messages that are
+   * not stored yet (users and spaces are refreshed). The session's catalog
+   * read (`AccountCore.ensureCatalog`) uses it, because updates applied while
+   * the read was in flight are newer than its snapshot; InlineKit's
+   * `GetChatsTransaction` likewise keeps warm chats' rows. A repair replaces.
+   */
+  fill?: boolean
+}
 
 export class GetChatsTransaction implements Transaction<GetChatsContext> {
   readonly method = Method.GET_CHATS
   readonly kind = Query()
-  readonly context: GetChatsContext = {}
+  readonly context: GetChatsContext
+
+  constructor(context: GetChatsContext = {}) {
+    this.context = context
+  }
 
   input(_context: GetChatsContext): { oneofKind: "getChats"; getChats: GetChatsInput } {
     return { oneofKind: "getChats", getChats: GetChatsInput.create() }
@@ -24,6 +41,10 @@ export class GetChatsTransaction implements Transaction<GetChatsContext> {
     }
 
     const payload = result.getChats
+    if (this.context.fill) {
+      applyMissing(payload, db)
+      return
+    }
 
     db.batch(() => {
       for (const user of payload.users) {
@@ -62,4 +83,23 @@ export class GetChatsTransaction implements Transaction<GetChatsContext> {
   }
 }
 
-export const getChats = () => new GetChatsTransaction()
+export const getChats = (context: GetChatsContext = {}) => new GetChatsTransaction(context)
+
+const applyMissing = (payload: Extract<RpcResult["result"], { oneofKind: "getChats" }>["getChats"], db: Db) => {
+  db.batch(() => {
+    for (const user of payload.users) upsertUser(db, user)
+    for (const space of payload.spaces) upsertSpace(db, space)
+    for (const chat of payload.chats) {
+      if (!db.get(db.ref(DbObjectKind.Chat, chatId(chat.id)))) upsertChat(db, chat)
+    }
+    const storedDialogChats = new Set(
+      db.queryCollection(DbQueryPlanType.Objects, DbObjectKind.Dialog, () => true).map((dialog) => String(dialog.chatId)),
+    )
+    for (const dialog of payload.dialogs) {
+      if (!storedDialogChats.has(String(dialog.chatId))) upsertDialog(db, dialog)
+    }
+    for (const message of payload.messages) {
+      if (!db.get(db.ref(DbObjectKind.Message, protocolMessageKey(message)))) upsertMessage(db, message)
+    }
+  })
+}

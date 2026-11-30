@@ -83,6 +83,12 @@ export type CoreHostOptions = {
   logOutTimeoutMs?: number
   /** How long after the first ready publish local search starts indexing. Default 1000 ms. */
   searchStartDelayMs?: number
+  /**
+   * Read the chat catalog and the account once per session after the first
+   * connection (`AccountCore.ensureCatalog`). Default true; scripted
+   * transports in tests that answer a fixed RPC sequence turn it off.
+   */
+  sessionCatalog?: boolean
   /** The account's media core (`false`: none). Defaults in `HostMediaConfig`. */
   media?: HostMediaConfig | false
   /**
@@ -461,6 +467,7 @@ export class CoreHost implements CoreEndpoint {
         ...(this.options.searchStartDelayMs !== undefined
           ? { searchStartDelayMs: this.options.searchStartDelayMs }
           : {}),
+        ...(this.options.sessionCatalog === false ? { sessionCatalog: false } : {}),
         onHandleChange: (handle) => {
           if (generation !== this.generation) return
           const owner = this.handleOwners.get(handle)

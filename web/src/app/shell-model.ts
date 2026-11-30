@@ -266,6 +266,12 @@ export class ShellModel {
   /** A pane's composer registers itself while mounted. */
   registerComposer(paneId: PaneId, composer: ShellComposer): () => void {
     this.#composers.set(paneId, composer)
+    if (this.#pendingComposerFocus !== undefined && paneId === this.session.workspace.focusedPaneId.peek()) {
+      this.#pendingComposerFocus = undefined
+      queueMicrotask(() => {
+        if (this.#composers.get(paneId) === composer) composer.focus()
+      })
+    }
     return () => {
       if (this.#composers.get(paneId) === composer) this.#composers.delete(paneId)
     }
@@ -318,6 +324,24 @@ export class ShellModel {
   focusRegion(region: FocusRegion): void {
     if (region === "sidebar") this.focusSidebar()
     else this.focusComposer()
+  }
+
+  #pendingComposerFocus: ReturnType<typeof setTimeout> | undefined
+
+  /**
+   * Focus the composer of the chat that is opening in the focused pane, once
+   * it mounts: a chat opened with the pointer (a sidebar row, a search hit)
+   * takes typing at once, as on the Mac. A keyboard open keeps focus where
+   * it is, so arrows keep moving through the list.
+   */
+  focusComposerWhenReady(): void {
+    if (this.#pendingComposerFocus !== undefined) clearTimeout(this.#pendingComposerFocus)
+    this.#pendingComposerFocus = setTimeout(() => {
+      // The pane kept its composer (the same chat): focus that one.
+      if (this.#pendingComposerFocus === undefined) return
+      this.#pendingComposerFocus = undefined
+      this.focusComposer()
+    }, 1_000)
   }
 
   /** Focus the focused pane's composer. False when that pane has none. */

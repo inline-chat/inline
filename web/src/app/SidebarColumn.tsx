@@ -44,6 +44,9 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
           actions={shell.session.actions.sidebarActionsFor}
           typingFor={shell.typingFor}
           handle={shell.sidebarHandle}
+          onOpened={(event) => {
+            if (event.via === "pointer" && event.intent === "here") shell.focusComposerWhenReady()
+          }}
         />
       </div>
       <AccountFooter services={services} shell={shell} />

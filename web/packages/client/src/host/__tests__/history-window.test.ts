@@ -71,6 +71,7 @@ const start = async (pageSize = 20, backoffDelayMs?: () => number) => {
   await disk.seed(seed())
   const transport = new ScriptedTransport()
   const host = new CoreHost({
+    sessionCatalog: false,
     pageSize,
     buildId: "2026-11-17T00:00:00Z-test",
     openStorage: () => disk.storage(),
@@ -183,6 +184,7 @@ describe("invariant 5: chat windows follow certified history", () => {
     ))
     const transport = new ScriptedTransport()
     const host = new CoreHost({
+    sessionCatalog: false,
       pageSize: 50,
       buildId: "2026-11-17T00:00:00Z-test",
       openStorage: () => disk.storage(),

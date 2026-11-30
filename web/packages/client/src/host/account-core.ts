@@ -141,6 +141,8 @@ export type AccountCoreOptions = {
   onDisplayChange?: (change: { messageKeys?: readonly string[]; feed?: boolean }) => void
   /** How long after the first ready publish the search backfill starts. Default 1000 ms. */
   searchStartDelayMs?: number
+  /** See `CoreHostOptions.sessionCatalog`. Default true. */
+  sessionCatalog?: boolean
   /** `false`: no media core (no media queries, no attachments). */
   media?: HostMediaConfig | false
   /** The state behind a handled subscription (media, search) changed. */
@@ -613,11 +615,11 @@ export class AccountCore implements QueryAccount {
    * but not each chat's last message, which the sidebar previews need.
    */
   ensureCatalog() {
-    if (this.catalogState !== "idle" || this.stopping) return
+    if (this.catalogState !== "idle" || this.stopping || this.options.sessionCatalog === false) return
     this.catalogState = "loading"
     this.catalogAttempts += 1
     void this.options.track(
-      Promise.all([this.realtime.execute(getChats()), this.realtime.execute(getMe())]).then(
+      Promise.all([this.realtime.execute(getChats({ fill: true })), this.realtime.execute(getMe())]).then(
         () => {
           this.catalogState = "done"
           if (this.catalogRefreshQueued) {

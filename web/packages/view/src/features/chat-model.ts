@@ -669,10 +669,19 @@ export class ChatModel {
 
   /** The viewer's newest editable message in the window: Up in an empty composer edits it (rule 10). */
   lastEditableMessageId(): MessageID | undefined {
+    return this.lastEditableMessage()?.messageId
+  }
+
+  /**
+   * The viewer's newest editable message row. A send from this device keeps
+   * its client-key row ID after the server accepts it, so callers use the
+   * row rather than looking it up again by server ID.
+   */
+  lastEditableMessage(): MessageRow | undefined {
     const keys = this.#window.list.peek()
     for (let index = keys.length - 1; index >= 0; index--) {
       const row = this.#client.store.peekRow(keys[index]!) as MessageRow | undefined
-      if (row?.kind === "message" && canEditMessage(row, this.#options.userId)) return row.messageId
+      if (row?.kind === "message" && canEditMessage(row, this.#options.userId)) return row
     }
     return undefined
   }
@@ -703,6 +712,11 @@ export class ChatModel {
   }
 
   /** The row of a message by server ID: received by key, or a send from this device found in the window. */
+  /** A message in this chat by server ID, also when its row is named by its client key (a send from this device). */
+  messageRow(messageId: MessageID): MessageRow | undefined {
+    return this.#messageRow(messageId)
+  }
+
   #messageRow(messageId: MessageID): MessageRow | undefined {
     const store = this.#client.store
     const received = store.peekRow(receivedMessageKey(this.chatId, messageId)) as MessageRow | undefined

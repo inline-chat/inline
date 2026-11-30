@@ -232,9 +232,9 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         client: session.client,
         clock: browserClock(),
         jumpTo: (messageId) => chat.timeline.jumpToMessage(messageId, { highlight: true }),
-        peekMessage: (messageId) => session.client.store.peekRow(rowKey("message", receivedMessageRowId(chat.chatId, messageId))) as
-          | MessageRow
-          | undefined,
+        peekMessage: (messageId) =>
+          chat.model.messageRow(messageId) ??
+          (session.client.store.peekRow(rowKey("message", receivedMessageRowId(chat.chatId, messageId))) as MessageRow | undefined),
         captureFocus: () => {
           const doc = surface.element()?.ownerDocument
           const before = doc?.activeElement
@@ -303,6 +303,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         // Reaction chips: "thumbs up, 3, including you" once the emoji table is here; "You" in tooltips.
         emojiEngine: shell.emojiEngine,
         viewerId: session.userId,
+        messageRow: (messageId) => chat.model.messageRow(messageId),
       }),
     [chat, isDM, content, rowActions, find],
   )

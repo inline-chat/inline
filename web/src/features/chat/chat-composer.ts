@@ -86,7 +86,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   const peekRow = deps.peekRow
   const describeMessage = peekRow
     ? (messageId: MessageID): MessagePreview | null => {
-        const row = peekRow(receivedMessageKey(chat.chatId, messageId)) as MessageRow | undefined
+        const row = chat.model.messageRow(messageId) ?? (peekRow(receivedMessageKey(chat.chatId, messageId)) as MessageRow | undefined)
         if (!row) return null
         const sender = row.out ? undefined : (peekRow(rowKey("user", row.fromId)) as UserRow | undefined)
         return { ...(sender ? { senderName: userShortName(sender) } : {}), text: previewLine(row) }
@@ -94,10 +94,9 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
     : undefined
   // Up in an empty composer edits the viewer's newest editable message (rule 10).
   const onEditLast = (): boolean => {
-    const messageId = chat.model.lastEditableMessageId()
-    if (messageId === undefined || !peekRow) return false
-    const row = peekRow(receivedMessageKey(chat.chatId, messageId)) as MessageRow | undefined
-    if (!row) return false
+    const row = chat.model.lastEditableMessage()
+    const messageId = row?.messageId
+    if (!row || messageId === undefined) return false
     model.composer.startEdit({ messageId }, { text: row.text, ...(row.entities ? { entities: row.entities } : {}) })
     return true
   }

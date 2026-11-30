@@ -17,7 +17,7 @@ import type { MessageItem, TimelineItem } from "@inline/timeline"
 import { useElement, useSignal } from "@inline/reactive/react"
 import type { Destination } from "@inline/view"
 import type { ViewStore } from "@inline/reactive"
-import type { MessageRow, MessageRowId, ReactionSummary, UserRow } from "@inline/core-protocol"
+import { receivedMessageRowId, type MessageRow, type MessageRowId, type ReactionSummary, type UserRow } from "@inline/core-protocol"
 import type { MessageID } from "@inline/ids"
 import { color } from "@inline/ui/tokens/color.stylex"
 import * as stylex from "@stylexjs/stylex"
@@ -26,6 +26,7 @@ import {
   createMessageTimes,
   DaySeparatorRow,
   MessageRowView,
+  presentReply,
   presentSender,
   slottedContent,
   UnreadLineRow,
@@ -70,6 +71,8 @@ export type RenderItemOptions = {
   readonly emojiEngine?: MessageRowContext["emojiEngine"]
   /** The viewer, so a chip's tooltip says "You". */
   readonly viewerId?: string
+  /** A message by server ID when its row is named by a client key (the viewer's own sends), for reply quotes. */
+  readonly messageRow?: (messageId: MessageID) => MessageRow | undefined
 }
 
 export const createRenderItem = (options: RenderItemOptions): ((item: TimelineItem) => ReactNode) => {
@@ -109,7 +112,9 @@ export const createRenderItem = (options: RenderItemOptions): ((item: TimelineIt
   return (item) => {
     switch (item.kind) {
       case "message":
-        return <ChatMessageItem item={item} context={context} store={options.store} content={chatContent} />
+        return (
+          <ChatMessageItem item={item} context={context} store={options.store} content={chatContent} messageRow={options.messageRow} />
+        )
       case "day": {
         let label = dayLabels.get(item.dayKey)
         if (label === undefined) {
@@ -130,14 +135,39 @@ const ChatMessageItem = memo(function ChatMessageItem(props: {
   context: MessageRowContext
   store: ViewStore
   content: ChatContent | undefined
+  messageRow: ((messageId: MessageID) => MessageRow | undefined) | undefined
 }) {
   const message = props.item.row
   const user = useSignal(props.store.row("user", message.fromId)) as UserRow | undefined
   if (message.service !== undefined && props.content) return <ServiceItem {...props} sender={user} />
+  if (message.replyToMessageId !== undefined) return <ReplyingItemRow {...props} sender={user} replyTo={message.replyToMessageId} />
   return <MessageItemRow {...props} sender={user} />
 })
 
-function MessageItemRow(props: { item: MessageItem; context: MessageRowContext; sender: UserRow | undefined }) {
+/** A reply: the replied-to message and its sender are read from their own rows, so the quote fills in when they load. */
+function ReplyingItemRow(props: {
+  item: MessageItem
+  context: MessageRowContext
+  store: ViewStore
+  sender: UserRow | undefined
+  replyTo: MessageID
+  messageRow: ((messageId: MessageID) => MessageRow | undefined) | undefined
+}) {
+  const received = useSignal(
+    props.store.row("message", receivedMessageRowId(props.item.row.chatId, props.replyTo)),
+  ) as MessageRow | undefined
+  const replied = received ?? props.messageRow?.(props.replyTo)
+  const repliedSender = useSignal(props.store.row("user", replied?.fromId ?? "")) as UserRow | undefined
+  const reply = presentReply(props.replyTo, replied, replied && repliedSender ? presentSender(repliedSender) : undefined)
+  return <MessageItemRow item={props.item} context={props.context} sender={props.sender} reply={reply} />
+}
+
+function MessageItemRow(props: {
+  item: MessageItem
+  context: MessageRowContext
+  sender: UserRow | undefined
+  reply?: ReturnType<typeof presentReply>
+}) {
   return (
     <MessageRowView
       message={props.item.row}
@@ -145,6 +175,7 @@ function MessageItemRow(props: { item: MessageItem; context: MessageRowContext; 
       lastInGroup={props.item.lastInGroup}
       context={props.context}
       {...(props.sender ? { sender: presentSender(props.sender) } : {})}
+      {...(props.reply ? { reply: props.reply } : {})}
     />
   )
 }

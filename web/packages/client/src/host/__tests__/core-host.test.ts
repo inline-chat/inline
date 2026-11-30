@@ -64,6 +64,7 @@ const hosts: CoreHost[] = []
 
 const startHost = (disk: FakeDisk, transport = new ScriptedTransport(), pageSize?: number) => {
   const host = new CoreHost({
+    sessionCatalog: false,
     ...(pageSize ? { pageSize } : {}),
     buildId: "2026-11-17T00:00:00Z-test",
     openStorage: () => disk.storage(),
@@ -289,7 +290,7 @@ describe("CoreHost", () => {
     ui.post({
       kind: "intent",
       tx: "future",
-      intent: { kind: "pinMessage", chatId: thread, messageId: messageId(1) } as unknown as Intent,
+      intent: { kind: "teleportMessage", chatId: thread, messageId: messageId(1) } as unknown as Intent,
     })
     await ui.until(() => ui.result("future") != null, "unknown kind result")
     expect(ui.result("future")).toEqual({ tx: "future", status: "rejected", reason: "unsupported" })

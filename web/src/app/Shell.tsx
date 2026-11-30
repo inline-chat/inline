@@ -36,9 +36,10 @@ import { queueShellWarmup, shellWarmers } from "./shell-warmup"
 
 export function Shell(props: { services: AppServices; session: AccountSession }) {
   const { services, session } = props
-  const shell = useModel(
-    () =>
-      new ShellModel({
+  const shell = useModel(() => {
+    // Quick Search opens a chat: its composer takes typing at once (focusComposerWhenReady).
+    const opened: { model?: ShellModel } = {}
+    const model = new ShellModel({
         runtime: services.runtime,
         session,
         nextFrame: services.nextFrame,
@@ -65,11 +66,17 @@ export function Shell(props: { services: AppServices; session: AccountSession })
               clock: browserClock(),
               storage: localStorage,
               keyboard: services.runtime.app.keyboard,
+              onPerform: (outcome) => {
+                if (outcome.kind === "openUser" || (outcome.kind === "open" && outcome.intent === "here")) {
+                  opened.model?.focusComposerWhenReady()
+                }
+              },
             })
         },
-      }),
-    [session],
-  )
+      })
+    opened.model = model
+    return model
+  }, [session])
   const marker = useModel(() => (_element: HTMLElement) => {
     services.runtime.metrics.markAfterPaint("shellPaint")
     const { views } = services

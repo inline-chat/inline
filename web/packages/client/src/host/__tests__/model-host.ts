@@ -149,6 +149,7 @@ export class ModelHost {
     this.transport = transport
     this.endpoint = new ModelServerEndpoint(this.model, this.transport)
     this.host = new CoreHost({
+    sessionCatalog: false,
       buildId: "2026-11-17T00:00:00Z-model",
       openStorage: () => (this.storageWrap ? this.storageWrap(this.disk.storage()) : this.disk.storage()),
       createTransport: () => this.transport,
