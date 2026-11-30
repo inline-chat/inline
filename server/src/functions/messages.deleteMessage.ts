@@ -156,13 +156,10 @@ async function deleteMessageWithOptions(
   if (!options.trustedPlacementCleanup && ordinaryMessageIds.length > 0) {
     await Promise.all(
       updateGroup.userIds.map(async (userId) => {
-        await Notifications.sendToUser({
+        await Notifications.sendMessageDeletedToUser({
           userId,
-          payload: {
-            kind: "message_deleted",
-            threadId: `chat_${chat.id}`,
-            messageIds: ordinaryMessageIds.map((id) => id.toString()),
-          },
+          threadId: `chat_${chat.id}`,
+          messageIds: ordinaryMessageIds.map((id) => id.toString()),
         })
       }),
     )
