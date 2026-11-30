@@ -12,6 +12,11 @@ type Executor = Transaction | typeof db
 const accessStatuses = new Set(["active", "trialing", "past_due"])
 /** Stripe can renew a little after period end; don't drop access in that gap. */
 export const STRIPE_RENEWAL_GRACE_MS = 3 * 24 * 60 * 60 * 1000
+/**
+ * A credit plan whose renewal is waiting (no BTC rate yet, or an error) keeps access this long
+ * past its paid-through date; after that the sweep ends it like any lapsed plan.
+ */
+export const CREDIT_RENEWAL_GRACE_MS = 3 * 24 * 60 * 60 * 1000
 /** Stripe statuses after which the subscription never comes back. */
 export const endedStripeStatuses = new Set(["canceled", "incomplete_expired", "unpaid"])
 
@@ -21,7 +26,9 @@ export const grantsAccess = (
 ): boolean => {
   if (subscription.endedAt || !accessStatuses.has(subscription.status)) return false
   if (!subscription.paidThrough) return true
-  const grace = subscription.funding === "stripe" ? STRIPE_RENEWAL_GRACE_MS : 0
+  const grace = subscription.funding === "stripe"
+    ? STRIPE_RENEWAL_GRACE_MS
+    : subscription.funding === "wallet" ? CREDIT_RENEWAL_GRACE_MS : 0
   return subscription.paidThrough.getTime() + grace > now
 }
 
