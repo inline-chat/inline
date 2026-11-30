@@ -1169,7 +1169,7 @@ export class InlineProtocolV3Connection {
     } catch (error) {
       // Thrown only after the record authenticated; the salt is checked last, so 48 means all else held.
       if (error instanceof RecoverableEncryptedRecordError &&
-          (error.errorCode === 48 || (!this.#clockAuthenticated && (error.errorCode === 17 || error.errorCode === 20)))) {
+          (error.errorCode === 48 || (!this.#clockAuthenticated && (error.errorCode === 16 || error.errorCode === 17)))) {
         return error.fields
       }
       const reason = error instanceof RecoverableEncryptedRecordError
