@@ -4,6 +4,7 @@ import InlineIOSUI
 import InlineKit
 import InlineUI
 import Logger
+import Photos
 import SwiftUI
 import TextProcessing
 import UIKit
@@ -214,13 +215,30 @@ final class MessageMenuActions: NSObject {
         title: "Save Photo",
         image: UIImage(systemName: "square.and.arrow.down")
       ) { _ in
-        if let image = photo() {
-          UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
-          ToastManager.shared.showToast("Photo saved to Photos Library", type: .success, systemImage: "photo")
-        } else {
+        guard let image = photo() else {
           ToastManager.shared.showToast(
             "Failed to save photo", type: .error, systemImage: "exclamationmark.triangle"
           )
+          return
+        }
+        // Like the gallery: ask for add-only access, and only say "saved" once Photos has it.
+        Task { @MainActor in
+          let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+          guard status == .authorized || status == .limited else {
+            ToastManager.shared.showToast("Allow photo access in Settings", type: .error, systemImage: "lock")
+            return
+          }
+          do {
+            try await PHPhotoLibrary.shared().performChanges {
+              PHAssetChangeRequest.creationRequestForAsset(from: image)
+            }
+            ToastManager.shared.showToast("Photo saved to Photos Library", type: .success, systemImage: "photo")
+          } catch {
+            Log.shared.error("Failed to save photo from the message menu", error: error)
+            ToastManager.shared.showToast(
+              "Failed to save photo", type: .error, systemImage: "exclamationmark.triangle"
+            )
+          }
         }
       })
     }
