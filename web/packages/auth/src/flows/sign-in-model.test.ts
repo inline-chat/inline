@@ -17,6 +17,7 @@ import {
   loginResult,
   networkFailure,
   ok,
+  user,
 } from "./test-support"
 
 const device: DeviceFacts = {
@@ -309,6 +310,35 @@ describe("pending setup", () => {
 
     ctx.model.finishSetup()
     expect(ctx.model.step.get()).toBe("done")
+  })
+
+  it("saves the profile with the session's token and finishes to done", async () => {
+    const ctx = setup()
+    await toEmailCode(ctx)
+    ctx.server.on("/verifyEmailCode", ok(loginResult({ pendingSetup: true, firstName: null, username: null })))
+    await ctx.model.submitCode("123456")
+    ctx.server.on("/updateProfile", ok({ user: user({ firstName: "Nora", username: "nora" }) }))
+    await ctx.model.submitProfile({ firstName: " Nora ", lastName: "", username: "@nora" })
+    const [request] = ctx.server.to("/updateProfile")
+    expect(request?.headers["authorization"]).toBe(`Bearer ${SECRET_TOKEN}`)
+    expect(request?.body).toEqual({ firstName: "Nora", lastName: "", username: "nora" })
+    expect(ctx.model.step.get()).toBe("done")
+    expect(ctx.model.user.get()?.firstName).toBe("Nora")
+  })
+
+  it("keeps setup open with a readable error for a taken username, and checks the name locally", async () => {
+    const ctx = setup()
+    await toEmailCode(ctx)
+    ctx.server.on("/verifyEmailCode", ok(loginResult({ pendingSetup: true })))
+    await ctx.model.submitCode("123456")
+    await ctx.model.submitProfile({ firstName: "  ", lastName: "", username: "" })
+    expect(ctx.model.error.get()).toEqual({ kind: "nameInvalid" })
+    expect(ctx.server.to("/updateProfile")).toHaveLength(0)
+
+    ctx.server.on("/updateProfile", apiError(400, "USERNAME_TAKEN"))
+    await ctx.model.submitProfile({ firstName: "Nora", lastName: "", username: "taken" })
+    expect(ctx.model.error.get()).toEqual({ kind: "usernameTaken" })
+    expect(ctx.model.step.get()).toBe("setup")
   })
 })
 
