@@ -28,6 +28,7 @@ import { chatSelectionText } from "../features/find/selection"
 import type { ComposerModel } from "../features/composer/model"
 import { listenTypeAnywhere } from "../features/composer/type-anywhere"
 import type { QuickSearchWiring } from "../features/quick-search/wiring"
+import type { ChatCandidate } from "@inline/view/quick-search"
 import { SidebarHandle } from "../features/sidebar/handle"
 import type { SidebarTypingSource } from "../features/sidebar/activity"
 import type { EmojiEngine } from "../features/emoji"
@@ -205,6 +206,7 @@ export class ShellModel {
       ...(options.messageLayers ? { layers: options.messageLayers } : {}),
       // The emoji picker's code and data start loading with the first Add Reaction (if not warmed yet).
       onOpenPicker: () => void this.emoji?.use().catch(() => undefined),
+      open: (destination) => void this.session.workspace.open(destination),
       ...(doc
         ? {
             isTextSelected: () => {
@@ -285,6 +287,14 @@ export class ShellModel {
     composer.focus()
     return true
   }
+
+  /** Chats to forward to: Quick Search's local list once its code is here (it is warmed after the first paint). */
+  get forwardChats(): ReadSignal<readonly ChatCandidate[] | undefined> {
+    this.#forwardChats ??= computed(() => this.#quickSearch.get()?.local.chats.get())
+    return this.#forwardChats
+  }
+
+  #forwardChats: ReadSignal<readonly ChatCandidate[] | undefined> | undefined
 
   /** The focused pane's composer, if it has one. */
   activeComposer(): ShellComposer | undefined {

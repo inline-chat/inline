@@ -8,24 +8,86 @@
  * chunk and the controllers are there.
  */
 
+import type { ReadSignal } from "@inline/reactive"
 import { useModel, useSignal } from "@inline/reactive/react"
-import { Button, Dialog, PopoverContent } from "@inline/ui/react"
+import { Avatar, Button, Dialog, PopoverContent, TextField } from "@inline/ui/react"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
 import type { MessageTarget } from "@inline/view/features"
+import type { ChatCandidate } from "@inline/view/quick-search"
+import { useState } from "react"
 import type { SessionEmoji } from "../../app/emoji-session"
 import type { EmojiChunk, EmojiServices } from "../emoji"
 import { deleteConfirmText, QUICK_REACTIONS, reactionTarget, type MessageActions, type MessageLayers } from "./message-actions"
 
-export function MessageActionLayers(props: { actions: MessageActions; layers: MessageLayers; emoji?: SessionEmoji | undefined }) {
+export function MessageActionLayers(props: {
+  actions: MessageActions
+  layers: MessageLayers
+  emoji?: SessionEmoji | undefined
+  /** Chats to forward to, in sidebar order (Quick Search's local list once it is loaded). */
+  chats?: ReadSignal<readonly ChatCandidate[] | undefined>
+}) {
   return (
     <>
       <ReactionPicker actions={props.actions} layers={props.layers} emoji={props.emoji} />
       <Confirmation actions={props.actions} layers={props.layers} />
+      {props.layers.forward ? <ForwardPicker actions={props.actions} layers={props.layers} chats={props.chats} /> : null}
     </>
+  )
+}
+
+const noChats = { get: () => undefined, peek: () => undefined }
+
+/** Forward: a filter and the chats in sidebar order; Return or a click forwards to the first or chosen chat. */
+function ForwardPicker(props: { actions: MessageActions; layers: MessageLayers; chats?: ReadSignal<readonly ChatCandidate[] | undefined> }) {
+  const target = useSignal(props.actions.forwardTarget)
+  const chats = useSignal(props.chats ?? noChats) ?? []
+  // View-local: the filter text.
+  const [query, setQuery] = useState("")
+  const needle = query.trim().toLowerCase()
+  const shown = (needle ? chats.filter((chat) => chat.title.toLowerCase().includes(needle)) : chats)
+    .filter((chat) => !chat.archived)
+    .slice(0, 50)
+  const pick = (chat: ChatCandidate) => {
+    setQuery("")
+    props.actions.forwardTo(chat.chatId, chat.title)
+  }
+  return (
+    <Dialog controller={props.layers.forward!} title="Forward" description={target ? "Choose a chat to forward the message to." : undefined}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          const first = shown[0]
+          if (first) pick(first)
+        }}
+      >
+        <TextField
+          label="Search chats"
+          hideLabel
+          placeholder="Search chats"
+          value={query}
+          autoComplete="off"
+          onInput={(event) => setQuery(event.currentTarget.value)}
+        />
+      </form>
+      <ul role="list" {...stylex.props(styles.chatList)}>
+        {shown.map((chat) => (
+          <li key={chat.key}>
+            <button type="button" onClick={() => pick(chat)} {...stylex.props(styles.chatRow)}>
+              <Avatar name={chat.title} seed={chat.chatId} size="small" />
+              <span dir="auto" {...stylex.props(styles.chatTitle)}>
+                {chat.emoji ? `${chat.emoji} ` : ""}
+                {chat.title}
+              </span>
+            </button>
+          </li>
+        ))}
+        {shown.length === 0 ? <li {...stylex.props(styles.detail)}>{chats.length === 0 ? "Loading chats…" : "No chats match."}</li> : null}
+      </ul>
+    </Dialog>
   )
 }
 
@@ -119,6 +181,40 @@ function Confirmation(props: { actions: MessageActions; layers: MessageLayers })
 }
 
 const styles = stylex.create({
+  chatList: {
+    listStyle: "none",
+    margin: 0,
+    marginBlockStart: space.sm,
+    padding: 0,
+    maxBlockSize: 320,
+    overflowY: "auto",
+    minInlineSize: 320,
+  },
+  chatRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.sm,
+    inlineSize: "100%",
+    paddingBlock: space.xs,
+    paddingInline: space.sm,
+    borderWidth: 0,
+    borderRadius: radius.control,
+    backgroundColor: {
+      default: "transparent",
+      ":hover": color.controlHover,
+      ":focus-visible": color.controlHover,
+    },
+    color: color.label,
+    fontSize: font.sizeBody,
+    textAlign: "start",
+    cursor: "pointer",
+  },
+  chatTitle: {
+    minInlineSize: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
   detail: {
     margin: 0,
     color: color.secondaryLabel,

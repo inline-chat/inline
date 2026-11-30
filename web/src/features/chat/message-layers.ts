@@ -26,4 +26,11 @@ export const kitLayers: MessageLayersFactory = (callbacks) => ({
       if (!open) callbacks.confirmClosed()
     },
   }),
+  forward: new DialogController({
+    role: "dialog",
+    label: "Forward",
+    onOpenChange: (open) => {
+      if (!open) callbacks.forwardClosed?.()
+    },
+  }),
 })

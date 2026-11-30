@@ -127,7 +127,14 @@ function MessageLayers(props: { services: AppServices; shell: ShellModel }) {
   const chunk = useSignal(props.services.views.layers.value)
   const layers = useSignal(props.shell.messageActions.layers)
   if (!chunk || !layers) return null
-  return <chunk.MessageActionLayers actions={props.shell.messageActions} layers={layers} emoji={props.shell.emoji} />
+  return (
+    <chunk.MessageActionLayers
+      actions={props.shell.messageActions}
+      layers={layers}
+      emoji={props.shell.emoji}
+      chats={props.shell.forwardChats}
+    />
+  )
 }
 
 /** The media viewer while one is open (its chunk loaded on the first photo or video opened). */

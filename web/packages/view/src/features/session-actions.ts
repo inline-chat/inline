@@ -68,6 +68,10 @@ export type ActionHooks = {
   readonly openReactionPicker?: (target: MessageTarget, anchor?: unknown) => void
   /** Show a refusal or an uncertain outcome (a toast). */
   readonly notify?: (notice: ActionNotice) => void
+  /** Go somewhere in the focused pane (a reply thread). Without it Reply in Thread is left out. */
+  readonly open?: (destination: Destination) => void
+  /** Pick a chat to forward the message to. Without it Forward is left out. */
+  readonly forward?: (target: MessageTarget) => void
   /** Show a bot's answer to a button or form (a toast or an alert). */
   readonly answer?: (answer: ActionAnswer) => void
   /**
@@ -295,6 +299,36 @@ export class SessionActions {
     this.#hooks.peek().reply?.(target)
   }
 
+  /**
+   * Open the message's reply thread, making it first when it has none
+   * (`createReplyThread`; the server returns an existing one).
+   */
+  async replyInThread(target: MessageTarget): Promise<void> {
+    const open = this.#hooks.peek().open
+    if (!open || target.messageId === undefined) return
+    const existing = target.row.replies?.chatId
+    if (existing !== undefined) {
+      open({ kind: "thread", parentChatId: target.chatId, threadId: existing })
+      return
+    }
+    const handle = this.#dialogIntent(
+      { kind: "createReplyThread", chatId: target.chatId, messageId: target.messageId },
+      "start the thread",
+    )
+    const outcome = await handle.outcome
+    const threadId = outcome.status === "confirmed" ? outcome.created?.chatId : undefined
+    if (threadId !== undefined) open({ kind: "thread", parentChatId: target.chatId, threadId })
+  }
+
+  /** Forward messages to a chat (the picker's choice); refusals go to `notify`. */
+  forwardTo(target: MessageTarget, toChatId: ChatID): ActionHandle | undefined {
+    if (target.messageId === undefined) return undefined
+    return this.#dialogIntent(
+      { kind: "forwardMessages", chatId: target.chatId, messageIds: [target.messageId], toChatId },
+      "forward the message",
+    )
+  }
+
   editMessage(target: MessageTarget): void {
     this.#hooks.peek().edit?.(target)
   }
@@ -389,6 +423,16 @@ export class SessionActions {
     if (abilities.reply && hooks.reply) {
       add({ id: "reply", label: "Reply", icon: "reply", group: "reply", enabled: true, command: messageCommandIds.reply, run: () => this.reply(target) })
     }
+    if (abilities.reply && hooks.open && target.messageId !== undefined && row.service === undefined) {
+      add({
+        id: "replyThread",
+        label: row.replies ? "Open Thread" : "Reply in Thread",
+        icon: "reply",
+        group: "reply",
+        enabled: true,
+        run: () => void this.replyInThread(target),
+      })
+    }
     if (abilities.edit && hooks.edit) {
       add({ id: "edit", label: "Edit", icon: "edit", group: "reply", enabled: true, command: messageCommandIds.edit, run: () => this.editMessage(target) })
     }
@@ -402,6 +446,9 @@ export class SessionActions {
         enabled: resident,
         run: (invocation) => this.openReactionPicker(target, invocation.anchor),
       })
+    }
+    if (hooks.forward && target.messageId !== undefined && row.service === undefined && row.state === "sent") {
+      add({ id: "forward", label: "Forward…", group: "copy", enabled: true, run: () => hooks.forward?.(target) })
     }
     if (abilities.copyLink && hooks.copyLink) {
       add({ id: "copyLink", label: "Copy Message Link", icon: "copyLink", group: "copy", enabled: true, run: () => this.copyLink(target) })

@@ -62,7 +62,8 @@ export type ActionComposer = {
 export type MessageActionsOptions = {
   readonly session: {
     readonly userId: UserID
-    readonly actions: Pick<SessionActions, "actionsFor" | "target" | "toggleReaction">
+    readonly actions: Pick<SessionActions, "actionsFor" | "target" | "toggleReaction"> &
+      Partial<Pick<SessionActions, "forwardTo">>
     attachActions(hooks: ActionHooks): () => void
   }
   /** Write text to the clipboard. */
@@ -83,14 +84,18 @@ export type MessageActionsOptions = {
   readonly layers?: MessageLayersFactory
   /** The picker was asked for (the app starts loading the emoji picker then, if it has not yet). */
   readonly onOpenPicker?: () => void
+  /** Go somewhere (Reply in Thread). Without it the action is left out. */
+  readonly open?: (destination: Destination) => void
 }
 
-export type MessageLayerCallbacks = { pickerClosed(): void; confirmClosed(): void; anchor(): Rect | null }
+export type MessageLayerCallbacks = { pickerClosed(): void; confirmClosed(): void; forwardClosed?(): void; anchor(): Rect | null }
 
-/** The two top-layer controllers message actions drive. */
+/** The top-layer controllers message actions drive. */
 export type MessageLayers = {
   readonly picker: PopoverController
   readonly confirm: DialogController
+  /** The Forward picker (absent in tests that do not exercise it). */
+  readonly forward?: DialogController
 }
 
 export type MessageLayersFactory = (callbacks: MessageLayerCallbacks) => MessageLayers | Promise<MessageLayers>
@@ -186,6 +191,38 @@ export class MessageActions {
     return this.#layers.peek()?.confirm
   }
 
+  readonly #forwardTarget = signal<MessageTarget | undefined>(undefined)
+  /** The message the Forward picker is open for. */
+  readonly forwardTarget: ReadSignal<MessageTarget | undefined> = this.#forwardTarget
+
+  /** Open the Forward picker for a message. */
+  startForward(target: MessageTarget): void {
+    this.#forwardTarget.set(target)
+    this.#withLayers(
+      (layers) => layers.forward?.open(),
+      () => this.#forwardTarget.peek() === target,
+      () => this.#forwardTarget.set(undefined),
+    )
+  }
+
+  /** Forward the picker's message to `chatId`, then close the picker. */
+  forwardTo(chatId: ChatID, title: string): void {
+    const target = this.#forwardTarget.peek()
+    this.#layers.peek()?.forward?.close("action")
+    this.#forwardTarget.set(undefined)
+    const forward = this.#options.session.actions.forwardTo
+    if (!target || !forward) return
+    const handle = forward.call(this.#options.session.actions, target, chatId)
+    void handle?.outcome.then((outcome) => {
+      if (outcome.status !== "confirmed") return
+      this.#options.toast({
+        id: "forwarded",
+        title: `Forwarded to ${title}`,
+        tone: "success",
+      })
+    })
+  }
+
   /**
    * Make the picker and the confirmation (loading their code first in the
    * app). The shell calls it on the idle lane after the first paint; asking
@@ -223,6 +260,9 @@ export class MessageActions {
       pickerClosed: () => {
         this.#pickerTarget.set(undefined)
         this.#releaseAnchor()
+      },
+      forwardClosed: () => {
+        this.#forwardTarget.set(undefined)
       },
       confirmClosed: () => {
         // Closed without the confirm button (Cancel, Escape, the session ending): declined.
@@ -309,6 +349,8 @@ export class MessageActions {
             ? { title: answer.title, description: answer.text, tone: "neutral" }
             : { title: answer.text, tone: "neutral" },
         ),
+      ...(options.session.actions.forwardTo ? { forward: (target: MessageTarget) => this.startForward(target) } : {}),
+      ...(options.open ? { open: options.open } : {}),
       // Every delete of a sent message asks first (`SessionActions.delete` calls this; a sending one is cancelled at once).
       confirmDelete: (target, proceed) => this.ask({ ...deleteConfirmText, destructive: true, target, run: proceed }),
       ...(options.isTextSelected ? { isTextSelected: options.isTextSelected } : {}),
