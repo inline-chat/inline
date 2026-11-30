@@ -1070,6 +1070,7 @@ async function setupMonitorHarness(setup: MonitorSetup): Promise<MonitorHarness>
       DialogFollowMode: {
         DIALOG_FOLLOW_MODE_UNSPECIFIED: 0,
         FOLLOWING: 1,
+        UNFOLLOWED: 2,
       },
       BotPresenceState_Kind: {
         IDLE: BOT_PRESENCE_IDLE,

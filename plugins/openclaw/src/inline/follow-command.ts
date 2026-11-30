@@ -33,9 +33,9 @@ const INLINE_FOLLOW_COMMAND_DESCRIPTIONS: Record<InlineFollowCommand, string> = 
   unfollow: "Explicitly unfollow this Inline chat or thread",
 }
 
-// The server contract defines UNFOLLOWED = 2, but the currently published
-// public protocol enum only names UNSPECIFIED and FOLLOWING.
-export const DIALOG_FOLLOW_MODE_UNFOLLOWED = 2 as DialogFollowMode
+// Explicit unfollow (UNFOLLOWED = 2 in proto/core.proto), distinct from the
+// default UNSPECIFIED relevance mode.
+export const DIALOG_FOLLOW_MODE_UNFOLLOWED = DialogFollowMode.UNFOLLOWED
 
 const INLINE_FOLLOW_MODE_CHANGES_KEY = Symbol.for("openclaw.inlineFollowModeChanges")
 const INLINE_FOLLOW_MODE_CHANGES_MAX = 1000
