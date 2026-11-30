@@ -23,6 +23,7 @@ import type { Intent, IntentResult, TxId } from "@inline/core-protocol"
 import { chatId as toChatId, protocolId, spaceId as toSpaceId, type ChatID, type SpaceID, type UserID } from "@inline/ids"
 import type { Db } from "../database"
 import { DbObjectKind } from "../database/models"
+import { DbQueryPlanType } from "../database/types"
 import { isPositiveId } from "../queries/validate"
 import type { RealtimeClient } from "../realtime/realtime"
 import {
@@ -47,6 +48,7 @@ export type AccountActionIntent = Extract<
       | "openDirectChat"
       | "createReplyThread"
       | "updateProfile"
+      | "setProfilePhoto"
       | "createSpace"
       | "joinSpaceByInvite"
       | "joinPublicSpace"
@@ -65,6 +67,7 @@ export const ACCOUNT_ACTION_INTENTS = new Set<Intent["kind"]>([
   "openDirectChat",
   "createReplyThread",
   "updateProfile",
+  "setProfilePhoto",
   "createSpace",
   "joinSpaceByInvite",
   "joinPublicSpace",
@@ -83,6 +86,8 @@ export type AccountActionsAccount = {
   readonly realtime: RealtimeClient
   /** Fetch the chat catalog again (after joining or leaving a space). */
   refreshCatalog?(): void
+  /** Upload a photo through the media core; resolves with its file unique ID. Absent without a media core. */
+  uploadPhoto?(file: Blob, fileName: string, mimeType: string): Promise<string>
 }
 
 type Report = (result: IntentResult) => void
@@ -163,7 +168,9 @@ const failure = (tx: TxId, error: unknown): IntentResult => {
       const message = refusalMessage(error.errorCode)
       return { tx, status: "rejected", reason: "server", ...(message ? { message } : {}) }
     }
-    if (error.kind === "invalid") return { tx, status: "rejected", reason: "invalid" }
+    // Intents are validated before sending: an `invalid` here is a result
+    // that could not be applied after the server answered, so it may have happened.
+    if (error.kind === "invalid") return { tx, status: "uncertain" }
   }
   return { tx, status: "rejected", reason: "server" }
 }
@@ -212,6 +219,15 @@ const valid = (intent: AccountActionIntent): boolean => {
         optionalText(intent.bio, 1_000) &&
         optionalText(intent.username, 64) &&
         (intent.firstName === undefined || intent.firstName.trim().length > 0)
+      )
+    case "setProfilePhoto":
+      return (
+        typeof Blob !== "undefined" &&
+        intent.file instanceof Blob &&
+        intent.file.size > 0 &&
+        intent.file.size <= 20 * 1024 * 1024 &&
+        /^image\/(jpeg|png|webp|heic|heif|gif)$/.test(intent.mimeType) &&
+        text(intent.fileName, 255)
       )
     case "createSpace":
       return text(intent.name, 256) && intent.name.trim().length > 0
@@ -266,12 +282,23 @@ export const runAccountAction = async (
     report({ tx, status: "rejected", reason: "offline" })
     return
   }
+  // A request in flight when the connection drops settles only when it
+  // reopens; past the deadline the outcome is unknown (sync shows what happened).
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<IntentResult>((resolve) => {
+    timer = setTimeout(() => resolve({ tx, status: "uncertain" }), ACTION_DEADLINE_MS)
+  })
   try {
-    report(await perform(account, tx, intent))
+    report(await Promise.race([perform(account, tx, intent), deadline]))
   } catch (error) {
     report(failure(tx, error))
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
   }
 }
+
+/** How long an online account action may take before its outcome is reported unknown. */
+export const ACTION_DEADLINE_MS = 20_000
 
 const perform = async (
   account: AccountActionsAccount,
@@ -325,6 +352,20 @@ const perform = async (
 
     case "updateProfile": {
       const { firstName, lastName, bio, username } = intent
+      // The username first: a taken one then fails before anything is saved.
+      if (username !== undefined) {
+        await realtime.execute(
+          new RpcActionTransaction(
+            Method.CHANGE_USERNAME,
+            { oneofKind: "changeUsername", changeUsername: { username: username.trim().replace(/^@/, "") } },
+            (result, writer) => {
+              if (result?.oneofKind !== "changeUsername") throw new Error("invalid")
+              if (result.changeUsername.user) upsertUser(writer, result.changeUsername.user)
+              applyUpdates(writer, result.changeUsername.updates)
+            },
+          ),
+        )
+      }
       if (firstName !== undefined || lastName !== undefined || bio !== undefined) {
         await realtime.execute(
           new RpcActionTransaction(
@@ -345,19 +386,23 @@ const perform = async (
           ),
         )
       }
-      if (username !== undefined) {
-        await realtime.execute(
-          new RpcActionTransaction(
-            Method.CHANGE_USERNAME,
-            { oneofKind: "changeUsername", changeUsername: { username: username.trim().replace(/^@/, "") } },
-            (result, writer) => {
-              if (result?.oneofKind !== "changeUsername") throw new Error("invalid")
-              if (result.changeUsername.user) upsertUser(writer, result.changeUsername.user)
-              applyUpdates(writer, result.changeUsername.updates)
-            },
-          ),
-        )
-      }
+      return confirmed()
+    }
+
+    case "setProfilePhoto": {
+      if (!account.uploadPhoto) return { tx, status: "rejected", reason: "unsupported" }
+      const fileUniqueId = await account.uploadPhoto(intent.file, intent.fileName, intent.mimeType)
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.SET_PROFILE_PHOTO,
+          { oneofKind: "setProfilePhoto", setProfilePhoto: { fileUniqueId } },
+          (result, writer) => {
+            if (result?.oneofKind !== "setProfilePhoto") throw new Error("invalid")
+            if (result.setProfilePhoto.user) upsertUser(writer, result.setProfilePhoto.user)
+            applyUpdates(writer, result.setProfilePhoto.updates)
+          },
+        ),
+      )
       return confirmed()
     }
 
@@ -437,7 +482,7 @@ const perform = async (
           },
         ),
       )
-      if (!link) {
+      if (!link && intent.create === true) {
         // A private space has no link until an admin turns it on (the Mac's "Create Link").
         await realtime.execute(
           new RpcActionTransaction(
@@ -450,7 +495,7 @@ const perform = async (
           ),
         )
       }
-      return link ? confirmed({ link }) : { tx, status: "rejected", reason: "server" }
+      return confirmed(link ? { link } : {})
     }
 
     case "inviteToSpace": {
@@ -489,10 +534,20 @@ const perform = async (
 
     case "leaveSpace": {
       await realtime.execute(
-        new RpcActionTransaction(Method.LEAVE_SPACE, {
-          oneofKind: "leaveSpace",
-          leaveSpace: { spaceId: protocolId(intent.spaceId) },
-        }),
+        new RpcActionTransaction(
+          Method.LEAVE_SPACE,
+          { oneofKind: "leaveSpace", leaveSpace: { spaceId: protocolId(intent.spaceId) } },
+          (_result, writer) => {
+            // The space, its chats and their dialogs leave this device with the membership.
+            for (const dialog of writer.queryCollection(DbQueryPlanType.Objects, DbObjectKind.Dialog, (row) => row.spaceId === intent.spaceId)) {
+              writer.delete(writer.ref(DbObjectKind.Dialog, dialog.id))
+            }
+            for (const chat of writer.queryCollection(DbQueryPlanType.Objects, DbObjectKind.Chat, (row) => row.spaceId === intent.spaceId)) {
+              writer.delete(writer.ref(DbObjectKind.Chat, chat.id))
+            }
+            if (writer.get(writer.ref(DbObjectKind.Space, intent.spaceId))) writer.delete(writer.ref(DbObjectKind.Space, intent.spaceId))
+          },
+        ),
       )
       account.refreshCatalog?.()
       return confirmed()

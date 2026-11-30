@@ -621,6 +621,8 @@ export type Intent =
   | { kind: "openDirectChat"; userId: UserID }
   /** A reply thread on a message; `created.chatId` (an existing one is returned). */
   | { kind: "createReplyThread"; chatId: ChatID; messageId: MessageID; title?: string }
+  /** A new profile photo for the signed-in user: uploaded, then set (`SET_PROFILE_PHOTO`). */
+  | { kind: "setProfilePhoto"; file: Blob; fileName: string; mimeType: string }
   /** The signed-in user's name, bio and username. Fields left out are kept. */
   | { kind: "updateProfile"; firstName?: string; lastName?: string; bio?: string; username?: string }
   /** A new space with its first thread; `created.spaceId` and `created.chatId`. */
@@ -629,8 +631,11 @@ export type Intent =
   | { kind: "joinSpaceByInvite"; token: string }
   /** Join a public space by its handle (`inline.chat/s/<handle>`); `created.spaceId`. */
   | { kind: "joinPublicSpace"; handle: string }
-  /** The space's invite link; `link`. */
-  | { kind: "spaceInviteLink"; spaceId: SpaceID }
+  /**
+   * The space's invite link; `link`, absent when the space has none.
+   * `create` turns one on when there is none (an admin's explicit choice).
+   */
+  | { kind: "spaceInviteLink"; spaceId: SpaceID; create?: boolean }
   /** Add someone to a space by email or by user ID; `created.chatId` is their DM when the server made one. */
   | { kind: "inviteToSpace"; spaceId: SpaceID; email?: string; userId?: UserID; role?: "member" | "admin" }
   /** Leave a space. */

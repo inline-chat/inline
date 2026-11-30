@@ -364,11 +364,18 @@ export class ShellModel {
    * it is, so arrows keep moving through the list.
    */
   focusComposerWhenReady(): void {
+    // On a phone the keyboard would cover the chat that just opened.
+    if (this.narrow.peek()) return
     if (this.#pendingComposerFocus !== undefined) clearTimeout(this.#pendingComposerFocus)
+    const doc = this.#options.document
+    const before = doc?.activeElement ?? null
     this.#pendingComposerFocus = setTimeout(() => {
-      // The pane kept its composer (the same chat): focus that one.
+      // The pane kept its composer (the same chat): focus that one, unless
+      // the user put focus somewhere else meanwhile.
       if (this.#pendingComposerFocus === undefined) return
       this.#pendingComposerFocus = undefined
+      const now = doc?.activeElement ?? null
+      if (now !== before && now !== doc?.body) return
       this.focusComposer()
     }, 1_000)
   }

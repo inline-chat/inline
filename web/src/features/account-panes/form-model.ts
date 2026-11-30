@@ -156,9 +156,18 @@ export class SpaceInvites {
     )
   }
 
-  async loadLink(): Promise<void> {
-    const outcome = await this.form.run({ kind: "spaceInviteLink", spaceId: this.spaceId }, "get the invite link")
-    if (outcome?.link) this.link.set(outcome.link)
+  /** True after the server said the space has no invite link (an admin may create one). */
+  readonly noLink = signal(false)
+
+  /** Show the link; with `create`, turn one on when there is none (admins). */
+  async loadLink(create = false): Promise<void> {
+    const outcome = await this.form.run(
+      { kind: "spaceInviteLink", spaceId: this.spaceId, ...(create ? { create: true } : {}) },
+      create ? "create the invite link" : "get the invite link",
+    )
+    if (!outcome) return
+    if (outcome.link) this.link.set(outcome.link)
+    this.noLink.set(!outcome.link)
   }
 
   async inviteEmail(email: string): Promise<boolean> {

@@ -4,7 +4,7 @@
  * chat windows. Created by `CoreHost` on `session start` and dropped on
  * sign-out or shutdown.
  */
-import { Method } from "@inline-chat/protocol/core"
+import { Method, UploadKind } from "@inline-chat/protocol/core"
 import type { ConnectionState, StorageState, SyncStall } from "@inline/core-protocol"
 import type { ChatID, MessageID, SpaceID, UserID } from "@inline/ids"
 import { Log } from "@inline/log"
@@ -27,6 +27,7 @@ import { CommittedView, VIEW_KINDS, type ReplicaView } from "../queries/view"
 import { RealtimeClient, type RealtimeClientOptions } from "../realtime/realtime"
 import type { SyncEngine } from "../realtime/sync"
 import { logOutOnServer } from "../realtime/transactions/log-out-rpc"
+import { TransactionErrors, TransactionFailure } from "../realtime/transactions/transaction-errors"
 import { getChat, getChatParticipants, getChats, getMe, getSpaceMembers, getUserSettings } from "../realtime/transactions"
 import {
   deleteHostRecord,
@@ -346,7 +347,10 @@ export class AccountCore implements QueryAccount {
 
     this.detach.push(
       realtime.onConnectionState((state) => {
-        if (state === "connected") this.ensureCatalog()
+        if (state === "connected") {
+          this.ensureCatalog()
+          this.drainWaitingFetches()
+        }
         this.media?.setOnline(state === "connected")
         this.chatMedia.setOnline(state === "connected")
         if (state !== "connected") this.compose.clearIncoming()
@@ -494,6 +498,7 @@ export class AccountCore implements QueryAccount {
       log: this.options.logger.withScope("Media"),
     })
     core.setOnline(false)
+    this.mediaCore = core
     this.sends = new AttachmentCoordinator({
       db: this.db,
       auth: this.auth,
@@ -709,6 +714,17 @@ export class AccountCore implements QueryAccount {
     )
   }
 
+  private mediaCore: MediaCore | undefined
+
+  /** Upload a profile photo through the media core; resolves with its file unique ID. */
+  async uploadPhoto(file: Blob, fileName: string, mimeType: string): Promise<string> {
+    const core = this.mediaCore
+    if (!core) throw new TransactionFailure(TransactionErrors.invalid())
+    const job = await core.uploads.start({ source: file, fileName, mimeType, kind: UploadKind.PHOTO })
+    const complete = await core.uploads.completion(job.id)
+    return complete.fileUniqueId
+  }
+
   private readonly refreshedChats = new Set<string>()
 
   /**
@@ -718,7 +734,10 @@ export class AccountCore implements QueryAccount {
    */
   wantChat(chatId: ChatID) {
     if (this.refreshedChats.has(chatId) || this.stopping || this.options.sessionCatalog === false) return
-    if (this.realtime.connectionState !== "connected") return
+    if (this.realtime.connectionState !== "connected") {
+      this.chatsAwaitingConnection.add(chatId)
+      return
+    }
     this.refreshedChats.add(chatId)
     void this.options.track(
       this.realtime.execute(getChat({ peerId: inputPeerForChat(this.db, chatId) })).catch((error: unknown) => {
@@ -733,8 +752,25 @@ export class AccountCore implements QueryAccount {
    * reply thread's parent opened from a link): ask the server once
    * (`GET_MESSAGES`), per chat, while connected.
    */
+  private readonly messagesAwaitingConnection = new Set<MessageKey>()
+  private readonly chatsAwaitingConnection = new Set<ChatID>()
+
+  /** What was asked for while offline is asked for once the connection opens. */
+  private drainWaitingFetches() {
+    const chats = [...this.chatsAwaitingConnection]
+    this.chatsAwaitingConnection.clear()
+    for (const chatId of chats) this.wantChat(chatId)
+    const keys = [...this.messagesAwaitingConnection]
+    this.messagesAwaitingConnection.clear()
+    if (keys.length > 0) void this.options.track(this.fetchMissingMessages(keys))
+  }
+
   private async fetchMissingMessages(keys: readonly MessageKey[]) {
-    if (this.stopping || this.realtime.connectionState !== "connected") return
+    if (this.stopping) return
+    if (this.realtime.connectionState !== "connected") {
+      for (const key of keys) this.messagesAwaitingConnection.add(key)
+      return
+    }
     const byChat = new Map<string, MessageID[]>()
     for (const key of keys) {
       if (this.committed.get(DbObjectKind.Message, key)) continue

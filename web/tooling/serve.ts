@@ -9,17 +9,23 @@
  * (`/c/<id>`, `/settings`, `/invite/<token>`).
  */
 
-import { join, normalize } from "node:path"
+import { join, normalize, resolve, sep } from "node:path"
 import { cacheControl, securityHeaders } from "./hosting-headers"
 
-const root = normalize(process.argv[2] ?? join(import.meta.dir, "..", "dist"))
+const root = resolve(process.argv[2] ?? join(import.meta.dir, "..", "dist"))
 const port = Number(process.env.PORT ?? 3000)
 const headers = securityHeaders()
 
 const fileFor = async (pathname: string) => {
-  const decoded = decodeURIComponent(pathname)
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(pathname)
+  } catch {
+    return undefined
+  }
   const path = normalize(join(root, decoded))
-  if (!path.startsWith(root)) return undefined
+  // Inside the build folder only (`root + sep`, so `dist-x` beside it is not).
+  if (path !== root && !path.startsWith(root + sep)) return undefined
   const file = Bun.file(path)
   return (await file.exists()) && !decoded.endsWith("/") ? file : undefined
 }

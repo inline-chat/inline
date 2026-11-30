@@ -8,6 +8,7 @@
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { useModel, useSignal } from "@inline/reactive/react"
+import { pickFiles, type PickFilesDocument } from "@inline/platform"
 import { Avatar, Button, TextField } from "@inline/ui/react"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -208,6 +209,7 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
   const model = useModel(() => new SpaceInvites(props.session, props.spaceId), [props.session, props.spaceId])
   const row = useSignal(model.space)
   const link = useSignal(model.link)
+  const noLink = useSignal(model.noLink)
   const busy = useSignal(model.form.busy)
   const sending = useSignal(model.emailForm.busy)
   const invited = useSignal(model.invited)
@@ -232,9 +234,18 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
           </div>
         ) : (
           <div {...stylex.props(styles.actions, styles.start)}>
-            <Button onClick={() => void model.loadLink()} disabled={busy}>
-              {busy ? "Getting Link…" : "Show Invite Link"}
-            </Button>
+            {noLink ? (
+              <>
+                <span {...stylex.props(styles.description)}>This space has no invite link.</span>
+                <Button onClick={() => void model.loadLink(true)} disabled={busy}>
+                  {busy ? "Creating Link…" : "Create Link"}
+                </Button>
+              </>
+            ) : (
+              <Button onClick={() => void model.loadLink()} disabled={busy}>
+                {busy ? "Getting Link…" : "Show Invite Link"}
+              </Button>
+            )}
           </div>
         )}
         <ErrorText form={model.form} />
@@ -350,7 +361,15 @@ export function ThreadSettings(props: Common & { chatId: ChatID; title: string; 
     }
     const outcome = await remove.run({ kind: "deleteChat", chatId: props.chatId }, "delete the thread")
     setConfirming(false)
-    if (outcome) props.session.workspace.replace({ kind: "empty" })
+    if (!outcome) return
+    // Every pane on the deleted thread (its chat, its info) goes back to nothing.
+    const workspace = props.session.workspace
+    for (const pane of workspace.panes.peek()) {
+      const destination = pane.entries[pane.index]?.destination
+      if (destination && "chatId" in destination && destination.chatId === props.chatId) {
+        workspace.replace({ kind: "empty" }, pane.id)
+      }
+    }
   }
   return (
     <>
@@ -387,8 +406,15 @@ export function ThreadSettings(props: Common & { chatId: ChatID; title: string; 
 
 export function ProfileEditor(props: Common) {
   const form = useModel(() => new ActionForm(props.session), [props.session])
+  const photo = useModel(() => new ActionForm(props.session), [props.session])
   const me = useSignal(props.session.me)
   const busy = useSignal(form.busy)
+  const uploading = useSignal(photo.busy)
+  const changePhoto = async () => {
+    const [file] = await pickFiles(document as unknown as PickFilesDocument, { accept: "image/jpeg,image/png,image/webp,image/heic,image/gif" })
+    if (!file) return
+    await photo.run({ kind: "setProfilePhoto", file, fileName: file.name, mimeType: file.type || "image/jpeg" }, "change your photo")
+  }
   const done = useSignal(form.done)
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -411,6 +437,12 @@ export function ProfileEditor(props: Common) {
   if (!me) return null
   return (
     <form key={me.id} onSubmit={(event) => void submit(event)} {...stylex.props(styles.form)}>
+      <div {...stylex.props(styles.actions, styles.start)}>
+        <Button onClick={() => void changePhoto()} disabled={uploading}>
+          {uploading ? "Uploading Photo…" : "Change Photo…"}
+        </Button>
+      </div>
+      <ErrorText form={photo} />
       <TextField label="First name" name="firstName" defaultValue={me.firstName ?? ""} maxLength={64} autoComplete="given-name" disabled={busy} onInput={() => form.clearError()} />
       <TextField label="Last name" name="lastName" defaultValue={me.lastName ?? ""} maxLength={64} autoComplete="family-name" disabled={busy} />
       <TextField
