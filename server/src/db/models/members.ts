@@ -7,7 +7,6 @@ import { members, type DbMember, type DbMemberRole } from "@in/server/db/schema"
 import { Log } from "@in/server/utils/log"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { SpaceModel } from "./spaces"
-import { AccessGuardsCache } from "@in/server/modules/authorization/accessGuardsCache"
 
 const log = new Log("MembersModel")
 
@@ -121,8 +120,6 @@ async function addMemberToSpace(
       invitedBy: options.invitedBy,
     })
 
-    AccessGuardsCache.resetSpaceMember(spaceId, userId)
-    AccessGuardsCache.setSpaceMember(spaceId, userId)
 
     log.info("Successfully added member to space", {
       spaceId,

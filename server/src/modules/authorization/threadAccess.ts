@@ -14,7 +14,6 @@ import {
   type DbChat,
 } from "@in/server/db/schema"
 import { getEffectiveChatAccessUserIds } from "@in/server/modules/authorization/chatAccessProjection"
-import { AccessGuardsCache } from "@in/server/modules/authorization/accessGuardsCache"
 import { and, eq, isNull } from "drizzle-orm"
 import type { Transaction } from "@in/server/db/types"
 
@@ -69,12 +68,7 @@ export async function hasDirectParticipantGrant(
     .where(and(eq(chatParticipants.chatId, chatId), eq(chatParticipants.userId, userId)))
     .limit(1))
 
-  const exists = participant.length > 0
-  if (exists && query === db) {
-    AccessGuardsCache.setChatParticipant(chatId, userId)
-  }
-
-  return exists
+  return participant.length > 0
 }
 
 export async function hasGroupParticipantGrant(

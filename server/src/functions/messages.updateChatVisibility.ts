@@ -21,7 +21,6 @@ import { UpdatesModel, type UpdateSeqAndDate } from "@in/server/db/models/update
 import { UpdateBucket } from "@in/server/db/schema/updates"
 import type { ServerUpdate } from "@in/server/protocol/server"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
-import { AccessGuardsCache } from "@in/server/modules/authorization/accessGuardsCache"
 import { Encoders } from "@in/server/realtime/encoders/encoders"
 import type { Update } from "@inline-chat/protocol/core"
 import { getUpdateGroup, type UpdateGroup } from "@in/server/modules/updates"
@@ -51,7 +50,6 @@ type UpdateChatVisibilityInput = {
 
 type UpdateChatVisibilityOutput = {
   chat: DbChat
-  affectedChatIds: number[]
   removedUserIds: number[]
   groupRevocations: GroupGrantRevocation[]
   update: UpdateSeqAndDate
@@ -100,7 +98,6 @@ export async function updateChatVisibility(
   let updatedChat: DbChat | undefined
   let persistedUpdate: UpdateSeqAndDate | undefined
   let accessUpdates: AccessUpdate[] = []
-  let affectedChatIds: number[] = []
   let permissionUpdates: PreparedChatPermissionUpdate[] = []
 
   try {
@@ -314,7 +311,6 @@ export async function updateChatVisibility(
 
       return {
         chat: chatRecord,
-        affectedChatIds,
         removedUserIds,
         groupRevocations,
         update,
@@ -328,7 +324,6 @@ export async function updateChatVisibility(
     groupRevocations = result.groupRevocations
     persistedUpdate = result.update
     accessUpdates = result.accessUpdates
-    affectedChatIds = result.affectedChatIds
     permissionUpdates = result.permissionUpdates
   } catch (error) {
     log.error("Failed to update chat visibility", { chatId, error })
@@ -342,11 +337,6 @@ export async function updateChatVisibility(
     throw RealtimeRpcError.InternalError()
   }
 
-  affectedChatIds.forEach((affectedChatId) => AccessGuardsCache.resetChatParticipant(affectedChatId))
-  removedUserIds.forEach((userId) => AccessGuardsCache.resetChatParticipant(updatedChat!.id, userId))
-  groupRevocations.forEach((revocation) => {
-    revocation.memberIds.forEach((userId) => AccessGuardsCache.resetChatParticipant(updatedChat!.id, userId))
-  })
 
   await pushUpdates({
     chat: updatedChat,

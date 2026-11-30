@@ -12,7 +12,6 @@ import {
   photoSizes,
   photos,
 } from "@in/server/db/schema"
-import { AccessGuardsCache } from "@in/server/modules/authorization/accessGuardsCache"
 import { ensureBotFileAccess } from "./operations"
 
 describe("Bot file access", () => {
@@ -48,7 +47,6 @@ describe("Bot file access", () => {
     await db
       .delete(chatParticipants)
       .where(and(eq(chatParticipants.chatId, chat.id), eq(chatParticipants.userId, bot.id)))
-    AccessGuardsCache.resetChatParticipant(chat.id, bot.id)
     await expect(ensureBotFileAccess(shared!, bot.id)).rejects.toBeDefined()
   })
 

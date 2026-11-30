@@ -17,7 +17,6 @@ import { RealtimeUpdates } from "@in/server/realtime/message"
 import { Encoders } from "@in/server/realtime/encoders/encoders"
 import type { UpdateGroup } from "@in/server/modules/updates"
 import type { DbChat, DbDialog } from "@in/server/db/schema"
-import { AccessGuardsCache } from "@in/server/modules/authorization/accessGuardsCache"
 import { UpdatesModel, type UpdateSeqAndDate } from "@in/server/db/models/updates"
 import { UsersModel } from "@in/server/db/models/users"
 import { UpdateBucket } from "@in/server/db/schema/updates"
@@ -196,7 +195,6 @@ export async function createChat(
     const {
       chat: createdChat,
       dialog: createdDialog,
-      participants: createdParticipants,
       accessUpdates,
     } = await db.transaction(async (tx) => {
       const threadNumber = await allocateThreadNumber(
@@ -288,7 +286,6 @@ export async function createChat(
       return { chat, dialog, participants, accessUpdates }
     })
 
-    createdParticipants.forEach((p) => AccessGuardsCache.setChatParticipant(p.chatId, p.userId))
 
     const encodedDialog = Encoders.dialog(createdDialog, { unreadCount: 0 })
     const persisted = await persistNewChatUpdate(createdChat.id)
@@ -303,13 +300,11 @@ export async function createChat(
 
   let createdChat: DbChat
   let createdDialog: DbDialog
-  let createdParticipants: InitialParticipant[] = []
   let initialAccessUpdates: InitialAccessUpdate[] = []
   try {
     ;({
       chat: createdChat,
       dialog: createdDialog,
-      participants: createdParticipants,
       accessUpdates: initialAccessUpdates,
     } = await db.transaction(async (tx) => {
       const threadNumber = await allocateThreadNumber(
@@ -384,7 +379,6 @@ export async function createChat(
     throw new RealtimeRpcError(RealtimeRpcError.Code.INTERNAL_ERROR, "Failed to create chat", 500)
   }
 
-  createdParticipants.forEach((p) => AccessGuardsCache.setChatParticipant(p.chatId, p.userId))
 
   let encodedDialog: Dialog = Encoders.dialog(createdDialog, { unreadCount: 0 })
 

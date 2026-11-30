@@ -23,7 +23,6 @@ import type { ServerUpdate } from "@in/server/protocol/server"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import { retryParticipantMutation } from "@in/server/modules/updates/participantMutationRetry"
 import { pushChatCatchupHintsBestEffort, pushParticipantUserUpdateBestEffort } from "@in/server/modules/updates/participantLiveUpdates"
-import { AccessGuardsCache } from "@in/server/modules/authorization/accessGuardsCache"
 import {
   prepareChatPermissionUpdates,
   pushChatPermissionUpdates,
@@ -212,7 +211,6 @@ export async function addChatParticipant(
     }))
 
     try {
-      AccessGuardsCache.setChatParticipant(input.chatId, userId)
 
       if (result.update) {
         await pushChatCatchupHintsBestEffort({
