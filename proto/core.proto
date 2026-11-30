@@ -263,17 +263,19 @@ message BotInfo {
   reserved 2;
 }
 
+// A user's current photo, compact enough to ride every user object. Download a size natively
+// with FilePeerPhotoLocation (peer, photo_id, size); getPeerPhoto returns the full Photo.
 message UserProfilePhoto {
-  // ID of the photo
+  // ID of the photo. Changes whenever the photo changes, so clients cache sizes by it.
   optional int64 photo_id = 1;
 
-  // Stripped thumbnail of the photo
+  // Stripped thumbnail of the photo, drawn blurred until a size loads
   optional bytes stripped_thumb = 2;
 
-  // Photo
+  // Legacy: signed URL of the original, for clients that predate peer photo downloads.
   optional string cdn_url = 3;
 
-  // Unique identifier of the file for cache invalidation
+  // Legacy: identity of the original, paired with cdn_url.
   optional string file_unique_id = 4;
 }
 
@@ -2494,6 +2496,7 @@ message PhotoSize {
   optional string file_unique_id = 100;
   /** Thumbnail type.
   Currently supported:
+  - "a" - profile photo 160x160
   - "b" - small box 140x140
   - "c" - medium box 320x320
   - "d" - regular box 800x800
@@ -4667,6 +4670,8 @@ message MessageTranslation {
 message GetMeInput {}
 message GetMeResult { User user = 1; }
 
+// The peer's current photo with every size. Fails with BAD_REQUEST when photo_id is no longer
+// the peer's photo; refetch the peer.
 message GetPeerPhotoInput {
   InputPeer peer_id = 1;
   int64 photo_id = 2;
@@ -6744,13 +6749,26 @@ message FileMessageLocation {
   int64 message_id = 2;
 }
 
+// A size of a peer's current photo, addressed without a file ID. Authorization is checked on
+// every range request: the photo must still be the peer's current one.
+message FilePeerPhotoLocation {
+  InputPeer peer_id = 1;
+  int64 photo_id = 2;
+  // Square profile size: "a" 160 (lists, messages), "c" 320 (headers), "d" 800 (viewer), "f"
+  // original. A size the photo lacks resolves to the largest one below it, so every request
+  // returns bytes. A photo's sizes never change: cache them by (photo_id, size).
+  string size = 3;
+}
+
 message GetFilePartInput {
+  // Empty with peer_photo, which names the file itself.
   string file_unique_id = 1;
   uint64 offset = 2;
   // 1..524288 bytes. The final range may be shorter; offset == size is EOF.
   uint32 limit = 3;
-  // Required for files the authenticated user does not own.
+  // Required for files the authenticated user does not own. Set one of message or peer_photo.
   optional FileMessageLocation message = 4;
+  optional FilePeerPhotoLocation peer_photo = 5;
 }
 
 message GetFilePartResult {

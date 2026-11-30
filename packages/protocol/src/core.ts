@@ -738,29 +738,32 @@ export interface BotInfo {
     };
 }
 /**
+ * A user's current photo, compact enough to ride every user object. Download a size natively
+ * with FilePeerPhotoLocation (peer, photo_id, size); getPeerPhoto returns the full Photo.
+ *
  * @generated from protobuf message UserProfilePhoto
  */
 export interface UserProfilePhoto {
     /**
-     * ID of the photo
+     * ID of the photo. Changes whenever the photo changes, so clients cache sizes by it.
      *
      * @generated from protobuf field: optional int64 photo_id = 1;
      */
     photoId?: bigint;
     /**
-     * Stripped thumbnail of the photo
+     * Stripped thumbnail of the photo, drawn blurred until a size loads
      *
      * @generated from protobuf field: optional bytes stripped_thumb = 2;
      */
     strippedThumb?: Uint8Array;
     /**
-     * Photo
+     * Legacy: signed URL of the original, for clients that predate peer photo downloads.
      *
      * @generated from protobuf field: optional string cdn_url = 3;
      */
     cdnUrl?: string;
     /**
-     * Unique identifier of the file for cache invalidation
+     * Legacy: identity of the original, paired with cdn_url.
      *
      * @generated from protobuf field: optional string file_unique_id = 4;
      */
@@ -6096,6 +6099,7 @@ export interface PhotoSize {
     /**
      * * Thumbnail type.
      * Currently supported:
+     * - "a" - profile photo 160x160
      * - "b" - small box 140x140
      * - "c" - medium box 320x320
      * - "d" - regular box 800x800
@@ -12351,6 +12355,9 @@ export interface GetMeResult {
     user?: User;
 }
 /**
+ * The peer's current photo with every size. Fails with BAD_REQUEST when photo_id is no longer
+ * the peer's photo; refetch the peer.
+ *
  * @generated from protobuf message GetPeerPhotoInput
  */
 export interface GetPeerPhotoInput {
@@ -17908,10 +17915,36 @@ export interface FileMessageLocation {
     messageId: bigint;
 }
 /**
+ * A size of a peer's current photo, addressed without a file ID. Authorization is checked on
+ * every range request: the photo must still be the peer's current one.
+ *
+ * @generated from protobuf message FilePeerPhotoLocation
+ */
+export interface FilePeerPhotoLocation {
+    /**
+     * @generated from protobuf field: InputPeer peer_id = 1;
+     */
+    peerId?: InputPeer;
+    /**
+     * @generated from protobuf field: int64 photo_id = 2;
+     */
+    photoId: bigint;
+    /**
+     * Square profile size: "a" 160 (lists, messages), "c" 320 (headers), "d" 800 (viewer), "f"
+     * original. A size the photo lacks resolves to the largest one below it, so every request
+     * returns bytes. A photo's sizes never change: cache them by (photo_id, size).
+     *
+     * @generated from protobuf field: string size = 3;
+     */
+    size: string;
+}
+/**
  * @generated from protobuf message GetFilePartInput
  */
 export interface GetFilePartInput {
     /**
+     * Empty with peer_photo, which names the file itself.
+     *
      * @generated from protobuf field: string file_unique_id = 1;
      */
     fileUniqueId: string;
@@ -17926,11 +17959,15 @@ export interface GetFilePartInput {
      */
     limit: number;
     /**
-     * Required for files the authenticated user does not own.
+     * Required for files the authenticated user does not own. Set one of message or peer_photo.
      *
      * @generated from protobuf field: optional FileMessageLocation message = 4;
      */
     message?: FileMessageLocation;
+    /**
+     * @generated from protobuf field: optional FilePeerPhotoLocation peer_photo = 5;
+     */
+    peerPhoto?: FilePeerPhotoLocation;
 }
 /**
  * @generated from protobuf message GetFilePartResult
@@ -66628,13 +66665,76 @@ class FileMessageLocation$Type extends MessageType<FileMessageLocation> {
  */
 export const FileMessageLocation = new FileMessageLocation$Type();
 // @generated message type with reflection information, may provide speed optimized methods
+class FilePeerPhotoLocation$Type extends MessageType<FilePeerPhotoLocation> {
+    constructor() {
+        super("FilePeerPhotoLocation", [
+            { no: 1, name: "peer_id", kind: "message", T: () => InputPeer },
+            { no: 2, name: "photo_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 3, name: "size", kind: "scalar", T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+    create(value?: PartialMessage<FilePeerPhotoLocation>): FilePeerPhotoLocation {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.photoId = 0n;
+        message.size = "";
+        if (value !== undefined)
+            reflectionMergePartial<FilePeerPhotoLocation>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: FilePeerPhotoLocation): FilePeerPhotoLocation {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* InputPeer peer_id */ 1:
+                    message.peerId = InputPeer.internalBinaryRead(reader, reader.uint32(), options, message.peerId);
+                    break;
+                case /* int64 photo_id */ 2:
+                    message.photoId = reader.int64().toBigInt();
+                    break;
+                case /* string size */ 3:
+                    message.size = reader.string();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: FilePeerPhotoLocation, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* InputPeer peer_id = 1; */
+        if (message.peerId)
+            InputPeer.internalBinaryWrite(message.peerId, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        /* int64 photo_id = 2; */
+        if (message.photoId !== 0n)
+            writer.tag(2, WireType.Varint).int64(message.photoId);
+        /* string size = 3; */
+        if (message.size !== "")
+            writer.tag(3, WireType.LengthDelimited).string(message.size);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message FilePeerPhotoLocation
+ */
+export const FilePeerPhotoLocation = new FilePeerPhotoLocation$Type();
+// @generated message type with reflection information, may provide speed optimized methods
 class GetFilePartInput$Type extends MessageType<GetFilePartInput> {
     constructor() {
         super("GetFilePartInput", [
             { no: 1, name: "file_unique_id", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
             { no: 2, name: "offset", kind: "scalar", T: 4 /*ScalarType.UINT64*/, L: 0 /*LongType.BIGINT*/ },
             { no: 3, name: "limit", kind: "scalar", T: 13 /*ScalarType.UINT32*/ },
-            { no: 4, name: "message", kind: "message", T: () => FileMessageLocation }
+            { no: 4, name: "message", kind: "message", T: () => FileMessageLocation },
+            { no: 5, name: "peer_photo", kind: "message", T: () => FilePeerPhotoLocation }
         ]);
     }
     create(value?: PartialMessage<GetFilePartInput>): GetFilePartInput {
@@ -66663,6 +66763,9 @@ class GetFilePartInput$Type extends MessageType<GetFilePartInput> {
                 case /* optional FileMessageLocation message */ 4:
                     message.message = FileMessageLocation.internalBinaryRead(reader, reader.uint32(), options, message.message);
                     break;
+                case /* optional FilePeerPhotoLocation peer_photo */ 5:
+                    message.peerPhoto = FilePeerPhotoLocation.internalBinaryRead(reader, reader.uint32(), options, message.peerPhoto);
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -66687,6 +66790,9 @@ class GetFilePartInput$Type extends MessageType<GetFilePartInput> {
         /* optional FileMessageLocation message = 4; */
         if (message.message)
             FileMessageLocation.internalBinaryWrite(message.message, writer.tag(4, WireType.LengthDelimited).fork(), options).join();
+        /* optional FilePeerPhotoLocation peer_photo = 5; */
+        if (message.peerPhoto)
+            FilePeerPhotoLocation.internalBinaryWrite(message.peerPhoto, writer.tag(5, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);

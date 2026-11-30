@@ -3977,12 +3977,14 @@ public nonisolated struct BotInfo: Sendable {
   public init() {}
 }
 
+/// A user's current photo, compact enough to ride every user object. Download a size natively
+/// with FilePeerPhotoLocation (peer, photo_id, size); getPeerPhoto returns the full Photo.
 public nonisolated struct UserProfilePhoto: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  /// ID of the photo
+  /// ID of the photo. Changes whenever the photo changes, so clients cache sizes by it.
   public var photoID: Int64 {
     get {_photoID ?? 0}
     set {_photoID = newValue}
@@ -3992,7 +3994,7 @@ public nonisolated struct UserProfilePhoto: Sendable {
   /// Clears the value of `photoID`. Subsequent reads from it will return its default value.
   public mutating func clearPhotoID() {self._photoID = nil}
 
-  /// Stripped thumbnail of the photo
+  /// Stripped thumbnail of the photo, drawn blurred until a size loads
   public var strippedThumb: Data {
     get {_strippedThumb ?? Data()}
     set {_strippedThumb = newValue}
@@ -4002,7 +4004,7 @@ public nonisolated struct UserProfilePhoto: Sendable {
   /// Clears the value of `strippedThumb`. Subsequent reads from it will return its default value.
   public mutating func clearStrippedThumb() {self._strippedThumb = nil}
 
-  /// Photo
+  /// Legacy: signed URL of the original, for clients that predate peer photo downloads.
   public var cdnURL: String {
     get {_cdnURL ?? String()}
     set {_cdnURL = newValue}
@@ -4012,7 +4014,7 @@ public nonisolated struct UserProfilePhoto: Sendable {
   /// Clears the value of `cdnURL`. Subsequent reads from it will return its default value.
   public mutating func clearCdnURL() {self._cdnURL = nil}
 
-  /// Unique identifier of the file for cache invalidation
+  /// Legacy: identity of the original, paired with cdn_url.
   public var fileUniqueID: String {
     get {_fileUniqueID ?? String()}
     set {_fileUniqueID = newValue}
@@ -11900,6 +11902,7 @@ public nonisolated struct PhotoSize: Sendable {
 
   ///* Thumbnail type.
   ///Currently supported:
+  ///- "a" - profile photo 160x160
   ///- "b" - small box 140x140
   ///- "c" - medium box 320x320
   ///- "d" - regular box 800x800
@@ -21232,6 +21235,8 @@ public nonisolated struct GetMeResult: Sendable {
   fileprivate var _user: User? = nil
 }
 
+/// The peer's current photo with every size. Fails with BAD_REQUEST when photo_id is no longer
+/// the peer's photo; refetch the peer.
 public nonisolated struct GetPeerPhotoInput: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -29762,11 +29767,42 @@ public nonisolated struct FileMessageLocation: Sendable {
   public init() {}
 }
 
+/// A size of a peer's current photo, addressed without a file ID. Authorization is checked on
+/// every range request: the photo must still be the peer's current one.
+public nonisolated struct FilePeerPhotoLocation: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var peerID: InputPeer {
+    get {_peerID ?? InputPeer()}
+    set {_peerID = newValue}
+  }
+  /// Returns true if `peerID` has been explicitly set.
+  public var hasPeerID: Bool {self._peerID != nil}
+  /// Clears the value of `peerID`. Subsequent reads from it will return its default value.
+  public mutating func clearPeerID() {self._peerID = nil}
+
+  public var photoID: Int64 = 0
+
+  /// Square profile size: "a" 160 (lists, messages), "c" 320 (headers), "d" 800 (viewer), "f"
+  /// original. A size the photo lacks resolves to the largest one below it, so every request
+  /// returns bytes. A photo's sizes never change: cache them by (photo_id, size).
+  public var size: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _peerID: InputPeer? = nil
+}
+
 public nonisolated struct GetFilePartInput: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
+  /// Empty with peer_photo, which names the file itself.
   public var fileUniqueID: String = String()
 
   public var offset: UInt64 = 0
@@ -29774,7 +29810,7 @@ public nonisolated struct GetFilePartInput: Sendable {
   /// 1..524288 bytes. The final range may be shorter; offset == size is EOF.
   public var limit: UInt32 = 0
 
-  /// Required for files the authenticated user does not own.
+  /// Required for files the authenticated user does not own. Set one of message or peer_photo.
   public var message: FileMessageLocation {
     get {_message ?? FileMessageLocation()}
     set {_message = newValue}
@@ -29784,11 +29820,21 @@ public nonisolated struct GetFilePartInput: Sendable {
   /// Clears the value of `message`. Subsequent reads from it will return its default value.
   public mutating func clearMessage() {self._message = nil}
 
+  public var peerPhoto: FilePeerPhotoLocation {
+    get {_peerPhoto ?? FilePeerPhotoLocation()}
+    set {_peerPhoto = newValue}
+  }
+  /// Returns true if `peerPhoto` has been explicitly set.
+  public var hasPeerPhoto: Bool {self._peerPhoto != nil}
+  /// Clears the value of `peerPhoto`. Subsequent reads from it will return its default value.
+  public mutating func clearPeerPhoto() {self._peerPhoto = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _message: FileMessageLocation? = nil
+  fileprivate var _peerPhoto: FilePeerPhotoLocation? = nil
 }
 
 public nonisolated struct GetFilePartResult: Sendable {
@@ -69843,9 +69889,53 @@ nonisolated extension FileMessageLocation: SwiftProtobuf.Message, SwiftProtobuf.
   }
 }
 
+nonisolated extension FilePeerPhotoLocation: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = "FilePeerPhotoLocation"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}peer_id\0\u{3}photo_id\0\u{1}size\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._peerID) }()
+      case 2: try { try decoder.decodeSingularInt64Field(value: &self.photoID) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.size) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._peerID {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    if self.photoID != 0 {
+      try visitor.visitSingularInt64Field(value: self.photoID, fieldNumber: 2)
+    }
+    if !self.size.isEmpty {
+      try visitor.visitSingularStringField(value: self.size, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: FilePeerPhotoLocation, rhs: FilePeerPhotoLocation) -> Bool {
+    if lhs._peerID != rhs._peerID {return false}
+    if lhs.photoID != rhs.photoID {return false}
+    if lhs.size != rhs.size {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension GetFilePartInput: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "GetFilePartInput"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}file_unique_id\0\u{1}offset\0\u{1}limit\0\u{1}message\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}file_unique_id\0\u{1}offset\0\u{1}limit\0\u{1}message\0\u{3}peer_photo\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -69857,6 +69947,7 @@ nonisolated extension GetFilePartInput: SwiftProtobuf.Message, SwiftProtobuf._Me
       case 2: try { try decoder.decodeSingularUInt64Field(value: &self.offset) }()
       case 3: try { try decoder.decodeSingularUInt32Field(value: &self.limit) }()
       case 4: try { try decoder.decodeSingularMessageField(value: &self._message) }()
+      case 5: try { try decoder.decodeSingularMessageField(value: &self._peerPhoto) }()
       default: break
       }
     }
@@ -69879,6 +69970,9 @@ nonisolated extension GetFilePartInput: SwiftProtobuf.Message, SwiftProtobuf._Me
     try { if let v = self._message {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
     } }()
+    try { if let v = self._peerPhoto {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -69887,6 +69981,7 @@ nonisolated extension GetFilePartInput: SwiftProtobuf.Message, SwiftProtobuf._Me
     if lhs.offset != rhs.offset {return false}
     if lhs.limit != rhs.limit {return false}
     if lhs._message != rhs._message {return false}
+    if lhs._peerPhoto != rhs._peerPhoto {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
