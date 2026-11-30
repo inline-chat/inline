@@ -180,7 +180,7 @@ export class InlineSenderProfileCache {
     const missing: string[] = []
     const pending: Promise<boolean>[] = []
     for (const userId of new Set(userIds)) {
-      if (!/^\d+$/u.test(userId) || userId === "0") continue
+      if (!isUserId(userId)) continue
       if (hasDisplayIdentity(this.get(userId))) continue
       if ((this.fetchedUsers.get(userId) ?? 0) > now) continue
       const existing = this.userFetches.get(userId)
@@ -226,11 +226,23 @@ export class InlineSenderProfileCache {
   }
 
   private async hydrateUserResult(userId: string): Promise<boolean> {
-    if (!/^\d+$/u.test(userId)) return false
+    if (!isUserId(userId)) return false
     const fetchedUntil = this.fetchedUsers.get(userId) ?? 0
     if (fetchedUntil > this.now()) return true
     return await (this.userFetches.get(userId) ?? this.fetchUserBatch([userId]))
   }
+}
+
+const MAX_USER_ID = 9_223_372_036_854_775_807n
+
+/**
+ * A user id GET_USERS can encode: digits, not zero, within int64. One out of
+ * range (`@99999999999999999999` in a message) would fail its whole batch.
+ */
+function isUserId(value: string): boolean {
+  if (!/^\d{1,19}$/u.test(value)) return false
+  const id = BigInt(value)
+  return id > 0n && id <= MAX_USER_ID
 }
 
 function hasDisplayIdentity(profile: InlineSenderProfile | undefined): profile is InlineSenderProfile {
