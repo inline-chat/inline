@@ -854,29 +854,29 @@ export const makeAdminAuthOperations =
         }
 
         const now = new Date()
-        // TODO(effect-cutover): persist both step-up timestamps atomically.
         yield* attempt(
           "admin.auth.step-up.persist",
-          async () => {
-            await db
-              .update(superadminSessions)
-              .set({ stepUpAt: now })
-              .where(
-                eq(
-                  superadminSessions.id,
-                  session.sessionId,
-                ),
-              )
-            await db
-              .update(superadminUsers)
-              .set({ totpLastUsedAt: now })
-              .where(
-                eq(
-                  superadminUsers.id,
-                  adminUser.id,
-                ),
-              )
-          },
+          () =>
+            db.transaction(async (tx) => {
+              await tx
+                .update(superadminSessions)
+                .set({ stepUpAt: now })
+                .where(
+                  eq(
+                    superadminSessions.id,
+                    session.sessionId,
+                  ),
+                )
+              await tx
+                .update(superadminUsers)
+                .set({ totpLastUsedAt: now })
+                .where(
+                  eq(
+                    superadminUsers.id,
+                    adminUser.id,
+                  ),
+                )
+            }),
         )
         return jsonResult({
           ok: true as const,
