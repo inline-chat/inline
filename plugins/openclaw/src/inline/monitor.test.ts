@@ -5390,7 +5390,9 @@ describe("inline/monitor", () => {
     })
     expect(inbox.entries().map((entry) => entry.state)).toEqual(["pending"])
     delete getChatErrors["8912"]
-    await waitFor(() => expect(harness.calls.dispatchReply).toHaveBeenCalledTimes(1))
+    // Retries back off 1 s, 2 s, 4 s. On a slow runner a second attempt can fail before the error
+    // is cleared above, so allow the next backoff instead of the default five seconds.
+    await waitFor(() => expect(harness.calls.dispatchReply).toHaveBeenCalledTimes(1), 15_000)
     await handle.stop()
   })
 
