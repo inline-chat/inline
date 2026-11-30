@@ -255,7 +255,9 @@ fn item_to_proto(item: BotChatSettingsItem) -> proto::BotChatSettingsItem {
             text,
             tone: info_tone_to_proto(tone) as i32,
         }),
-        BotChatSettingsControl::Button => Control::Button(proto::BotChatSettingsButton { opens_url: false }),
+        BotChatSettingsControl::Button => {
+            Control::Button(proto::BotChatSettingsButton { opens_url: false })
+        }
         BotChatSettingsControl::Folder(folder) => Control::Folder(folder_to_proto(folder)),
     };
     proto::BotChatSettingsItem {
@@ -572,7 +574,7 @@ mod tests {
             result: None,
             ui: None,
         }))
-            .expect_err("missing result must fail");
+        .expect_err("missing result must fail");
         assert_eq!(error.category, ClientErrorCategory::ProtocolMismatch);
     }
 }
