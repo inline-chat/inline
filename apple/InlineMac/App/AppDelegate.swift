@@ -253,6 +253,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       AgentSetupWindowController.prepareForApplicationTermination()
       dependencies.session.reset()
       Drafts2.shared.flushBlocking()
+      SidebarCleanup.shared.flushPendingOpenedDatesBeforeExit()
 
       let realtime = dependencies.realtimeV2
       let database = dependencies.database
