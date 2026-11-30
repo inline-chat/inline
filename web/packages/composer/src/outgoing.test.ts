@@ -133,4 +133,13 @@ describe("prepareOutgoingText", () => {
     expect(pick(">no space").text).toBe(">no space")
     expect(pick(">\n>").text).toBe(">\n>")
   })
+
+  it("finds links, addresses and commands inside a quote", () => {
+    expect(pick("> see https://inline.chat and mo@inline.chat\n> /start").entities).toEqual([
+      { type: "blockquote", text: "see https://inline.chat and mo@inline.chat\n/start" },
+      { type: "url", text: "https://inline.chat" },
+      { type: "email", text: "mo@inline.chat" },
+      { type: "botCommand", text: "/start" },
+    ])
+  })
 })

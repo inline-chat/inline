@@ -244,7 +244,7 @@ export const runSettingsIntent = async (
         now,
       )
     case "readAll":
-      return runHostDurable(account, tx, "readAll", readDialog({ peerId }), report, now)
+      return runHostDurable(account, tx, "readAll", readDialog({ peerId, ...(intent.keepActivity ? { keepActivity: true } : {}) }), report, now)
     case "setDialogFollow":
       if (!["relevance", "following", "unfollowed"].includes(intent.mode)) return invalid()
       return runOutbox(account, tx, updateDialogFollowMode({ peerId, selection: intent.mode }), report)

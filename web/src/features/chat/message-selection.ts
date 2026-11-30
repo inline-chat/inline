@@ -119,6 +119,10 @@ export class MessageSelection {
       if (!this.#active.peek() || event.key !== "Escape" || event.defaultPrevented) return
       // Escape in the Forward picker or the confirmation closes that, not the selection.
       if ((event.target as Element | null)?.closest?.("dialog, [popover], [data-ui-layer]")) return
+      // Only this pane's selection (another pane may show the same chat).
+      const pane = root.parentElement ?? root
+      const active = doc.activeElement
+      if (active && active !== doc.body && !pane.contains(active)) return
       event.preventDefault()
       event.stopPropagation()
       this.clear()

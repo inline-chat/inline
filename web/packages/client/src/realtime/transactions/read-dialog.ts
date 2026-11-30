@@ -5,7 +5,8 @@ import { applyUpdates } from "../updates"
 import { dialogForPeer } from "./dialog-for-peer"
 import { Mutation, type Transaction } from "./transaction"
 
-export type ReadDialogContext = { peerId: InputPeer }
+/** `keepActivity`: read to the end without reading mentions and reactions (a hand-set mark cleared at the live end). */
+export type ReadDialogContext = { peerId: InputPeer; keepActivity?: boolean }
 
 /**
  * "Mark as Read" from a chat list: `READ_MESSAGES` without `max_id` (the
@@ -20,7 +21,10 @@ export class ReadDialogTransaction implements Transaction<ReadDialogContext> {
   constructor(readonly context: ReadDialogContext) {}
 
   input(context: ReadDialogContext): RpcCall["input"] {
-    return { oneofKind: "readMessages", readMessages: { peerId: context.peerId, readActivity: true } }
+    return {
+      oneofKind: "readMessages",
+      readMessages: { peerId: context.peerId, ...(context.keepActivity ? {} : { readActivity: true }) },
+    }
   }
 
   optimistic(db: Db) {
@@ -32,10 +36,9 @@ export class ReadDialogTransaction implements Transaction<ReadDialogContext> {
       ...(chat?.lastMsgId != null ? { readMaxId: chat.lastMsgId } : {}),
       unreadCount: 0,
       unreadMark: false,
-      unreadMentionsCount: 0,
-      unreadReactionsCount: 0,
-      unreadMentionIds: [],
-      unreadReactionIds: [],
+      ...(this.context.keepActivity
+        ? {}
+        : { unreadMentionsCount: 0, unreadReactionsCount: 0, unreadMentionIds: [], unreadReactionIds: [] }),
     })
   }
 

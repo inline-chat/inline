@@ -37,6 +37,7 @@ import {
   type MessageRowContext,
 } from "../message"
 import type { ChatContent } from "./chat-content"
+import { noteAlbum } from "./albums"
 
 const formatters = new Map<string, TimeFormatter>()
 
@@ -165,6 +166,7 @@ const albumItem = (item: MessageItem): MessageItem => {
   if (lead.replyToMessageId !== undefined) bubble.replyToMessageId = lead.replyToMessageId
   else delete bubble.replyToMessageId
   albumOfBubble.set(bubble, album)
+  noteAlbum(bubble.id, album)
   const result = { ...item, row: bubble }
   bubbleItems.set(item, result)
   return result

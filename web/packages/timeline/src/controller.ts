@@ -514,7 +514,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
   let count = 0
   const recount = () => {
     const rows = []
-    for (const item of items) if (item.kind === "message") rows.push(item.row)
+    for (const item of items) if (item.kind === "message") rows.push(...(item.album ?? [item.row]))
     count = jumpToLatestCount({
       unreadCount: readState.unreadCount,
       ...(readState.readMaxId !== undefined ? { readMaxId: readState.readMaxId } : {}),
@@ -1480,12 +1480,9 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     open: guard(open),
     setItems: guard(setItems),
     setReadState: guard((state: ReadState) => {
-      const marked = state.unreadMark === true && readState.unreadMark !== true
       readState = state
       recount()
       refreshLatest()
-      // Marked unread while open at the bottom (another device, the sidebar menu): the next read pass clears it.
-      if (marked) evaluateRead()
     }),
     jumpToMessage: guard(jumpToMessage),
     jumpToLatest: guard(jumpToLatest),

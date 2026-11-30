@@ -518,7 +518,7 @@ export class ChatModel {
     const key = rowKeyOf(row)
     this.#client.store.addOverlay(tx, [{ row, ...(atLatest ? { appendTo: [this.#window.sub] } : {}) }])
     const done = handle.then(
-      (result): SendResult => this.#sendResult(result, key, clientKey, uncertainKey, text, entities, replyTo, draftRevision),
+      (result): SendResult => this.#sendResult(result, key, clientKey, uncertainKey, text, entities, replyTo, draftRevision, silent),
       (error: unknown): SendResult => {
         if (error instanceof StoreDisposedError) return { status: "rejected", tx, reason: "disposed", retryable: true }
         return { status: "rejected", tx, reason: "unavailable", retryable: true }
@@ -537,6 +537,7 @@ export class ChatModel {
     entities: readonly Entity[] | undefined,
     replyTo: MessageID | undefined,
     draftRevision: number | undefined,
+    silent: boolean,
   ): SendResult {
     const tx = result.tx
     if (uncertainKey !== undefined) this.#uncertain.delete(uncertainKey)
@@ -555,7 +556,8 @@ export class ChatModel {
           tx,
           rowKey: key,
           clientKey,
-          retry: () => this.#send(text, entities, replyTo, clientKey, uncertainKey, draftRevision),
+          // The same send again: same client key, still silent if it was.
+          retry: () => this.#send(text, entities, replyTo, clientKey, uncertainKey, draftRevision, silent),
         }
     }
   }
@@ -774,15 +776,23 @@ export class ChatModel {
    * the window's `certifiedThrough` when the core gave it (reading must not
    * cross history that is not known to be contiguous).
    */
-  markRead(maxId: MessageID): void {
+  markRead(maxId: MessageID, options: { readsAll?: boolean } = {}): void {
     if (this.#disposed) return
-    // A hand-set unread mark needs the read-all form; the frontier alone may not move.
-    if (this.readState.peek()?.unreadMark && !this.#clearingMark) {
+    // Read at the live end with a hand-set unread mark and a cursor that cannot move (nothing
+    // new): clear the mark with a read of its own, leaving mentions and reactions (Mac
+    // `clearedMark`). A read that moves the cursor clears the mark by itself.
+    const state = this.readState.peek()
+    if (
+      options.readsAll &&
+      state?.unreadMark &&
+      !this.#clearingMark &&
+      (state.readMaxId === undefined || compareMessageIds(maxId, state.readMaxId) <= 0)
+    ) {
       this.#clearingMark = true
       const done = () => {
         this.#clearingMark = false
       }
-      this.#client.intent({ kind: "readAll", chatId: this.chatId }).then(done, done)
+      this.#client.intent({ kind: "readAll", chatId: this.chatId, keepActivity: true }).then(done, done)
     }
     const certified = this.window.peek().certifiedThrough
     this.#reads.mark(certified !== undefined && compareMessageIds(maxId, certified) > 0 ? certified : maxId)

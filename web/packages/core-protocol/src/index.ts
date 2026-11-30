@@ -681,7 +681,16 @@ export type Intent =
   /** Mark a dialog unread. Durable. */
   | { kind: "markUnread"; chatId: ChatID }
   /** "Mark as Read" from a chat list: everything, mentions and reactions too. Durable. */
-  | { kind: "readAll"; chatId: ChatID }
+  | {
+      kind: "readAll"
+      chatId: ChatID
+      /**
+       * Read to the end but leave unread mentions and reactions: the chat was
+       * read at its live end and only a hand-set unread mark is left (Mac
+       * `DialogReadState.clearedMark`). Default: "Mark as Read", which reads them too.
+       */
+      keepActivity?: boolean
+    }
   /**
    * Hand the core a file to send later. `confirmed` once its bytes are
    * staged durably (the `media` query of `{ kind: "attachment" }` then has

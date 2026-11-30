@@ -226,7 +226,7 @@ export class OpenChat {
       clock: options.clock,
       frames: options.frames,
       request: (range) => model.request(range),
-      markRead: (decision) => model.markRead(decision.maxId),
+      markRead: (decision) => model.markRead(decision.maxId, { readsAll: decision.kind === "readAll" }),
       savePlace: (place) => this.#savePlace(place),
     })
 

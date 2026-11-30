@@ -47,6 +47,7 @@ import type { UserID } from "@inline/ids"
 import type { ActionHooks, ActionNotice, MessageTarget, SessionActions } from "@inline/view/features"
 import { replaceRange, type DocState } from "@inline/composer"
 import type { MessageSelection } from "./message-selection"
+import { albumOf } from "./albums"
 import type { MessageAction } from "../message"
 
 /** The few reactions the picker offers until the emoji picker's code is there (first use right after load). */
@@ -206,9 +207,22 @@ export class MessageActions {
   /** The messages the Forward picker is open for (one from a menu, several from a selection). */
   readonly forwardTargets: ReadSignal<readonly MessageTarget[] | undefined> = this.#forwardTargets
 
+  /** A target's messages: an album bubble stands for all of the album's. */
+  #expand(target: MessageTarget): readonly MessageTarget[] {
+    const album = albumOf(target.rowId)
+    if (!album) return [target]
+    const targets = album.flatMap((row) => {
+      const member = this.#options.session.actions.target(row.id)
+      return member ? [member] : []
+    })
+    return targets.length > 0 ? targets : [target]
+  }
+
   /** Open the Forward picker for one message or several of one chat. `after` runs once they are sent on. */
   startForward(targets: MessageTarget | readonly MessageTarget[], after?: () => void): void {
-    const list = Array.isArray(targets) ? (targets as readonly MessageTarget[]) : [targets as MessageTarget]
+    const list = (Array.isArray(targets) ? (targets as readonly MessageTarget[]) : [targets as MessageTarget]).flatMap((target) =>
+      this.#expand(target),
+    )
     if (list.length === 0) return
     this.#forwardTargets.set(list)
     this.#afterForward = after
@@ -411,10 +425,21 @@ export class MessageActions {
             : { title: answer.text, tone: "neutral" },
         ),
       ...(options.session.actions.forwardTo ? { forward: (target: MessageTarget) => this.startForward(target) } : {}),
-      select: (target: MessageTarget) => this.#selections.get(target.chatId)?.at(-1)?.begin(target.rowId),
+      select: (target: MessageTarget) => {
+        const selection = this.#selections.get(target.chatId)?.at(-1)
+        for (const member of this.#expand(target)) selection?.begin(member.rowId)
+      },
       ...(options.open ? { open: options.open } : {}),
       // Every delete of a sent message asks first (`SessionActions.delete` calls this; a sending one is cancelled at once).
-      confirmDelete: (target, proceed) => this.ask({ ...deleteConfirmText, destructive: true, target, run: proceed }),
+      confirmDelete: (target, proceed) => {
+        // An album's bubble deletes the whole album, after one question.
+        const album = this.#expand(target)
+        if (album.length > 1) {
+          this.deleteMany(album)
+          return
+        }
+        this.ask({ ...deleteConfirmText, destructive: true, target, run: proceed })
+      },
       ...(options.isTextSelected ? { isTextSelected: options.isTextSelected } : {}),
     }
   }

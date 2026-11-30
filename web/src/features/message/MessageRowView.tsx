@@ -174,6 +174,7 @@ export const MessageRowView = memo(function MessageRowView(props: MessageRowView
   return (
     <div
       data-message-row={message.id}
+      data-message-id={message.messageId}
       data-timeline-key={props.itemKey}
       dir={layout.rowDir}
       data-state={message.state}

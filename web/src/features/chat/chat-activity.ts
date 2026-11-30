@@ -14,7 +14,7 @@
  * Framework-free. `watch` takes the message area's element.
  */
 
-import { receivedMessageRowId, type DialogRow, type Intent } from "@inline/core-protocol"
+import type { DialogRow, Intent } from "@inline/core-protocol"
 import type { ChatID, MessageID } from "@inline/ids"
 import { computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import { actionHandle, type ActionOutcome, type IntentTracker } from "@inline/view/features"
@@ -43,6 +43,7 @@ export class ChatActivity {
   readonly reactions: ReadSignal<number>
   /** Unread message IDs by kind, oldest first, as the server last listed them (minus what was read since). */
   readonly #ids = { mention: signal<readonly MessageID[]>([]), reaction: signal<readonly MessageID[]>([]) }
+  /** Read (or being read) by this model: never listed again. */
   readonly #pendingRead = new Set<MessageID>()
   readonly #stop: Dispose
   #disposed = false
@@ -108,7 +109,8 @@ export class ChatActivity {
       const due: MessageID[] = []
       for (const id of [...this.#ids.mention.peek(), ...this.#ids.reaction.peek()]) {
         if (this.#pendingRead.has(id)) continue
-        const element = root.querySelector(`[data-message-row="${CSS.escape(receivedMessageRowId(this.#options.chatId, id))}"]`)
+        // By message ID: a message sent from this device keeps its client-key row ID.
+        const element = root.querySelector(`[data-message-id="${CSS.escape(id)}"]`)
         const box = element?.getBoundingClientRect()
         if (!box || box.bottom <= area.top || box.top >= area.bottom || box.height === 0) continue
         const since = seenSince.get(id) ?? now
@@ -147,9 +149,8 @@ export class ChatActivity {
     for (const kind of ["mention", "reaction"] as const) {
       this.#ids[kind].set(this.#ids[kind].peek().filter((id) => !fresh.includes(id)))
     }
-    void this.#intent({ kind: "readActivity", chatId: this.#options.chatId, messageIds: [...fresh] }, "mark them as read").then(() => {
-      for (const id of fresh) this.#pendingRead.delete(id)
-    })
+    // Kept in `#pendingRead` for good: a refill answered after the read must not bring them back.
+    void this.#intent({ kind: "readActivity", chatId: this.#options.chatId, messageIds: [...fresh] }, "mark them as read")
   }
 
   #refilling = { mention: 0, reaction: 0 }

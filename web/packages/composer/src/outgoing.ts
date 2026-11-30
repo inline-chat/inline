@@ -178,6 +178,9 @@ const EMAIL_PATTERN = /(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-
 /** Punctuation that ends a sentence, not a link. */
 const TRAILING = /[.,;:!?)\]}'"*_~]+$/
 
+/** Entities a link, an address or a command may sit inside: styles and quotes. */
+const CONTAINERS = new Set<Entity["type"]>(["bold", "italic", "underline", "strikethrough", "highlight", "blockquote"])
+
 const detect = (state: OutgoingText, pattern: RegExp, type: "url" | "email"): OutgoingText => {
   const found: Entity[] = []
   pattern.lastIndex = 0
@@ -187,9 +190,7 @@ const detect = (state: OutgoingText, pattern: RegExp, type: "url" | "email"): Ou
     const stop = start + value.length
     if (value.length === 0) continue
     // Inside a word (`a.b.com@x`) or under an entity that is not a style: leave it.
-    const taken = [...state.entities, ...found].some(
-      (entity) => entity.type !== "bold" && entity.type !== "italic" && entity.type !== "underline" && entity.type !== "strikethrough" && entity.type !== "highlight" && overlaps(start, stop, entity),
-    )
+    const taken = [...state.entities, ...found].some((entity) => !CONTAINERS.has(entity.type) && overlaps(start, stop, entity))
     if (!taken) found.push({ type, offset: start, length: value.length })
   }
   return { text: state.text, entities: [...state.entities, ...found] }
@@ -208,7 +209,7 @@ const detectBotCommands = (state: OutgoingText): OutgoingText => {
   for (let match = BOT_COMMAND.exec(state.text); match; match = BOT_COMMAND.exec(state.text)) {
     const start = match.index
     const stop = start + match[0].length
-    if (state.entities.some((entity) => overlaps(start, stop, entity))) continue
+    if (state.entities.some((entity) => !CONTAINERS.has(entity.type) && overlaps(start, stop, entity))) continue
     found.push({ type: "botCommand", offset: start, length: match[0].length })
   }
   return { text: state.text, entities: [...state.entities, ...found] }
