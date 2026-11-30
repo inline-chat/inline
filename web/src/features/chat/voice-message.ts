@@ -1,0 +1,139 @@
+/**
+ * Voice messages from the composer (the Mac's record button): the
+ * microphone button stands where Send is while the composer is empty; a
+ * click starts recording (`VoiceRecorder` in `@inline/platform`), the bar
+ * shows the time, Cancel drops it and Send sends it at once as a voice
+ * message: `attachFile` as a voice note with its length and waveform, then
+ * one `sendMedia` with its optimistic row, as attachments go. The reply the
+ * composer holds goes with it, and "Send as Silent" applies.
+ *
+ * Framework-free; the composer view draws it (`ComposerView.tsx`).
+ */
+
+import {
+  mediaSendIntents,
+  newAttachmentId,
+  newClientKey,
+  optimisticMediaRow,
+  type AttachmentInfo,
+  type IntentResult,
+  type MessageRow,
+} from "@inline/core-protocol"
+import type { ChatID, MessageID, UserID } from "@inline/ids"
+import { MAX_VOICE_MS, VoiceRecorder, type VoiceRecorderEnv, type VoiceRecording } from "@inline/platform"
+import { signal, type ReadSignal, type StoreClient } from "@inline/reactive"
+
+export type VoiceMessageOptions = {
+  readonly client: Pick<StoreClient, "intent" | "store">
+  readonly chatId: ChatID
+  readonly userId: UserID
+  readonly env: VoiceRecorderEnv
+  /** The reply the composer holds, taken when the voice note is sent (and then cleared). */
+  readonly takeReply?: () => MessageID | undefined
+  /** "Send as Silent" is on. */
+  readonly silent?: () => boolean
+  /** Where the optimistic row goes (`appendTo` the chat window), as for other sends. */
+  readonly placeRow?: (row: MessageRow) => { row: MessageRow; appendTo?: number[] }
+  /** Seconds since the epoch. */
+  readonly now?: () => number
+}
+
+const accepted = (result: IntentResult | undefined) => result?.status === "accepted" || result?.status === "confirmed"
+
+export class VoiceMessage {
+  readonly recorder: VoiceRecorder
+  readonly #options: VoiceMessageOptions
+  readonly #error = signal<string | null>(null)
+  /** Why the last recording or send failed, in words; null when there is nothing to say. */
+  readonly error: ReadSignal<string | null> = this.#error
+
+  constructor(options: VoiceMessageOptions) {
+    this.#options = options
+    this.recorder = new VoiceRecorder(options.env)
+  }
+
+  get supported(): boolean {
+    return this.recorder.supported
+  }
+
+  /** Start recording (from a click). Says so when the microphone is refused. */
+  async start(): Promise<void> {
+    this.#error.set(null)
+    try {
+      await this.recorder.start(() => void this.send())
+    } catch (error) {
+      const name = (error as { name?: string } | undefined)?.name
+      this.#error.set(
+        name === "NotAllowedError" || name === "SecurityError"
+          ? "Inline can't use the microphone. Allow it in the browser's site settings."
+          : name === "NotFoundError"
+            ? "No microphone was found."
+            : "Couldn't start recording.",
+      )
+    }
+  }
+
+  cancel(): void {
+    this.recorder.cancel()
+  }
+
+  /** Stop and send. Resolves once the core has the send (or it was refused). */
+  async send(): Promise<boolean> {
+    const recording = await this.recorder.stop()
+    if (!recording) return false
+    return this.#send(recording)
+  }
+
+  async #send(recording: VoiceRecording): Promise<boolean> {
+    const { client, chatId } = this.#options
+    const attachmentId = newAttachmentId()
+    const duration = Math.max(1, Math.round(Math.min(recording.durationMs, MAX_VOICE_MS) / 1000))
+    const staged = await Promise.resolve(
+      client.intent({
+        kind: "attachFile",
+        attachmentId,
+        file: recording.blob,
+        fileName: recording.fileName,
+        mimeType: recording.mimeType,
+        as: "voice",
+        duration,
+        ...(recording.waveform.length > 0 ? { waveform: recording.waveform } : {}),
+      }),
+    ).catch(() => undefined)
+    if (!accepted(staged)) {
+      this.#error.set("Couldn't send the voice message.")
+      return false
+    }
+    const date = Math.floor(this.#options.now?.() ?? Date.now() / 1000)
+    const replyTo = this.#options.takeReply?.()
+    const [intent] = mediaSendIntents({
+      chatId,
+      date,
+      ...(replyTo ? { replyToMessageId: replyTo } : {}),
+      ...(this.#options.silent?.() ? { silent: true } : {}),
+      attachments: [{ attachmentId, clientKey: newClientKey() }],
+    })
+    if (!intent) return false
+    const info: AttachmentInfo = {
+      kind: "voice",
+      fileName: recording.fileName,
+      mimeType: recording.mimeType,
+      size: recording.blob.size,
+      duration,
+      ...(recording.waveform.length > 0 ? { waveform: recording.waveform } : {}),
+    }
+    const handle = client.intent(intent)
+    const row = optimisticMediaRow(intent, info, this.#options.userId, date, handle.tx)
+    client.store.addOverlay(handle.tx, [this.#options.placeRow ? this.#options.placeRow(row) : { row }])
+    const result = await Promise.resolve(handle).catch(() => undefined)
+    if (!accepted(result)) {
+      this.#error.set("Couldn't send the voice message.")
+      return false
+    }
+    return true
+  }
+
+  dispose(): void {
+    this.recorder.cancel()
+  }
+}

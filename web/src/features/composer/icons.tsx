@@ -77,3 +77,15 @@ export function SilentIcon(props: { size?: number }) {
     </svg>
   )
 }
+
+/** The Mac's `mic`: record a voice message. */
+export function MicIcon(props: { size?: number }) {
+  const size = props.size ?? 15
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <rect x="5.75" y="1.75" width="4.5" height="8" rx="2.25" />
+      <path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.25" />
+    </svg>
+  )
+}
+

@@ -66,6 +66,22 @@ export type ComposerModelOptions = Omit<ComposerOptions, "onAutocompleteKey" | "
   autocompleteChunk?: ComposerAutocompleteOptions["chunk"]
   /** "Send as Silent" for this composer (Mac compose menu); the host adds it to each send. */
   silent?: SilentToggle
+  /** Voice messages: the microphone where Send is while the composer is empty. */
+  voice?: VoiceControl
+}
+
+/** What the composer view needs of voice recording (`VoiceMessage` in `features/chat`). */
+export type VoiceControl = {
+  readonly supported: boolean
+  readonly recorder: {
+    readonly state: ReadSignal<"idle" | "starting" | "recording" | "stopping">
+    readonly elapsed: ReadSignal<number>
+    readonly level: ReadSignal<number>
+  }
+  readonly error: ReadSignal<string | null>
+  start(): Promise<void>
+  cancel(): void
+  send(): Promise<boolean>
 }
 
 /** Whether sends notify the recipients, as a toggle the send button's menu flips. */
@@ -81,6 +97,8 @@ export type SurfaceOptions = {
 export type ComposerModel = {
   /** "Send as Silent", when the host offers it. */
   readonly silent?: SilentToggle
+  /** Voice messages, when the host offers them and the browser records. */
+  readonly voice?: VoiceControl
   /** The composer package's controller: document, commands, send, reply, edit, drafts. */
   readonly composer: ComposerController
   readonly autocomplete: ComposerAutocomplete
@@ -143,6 +161,7 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     errorText: errorTextOption,
     autocompleteChunk,
     silent,
+    voice,
     ...rest
   } = options
   const platform = platformOption ?? detectPlatform()
@@ -326,6 +345,7 @@ const build = (options: ComposerModelOptions): ComposerModel => {
 
   return {
     ...(silent ? { silent } : {}),
+    ...(voice ? { voice } : {}),
     composer,
     autocomplete: list,
     platform,

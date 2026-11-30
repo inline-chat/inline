@@ -23,7 +23,7 @@ import { useId, type MouseEvent, type ReactNode } from "react"
 import { AttachButton, AttachmentStrip } from "./AttachmentStrip"
 import type { ComposerAttachments } from "./attachments"
 import { composerSize } from "./composer.stylex"
-import { PendingIcon, SendIcon, SilentIcon } from "./icons"
+import { MicIcon, PendingIcon, SendIcon, SilentIcon } from "./icons"
 import type { ComposerModel } from "./model"
 import { sendShortcut } from "./text"
 
@@ -85,7 +85,7 @@ export function ComposerView(props: ComposerViewProps) {
             <Placeholder model={model} text={placeholder} showHint={props.showSendHint ?? true} />
           </div>
           {props.trailing}
-          <SendButton model={model} />
+          <SendOrVoice model={model} />
         </div>
       </div>
       <ErrorLine model={model} id={errorId} />
@@ -125,6 +125,55 @@ function Placeholder(props: { model: ComposerModel; text: string; showHint: bool
 }
 
 const noSilent = { get: () => false, peek: () => false }
+const idleRecorder = { get: () => "idle" as const, peek: () => "idle" as const }
+
+/** Send, or the microphone while the composer is empty (Telegram and the Mac), or the recording's controls. */
+function SendOrVoice(props: { model: ComposerModel }) {
+  const { model } = props
+  const voice = model.voice
+  const state = useSignal(voice?.recorder.state ?? idleRecorder)
+  const empty = useSignal(model.empty)
+  const canSend = useSignal(model.composer.canSend)
+  const editing = useSignal(model.composer.editing) !== null
+  if (voice && state !== "idle") return <RecordingControls voice={voice} />
+  if (voice && empty && !canSend && !editing) {
+    return (
+      <IconButton
+        label="Record Voice Message"
+        icon={<MicIcon />}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => void voice.start()}
+        style={[styles.send, styles.mic]}
+      />
+    )
+  }
+  return <SendButton model={model} />
+}
+
+/** While recording: Cancel, the time with a level dot, and Send. */
+function RecordingControls(props: { voice: NonNullable<ComposerModel["voice"]> }) {
+  const { voice } = props
+  const elapsed = useSignal(voice.recorder.elapsed)
+  const level = useSignal(voice.recorder.level)
+  const seconds = Math.floor(elapsed / 1000)
+  const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
+  return (
+    <div role="group" aria-label="Recording a voice message" {...stylex.props(styles.recording)}>
+      <IconButton label="Cancel Recording" icon={<CloseIcon />} size="small" onClick={() => voice.cancel()} />
+      <span aria-hidden="true" {...stylex.props(styles.recordDot, dynamic.levelScale(0.8 + Math.min(level, 1) * 0.6))} />
+      <span role="timer" aria-live="off" {...stylex.props(styles.recordTime)}>
+        {time}
+      </span>
+      <IconButton
+        label="Send Voice Message"
+        icon={<SendIcon />}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => void voice.send()}
+        style={[styles.send, styles.sendReady]}
+      />
+    </div>
+  )
+}
 
 function SendButton(props: { model: ComposerModel }) {
   const { model } = props
@@ -220,11 +269,14 @@ function Banner(props: { model: ComposerModel }) {
 }
 
 /** Always rendered so screen readers announce a new error; empty and zero-height without one. */
+const noError = { get: () => null, peek: () => null }
+
 function ErrorLine(props: { model: ComposerModel; id: string }) {
   const text = useSignal(props.model.errorText)
+  const voiceError = useSignal(props.model.voice?.error ?? noError)
   return (
     <div id={props.id} role="alert" {...stylex.props(styles.error)}>
-      {text}
+      {text ?? voiceError}
     </div>
   )
 }
@@ -356,6 +408,20 @@ const styles = stylex.create({
     transitionProperty: "background-color, color",
     transitionDuration: motion.durationFast,
   },
+  mic: {
+    backgroundColor: { default: "transparent", ":hover": color.controlTrack },
+    color: color.secondaryLabel,
+  },
+  recording: { display: "flex", alignItems: "center", gap: space.sm, flexShrink: 0 },
+  recordDot: {
+    inlineSize: "8px",
+    blockSize: "8px",
+    borderRadius: radius.pill,
+    backgroundColor: color.destructive,
+    transitionProperty: "transform",
+    transitionDuration: "80ms",
+  },
+  recordTime: { fontVariantNumeric: "tabular-nums", fontSize: font.sizeCallout, color: color.secondaryLabel, minInlineSize: "2.5em" },
   sendReady: {
     backgroundColor: { default: color.accent, ":hover": color.accentHover, ":active": color.accentPressed },
     color: color.onAccent,
@@ -412,4 +478,8 @@ const styles = stylex.create({
     color: color.red,
     display: { default: "block", ":empty": "none" },
   },
+})
+
+const dynamic = stylex.create({
+  levelScale: (scale: number) => ({ transform: `scale(${scale})` }),
 })

@@ -18,7 +18,9 @@
 import { rowKey, type MessageRow, type UserRow } from "@inline/core-protocol"
 import { userShortName } from "@inline/chat-ui"
 import type { MessageID } from "@inline/ids"
+import { pageVoiceEnv } from "@inline/platform"
 import { signal, type Dispose, type ReadSignal } from "@inline/reactive"
+import { VoiceMessage, type VoiceMessageOptions } from "./voice-message"
 import type { PaneId } from "@inline/view"
 import { prepareOutgoingText } from "@inline/composer"
 import { receivedMessageKey, type ComposerSendRequest } from "@inline/view/features"
@@ -43,6 +45,12 @@ export type ChatComposerDeps = {
   readonly focusTimeline: () => void
   /** The send key preference (`preferences.sendKey`), followed live. Default Enter. */
   readonly sendKey?: ReadSignal<SendKey>
+  /** Voice messages: the client and viewer to send them as (`VoiceMessage`). Absent: no microphone button. */
+  readonly voice?: {
+    readonly client: VoiceMessageOptions["client"]
+    readonly userId: VoiceMessageOptions["userId"]
+    readonly placeRow?: VoiceMessageOptions["placeRow"]
+  }
   /** Reply and Edit from message actions reach this composer while its pane shows the chat (`MessageActions`). */
   readonly actions?: { registerComposer(chatId: OpenChat["chatId"], composer: ComposerModel): Dispose }
   /** The session's rows, for the reply and edit banners (`store.peekRow`). */
@@ -122,9 +130,28 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   const onAccepted = deps.onAccepted
   // "Send as Silent" for this chat while it is open (the Mac compose menu's option).
   const silent = signal(false)
+  // Voice messages where the browser can record a type the server takes.
+  const voiceEnv = deps.voice ? pageVoiceEnv() : undefined
+  // The voice send takes the composer's reply; the model is made just below.
+  let replyHolder: ComposerModel | undefined
+  const voice =
+    deps.voice && voiceEnv
+      ? new VoiceMessage({
+          ...deps.voice,
+          chatId: chat.chatId,
+          env: voiceEnv,
+          silent: () => silent.peek(),
+          takeReply: () => {
+            const reply = replyHolder?.composer.reply.peek()
+            if (reply) replyHolder?.composer.setReply(null)
+            return reply?.messageId
+          },
+        })
+      : undefined
   const model: ComposerModel = createComposerModel({
     ...withFiles,
     silent: { value: silent, set: (on) => silent.set(on) },
+    ...(voice?.supported ? { voice } : {}),
     send: async (request) => {
       // The message ends this user's typing at once (the Mac sends the stop with the message).
       if (request.kind === "send") reporter?.stopTyping()
@@ -133,7 +160,9 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
       return outcome
     },
   })
+  replyHolder = model
   const disposers: Dispose[] = [
+    ...(voice ? [() => voice.dispose()] : []),
     followDraft(chat, model.composer),
     deps.shell.registerComposer(deps.paneId, model),
     deps.unsaved.register(() => !model.empty.peek()),

@@ -215,6 +215,12 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         suggest: (trigger) => (trigger.kind === "command" ? commands.suggest(trigger) : listed(trigger)),
         onAccepted: (request) => void mentions.afterSend(request.entities),
         reporter: createComposeReporter({ chatId: chat.chatId, clock: browserClock(), client: session.client }),
+        // Voice messages; the row joins the window's end while it shows the latest messages.
+        voice: {
+          client: session.client,
+          userId: session.userId,
+          placeRow: (row) => (chat.model.window.peek().atLatest ? { row, appendTo: [chat.model.windowSub] } : { row }),
+        },
         ...(attachments && shell.attachments ? { attachments: { model: attachments, session: shell.attachments } } : {}),
       })
   }, [chat, surface, mentions, attachments, commands])
