@@ -4,7 +4,6 @@ import Foundation
 import InlineConfig
 import InlineProtocol
 import Logger
-import MultipartFormDataKit
 
 #if canImport(UIKit)
 import UIKit

@@ -73,15 +73,6 @@
       }
     },
     {
-      "identity" : "multipartformdatakit",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/Kuniwak/MultipartFormDataKit.git",
-      "state" : {
-        "revision" : "27bf281a9adfd742fa2fb3318c176dcc7a111599",
-        "version" : "1.0.1"
-      }
-    },
-    {
       "identity" : "nuke",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/kean/Nuke",
