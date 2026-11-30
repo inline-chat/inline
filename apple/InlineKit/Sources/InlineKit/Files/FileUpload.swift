@@ -800,6 +800,10 @@ public actor FileUploader {
       finishGate != nil && thumbnail != nil && DurableUploadCoordinator.shared.acceptsThumbnailAtFinish
         ? Task { try await Self.uploadThumbnail(thumbnail, uploadId: uploadId, finishGate: finishGate) }
         : nil
+    // It isn't a child task: any exit before the file's transfer finishes (the attachment removed
+    // while the video encodes, a failed encode) must cancel it, or it waits on the gate forever.
+    var thumbnailHandedOff = false
+    defer { if !thumbnailHandedOff { thumbnailAtFinish?.cancel() } }
     async let uploadedThumbnailFileUniqueID = Self.uploadThumbnail(
       thumbnailAtFinish == nil ? thumbnail : nil,
       uploadId: uploadId
@@ -1023,6 +1027,7 @@ public actor FileUploader {
       thumbnailAtFinish?.cancel()
       throw error
     }
+    thumbnailHandedOff = true
     try Task.checkCancellation()
     try ensureActiveUpload(uploadId: uploadId, token: token)
 
