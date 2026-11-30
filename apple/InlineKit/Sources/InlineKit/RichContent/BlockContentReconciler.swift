@@ -145,6 +145,9 @@ public enum BlockContentReconciler {
 
   fileprivate enum Identity: Hashable, Sendable {
     case disclosure(kind: Int, summary: String)
+    /// An agent's progress group ("Working…", "Ran 3 commands") retitles itself as it goes, so it
+    /// keeps its open state by place, as on iOS, not by its title.
+    case progress(path: BlockContentPath)
     case table(header: [String], alignments: [Int], isRTL: Bool)
     case album(firstPhotoID: Int64)
     case photo(Int64)
@@ -214,10 +217,12 @@ public enum BlockContentReconciler {
         let identity: Identity? = ids.count == images.count ? ids.first.map { .album(firstPhotoID: $0) } : nil
         return [Node(path: path, kind: .album, identity: identity, albumPhotoIDs: ids)] + images
       case let .disclosure(disclosure):
-        let identity = text(disclosure.summary, in: source).flatMap { summary -> Identity? in
-          guard !summary.isEmpty else { return nil }
-          return .disclosure(kind: disclosure.kind.rawValue, summary: summary)
-        }
+        let identity: Identity? = disclosure.kind == .progress
+          ? .progress(path: path)
+          : text(disclosure.summary, in: source).flatMap { summary -> Identity? in
+            guard !summary.isEmpty else { return nil }
+            return .disclosure(kind: disclosure.kind.rawValue, summary: summary)
+          }
         return [Node(path: path, kind: .disclosure, identity: identity)]
           + flatten(disclosure.children, source: source, parent: path)
       case .footer:
