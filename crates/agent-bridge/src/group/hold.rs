@@ -1101,13 +1101,24 @@ impl HoldMachine {
                 }
             }
             // A repeat explicit release: the one under way goes on, and the
-            // person hears that it is.
+            // person hears that it is. A Codex unsubscribe that failed (an RPC
+            // timeout) left nothing to wait for, so it is asked again; a second
+            // unsubscribe of a closing thread is harmless.
             (state @ S::Detaching { .. }, E::ReleaseRequested { request: explicit })
                 if explicit.cause.is_explicit() =>
             {
                 effects.push(HoldEffect::ReleaseStarted {
                     cause: explicit.cause,
                 });
+                if matches!(
+                    state,
+                    S::Detaching {
+                        phase: DetachPhase::AwaitingNativeClose,
+                        ..
+                    }
+                ) {
+                    effects.push(HoldEffect::Unsubscribe);
+                }
                 state
             }
             // The harness's own confirmation, or the process exiting.
@@ -1530,11 +1541,16 @@ mod tests {
                 HoldEffect::Unsubscribe
             ]
         );
+        // The repeat asks Codex again: a failed unsubscribe would otherwise
+        // leave the thread detaching with nothing to end it.
         assert_eq!(
             machine.handle(HoldEvent::ReleaseRequested { request }, 2_000),
-            [HoldEffect::ReleaseStarted {
-                cause: ReleaseCause::Command
-            }]
+            [
+                HoldEffect::ReleaseStarted {
+                    cause: ReleaseCause::Command
+                },
+                HoldEffect::Unsubscribe
+            ]
         );
         assert!(matches!(machine.state(), HoldState::Detaching { .. }));
         assert_eq!(
