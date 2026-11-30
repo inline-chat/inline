@@ -1,6 +1,6 @@
 import http from "node:http"
 import { once } from "node:events"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   buildOpenClawTelemetryEvent,
   instrumentOpenClawChannelPlugin,
@@ -136,5 +136,54 @@ describe("OpenClaw plugin error telemetry", () => {
     await expect(tool.execute()).rejects.toBe(failure)
     await expect(commandHandler!()).rejects.toBe(failure)
     await expect(hook!()).rejects.toBe(failure)
+  })
+})
+
+describe("OpenClaw error report dedup", () => {
+  const enabled = { INLINE_OPENCLAW_SENTRY_DSN: "http://fixture@127.0.0.1:1/123" }
+
+  async function freshReporter() {
+    vi.resetModules()
+    const fetch = vi.fn(async () => new Response("{}", { status: 200 }))
+    vi.stubGlobal("fetch", fetch)
+    const { reportOpenClawPluginError: report } = await import("./telemetry.js")
+    return { report, fetch }
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it("records nothing while telemetry is off", async () => {
+    const { report, fetch } = await freshReporter()
+    const error = new Error("same failure")
+
+    expect(report("gateway.start", error, { env: {} })).toBe(false)
+    expect(report("gateway.start", error, {
+      env: { ...enabled, INLINE_PLUGIN_TELEMETRY: "off" },
+    })).toBe(false)
+    expect(report("gateway.start", error, { env: { ...enabled, DO_NOT_TRACK: "1" } })).toBe(false)
+    expect(fetch).not.toHaveBeenCalled()
+
+    // Had the off calls recorded the key, this would be deduplicated.
+    expect(report("gateway.start", error, { env: enabled })).toBe(true)
+    expect(report("gateway.start", error, { env: enabled })).toBe(false)
+  })
+
+  it("tracks at most 256 distinct errors per window", async () => {
+    const { report } = await freshReporter()
+
+    for (let index = 0; index < 256; index += 1) {
+      expect(report("gateway.start", new Error(`failure ${index}`), { env: enabled })).toBe(true)
+    }
+    expect(report("gateway.start", new Error("failure 256"), { env: enabled })).toBe(false)
+    expect(report("gateway.start", new Error("failure 0"), { env: enabled })).toBe(false)
+
+    vi.useFakeTimers({ now: Date.now() + 5 * 60_000 })
+    try {
+      expect(report("gateway.start", new Error("failure 256"), { env: enabled })).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
