@@ -25,7 +25,7 @@ export async function getPeerPhotoHandler(input: GetPeerPhotoInput, context: Han
   }
 
   // Replaced, removed and unknown photos fail the same way; the client refetches the peer.
-  if (!await isCurrentPeerPhoto(userId, input.photoId)) throw RealtimeRpcError.BadRequest()
+  if (!await isCurrentPeerPhoto(userId, input.photoId, context.userId)) throw RealtimeRpcError.BadRequest()
   const [photo] = await getPhotosByIds([input.photoId])
   if (!photo) throw RealtimeRpcError.BadRequest()
   return { photo: encodePhoto({ photo }) }
