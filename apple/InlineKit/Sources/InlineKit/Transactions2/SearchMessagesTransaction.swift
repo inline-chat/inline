@@ -97,7 +97,11 @@ public struct SearchMessagesTransaction: Transaction2 {
       prepared.context.admissionToken = admission.1
       return prepared
     } catch HistoryPageAdmissionError.missingChat { throw .historyUnavailable }
-    catch { throw .invalid }
+    catch {
+      // Reported as "invalid" by failed(error:); say why here, or the cause is lost.
+      log.error("Failed to prepare a message search", error: error)
+      throw .invalid
+    }
   }
 
   public func input(from context: Context) -> InlineProtocol.RpcCall.OneOf_Input? {
@@ -131,6 +135,7 @@ public struct SearchMessagesTransaction: Transaction2 {
 
   public func apply(_ result: RpcResult.OneOf_Result?) async throws(TransactionExecutionError) {
     guard case let .searchMessages(response) = result else {
+      log.error("Message search got a result of another kind")
       throw TransactionExecutionError.invalid
     }
 
