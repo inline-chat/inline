@@ -125,9 +125,7 @@ struct HomeView: View {
       db: database,
       scope: homeSearchScope,
       limits: InlineSearchLimits(
-        // The results list keeps only name matches, so take enough engine
-        // hits that a space-name or preview match can't crowd them out.
-        chatLimit: 200,
+        chatLimit: 24,
         messageBatchSize: 20,
         globalUserLimit: 20,
         globalDebounceNanoseconds: 220_000_000
