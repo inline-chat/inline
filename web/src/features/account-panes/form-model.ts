@@ -8,7 +8,7 @@
  * else stateful.
  */
 
-import type { ChatRow, DeviceSession, Intent, MemberRow, RowKey, SpaceRow, UserRow } from "@inline/core-protocol"
+import type { ChatRow, DeviceSession, Intent, MemberRow, RowKey, SpaceRow, UserGroupRow, UserRow } from "@inline/core-protocol"
 import { rowKey } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { computed, effect, signal, untracked, type ReadSignal } from "@inline/reactive"
@@ -179,6 +179,51 @@ export class ThreadPlacement {
     this.#unsubscribe()
     this.#members?.stop()
     this.spaces.dispose()
+    this.form.dispose()
+  }
+}
+
+/** A space's user groups (Mac User Groups settings): listed, created, edited and deleted by admins. */
+export class SpaceGroups {
+  readonly form: ActionForm
+  readonly groups: ReadSignal<readonly UserGroupRow[]>
+  readonly #unsubscribe: () => void
+
+  constructor(
+    session: AccountSession,
+    readonly spaceId: SpaceID,
+  ) {
+    this.form = new ActionForm(session)
+    const handle = session.client.subscribe({ kind: "userGroups", spaceId })
+    this.#unsubscribe = () => handle.unsubscribe()
+    const store = session.client.store
+    this.groups = computed(() =>
+      handle.list.get().flatMap((key: RowKey) => {
+        const row = store.rowByKey(key).get() as UserGroupRow | undefined
+        return row?.kind === "userGroup" ? [row] : []
+      }),
+    )
+  }
+
+  /** Create (no `groupId`) or update a group. Resolves true when the server took it. */
+  async save(groupId: string | undefined, name: string, userIds: readonly UserID[]): Promise<boolean> {
+    const trimmed = name.trim()
+    if (!trimmed) {
+      this.form.fail("Give the group a name.")
+      return false
+    }
+    const outcome = groupId
+      ? await this.form.run({ kind: "updateUserGroup", groupId, name: trimmed, userIds: [...userIds] }, "save the group")
+      : await this.form.run({ kind: "createUserGroup", spaceId: this.spaceId, name: trimmed, userIds: [...userIds] }, "create the group")
+    return outcome !== undefined
+  }
+
+  async remove(groupId: string): Promise<boolean> {
+    return (await this.form.run({ kind: "deleteUserGroup", groupId }, "delete the group")) !== undefined
+  }
+
+  dispose(): void {
+    this.#unsubscribe()
     this.form.dispose()
   }
 }

@@ -22,6 +22,7 @@ import {
 import type { BotCommandInfo, DeviceSession, Intent, IntentResult, TxId } from "@inline/core-protocol"
 import {
   chatId as toChatId,
+  inlineId,
   messageId as toMessageId,
   protocolId,
   spaceId as toSpaceId,
@@ -48,6 +49,7 @@ import { pinMessage } from "../realtime/transactions/pin-message"
 import { updateDialogOpen } from "../realtime/transactions/update-dialog-open"
 import { Mutation, Query } from "../realtime/transactions/transaction"
 import { applyUpdates } from "../realtime/updates"
+import { putUserGroup } from "../realtime/updates/membership"
 import { dialogForChat, inputPeerForChat } from "./peers"
 
 export type AccountActionIntent = Extract<
@@ -79,6 +81,9 @@ export type AccountActionIntent = Extract<
       | "setChatVisibility"
       | "moveThread"
       | "deleteSpace"
+      | "createUserGroup"
+      | "updateUserGroup"
+      | "deleteUserGroup"
   }
 >
 
@@ -108,6 +113,9 @@ export const ACCOUNT_ACTION_INTENTS = new Set<Intent["kind"]>([
   "setChatVisibility",
   "moveThread",
   "deleteSpace",
+  "createUserGroup",
+  "updateUserGroup",
+  "deleteUserGroup",
 ])
 
 export type AccountActionsAccount = {
@@ -310,6 +318,20 @@ const valid = (intent: AccountActionIntent): boolean => {
       return isPositiveId(intent.spaceId) && isPositiveId(intent.userId)
     case "deleteSpace":
       return isPositiveId(intent.spaceId)
+    case "createUserGroup":
+    case "updateUserGroup":
+      return (
+        (intent.kind === "createUserGroup" ? isPositiveId(intent.spaceId) : isPositiveId(intent.groupId)) &&
+        typeof intent.name === "string" &&
+        intent.name.trim().length > 0 &&
+        intent.name.length <= 100 &&
+        optionalText(intent.description, 500) &&
+        Array.isArray(intent.userIds) &&
+        intent.userIds.length <= 1000 &&
+        intent.userIds.every(isPositiveId)
+      )
+    case "deleteUserGroup":
+      return isPositiveId(intent.groupId)
     case "setChatVisibility":
       return (
         isPositiveId(intent.chatId) &&
@@ -746,6 +768,66 @@ const perform = async (
       )
       // The thread's dialog moves with it; the catalog brings the dialog's new space.
       account.refreshCatalog?.()
+      return confirmed()
+    }
+
+    case "createUserGroup": {
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.CREATE_USER_GROUP,
+          {
+            oneofKind: "createUserGroup",
+            createUserGroup: {
+              spaceId: protocolId(intent.spaceId),
+              name: intent.name.trim(),
+              ...(intent.description?.trim() ? { description: intent.description.trim() } : {}),
+              userIds: intent.userIds.map((userId) => protocolId(userId)),
+            },
+          },
+          (result, writer) => {
+            if (result?.oneofKind !== "createUserGroup") return
+            for (const user of result.createUserGroup.users) upsertUser(writer, user)
+            if (result.createUserGroup.group) putUserGroup(writer, result.createUserGroup.group)
+          },
+        ),
+      )
+      return confirmed()
+    }
+
+    case "updateUserGroup": {
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.UPDATE_USER_GROUP,
+          {
+            oneofKind: "updateUserGroup",
+            updateUserGroup: {
+              groupId: protocolId(inlineId(intent.groupId)),
+              name: intent.name.trim(),
+              ...(intent.description?.trim() ? { description: intent.description.trim() } : {}),
+              userIds: intent.userIds.map((userId) => protocolId(userId)),
+            },
+          },
+          (result, writer) => {
+            if (result?.oneofKind !== "updateUserGroup") return
+            for (const user of result.updateUserGroup.users) upsertUser(writer, user)
+            if (result.updateUserGroup.group) putUserGroup(writer, result.updateUserGroup.group)
+          },
+        ),
+      )
+      return confirmed()
+    }
+
+    case "deleteUserGroup": {
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.DELETE_USER_GROUP,
+          { oneofKind: "deleteUserGroup", deleteUserGroup: { groupId: protocolId(inlineId(intent.groupId)) } },
+          (_result, writer) => {
+            const ref = writer.ref(DbObjectKind.UserGroup, inlineId(intent.groupId))
+            if (writer.get(ref)) writer.delete(ref)
+          },
+        ),
+      )
       return confirmed()
     }
 

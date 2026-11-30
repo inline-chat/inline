@@ -648,6 +648,11 @@ export type Intent =
   | { kind: "inviteToSpace"; spaceId: SpaceID; email?: string; userId?: UserID; role?: "member" | "admin" }
   /** Leave a space. */
   | { kind: "leaveSpace"; spaceId: SpaceID }
+  /** A named group of a space's people to mention or add at once (Mac User Groups). Admins. Online. */
+  | { kind: "createUserGroup"; spaceId: SpaceID; name: string; description?: string; userIds: UserID[] }
+  /** Rename a group and set its people. Online. */
+  | { kind: "updateUserGroup"; groupId: string; name: string; description?: string; userIds: UserID[] }
+  | { kind: "deleteUserGroup"; groupId: string }
   /** Delete a space with its threads, for everyone (its owner). Removes it from this device. Online. */
   | { kind: "deleteSpace"; spaceId: SpaceID }
   /** A space member's role (Mac Member Management): admin, member, or guest (a member without the space's public threads). Admins and the owner. Online. */

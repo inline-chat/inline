@@ -6,7 +6,7 @@
  */
 
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
-import { rowKey, type ChatRow, type MemberRow } from "@inline/core-protocol"
+import { rowKey, type ChatRow, type MemberRow, type UserRow } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { useModel, useSignal } from "@inline/reactive/react"
 import { pickFiles, type PickFilesDocument } from "@inline/platform"
@@ -21,7 +21,7 @@ import * as stylex from "@stylexjs/stylex"
 import { useState, type FormEvent, type ReactNode } from "react"
 import { AddPeopleBody, createAddPeople } from "../chat-info"
 import { signal } from "@inline/reactive"
-import { ActionForm, DeviceList, inviteTokenFrom, SpaceInvites, SpacesList, ThreadPlacement, UserProfile } from "./form-model"
+import { ActionForm, DeviceList, inviteTokenFrom, SpaceGroups, SpaceInvites, SpacesList, ThreadPlacement, UserProfile } from "./form-model"
 
 type Common = {
   readonly session: AccountSession
@@ -463,6 +463,7 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
           ) : null}
         </section>
       ) : null}
+      {members.length > 0 ? <GroupsSection session={props.session} spaceId={props.spaceId} members={members} canManage={canManage} /> : null}
       {members.length > 0 ? (
         <div {...stylex.props(styles.form, styles.secondaryForm)}>
           <ErrorText form={model.leaveForm} />
@@ -743,6 +744,119 @@ function ThreadPlacementForm(props: Common & { chatId: ChatID }) {
       )}
       <ErrorText form={model.form} />
     </form>
+  )
+}
+
+type SpaceMemberEntry = { member: MemberRow; user: UserRow | undefined }
+
+/** The space's user groups: everyone sees them; admins and the owner create, edit and delete them. */
+function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly SpaceMemberEntry[]; canManage: boolean }) {
+  const model = useModel(() => new SpaceGroups(props.session, props.spaceId), [props.session, props.spaceId])
+  const groups = useSignal(model.groups)
+  const busy = useSignal(model.form.busy)
+  // View-local: the group being edited ("new" for a new one), and a delete waiting for its second click.
+  const [editing, setEditing] = useState<string | undefined>(undefined)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  if (groups.length === 0 && !props.canManage) return null
+  const group = editing && editing !== "new" ? groups.find((row) => row.id === editing) : undefined
+  if (editing && props.canManage) {
+    return (
+      <form
+        key={editing}
+        onSubmit={(event) => {
+          event.preventDefault()
+          const data = new FormData(event.currentTarget)
+          const name = String(data.get("name") ?? "")
+          const userIds = data.getAll("member").map(String) as UserID[]
+          void model.save(group?.id, name, userIds).then((saved) => {
+            if (saved) setEditing(undefined)
+          })
+        }}
+        {...stylex.props(styles.form, styles.secondaryForm)}
+      >
+        <h2 {...stylex.props(styles.subtitle)}>{group ? "Edit Group" : "New Group"}</h2>
+        <TextField label="Name" name="name" defaultValue={group?.name ?? ""} maxLength={100} autoComplete="off" disabled={busy} />
+        <ul {...stylex.props(styles.memberList)}>
+          {props.members.map(({ member, user }) => {
+            const name = user ? userDisplayName(user) : "Member"
+            return (
+              <li key={member.id}>
+                <label {...stylex.props(styles.memberRow)}>
+                  <input type="checkbox" name="member" value={member.userId} defaultChecked={group?.userIds.includes(member.userId) ?? false} />
+                  <Avatar name={name} seed={user ? userAvatarSeed(user) : member.userId} src={user?.photoUrl} size="small" />
+                  <span dir="auto" {...stylex.props(styles.memberName)}>
+                    {name}
+                  </span>
+                </label>
+              </li>
+            )
+          })}
+        </ul>
+        <ErrorText form={model.form} />
+        <div {...stylex.props(styles.actions, styles.start)}>
+          <Button type="submit" variant="primary" disabled={busy}>
+            {busy ? "Saving…" : group ? "Save" : "Create Group"}
+          </Button>
+          <Button
+            onClick={() => {
+              setConfirmDelete(false)
+              setEditing(undefined)
+            }}
+            disabled={busy}
+          >
+            Cancel
+          </Button>
+          {group ? (
+            <Button
+              variant="destructive"
+              disabled={busy}
+              onClick={() => {
+                if (!confirmDelete) {
+                  setConfirmDelete(true)
+                  return
+                }
+                setConfirmDelete(false)
+                void model.remove(group.id).then((removed) => {
+                  if (removed) setEditing(undefined)
+                })
+              }}
+            >
+              {confirmDelete ? "Delete for Everyone" : "Delete Group…"}
+            </Button>
+          ) : null}
+        </div>
+      </form>
+    )
+  }
+  return (
+    <section {...stylex.props(styles.form, styles.secondaryForm)}>
+      <h2 {...stylex.props(styles.subtitle)}>Groups ({groups.length})</h2>
+      <p {...stylex.props(styles.description)}>Mention a group to reach everyone in it, or add it to a thread.</p>
+      <ul {...stylex.props(styles.memberList)}>
+        {groups.map((row) => (
+          <li key={row.id} {...stylex.props(styles.memberItem)}>
+            <span {...stylex.props(styles.memberRow)}>
+              <span dir="auto" {...stylex.props(styles.memberName)}>
+                @{row.name}
+              </span>
+              <span {...stylex.props(styles.description)}>
+                {row.memberCount === 1 ? "1 person" : `${row.memberCount} people`}
+              </span>
+            </span>
+            {props.canManage ? (
+              <Button size="small" onClick={() => setEditing(row.id)}>
+                Edit
+              </Button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {props.canManage ? (
+        <div {...stylex.props(styles.actions, styles.start)}>
+          <Button onClick={() => setEditing("new")}>New Group…</Button>
+        </div>
+      ) : null}
+    </section>
   )
 }
 
