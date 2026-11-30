@@ -340,7 +340,7 @@ sys.path.insert(0, "plugin")
 
 import inline.adapter as inline_adapter_module
 from inline.adapter import InlineAdapter, _apply_yaml_config, _env_enablement, _inline_menu_commands, _inline_skill_catalog, _inline_version_text, _install_inline_display_defaults, _normalize_inline_plugin_command_text, _parse_inline_target_ref, _resolve_inline_targeted_command, _standalone_send, _target_from_chat_id, _validate_inline_target_ref
-from inline.adapter import register, validate_config, _normalize_inline_command_args_hint
+from inline.adapter import register, validate_config, _normalize_inline_command_args_hint, _normalize_inline_command_description
 from inline import cli as inline_cli
 from inline import tools as inline_tools
 from inline.message_actions import (
@@ -7638,6 +7638,10 @@ assert _normalize_inline_command_args_hint("<" + "a" * 62 + ">") == "<" + "a" * 
 # 32 emoji are 64 UTF-16 units, as the server counts; 33 are over.
 assert _normalize_inline_command_args_hint("😀" * 32) == "😀" * 32
 assert _normalize_inline_command_args_hint("😀" * 33) == "[options]"
+# Descriptions are cut at the server's 256 UTF-16 units, between emoji.
+assert _normalize_inline_command_description("😀" * 200) == "😀" * 128
+assert _normalize_inline_command_description("a" + "😀" * 200) == "a" + "😀" * 127
+assert _normalize_inline_command_description("plain") == "plain"
 
 print("adapter python smoke ok")
 `
