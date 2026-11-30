@@ -184,16 +184,35 @@ export class InlineBotClient implements BotClientMethodSurface {
   private async fetchResponse<T>(url: URL, init: RequestInit): Promise<InlineBotClientResponse<T>> {
     const res = await this.fetchImpl(url, init)
     const contentType = res.headers.get("content-type") ?? ""
-    const data =
-      contentType.includes("application/json") ? ((await res.json()) as T) : ((await res.text()) as unknown as T)
+    const text = await res.text()
+    let data: unknown = text
+    if (contentType.includes("application/json")) {
+      // A body labelled JSON that does not parse (a truncated or proxy body) stays text, so
+      // method() reports it as a non-envelope error instead of throwing a raw SyntaxError.
+      try {
+        data = JSON.parse(text)
+      } catch {}
+    }
 
-    return { status: res.status, headers: res.headers, data }
+    return { status: res.status, headers: res.headers, data: data as T }
+  }
+
+  // Resolves a request path against the base URL and refuses a path that lands on another
+  // origin (`//host/x`, `/\host/x`) or carries credentials, so the bot token is only ever sent
+  // to the configured API. A path is always rooted, so `https://other/x` stays on the API host.
+  private resolveUrl(path: string): URL {
+    const base = new URL(this.baseUrl + "/")
+    const normalizedPath = path.startsWith("/") ? path : `/${path}`
+    const url = new URL(normalizedPath, base)
+    if (url.origin !== base.origin || url.username !== "" || url.password !== "") {
+      throw new TypeError(`InlineBotClient refuses to send its token outside ${base.origin}: ${JSON.stringify(path)}`)
+    }
+    return url
   }
 
   // Low-level escape hatch with auth attached.
   async requestRaw<T = unknown>(path: string, options?: InlineBotClientRequestOptions): Promise<InlineBotClientResponse<T>> {
-    const normalizedPath = path.startsWith("/") ? path : `/${path}`
-    const url = new URL(normalizedPath, this.baseUrl + "/")
+    const url = this.resolveUrl(path)
     const method = options?.method ?? "POST"
     const headers = new Headers(options?.headers)
     this.applyAuth(headers)
@@ -233,7 +252,7 @@ export class InlineBotClient implements BotClientMethodSurface {
     if (transport === "multipart") {
       const headers = new Headers(options?.headers)
       this.applyAuth(headers)
-      return this.fetchResponse<BotApiEnvelope<T>>(new URL(methodPath, this.baseUrl + "/"), {
+      return this.fetchResponse<BotApiEnvelope<T>>(this.resolveUrl(methodPath), {
         method: "POST",
         headers,
         body: makeUploadFileForm(params as UploadFileParams),

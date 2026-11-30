@@ -326,6 +326,58 @@ describe("InlineBotClient", () => {
     expect(await emptyClient.getMe()).toEqual({ ok: false, error_code: 503, description: "HTTP 503" })
   })
 
+  it("maps a JSON-labelled body that does not parse to a typed error", async () => {
+    const client = new InlineBotClient({
+      token: "t",
+      fetch: (async () =>
+        new Response("<html>bad gateway</html>", {
+          status: 502,
+          headers: { "content-type": "application/json" },
+        })) as any,
+    })
+
+    expect(await client.getMe()).toEqual({ ok: false, error_code: 502, description: "<html>bad gateway</html>" })
+    const raw = await client.requestRaw<string>("/custom/path")
+    expect(raw.data).toBe("<html>bad gateway</html>")
+  })
+
+  it("never sends the token to another origin or a credentialed URL", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { headers: { "content-type": "application/json" } }))
+    const client = new InlineBotClient({ token: "secret", fetch: fetchMock as any })
+
+    for (const path of [
+      "//evil.example/x",
+      "/\\evil.example/x",
+      "\\\\evil.example/x",
+      "//user:pass@api.inline.chat/x",
+      "//user@api.inline.chat/x",
+    ]) {
+      await expect(client.requestRaw(path, { method: "GET" })).rejects.toThrow(TypeError)
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    const prefixed = new InlineBotClient({ token: "secret", baseUrl: "https://example.test/", fetch: fetchMock as any })
+    await expect(prefixed.requestRaw("//evil.example/x")).rejects.toThrow("https://example.test")
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    await prefixed.requestRaw("/custom/path", { method: "GET" })
+    await prefixed.requestRaw("custom/other", { method: "GET" })
+    await client.getMe()
+    // Paths are always rooted at the API: a full URL or a token with a colon stays on its host.
+    await client.requestRaw("https://other.example/x", { method: "GET" })
+    await client.requestRaw("bot1:abc/getMe", { method: "GET" })
+    expect(fetchMock.mock.calls.map((call: any[]) => String(call[0]))).toEqual([
+      "https://example.test/custom/path",
+      "https://example.test/custom/other",
+      "https://api.inline.chat/bot/getMe",
+      "https://api.inline.chat/https://other.example/x",
+      "https://api.inline.chat/bot1:abc/getMe",
+    ])
+    for (const call of fetchMock.mock.calls as any[][]) {
+      expect(new Headers(call[1]?.headers).get("authorization")).toBe("Bearer secret")
+    }
+  })
+
   it("uses GET for getMyCommands", async () => {
     let seenUrl = ""
     let seenMethod = ""
