@@ -20,6 +20,7 @@ import { userShortName } from "@inline/chat-ui"
 import type { MessageID } from "@inline/ids"
 import type { Dispose, ReadSignal } from "@inline/reactive"
 import type { PaneId } from "@inline/view"
+import { prepareOutgoingText } from "@inline/composer"
 import { receivedMessageKey, type ComposerSendRequest } from "@inline/view/features"
 import type { SuggestFn } from "../composer/autocomplete"
 import { createComposerModel, type ComposerModel, type ComposerModelOptions, type MessagePreview } from "../composer/model"
@@ -101,7 +102,11 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
     return true
   }
   const base: ComposerModelOptions = {
-    send: (request) => chat.send(request),
+    // Typed Markdown and plain links become entities on the way out (Mac `ProcessEntities`).
+    send: (request) => {
+      const outgoing = prepareOutgoingText(request.text, request.entities)
+      return chat.send({ ...request, text: outgoing.text, entities: outgoing.entities })
+    },
     saveDraft: (text, entities, revision) => chat.saveDraft(text, entities, revision),
     safeUrl: deps.safeUrl,
     ...(initial ? { initial } : {}),

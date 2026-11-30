@@ -1,0 +1,145 @@
+/**
+ * What a message's text becomes when it is sent, after the Mac app
+ * (`InlineUI/TextProcessing/ProcessEntities.swift`, `fromAttributedString`
+ * with `parseMarkdown`, and `LinkDetector`): typed Markdown turns into
+ * entities with its markers removed, and links and email addresses in plain
+ * text get entities of their own.
+ *
+ * Order, as on the Mac: fenced code, inline code, links `[text](url)`, bold
+ * `**x**`, italic `_x_`, strikethrough `~~x~~`; then URLs and email
+ * addresses. Code shields its contents from everything after it, and no
+ * marker inside a mention or a link the composer already made is touched.
+ *
+ * Framework-free and pure. Offsets are UTF-16 code units, like `Entity`.
+ */
+
+import type { Entity } from "@inline/core-protocol"
+
+export type OutgoingText = { text: string; entities: Entity[] }
+
+/** Entities whose text no Markdown may change. */
+const SHIELDS = new Set<Entity["type"]>(["code", "pre", "mention", "url", "textUrl", "email", "thread", "threadTitle", "math", "usernameMention", "groupMention"])
+
+const end = (entity: Entity) => entity.offset + entity.length
+
+const overlaps = (start: number, stop: number, entity: Entity) => start < end(entity) && entity.offset < stop
+
+/** Where a position lands after `length` code units at `at` are removed. */
+const shiftPosition = (position: number, at: number, length: number) =>
+  position <= at ? position : position >= at + length ? position - length : at
+
+const removeRange = (state: OutgoingText, at: number, length: number): OutgoingText => ({
+  text: state.text.slice(0, at) + state.text.slice(at + length),
+  entities: state.entities
+    .map((entity) => {
+      const start = shiftPosition(entity.offset, at, length)
+      const stop = shiftPosition(end(entity), at, length)
+      return { ...entity, offset: start, length: stop - start }
+    })
+    .filter((entity) => entity.length > 0),
+})
+
+type Rule = {
+  /** Global, sticky-free pattern; group 1 is the visible text unless `visible` says otherwise. */
+  readonly pattern: RegExp
+  readonly open: (match: RegExpExecArray) => number
+  readonly close: (match: RegExpExecArray) => number
+  readonly entity: (match: RegExpExecArray) => Omit<Entity, "offset" | "length">
+  /** May the match sit inside a style entity (bold inside a link text)? Shields always block. */
+  readonly inside?: boolean
+}
+
+/** Apply one rule left to right until no unshielded match is left. */
+const applyRule = (input: OutgoingText, rule: Rule): OutgoingText => {
+  let state = input
+  let from = 0
+  for (let guard = 0; guard < 1_000; guard++) {
+    rule.pattern.lastIndex = from
+    const match = rule.pattern.exec(state.text)
+    if (!match) break
+    const start = match.index
+    const stop = start + match[0].length
+    if (state.entities.some((entity) => SHIELDS.has(entity.type) && overlaps(start, stop, entity))) {
+      from = start + 1
+      continue
+    }
+    const open = rule.open(match)
+    const close = rule.close(match)
+    const visible = match[0].length - open - close
+    if (visible <= 0) {
+      from = start + 1
+      continue
+    }
+    // Close marker first, so the open marker's position still holds.
+    state = removeRange(state, stop - close, close)
+    state = removeRange(state, start, open)
+    state = { text: state.text, entities: [...state.entities, { ...rule.entity(match), offset: start, length: visible }] }
+    from = start + visible
+  }
+  return state
+}
+
+const fence = (match: RegExpExecArray) => 3 + (match[1]?.length ?? 0) + (match[2]?.length ?? 0)
+
+const RULES: readonly Rule[] = [
+  // ```lang\ncode``` (the language line is optional)
+  {
+    pattern: /```([A-Za-z0-9_+-]*)(\n?)([\s\S]+?)```/g,
+    open: fence,
+    close: () => 3,
+    entity: (match) => ({ type: "pre", ...(match[1] ? { language: match[1] } : {}) }),
+  },
+  { pattern: /`([^`\n]+)`/g, open: () => 1, close: () => 1, entity: () => ({ type: "code" }) },
+  {
+    pattern: /\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g,
+    open: () => 1,
+    close: (match) => (match[2]?.length ?? 0) + 3,
+    entity: (match) => ({ type: "textUrl", url: match[2] ?? "" }),
+  },
+  { pattern: /\*\*(?=\S)([^\n]+?)(?<=\S)\*\*/g, open: () => 2, close: () => 2, entity: () => ({ type: "bold" }) },
+  { pattern: /(?<![\p{L}\p{N}_])_(?=\S)([^_\n]+?)(?<=\S)_(?![\p{L}\p{N}_])/gu, open: () => 1, close: () => 1, entity: () => ({ type: "italic" }) },
+  { pattern: /~~(?=\S)([^~\n]+?)(?<=\S)~~/g, open: () => 2, close: () => 2, entity: () => ({ type: "strikethrough" }) },
+]
+
+/** Bare domains are linked only on these endings (the Mac keeps a whitelist too). */
+const TLDS = "com|org|net|io|ai|chat|dev|app|co|me|so|xyz|gg|tv|fm|sh|im|us|uk|de|fr|ca|edu|gov|info|biz|ly|to|page|site|link|cloud|tech|design"
+
+const URL_PATTERN = new RegExp(
+  `(?<![\\w@/.-])(?:(?:https?|ftp):\\/\\/[^\\s<>"'\\[\\]{}]+|(?:www\\.)?[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.(?:${TLDS})\\b(?:\\/[^\\s<>"'\\[\\]{}]*)?)`,
+  "gi",
+)
+const EMAIL_PATTERN = /(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-])/g
+/** Punctuation that ends a sentence, not a link. */
+const TRAILING = /[.,;:!?)\]}'"]+$/
+
+const detect = (state: OutgoingText, pattern: RegExp, type: "url" | "email"): OutgoingText => {
+  const found: Entity[] = []
+  pattern.lastIndex = 0
+  for (let match = pattern.exec(state.text); match; match = pattern.exec(state.text)) {
+    const value = match[0].replace(TRAILING, "")
+    const start = match.index
+    const stop = start + value.length
+    if (value.length === 0) continue
+    // Inside a word (`a.b.com@x`) or under an entity that is not a style: leave it.
+    const taken = [...state.entities, ...found].some(
+      (entity) => entity.type !== "bold" && entity.type !== "italic" && entity.type !== "underline" && entity.type !== "strikethrough" && entity.type !== "highlight" && overlaps(start, stop, entity),
+    )
+    if (!taken) found.push({ type, offset: start, length: value.length })
+  }
+  return { text: state.text, entities: [...state.entities, ...found] }
+}
+
+/**
+ * The text and entities to send for what the composer holds. Text that is
+ * all whitespace after the markers are removed is returned as it was, so a
+ * message is never emptied by its formatting.
+ */
+export const prepareOutgoingText = (text: string, entities: readonly Entity[] = []): OutgoingText => {
+  let state: OutgoingText = { text, entities: entities.map((entity) => ({ ...entity })) }
+  for (const rule of RULES) state = applyRule(state, rule)
+  if (state.text.trim().length === 0) return { text, entities: [...entities] }
+  state = detect(state, EMAIL_PATTERN, "email")
+  state = detect(state, URL_PATTERN, "url")
+  state.entities.sort((a, b) => a.offset - b.offset || b.length - a.length)
+  return state
+}
