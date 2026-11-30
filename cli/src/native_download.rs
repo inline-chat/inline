@@ -271,6 +271,7 @@ pub(crate) async fn download_message_document(
                 chat_id: message.chat_id,
                 message_id: message.id,
             }),
+            peer_photo: None,
         },
         document.size as u64,
         output,
@@ -465,6 +466,7 @@ mod tests {
                 chat_id: 12,
                 message_id: 34,
             }),
+            peer_photo: None,
         }
     }
 
