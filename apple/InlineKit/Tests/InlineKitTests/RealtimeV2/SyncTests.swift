@@ -624,6 +624,52 @@ final class SyncTests {
     await sync.prepareForTermination()
   }
 
+  @Test("a live hint waits out a rate-limited retry instead of fetching at once")
+  func liveHintWaitsForRateLimitedRetry() async {
+    let storage = InMemorySyncStorage()
+    let client = FakeProtocolClient(
+      responses: [],
+      methodResponses: [
+        .getUpdates: [makeGetUpdatesResult(
+          seq: 2, date: 120, updates: [], final: true, resultType: .slice,
+          skippedSequences: makeIrrelevantSkippedSequences(after: 0, through: 2)
+        )],
+      ],
+      methodErrors: [.getUpdates: [ProtocolSessionError.rpcError(
+        errorCode: .rateLimit,
+        message: "rate limit",
+        code: 429
+      )]]
+    )
+    let sync = Sync(applyUpdates: RecordingApplyUpdates(), syncStorage: storage, client: client, config: .default)
+    let retryGate = AsyncStream<Void>.makeStream()
+    defer { retryGate.continuation.finish() }
+    let actor = BucketActor(
+      key: .user, seq: 0, date: 0, client: client, sync: sync,
+      fetchLimiter: FetchLimiter(limit: 1), accountMutationToken: nil,
+      sleepBeforeRetry: { _ in
+        // The rate-limit delay lasts until the test releases it.
+        for await _ in retryGate.stream { return }
+        try Task.checkCancellation()
+      }
+    )
+
+    _ = await actor.noteHasNewUpdates(upToSeq: 1)
+    await actor.fetchNewUpdates()
+    #expect(await client.getCalledMethods().filter { $0 == .getUpdates }.count == 1)
+
+    // More updates arrive while the retry waits: no request until the delay ends.
+    _ = await actor.noteHasNewUpdates(upToSeq: 2)
+    await actor.fetchNewUpdates()
+    #expect(await client.getCalledMethods().filter { $0 == .getUpdates }.count == 1)
+
+    retryGate.continuation.yield()
+    #expect(await waitForCondition {
+      await client.getCalledMethods().filter { $0 == .getUpdates }.count == 2
+    })
+    await sync.prepareForTermination()
+  }
+
   @Test("latest demand captures one fixed target across pages")
   func latestDemandCapturesFixedTarget() async {
     let storage = InMemorySyncStorage()
