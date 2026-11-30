@@ -205,9 +205,11 @@ public enum PerformanceTrace {
     ],
     "placeholder_reason": ["no_device_key", "encryption_failed", "too_large", "generic_alert", "unknown"],
     "withheld_reason": ["missingRecipient", "missingFence", "fenceUnavailable", "signedOut", "otherAccount"],
-    // `superseded`, `expired` and `published`/`redacted` can all follow one received request.
+    // Each request ends once: `published`/`redacted`, with why it finished in `finish_reason`.
+    // `superseded` and `expired` ends come from extension builds that recorded them separately.
     "delivery_stage": ["received"],
     "delivery_end": ["expired", "superseded", "published", "redacted"],
+    "finish_reason": ["completed", "superseded", "expired"],
     "registration_outcome": ["key_unavailable"],
   ]
   private static let connectionReasonValues: Set<String> = [
