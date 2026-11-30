@@ -22,11 +22,13 @@ async function resolveAccessibleChat(peer: InputPeer | undefined, handlerContext
   })
 }
 
+// Message ids are Postgres integers; a larger id would fail the query instead of the request.
+const MAX_MESSAGE_ID = 2_147_483_647n
+
 function messageId(value: bigint | undefined): number | undefined {
   if (value === undefined) return undefined
-  const id = Number(value)
-  if (!Number.isSafeInteger(id) || id < 0) throw RealtimeRpcError.BadRequest()
-  return id
+  if (value < 0n || value > MAX_MESSAGE_ID) throw RealtimeRpcError.BadRequest()
+  return Number(value)
 }
 
 export const getUnreadActivity = async (
