@@ -178,6 +178,30 @@ export function InvitePane(props: Common & { token: string }) {
 }
 
 // ---------------------------------------------------------------------------
+// A public space (`/s/<handle>`)
+
+export function JoinPublicSpacePane(props: Common & { handle: string }) {
+  const form = useModel(() => new ActionForm(props.session), [props.session])
+  const busy = useSignal(form.busy)
+  const join = async () => {
+    const outcome = await form.run({ kind: "joinPublicSpace", handle: props.handle }, "join the space")
+    if (!outcome) return
+    const spaceId = outcome.created?.spaceId
+    if (spaceId !== undefined) props.session.workspace.replace({ kind: "space", spaceId, page: "members" })
+  }
+  return (
+    <Page title={`Join @${props.handle}`} description="This space is public: join to see its threads and chat with its members.">
+      <ErrorText form={form} />
+      <div {...stylex.props(styles.actions, styles.start)}>
+        <Button variant="primary" onClick={() => void join()} disabled={busy}>
+          {busy ? "Joining…" : "Join Space"}
+        </Button>
+      </div>
+    </Page>
+  )
+}
+
+// ---------------------------------------------------------------------------
 // A space: invite link and invitations by email
 
 export function SpacePane(props: Common & { spaceId: SpaceID }) {

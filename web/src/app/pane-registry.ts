@@ -16,7 +16,7 @@ import { encodeDestination, type Destination, type DestinationKind } from "@inli
 export type PaneViewKind = "chat" | "chatInfo" | "settings" | "account" | "empty" | "unbuilt"
 
 /** Destinations the account panes chunk draws (`account-panes-chunk.ts`). */
-const accountKinds: ReadonlySet<DestinationKind> = new Set(["newThread", "createSpace", "invite", "space", "user"])
+const accountKinds: ReadonlySet<DestinationKind> = new Set(["newThread", "createSpace", "invite", "joinSpace", "space", "user"])
 
 const chatKinds: ReadonlySet<DestinationKind> = new Set(["chat", "message", "thread"])
 

@@ -49,6 +49,7 @@ export type AccountActionIntent = Extract<
       | "updateProfile"
       | "createSpace"
       | "joinSpaceByInvite"
+      | "joinPublicSpace"
       | "spaceInviteLink"
       | "inviteToSpace"
       | "leaveSpace"
@@ -66,6 +67,7 @@ export const ACCOUNT_ACTION_INTENTS = new Set<Intent["kind"]>([
   "updateProfile",
   "createSpace",
   "joinSpaceByInvite",
+  "joinPublicSpace",
   "spaceInviteLink",
   "inviteToSpace",
   "leaveSpace",
@@ -215,6 +217,8 @@ const valid = (intent: AccountActionIntent): boolean => {
       return text(intent.name, 256) && intent.name.trim().length > 0
     case "joinSpaceByInvite":
       return text(intent.token, 512) && intent.token.trim().length > 0
+    case "joinPublicSpace":
+      return text(intent.handle, 64) && /^[A-Za-z0-9_-]{2,64}$/.test(intent.handle.trim())
     case "spaceInviteLink":
     case "leaveSpace":
       return isPositiveId(intent.spaceId)
@@ -389,6 +393,26 @@ const perform = async (
           (result, writer) => {
             if (result?.oneofKind !== "joinSpaceByInviteToken") throw new Error("invalid")
             const space = result.joinSpaceByInviteToken.space
+            if (space) {
+              upsertSpace(writer, space)
+              spaceId = toSpaceId(space.id)
+            }
+          },
+        ),
+      )
+      account.refreshCatalog?.()
+      return confirmed(spaceId !== undefined ? { created: { spaceId } } : {})
+    }
+
+    case "joinPublicSpace": {
+      let spaceId: SpaceID | undefined
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.JOIN_PUBLIC_SPACE,
+          { oneofKind: "joinPublicSpace", joinPublicSpace: { handle: intent.handle.trim() } },
+          (result, writer) => {
+            if (result?.oneofKind !== "joinPublicSpace") throw new Error("invalid")
+            const space = result.joinPublicSpace.space
             if (space) {
               upsertSpace(writer, space)
               spaceId = toSpaceId(space.id)

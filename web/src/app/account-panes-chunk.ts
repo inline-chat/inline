@@ -4,6 +4,6 @@
  * loaded when a pane opens one of them, or after the shell's first paint.
  */
 
-export { CreateSpacePane, InvitePane, NewThreadPane, ProfileEditor, SpacePane, UserPane } from "../features/account-panes"
+export { CreateSpacePane, InvitePane, JoinPublicSpacePane, NewThreadPane, ProfileEditor, SpacePane, UserPane } from "../features/account-panes"
 
 export type AccountPanesChunk = typeof import("./account-panes-chunk")

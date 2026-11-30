@@ -113,6 +113,8 @@ function AccountPaneView(props: PaneViewProps) {
             return <chunk.CreateSpacePane session={session} />
           case "invite":
             return <chunk.InvitePane key={destination.token} session={session} token={destination.token} />
+          case "joinSpace":
+            return <chunk.JoinPublicSpacePane key={destination.handle} session={session} handle={destination.handle} />
           case "space":
             return <chunk.SpacePane key={destination.spaceId} session={session} spaceId={destination.spaceId} copyText={copyText} />
           case "user":

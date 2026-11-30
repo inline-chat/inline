@@ -32,6 +32,7 @@ describe("pane registry", () => {
       { kind: "newThread" },
       { kind: "createSpace" },
       { kind: "invite", token: "secret-token" },
+      { kind: "joinSpace", handle: "acme" },
       { kind: "space", spaceId: "4" as SpaceID, page: "members" },
     ]
     for (const destination of account) expect(paneViewKind(destination)).toBe("account")
@@ -43,7 +44,6 @@ describe("pane registry", () => {
       { kind: "search", query: "x" },
       { kind: "allChats" },
       { kind: "archived" },
-      { kind: "joinSpace", handle: "acme" },
     ]
     for (const destination of others) expect(paneViewKind(destination)).toBe("unbuilt")
   })

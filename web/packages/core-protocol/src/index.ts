@@ -625,6 +625,8 @@ export type Intent =
   | { kind: "createSpace"; name: string }
   /** Join with an invite link's token; `created.spaceId`. */
   | { kind: "joinSpaceByInvite"; token: string }
+  /** Join a public space by its handle (`inline.chat/s/<handle>`); `created.spaceId`. */
+  | { kind: "joinPublicSpace"; handle: string }
   /** The space's invite link; `link`. */
   | { kind: "spaceInviteLink"; spaceId: SpaceID }
   /** Add someone to a space by email or by user ID; `created.chatId` is their DM when the server made one. */
