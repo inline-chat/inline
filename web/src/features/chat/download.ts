@@ -70,6 +70,34 @@ export const messageFileBlob = (client: Pick<StoreClient, "subscribe">, target: 
     })
   })
 
+/** The extension for a type the browser blob carries (`audio/ogg` → `ogg`); a short safe fallback otherwise. */
+const extensionOf = (mimeType: string | undefined, fallback: string): string => {
+  const subtype = mimeType?.split(";")[0]?.split("/")[1]?.toLowerCase()
+  if (!subtype) return fallback
+  const known: Record<string, string> = { jpeg: "jpg", quicktime: "mov", "x-m4a": "m4a", mpeg: "mp3", mp4: "mp4", webm: "webm", ogg: "ogg", png: "png" }
+  return known[subtype] ?? (/^[a-z0-9]{1,5}$/.test(subtype) ? subtype : fallback)
+}
+
+/**
+ * The suggested name for saving a message's media: a document keeps the
+ * sender's name (made safe); a photo, video or voice message, which has no
+ * name of its own, gets `photo-<message>.jpg` and the like.
+ */
+export const mediaFileName = (media: MediaContent, messageId: MessageID): string => {
+  switch (media.kind) {
+    case "document":
+      return downloadFileName(media.document.fileName)
+    case "photo":
+      return `photo-${messageId}.${media.photo.format === "png" ? "png" : "jpg"}`
+    case "video":
+      return `video-${messageId}.mp4`
+    case "voice":
+      return `voice-${messageId}.${extensionOf(media.voice.mimeType, "ogg")}`
+    default:
+      return downloadFileName("")
+  }
+}
+
 /** How long an object URL handed to the browser's download stays valid. */
 export const DOWNLOAD_URL_LIFETIME_MS = 60_000
 
@@ -115,7 +143,7 @@ export type MessageFileDownload = {
 export const downloadMessageFile = async (options: MessageFileDownload, rowId: MessageRowId, media: MediaContent): Promise<string | undefined> => {
   const target = options.target(rowId)
   if (!target) return undefined
-  const name = downloadFileName(media.kind === "document" ? media.document.fileName : "")
+  const name = mediaFileName(media, target.messageId)
   try {
     const blob = await messageFileBlob(options.client, target)
     if (options.save) options.save(blob, name)

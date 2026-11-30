@@ -51,6 +51,14 @@ export const quoteLines = (text: string): string =>
     .map((line) => (line.length === 0 ? ">" : `> ${line}`))
     .join("\n")}\n`
 
+/** The Mac's names for saving a message's media (`MessageView` menu). A nudge has nothing to save. */
+const SAVE_LABELS: Partial<Record<NonNullable<MessageRow["media"]>["kind"], string>> = {
+  photo: "Save Image",
+  video: "Save Video",
+  voice: "Save Audio",
+  document: "Save File",
+}
+
 /** One message, as actions and hooks see it. */
 export type MessageTarget = {
   readonly chatId: ChatID
@@ -85,6 +93,10 @@ export type ActionHooks = {
   readonly selectedText?: (target: MessageTarget) => string | undefined
   /** Reply to the message with `markdown` (quote lines) added to its chat's composer. */
   readonly quote?: (target: MessageTarget, markdown: string) => void
+  /** Save the message's photo, video, voice or file to the device. Without it Save … is left out. */
+  readonly saveMedia?: (target: MessageTarget) => void
+  /** Put the message's photo on the clipboard. Call within the click (Safari). */
+  readonly copyImage?: (target: MessageTarget) => void
   /** Pick a chat to forward the message to. Without it Forward is left out. */
   readonly forward?: (target: MessageTarget) => void
   /** Show a bot's answer to a button or form (a toast or an alert). */
@@ -489,6 +501,14 @@ export class SessionActions {
     }
     if (abilities.copyText && hooks.copyText) {
       add({ id: "copyText", label: "Copy Text", icon: "copy", group: "copy", enabled: true, command: messageCommandIds.copyText, run: () => this.copyText(target) })
+    }
+    const media = target.messageId !== undefined && row.state === "sent" ? row.media : undefined
+    if (media?.kind === "photo" && hooks.copyImage) {
+      add({ id: "copyImage", label: "Copy Image", icon: "copy", group: "copy", enabled: true, run: () => hooks.copyImage?.(target) })
+    }
+    const saveLabel = media ? SAVE_LABELS[media.kind] : undefined
+    if (saveLabel && hooks.saveMedia) {
+      add({ id: "saveMedia", label: saveLabel, group: "copy", enabled: true, run: () => hooks.saveMedia?.(target) })
     }
     if (abilities.resend) {
       add({ id: "resend", label: "Resend", icon: "resend", group: "state", enabled: resident, run: () => void this.resend(target) })

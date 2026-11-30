@@ -77,6 +77,10 @@ export type MessageActionsOptions = {
   readonly origin?: string
   /** True while the page has a non-empty text selection (Copy Text then leaves Cmd/Ctrl+C to the browser). */
   readonly isTextSelected?: () => boolean
+  /** Save a message's media to the device (Save Image, Save Video, Save Audio, Save File). */
+  readonly saveMedia?: (target: MessageTarget) => void
+  /** Put a message's photo on the clipboard, from the click. */
+  readonly copyImage?: (target: MessageTarget) => void
   /** The text selected inside a message row, or undefined (Quote is offered only then). */
   readonly selectedTextIn?: (rowId: MessageRowId) => string | undefined
   /** The rectangle of a message row on screen, to anchor the picker when the menu (not a button) opened it. */
@@ -352,6 +356,8 @@ export class MessageActions {
               }),
           }
         : {}),
+      ...(options.saveMedia ? { saveMedia: options.saveMedia } : {}),
+      ...(options.copyImage ? { copyImage: options.copyImage } : {}),
       copyText: (text) => void options.copyText(text),
       copyLink: (destination: Destination) =>
         void options.copyText(toAppUrl(destination, options.origin ?? "https://app.inline.chat")),

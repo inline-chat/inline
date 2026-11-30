@@ -18,13 +18,15 @@
 import { computed, signal, type Dispose, type ReadSignal } from "@inline/reactive"
 import { SplitViewController, ToastQueue, type SplitViewState } from "@inline/ui"
 import type { FocusRegion, PaneId } from "@inline/view"
-import type { AccountSession } from "@inline/view/features"
+import type { AccountSession, MessageTarget } from "@inline/view/features"
+import { toPngBlob, writeClipboardImage, type ClipboardImageEnv } from "@inline/platform"
 import { SessionAttachments, type AttachmentsChunkSource } from "../features/chat/chat-attachments"
 import type { ChatFind } from "../features/chat/chat-find"
 import { MediaViewerHost, type MediaViewerChunkSource, type ViewerKeyboard } from "../features/chat/media-viewer-host"
 import { MessageActions, messageRowRect, type MessageLayersFactory } from "../features/chat/message-actions"
 import { registerFindCommands } from "../features/find/commands"
 import { chatSelectionText } from "../features/find/selection"
+import { downloadMessageFile, messageFileBlob } from "../features/chat/download"
 import type { ComposerModel } from "../features/composer/model"
 import { listenTypeAnywhere } from "../features/composer/type-anywhere"
 import type { QuickSearchWiring } from "../features/quick-search/wiring"
@@ -218,6 +220,32 @@ export class ShellModel {
               return !!selection && !selection.isCollapsed && selection.toString().length > 0
             },
             rowRect: (rowId: Parameters<typeof messageRowRect>[1]) => messageRowRect(doc, rowId),
+            saveMedia: (target: MessageTarget) => {
+              const media = target.row.media
+              if (!media || target.messageId === undefined) return
+              const messageId = target.messageId
+              void downloadMessageFile(
+                {
+                  client: this.session.client,
+                  target: () => ({ chatId: target.chatId, messageId }),
+                  toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
+                },
+                target.rowId,
+                media,
+              )
+            },
+            copyImage: (target: MessageTarget) => {
+              if (target.messageId === undefined) return
+              const png = messageFileBlob(this.session.client, { chatId: target.chatId, messageId: target.messageId }).then((blob) => toPngBlob(blob))
+              const view = doc.defaultView
+              const env = { clipboard: view?.navigator.clipboard, ClipboardItem: view?.ClipboardItem } as ClipboardImageEnv
+              void writeClipboardImage(env, png).then((copied) =>
+                this.toasts.show({
+                  duration: 3000,
+                  ...(copied ? { title: "Image copied" } : { title: "Couldn't copy the image", tone: "error" as const }),
+                }),
+              )
+            },
             selectedTextIn: (rowId: Parameters<typeof messageRowRect>[1]) =>
               chatSelectionText(doc, doc.querySelector(`[data-message-row="${CSS.escape(rowId)}"]`)),
           }

@@ -72,4 +72,15 @@ export type { FaviconRenderer } from "./web/favicon"
 export { canvasFaviconRenderer } from "./web/favicon"
 export type { ExternalUrlCheck } from "./web/links"
 export { pickFiles, type FileInputLike, type PickFilesDocument, type PickFilesOptions } from "./web/pick-files"
-export { writeClipboardText, type ClipboardDocument, type ClipboardEnv, type ClipboardTextarea } from "./web/clipboard"
+export {
+  canWriteClipboardImage,
+  pagePngEnv,
+  toPngBlob,
+  writeClipboardImage,
+  writeClipboardText,
+  type ClipboardDocument,
+  type ClipboardEnv,
+  type ClipboardImageEnv,
+  type ClipboardTextarea,
+  type PngEnv,
+} from "./web/clipboard"
