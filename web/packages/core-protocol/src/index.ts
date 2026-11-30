@@ -650,6 +650,10 @@ export type Intent =
   | { kind: "leaveSpace"; spaceId: SpaceID }
   /** A space member's role (Mac Member Management): admin, member, or guest (a member without the space's public threads). Admins and the owner. Online. */
   | { kind: "setMemberRole"; spaceId: SpaceID; userId: UserID; role: "admin" | "member" | "guest" }
+  /** Make a space thread public (everyone in the space) or private (these people). Online. */
+  | { kind: "setChatVisibility"; chatId: ChatID; isPublic: boolean; participantIds?: UserID[] }
+  /** Move a thread to a space, or to Home when `spaceId` is absent. Online. */
+  | { kind: "moveThread"; chatId: ChatID; spaceId?: SpaceID }
   /** Remove a member from a space; `block` also keeps them from coming back through a link. Online. */
   | { kind: "removeMember"; spaceId: SpaceID; userId: UserID; block?: boolean }
   /** Rename a thread or change its emoji. */

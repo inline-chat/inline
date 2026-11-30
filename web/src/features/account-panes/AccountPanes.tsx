@@ -21,7 +21,7 @@ import * as stylex from "@stylexjs/stylex"
 import { useState, type FormEvent, type ReactNode } from "react"
 import { AddPeopleBody, createAddPeople } from "../chat-info"
 import { signal } from "@inline/reactive"
-import { ActionForm, DeviceList, inviteTokenFrom, SpaceInvites, SpacesList, UserProfile } from "./form-model"
+import { ActionForm, DeviceList, inviteTokenFrom, SpaceInvites, SpacesList, ThreadPlacement, UserProfile } from "./form-model"
 
 type Common = {
   readonly session: AccountSession
@@ -635,6 +635,7 @@ export function ThreadSettings(props: Common & { chatId: ChatID; title: string; 
           {done ? <span role="status" {...stylex.props(styles.description)}>Saved</span> : null}
         </div>
       </form>
+      <ThreadPlacementForm session={props.session} chatId={props.chatId} />
       <div {...stylex.props(styles.form, styles.secondaryForm)}>
         <ErrorText form={remove} />
         <div {...stylex.props(styles.actions, styles.start)}>
@@ -648,6 +649,132 @@ export function ThreadSettings(props: Common & { chatId: ChatID; title: string; 
         {confirming ? <p {...stylex.props(styles.description)}>The thread and its messages are deleted for everyone. This can't be undone.</p> : null}
       </div>
     </>
+  )
+}
+
+/** Public or private, and which space (or Home): the Mac's thread visibility and Move Thread. */
+function ThreadPlacementForm(props: Common & { chatId: ChatID }) {
+  const model = useModel(() => new ThreadPlacement(props.session, props.chatId), [props.session, props.chatId])
+  const chat = useSignal(model.chat)
+  const spaces = useSignal(model.spaces.spaces)
+  const busy = useSignal(model.form.busy)
+  // View-local: choosing who keeps a thread made private.
+  const [choosing, setChoosing] = useState(false)
+  if (!chat || chat.peerUserId !== undefined) return null
+  const current = chat.spaceId
+  const space = spaces.find((row) => row.id === current)
+  if (choosing && current !== undefined) {
+    return (
+      <PrivateMembersForm
+        model={model}
+        spaceId={current}
+        me={props.session.userId}
+        onDone={() => setChoosing(false)}
+      />
+    )
+  }
+  return (
+    <form
+      key={`${current ?? "home"}:${spaces.length}`}
+      onSubmit={(event) => {
+        event.preventDefault()
+        const target = value(event.currentTarget, "space")
+        void model.move(target === "home" ? undefined : (target as SpaceID))
+      }}
+      {...stylex.props(styles.form, styles.secondaryForm)}
+    >
+      <h3 {...stylex.props(styles.subtitle)}>Visibility and Place</h3>
+      {current !== undefined ? (
+        <div {...stylex.props(styles.actions, styles.start)}>
+          <p {...stylex.props(styles.description)}>
+            {chat.isPublic ? `Public: everyone in ${space?.name ?? "the space"} can see it.` : "Private: only the people in it can see it."}
+          </p>
+          {chat.isPublic ? (
+            <Button disabled={busy} onClick={() => setChoosing(true)}>
+              Make Private…
+            </Button>
+          ) : (
+            <Button disabled={busy} onClick={() => void model.makePublic()}>
+              Make Public
+            </Button>
+          )}
+        </div>
+      ) : (
+        <p {...stylex.props(styles.description)}>In Home: only the people in it can see it.</p>
+      )}
+      {chat.isPublic ? (
+        // The server moves private threads only.
+        <p {...stylex.props(styles.description)}>Make it private to move it to Home or another space.</p>
+      ) : (
+        <>
+          <label {...stylex.props(styles.description)}>
+            Move to{" "}
+            <select name="space" defaultValue={current ?? "home"} disabled={busy}>
+              <option value="home">Home</option>
+              {spaces.map((row) => (
+                <option key={row.id} value={row.id}>
+                  {row.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div {...stylex.props(styles.actions, styles.start)}>
+            <Button type="submit" disabled={busy}>
+              {busy ? "Saving…" : "Move"}
+            </Button>
+          </div>
+        </>
+      )}
+      <ErrorText form={model.form} />
+    </form>
+  )
+}
+
+/** Who keeps a thread made private (Mac `ChatVisibilityParticipantsSheet`): the space's members, the viewer always in. */
+function PrivateMembersForm(props: { model: ThreadPlacement; spaceId: SpaceID; me: UserID; onDone: () => void }) {
+  const members = useSignal(props.model.spaceMembers(props.spaceId))
+  const busy = useSignal(props.model.form.busy)
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        const data = new FormData(event.currentTarget)
+        const picked = data.getAll("member").map(String) as UserID[]
+        void props.model.makePrivate([...new Set([props.me, ...picked])]).then((outcome) => {
+          if (outcome) props.onDone()
+        })
+      }}
+      {...stylex.props(styles.form, styles.secondaryForm)}
+    >
+      <h3 {...stylex.props(styles.subtitle)}>Who keeps this thread?</h3>
+      <p {...stylex.props(styles.description)}>Only the people you choose see a private thread.</p>
+      <ul {...stylex.props(styles.memberList)}>
+        {members.map(({ member, user }) => {
+          const name = user ? userDisplayName(user) : "Member"
+          const self = member.userId === props.me
+          return (
+            <li key={member.id}>
+              <label {...stylex.props(styles.memberRow)}>
+                <input type="checkbox" name="member" value={member.userId} defaultChecked={self || props.model.participants.includes(member.userId)} disabled={self} />
+                <Avatar name={name} seed={user ? userAvatarSeed(user) : member.userId} src={user?.photoUrl} size="small" />
+                <span dir="auto" {...stylex.props(styles.memberName)}>
+                  {self ? `${name} (you)` : name}
+                </span>
+              </label>
+            </li>
+          )
+        })}
+      </ul>
+      <ErrorText form={props.model.form} />
+      <div {...stylex.props(styles.actions, styles.start)}>
+        <Button type="submit" variant="primary" disabled={busy}>
+          {busy ? "Saving…" : "Make Private"}
+        </Button>
+        <Button onClick={props.onDone} disabled={busy}>
+          Cancel
+        </Button>
+      </div>
+    </form>
   )
 }
 

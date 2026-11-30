@@ -8,9 +8,9 @@
  * else stateful.
  */
 
-import type { DeviceSession, Intent, MemberRow, RowKey, SpaceRow, UserRow } from "@inline/core-protocol"
+import type { ChatRow, DeviceSession, Intent, MemberRow, RowKey, SpaceRow, UserRow } from "@inline/core-protocol"
 import { rowKey } from "@inline/core-protocol"
-import type { SpaceID, UserID } from "@inline/ids"
+import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { computed, effect, signal, untracked, type ReadSignal } from "@inline/reactive"
 import type { AccountSession } from "@inline/view/features"
 import { actionHandle, type ActionOutcome } from "@inline/view/features"
@@ -99,6 +99,87 @@ export class SpacesList {
 
   dispose(): void {
     this.#unsubscribe()
+  }
+}
+
+/**
+ * Where a thread lives and who sees it (Mac Move Thread and thread
+ * visibility): public to its space or private to its participants, and its
+ * space or Home. Going private keeps the people in it now.
+ */
+export class ThreadPlacement {
+  readonly form: ActionForm
+  readonly chat: ReadSignal<ChatRow | undefined>
+  readonly spaces: SpacesList
+  readonly #participants: ReadSignal<readonly UserID[]>
+  readonly #unsubscribe: () => void
+
+  constructor(
+    readonly session: AccountSession,
+    readonly chatId: ChatID,
+  ) {
+    this.form = new ActionForm(session)
+    this.spaces = new SpacesList(session)
+    const store = session.client.store
+    const row = store.row("chat", chatId)
+    this.chat = computed(() => row.get() as ChatRow | undefined)
+    const roster = session.client.subscribe({ kind: "chatParticipants", chatId })
+    this.#unsubscribe = () => roster.unsubscribe()
+    this.#participants = computed(() =>
+      roster.list.get().flatMap((key: RowKey) => {
+        const member = store.rowByKey(key).get() as MemberRow | undefined
+        return member?.kind === "member" ? [member.userId] : []
+      }),
+    )
+  }
+
+  /** Everyone in the thread's space, for choosing who keeps a private thread. Subscribed on first use. */
+  spaceMembers(spaceId: SpaceID): ReadSignal<readonly { member: MemberRow; user: UserRow | undefined }[]> {
+    if (this.#members?.spaceId !== spaceId) {
+      this.#members?.stop()
+      const store = this.session.client.store
+      const roster = this.session.client.subscribe({ kind: "spaceMembers", spaceId })
+      const list = computed(() =>
+        roster.list.get().flatMap((key: RowKey) => {
+          const member = store.rowByKey(key).get() as MemberRow | undefined
+          if (member?.kind !== "member") return []
+          return [{ member, user: store.row("user", member.userId).get() as UserRow | undefined }]
+        }),
+      )
+      this.#members = { spaceId, list, stop: () => roster.unsubscribe() }
+    }
+    return this.#members.list
+  }
+
+  #members: { spaceId: SpaceID; list: ReadSignal<readonly { member: MemberRow; user: UserRow | undefined }[]>; stop: () => void } | undefined
+
+  /** The people in the thread now (empty for a public thread, which has no roster of its own). */
+  get participants(): readonly UserID[] {
+    return this.#participants.peek()
+  }
+
+  makePublic() {
+    return this.form.run({ kind: "setChatVisibility", chatId: this.chatId, isPublic: true }, "make the thread public")
+  }
+
+  /** Private to these people (the server keeps the one who asks). */
+  makePrivate(participantIds: readonly UserID[]) {
+    return this.form.run(
+      { kind: "setChatVisibility", chatId: this.chatId, isPublic: false, participantIds: [...participantIds] },
+      "make the thread private",
+    )
+  }
+
+  /** To a space, or Home when undefined. */
+  move(spaceId: SpaceID | undefined) {
+    return this.form.run({ kind: "moveThread", chatId: this.chatId, ...(spaceId !== undefined ? { spaceId } : {}) }, "move the thread")
+  }
+
+  dispose(): void {
+    this.#unsubscribe()
+    this.#members?.stop()
+    this.spaces.dispose()
+    this.form.dispose()
   }
 }
 

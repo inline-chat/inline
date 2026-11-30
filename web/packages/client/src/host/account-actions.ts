@@ -76,6 +76,8 @@ export type AccountActionIntent = Extract<
       | "readActivity"
       | "setMemberRole"
       | "removeMember"
+      | "setChatVisibility"
+      | "moveThread"
   }
 >
 
@@ -102,6 +104,8 @@ export const ACCOUNT_ACTION_INTENTS = new Set<Intent["kind"]>([
   "readActivity",
   "setMemberRole",
   "removeMember",
+  "setChatVisibility",
+  "moveThread",
 ])
 
 export type AccountActionsAccount = {
@@ -302,6 +306,15 @@ const valid = (intent: AccountActionIntent): boolean => {
       return isPositiveId(intent.spaceId) && isPositiveId(intent.userId) && ["admin", "member", "guest"].includes(intent.role)
     case "removeMember":
       return isPositiveId(intent.spaceId) && isPositiveId(intent.userId)
+    case "setChatVisibility":
+      return (
+        isPositiveId(intent.chatId) &&
+        typeof intent.isPublic === "boolean" &&
+        (intent.participantIds ?? []).length <= 500 &&
+        (intent.participantIds ?? []).every(isPositiveId)
+      )
+    case "moveThread":
+      return isPositiveId(intent.chatId) && (intent.spaceId === undefined || isPositiveId(intent.spaceId))
     case "unreadActivity":
       return isPositiveId(intent.chatId)
     case "readActivity":
@@ -682,6 +695,53 @@ const perform = async (
           },
         ),
       )
+      return confirmed()
+    }
+
+    case "setChatVisibility": {
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.UPDATE_CHAT_VISIBILITY,
+          {
+            oneofKind: "updateChatVisibility",
+            updateChatVisibility: {
+              chatId: protocolId(intent.chatId),
+              isPublic: intent.isPublic,
+              participants: intent.isPublic ? [] : (intent.participantIds ?? []).map((userId) => ({ userId: protocolId(userId) })),
+            },
+          },
+          (result, writer) => {
+            if (result?.oneofKind === "updateChatVisibility" && result.updateChatVisibility.chat) {
+              upsertChat(writer, result.updateChatVisibility.chat)
+            }
+          },
+        ),
+      )
+      return confirmed()
+    }
+
+    case "moveThread": {
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.MOVE_THREAD,
+          {
+            oneofKind: "moveThread",
+            moveThread: { chatId: protocolId(intent.chatId), ...(intent.spaceId !== undefined ? { spaceId: protocolId(intent.spaceId) } : {}) },
+          },
+          (result, writer) => {
+            if (result?.oneofKind !== "moveThread" || !result.moveThread.chat) return
+            upsertChat(writer, result.moveThread.chat)
+            // The sidebar groups dialogs by their own space.
+            const dialog = dialogForChat(writer, intent.chatId)
+            if (dialog) {
+              const { spaceId: _old, ...rest } = dialog
+              writer.update(intent.spaceId !== undefined ? { ...rest, spaceId: intent.spaceId } : rest)
+            }
+          },
+        ),
+      )
+      // The thread's dialog moves with it; the catalog brings the dialog's new space.
+      account.refreshCatalog?.()
       return confirmed()
     }
 
