@@ -54,6 +54,7 @@ export { BlockView, RichBlocks, StatusBadge } from "./BlockViews"
 export { ActionButton, ButtonRows, CardButtons } from "./ButtonViews"
 export { FormView } from "./FormView"
 export { Album, BlockImage, DocumentRow, PhotoBox, VisualMedia, VoiceRow } from "./MediaViews"
+export { AlbumGrid } from "./AlbumGrid"
 export {
   allSections,
   type ContentSection,

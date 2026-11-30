@@ -183,3 +183,35 @@ describe("keys and identity", () => {
     expect(items.filter((item) => item.kind === "day").map((item) => item.key)).toEqual(["d:2026-11-17", "d:2026-11-18"])
   })
 })
+
+describe("albums (Mac MessageAlbums.runs)", () => {
+  const photo = (id: number, groupedId: string | undefined, from = ALICE) => ({
+    ...msg(id, { from, date: NOON + id }),
+    ...(groupedId ? { groupedId } : {}),
+    media: { kind: "photo" as const, photo: { id: `p${id}`, sizes: [] } as never },
+  })
+
+  it("draws a run of one sender's photos with one groupedId as one item keyed by the oldest", () => {
+    const rows = [msg(1, { date: NOON }), photo(2, "g"), photo(3, "g"), photo(4, "g"), msg(5, { date: NOON + 10 })]
+    const items = build(rows).items.filter((item) => item.kind === "message")
+    expect(items.map((item) => item.row.messageId)).toEqual([mid(1), mid(2), mid(5)])
+    const album = items[1]!
+    expect(album.kind === "message" && album.album?.map((row) => row.messageId)).toEqual([mid(2), mid(3), mid(4)])
+    // The album sits in its sender's run like any message.
+    expect(shape(build(rows).items)).toEqual(["[2026-11-17]", "1^", "2", "5$"])
+  })
+
+  it("splits on another album, another sender, a lone item and past ten items", () => {
+    const rows = [photo(1, "a"), photo(2, "b"), photo(3, "b", BOB), photo(4, undefined)]
+    expect(build(rows).items.filter((item) => item.kind === "message" && item.album).length).toBe(0)
+    const long = Array.from({ length: 12 }, (_, i) => photo(i + 1, "g"))
+    const sizes = build(long).items.flatMap((item) => (item.kind === "message" ? [item.album?.length ?? 1] : []))
+    expect(sizes).toEqual([10, 2])
+  })
+
+  it("puts the unread line above an album that holds the first unread message", () => {
+    const rows = [msg(1, { date: NOON }), photo(2, "g"), photo(3, "g")]
+    const { items } = build(rows, { unread: { boundary: mid(1), lineAbove: mid(3) } })
+    expect(items.map((item) => (item.kind === "message" ? item.row.messageId : item.kind))).toEqual(["day", mid(1), "unread", mid(2)])
+  })
+})

@@ -224,6 +224,8 @@ export const VisualMedia = memo(function VisualMedia(props: {
   ctx: RowContent
   /** The message this media belongs to (`RowContent.mediaOwner`); without it the layer cannot ask the core. */
   owner?: MediaOwner | undefined
+  /** An album tile: fill the tile the grid places, with no corners of its own (the grid rounds its outer ones). */
+  fill?: boolean
 }) {
   const { media, ctx, owner } = props
   const open = ctx.env.handlers.onOpenMedia
@@ -251,7 +253,12 @@ export const VisualMedia = memo(function VisualMedia(props: {
       ref={holdRef}
       data-media-box={media.key}
       data-media-kind={media.kind}
-      {...stylex.props(styles.box, boxStyle(media.box), !media.sticker && styles.rounded, !media.noBubble && styles.surface)}
+      {...stylex.props(
+        styles.box,
+        props.fill ? styles.fill : boxStyle(media.box),
+        !media.sticker && !props.fill && styles.rounded,
+        !media.noBubble && styles.surface,
+      )}
     >
       <button
         type="button"
@@ -621,6 +628,7 @@ export function MediaFrame(props: { children: ReactNode }) {
 }
 
 const styles = stylex.create({
+  fill: { inlineSize: "100%", blockSize: "100%", maxInlineSize: "none" },
   frame: { display: "flex", flexDirection: "column", gap: space.xs, minInlineSize: 0 },
   box: {
     position: "relative",

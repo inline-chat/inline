@@ -441,11 +441,14 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       const item = next[i]!
       indexByKey.set(item.key, i)
       if (item.kind !== "message") continue
-      const id = item.row.messageId
-      if (id === undefined) continue
-      keyByMessageId.set(id, item.key)
-      if (oldestId === undefined || compareMessageIds(id, oldestId) < 0) oldestId = id
-      if (newestId === undefined || compareMessageIds(id, newestId) > 0) newestId = id
+      // An album's items all lead to the album (a jump to any of them lands on it).
+      for (const member of item.album ?? [item.row]) {
+        const id = member.messageId
+        if (id === undefined) continue
+        keyByMessageId.set(id, item.key)
+        if (oldestId === undefined || compareMessageIds(id, oldestId) < 0) oldestId = id
+        if (newestId === undefined || compareMessageIds(id, newestId) > 0) newestId = id
+      }
     }
   }
 
@@ -547,9 +550,11 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       const index = indexByKey.get(key)
       const item = index === undefined ? undefined : items[index]
       if (item?.kind !== "message") continue
-      const id = item.row.messageId
-      if (id === undefined || !isIncoming(item.row, viewerId)) continue
-      if (best === undefined || compareMessageIds(id, best) > 0) best = id
+      for (const member of item.album ?? [item.row]) {
+        const id = member.messageId
+        if (id === undefined || !isIncoming(member, viewerId)) continue
+        if (best === undefined || compareMessageIds(id, best) > 0) best = id
+      }
     }
     return best
   }

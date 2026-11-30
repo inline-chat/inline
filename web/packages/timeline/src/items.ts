@@ -22,7 +22,14 @@ import { GROUP_MAX_GAP_SECONDS } from "./constants"
 export type MessageItem = {
   kind: "message"
   key: string
+  /** The message; for an album, its oldest item (the album's identity, sender and reply). */
   row: MessageRow
+  /**
+   * Photos and videos sent together (one `groupedId`, one sender, in a row),
+   * oldest first, at least two: one item drawn as one grid (Mac
+   * `MessageAlbums.runs`). Each stays its own message.
+   */
+  album?: readonly MessageRow[]
   /** First message of a sender run (shows the sender). */
   firstInGroup: boolean
   /** Last message of a sender run. */
@@ -156,6 +163,26 @@ export const canGroup = (
   return true
 }
 
+/** The most items one album draws; a longer run splits (Mac `MessageAlbums.maxSize`). */
+export const ALBUM_MAX_ITEMS = 10
+
+/** A photo or video that is part of an album (not a sticker, not a service message). */
+export const isAlbumItem = (row: MessageRow): boolean =>
+  row.groupedId !== undefined &&
+  row.service === undefined &&
+  (row.media?.kind === "photo" || row.media?.kind === "video") &&
+  row.media.sticker !== true
+
+/** `later` directly follows `earlier` in the same album: same sender, same album, same day. */
+const joinsAlbum = (earlier: MessageRow, later: MessageRow, timeZone: string): boolean =>
+  isAlbumItem(later) &&
+  later.groupedId === earlier.groupedId &&
+  later.fromId === earlier.fromId &&
+  dayKeyOf(earlier.date, timeZone) === dayKeyOf(later.date, timeZone)
+
+const sameAlbum = (a: readonly MessageRow[] | undefined, b: readonly MessageRow[] | undefined): boolean =>
+  a === b || (a !== undefined && b !== undefined && a.length === b.length && a.every((row, i) => row === b[i]))
+
 /**
  * The message the unread line sits above: the first message after the
  * boundary that is not the viewer's own. Undefined when the window does not
@@ -216,7 +243,21 @@ export const timelineItems = (
     const row = rows[index]!
     const dayKey = dayKeyOf(row.date, timeZone)
 
-    if (!lineShown && lineAbove !== undefined && row.messageId === lineAbove) {
+    // An album: this row and the ones that join it, drawn as one item.
+    let runEnd = index
+    if (isAlbumItem(row)) {
+      while (
+        runEnd + 1 < rows.length &&
+        runEnd + 1 - index < ALBUM_MAX_ITEMS &&
+        joinsAlbum(rows[runEnd]!, rows[runEnd + 1]!, timeZone)
+      ) {
+        runEnd++
+      }
+    }
+    const album = runEnd > index ? rows.slice(index, runEnd + 1) : undefined
+
+    // The unread line goes above an album that holds its message.
+    if (!lineShown && lineAbove !== undefined && (row.messageId === lineAbove || album?.some((member) => member.messageId === lineAbove))) {
       lineShown = true
       const old = reuse.get(UNREAD_LINE_KEY)
       items.push(old ?? { kind: "unread", key: UNREAD_LINE_KEY })
@@ -232,20 +273,23 @@ export const timelineItems = (
     }
 
     const before = index > 0 ? rows[index - 1] : undefined
-    const after = index + 1 < rows.length ? rows[index + 1] : undefined
+    const after = runEnd + 1 < rows.length ? rows[runEnd + 1] : undefined
+    const last = rows[runEnd]!
     const firstInGroup = !before || !canGroup(before, row, timeZone, breaksGroup)
-    const lastInGroup = !after || !canGroup(row, after, timeZone, breaksGroup)
+    const lastInGroup = !after || !canGroup(last, after, timeZone, breaksGroup)
     const key = messageItemKey(row)
     const old = reuse.get(key)
     items.push(
       old?.kind === "message" &&
         old.row === row &&
+        sameAlbum(old.album, album) &&
         old.firstInGroup === firstInGroup &&
         old.lastInGroup === lastInGroup &&
         old.dayKey === dayKey
         ? old
-        : { kind: "message", key, row, firstInGroup, lastInGroup, dayKey },
+        : { kind: "message", key, row, ...(album ? { album } : {}), firstInGroup, lastInGroup, dayKey },
     )
+    index = runEnd
   }
 
   return { items, unreadLineAbove: lineAbove }

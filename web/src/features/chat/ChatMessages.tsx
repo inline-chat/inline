@@ -12,7 +12,7 @@
  * slot keeps its final box, and other slots stay empty.
  */
 
-import { createTimeFormatter, mediaModel, type TimeFormatter } from "@inline/chat-ui"
+import { albumGridMosaic, createTimeFormatter, mediaModel, type TimeFormatter } from "@inline/chat-ui"
 import type { MessageItem, TimelineItem } from "@inline/timeline"
 import { useElement, useSignal } from "@inline/reactive/react"
 import type { Destination } from "@inline/view"
@@ -113,7 +113,13 @@ export const createRenderItem = (options: RenderItemOptions): ((item: TimelineIt
     switch (item.kind) {
       case "message":
         return (
-          <ChatMessageItem item={item} context={context} store={options.store} content={chatContent} messageRow={options.messageRow} />
+          <ChatMessageItem
+            item={item.album ? albumItem(item) : item}
+            context={context}
+            store={options.store}
+            content={chatContent}
+            messageRow={options.messageRow}
+          />
         )
       case "day": {
         let label = dayLabels.get(item.dayKey)
@@ -127,6 +133,41 @@ export const createRenderItem = (options: RenderItemOptions): ((item: TimelineIt
         return <UnreadLineRow />
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Albums
+
+/** The album an item's bubble row draws (the content slot reads it by the row's identity). */
+const albumOfBubble = new WeakMap<MessageRow, readonly MessageRow[]>()
+const bubbleItems = new WeakMap<MessageItem, MessageItem>()
+
+/**
+ * An album as one message item (Mac `MessageAlbum.bubbleMessage`): the
+ * caption's message (the first with text, else the oldest) gives the text,
+ * reactions and actions; the oldest gives the reply; the newest the time;
+ * the state is failed or sending if any item is. The grid draws the media.
+ */
+const albumItem = (item: MessageItem): MessageItem => {
+  const cached = bubbleItems.get(item)
+  if (cached) return cached
+  const album = item.album!
+  const lead = album[0]!
+  const newest = album[album.length - 1]!
+  const primary = album.find((row) => row.text.trim().length > 0) ?? lead
+  const state = album.some((row) => row.state === "failed") ? "failed" : album.some((row) => row.state === "sending") ? "sending" : newest.state
+  const bubble: MessageRow = {
+    ...primary,
+    media: lead.media,
+    date: newest.date,
+    ...(state ? { state } : {}),
+  }
+  if (lead.replyToMessageId !== undefined) bubble.replyToMessageId = lead.replyToMessageId
+  else delete bubble.replyToMessageId
+  albumOfBubble.set(bubble, album)
+  const result = { ...item, row: bubble }
+  bubbleItems.set(item, result)
+  return result
 }
 
 /** A message with its sender, read from the sender's own user row; a service message once content is there. */
@@ -206,6 +247,8 @@ const ContentSlotItem = memo(function ContentSlotItem(props: {
 }) {
   const chunk = useSignal(props.content.chunk)
   const env = useSignal(props.content.env)
+  const album = props.slot === "above" ? albumOfBubble.get(props.message) : undefined
+  if (album) return chunk && env ? <chunk.AlbumGridView rows={album} env={env} /> : <AlbumPlaceholder rows={album} />
   if (chunk && env) {
     return (
       <chunk.ContentSlotView
@@ -218,6 +261,16 @@ const ContentSlotItem = memo(function ContentSlotItem(props: {
   }
   return props.slot === "above" ? <MediaPlaceholder message={props.message} previews={props.content.previews} /> : null
 })
+
+/** An album's grid box until the content chunk is here, so the row keeps its final height. */
+function AlbumPlaceholder(props: { rows: readonly MessageRow[] }) {
+  const mosaic = albumGridMosaic(props.rows)
+  return (
+    <div aria-hidden="true" {...stylex.props(styles.placeholder)}>
+      <div {...stylex.props(styles.media, styles.rounded, dynamic.box(mosaic.width, mosaic.height))} />
+    </div>
+  )
+}
 
 /**
  * A photo's or video's box with its blurred preview, from the row alone

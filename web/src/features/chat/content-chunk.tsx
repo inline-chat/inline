@@ -7,7 +7,7 @@
 
 import type { MessageRow } from "@inline/core-protocol"
 import type { ReactNode } from "react"
-import { createContentEnv, MessageContent, ServiceRow, type ContentEnv } from "../content"
+import { AlbumGrid, createContentEnv, MessageContent, ServiceRow, type ContentEnv } from "../content"
 import { CONTENT_SLOT_SECTIONS, type ContentSlot, type FindRanges } from "../message"
 import { serviceRowModel } from "@inline/chat-ui"
 
@@ -27,6 +27,11 @@ export function ContentSlotView(props: { message: MessageRow; slot: ContentSlot;
       {...(props.highlightRanges ? { highlightRanges: props.highlightRanges } : {})}
     />
   )
+}
+
+/** An album's grid: its photos and videos as one mosaic (Mac `MessageAlbumGridView`). */
+export function AlbumGridView(props: { rows: readonly MessageRow[]; env: ContentEnv }) {
+  return <AlbumGrid rows={props.rows} env={props.env} />
 }
 
 /** Whether a message draws as a service row (a centered line) rather than a message row. */
