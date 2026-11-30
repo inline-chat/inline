@@ -4,9 +4,10 @@ Install the Inline CLI and have Claude/Codex interact with it.
 
 For setup failures, repeat the command with `--verbose` (twice for trace detail).
 See [diagnostics and optional error reporting](docs/diagnostics.md).
-Official binaries report metadata-only command, bridge-runtime, updater outcomes, and panic failures to Sentry. Set
+Official binaries report command, bridge-runtime, updater, and panic failures to Sentry
+with allowlisted metadata and the same bounded, scrubbed failure text the CLI shows. Set
 `INLINE_CLI_TELEMETRY=off` to disable reporting. Command arguments, message contents,
-credentials, local paths, and raw errors are not sent.
+credentials, local paths, unscrubbed error text, and stack traces are not sent.
 
 ## Install
 
