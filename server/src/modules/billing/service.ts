@@ -450,19 +450,27 @@ export const manageableSpaceIds = async (userId: number) => {
 /** Ends lapsed periods and refreshes derived flags. Safe to run on any server. */
 export const sweepBilling = async (now = new Date()) => {
   const pushes: ProPush[] = []
-  // Credit plans renew first, so only plans whose credit ran out lapse below.
+  // Credit plans renew first, so only plans whose credit ran out lapse below. A plan whose
+  // renewal couldn't run (no BTC rate for a funded period, or an error) is kept for the next
+  // sweep rather than ended: it may well have the credit to continue.
+  const held: number[] = []
   for (const id of await dueCreditPlanIds(now)) {
     try {
       const [sub] = await db.select().from(billingSubscriptions).where(eq(billingSubscriptions.id, id))
       if (!sub) continue
       const rateFor = await prefetchRates(sub, now)
-      await db.transaction((tx) => renewCreditPlan(tx, id, now, rateFor))
+      const renewal = await db.transaction((tx) => renewCreditPlan(tx, id, now, rateFor))
+      if (renewal.waitingForRate) {
+        held.push(id)
+        log.warn("billing credit renewal waiting for a btc rate", { subscription: id })
+      }
     } catch (error) {
+      held.push(id)
       log.error("billing credit renewal failed", { subscription: id, error })
     }
   }
   await db.transaction(async (tx) => {
-    for (const subject of await expireLapsedSubscriptions(tx, now)) {
+    for (const subject of await expireLapsedSubscriptions(tx, now, held)) {
       const push = await refreshProFlag(tx, subject)
       if (push) pushes.push(push)
     }
