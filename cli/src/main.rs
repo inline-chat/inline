@@ -7360,19 +7360,6 @@ fn proto_user_matches_filter(user: &proto::User, needle: &str) -> bool {
     false
 }
 
-#[allow(dead_code)] // Retained until the legacy bearer-only compatibility seam is removed.
-async fn fetch_message_by_id(
-    realtime: &mut AuthenticatedRealtime,
-    peer: &proto::InputPeer,
-    message_id: i64,
-) -> Result<proto::Message, Box<dyn std::error::Error>> {
-    let (messages, _) = fetch_messages_by_ids(realtime, peer, &[message_id]).await?;
-    messages
-        .into_iter()
-        .next()
-        .ok_or_else(|| CliError::invalid_args("Message not found for that peer.").into())
-}
-
 /// The server caps one history page, so longer ranges are fetched in pages.
 const HISTORY_PAGE_LIMIT: i32 = 500;
 
