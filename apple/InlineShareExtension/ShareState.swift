@@ -7,7 +7,6 @@ import InlineKit
 import InlineProtocol
 import InlineSharedSnapshot
 import Logger
-import MultipartFormDataKit
 import RealtimeV2
 import SwiftUI
 import UIKit
