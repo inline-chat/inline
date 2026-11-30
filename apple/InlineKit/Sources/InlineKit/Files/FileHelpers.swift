@@ -16,6 +16,40 @@ public enum FileHelpers {
     !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
   }
 
+  /// Most bytes one path component may take on APFS and HFS+.
+  static let maxFileNameBytes = 255
+
+  /// `prefix + name` as one path component that fits `maxBytes`, shortening the end of the name's
+  /// stem and keeping its extension. Cuts fall between characters, never inside one. Bytes are
+  /// counted decomposed (NFD), the longest form the file system may store, so a name that fits
+  /// here fits on disk. Only the on-disk name changes; callers keep the original for display.
+  static func fittingFileName(_ name: String, prefix: String = "", maxBytes: Int = maxFileNameBytes) -> String {
+    func bytes(_ text: some StringProtocol) -> Int {
+      String(text).decomposedStringWithCanonicalMapping.utf8.count
+    }
+    if bytes(prefix) + bytes(name) <= maxBytes { return prefix + name }
+
+    let ext = (name as NSString).pathExtension
+    var stem = name
+    var suffix = ""
+    // Keep the extension only when it leaves room for part of the stem.
+    if !ext.isEmpty, bytes(prefix) + bytes(ext) + 1 < maxBytes {
+      stem = (name as NSString).deletingPathExtension
+      suffix = "." + ext
+    }
+
+    var budget = maxBytes - bytes(prefix) - bytes(suffix)
+    var kept = ""
+    for character in stem {
+      let size = bytes(String(character))
+      guard size <= budget else { break }
+      kept.append(character)
+      budget -= size
+    }
+    if kept.isEmpty, prefix.isEmpty { kept = "file" }
+    return prefix + kept + suffix
+  }
+
   public static func getToBeUploadedDirectory() -> URL {
     let fileManager = FileManager.default
     let paths = FileManager.default.urls(

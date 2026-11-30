@@ -89,7 +89,7 @@ public enum OriginalMediaStore {
       .replacingOccurrences(of: "/", with: "-")
       .replacingOccurrences(of: ":", with: "-")
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    return cleaned.isEmpty || cleaned == "." || cleaned == ".." ? "original" : cleaned
+    return cleaned.isEmpty || cleaned == "." || cleaned == ".." ? "original" : FileHelpers.fittingFileName(cleaned)
   }
 }
 
