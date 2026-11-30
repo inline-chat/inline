@@ -144,6 +144,8 @@ export type ChatRow = {
   lastActivityDate?: number
   /** The user who created the chat. */
   createdBy?: UserID
+  /** Messages pinned for everyone, as the server orders them (the newest pin first). */
+  pinnedMessageIds?: MessageID[]
   /**
    * The ID of this chat's dialog (`rowKey("dialog", dialogId)`), so a chat
    * maps to its dialog without a second index. Set on every chat row; the

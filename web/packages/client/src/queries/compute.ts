@@ -92,6 +92,8 @@ export type QueryAccount = {
    * may read them from disk (once); their arrival recomputes the query.
    */
   wantMessages?(keys: readonly string[]): void
+  /** A chat is on screen: refresh it from the server once per session (pinned messages, title). */
+  wantChat?(chatId: ChatID): void
   /** Fetch state of a chat's participants or a space's members. */
   roster?(scope: "chat" | "space", id: string): { loading: boolean; failed: boolean }
   /** The resource of a subscription the host answers itself (media, search), by its handle. */
@@ -332,6 +334,15 @@ export const computeQuery = (
       collect.deps.refs.add(depRef(DbObjectKind.Dialog, dialogId))
       const dialog = view.get(DbObjectKind.Dialog, dialogId)
       if (dialog) collect.add(dialogRow(dialog))
+      account.wantChat?.(chat.id)
+      // The newest pin, for the pinned bar.
+      const pinned = chat.pinnedMessageIds?.[0]
+      if (pinned != null) {
+        const pinnedKey = messageKey(chat.id, pinned)
+        const message = collect.message(pinnedKey)
+        if (message) collect.addMessage(account, message)
+        else account.wantMessages?.([pinnedKey])
+      }
       // A reply thread shows the message it replies to (Mac `ReplyThreadAnchor`).
       if (chat.parentChatId != null && chat.parentMessageId != null) {
         const parentKey = messageKey(chat.parentChatId, chat.parentMessageId)

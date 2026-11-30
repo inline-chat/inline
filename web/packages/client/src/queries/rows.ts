@@ -90,6 +90,7 @@ export const chatRow = (chat: Chat, lastMessageRowId?: MessageRowId): ChatRow =>
   ...(lastMessageRowId ? { lastMessageRowId } : {}),
   ...(chat.date != null ? { lastActivityDate: chat.date } : {}),
   ...(chat.createdBy ? { createdBy: chat.createdBy } : {}),
+  ...(chat.pinnedMessageIds && chat.pinnedMessageIds.length > 0 ? { pinnedMessageIds: [...chat.pinnedMessageIds] } : {}),
   dialogId: dialogIdForChat(chat),
 })
 

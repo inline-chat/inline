@@ -204,7 +204,7 @@ describe("message row actions", () => {
     const s = await setup()
     s.session.attachActions(s.hooks)
     const actions = s.session.actions.actionsFor(own.id)
-    expect(ids(actions)).toEqual(["reply", "edit", "react", "copyLink", "copyText", "delete"])
+    expect(ids(actions)).toEqual(["reply", "edit", "react", "pin", "copyLink", "copyText", "delete"])
     expect(actions.find((a) => a.id === "reply")).toMatchObject({ shortcut: "⌘R", icon: "reply", group: "reply" })
     expect(actions.find((a) => a.id === "edit")?.shortcut).toBe("⌘E")
     expect(actions.find((a) => a.id === "copyText")?.shortcut).toBe("⌘C")
@@ -216,7 +216,7 @@ describe("message row actions", () => {
     const s = await setup({ platform: { os: "windows", surface: "browser" } })
     s.session.attachActions(s.hooks)
     const actions = s.session.actions.actionsFor(theirs.id)
-    expect(ids(actions)).toEqual(["reply", "react", "copyLink", "copyText", "delete"])
+    expect(ids(actions)).toEqual(["reply", "react", "pin", "copyLink", "copyText", "delete"])
     // A browser owns Ctrl+R: no hint for Reply there.
     expect(actions.find((a) => a.id === "reply")?.shortcut).toBeUndefined()
     expect(actions.find((a) => a.id === "delete")?.shortcut).toBe("Ctrl+Backspace")
@@ -235,7 +235,8 @@ describe("message row actions", () => {
 
   it("leaves out what has no hook, and passes the quick action's anchor to the picker", async () => {
     const s = await setup()
-    expect(ids(s.session.actions.actionsFor(own.id))).toEqual(["delete"])
+    // Pin needs no view hook: it is an intent.
+    expect(ids(s.session.actions.actionsFor(own.id))).toEqual(["pin", "delete"])
     s.session.attachActions(s.hooks)
     const anchor = { x: 1, y: 2, width: 3, height: 4 }
     s.session.actions.actionsFor(own.id).find((a) => a.id === "react")!.run({ rowId: own.id, via: "quick", anchor })

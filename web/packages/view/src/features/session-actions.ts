@@ -15,6 +15,7 @@
 
 import {
   rowKey,
+  type ChatRow,
   type ActionAnswer,
   type Intent,
   type MessageRow,
@@ -449,6 +450,21 @@ export class SessionActions {
     }
     if (hooks.forward && target.messageId !== undefined && row.service === undefined && row.state === "sent") {
       add({ id: "forward", label: "Forward…", group: "copy", enabled: true, run: () => hooks.forward?.(target) })
+    }
+    if (target.messageId !== undefined && row.service === undefined && row.state === "sent") {
+      const pinned = (store.row("chat", target.chatId).get() as ChatRow | undefined)?.pinnedMessageIds?.includes(target.messageId) ?? false
+      const messageId = target.messageId
+      add({
+        id: "pin",
+        label: pinned ? "Unpin" : "Pin",
+        group: "copy",
+        enabled: true,
+        run: () =>
+          void this.#dialogIntent(
+            { kind: "pinMessage", chatId: target.chatId, messageId, unpin: pinned },
+            pinned ? "unpin the message" : "pin the message",
+          ),
+      })
     }
     if (abilities.copyLink && hooks.copyLink) {
       add({ id: "copyLink", label: "Copy Message Link", icon: "copyLink", group: "copy", enabled: true, run: () => this.copyLink(target) })

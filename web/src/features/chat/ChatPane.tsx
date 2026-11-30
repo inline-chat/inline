@@ -319,6 +319,11 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         chatId={chat.chatId}
         onOpen={(parentChatId, messageId) => void session.workspace.openInPane(paneId, { kind: "message", chatId: parentChatId, messageId })}
       />
+      <PinnedBar
+        store={session.client.store}
+        chatId={chat.chatId}
+        onOpen={(messageId) => chat.timeline.jumpToMessage(messageId, { highlight: true })}
+      />
       <div ref={messageAreaRef} {...{ [FOCUS_REGION_ATTRIBUTE]: "timeline" }} {...stylex.props(styles.timeline)}>
         <MessageActionsRegion controller={rowActions.controller} style={styles.rows}>
           <TimelineView surface={surface} renderItem={renderItem} />
@@ -390,6 +395,33 @@ function ThreadAnchorBar(props: {
         <span {...stylex.props(styles.anchorName)}>
           <bdi>{parent.out ? "You" : sender ? userDisplayName(sender) : "Message"}</bdi>
         </span>
+        <span dir="auto" {...stylex.props(styles.anchorText)}>
+          {text}
+        </span>
+      </span>
+    </button>
+  )
+}
+
+/**
+ * The newest pinned message (Mac `PinnedMessageHeaderView`, without the
+ * segments): one line; activating it jumps to the message. Nothing while the
+ * chat has no pins or the message is not loaded.
+ */
+function PinnedBar(props: { store: ViewStore; chatId: ChatID; onOpen: (messageId: MessageID) => void }) {
+  const chat = useSignal(props.store.row("chat", props.chatId)) as ChatRow | undefined
+  const pinnedId = chat?.pinnedMessageIds?.[0]
+  const message = useSignal(props.store.row("message", pinnedId ? receivedMessageRowId(props.chatId, pinnedId) : "")) as
+    | MessageRow
+    | undefined
+  if (!pinnedId) return null
+  const count = chat?.pinnedMessageIds?.length ?? 0
+  const text = message ? message.text.replace(/\s+/g, " ").trim() || (message.media ? "Attachment" : "Message") : "Pinned message"
+  return (
+    <button type="button" onClick={() => props.onOpen(pinnedId)} {...stylex.props(styles.anchor)}>
+      <span aria-hidden="true" {...stylex.props(styles.anchorBar)} />
+      <span {...stylex.props(styles.anchorLines)}>
+        <span {...stylex.props(styles.anchorName)}>{count > 1 ? `Pinned Message (${count})` : "Pinned Message"}</span>
         <span dir="auto" {...stylex.props(styles.anchorText)}>
           {text}
         </span>

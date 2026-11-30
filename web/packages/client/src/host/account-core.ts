@@ -27,7 +27,7 @@ import { CommittedView, VIEW_KINDS, type ReplicaView } from "../queries/view"
 import { RealtimeClient, type RealtimeClientOptions } from "../realtime/realtime"
 import type { SyncEngine } from "../realtime/sync"
 import { logOutOnServer } from "../realtime/transactions/log-out-rpc"
-import { getChatParticipants, getChats, getMe, getSpaceMembers, getUserSettings } from "../realtime/transactions"
+import { getChat, getChatParticipants, getChats, getMe, getSpaceMembers, getUserSettings } from "../realtime/transactions"
 import {
   deleteHostRecord,
   hostRecordPayload,
@@ -706,6 +706,25 @@ export class AccountCore implements QueryAccount {
         .catch((error: unknown) => {
           this.options.logger.warn("messages.hydrate.failed", { error })
         }),
+    )
+  }
+
+  private readonly refreshedChats = new Set<string>()
+
+  /**
+   * A chat is open: read it from the server once per session (`GET_CHAT`, as
+   * the Mac does when a chat opens), which brings its pinned messages.
+   * Offline it is tried again the next time a query asks.
+   */
+  wantChat(chatId: ChatID) {
+    if (this.refreshedChats.has(chatId) || this.stopping || this.options.sessionCatalog === false) return
+    if (this.realtime.connectionState !== "connected") return
+    this.refreshedChats.add(chatId)
+    void this.options.track(
+      this.realtime.execute(getChat({ peerId: inputPeerForChat(this.db, chatId) })).catch((error: unknown) => {
+        this.refreshedChats.delete(chatId)
+        this.options.logger.warn("chat.refresh.failed", { error })
+      }),
     )
   }
 
