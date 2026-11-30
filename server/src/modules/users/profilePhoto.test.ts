@@ -160,6 +160,22 @@ describe("profile photo graph", () => {
       .rejects.toMatchObject({ code: RpcError_Code.BAD_REQUEST })
   })
 
+  test("a user still in signup gets their own photo; others don't until signup is done", async () => {
+    const owner = await testUtils.createUser("peer-photo-pending@example.test")
+    const viewer = await testUtils.createUser("peer-photo-pending-viewer@example.test")
+    await db.update(users).set({ pendingSetup: true }).where(eq(users.id, owner.id))
+    const photo = await setPhoto(owner.id, await insertOriginal(owner.id))
+    const photoId = BigInt(photo.photoId!)
+    const self = { type: { oneofKind: "self" as const, self: {} } }
+    const peer = { type: { oneofKind: "user" as const, user: { userId: BigInt(owner.id) } } }
+
+    expect((await getPeerPhotoHandler({ peerId: self, photoId }, contextFor(owner.id))).photo?.id).toBe(photoId)
+    expect(await resolveDownloadFile("", owner.id, undefined, { peerId: self, photoId, size: "a" })).toBeDefined()
+    await expect(getPeerPhotoHandler({ peerId: peer, photoId }, contextFor(viewer.id)))
+      .rejects.toMatchObject({ code: RpcError_Code.BAD_REQUEST })
+    expect(await resolveDownloadFile("", viewer.id, undefined, { peerId: peer, photoId, size: "a" })).toBeUndefined()
+  })
+
   test("a peer photo location names its size, falls back below it, and serves the current photo only", async () => {
     const owner = await testUtils.createUser("peer-photo-download-owner@example.test")
     const viewer = await testUtils.createUser("peer-photo-download-viewer@example.test")
