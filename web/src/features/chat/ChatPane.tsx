@@ -16,7 +16,7 @@
 import { receivedMessageRowId, rowKey, type ChatRow, type MessageRow, type UserRow } from "@inline/core-protocol"
 import { userAvatarSeed, userDisplayName, userShortName } from "@inline/chat-ui"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
-import { browserClock, effect, untracked, type ViewStore } from "@inline/reactive"
+import { browserClock, effect, signal, untracked, type ReadSignal, type ViewStore } from "@inline/reactive"
 import { useElement, useModel, useSignal } from "@inline/reactive/react"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -26,7 +26,7 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import { Badge, Button, IconButton, LazyMenuContent } from "@inline/ui/react"
 import { LazyContextMenu } from "@inline/ui"
 import type { PaneId } from "@inline/view"
-import { actionHandle } from "@inline/view/features"
+import { actionHandle, advancePinnedBar, emptyPinnedBar, pinnedBarTitle, updatePinnedBar, type PinnedBarState } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import type { ReactNode } from "react"
 import { FOCUS_REGION_ATTRIBUTE } from "../../app/focus"
@@ -50,6 +50,7 @@ import { ChatFind } from "./chat-find"
 import { ChatMentions } from "./chat-mentions"
 import { ChatCommands } from "./chat-commands"
 import { MessageSelection } from "./message-selection"
+import type { ConfirmRequest } from "./message-actions"
 import { ChatActivity, type ActivityKind } from "./chat-activity"
 import { ChatPaneModel, paneDestination, type OpenChat } from "./chat-pane-model"
 import { ChatHeader } from "./ChatHeader"
@@ -357,6 +358,15 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         store={session.client.store}
         chatId={chat.chatId}
         onOpen={(messageId) => chat.timeline.jumpToMessage(messageId, { highlight: true })}
+        unpin={(messageIds) => {
+          for (const messageId of messageIds) {
+            void actionHandle(session.client.intent({ kind: "pinMessage", chatId: chat.chatId, messageId, unpin: true }), "unpin the message", {
+              store: session.client.store,
+              tracker: session.intents,
+            })
+          }
+        }}
+        ask={(request) => shell.messageActions.ask(request)}
       />
       <div ref={messageAreaRef} {...{ [FOCUS_REGION_ATTRIBUTE]: "timeline" }} {...stylex.props(styles.timeline)}>
         <MessageActionsRegion controller={rowActions.controller} style={styles.rows}>
@@ -540,25 +550,106 @@ function ThreadAnchorBar(props: {
  * segments): one line; activating it jumps to the message. Nothing while the
  * chat has no pins or the message is not loaded.
  */
-function PinnedBar(props: { store: ViewStore; chatId: ChatID; onOpen: (messageId: MessageID) => void }) {
-  const chat = useSignal(props.store.row("chat", props.chatId)) as ChatRow | undefined
-  const pinnedId = chat?.pinnedMessageIds?.[0]
-  const message = useSignal(props.store.row("message", pinnedId ? receivedMessageRowId(props.chatId, pinnedId) : "")) as
-    | MessageRow
-    | undefined
-  if (!pinnedId) return null
-  const count = chat?.pinnedMessageIds?.length ?? 0
+/**
+ * The chat's pins (Mac `PinnedMessageHeaderView`): the shown pin's text; a
+ * click goes to it and moves the bar to the next older pin (`pinned-bar.ts`);
+ * a secondary click offers Go to Message, Unpin and Unpin All.
+ */
+class PinnedBarModel {
+  readonly #state = signal<PinnedBarState>(emptyPinnedBar)
+  readonly state: ReadSignal<PinnedBarState> = this.#state
+  readonly #stop: () => void
+  constructor(store: ViewStore, chatId: ChatID) {
+    const row = store.row("chat", chatId)
+    this.#stop = effect(() => {
+      const ids = (row.get() as ChatRow | undefined)?.pinnedMessageIds ?? []
+      untracked(() => this.#state.set(updatePinnedBar(this.#state.peek(), ids)))
+    })
+  }
+  /** The pin to go to; the bar moves on to the next older one. */
+  advance(): MessageID | undefined {
+    const step = advancePinnedBar(this.#state.peek())
+    this.#state.set(step.state)
+    return step.target
+  }
+  dispose(): void {
+    this.#stop()
+  }
+}
+
+function PinnedBar(props: {
+  store: ViewStore
+  chatId: ChatID
+  onOpen: (messageId: MessageID) => void
+  unpin: (messageIds: readonly MessageID[]) => void
+  ask: (request: ConfirmRequest) => void
+}) {
+  const model = useModel(() => new PinnedBarModel(props.store, props.chatId), [props.store, props.chatId])
+  const state = useSignal(model.state)
+  const shown = state.shown
+  const message = useSignal(props.store.row("message", shown ? receivedMessageRowId(props.chatId, shown) : "")) as MessageRow | undefined
+  const menu = useModel(
+    () =>
+      new LazyContextMenu({
+        label: "Pinned messages",
+        items: () => {
+          const current = model.state.peek()
+          const id = current.shown
+          const count = current.messageIds.length
+          if (id === undefined) return []
+          return [
+            { type: "item", id: "go", label: "Go to Message", onSelect: () => props.onOpen(id) },
+            { type: "item", id: "unpin", label: "Unpin", onSelect: () => props.unpin([id]) },
+            ...(count > 1
+              ? [
+                  {
+                    type: "item" as const,
+                    id: "unpinAll",
+                    label: `Unpin All ${count} Messages…`,
+                    onSelect: () =>
+                      props.ask({
+                        title: `Unpin all ${count} messages?`,
+                        description: "They will be unpinned for everyone in this chat.",
+                        confirmLabel: "Unpin All",
+                        run: () => props.unpin(current.messageIds),
+                      }),
+                  },
+                ]
+              : []),
+          ]
+        },
+      }),
+    [model],
+  )
+  if (!shown) return null
+  const count = state.messageIds.length
+  const index = state.messageIds.indexOf(shown)
   const text = message ? message.text.replace(/\s+/g, " ").trim() || (message.media ? "Attachment" : "Message") : "Pinned message"
   return (
-    <button type="button" onClick={() => props.onOpen(pinnedId)} {...stylex.props(styles.anchor)}>
-      <span aria-hidden="true" {...stylex.props(styles.anchorBar)} />
-      <span {...stylex.props(styles.anchorLines)}>
-        <span {...stylex.props(styles.anchorName)}>{count > 1 ? `Pinned Message (${count})` : "Pinned Message"}</span>
-        <span dir="auto" {...stylex.props(styles.anchorText)}>
-          {text}
+    <>
+      <button
+        type="button"
+        {...(count > 1 ? { "aria-description": `${index + 1} of ${count}` } : {})}
+        onClick={() => {
+          const target = model.advance()
+          if (target !== undefined) props.onOpen(target)
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          menu.openAt({ x: event.clientX, y: event.clientY, width: 0, height: 0 }, { keyboard: false, returnFocus: event.currentTarget })
+        }}
+        {...stylex.props(styles.anchor)}
+      >
+        <span aria-hidden="true" {...stylex.props(styles.anchorBar)} />
+        <span {...stylex.props(styles.anchorLines)}>
+          <span {...stylex.props(styles.anchorName)}>{pinnedBarTitle(state)}</span>
+          <span dir="auto" {...stylex.props(styles.anchorText)}>
+            {text}
+          </span>
         </span>
-      </span>
-    </button>
+      </button>
+      <LazyMenuContent menu={menu} />
+    </>
   )
 }
 
