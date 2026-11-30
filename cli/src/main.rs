@@ -5710,46 +5710,57 @@ async fn handle_messages_wait(
     };
 
     let parent_peer = input_peer_from_args(args.chat_id, args.user_id)?;
-    let mut realtime = connect_authenticated_realtime(config, auth_store).await?;
-    let peer = match thread_parent {
-        Some(parent_id) => chat_input_peer(
-            resolve_existing_reply_thread(&mut realtime, &parent_peer, parent_id).await?,
-        ),
-        None => parent_peer,
+    // --timeout bounds the whole command: connecting and resolving the chat count too.
+    let started = tokio::time::Instant::now();
+    let deadline = started + timeout;
+    let setup = async {
+        let mut realtime = connect_authenticated_realtime(config, auth_store).await?;
+        let peer = match thread_parent {
+            Some(parent_id) => chat_input_peer(
+                resolve_existing_reply_thread(&mut realtime, &parent_peer, parent_id).await?,
+            ),
+            None => parent_peer,
+        };
+        let target = message_wait::WaitTarget {
+            chat_id: match &peer.r#type {
+                Some(proto::input_peer::Type::Chat(chat)) => Some(chat.chat_id),
+                _ => None,
+            },
+            peer_user_id: match &peer.r#type {
+                Some(proto::input_peer::Type::User(user)) => Some(user.user_id),
+                _ => None,
+            },
+        };
+        // Subscribe before the first read, so a reply landing in between still
+        // wakes the wait.
+        let mut session = WaitSession::new(realtime);
+        let after_id = match after {
+            Some(after_id) => after_id,
+            None => session
+                .rpc(proto::GetChatHistoryInput {
+                    peer_id: Some(peer.clone()),
+                    mode: Some(proto::GetChatHistoryMode::HistoryModeLatest as i32),
+                    limit: Some(1),
+                    ..Default::default()
+                })
+                .await?
+                .messages
+                .iter()
+                .map(|message| message.id)
+                .max()
+                .unwrap_or(0),
+        };
+        Ok::<_, Box<dyn std::error::Error>>((session, peer, target, after_id))
     };
-    let target = message_wait::WaitTarget {
-        chat_id: match &peer.r#type {
-            Some(proto::input_peer::Type::Chat(chat)) => Some(chat.chat_id),
-            _ => None,
-        },
-        peer_user_id: match &peer.r#type {
-            Some(proto::input_peer::Type::User(user)) => Some(user.user_id),
-            _ => None,
-        },
-    };
-    // Subscribe before the first read, so a reply landing in between still
-    // wakes the wait.
-    let mut session = WaitSession::new(realtime);
-    let after_id = match after {
-        Some(after_id) => after_id,
-        None => session
-            .rpc(proto::GetChatHistoryInput {
-                peer_id: Some(peer.clone()),
-                mode: Some(proto::GetChatHistoryMode::HistoryModeLatest as i32),
-                limit: Some(1),
-                ..Default::default()
-            })
-            .await?
-            .messages
-            .iter()
-            .map(|message| message.id)
-            .max()
-            .unwrap_or(0),
-    };
+    let (session, peer, target, after_id) =
+        tokio::time::timeout_at(deadline, setup).await.map_err(
+            |_| -> Box<dyn std::error::Error> { Box::new(message_wait::WaitReadTimedOut) },
+        )??;
 
     let plan = message_wait::WaitPlan {
         after_id,
         filter,
+        started,
         timeout,
         settle,
         poll_interval,
