@@ -3753,10 +3753,7 @@ class MessageViewAppKit: NSView {
     savePanel.beginSheetModal(for: window) { [weak self] response in
       if response == .OK, let destinationURL = savePanel.url {
         do {
-          if fileManager.fileExists(atPath: destinationURL.path) {
-            try fileManager.removeItem(at: destinationURL)
-          }
-          try fileManager.copyItem(at: sourceURL, to: destinationURL)
+          try SavedFileCopy.copyReplacing(sourceURL, to: destinationURL)
           Task { @MainActor in
             ToastCenter.shared.showSuccess("File saved")
           }

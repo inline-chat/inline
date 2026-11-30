@@ -301,10 +301,7 @@ enum ChatInfoResourceFiles {
       Task { @MainActor in
         let result = await Task.detached(priority: .userInitiated) {
           Result {
-            if FileManager.default.fileExists(atPath: destination.path) {
-              try FileManager.default.removeItem(at: destination)
-            }
-            try FileManager.default.copyItem(at: source, to: destination)
+            try SavedFileCopy.copyReplacing(source, to: destination)
           }
         }.value
         switch result {
