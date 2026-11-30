@@ -45,6 +45,7 @@ import type { DialogController, PopoverController, Rect, ToastTone } from "@inli
 import { toAppUrl, type Destination } from "@inline/view"
 import type { UserID } from "@inline/ids"
 import type { ActionHooks, ActionNotice, MessageTarget, SessionActions } from "@inline/view/features"
+import { replaceRange, type DocState } from "@inline/composer"
 import type { MessageAction } from "../message"
 
 /** The few reactions the picker offers until the emoji picker's code is there (first use right after load). */
@@ -55,6 +56,8 @@ export type ActionComposer = {
   readonly composer: {
     setReply(target: { messageId: MessageID } | null): void
     startEdit(target: { messageId: MessageID }, content: { text: string; entities?: MessageRow["entities"] }): void
+    /** Edit the document (Quote appends its lines). */
+    apply?(fn: (state: DocState) => DocState): void
   }
   focus(): boolean
 }
@@ -74,6 +77,8 @@ export type MessageActionsOptions = {
   readonly origin?: string
   /** True while the page has a non-empty text selection (Copy Text then leaves Cmd/Ctrl+C to the browser). */
   readonly isTextSelected?: () => boolean
+  /** The text selected inside a message row, or undefined (Quote is offered only then). */
+  readonly selectedTextIn?: (rowId: MessageRowId) => string | undefined
   /** The rectangle of a message row on screen, to anchor the picker when the menu (not a button) opened it. */
   readonly rowRect?: (rowId: MessageRowId) => Rect | null
   /**
@@ -337,6 +342,16 @@ export class MessageActions {
             { text: target.row.text, ...(target.row.entities ? { entities: target.row.entities } : {}) },
           ),
         ),
+      ...(options.selectedTextIn
+        ? {
+            selectedText: (target: MessageTarget) => options.selectedTextIn?.(target.rowId)?.trim() || undefined,
+            quote: (target: MessageTarget, markdown: string) =>
+              this.#withComposer(target, (composer, messageId) => {
+                composer.composer.setReply({ messageId })
+                composer.composer.apply?.((state) => appendQuote(state, markdown))
+              }),
+          }
+        : {}),
       copyText: (text) => void options.copyText(text),
       copyLink: (destination: Destination) =>
         void options.copyText(toAppUrl(destination, options.origin ?? "https://app.inline.chat")),
@@ -505,6 +520,17 @@ export const reactionTarget = (target: MessageTarget | undefined): { messageText
 })
 
 /** The row element of a message, by its row ID (`data-message-row`). */
+/**
+ * Quote lines go after everything typed, replacing trailing blank space,
+ * with a blank line before them so each quote stays its own block; the
+ * caret ends after them (Mac `MessageMarkdown.quoteInsertion`).
+ */
+export const appendQuote = (state: DocState, markdown: string): DocState => {
+  const text = state.text
+  const end = text.trimEnd().length
+  return replaceRange(state, { from: end, to: text.length }, { text: end === 0 ? markdown : `\n\n${markdown}` }, { inheritMarks: false })
+}
+
 export const messageRowRect = (doc: Document, rowId: MessageRowId): Rect | null => {
   const element = doc.querySelector(`[data-message-row="${CSS.escape(rowId)}"]`)
   if (!element) return null

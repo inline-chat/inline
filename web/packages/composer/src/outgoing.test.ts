@@ -115,4 +115,22 @@ describe("prepareOutgoingText", () => {
   it("does not empty a message made only of markers", () => {
     expect(prepareOutgoingText("****").text).toBe("****")
   })
+
+  it("turns runs of > lines into one blockquote each, without their prefixes (Mac quote lines)", () => {
+    expect(pick("> first\n> **second**\n>\n> third\n\nmy reply\n> again")).toEqual({
+      text: "first\nsecond\n\nthird\n\nmy reply\nagain",
+      entities: [
+        { type: "blockquote", text: "first\nsecond\n\nthird" },
+        { type: "bold", text: "second" },
+        { type: "blockquote", text: "again" },
+      ],
+    })
+  })
+
+  it("leaves > inside code, mid-line, without a space, or alone as text", () => {
+    expect(pick("```\n> not a quote\n```").entities).toEqual([{ type: "pre", text: "> not a quote\n" }])
+    expect(pick("a > b").entities).toEqual([])
+    expect(pick(">no space").text).toBe(">no space")
+    expect(pick(">\n>").text).toBe(">\n>")
+  })
 })

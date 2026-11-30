@@ -44,6 +44,13 @@ export const messageCommandIds = {
   delete: "message.delete",
 } as const
 
+/** `text` as composer quote lines: "> " before each line, ">" for an empty one, a newline after (Mac `MessageMarkdown.quoteLines`). */
+export const quoteLines = (text: string): string =>
+  `${text
+    .split(/\r?\n/)
+    .map((line) => (line.length === 0 ? ">" : `> ${line}`))
+    .join("\n")}\n`
+
 /** One message, as actions and hooks see it. */
 export type MessageTarget = {
   readonly chatId: ChatID
@@ -71,6 +78,13 @@ export type ActionHooks = {
   readonly notify?: (notice: ActionNotice) => void
   /** Go somewhere in the focused pane (a reply thread). Without it Reply in Thread is left out. */
   readonly open?: (destination: Destination) => void
+  /**
+   * The text the user has selected inside this message, trimmed, or
+   * undefined. With `quote`, the menu then offers Quote (Mac selection menu).
+   */
+  readonly selectedText?: (target: MessageTarget) => string | undefined
+  /** Reply to the message with `markdown` (quote lines) added to its chat's composer. */
+  readonly quote?: (target: MessageTarget, markdown: string) => void
   /** Pick a chat to forward the message to. Without it Forward is left out. */
   readonly forward?: (target: MessageTarget) => void
   /** Show a bot's answer to a button or form (a toast or an alert). */
@@ -423,6 +437,10 @@ export class SessionActions {
     }
     if (abilities.reply && hooks.reply) {
       add({ id: "reply", label: "Reply", icon: "reply", group: "reply", enabled: true, command: messageCommandIds.reply, run: () => this.reply(target) })
+    }
+    const quoted = abilities.reply && hooks.quote && target.messageId !== undefined ? hooks.selectedText?.(target) : undefined
+    if (quoted) {
+      add({ id: "quote", label: "Quote", icon: "reply", group: "reply", enabled: true, run: () => hooks.quote?.(target, quoteLines(quoted)) })
     }
     if (abilities.reply && hooks.open && target.messageId !== undefined && row.service === undefined) {
       add({

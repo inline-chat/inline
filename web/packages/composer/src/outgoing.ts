@@ -5,7 +5,7 @@
  * entities with its markers removed, and links and email addresses in plain
  * text get entities of their own.
  *
- * Order, as on the Mac: fenced code, inline code, links `[text](url)`, bold
+ * Order, as on the Mac: fenced code, `> ` quote lines, inline code, links `[text](url)`, bold
  * `**x**`, italic `_x_`, strikethrough `~~x~~`; then URLs and email
  * addresses. Code shields its contents from everything after it, and no
  * marker inside a mention or a link the composer already made is touched.
@@ -114,6 +114,59 @@ const RULES: readonly Rule[] = [
   { pattern: /~~(?=\S)([^~\n]+?)(?<=\S)~~/g, open: () => 2, close: () => 2, entity: () => ({ type: "strikethrough" }) },
 ]
 
+/**
+ * Each run of whole lines starting with "> " (or exactly ">") becomes one
+ * blockquote, its prefixes removed (Mac `extractBlockquoteFromMarkdown`). A
+ * line inside a code block stays literal; a run of bare ">" lines has
+ * nothing to quote and stays text.
+ */
+const extractBlockquotes = (input: OutgoingText): OutgoingText => {
+  if (!input.text.includes(">")) return input
+  const text = input.text
+  const inCode = (position: number) =>
+    input.entities.some((entity) => (entity.type === "pre" || entity.type === "code") && position >= entity.offset && position < end(entity))
+  type Run = { start: number; end: number; prefixes: { at: number; length: number }[]; content: boolean }
+  const runs: Run[] = []
+  let run: Run | undefined
+  const close = () => {
+    if (run?.content) runs.push(run)
+    run = undefined
+  }
+  let start = 0
+  while (start <= text.length) {
+    const newline = text.indexOf("\n", start)
+    const stop = newline === -1 ? text.length : newline
+    const line = text.slice(start, stop).replace(/\r$/, "")
+    const prefix = inCode(start) ? 0 : line === ">" ? 1 : line.startsWith("> ") ? 2 : 0
+    if (prefix > 0) {
+      run ??= { start, end: stop, prefixes: [], content: false }
+      run.prefixes.push({ at: start, length: prefix })
+      run.end = start + line.length
+      if (line.slice(prefix).trim().length > 0) run.content = true
+    } else {
+      close()
+    }
+    if (newline === -1) break
+    start = newline + 1
+  }
+  close()
+  if (runs.length === 0) return input
+  // Remove prefixes from the last to the first so earlier positions hold,
+  // then add each quote over its run's shifted range.
+  let state = input
+  const quotes: Entity[] = []
+  for (const r of [...runs].reverse()) {
+    let quoteEnd = r.end
+    for (const p of [...r.prefixes].reverse()) {
+      state = removeRange(state, p.at, p.length)
+      quoteEnd -= p.length
+      for (const q of quotes) q.offset -= p.length
+    }
+    quotes.push({ type: "blockquote", offset: r.start, length: quoteEnd - r.start })
+  }
+  return { text: state.text, entities: [...state.entities, ...quotes] }
+}
+
 /** Bare domains are linked only on these endings (the Mac keeps a whitelist too). */
 const TLDS = "com|org|net|io|ai|chat|dev|app|co|me|so|xyz|gg|tv|fm|im|us|uk|de|fr|ca|edu|gov|info|biz|ly|to|page|site|link|cloud|tech|design|blog|shop|store|news|live|online"
 
@@ -170,7 +223,10 @@ export const prepareOutgoingText = (text: string, entities: readonly Entity[] = 
   let state: OutgoingText = { text, entities: entities.map((entity) => ({ ...entity })) }
   // Code and Markdown links first; then plain links and addresses, so the
   // style markers after them never reach into a URL (`.../1-_aBcD_-x`).
-  for (const rule of RULES.slice(0, 3)) state = applyRule(state, rule)
+  state = applyRule(state, RULES[0]!)
+  // Quote lines after fenced code, so a "> " inside a fence stays code.
+  state = extractBlockquotes(state)
+  for (const rule of RULES.slice(1, 3)) state = applyRule(state, rule)
   state = detect(state, EMAIL_PATTERN, "email")
   state = detect(state, URL_PATTERN, "url")
   for (const rule of RULES.slice(3)) state = applyRule(state, rule)

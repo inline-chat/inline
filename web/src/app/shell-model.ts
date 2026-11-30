@@ -218,6 +218,8 @@ export class ShellModel {
               return !!selection && !selection.isCollapsed && selection.toString().length > 0
             },
             rowRect: (rowId: Parameters<typeof messageRowRect>[1]) => messageRowRect(doc, rowId),
+            selectedTextIn: (rowId: Parameters<typeof messageRowRect>[1]) =>
+              chatSelectionText(doc, doc.querySelector(`[data-message-row="${CSS.escape(rowId)}"]`)),
           }
         : {}),
     })
