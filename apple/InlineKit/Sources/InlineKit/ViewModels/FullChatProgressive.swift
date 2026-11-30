@@ -1084,13 +1084,17 @@ public class MessagesProgressiveViewModel {
   private enum PublisherReloadMode: Sendable {
     case around(anchorID: Int64, limit: Int)
     case replaceLatest(limit: Int)
+    /// Every row from `fromMessageID` up, so rows committed since join the loaded ones instead
+    /// of pushing the oldest out. At least the latest `limit` rows, at most `maximum`.
+    case keepLatest(fromMessageID: Int64, limit: Int, maximum: Int)
     case preserveRange(minDate: Date, maxDate: Date, limit: Int)
     case mergeLatest(limit: Int)
 
     /// Same kind of window. An `.around` read still fits after its anchor moves between rows.
     func readsSameWindow(as other: Self) -> Bool {
       switch (self, other) {
-        case (.around, .around), (.replaceLatest, .replaceLatest),
+        case (.around, .around), (.replaceLatest, .replaceLatest), (.keepLatest, .keepLatest),
+             (.replaceLatest, .keepLatest), (.keepLatest, .replaceLatest),
              (.preserveRange, .preserveRange), (.mergeLatest, .mergeLatest):
           true
         default:
@@ -1170,12 +1174,27 @@ public class MessagesProgressiveViewModel {
     if let historyAnchorID, !atBottom, hasNewerLocalMessages {
       .around(anchorID: historyAnchorID, limit: max(initialLimit, messages.count))
     } else if atBottom {
-      .replaceLatest(limit: initialLimit)
+      latestReloadMode()
     } else if !historyCoverage.isAtCertifiedLiveEnd {
       .mergeLatest(limit: initialLimit)
     } else {
       .preserveRange(minDate: minDate, maxDate: maxDate, limit: messages.count)
     }
+  }
+
+  /// At the bottom, a reload keeps every sent row the window holds, an older page loaded there
+  /// included, and adds rows committed since: it reads from the oldest loaded ID up. Up to a
+  /// screenful of new rows keeps the whole window; more leave the latest rows. Unsent rows are
+  /// read separately.
+  private func latestReloadMode() -> PublisherReloadMode {
+    var sentCount = 0
+    var oldestSentID: Int64?
+    for message in messages where message.message.messageId > 0 {
+      sentCount += 1
+      oldestSentID = min(oldestSentID ?? message.message.messageId, message.message.messageId)
+    }
+    guard let oldestSentID else { return .replaceLatest(limit: initialLimit) }
+    return .keepLatest(fromMessageID: oldestSentID, limit: initialLimit, maximum: sentCount + initialLimit)
   }
 
   private func invalidatePendingReload() {
@@ -1244,6 +1263,8 @@ public class MessagesProgressiveViewModel {
         )
       case let .replaceLatest(limit), let .mergeLatest(limit):
         query = query.limit(limit)
+      case let .keepLatest(fromMessageID, _, maximum):
+        query = query.filter(Column("messageId") >= fromMessageID).limit(maximum)
       case let .preserveRange(minDate, maxDate, limit):
         query = query
           .filter(Column("date") >= minDate)
@@ -1252,8 +1273,15 @@ public class MessagesProgressiveViewModel {
     }
 
     var fetched = try query.fetchAll(db)
+    if case let .keepLatest(_, limit, _) = mode, fetched.count < limit {
+      // Newest first, the rows from the boundary up are the latest ones. Fewer than a
+      // screenful (a short window, or older rows cached since) read the latest screenful.
+      fetched = try latestWindowQuery(peer: peer, chatId: chatId, currentUserId: currentUserId)
+        .limit(limit)
+        .fetchAll(db)
+    }
     switch mode {
-      case .replaceLatest, .mergeLatest:
+      case .replaceLatest, .keepLatest, .mergeLatest:
         fetched += try baseQuery(for: peer, chatId: chatId, currentUserId: currentUserId)
           .filter(Column("messageId") <= 0)
           .order(Column("date").desc)
@@ -1272,7 +1300,7 @@ public class MessagesProgressiveViewModel {
     }
     let normalized = stableSortedMessages(fetched, reversed: reversed)
     let messages = switch mode {
-      case .replaceLatest, .preserveRange, .around:
+      case .replaceLatest, .keepLatest, .preserveRange, .around:
         normalized
       case .mergeLatest:
         // Reloads also carry history clears and other database-only removals.
