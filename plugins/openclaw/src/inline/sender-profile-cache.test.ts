@@ -198,4 +198,15 @@ describe("InlineSenderProfileCache", () => {
     await cache.ensureUsers(["99"])
     expect(fetchUsers).toHaveBeenCalledTimes(3)
   })
+
+  it("leaves out ids GET_USERS can't encode, so one stray @digits doesn't fail the batch", async () => {
+    const fetchUsers = vi.fn(async (ids: readonly bigint[]) => ids.map((id) => ({ id, firstName: `User ${id}` })))
+    const cache = new InlineSenderProfileCache({ fetchChatParticipants: vi.fn(async () => []), fetchUsers })
+
+    await cache.ensureUsers(["5", "99999999999999999999", "9223372036854775808", "9223372036854775807"])
+
+    expect(fetchUsers).toHaveBeenCalledTimes(1)
+    expect(fetchUsers.mock.calls[0]![0]).toEqual([5n, 9223372036854775807n])
+    expect(cache.get("5")).toEqual({ name: "User 5" })
+  })
 })
