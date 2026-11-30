@@ -8,6 +8,7 @@ import { connectionManager } from "@in/server/ws/connections"
 import { getErrorStats } from "@in/server/utils/metrics"
 import { gitCommitHash, version } from "@in/server/buildEnv"
 import { getDesktopPushSuppressionMetrics } from "@in/server/modules/notifications/desktopPushSuppression"
+import { currentMrrUsd } from "@in/server/modules/billing/admin"
 import { ADMIN_PUBLIC_API_ORIGIN } from "@in/server/env"
 import type { AdminOperationsShape } from "./adminOperations.effect"
 import {
@@ -373,7 +374,7 @@ export const makeAdminMetricsOperations = (): AdminMetricsOperations => ({
   overviewMetrics: (_session, request) =>
     attempt("admin.metrics.overview", async () => {
       const metricsNow = new Date()
-      const [appMetrics, waitlistCountRow, recentActivity] = await Promise.all([
+      const [appMetrics, waitlistCountRow, recentActivity, mrr] = await Promise.all([
         getAppMetrics(metricsNow),
         db
           .select({
@@ -382,6 +383,7 @@ export const makeAdminMetricsOperations = (): AdminMetricsOperations => ({
           .from(waitlist)
           .then((rows) => rows[0]),
         getRecentOverviewActivity(request.publicOrigin, metricsNow),
+        currentMrrUsd(metricsNow.getTime()),
       ])
       const errorStats = getErrorStats()
       return jsonResult({
@@ -390,10 +392,8 @@ export const makeAdminMetricsOperations = (): AdminMetricsOperations => ({
           dau: appMetrics.dau,
           wau: appMetrics.wau,
           messagesToday: appMetrics.messagesToday,
-          // TODO(effect-cutover): replace the retained
-          // placeholder with billing-derived MRR once the
-          // admin dashboard has a billing capability.
-          mrr: 390,
+          // Whole USD a month from live paying plans (the Financials page has the breakdown).
+          mrr,
           connections: {
             total: connectionManager.getTotalConnections(),
             authenticated: connectionManager.getAuthenticatedConnectionCount(),
