@@ -1,3 +1,4 @@
+import { SessionsModel, type PushSession } from "@in/server/db/models/sessions"
 import {
   InputPeer,
   MessageActions,
@@ -1493,6 +1494,11 @@ async function sendNotifications(input: SendPushForMsgInput) {
 
   const recipientUserIds = updateGroup.userIds.filter((userId) => userId !== currentUserId)
   const dialogNotificationSettingsByUserId = await getInheritedDialogNotificationSettings(chat.id, recipientUserIds)
+  // One query for every recipient's devices instead of one per recipient.
+  const pushSessionsByUserId = await SessionsModel.getValidPushSessionsByUserIds(recipientUserIds).catch((error) => {
+    log.error("Failed to load recipients' push sessions", { error, chatId: chat.id })
+    return undefined
+  })
 
   // Resolve policy/provider preparation first, then take one current authority
   // snapshot immediately before submitting the eligible notification audience.
@@ -1516,6 +1522,7 @@ async function sendNotifications(input: SendPushForMsgInput) {
           senderProfilePhotoUrl: senderPhoto?.cdnUrl,
           senderHasProfilePhoto: senderPhoto?.hasPhoto,
           dialogNotificationSettings: dialogNotificationSettingsByUserId.get(userId),
+          pushSessions: pushSessionsByUserId ? (pushSessionsByUserId.get(userId) ?? []) : undefined,
         })
         return send ? { userId, send } : undefined
       } catch (error) {
@@ -1588,6 +1595,7 @@ async function prepareNotificationForUser({
   senderProfilePhotoUrl,
   senderHasProfilePhoto,
   dialogNotificationSettings,
+  pushSessions,
 }: {
   userId: number
   messageInfo: MessageInfo
@@ -1606,6 +1614,8 @@ async function prepareNotificationForUser({
   senderProfilePhotoUrl?: string
   senderHasProfilePhoto?: boolean
   dialogNotificationSettings?: ReturnType<typeof decodeDialogNotificationSettings>
+  /** Preloaded push sessions; undefined loads them for this user. */
+  pushSessions?: PushSession[]
 }) {
   // FIRST, check if we should notify this user or not ---------------------------------
   const userSettings = await getCachedUserSettings(userId)
@@ -1705,7 +1715,7 @@ async function prepareNotificationForUser({
           threadEmoji: chat?.emoji ?? undefined,
           photoUrl: messageInfo.message.isSticker ? undefined : notificationPhotoUrl(messageInfo.photo),
         },
-      })
+      }, pushSessions ? { sessions: pushSessions } : undefined)
     : undefined
 
   return async () => {

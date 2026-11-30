@@ -461,9 +461,11 @@ export type PreparedPushSubmission = () => Promise<void>
 /** Resolve devices and build payloads before the caller's final content-access check. */
 export const preparePushNotificationToUser = async (
   { userId, payload }: SendPushToUserInput,
+  /** The user's push sessions when the caller loaded them for many recipients at once. */
+  preloaded?: { sessions: PushSession[] },
 ): Promise<PreparedPushSubmission | undefined> => {
   try {
-    const userSessions = uniquePushSessions(await SessionsModel.getValidPushSessionsByUserId(userId))
+    const userSessions = uniquePushSessions(preloaded?.sessions ?? await SessionsModel.getValidPushSessionsByUserId(userId))
 
     if (!userSessions.length) {
       return
