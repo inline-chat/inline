@@ -14,12 +14,12 @@ use std::time::{Duration, Instant};
 
 use inline_agent_bridge::harness::{
     Availability, AvailabilityMatrix, CapabilityManifest, Catalog, CatalogMode, CatalogScope,
-    CompatTier, DEFAULT_HUB_CAPACITY, Delivery, DeliveryKind, Envelope, Event, EventHub,
-    EventStream, ExecutableInfo, ExecutableSource, ForkPoint, HarnessDriver, HarnessFuture, HeldBy,
-    HeldSurface, Input, InputDisposition, InputReceipt, InteractionId, LiveWork, ModeId, Op,
-    OpError, OpKind, OpOutcome, OpenError, OpenMode, OpenSpec, Origin, OutputMode, QueueEntryId,
-    ReleaseOutcome, Released, RunState, RunStateTracker, RuntimeHealth, RuntimeInfo, SendError,
-    Session, SessionKey, SessionPage, SessionQuery, SessionSummary, SettingsScope, SetupReason,
+    CompatTier, DEFAULT_HUB_CAPACITY, Delivery, DeliveryKind, Event, EventHub, EventStream,
+    ExecutableInfo, ExecutableSource, ForkPoint, HarnessDriver, HarnessFuture, HeldBy, HeldSurface,
+    Input, InputDisposition, InputReceipt, InteractionId, LiveWork, ModeId, Op, OpError, OpKind,
+    OpOutcome, OpenError, OpenMode, OpenSpec, Origin, OutputMode, QueueEntryId, ReleaseOutcome,
+    Released, RunState, RunStateTracker, RuntimeHealth, RuntimeInfo, SendError, Session,
+    SessionKey, SessionPage, SessionQuery, SessionSummary, SettingsScope, SetupReason,
     SteerPriority, TurnPhase,
 };
 use inline_agent_bridge::{
@@ -1817,11 +1817,6 @@ fn open_error(error: ConnectError) -> OpenError {
         };
     }
     OpenError::Driver(DriverError::Unavailable(error.to_string()))
-}
-
-#[allow(dead_code)]
-fn envelope_session(envelope: &Envelope) -> &str {
-    envelope.session.session.as_str()
 }
 
 #[cfg(test)]
