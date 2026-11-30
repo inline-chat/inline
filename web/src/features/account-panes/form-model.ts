@@ -242,9 +242,12 @@ export class SpaceInvites {
     )
   }
 
-  /** Leave the space (not its owner): the space and its chats leave this device. */
-  async leave(): Promise<boolean> {
-    return (await this.leaveForm.run({ kind: "leaveSpace", spaceId: this.spaceId }, "leave the space")) !== undefined
+  /** Leave the space, or delete it for everyone when `owner` (Mac: its creator deletes, others leave). Either way it leaves this device. */
+  async leave(owner = false): Promise<boolean> {
+    const outcome = owner
+      ? await this.leaveForm.run({ kind: "deleteSpace", spaceId: this.spaceId }, "delete the space")
+      : await this.leaveForm.run({ kind: "leaveSpace", spaceId: this.spaceId }, "leave the space")
+    return outcome !== undefined
   }
 
   /** True after the server said the space has no invite link (an admin may create one). */

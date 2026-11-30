@@ -648,6 +648,8 @@ export type Intent =
   | { kind: "inviteToSpace"; spaceId: SpaceID; email?: string; userId?: UserID; role?: "member" | "admin" }
   /** Leave a space. */
   | { kind: "leaveSpace"; spaceId: SpaceID }
+  /** Delete a space with its threads, for everyone (its owner). Removes it from this device. Online. */
+  | { kind: "deleteSpace"; spaceId: SpaceID }
   /** A space member's role (Mac Member Management): admin, member, or guest (a member without the space's public threads). Admins and the owner. Online. */
   | { kind: "setMemberRole"; spaceId: SpaceID; userId: UserID; role: "admin" | "member" | "guest" }
   /** Make a space thread public (everyone in the space) or private (these people). Online. */

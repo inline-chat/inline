@@ -78,6 +78,7 @@ export type AccountActionIntent = Extract<
       | "removeMember"
       | "setChatVisibility"
       | "moveThread"
+      | "deleteSpace"
   }
 >
 
@@ -106,6 +107,7 @@ export const ACCOUNT_ACTION_INTENTS = new Set<Intent["kind"]>([
   "removeMember",
   "setChatVisibility",
   "moveThread",
+  "deleteSpace",
 ])
 
 export type AccountActionsAccount = {
@@ -306,6 +308,8 @@ const valid = (intent: AccountActionIntent): boolean => {
       return isPositiveId(intent.spaceId) && isPositiveId(intent.userId) && ["admin", "member", "guest"].includes(intent.role)
     case "removeMember":
       return isPositiveId(intent.spaceId) && isPositiveId(intent.userId)
+    case "deleteSpace":
+      return isPositiveId(intent.spaceId)
     case "setChatVisibility":
       return (
         isPositiveId(intent.chatId) &&
@@ -745,11 +749,15 @@ const perform = async (
       return confirmed()
     }
 
-    case "leaveSpace": {
+    case "leaveSpace":
+    case "deleteSpace": {
+      const spaceId = protocolId(intent.spaceId)
       await realtime.execute(
         new RpcActionTransaction(
-          Method.LEAVE_SPACE,
-          { oneofKind: "leaveSpace", leaveSpace: { spaceId: protocolId(intent.spaceId) } },
+          intent.kind === "leaveSpace" ? Method.LEAVE_SPACE : Method.DELETE_SPACE,
+          intent.kind === "leaveSpace"
+            ? { oneofKind: "leaveSpace", leaveSpace: { spaceId } }
+            : { oneofKind: "deleteSpace", deleteSpace: { spaceId } },
           (_result, writer) => {
             // The space, its chats and their dialogs leave this device with the membership.
             for (const dialog of writer.queryCollection(DbQueryPlanType.Objects, DbObjectKind.Dialog, (row) => row.spaceId === intent.spaceId)) {

@@ -347,7 +347,7 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
       const chat = store.peekRow(rowKey("chat", destination.chatId)) as ChatRow | undefined
       return chat?.spaceId === props.spaceId
     })
-    if (await model.leave()) for (const pane of affected) workspace.replace({ kind: "empty" }, pane.id)
+    if (await model.leave(isOwner)) for (const pane of affected) workspace.replace({ kind: "empty" }, pane.id)
     setConfirmLeave(false)
   }
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -463,16 +463,32 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
           ) : null}
         </section>
       ) : null}
-      {members.length > 0 && !isOwner ? (
+      {members.length > 0 ? (
         <div {...stylex.props(styles.form, styles.secondaryForm)}>
           <ErrorText form={model.leaveForm} />
           <div {...stylex.props(styles.actions, styles.start)}>
             <Button variant="destructive" onClick={() => void leave()} disabled={leaving}>
-              {leaving ? "Leaving…" : confirmLeave ? "Leave for Good" : "Leave Space…"}
+              {isOwner
+                ? leaving
+                  ? "Deleting…"
+                  : confirmLeave
+                    ? "Delete for Everyone"
+                    : "Delete Space…"
+                : leaving
+                  ? "Leaving…"
+                  : confirmLeave
+                    ? "Leave for Good"
+                    : "Leave Space…"}
             </Button>
             {confirmLeave && !leaving ? <Button onClick={() => setConfirmLeave(false)}>Cancel</Button> : null}
           </div>
-          {confirmLeave ? <p {...stylex.props(styles.description)}>You lose its threads until someone invites you again.</p> : null}
+          {confirmLeave ? (
+            <p {...stylex.props(styles.description)}>
+              {isOwner
+                ? "The space and all its threads are deleted for everyone in it. This can't be undone."
+                : "You lose its threads until someone invites you again."}
+            </p>
+          ) : null}
         </div>
       ) : null}
     </Page>
