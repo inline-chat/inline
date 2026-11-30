@@ -8,6 +8,7 @@
  */
 export function displayMessageText(text: string): string
 export function displayMessageText(text: string | undefined): string | undefined
+export function displayMessageText(text: string | null): string | null
 export function displayMessageText(text: string | null | undefined): string | null | undefined
 export function displayMessageText(text: string | null | undefined): string | null | undefined {
   return text?.includes("\0") ? text.replaceAll("\0", "�") : text

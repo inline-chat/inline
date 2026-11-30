@@ -383,6 +383,20 @@ describe("thread title generation", () => {
     expect(isDefaultReplyThreadTitle("Re: Message", undefined)).toBe(true)
   })
 
+  test("reply-thread placeholders show NUL in the anchor as U+FFFD", async () => {
+    const { buildDefaultReplyThreadTitle, isDefaultReplyThreadTitle } = await import(
+      "@in/server/modules/subthreads"
+    )
+    const anchor = { text: "deploy\0 notes\0" }
+
+    expect(buildDefaultReplyThreadTitle(anchor)).toBe("deploy\uFFFD notes\uFFFD")
+    // Placeholders stored with the raw NUL, current or legacy, still classify as defaults.
+    expect(isDefaultReplyThreadTitle("deploy\0 notes\0", anchor)).toBe(true)
+    expect(isDefaultReplyThreadTitle("deploy\uFFFD notes\uFFFD", anchor)).toBe(true)
+    expect(isDefaultReplyThreadTitle("Re: deploy\0 notes\0", anchor)).toBe(true)
+    expect(isDefaultReplyThreadTitle("Re: deploy\uFFFD notes\uFFFD", anchor)).toBe(true)
+  })
+
   test("uses URL preview attachment text when the message body is only a link", async () => {
     parseCompletion.mockResolvedValue(completion("Roadmap Review"))
 

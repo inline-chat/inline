@@ -39,6 +39,7 @@ import {
   getEffectiveAccessUserIds as resolveEffectiveAccessUserIds,
 } from "@in/server/modules/authorization/threadAccess"
 import { decryptMessage } from "@in/server/modules/encryption/encryptMessage"
+import { displayMessageText } from "@in/server/modules/message/displayText"
 
 const log = new Log("modules.subthreads")
 
@@ -73,8 +74,10 @@ export async function getAnchorMessageForChat(
   return anchorMessages[0]
 }
 
+// Default titles leave the server as chat titles, so a NUL in the anchor text
+// shows as U+FFFD, the same as in the message itself.
 export function buildDefaultReplyThreadTitle(anchorMessage: ReplyThreadTitleAnchor | undefined): string {
-  const normalizedText = anchorMessage?.text?.trim().replace(/\s+/g, " ")
+  const normalizedText = displayMessageText(anchorMessage?.text)?.trim().replace(/\s+/g, " ")
   const excerpt = normalizedText
     ? Array.from(normalizedText).slice(0, REPLY_THREAD_TITLE_EXCERPT_LENGTH).join("")
     : undefined
@@ -89,7 +92,8 @@ export function isDefaultReplyThreadTitle(
   title: string | null,
   anchorMessage: ReplyThreadTitleAnchor | undefined,
 ): boolean {
-  const normalizedTitle = title?.trim()
+  // Placeholders stored before NUL was scrubbed still match their anchor.
+  const normalizedTitle = displayMessageText(title)?.trim()
   if (!normalizedTitle) {
     return true
   }
@@ -101,7 +105,10 @@ export function isDefaultReplyThreadTitle(
 }
 
 function buildLegacyDefaultReplyThreadTitle(anchorMessage: ReplyThreadTitleAnchor | undefined): string {
-  const excerpt = anchorMessage?.text?.trim().replace(/\s+/g, " ").slice(0, LEGACY_REPLY_THREAD_TITLE_EXCERPT_LENGTH)
+  const excerpt = displayMessageText(anchorMessage?.text)
+    ?.trim()
+    .replace(/\s+/g, " ")
+    .slice(0, LEGACY_REPLY_THREAD_TITLE_EXCERPT_LENGTH)
   return `Re: ${excerpt || GENERIC_REPLY_THREAD_TITLE}`
 }
 
