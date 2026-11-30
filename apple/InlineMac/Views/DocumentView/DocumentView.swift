@@ -1251,10 +1251,7 @@ private enum DocumentExportFileSystem {
   }
 
   static func copyReplacing(sourceURL: URL, destinationURL: URL) throws {
-    if FileManager.default.fileExists(atPath: destinationURL.path) {
-      try FileManager.default.removeItem(at: destinationURL)
-    }
-    try FileManager.default.copyItem(at: sourceURL, to: destinationURL)
+    try SavedFileCopy.copyReplacing(sourceURL, to: destinationURL)
   }
 
   private static func downloadsDirectoryURL() throws -> URL {
@@ -1298,7 +1295,7 @@ private enum DocumentExportFileSystem {
 
   private static func findExistingCopy(sourceURL: URL, in directory: URL, fileName: String) throws -> URL? {
     let exactURL = directory.appendingPathComponent(fileName)
-    if FileManager.default.fileExists(atPath: exactURL.path), sameContents(sourceURL, exactURL) {
+    if FileManager.default.fileExists(atPath: exactURL.path), SavedFileCopy.sameContents(sourceURL, exactURL) {
       return exactURL
     }
 
@@ -1307,41 +1304,24 @@ private enum DocumentExportFileSystem {
       includingPropertiesForKeys: nil,
       options: [.skipsHiddenFiles]
     )
+    let originalURL = URL(fileURLWithPath: fileName)
+    let root = NSRegularExpression.escapedPattern(for: originalURL.deletingPathExtension().lastPathComponent)
+    guard let generatedName = try? NSRegularExpression(pattern: "^\(root) \\([0-9]+\\)$") else { return nil }
     return contents.first { candidate in
-      isGeneratedDownloadName(candidate.lastPathComponent, for: fileName) && sameContents(sourceURL, candidate)
+      isGeneratedDownloadName(candidate, extension: originalURL.pathExtension, matching: generatedName)
+        && SavedFileCopy.sameContents(sourceURL, candidate)
     }
   }
 
-  private static func isGeneratedDownloadName(_ candidateName: String, for originalFileName: String) -> Bool {
-    let originalURL = URL(fileURLWithPath: originalFileName)
-    let candidateURL = URL(fileURLWithPath: candidateName)
-    guard candidateURL.pathExtension == originalURL.pathExtension else { return false }
-    let root = NSRegularExpression.escapedPattern(for: originalURL.deletingPathExtension().lastPathComponent)
-    guard let regex = try? NSRegularExpression(pattern: "^\(root) \\([0-9]+\\)$") else { return false }
+  private static func isGeneratedDownloadName(
+    _ candidateURL: URL,
+    extension pathExtension: String,
+    matching generatedName: NSRegularExpression
+  ) -> Bool {
+    guard candidateURL.pathExtension == pathExtension else { return false }
     let candidateBase = candidateURL.deletingPathExtension().lastPathComponent
     let range = NSRange(candidateBase.startIndex ..< candidateBase.endIndex, in: candidateBase)
-    return regex.firstMatch(in: candidateBase, range: range) != nil
-  }
-
-  private static func sameContents(_ sourceURL: URL, _ destinationURL: URL) -> Bool {
-    do {
-      let sourceAttributes = try FileManager.default.attributesOfItem(atPath: sourceURL.path)
-      let destinationAttributes = try FileManager.default.attributesOfItem(atPath: destinationURL.path)
-      let sourceSize = sourceAttributes[.size] as? UInt64 ?? 0
-      let destinationSize = destinationAttributes[.size] as? UInt64 ?? 0
-      guard sourceSize == destinationSize else { return false }
-
-      if sourceSize < 10_000_000 {
-        return try Data(contentsOf: sourceURL) == Data(contentsOf: destinationURL)
-      }
-
-      guard let sourceDate = sourceAttributes[.modificationDate] as? Date,
-            let destinationDate = destinationAttributes[.modificationDate] as? Date
-      else { return false }
-      return abs(sourceDate.timeIntervalSince(destinationDate)) < 1
-    } catch {
-      return false
-    }
+    return generatedName.firstMatch(in: candidateBase, range: range) != nil
   }
 }
 
