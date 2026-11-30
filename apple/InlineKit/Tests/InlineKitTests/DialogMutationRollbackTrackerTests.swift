@@ -67,6 +67,57 @@ struct DialogMutationRollbackTrackerTests {
     #expect(newer.resolve(current: open) == .save(closed))
   }
 
+  @Test("An older intent's failure keeps what a newer, finished intent set")
+  func newerCompletionWinsOverOlderFailure() async throws {
+    let tracker = DialogMutationRollbackTracker()
+    let closed = closedDialog()
+    let open = opened(closed)
+    var pinned = open
+    pinned.pinned = true
+
+    // Opening, then pinning (which also keeps the chat open), both in flight.
+    await tracker.record(
+      intentID: "open", peer: peer, kind: .open,
+      snapshot: snapshot(from: closed, to: open), fields: openFields
+    )
+    await tracker.record(
+      intentID: "pin", peer: peer, kind: .order,
+      snapshot: snapshot(from: open, to: pinned), fields: [.open, .pinned]
+    )
+
+    // The pin succeeds first; then the open fails. The chat stays open: the pin's success set it.
+    await tracker.complete(intentID: "pin", peer: peer, kind: .order)
+    let failedOpen = try #require(await tracker.takeForRollback(intentID: "open", peer: peer, kind: .open))
+    #expect(failedOpen.fields == [.order, .archived])
+    #expect(failedOpen.resolve(current: pinned) == .save({
+      var expected = pinned
+      expected.order = closed.order
+      return expected
+    }()))
+  }
+
+  @Test("A newer intent's failure after an older one finished restores only to the finished state")
+  func olderCompletionThenNewerFailure() async throws {
+    let tracker = DialogMutationRollbackTracker()
+    let closed = closedDialog()
+    let open = opened(closed)
+    var pinned = open
+    pinned.pinned = true
+
+    await tracker.record(
+      intentID: "open", peer: peer, kind: .open,
+      snapshot: snapshot(from: closed, to: open), fields: openFields
+    )
+    await tracker.record(
+      intentID: "pin", peer: peer, kind: .order,
+      snapshot: snapshot(from: open, to: pinned), fields: [.open, .pinned]
+    )
+
+    await tracker.complete(intentID: "open", peer: peer, kind: .open)
+    let failedPin = try #require(await tracker.takeForRollback(intentID: "pin", peer: peer, kind: .order))
+    #expect(failedPin.resolve(current: pinned) == .save(open))
+  }
+
   @Test("A completed intent no longer participates in rollback")
   func completedIntentIsDropped() async {
     let tracker = DialogMutationRollbackTracker()
