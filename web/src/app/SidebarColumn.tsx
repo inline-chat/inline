@@ -45,7 +45,8 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
           typingFor={shell.typingFor}
           handle={shell.sidebarHandle}
           onOpened={(event) => {
-            if (event.via === "pointer" && event.intent === "here") shell.focusComposerWhenReady()
+            if (event.intent === "here") shell.showChatColumn()
+            if (event.via === "pointer" && event.intent === "here" && !shell.narrow.peek()) shell.focusComposerWhenReady()
           }}
         />
       </div>
@@ -56,9 +57,10 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
 
 export function SidebarToggle(props: { shell: ShellModel }) {
   const collapsed = useSignal(props.shell.sidebarCollapsed)
+  const narrow = useSignal(props.shell.narrow)
   return (
     <IconButton
-      label={collapsed ? "Show Sidebar" : "Hide Sidebar"}
+      label={narrow ? (collapsed ? "Back to Chats" : "Show Chat") : collapsed ? "Show Sidebar" : "Hide Sidebar"}
       icon={<SidebarIcon />}
       size="small"
       aria-expanded={!collapsed}

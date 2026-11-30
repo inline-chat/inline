@@ -39,6 +39,8 @@ import { layoutStorageKey, type AppRuntime } from "./runtime"
 import { statusSurface, type StatusSurface } from "./status"
 
 export const SIDEBAR_PANE = "sidebar"
+/** Below this window width the shell is one column (the list or the chat), as on a phone. */
+export const NARROW_WIDTH = 700
 /** The toasts' distance from the message list's inline-end and block-end edges (the kit's advice for that container). */
 export const TOAST_OFFSET = { inline: 12, block: 12 } as const
 export const MAIN_PANE = "main"
@@ -185,7 +187,9 @@ export class ShellModel {
         }
       },
     })
-    this.sidebarCollapsed = this.split.isCollapsed(SIDEBAR_PANE)
+    const splitCollapsed = this.split.isCollapsed(SIDEBAR_PANE)
+    // One column below `NARROW_WIDTH`: the list or the chat. "Collapsed" then means the chat is showing.
+    this.sidebarCollapsed = computed(() => (this.narrow.get() ? !this.narrowShowsList.get() : splitCollapsed.get()))
     // In the corner of the message list above the composer (each chat pane attaches `toasts.container`).
     this.toasts = options.toasts ?? new ToastQueue({ label: "Notifications", offset: TOAST_OFFSET })
     this.quickSearch = { get: () => this.#quickSearch.get(), peek: () => this.#quickSearch.peek() }
@@ -247,6 +251,12 @@ export class ShellModel {
       ...(options.document
         ? [listenTypeAnywhere(options.document, () => (this.activeComposer() as ComposerModel | undefined) ?? null)]
         : []),
+      // The narrow layout follows the focused destination: a chat shows the chat, nothing shows the list.
+      options.session.workspace.subscribe(() => {
+        const empty = options.session.workspace.focusedDestination.peek().kind === "empty"
+        this.narrowShowsList.set(empty)
+      }),
+      ...(doc?.defaultView?.matchMedia ? [this.#watchWidth(doc.defaultView)] : []),
       options.runtime.attachShell({
         focusRegion: (region) => this.focusRegion(region),
         typeToFocus: () => {
@@ -255,6 +265,15 @@ export class ShellModel {
         restoreFocus: () => this.restoreFocus(),
       }),
     )
+  }
+
+  #watchWidth(view: Window): () => void {
+    const query = view.matchMedia(`(max-width: ${NARROW_WIDTH}px)`)
+    const update = () => this.narrow.set(query.matches)
+    update()
+    this.narrowShowsList.set(this.session.workspace.focusedDestination.peek().kind === "empty")
+    query.addEventListener("change", update)
+    return () => query.removeEventListener("change", update)
   }
 
   /** Ref callback for the sidebar column. */
@@ -370,7 +389,21 @@ export class ShellModel {
     return this.#focusSidebarNow()
   }
 
+  /** True below `NARROW_WIDTH` (a phone): one column, the list or the chat. */
+  readonly narrow = signal(false)
+  /** In the narrow layout: the list shows (else the chat). */
+  readonly narrowShowsList = signal(true)
+
+  /** The narrow layout's chat column, after a chat was picked in the list. */
+  showChatColumn(): void {
+    if (this.narrow.peek()) this.narrowShowsList.set(false)
+  }
+
   toggleSidebar(): void {
+    if (this.narrow.peek()) {
+      this.narrowShowsList.set(!this.narrowShowsList.peek())
+      return
+    }
     const willCollapse = !this.sidebarCollapsed.peek()
     const sidebar = this.#sidebar
     const hadFocus = !!sidebar && !!sidebar.ownerDocument.activeElement && sidebar.contains(sidebar.ownerDocument.activeElement)

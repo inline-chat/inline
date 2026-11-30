@@ -104,8 +104,17 @@ export function Shell(props: { services: AppServices; session: AccountSession })
       </div>
     )
   }
+  const narrow = useSignal(shell.narrow)
+  const showsList = useSignal(shell.narrowShowsList)
   return (
     <div ref={paintRef} {...stylex.props(styles.window)}>
+      {narrow ? (
+        showsList ? (
+          <SidebarColumn services={services} shell={shell} />
+        ) : (
+          <MainColumn services={services} shell={shell} />
+        )
+      ) : (
       <SplitView
         controller={shell.split}
         style={styles.split}
@@ -114,6 +123,7 @@ export function Shell(props: { services: AppServices; session: AccountSession })
           { id: MAIN_PANE, content: <MainColumn services={services} shell={shell} /> },
         ]}
       />
+      )}
       <QuickSearch services={services} shell={shell} />
       <MessageLayers services={services} shell={shell} />
       <ToastRegion queue={shell.toasts} />
