@@ -18,7 +18,7 @@
  */
 
 import { userDisplayName } from "@inline/chat-ui"
-import type { MemberRow, RowKey } from "@inline/core-protocol"
+import type { MemberRow, RowKey, UserRow } from "@inline/core-protocol"
 import type { SpaceID, UserID } from "@inline/ids"
 import { batch, computed, effect, plainEqual, signal, untracked, type Dispose, type ReadSignal, type StoreClient, type SubscriptionHandle } from "@inline/reactive"
 import { ListboxController, normalizeText } from "@inline/ui"
@@ -66,6 +66,48 @@ export const createAddPeople = (options: AddPeopleOptions) => {
     })
   })
 
+  // A chat outside a space (a home thread) has no member list: people come
+  // from the server's user search for what is typed, as the Mac sheet does.
+  const searched = signal<readonly UserRow[]>([])
+  const searching = signal(false)
+  let search: { query: string; handle: SubscriptionHandle; stop: Dispose } | undefined
+  let searchTimer: ReturnType<typeof setTimeout> | undefined
+  const endSearch = () => {
+    if (searchTimer !== undefined) clearTimeout(searchTimer)
+    searchTimer = undefined
+    search?.stop()
+    search?.handle.unsubscribe()
+    search = undefined
+  }
+  const stopSearch: Dispose = effect(() => {
+    const text = query.get().trim().replace(/^@/, "")
+    const active = open.get() && options.spaceId.get() === undefined
+    untracked(() => {
+      if (!active || text.length < 2) {
+        endSearch()
+        searching.set(false)
+        if (!active || text.length === 0) searched.set([])
+        return
+      }
+      if (search?.query === text) return
+      endSearch()
+      searching.set(true)
+      searchTimer = setTimeout(() => {
+        searchTimer = undefined
+        const handle = options.client.subscribe({ kind: "searchUsers", request: { query: text, limit: 20 } })
+        const stop = effect(() => {
+          const value = handle.resource.get()
+          if (value?.kind !== "remoteSearch" || value.status === "pending") return
+          untracked(() => {
+            searching.set(false)
+            searched.set(value.status === "done" && value.result.kind === "users" ? value.result.users : [])
+          })
+        })
+        search = { query: text, handle, stop }
+      }, 250)
+    })
+  })
+
   const candidateCache = new Map<UserID, AddCandidate>()
   const candidateOf = (userId: UserID): AddCandidate | undefined => {
     const user = store.row("user", userId).get()
@@ -88,7 +130,22 @@ export const createAddPeople = (options: AddPeopleOptions) => {
   const everyone = computed<readonly AddCandidate[]>(
     () => {
       const handle = membersList.get()
-      if (!handle) return []
+      if (!handle) {
+        const excluded = options.excluded.get()
+        return searched
+          .get()
+          .filter((user) => !excluded.has(user.id))
+          .map((user) => {
+            const name = userDisplayName(user)
+            const username = user.username?.trim().replace(/^@+/, "") || undefined
+            return {
+              userId: user.id,
+              name,
+              ...(username ? { username } : {}),
+              avatar: { name, seed: user.id, ...(user.photoUrl ? { src: user.photoUrl } : {}) },
+            }
+          })
+      }
       const excluded = options.excluded.get()
       const out: AddCandidate[] = []
       for (const key of handle.list.get()) {
@@ -113,7 +170,9 @@ export const createAddPeople = (options: AddPeopleOptions) => {
   )
 
   const loading = computed(() => {
-    const value = membersList.get()?.resource.get()
+    const handle = membersList.get()
+    if (!handle) return searching.get() && everyone.get().length === 0
+    const value = handle.resource.get()
     return value === undefined || (value.kind === "roster" && value.loading && everyone.get().length === 0)
   })
 
@@ -225,6 +284,8 @@ export const createAddPeople = (options: AddPeopleOptions) => {
     dispose: () => {
       stop()
       stopCursor()
+      stopSearch()
+      endSearch()
       members?.handle.unsubscribe()
       members = undefined
     },
