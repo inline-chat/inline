@@ -99,6 +99,8 @@ spec.loader.exec_module(telemetry)
 
 sent = []
 telemetry._send_envelope = lambda target, dsn, event: sent.append(event["event_id"])
+# Ten seconds after boot, like a fresh CI machine: new errors must still be reported.
+telemetry.time.monotonic = lambda: 10.0
 os.environ["INLINE_HERMES_SENTRY_DSN"] = "http://fixture@127.0.0.1:1/123"
 os.environ.pop("INLINE_PLUGIN_TELEMETRY", None)
 os.environ.pop("DO_NOT_TRACK", None)

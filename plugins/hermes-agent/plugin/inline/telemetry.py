@@ -210,7 +210,10 @@ def capture_plugin_error(
     key = f"{event['tags']['operation']}\0{value['type']}\0{value['value']}"
     now = time.monotonic()
     with _report_lock:
-        if now - _last_reports.get(key, 0.0) < _TELEMETRY_DEDUP_SECONDS:
+        # Only a key seen before is a repeat: monotonic time starts near zero at boot, so a
+        # default of 0.0 made every new error look recent on a freshly started machine.
+        last = _last_reports.get(key)
+        if last is not None and now - last < _TELEMETRY_DEDUP_SECONDS:
             return None
         if len(_last_reports) >= _MAX_DEDUP_ENTRIES:
             for reported_key, reported_at in list(_last_reports.items()):
