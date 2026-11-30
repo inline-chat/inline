@@ -30,6 +30,7 @@ import { formatCombo } from "../commands/shortcut"
 import type { Destination } from "../workspace/destination"
 import type { ChatModel } from "./chat-model"
 import { actionHandle, type ActionHandle, type ActionNotice, type IntentTracker } from "./intent-outcome"
+import { compareMessageIds } from "./helpers"
 import { messageAbilities, type MessageAbilities } from "./message-abilities"
 import type { SidebarItem } from "./sidebar-model"
 
@@ -93,6 +94,8 @@ export type ActionHooks = {
   readonly selectedText?: (target: MessageTarget) => string | undefined
   /** Reply to the message with `markdown` (quote lines) added to its chat's composer. */
   readonly quote?: (target: MessageTarget, markdown: string) => void
+  /** Start selecting messages in its chat with this one (Select). Without it Select is left out. */
+  readonly select?: (target: MessageTarget) => void
   /** Save the message's photo, video, voice or file to the device. Without it Save … is left out. */
   readonly saveMedia?: (target: MessageTarget) => void
   /** Put the message's photo on the clipboard. Call within the click (Safari). */
@@ -348,12 +351,33 @@ export class SessionActions {
   }
 
   /** Forward messages to a chat (the picker's choice); refusals go to `notify`. */
-  forwardTo(target: MessageTarget, toChatId: ChatID): ActionHandle | undefined {
-    if (target.messageId === undefined) return undefined
+  forwardTo(targets: MessageTarget | readonly MessageTarget[], toChatId: ChatID): ActionHandle | undefined {
+    const list = Array.isArray(targets) ? (targets as readonly MessageTarget[]) : [targets as MessageTarget]
+    const first = list[0]
+    if (!first) return undefined
+    // One chat's sent messages, oldest first: they arrive in the order they were written.
+    const messageIds = list
+      .filter((target) => target.chatId === first.chatId)
+      .flatMap((target) => (target.messageId === undefined ? [] : [target.messageId]))
+      .sort(compareMessageIds)
+    if (messageIds.length === 0) return undefined
     return this.#dialogIntent(
-      { kind: "forwardMessages", chatId: target.chatId, messageIds: [target.messageId], toChatId },
-      "forward the message",
+      { kind: "forwardMessages", chatId: first.chatId, messageIds, toChatId },
+      messageIds.length === 1 ? "forward the message" : "forward the messages",
     )
+  }
+
+  /** Every target can be deleted by the viewer (the selection bar's Delete). */
+  canDeleteAll(targets: readonly MessageTarget[]): boolean {
+    return targets.length > 0 && targets.every((target) => messageAbilities(target.row, this.#options.viewerId).delete)
+  }
+
+  /** Delete several messages of one chat at once, without asking (the caller asked). */
+  deleteMany(targets: readonly MessageTarget[]): ActionHandle | undefined {
+    const first = targets[0]
+    const chat = first ? this.#options.chat(first.chatId) : undefined
+    if (!first || !chat) return undefined
+    return this.#report(chat.deleteRows(targets.filter((target) => target.chatId === first.chatId).map((target) => target.key)))
   }
 
   editMessage(target: MessageTarget): void {
@@ -509,6 +533,9 @@ export class SessionActions {
     const saveLabel = media ? SAVE_LABELS[media.kind] : undefined
     if (saveLabel && hooks.saveMedia) {
       add({ id: "saveMedia", label: saveLabel, group: "copy", enabled: true, run: () => hooks.saveMedia?.(target) })
+    }
+    if (hooks.select && target.messageId !== undefined && row.service === undefined && row.state === "sent") {
+      add({ id: "select", label: "Select", group: "state", enabled: true, run: () => hooks.select?.(target) })
     }
     if (abilities.resend) {
       add({ id: "resend", label: "Resend", icon: "resend", group: "state", enabled: resident, run: () => void this.resend(target) })

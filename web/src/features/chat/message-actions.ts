@@ -46,6 +46,7 @@ import { toAppUrl, type Destination } from "@inline/view"
 import type { UserID } from "@inline/ids"
 import type { ActionHooks, ActionNotice, MessageTarget, SessionActions } from "@inline/view/features"
 import { replaceRange, type DocState } from "@inline/composer"
+import type { MessageSelection } from "./message-selection"
 import type { MessageAction } from "../message"
 
 /** The few reactions the picker offers until the emoji picker's code is there (first use right after load). */
@@ -66,7 +67,7 @@ export type MessageActionsOptions = {
   readonly session: {
     readonly userId: UserID
     readonly actions: Pick<SessionActions, "actionsFor" | "target" | "toggleReaction"> &
-      Partial<Pick<SessionActions, "forwardTo">>
+      Partial<Pick<SessionActions, "forwardTo" | "deleteMany">>
     attachActions(hooks: ActionHooks): () => void
   }
   /** Write text to the clipboard. */
@@ -200,28 +201,35 @@ export class MessageActions {
     return this.#layers.peek()?.confirm
   }
 
-  readonly #forwardTarget = signal<MessageTarget | undefined>(undefined)
-  /** The message the Forward picker is open for. */
-  readonly forwardTarget: ReadSignal<MessageTarget | undefined> = this.#forwardTarget
+  readonly #forwardTargets = signal<readonly MessageTarget[] | undefined>(undefined)
+  #afterForward: (() => void) | undefined
+  /** The messages the Forward picker is open for (one from a menu, several from a selection). */
+  readonly forwardTargets: ReadSignal<readonly MessageTarget[] | undefined> = this.#forwardTargets
 
-  /** Open the Forward picker for a message. */
-  startForward(target: MessageTarget): void {
-    this.#forwardTarget.set(target)
+  /** Open the Forward picker for one message or several of one chat. `after` runs once they are sent on. */
+  startForward(targets: MessageTarget | readonly MessageTarget[], after?: () => void): void {
+    const list = Array.isArray(targets) ? (targets as readonly MessageTarget[]) : [targets as MessageTarget]
+    if (list.length === 0) return
+    this.#forwardTargets.set(list)
+    this.#afterForward = after
     this.#withLayers(
       (layers) => layers.forward?.open(),
-      () => this.#forwardTarget.peek() === target,
-      () => this.#forwardTarget.set(undefined),
+      () => this.#forwardTargets.peek() === list,
+      () => this.#forwardTargets.set(undefined),
     )
   }
 
-  /** Forward the picker's message to `chatId`, then close the picker. */
+  /** Forward the picker's messages to `chatId`, then close the picker. */
   forwardTo(chatId: ChatID, title: string): void {
-    const target = this.#forwardTarget.peek()
+    const targets = this.#forwardTargets.peek()
+    const after = this.#afterForward
+    this.#afterForward = undefined
     this.#layers.peek()?.forward?.close("action")
-    this.#forwardTarget.set(undefined)
+    this.#forwardTargets.set(undefined)
     const forward = this.#options.session.actions.forwardTo
-    if (!target || !forward) return
-    const handle = forward.call(this.#options.session.actions, target, chatId)
+    if (!targets || !forward) return
+    const handle = forward.call(this.#options.session.actions, targets, chatId)
+    if (handle) after?.()
     void handle?.outcome.then((outcome) => {
       if (outcome.status !== "confirmed") return
       this.#options.toast({
@@ -230,6 +238,38 @@ export class MessageActions {
         tone: "success",
       })
     })
+  }
+
+  /** Delete several messages after one confirmation ("Delete 3 messages?"). `after` runs when confirmed. */
+  deleteMany(targets: readonly MessageTarget[], after?: () => void): void {
+    const deleteMany = this.#options.session.actions.deleteMany
+    if (targets.length === 0 || !deleteMany) return
+    const count = targets.length
+    this.ask({
+      ...deleteConfirmText,
+      ...(count > 1 ? { title: `Delete ${count} messages?`, description: "They will be deleted for everyone in this chat. This can't be undone." } : {}),
+      destructive: true,
+      run: () => {
+        deleteMany.call(this.#options.session.actions, targets)
+        after?.()
+      },
+    })
+  }
+
+  readonly #selections = new Map<ChatID, MessageSelection[]>()
+
+  /** Select in a message's menu reaches this list's selection while it shows the chat. */
+  registerSelection(chatId: ChatID, selection: MessageSelection): Dispose {
+    const list = this.#selections.get(chatId) ?? []
+    list.push(selection)
+    this.#selections.set(chatId, list)
+    return () => {
+      const current = this.#selections.get(chatId)
+      if (!current) return
+      const index = current.indexOf(selection)
+      if (index >= 0) current.splice(index, 1)
+      if (current.length === 0) this.#selections.delete(chatId)
+    }
   }
 
   /**
@@ -271,7 +311,7 @@ export class MessageActions {
         this.#releaseAnchor()
       },
       forwardClosed: () => {
-        this.#forwardTarget.set(undefined)
+        this.#forwardTargets.set(undefined)
       },
       confirmClosed: () => {
         // Closed without the confirm button (Cancel, Escape, the session ending): declined.
@@ -371,6 +411,7 @@ export class MessageActions {
             : { title: answer.text, tone: "neutral" },
         ),
       ...(options.session.actions.forwardTo ? { forward: (target: MessageTarget) => this.startForward(target) } : {}),
+      select: (target: MessageTarget) => this.#selections.get(target.chatId)?.at(-1)?.begin(target.rowId),
       ...(options.open ? { open: options.open } : {}),
       // Every delete of a sent message asks first (`SessionActions.delete` calls this; a sending one is cancelled at once).
       confirmDelete: (target, proceed) => this.ask({ ...deleteConfirmText, destructive: true, target, run: proceed }),

@@ -22,7 +22,7 @@ import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { IconButton } from "@inline/ui/react"
+import { Button, IconButton } from "@inline/ui/react"
 import type { PaneId } from "@inline/view"
 import { actionHandle } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
@@ -47,6 +47,7 @@ import { ChatContent } from "./chat-content"
 import { ChatFind } from "./chat-find"
 import { ChatMentions } from "./chat-mentions"
 import { ChatCommands } from "./chat-commands"
+import { MessageSelection } from "./message-selection"
 import { ChatPaneModel, paneDestination, type OpenChat } from "./chat-pane-model"
 import { ChatHeader } from "./ChatHeader"
 import { createRenderItem } from "./ChatMessages"
@@ -248,6 +249,18 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
     [chat, surface, composer],
   )
   useModel(() => ({ dispose: shell.registerFind(paneId, find, () => surface.element()) }), [shell, paneId, find, surface])
+  // Select in a message's menu: several messages to forward or delete (Mac `MessageSelectionCoordinator`).
+  const selection = useModel(() => {
+    const model = new MessageSelection({
+      selectable: (rowId) => {
+        const row = session.client.store.peekRow(rowKey("message", rowId)) as MessageRow | undefined
+        return !!row && row.messageId !== undefined && row.state === "sent" && row.service === undefined
+      },
+      paint: { background: `color-mix(in srgb, ${color.accent} 12%, transparent)`, edge: color.accent },
+    })
+    const detach = shell.messageActions.registerSelection(chat.chatId, model)
+    return Object.assign(model, { dispose: () => detach() })
+  }, [chat])
   // Files dragged over the pane go to this chat's attachments, also while editing (the Mac's rule).
   const drop = useModel(() => chatDropTarget(attachments), [attachments])
   const dropRef = useElement(drop)
@@ -257,12 +270,14 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
     () => (element: HTMLElement) => {
       const detachScroller = content.scroller(surface.element() ?? element)
       const detachToasts = shell.toasts.container.attach(element)
+      const detachSelection = selection.attach(element)
       return () => {
+        detachSelection()
         detachScroller()
         if (typeof detachToasts === "function") detachToasts()
       }
     },
-    [content, surface, shell],
+    [content, surface, shell, selection],
   )
   const messageAreaRef = useElement(messageArea)
   // Hover quick actions and the context menu of this chat's rows; keyboard focus on a row
@@ -337,14 +352,56 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
             {storageFullComposerNote}
           </p>
         )}
-        <ComposerView
-          model={composer.model}
-          spellcheck={spellcheck}
-          {...(attachments ? { attachments } : {})}
-          {...(emojiSlot ? { trailing: <ComposerEmojiControl slot={emojiSlot} /> } : {})}
+        <SelectionOrComposer
+          selection={selection}
+          shell={shell}
+          session={session}
+          composer={
+            <ComposerView
+              model={composer.model}
+              spellcheck={spellcheck}
+              {...(attachments ? { attachments } : {})}
+              {...(emojiSlot ? { trailing: <ComposerEmojiControl slot={emojiSlot} /> } : {})}
+            />
+          }
         />
       </div>
       {attachments && <DropOverlay target={drop} />}
+    </div>
+  )
+}
+
+/** While messages are selected, a bar with the count, Forward and Delete takes the composer's place. */
+function SelectionOrComposer(props: {
+  selection: MessageSelection
+  shell: ShellModel
+  session: ShellModel["session"]
+  composer: ReactNode
+}) {
+  const active = useSignal(props.selection.active)
+  const selected = useSignal(props.selection.selected)
+  if (!active) return <>{props.composer}</>
+  const { session, shell, selection } = props
+  const targets = [...selected].flatMap((rowId) => {
+    const target = session.actions.target(rowId)
+    return target ? [target] : []
+  })
+  const count = targets.length
+  const canDelete = session.actions.canDeleteAll(targets)
+  return (
+    <div role="toolbar" aria-label="Selected messages" {...stylex.props(styles.selectionBar)}>
+      <Button variant="plain" onClick={() => selection.clear()}>
+        Cancel
+      </Button>
+      <span aria-live="polite" {...stylex.props(styles.selectionCount)}>
+        {count === 1 ? "1 message selected" : `${count} messages selected`}
+      </span>
+      <Button variant="destructive" disabled={!canDelete} onClick={() => shell.messageActions.deleteMany(targets, () => selection.clear())}>
+        Delete
+      </Button>
+      <Button variant="primary" disabled={count === 0} onClick={() => shell.messageActions.startForward(targets, () => selection.clear())}>
+        Forward
+      </Button>
     </div>
   )
 }
@@ -516,6 +573,20 @@ const styles = stylex.create({
   },
   composer: {
     flexShrink: 0,
+  },
+  selectionBar: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.sm,
+    paddingInline: space.lg,
+    paddingBlock: space.md,
+    borderBlockStart: `1px solid ${color.separator}`,
+  },
+  selectionCount: {
+    flexGrow: 1,
+    textAlign: "center",
+    color: color.secondaryLabel,
+    fontSize: font.sizeCallout,
   },
   emojiButton: {
     flexShrink: 0,

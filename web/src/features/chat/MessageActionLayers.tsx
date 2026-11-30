@@ -43,7 +43,7 @@ const noChats = { get: () => undefined, peek: () => undefined }
 
 /** Forward: a filter and the chats in sidebar order; Return or a click forwards to the first or chosen chat. */
 function ForwardPicker(props: { actions: MessageActions; layers: MessageLayers; chats?: ReadSignal<readonly ChatCandidate[] | undefined> }) {
-  const target = useSignal(props.actions.forwardTarget)
+  const targets = useSignal(props.actions.forwardTargets)
   const chats = useSignal(props.chats ?? noChats) ?? []
   // View-local: the filter text.
   const [query, setQuery] = useState("")
@@ -56,7 +56,9 @@ function ForwardPicker(props: { actions: MessageActions; layers: MessageLayers; 
     props.actions.forwardTo(chat.chatId, chat.title)
   }
   return (
-    <Dialog controller={props.layers.forward!} title="Forward" description={target ? "Choose a chat to forward the message to." : undefined}>
+    <Dialog controller={props.layers.forward!} title="Forward" description={
+        targets ? (targets.length > 1 ? `Choose a chat to forward ${targets.length} messages to.` : "Choose a chat to forward the message to.") : undefined
+      }>
       <form
         onSubmit={(event) => {
           event.preventDefault()
@@ -65,6 +67,7 @@ function ForwardPicker(props: { actions: MessageActions; layers: MessageLayers; 
         }}
       >
         <TextField
+          data-forward-search=""
           label="Search chats"
           hideLabel
           placeholder="Search chats"

@@ -29,8 +29,14 @@ export const kitLayers: MessageLayersFactory = (callbacks) => ({
   forward: new DialogController({
     role: "dialog",
     label: "Forward",
+    // The chat filter first, as on the Mac and in Telegram: type a name and press Return.
+    initialFocus: () => forwardSearchField(),
     onOpenChange: (open) => {
       if (!open) callbacks.forwardClosed?.()
     },
   }),
 })
+
+/** The Forward dialog's search field, once it is in the page. */
+const forwardSearchField = (): HTMLElement | null =>
+  typeof document === "undefined" ? null : document.querySelector<HTMLElement>("input[data-forward-search]")
