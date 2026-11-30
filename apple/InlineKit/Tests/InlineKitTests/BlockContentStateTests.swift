@@ -34,6 +34,22 @@ struct BlockContentStateTests {
     #expect(state.overrides(content: BlockContentPayload(blocks), source: "new").isEmpty)
   }
 
+  @Test("a progress group keeps its open state when its title or step count changes")
+  func progressKeepsStateAcrossRetitles() {
+    let working = content([progress(0, 7)])
+    let ran = content([progress(0, 14, children: [.with { $0.paragraph = text(15, 4) }])])
+    var state = BlockContentDisclosureState()
+    state.set(true, path: first, content: BlockContentPayload(working), source: "Working")
+    #expect(state.overrides(content: BlockContentPayload(ran), source: "Ran 3 commands step") == [first: true])
+    #expect(reconcile(working, "Working", ran, "Ran 3 commands step").previousPathByCurrentPath[first] == first)
+
+    // A default disclosure with a new title is still a different disclosure.
+    let plain = content([disclosure(0, 7)])
+    var plainState = BlockContentDisclosureState()
+    plainState.set(true, path: first, content: BlockContentPayload(plain), source: "Details")
+    #expect(plainState.overrides(content: BlockContentPayload(plain), source: "Summary").isEmpty)
+  }
+
   @Test("appending children preserves a unique disclosure's explicit closed state")
   func streamedChildren() {
     let old = content([disclosure(0, 3)])
@@ -200,6 +216,16 @@ struct BlockContentStateTests {
 
   private func disclosure(_ offset: Int64, _ length: Int64, children: [InlineProtocol.Block] = []) -> InlineProtocol.Block {
     .with { $0.disclosure = .with { $0.summary = text(offset, length); $0.children = children } }
+  }
+
+  private func progress(_ offset: Int64, _ length: Int64, children: [InlineProtocol.Block] = []) -> InlineProtocol.Block {
+    .with {
+      $0.disclosure = .with {
+        $0.kind = .progress
+        $0.summary = text(offset, length)
+        $0.children = children
+      }
+    }
   }
 
   private func table(header: InlineProtocol.BlockText, body: InlineProtocol.BlockText? = nil) -> InlineProtocol.Block {
