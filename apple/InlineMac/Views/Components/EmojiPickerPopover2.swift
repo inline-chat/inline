@@ -221,6 +221,8 @@ private final class EmojiPicker2RootView: NSView {
   private enum HighlightSource {
     case mouse
     case keyboard
+    /// The best match a search highlights for Return; the grid isn't being navigated yet.
+    case searchResult
   }
 
   private enum Move {
@@ -562,7 +564,7 @@ private final class EmojiPicker2RootView: NSView {
     )
     // Return picks the best match, so show which one it is.
     if !results.isEmpty {
-      setHighlight(IndexPath(item: 0, section: 0), source: .keyboard)
+      setHighlight(IndexPath(item: 0, section: 0), source: .searchResult)
     }
   }
 
@@ -623,6 +625,10 @@ private final class EmojiPicker2RootView: NSView {
   }
 
   // MARK: Highlight
+
+  private var isNavigatingGrid: Bool {
+    highlightedIndexPath != nil && highlightSource != .searchResult
+  }
 
   private func setHighlight(_ indexPath: IndexPath?, source: HighlightSource) {
     let validIndexPath = indexPath.flatMap { emojiItem(at: $0) == nil ? nil : $0 }
@@ -799,11 +805,12 @@ extension EmojiPicker2RootView: NSSearchFieldDelegate {
     case #selector(NSResponder.moveUp(_:)):
       moveHighlight(.up)
       return true
-    // Left and right edit the search text until the grid has a highlight.
-    case #selector(NSResponder.moveLeft(_:)) where highlightedIndexPath != nil:
+    // Left and right edit the search text until the grid is being navigated (arrowed into or
+    // hovered); the best match a search highlights for Return doesn't count.
+    case #selector(NSResponder.moveLeft(_:)) where isNavigatingGrid:
       moveHighlight(.left)
       return true
-    case #selector(NSResponder.moveRight(_:)) where highlightedIndexPath != nil:
+    case #selector(NSResponder.moveRight(_:)) where isNavigatingGrid:
       moveHighlight(.right)
       return true
     case #selector(NSResponder.cancelOperation(_:)):
