@@ -700,10 +700,40 @@ export class AccountCore implements QueryAccount {
     for (const key of wanted) this.requestedLastMessages.add(key)
     if (this.requestedLastMessages.size > 10_000) this.requestedLastMessages.clear()
     void this.options.track(
-      this.db.hydrateObjects(DbObjectKind.Message, wanted).catch((error: unknown) => {
-        this.options.logger.warn("messages.hydrate.failed", { error })
-      }),
+      this.db
+        .hydrateObjects(DbObjectKind.Message, wanted)
+        .then(() => this.fetchMissingMessages(wanted))
+        .catch((error: unknown) => {
+          this.options.logger.warn("messages.hydrate.failed", { error })
+        }),
     )
+  }
+
+  /**
+   * Messages a query needs that are on neither the device nor in memory (a
+   * reply thread's parent opened from a link): ask the server once
+   * (`GET_MESSAGES`), per chat, while connected.
+   */
+  private async fetchMissingMessages(keys: readonly MessageKey[]) {
+    if (this.stopping || this.realtime.connectionState !== "connected") return
+    const byChat = new Map<string, MessageID[]>()
+    for (const key of keys) {
+      if (this.committed.get(DbObjectKind.Message, key)) continue
+      const [chat, message] = String(key).split(":")
+      if (!chat || !message) continue
+      const list = byChat.get(chat) ?? []
+      list.push(message as MessageID)
+      byChat.set(chat, list)
+    }
+    for (const [chat, messageIds] of byChat) {
+      const chatId = chat as ChatID
+      if (!this.committed.get(DbObjectKind.Chat, chatId)) continue
+      try {
+        await this.realtime.execute(getMessages({ peerId: inputPeerForChat(this.db, chatId), messageIds: messageIds.slice(0, 50) }))
+      } catch (error) {
+        this.options.logger.warn("messages.fetch.failed", { error })
+      }
+    }
   }
 
   /**

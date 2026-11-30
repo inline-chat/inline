@@ -332,6 +332,13 @@ export const computeQuery = (
       collect.deps.refs.add(depRef(DbObjectKind.Dialog, dialogId))
       const dialog = view.get(DbObjectKind.Dialog, dialogId)
       if (dialog) collect.add(dialogRow(dialog))
+      // A reply thread shows the message it replies to (Mac `ReplyThreadAnchor`).
+      if (chat.parentChatId != null && chat.parentMessageId != null) {
+        const parentKey = messageKey(chat.parentChatId, chat.parentMessageId)
+        const parent = collect.message(parentKey)
+        if (parent) collect.addMessage(account, parent)
+        else account.wantMessages?.([parentKey])
+      }
       return collect.result([key])
     }
     case "draft": {

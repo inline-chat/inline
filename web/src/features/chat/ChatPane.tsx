@@ -13,10 +13,10 @@
  * over the pane.
  */
 
-import { receivedMessageRowId, rowKey, type MessageRow, type UserRow } from "@inline/core-protocol"
+import { receivedMessageRowId, rowKey, type ChatRow, type MessageRow, type UserRow } from "@inline/core-protocol"
 import { userAvatarSeed, userDisplayName, userShortName } from "@inline/chat-ui"
-import type { UserID } from "@inline/ids"
-import { browserClock, effect, untracked } from "@inline/reactive"
+import type { ChatID, MessageID, UserID } from "@inline/ids"
+import { browserClock, effect, untracked, type ViewStore } from "@inline/reactive"
 import { useElement, useModel, useSignal } from "@inline/reactive/react"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -314,6 +314,11 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       <TitleStrip leading={props.leading}>
         <ChatHeader chat={chat} onOpenInfo={() => void session.workspace.openInPane(paneId, { kind: "chatInfo", chatId: chat.chatId })} />
       </TitleStrip>
+      <ThreadAnchorBar
+        store={session.client.store}
+        chatId={chat.chatId}
+        onOpen={(parentChatId, messageId) => void session.workspace.openInPane(paneId, { kind: "message", chatId: parentChatId, messageId })}
+      />
       <div ref={messageAreaRef} {...{ [FOCUS_REGION_ATTRIBUTE]: "timeline" }} {...stylex.props(styles.timeline)}>
         <MessageActionsRegion controller={rowActions.controller} style={styles.rows}>
           <TimelineView surface={surface} renderItem={renderItem} />
@@ -359,6 +364,40 @@ function ComposerEmojiControl(props: { slot: ComposerEmojiSlot }) {
   )
 }
 
+/**
+ * A reply thread's parent message, above its messages (Mac `ReplyThreadAnchor`):
+ * the sender and one line of text; activating it goes to the message in its chat.
+ * Nothing for other chats, or while the parent is not loaded.
+ */
+function ThreadAnchorBar(props: {
+  store: ViewStore
+  chatId: ChatID
+  onOpen: (parentChatId: ChatID, messageId: MessageID) => void
+}) {
+  const chat = useSignal(props.store.row("chat", props.chatId)) as ChatRow | undefined
+  const parentChatId = chat?.parentChatId
+  const parentMessageId = chat?.parentMessageId
+  const parent = useSignal(
+    props.store.row("message", parentChatId && parentMessageId ? receivedMessageRowId(parentChatId, parentMessageId) : ""),
+  ) as MessageRow | undefined
+  const sender = useSignal(props.store.row("user", parent?.fromId ?? "")) as UserRow | undefined
+  if (!parentChatId || !parentMessageId || !parent) return null
+  const text = parent.text.replace(/\s+/g, " ").trim() || (parent.media ? "Attachment" : "Message")
+  return (
+    <button type="button" onClick={() => props.onOpen(parentChatId, parentMessageId)} {...stylex.props(styles.anchor)}>
+      <span aria-hidden="true" {...stylex.props(styles.anchorBar)} />
+      <span {...stylex.props(styles.anchorLines)}>
+        <span {...stylex.props(styles.anchorName)}>
+          <bdi>{parent.out ? "You" : sender ? userDisplayName(sender) : "Message"}</bdi>
+        </span>
+        <span dir="auto" {...stylex.props(styles.anchorText)}>
+          {text}
+        </span>
+      </span>
+    </button>
+  )
+}
+
 /** The find bar over the message area, once Mod+F loaded it for this chat. */
 function FindLayer(props: { find: ChatFind; services: AppServices; shell: ShellModel }) {
   const model = useSignal(props.find.model)
@@ -384,6 +423,49 @@ const styles = stylex.create({
     blockSize: "100%",
     minBlockSize: 0,
     backgroundColor: color.windowBackground,
+  },
+  anchor: {
+    display: "flex",
+    alignItems: "stretch",
+    gap: space.sm,
+    flexShrink: 0,
+    paddingBlock: space.sm,
+    paddingInline: space.lg,
+    borderWidth: 0,
+    borderBlockEndWidth: 1,
+    borderBlockEndStyle: "solid",
+    borderBlockEndColor: color.separator,
+    backgroundColor: {
+      default: color.windowBackground,
+      ":hover": color.controlHover,
+    },
+    color: color.label,
+    textAlign: "start",
+    cursor: "pointer",
+    fontFamily: font.familySystem,
+  },
+  anchorBar: {
+    flexShrink: 0,
+    inlineSize: 3,
+    borderRadius: radius.pill,
+    backgroundColor: color.accent,
+  },
+  anchorLines: {
+    display: "flex",
+    flexDirection: "column",
+    minInlineSize: 0,
+  },
+  anchorName: {
+    fontSize: font.sizeCallout,
+    fontWeight: font.weightSemibold,
+    color: color.accent,
+  },
+  anchorText: {
+    fontSize: font.sizeCallout,
+    color: color.secondaryLabel,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
   },
   timeline: {
     // The find bar is an overlay positioned in the message area (find/README.md, "Overlay, not an inset").
