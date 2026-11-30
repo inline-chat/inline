@@ -127,6 +127,7 @@ export class SpaceInvites {
   readonly form: ActionForm
   /** The email invitation's request, apart so one does not block the other. */
   readonly emailForm: ActionForm
+  readonly leaveForm: ActionForm
   readonly invited = signal<readonly string[]>([])
   /** The space's members with their user rows, as the core lists them (owner and admins first). */
   readonly members: ReadSignal<readonly { member: MemberRow; user: UserRow | undefined }[]>
@@ -138,6 +139,7 @@ export class SpaceInvites {
   ) {
     this.form = new ActionForm(session)
     this.emailForm = new ActionForm(session)
+    this.leaveForm = new ActionForm(session)
     const handle = session.client.subscribe({ kind: "spaces" })
     const roster = session.client.subscribe({ kind: "spaceMembers", spaceId })
     this.#unsubscribe = () => {
@@ -154,6 +156,11 @@ export class SpaceInvites {
         .filter((value): value is MemberRow => (value as MemberRow | undefined)?.kind === "member")
         .map((member) => ({ member, user: store.rowByKey(rowKey("user", member.userId)).get() as UserRow | undefined })),
     )
+  }
+
+  /** Leave the space (not its owner): the space and its chats leave this device. */
+  async leave(): Promise<boolean> {
+    return (await this.leaveForm.run({ kind: "leaveSpace", spaceId: this.spaceId }, "leave the space")) !== undefined
   }
 
   /** True after the server said the space has no invite link (an admin may create one). */
@@ -185,6 +192,7 @@ export class SpaceInvites {
   dispose(): void {
     this.form.dispose()
     this.emailForm.dispose()
+    this.leaveForm.dispose()
     this.#unsubscribe()
   }
 }

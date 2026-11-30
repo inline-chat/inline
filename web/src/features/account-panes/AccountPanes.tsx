@@ -214,6 +214,18 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
   const sending = useSignal(model.emailForm.busy)
   const invited = useSignal(model.invited)
   const members = useSignal(model.members)
+  const leaving = useSignal(model.leaveForm.busy)
+  // View-local: Leave asks once.
+  const [confirmLeave, setConfirmLeave] = useState(false)
+  const isOwner = members.some(({ member }) => member.userId === props.session.userId && member.role === "owner")
+  const leave = async () => {
+    if (!confirmLeave) {
+      setConfirmLeave(true)
+      return
+    }
+    if (await model.leave()) props.session.workspace.replace({ kind: "empty" })
+    setConfirmLeave(false)
+  }
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const element = event.currentTarget
@@ -292,6 +304,18 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
             })}
           </ul>
         </section>
+      ) : null}
+      {members.length > 0 && !isOwner ? (
+        <div {...stylex.props(styles.form, styles.secondaryForm)}>
+          <ErrorText form={model.leaveForm} />
+          <div {...stylex.props(styles.actions, styles.start)}>
+            <Button variant="destructive" onClick={() => void leave()} disabled={leaving}>
+              {leaving ? "Leaving…" : confirmLeave ? "Leave for Good" : "Leave Space…"}
+            </Button>
+            {confirmLeave && !leaving ? <Button onClick={() => setConfirmLeave(false)}>Cancel</Button> : null}
+          </div>
+          {confirmLeave ? <p {...stylex.props(styles.description)}>You lose its threads until someone invites you again.</p> : null}
+        </div>
       ) : null}
     </Page>
   )
