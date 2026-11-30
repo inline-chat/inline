@@ -6,7 +6,6 @@ import { type Static, Type } from "@sinclair/typebox"
 import type { HandlerContext } from "@in/server/controllers/helpers"
 import { normalizeId, TInputId } from "@in/server/types/methods"
 import { Authorize } from "@in/server/utils/authorize"
-import { AccessGuardsCache } from "@in/server/modules/authorization/accessGuardsCache"
 import { clearGridPresenceForSpace } from "@in/server/modules/grid/roomLifecycle"
 import { notifyGridSpaceChanged } from "@in/server/modules/grid/realtime"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
@@ -133,7 +132,6 @@ const deleteSpace = async (spaceId: number, currentUserId: number) => {
   }
 
   if (!removedMembers) throw new Error("Space deletion completed without a stable member set")
-  AccessGuardsCache.resetSpaceMember(spaceId)
   await notifyGridSpaceChanged(spaceId)
   for (const removedMember of removedMembers) {
     await deactivateCommittedSpaceMembership({

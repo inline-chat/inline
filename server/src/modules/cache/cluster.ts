@@ -5,7 +5,6 @@ import { clearSpaceCache, invalidateSpaceCache } from "./spaceCache"
 import { clearUserNameCache, invalidateUserNameCache } from "./userNames"
 import { clearUserPhotoCache, invalidateUserPhotoCache } from "./userPhotos"
 import { clearUserSettingsCache, invalidateUserSettingsCache } from "./userSettings"
-import { AccessGuardsCache } from "@in/server/modules/authorization/accessGuardsCache"
 import { connectionManager } from "@in/server/ws/connections"
 import { outboundPublications } from "@in/server/modules/internalMessaging/outbound"
 
@@ -72,9 +71,6 @@ export function clearClusterCaches(): void {
   clearUserPhotoCache()
   clearChatInfoCache()
   clearSpaceCache()
-  // A missed access-change hint must never leave a ten-minute positive
-  // authorization entry behind after a broker continuity gap.
-  AccessGuardsCache.resetAll()
 }
 
 /** Invoke only after the owning transaction has committed. */
@@ -117,10 +113,8 @@ export function subscribeClusterCaches(): () => void {
   const removeAccess = internalMessaging.on("AccessChanged", async ({ event }) => {
     if (event.resource.kind === "chat") {
       invalidateLocalCache({ kind: "chatMetadata", chatId: event.resource.chatId })
-      AccessGuardsCache.resetChatParticipant(event.resource.chatId, event.affectedUserId)
     } else {
       invalidateLocalCache({ kind: "spaceRecipients", spaceId: event.resource.spaceId })
-      AccessGuardsCache.resetSpaceMember(event.resource.spaceId, event.affectedUserId)
       const users = event.affectedUserId === undefined
         ? connectionManager.getSpaceUserIds(event.resource.spaceId)
         : [event.affectedUserId]

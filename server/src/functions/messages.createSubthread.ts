@@ -7,7 +7,6 @@ import type { Transaction } from "@in/server/db/types"
 import { chats, chatParticipants, userNotDeleted, users, type DbChat, type DbDialog } from "@in/server/db/schema"
 import { chatIdReservations } from "@in/server/db/schema/chatIdReservations"
 import type { FunctionContext } from "@in/server/functions/_types"
-import { AccessGuardsCache } from "@in/server/modules/authorization/accessGuardsCache"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
 import {
   getAnchorMessageForChat,
@@ -351,9 +350,6 @@ async function createSubthreadChat(input: {
       return { chat, participants }
     })
 
-    result.participants.forEach((participant) => {
-      AccessGuardsCache.setChatParticipant(participant.chatId, participant.userId)
-    })
     return result.chat
   } catch (error) {
     if (

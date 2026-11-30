@@ -3,7 +3,6 @@ import { db } from "@in/server/db"
 import { preparedShape } from "@in/server/db/preparedQueries"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { hasThreadAccessGrant } from "@in/server/modules/authorization/threadAccess"
-import { AccessGuardsCache } from "@in/server/modules/authorization/accessGuardsCache"
 import { resolveChatPermissions } from "@in/server/modules/authorization/chatPermissions"
 import type { Transaction } from "@in/server/db/types"
 import { getCurrentSpaceMembership } from "@in/server/modules/authorization/spaceMembershipLifecycle"
@@ -222,15 +221,9 @@ async function ensureSpaceMember(spaceId: number, userId: number, query: AccessQ
 }
 
 async function requireSpaceMember(spaceId: number, userId: number, query: AccessQuery): Promise<SpaceMember> {
-  // Positive process-local caches cannot prove current authority after a
-  // removal or soft delete committed on another server process.
+  // Read every time: authority can change on another server process at any moment.
   const member = await getCurrentSpaceMembership(spaceId, userId, query)
-  if (member) {
-    AccessGuardsCache.setSpaceMember(spaceId, userId)
-  }
-
   if (!member) {
-    AccessGuardsCache.resetSpaceMember(spaceId, userId)
     throw RealtimeRpcError.SpaceIdInvalid()
   }
   return member
