@@ -620,9 +620,11 @@ async function getLatestMessagesForChat(chatId: number, limit: number, tx: Trans
   return processMessages(latestMessages, tx)
 }
 
+/** A newest-first page of media matches, older than `offsetId` and newer than `afterMessageId` when set. */
 async function getMessagesWithMediaFilter(input: {
   chatId: number
   offsetId?: bigint
+  afterMessageId?: number
   limit: number
   filter: Exclude<MessageMediaFilter, "links">
   tx?: Transaction
@@ -632,6 +634,7 @@ async function getMessagesWithMediaFilter(input: {
     where: and(
       eq(messages.chatId, input.chatId),
       beforeId === undefined ? undefined : lt(messages.messageId, beforeId),
+      input.afterMessageId === undefined ? undefined : gt(messages.messageId, input.afterMessageId),
       buildMediaFilterClause(input.filter),
     ),
     orderBy: desc(messages.messageId),
