@@ -62,7 +62,7 @@ bun -e 'import { randomBytes } from "node:crypto"; process.stdout.write(JSON.str
 
 Paste it into `INLINE_PROTOCOL_REPLAY_KEY_RING_JSON` as a single JSON value and save a copy in your secret manager. **Never replace an existing ring with this new one**: retained replay results require their original keys. Do not change the other protocol keys for this rollout.
 
-Deploy this release to every API process and worker. The normal container startup applies migration `0149`; it adds columns/indexes and widens title/emoji storage without rewriting content. Check that migration and startup succeed on every instance. Schedule the deployment in a quiet window because the DDL takes PostgreSQL locks. Open existing chats and attachments before continuing.
+Deploy this release to every API process and worker. Container startup does not migrate schema: the release's migrate step (`bun server/dist/migrate.js`, then `bun server/dist/verify-migrations.js`, with the direct database connection; the Deploy Server workflow runs both once before replacing any API) applies migration `0149`. It adds columns/indexes and widens title/emoji storage without rewriting content. An API whose database lacks a required migration refuses to start, so check that the migration succeeds and every instance starts and reports ready. See [Fly deployment and schema migrations](fly-deployment.md). Schedule the deployment in a quiet window because the DDL takes PostgreSQL locks. Open existing chats and attachments before continuing.
 
 ### 3. Verify existing data without changing it
 
