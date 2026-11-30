@@ -123,7 +123,7 @@ actor DialogMutationRollbackTracker {
     let kind: DialogMutationKind
     var baseline: Dialog
     let optimistic: Dialog
-    let fields: [DialogRollbackField]
+    var fields: [DialogRollbackField]
     var createdRow: Bool
   }
 
@@ -188,11 +188,17 @@ actor DialogMutationRollbackTracker {
     ))
   }
 
+  /// An intent that finished without rolling back (it succeeded, or its outcome keeps its value).
+  /// Its values stay, so older pending intents stop owning the fields it wrote: their failure
+  /// must not restore a baseline over what this one set.
   func complete(intentID: String?, peer: Peer, kind: DialogMutationKind) {
     guard let intentID, var chain = pendingByPeer[peer],
           let index = chain.firstIndex(where: { $0.intentID == intentID && $0.kind == kind })
     else { return }
-    chain.remove(at: index)
+    let completed = chain.remove(at: index)
+    for older in chain.indices where older < index {
+      chain[older].fields.removeAll { completed.fields.contains($0) }
+    }
     pendingByPeer[peer] = chain.isEmpty ? nil : chain
   }
 
