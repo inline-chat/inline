@@ -3926,6 +3926,14 @@ actor BucketActor {
       }
       return
     }
+    // After a server rate limit the retry waits out the slow lane. A live "new updates" hint
+    // leaves it to that retry: cancelling it to fetch now would be refused again and restart the
+    // delay. A reconnect wakes the retry (cancelling it) and fetches as before.
+    if retryUsesRateLimitDelay, let retryTask, !retryTask.isCancelled {
+      needsFetch = true
+      log.trace("bucket \(key) is waiting out a rate limit; its scheduled retry fetches")
+      return
+    }
     // A pending account repair owns the user cursor until its exact child
     // targets finalize. Do not start a competing user catch-up pass meanwhile.
     if let pending = pendingUserRepair {
