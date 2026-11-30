@@ -54,6 +54,7 @@ import type { ConfirmRequest } from "./message-actions"
 import { ChatActivity, type ActivityKind } from "./chat-activity"
 import { ChatPaneModel, paneDestination, type OpenChat } from "./chat-pane-model"
 import { ChatHeader } from "./ChatHeader"
+import { ChatToolbar } from "./ChatToolbar"
 import { createRenderItem } from "./ChatMessages"
 
 export type ChatPaneProps = {
@@ -352,7 +353,17 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
   const storageFull = surfaceState.kind === "banner" && surfaceState.banner === "storageFull"
   return (
     <div ref={dropRef} {...stylex.props(styles.pane)}>
-      <TitleStrip leading={props.leading}>
+      <TitleStrip
+        leading={props.leading}
+        trailing={
+          <ChatToolbar
+            session={session}
+            chatId={chat.chatId}
+            isDirect={isDM}
+            onOpenPeople={() => void session.workspace.openInPane(paneId, { kind: "chatInfo", chatId: chat.chatId })}
+          />
+        }
+      >
         <ChatHeader chat={chat} onOpenInfo={() => void session.workspace.openInPane(paneId, { kind: "chatInfo", chatId: chat.chatId })} />
       </TitleStrip>
       <ThreadAnchorBar
