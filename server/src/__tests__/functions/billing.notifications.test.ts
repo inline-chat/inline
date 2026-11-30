@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, spyOn, test } from "bun:test"
+import { beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test"
 import { and, eq, isNull } from "drizzle-orm"
 import { db } from "../../db"
 import { billingEvents, billingOrders, billingSubscriptions, billingWalletEntries, members, spaces, users } from "../../db/schema"
@@ -265,6 +265,9 @@ describe("billing credit plans", () => {
     // BTC falls month by month; the current price is $60k.
     const byMonth: Record<string, number> = { "2026-11": 75_000, "2026-12": 70_000, "2027-01": 60_000, "2027-02": 50_000 }
     setBtcUsdForTests((date) => (date ? byMonth[date.toISOString().slice(0, 7)] ?? null : 60_000))
+    // Recorded mid-November: Nov 1 is caught up at its own rate and December isn't due yet.
+    // On the real clock, within a day of a month start the next period is charged at spot.
+    setSystemTime(new Date(Date.UTC(2026, 10, 20, 12)))
     try {
       // 0.02 BTC paid Nov 1; Business for 11 seats at $330 a month, priced in USD.
       await adminRecordPayment(subject, {
@@ -298,6 +301,7 @@ describe("billing credit plans", () => {
       expect(row!.isPro).toBe(false)
       expect((await adminFinancialsOverview()).live.find((l) => l.spaceId === space.id)).toBeUndefined()
     } finally {
+      setSystemTime()
       setBtcUsdForTests(null)
     }
   })
