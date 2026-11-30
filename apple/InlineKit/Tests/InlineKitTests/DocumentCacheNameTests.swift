@@ -56,4 +56,76 @@ import Testing
       }
     }
   }
+
+  // MARK: - Long names fit the 255-byte path component limit
+
+  private static let prefix = UUID().uuidString + "-"
+
+  private static func diskBytes(_ name: String) -> Int {
+    name.decomposedStringWithCanonicalMapping.utf8.count
+  }
+
+  /// Creates the file for real, so the file system confirms the name is accepted.
+  private static func expectWritable(_ name: String) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent(name)
+    try Data("x".utf8).write(to: url)
+    #expect(FileManager.default.fileExists(atPath: url.path))
+  }
+
+  @Test func longAsciiNameIsShortenedAndKeepsItsExtension() throws {
+    let fileName = String(repeating: "a", count: 246) + ".pdf"
+    #expect(fileName.utf8.count == 250)
+    let name = FileHelpers.fittingFileName(fileName, prefix: Self.prefix)
+    #expect(name.utf8.count == 255)
+    #expect(name.hasPrefix(Self.prefix))
+    #expect(name.hasSuffix("aaa.pdf"))
+    try Self.expectWritable(name)
+  }
+
+  @Test func longMultiByteNameIsCutBetweenCharacters() throws {
+    let emoji = "👩‍👩‍👧‍👦" // one grapheme, 25 bytes
+    for fileName in [
+      String(repeating: emoji, count: 12) + ".png",
+      String(repeating: "会議資料", count: 30) + ".docx",
+      String(repeating: "회의록", count: 40) + ".txt", // 3 bytes composed, 6 decomposed
+      String(repeating: "é", count: 200) + ".md",
+    ] {
+      let name = FileHelpers.fittingFileName(fileName, prefix: Self.prefix)
+      #expect(Self.diskBytes(name) <= 255)
+      #expect(name.hasPrefix(Self.prefix))
+      #expect((name as NSString).pathExtension == (fileName as NSString).pathExtension)
+      let stem = (String(name.dropFirst(Self.prefix.count)) as NSString).deletingPathExtension
+      #expect(!stem.isEmpty)
+      #expect(fileName.hasPrefix(stem))
+      if fileName.hasPrefix(emoji) {
+        #expect(stem.count == stem.utf8.count / emoji.utf8.count)
+      }
+      try Self.expectWritable(name)
+    }
+  }
+
+  @Test func longExtensionIsCutInsteadOfTheWholeStem() throws {
+    let fileName = "report." + String(repeating: "x", count: 300)
+    let name = FileHelpers.fittingFileName(fileName, prefix: Self.prefix)
+    #expect(name.utf8.count == 255)
+    #expect(name.hasPrefix(Self.prefix + "report.xxx"))
+    try Self.expectWritable(name)
+  }
+
+  @Test func normalNamesAreUnchanged() {
+    for fileName in ["meeting notes.pdf", "report", "notes.📝", "会議資料.docx", ".env"] {
+      #expect(FileHelpers.fittingFileName(fileName, prefix: Self.prefix) == Self.prefix + fileName)
+      #expect(FileHelpers.fittingFileName(fileName) == fileName)
+    }
+    #expect(OriginalMediaStore.safeFileName("IMG_0001.HEIC") == "IMG_0001.HEIC")
+  }
+
+  @Test func keptOriginalsFitTooWithoutAPrefix() throws {
+    let name = OriginalMediaStore.safeFileName(String(repeating: "b", count: 300) + ".jpg")
+    #expect(name.utf8.count == 255)
+    #expect(name.hasSuffix(".jpg"))
+  }
 }

@@ -1052,7 +1052,7 @@ public actor FileCache: Sendable {
 
     let fileManager = FileManager.default
     let directory = FileHelpers.getLocalCacheDirectory(for: .documents)
-    let localPath = UUID().uuidString + "-" + fileName
+    let localPath = FileHelpers.fittingFileName(fileName, prefix: UUID().uuidString + "-")
     let localURL = directory.appendingPathComponent(localPath)
 
     let hasAccess = url.startAccessingSecurityScopedResource()
