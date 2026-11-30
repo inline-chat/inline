@@ -233,12 +233,7 @@ fn media_download_descriptor(
                 .voice
                 .as_ref()
                 .ok_or_else(|| CliError::invalid_args("Voice media is missing file metadata."))?;
-            let extension = match voice.mime_type.as_str() {
-                "audio/mpeg" => "mp3",
-                "audio/wav" | "audio/x-wav" => "wav",
-                "audio/flac" => "flac",
-                _ => "ogg",
-            };
+            let extension = voice_extension(&voice.mime_type);
             Ok(MediaDownloadDescriptor {
                 kind: "voice",
                 media_id: voice.id,
@@ -250,6 +245,20 @@ fn media_download_descriptor(
             "Nudge messages do not contain downloadable media.",
         )),
         None => Err(CliError::invalid_args("Message media is empty.")),
+    }
+}
+
+/// A voice note's file extension from its MIME type. Apple apps record AAC in
+/// an MP4 container (`audio/mp4`, `audio/x-m4a`); Opus voice notes are Ogg.
+fn voice_extension(mime_type: &str) -> &'static str {
+    let essence = mime_type.split(';').next().unwrap_or_default().trim();
+    match essence.to_ascii_lowercase().as_str() {
+        "audio/mp4" | "audio/x-m4a" | "audio/m4a" => "m4a",
+        "audio/aac" => "aac",
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/wav" | "audio/x-wav" => "wav",
+        "audio/flac" => "flac",
+        _ => "ogg",
     }
 }
 
@@ -279,15 +288,10 @@ fn media_file_name(media: &proto::MessageMedia) -> Option<String> {
             };
             Some(format!("photo-{}.{}", photo.id, ext))
         }
-        Some(proto::message_media::Media::Voice(voice)) => voice.voice.as_ref().map(|voice| {
-            let ext = match voice.mime_type.as_str() {
-                "audio/mpeg" => "mp3",
-                "audio/wav" | "audio/x-wav" => "wav",
-                "audio/flac" => "flac",
-                _ => "ogg",
-            };
-            format!("voice-{}.{}", voice.id, ext)
-        }),
+        Some(proto::message_media::Media::Voice(voice)) => voice
+            .voice
+            .as_ref()
+            .map(|voice| format!("voice-{}.{}", voice.id, voice_extension(&voice.mime_type))),
         Some(proto::message_media::Media::Nudge(_)) => None,
         None => None,
     }
@@ -315,6 +319,29 @@ fn sanitize_file_name(name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voice_notes_keep_their_container_extension() {
+        assert_eq!(voice_extension("audio/mp4"), "m4a");
+        assert_eq!(voice_extension("audio/x-m4a"), "m4a");
+        assert_eq!(voice_extension("Audio/MP4; codecs=mp4a.40.2"), "m4a");
+        assert_eq!(voice_extension("audio/aac"), "aac");
+        assert_eq!(voice_extension("audio/mpeg"), "mp3");
+        assert_eq!(voice_extension("audio/x-wav"), "wav");
+        assert_eq!(voice_extension("audio/ogg"), "ogg");
+        assert_eq!(voice_extension(""), "ogg");
+
+        let media = proto::MessageMedia {
+            media: Some(proto::message_media::Media::Voice(proto::MessageVoice {
+                voice: Some(proto::Voice {
+                    id: 7,
+                    mime_type: "audio/mp4".to_string(),
+                    ..Default::default()
+                }),
+            })),
+        };
+        assert_eq!(media_file_name(&media).as_deref(), Some("voice-7.m4a"));
+    }
 
     async fn http_download_fixture(
         response: &'static [u8],
