@@ -8,7 +8,7 @@
  * else stateful.
  */
 
-import type { Intent, RowKey, SpaceRow, UserRow } from "@inline/core-protocol"
+import type { Intent, MemberRow, RowKey, SpaceRow, UserRow } from "@inline/core-protocol"
 import { rowKey } from "@inline/core-protocol"
 import type { SpaceID, UserID } from "@inline/ids"
 import { computed, signal, type ReadSignal } from "@inline/reactive"
@@ -128,6 +128,8 @@ export class SpaceInvites {
   /** The email invitation's request, apart so one does not block the other. */
   readonly emailForm: ActionForm
   readonly invited = signal<readonly string[]>([])
+  /** The space's members with their user rows, as the core lists them (owner and admins first). */
+  readonly members: ReadSignal<readonly { member: MemberRow; user: UserRow | undefined }[]>
   readonly #unsubscribe: () => void
 
   constructor(
@@ -137,9 +139,21 @@ export class SpaceInvites {
     this.form = new ActionForm(session)
     this.emailForm = new ActionForm(session)
     const handle = session.client.subscribe({ kind: "spaces" })
-    this.#unsubscribe = () => handle.unsubscribe()
-    const row = session.client.store.rowByKey(rowKey("space", spaceId))
+    const roster = session.client.subscribe({ kind: "spaceMembers", spaceId })
+    this.#unsubscribe = () => {
+      handle.unsubscribe()
+      roster.unsubscribe()
+    }
+    const store = session.client.store
+    const row = store.rowByKey(rowKey("space", spaceId))
     this.space = computed(() => row.get() as SpaceRow | undefined)
+    this.members = computed(() =>
+      roster.list
+        .get()
+        .map((key) => store.rowByKey(key).get())
+        .filter((value): value is MemberRow => (value as MemberRow | undefined)?.kind === "member")
+        .map((member) => ({ member, user: store.rowByKey(rowKey("user", member.userId)).get() as UserRow | undefined })),
+    )
   }
 
   async loadLink(): Promise<void> {

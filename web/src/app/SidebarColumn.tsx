@@ -79,12 +79,22 @@ function NewButton(props: { shell: ShellModel }) {
     const workspace = shell.session.workspace
     return new LazyContextMenu({
       label: "New",
-      items: [
-        { type: "item", id: "thread", label: "New Thread", onSelect: () => void workspace.open({ kind: "newThread" }) },
-        { type: "item", id: "message", label: "New Message…", onSelect: () => shell.openQuickSearch() },
-        { type: "separator", id: "spaces" },
-        { type: "item", id: "space", label: "Create or Join a Space", onSelect: () => void workspace.open({ kind: "createSpace" }) },
-      ],
+      items: () => {
+        // The account's spaces (Quick Search's local list once loaded): each opens its page (members, invites).
+        const spaces = shell.quickSearch.peek()?.local.spaces.peek() ?? []
+        return [
+          { type: "item", id: "thread", label: "New Thread", onSelect: () => void workspace.open({ kind: "newThread" }) },
+          { type: "item", id: "message", label: "New Message…", onSelect: () => shell.openQuickSearch() },
+          { type: "separator", id: "spaces" },
+          ...spaces.slice(0, 20).map((space) => ({
+            type: "item" as const,
+            id: `space-${space.spaceId}`,
+            label: `${space.title}…`,
+            onSelect: () => void workspace.open({ kind: "space", spaceId: space.spaceId, page: "members" }),
+          })),
+          { type: "item", id: "space", label: "Create or Join a Space", onSelect: () => void workspace.open({ kind: "createSpace" }) },
+        ]
+      },
     })
   }, [shell])
   return (

@@ -187,6 +187,7 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
   const busy = useSignal(model.form.busy)
   const sending = useSignal(model.emailForm.busy)
   const invited = useSignal(model.invited)
+  const members = useSignal(model.members)
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const element = event.currentTarget
@@ -230,6 +231,33 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
       <div {...stylex.props(styles.actions, styles.start, styles.secondaryForm)}>
         <Button onClick={() => props.session.workspace.open({ kind: "newThread", spaceId: props.spaceId })}>New Thread in This Space</Button>
       </div>
+      {members.length > 0 ? (
+        <section {...stylex.props(styles.form, styles.secondaryForm)}>
+          <h2 {...stylex.props(styles.subtitle)}>Members ({members.length})</h2>
+          <ul {...stylex.props(styles.memberList)}>
+            {members.map(({ member, user }) => {
+              const name = user ? userDisplayName(user) : "Member"
+              return (
+                <li key={member.id}>
+                  <button
+                    type="button"
+                    onClick={() => props.session.workspace.open({ kind: "user", userId: member.userId })}
+                    {...stylex.props(styles.memberRow)}
+                  >
+                    <Avatar name={name} seed={user ? userAvatarSeed(user) : member.userId} src={user?.photoUrl} size="small" />
+                    <span dir="auto" {...stylex.props(styles.memberName)}>
+                      {name}
+                    </span>
+                    {member.role && member.role !== "member" ? (
+                      <span {...stylex.props(styles.description)}>{member.role === "owner" ? "Owner" : "Admin"}</span>
+                    ) : null}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      ) : null}
     </Page>
   )
 }
@@ -385,5 +413,22 @@ const styles = stylex.create({
     backgroundColor: color.control,
     fontSize: font.sizeCallout,
   },
+  memberList: { listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" },
+  memberRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.sm,
+    inlineSize: "100%",
+    paddingBlock: space.xs,
+    paddingInline: space.xs,
+    borderWidth: 0,
+    borderRadius: radius.control,
+    backgroundColor: { default: "transparent", ":hover": color.controlHover },
+    color: color.label,
+    fontSize: font.sizeBody,
+    textAlign: "start",
+    cursor: "pointer",
+  },
+  memberName: { flexGrow: 1, minInlineSize: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   profile: { display: "flex", flexDirection: "column", alignItems: "center", gap: space.md, textAlign: "center" },
 })
