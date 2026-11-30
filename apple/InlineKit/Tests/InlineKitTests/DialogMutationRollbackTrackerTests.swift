@@ -194,4 +194,27 @@ struct DialogMutationRollbackTrackerTests {
     let failedRead = try #require(await tracker.takeForRollback(intentID: "read", peer: peer, kind: .read))
     #expect(failedRead.deletesUntouchedRow)
   }
+
+  @Test("An older intent that inserted the row doesn't delete it after a newer intent finished")
+  func newerCompletionKeepsInsertedRow() async throws {
+    let tracker = DialogMutationRollbackTracker()
+    let closed = closedDialog()
+    let open = opened(closed)
+    var unread = open
+    unread.unreadMark = true
+
+    await tracker.record(
+      intentID: "open", peer: peer, kind: .open,
+      snapshot: snapshot(from: closed, to: open, createdRow: true), fields: openFields
+    )
+    await tracker.record(
+      intentID: "read", peer: peer, kind: .read,
+      snapshot: snapshot(from: open, to: unread), fields: [.unreadMark]
+    )
+
+    // The read succeeds, so the server has the dialog; then the open fails.
+    await tracker.complete(intentID: "read", peer: peer, kind: .read)
+    let failedOpen = try #require(await tracker.takeForRollback(intentID: "open", peer: peer, kind: .open))
+    #expect(failedOpen.deletesUntouchedRow == false)
+  }
 }
