@@ -41,6 +41,15 @@ fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} is required"))
 }
 
+/// A thread with no pick of its own runs in the agent's saved permission
+/// default, else Full access, where nothing asks. These tests cover the
+/// approval cards, so the person's saved pick is the harness's ask-first mode.
+fn save_permission_default(dir: &std::path::Path, mode: &str) {
+    super::ledger::Ledger::open(&dir.join("ledger.sqlite"))
+        .and_then(|ledger| ledger.save_default_value(super::settings::DEFAULT_PERMISSION_KEY, mode))
+        .expect("saving the permission default");
+}
+
 /// Scripted model turns: each request gets the next output item.
 #[derive(Clone)]
 struct FakeModel {
@@ -2157,6 +2166,8 @@ impl CodexBridge {
         codex.configure_host_tools(tools.configuration());
         let harness: Arc<dyn HarnessDriver> = Arc::new(codex);
         let mut events = bot.take_lossless_events().unwrap();
+        // Codex's workspace profile, with escalations reviewed by the person.
+        save_permission_default(&self.dir, ":workspace");
         let runtime = Runtime::new(
             V2Config {
                 vocabulary: Vocabulary::Codex,
@@ -4017,6 +4028,7 @@ impl ClaudeBridge {
             config.permission_mode = "plan".to_owned();
         }
         config.host_tools = Some(tools.configuration());
+        save_permission_default(&self.dir, &config.permission_mode);
         let harness: Arc<dyn HarnessDriver> = Arc::new(
             inline_agent_driver_claude::harness::ClaudeHarness::new(config),
         );
