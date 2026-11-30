@@ -91,7 +91,7 @@ export type AccountActionsAccount = {
   /** Fetch the chat catalog again (after joining or leaving a space). */
   refreshCatalog?(): void
   /** Upload a photo through the media core; resolves with its file unique ID. Absent without a media core. */
-  uploadPhoto?(file: Blob, fileName: string, mimeType: string): Promise<string>
+  uploadPhoto?(file: Blob, fileName: string, mimeType: string): Promise<string | undefined>
 }
 
 type Report = (result: IntentResult) => void
@@ -297,7 +297,8 @@ export const runAccountAction = async (
   // reopens; past the deadline the outcome is unknown (sync shows what happened).
   let timer: ReturnType<typeof setTimeout> | undefined
   const deadline = new Promise<IntentResult>((resolve) => {
-    timer = setTimeout(() => resolve({ tx, status: "uncertain" }), ACTION_DEADLINE_MS)
+    // An upload's time counts too: a photo gets longer than a request.
+    timer = setTimeout(() => resolve({ tx, status: "uncertain" }), intent.kind === "setProfilePhoto" ? UPLOAD_DEADLINE_MS : ACTION_DEADLINE_MS)
   })
   try {
     report(await Promise.race([perform(account, tx, intent), deadline]))
@@ -310,6 +311,8 @@ export const runAccountAction = async (
 
 /** How long an online account action may take before its outcome is reported unknown. */
 export const ACTION_DEADLINE_MS = 20_000
+/** The same for an action that uploads first (a profile photo). */
+export const UPLOAD_DEADLINE_MS = 180_000
 
 const perform = async (
   account: AccountActionsAccount,
@@ -435,8 +438,8 @@ const perform = async (
     }
 
     case "setProfilePhoto": {
-      if (!account.uploadPhoto) return { tx, status: "rejected", reason: "unsupported" }
-      const fileUniqueId = await account.uploadPhoto(intent.file, intent.fileName, intent.mimeType)
+      const fileUniqueId = await account.uploadPhoto?.(intent.file, intent.fileName, intent.mimeType)
+      if (fileUniqueId === undefined) return { tx, status: "rejected", reason: "unsupported" }
       await realtime.execute(
         new RpcActionTransaction(
           Method.SET_PROFILE_PHOTO,

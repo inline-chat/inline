@@ -140,7 +140,8 @@ function AddPeople(props: { model: AddPeopleModel }) {
   return <AddPeopleBody model={props.model} />
 }
 
-function AddPeopleBody(props: { model: AddPeopleModel }) {
+/** The people picker; `embedded` leaves out Cancel and Add (New Thread uses its own button). */
+export function AddPeopleBody(props: { model: AddPeopleModel; embedded?: boolean }) {
   const picker = props.model
   const query = useSignal(picker.query)
   const matches = useSignal(picker.matches)
@@ -163,7 +164,7 @@ function AddPeopleBody(props: { model: AddPeopleModel }) {
         </ul>
       ) : null}
       <input
-        ref={focusOnMount}
+        ref={props.embedded ? undefined : focusOnMount}
         type="search"
         dir="auto"
         aria-label="Search people"
@@ -185,15 +186,17 @@ function AddPeopleBody(props: { model: AddPeopleModel }) {
           <AddPeopleRow key={person.userId} model={picker} userId={person.userId} name={person.name} username={person.username} avatar={person.avatar} />
         ))}
       </div>
-      {matches.length === 0 ? <p {...stylex.props(styles.listStatus)}>{loading ? "Loading people…" : query ? "No one matches." : "Everyone here is already in this chat."}</p> : null}
-      <div {...stylex.props(styles.addActions)}>
-        <Button size="small" onClick={() => picker.close()}>
-          Cancel
-        </Button>
-        <Button size="small" variant="primary" disabled={picked.length === 0} onClick={() => picker.submit()}>
-          Add
-        </Button>
-      </div>
+      {matches.length === 0 ? <p {...stylex.props(styles.listStatus)}>{loading ? "Loading people…" : query ? "No one matches." : picker.searchesServer.get() ? "Type a name to find people." : "Everyone here is already in this chat."}</p> : null}
+      {props.embedded ? null : (
+        <div {...stylex.props(styles.addActions)}>
+          <Button size="small" onClick={() => picker.close()}>
+            Cancel
+          </Button>
+          <Button size="small" variant="primary" disabled={picked.length === 0} onClick={() => picker.submit()}>
+            Add
+          </Button>
+        </div>
+      )}
     </div>
   )
 }

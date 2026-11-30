@@ -27,7 +27,6 @@ import { CommittedView, VIEW_KINDS, type ReplicaView } from "../queries/view"
 import { RealtimeClient, type RealtimeClientOptions } from "../realtime/realtime"
 import type { SyncEngine } from "../realtime/sync"
 import { logOutOnServer } from "../realtime/transactions/log-out-rpc"
-import { TransactionErrors, TransactionFailure } from "../realtime/transactions/transaction-errors"
 import { getChat, getChatParticipants, getChats, getMe, getSpaceMembers, getUserSettings } from "../realtime/transactions"
 import {
   deleteHostRecord,
@@ -350,6 +349,8 @@ export class AccountCore implements QueryAccount {
         if (state === "connected") {
           this.ensureCatalog()
           this.drainWaitingFetches()
+          // A new account's name may still be on its way (see followPendingSetup).
+          if (this.catalogState === "done") this.followPendingSetup()
         }
         this.media?.setOnline(state === "connected")
         this.chatMedia.setOnline(state === "connected")
@@ -660,6 +661,7 @@ export class AccountCore implements QueryAccount {
     this.#setupChecks += 1
     this.#setupTimer = setTimeout(() => {
       this.#setupTimer = undefined
+      // Offline: the connection handler starts it again.
       if (this.stopping || this.realtime.connectionState !== "connected") return
       void this.options.track(
         this.realtime.execute(getMe()).then(
@@ -744,12 +746,24 @@ export class AccountCore implements QueryAccount {
   private mediaCore: MediaCore | undefined
 
   /** Upload a profile photo through the media core; resolves with its file unique ID. */
-  async uploadPhoto(file: Blob, fileName: string, mimeType: string): Promise<string> {
+  /**
+   * Upload a profile photo through the media core; resolves with its file
+   * unique ID, or undefined without a media core. The job is released (or
+   * cancelled, when it did not finish) either way, so nothing resumes later.
+   */
+  async uploadPhoto(file: Blob, fileName: string, mimeType: string): Promise<string | undefined> {
     const core = this.mediaCore
-    if (!core) throw new TransactionFailure(TransactionErrors.invalid())
+    if (!core) return undefined
     const job = await core.uploads.start({ source: file, fileName, mimeType, kind: UploadKind.PHOTO })
-    const complete = await core.uploads.completion(job.id)
-    return complete.fileUniqueId
+    let finished = false
+    try {
+      const complete = await core.uploads.completion(job.id)
+      finished = true
+      return complete.fileUniqueId
+    } finally {
+      if (finished) await core.releaseUpload(job.id).catch(() => undefined)
+      else await core.cancelUpload(job.id).catch(() => undefined)
+    }
   }
 
   private readonly refreshedChats = new Set<string>()

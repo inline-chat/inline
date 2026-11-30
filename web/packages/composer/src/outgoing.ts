@@ -59,12 +59,22 @@ const applyRule = (input: OutgoingText, rule: Rule): OutgoingText => {
     if (!match) break
     const start = match.index
     const stop = start + match[0].length
-    if (state.entities.some((entity) => SHIELDS.has(entity.type) && overlaps(start, stop, entity))) {
+    const open = rule.open(match)
+    const close = rule.close(match)
+    // A shield (code, a mention, a link) may sit whole inside the visible
+    // text ("**@mo** look"); it may not touch a marker or cross an edge.
+    const blocked = state.entities.some(
+      (entity) =>
+        SHIELDS.has(entity.type) &&
+        (overlaps(start, start + open, entity) ||
+          overlaps(stop - close, stop, entity) ||
+          (entity.offset < start && end(entity) > start) ||
+          (entity.offset < stop && end(entity) > stop)),
+    )
+    if (blocked) {
       from = start + 1
       continue
     }
-    const open = rule.open(match)
-    const close = rule.close(match)
     const visible = match[0].length - open - close
     if (visible <= 0) {
       from = start + 1
@@ -79,12 +89,13 @@ const applyRule = (input: OutgoingText, rule: Rule): OutgoingText => {
   return state
 }
 
-const fence = (match: RegExpExecArray) => 3 + (match[1]?.length ?? 0) + (match[2]?.length ?? 0)
+/** The opening fence and, when a newline follows it, the language name and that newline. */
+const fence = (match: RegExpExecArray) => 3 + (match[1] !== undefined ? match[1].length + 1 : 0)
 
 const RULES: readonly Rule[] = [
-  // ```lang\ncode``` (the language line is optional)
+  // ```lang\ncode```; a language is read only when a newline follows it ("```npm i```" is all code)
   {
-    pattern: /```([A-Za-z0-9_+-]*)(\n?)([\s\S]+?)```/g,
+    pattern: /```(?:([A-Za-z0-9_+-]*)\n)?([\s\S]+?)```/g,
     open: fence,
     close: () => 3,
     entity: (match) => ({ type: "pre", ...(match[1] ? { language: match[1] } : {}) }),
@@ -96,13 +107,15 @@ const RULES: readonly Rule[] = [
     close: (match) => (match[2]?.length ?? 0) + 3,
     entity: (match) => ({ type: "textUrl", url: match[2] ?? "" }),
   },
-  { pattern: /\*\*(?=\S)([^\n]+?)(?<=\S)\*\*/g, open: () => 2, close: () => 2, entity: () => ({ type: "bold" }) },
-  { pattern: /(?<![\p{L}\p{N}_])_(?=\S)([^_\n]+?)(?<=\S)_(?![\p{L}\p{N}_])/gu, open: () => 1, close: () => 1, entity: () => ({ type: "italic" }) },
+  // `[^*\n]` keeps a long line of unclosed markers linear.
+  { pattern: /\*\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*\*/g, open: () => 2, close: () => 2, entity: () => ({ type: "bold" }) },
+  // Only at a word's edge: after a space, a bracket or a quote, never after `=` or `-` (`?v=_x_`, `1-_a_`).
+  { pattern: /(?<![^\s(["'])_(?=[^\s_])([^_\n]+?)(?<=[^\s_])_(?![^\s.,;:!?)\]"'])/gu, open: () => 1, close: () => 1, entity: () => ({ type: "italic" }) },
   { pattern: /~~(?=\S)([^~\n]+?)(?<=\S)~~/g, open: () => 2, close: () => 2, entity: () => ({ type: "strikethrough" }) },
 ]
 
 /** Bare domains are linked only on these endings (the Mac keeps a whitelist too). */
-const TLDS = "com|org|net|io|ai|chat|dev|app|co|me|so|xyz|gg|tv|fm|sh|im|us|uk|de|fr|ca|edu|gov|info|biz|ly|to|page|site|link|cloud|tech|design"
+const TLDS = "com|org|net|io|ai|chat|dev|app|co|me|so|xyz|gg|tv|fm|im|us|uk|de|fr|ca|edu|gov|info|biz|ly|to|page|site|link|cloud|tech|design|blog|shop|store|news|live|online"
 
 const URL_PATTERN = new RegExp(
   `(?<![\\w@/.-])(?:(?:https?|ftp):\\/\\/[^\\s<>"'\\[\\]{}]+|(?:www\\.)?[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.(?:${TLDS})\\b(?:\\/[^\\s<>"'\\[\\]{}]*)?)`,
@@ -110,7 +123,7 @@ const URL_PATTERN = new RegExp(
 )
 const EMAIL_PATTERN = /(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-])/g
 /** Punctuation that ends a sentence, not a link. */
-const TRAILING = /[.,;:!?)\]}'"]+$/
+const TRAILING = /[.,;:!?)\]}'"*_~]+$/
 
 const detect = (state: OutgoingText, pattern: RegExp, type: "url" | "email"): OutgoingText => {
   const found: Entity[] = []
@@ -136,10 +149,13 @@ const detect = (state: OutgoingText, pattern: RegExp, type: "url" | "email"): Ou
  */
 export const prepareOutgoingText = (text: string, entities: readonly Entity[] = []): OutgoingText => {
   let state: OutgoingText = { text, entities: entities.map((entity) => ({ ...entity })) }
-  for (const rule of RULES) state = applyRule(state, rule)
-  if (state.text.trim().length === 0) return { text, entities: [...entities] }
+  // Code and Markdown links first; then plain links and addresses, so the
+  // style markers after them never reach into a URL (`.../1-_aBcD_-x`).
+  for (const rule of RULES.slice(0, 3)) state = applyRule(state, rule)
   state = detect(state, EMAIL_PATTERN, "email")
   state = detect(state, URL_PATTERN, "url")
+  for (const rule of RULES.slice(3)) state = applyRule(state, rule)
+  if (state.text.trim().length === 0) return { text, entities: [...entities] }
   state.entities.sort((a, b) => a.offset - b.offset || b.length - a.length)
   return state
 }

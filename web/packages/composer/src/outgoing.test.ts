@@ -65,6 +65,46 @@ describe("prepareOutgoingText", () => {
     expect(out.entities).toEqual([{ type: "bold", offset: 3, length: 3 }])
   })
 
+  it("never strips markers inside a URL", () => {
+    expect(pick("doc https://docs.google.com/d/1-_aBcD_-xyz/edit and ?v=_abc_")).toEqual({
+      text: "doc https://docs.google.com/d/1-_aBcD_-xyz/edit and ?v=_abc_",
+      entities: [{ type: "url", text: "https://docs.google.com/d/1-_aBcD_-xyz/edit" }],
+    })
+    expect(pick("**https://inline.chat**")).toEqual({
+      text: "https://inline.chat",
+      entities: [
+        { type: "url", text: "https://inline.chat" },
+        { type: "bold", text: "https://inline.chat" },
+      ],
+    })
+  })
+
+  it("keeps a one-line fence whole: the first word is not a language", () => {
+    expect(pick("run ```npm install``` now")).toEqual({
+      text: "run npm install now",
+      entities: [{ type: "pre", text: "npm install" }],
+    })
+  })
+
+  it("formats around a mention the composer made", () => {
+    const out = prepareOutgoingText("**@mo** please look", [{ type: "mention", offset: 2, length: 3, userId: "1" as never }])
+    expect(out.text).toBe("@mo please look")
+    expect(out.entities).toEqual([
+      { type: "mention", offset: 0, length: 3, userId: "1" },
+      { type: "bold", offset: 0, length: 3 },
+    ])
+  })
+
+  it("does not link script names like deploy.sh, but links notion.so and inline.chat", () => {
+    expect(pick("run deploy.sh then see notion.so").entities).toEqual([{ type: "url", text: "notion.so" }])
+  })
+
+  it("stays fast on a long line of unclosed markers", () => {
+    const started = performance.now()
+    prepareOutgoingText("** ".repeat(30_000))
+    expect(performance.now() - started).toBeLessThan(500)
+  })
+
   it("does not empty a message made only of markers", () => {
     expect(prepareOutgoingText("****").text).toBe("****")
   })

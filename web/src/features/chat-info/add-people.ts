@@ -40,6 +40,11 @@ export type AddPeopleOptions = {
   readonly onAdd: (userIds: readonly UserID[]) => void
   /** Rows shown at most. */
   readonly limit?: number
+  /**
+   * Inside another form (New Thread): Enter with nothing typed is left to the
+   * form, and Escape does not close the picker.
+   */
+  readonly embedded?: boolean
 }
 
 export type AddPeopleModel = ReturnType<typeof createAddPeople>
@@ -69,6 +74,8 @@ export const createAddPeople = (options: AddPeopleOptions) => {
   // A chat outside a space (a home thread) has no member list: people come
   // from the server's user search for what is typed, as the Mac sheet does.
   const searched = signal<readonly UserRow[]>([])
+  /** Everyone the search has shown, so a pick keeps its chip after the next query. */
+  const seen = new Map<UserID, UserRow>()
   const searching = signal(false)
   let search: { query: string; handle: SubscriptionHandle; stop: Dispose } | undefined
   let searchTimer: ReturnType<typeof setTimeout> | undefined
@@ -100,7 +107,9 @@ export const createAddPeople = (options: AddPeopleOptions) => {
           if (value?.kind !== "remoteSearch" || value.status === "pending") return
           untracked(() => {
             searching.set(false)
-            searched.set(value.status === "done" && value.result.kind === "users" ? value.result.users : [])
+            const users = value.status === "done" && value.result.kind === "users" ? value.result.users : []
+            for (const user of users) seen.set(user.id, user)
+            searched.set(users)
           })
         })
         search = { query: text, handle, stop }
@@ -110,7 +119,9 @@ export const createAddPeople = (options: AddPeopleOptions) => {
 
   const candidateCache = new Map<UserID, AddCandidate>()
   const candidateOf = (userId: UserID): AddCandidate | undefined => {
-    const user = store.row("user", userId).get()
+    const stored = store.row("user", userId).get()
+    // A person found by the server search may not be on the device.
+    const user = stored?.kind === "user" ? stored : seen.get(userId)
     if (user?.kind !== "user") return undefined
     const name = userDisplayName(user)
     const username = user.username?.trim().replace(/^@+/, "") || undefined
@@ -250,7 +261,7 @@ export const createAddPeople = (options: AddPeopleOptions) => {
           })
           return true
         }
-        return submit()
+        return options.embedded ? false : submit()
       }
       case "Backspace": {
         if (query.peek() !== "" || picked.peek().length === 0) return false
@@ -258,7 +269,7 @@ export const createAddPeople = (options: AddPeopleOptions) => {
         return true
       }
       case "Escape":
-        if (!open.peek()) return false
+        if (!open.peek() || options.embedded) return false
         close()
         return true
       default:
@@ -276,6 +287,10 @@ export const createAddPeople = (options: AddPeopleOptions) => {
     pickedPeople,
     isPicked,
     open: () => open.set(true),
+    /** True when people come from the server search (a chat outside a space). */
+    searchesServer: computed(() => membersList.get() === undefined) as ReadSignal<boolean>,
+    /** The picked people's IDs, in the order picked. */
+    pickedIds: picked as ReadSignal<readonly UserID[]>,
     close,
     setQuery: (value: string) => query.set(value),
     toggle,

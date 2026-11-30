@@ -6,6 +6,7 @@
  */
 
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
+import { rowKey, type ChatRow } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { useModel, useSignal } from "@inline/reactive/react"
 import { pickFiles, type PickFilesDocument } from "@inline/platform"
@@ -17,6 +18,8 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import type { AccountSession } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { useState, type FormEvent, type ReactNode } from "react"
+import { AddPeopleBody, createAddPeople } from "../chat-info"
+import { signal } from "@inline/reactive"
 import { ActionForm, DeviceList, inviteTokenFrom, SpaceInvites, SpacesList, UserProfile } from "./form-model"
 
 type Common = {
@@ -61,39 +64,72 @@ function ErrorText(props: { form: ActionForm }) {
 export function NewThreadPane(props: Common & { spaceId?: SpaceID }) {
   const form = useModel(() => new ActionForm(props.session), [props.session])
   const list = useModel(() => new SpacesList(props.session), [props.session])
+  // Where the thread goes: Home (private, with the people picked) or a space (every member sees it).
+  const where = useModel(() => signal<SpaceID | undefined>(props.spaceId), [props.spaceId])
+  const people = useModel(() => {
+    const excludeMe: ReadonlySet<UserID> = new Set([props.session.userId])
+    const picker = createAddPeople({
+      client: props.session.client,
+      spaceId: { get: () => undefined, peek: () => undefined },
+      excluded: { get: () => excludeMe, peek: () => excludeMe },
+      onAdd: () => {},
+      embedded: true,
+    })
+    picker.open()
+    return picker
+  }, [props.session])
   const spaces = useSignal(list.spaces)
   const busy = useSignal(form.busy)
+  const spaceId = useSignal(where)
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const element = event.currentTarget
     const title = value(element, "title").trim()
     if (!title) return form.fail("Give the thread a title.")
-    const where = value(element, "space")
-    const spaceId = where && where !== "home" ? (where as unknown as SpaceID) : undefined
     const emoji = value(element, "emoji").trim()
+    const participantIds = spaceId === undefined ? [...people.pickedIds.peek()] : []
     const outcome = await form.run(
-      { kind: "createThread", title, ...(emoji ? { emoji } : {}), ...(spaceId !== undefined ? { spaceId } : {}) },
+      {
+        kind: "createThread",
+        title,
+        ...(emoji ? { emoji } : {}),
+        ...(spaceId !== undefined ? { spaceId } : {}),
+        ...(participantIds.length > 0 ? { participantIds } : {}),
+      },
       "create the thread",
     )
     const chatId = outcome?.created?.chatId
     if (chatId !== undefined) props.session.workspace.replace({ kind: "chat", chatId })
   }
   return (
-    <Page title="New Thread" description="Start a conversation about one topic. You can add people after it's made.">
+    <Page title="New Thread" description="Start a conversation about one topic.">
       <form onSubmit={(event) => void submit(event)} {...stylex.props(styles.form)}>
         <TextField ref={focusOnMount} label="Title" name="title" maxLength={200} autoComplete="off" disabled={busy} onInput={() => form.clearError()} />
         <TextField label="Emoji (optional)" name="emoji" maxLength={8} autoComplete="off" disabled={busy} style={styles.short} />
         <label {...stylex.props(styles.field)}>
           <span {...stylex.props(styles.label)}>Where</span>
-          <select key={spaces.length} name="space" defaultValue={props.spaceId !== undefined ? String(props.spaceId) : "home"} disabled={busy} {...stylex.props(styles.select)}>
+          <select
+            key={spaces.length}
+            name="space"
+            defaultValue={props.spaceId !== undefined ? String(props.spaceId) : "home"}
+            disabled={busy}
+            onChange={(event) => where.set(event.currentTarget.value === "home" ? undefined : (event.currentTarget.value as SpaceID))}
+            {...stylex.props(styles.select)}
+          >
             <option value="home">Home (only people you add)</option>
             {spaces.map((row) => (
               <option key={row.id} value={String(row.id)}>
-                {row.name}
+                {row.name} (everyone in the space)
               </option>
             ))}
           </select>
         </label>
+        {spaceId === undefined ? (
+          <div {...stylex.props(styles.field)}>
+            <span {...stylex.props(styles.label)}>People (optional)</span>
+            <AddPeopleBody model={people} embedded />
+          </div>
+        ) : null}
         <ErrorText form={form} />
         <div {...stylex.props(styles.actions)}>
           <Button type="submit" variant="primary" disabled={busy}>
@@ -223,7 +259,18 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
       setConfirmLeave(true)
       return
     }
-    if (await model.leave()) props.session.workspace.replace({ kind: "empty" })
+    // The panes on this space's chats, found before its chats leave the device.
+    const workspace = props.session.workspace
+    const store = props.session.client.store
+    const affected = workspace.panes.peek().filter((pane) => {
+      const destination = pane.entries[pane.index]?.destination
+      if (!destination) return false
+      if (destination.kind === "space" || destination.kind === "newThread") return destination.spaceId === props.spaceId
+      if (!("chatId" in destination)) return false
+      const chat = store.peekRow(rowKey("chat", destination.chatId)) as ChatRow | undefined
+      return chat?.spaceId === props.spaceId
+    })
+    if (await model.leave()) for (const pane of affected) workspace.replace({ kind: "empty" }, pane.id)
     setConfirmLeave(false)
   }
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -390,7 +437,15 @@ export function DeviceSessions(props: Common) {
     <div {...stylex.props(styles.form)}>
       <ErrorText form={list.form} />
       {sessions === undefined ? (
-        <p {...stylex.props(styles.description)}>{loading ? "Loading devices…" : "Devices aren't available offline."}</p>
+        loading ? (
+          <p {...stylex.props(styles.description)}>Loading devices…</p>
+        ) : (
+          <div {...stylex.props(styles.actions, styles.start)}>
+            <Button size="small" onClick={() => void list.load()}>
+              Show Devices
+            </Button>
+          </div>
+        )
       ) : (
         <ul {...stylex.props(styles.memberList)}>
           {sessions.map((device) => {
