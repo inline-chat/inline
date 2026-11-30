@@ -23,7 +23,7 @@
 
 import { AuthStore, BrowserAuthSessionPersistence } from "@inline/auth/core"
 import { safeLink } from "@inline/chat-ui"
-import { getServerUrl } from "@inline/config"
+import { getApiBaseUrl, getServerUrl } from "@inline/config"
 import { CORE_PROTOCOL_VERSION } from "@inline/core-protocol"
 import type { UserID } from "@inline/ids"
 import { Log, LogRingBuffer } from "@inline/log"
@@ -218,15 +218,34 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     authStore,
     createSignIn: (deps) =>
       new LazySignIn(() =>
-        authFlows().then(({ module, api }) =>
-          module.createSignInModel({
+        authFlows().then(({ module, api, device }) => {
+          const storage = browserStorage ?? null
+          const model = module.createSignInModel({
             api,
             authStore,
             clock: module.systemClock,
             signOut: deps.signOut,
             timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
-          }),
-        ),
+            ...(storage && globalThis.crypto?.subtle
+              ? {
+                  provider: {
+                    crypto: globalThis.crypto,
+                    attempts: new module.ProviderAttemptStore(storage),
+                    apiBaseUrl: getApiBaseUrl(),
+                    // The server hands back to the app's own origin only (`supportedWebReturnUrl`).
+                    returnUrl: `${location.origin}/`,
+                    device: () => device,
+                  },
+                }
+              : {}),
+          })
+          // Back from Google or Apple: redeem the ticket, then take the hand-off off the address bar.
+          if (module.parseProviderReturn(location.href)) {
+            void model.completeProvider(location.href)
+            window.history.replaceState(window.history.state, "", module.stripProviderReturnParams(location.href))
+          }
+          return model
+        }),
       ),
     signInHold: {
       held: (signIn, userId) => signIn.held.get() && signIn.signedInUserId() === userId,

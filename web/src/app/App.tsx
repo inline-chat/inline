@@ -78,6 +78,9 @@ function LoadFailed(props: { services: AppServices; retry: () => void }) {
   )
 }
 
+/** Google and Apple through the API's web hand-off (`return_to`, server `supportedWebReturnUrl`). */
+const WEB_PROVIDERS = ["google", "apple"] as const
+
 function SignInGate(props: { services: AppServices; signIn: LazySignIn }) {
   const { services, signIn } = props
   const Screen = useSignal(services.views.signIn.value)
@@ -120,7 +123,7 @@ function SignInGate(props: { services: AppServices; signIn: LazySignIn }) {
         </div>
       )}
       <div {...stylex.props(styles.signInScreen)}>
-        <Screen model={model} codeLength={services.codeLength} />
+        <Screen model={model} codeLength={services.codeLength} enabledProviders={WEB_PROVIDERS} />
       </div>
     </div>
   )
