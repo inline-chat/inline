@@ -224,6 +224,7 @@ final class BridgeManager: Sendable {
 
     try store.remove(ShareExtensionData.self)
     try store.remove(WidgetChatsSnapshot.self)
+    try store.removeWidgetPicks()
     try ShareExtensionCacheCleanup.clear(
       containerURL: containerURL,
       payloadFileName: legacyShareDataFileName,

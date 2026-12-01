@@ -58,10 +58,12 @@ actor AppDataUpdater {
           try Task.checkCancellation()
           let currentUserID = Auth.getCurrentUserId()
           let ownBots = try await Self.fetchOwnBots(currentUserID: currentUserID)
+          let picks = await Self.placedWidgetPicks()
           let widget = Self.makeWidgetSnapshot(
             from: snapshots,
             shareData: data,
             ownBots: ownBots,
+            picks: picks,
             currentUserID: currentUserID
           )
           if try BridgeManager.shared.store?.write(widget) == .written {
@@ -159,6 +161,32 @@ actor AppDataUpdater {
     }
   }
 
+  /// Chats and people that placed widgets chose, as the widget extension recorded them. Picks of
+  /// a widget kind with none placed any more are left out.
+  private static func placedWidgetPicks() async -> WidgetPicks {
+    guard let stored = BridgeManager.shared.store?.readWidgetPicks(),
+          !stored.chatKeys.isEmpty || !stored.userIDs.isEmpty
+    else { return WidgetPicks() }
+    // When WidgetKit can't say, keep every pick: an extra row costs less than a lost widget.
+    let placedKinds = (try? await WidgetCenter.shared.currentConfigurations()).map { Set($0.map(\.kind)) }
+    return WidgetPicks(
+      chatKeys: placedKinds?.contains(WidgetChatsSnapshot.chatWidgetKind) == false ? [] : stored.chatKeys,
+      userIDs: placedKinds?.contains(WidgetChatsSnapshot.peopleWidgetKind) == false ? [] : stored.userIDs
+    )
+  }
+
+  /// The New Thread composer a person's link opens exists from iOS 26; earlier, the widget
+  /// opens their direct message and says so.
+  private static var hasNewThreadComposer: Bool {
+    if #available(iOS 26.0, *) { return true }
+    return false
+  }
+
+  private static func widgetChatKey(for snapshot: HomeChatListItemSnapshot) -> String {
+    let userID = snapshot.peerId.asUserId()
+    return WidgetChat.key(kind: userID == nil ? .thread : .user, peerUserID: userID, chatID: snapshot.chatId, id: snapshot.id)
+  }
+
   /// Chats in activity order, the people and agents to start threads with, and the spaces a
   /// widget can narrow to. Avatars reuse the exports made for the share extension, so the
   /// widget never decodes a full-size photo.
@@ -166,6 +194,7 @@ actor AppDataUpdater {
     from snapshots: [HomeChatListItemSnapshot],
     shareData: ShareExtensionData,
     ownBots: [User],
+    picks: WidgetPicks,
     currentUserID: Int64?
   ) -> WidgetChatsSnapshot {
     let visible = snapshots.filter { !$0.archived }
@@ -192,7 +221,19 @@ actor AppDataUpdater {
       }
       .map(\.element)
 
-    let chats = byActivity.prefix(WidgetChatsSnapshot.maximumChatCount).map { snapshot in
+    // Recent chats, plus pinned, unread and chosen ones and each list's first rows wherever
+    // they sit, so no widget list or chosen chat runs dry once others are more recent.
+    let candidates = byActivity.map { snapshot in
+      WidgetSnapshotRetention.Candidate(
+        key: widgetChatKey(for: snapshot),
+        spaceID: snapshot.item.space?.id,
+        isDirectMessage: snapshot.peerId.asUserId() != nil,
+        isPinned: snapshot.pinned,
+        isUnread: snapshot.unread
+      )
+    }
+    let kept = WidgetSnapshotRetention.keptIndices(of: candidates, pickedChatKeys: Set(picks.chatKeys))
+    let chats = kept.map { byActivity[$0] }.map { snapshot in
       widgetChat(
         from: snapshot,
         avatarPath: snapshot.peerId.asUserId().flatMap { avatarPaths[$0] },
@@ -214,6 +255,7 @@ actor AppDataUpdater {
       people: widgetPeople(
         byActivity: byActivity,
         ownBots: ownBots,
+        pickedUserIDs: Set(picks.userIDs),
         avatarPaths: avatarPaths,
         currentUserID: currentUserID,
         scheme: scheme
@@ -287,10 +329,12 @@ actor AppDataUpdater {
     )
   }
 
-  /// The user's own agents first, then the people (and others' bots) they messaged most recently.
+  /// The user's own agents first, then the people (and others' bots) they messaged most recently,
+  /// then anyone a placed widget chose who didn't make the cut.
   private static func widgetPeople(
     byActivity: [HomeChatListItemSnapshot],
     ownBots: [User],
+    pickedUserIDs: Set<Int64>,
     avatarPaths: [Int64: String],
     currentUserID: Int64?,
     scheme: String
@@ -299,8 +343,11 @@ actor AppDataUpdater {
     var seen = Set<Int64>()
     if let currentUserID { seen.insert(currentUserID) }
 
-    func append(_ user: User, isOwnBot: Bool) {
-      guard people.count < WidgetChatsSnapshot.maximumPeopleCount, seen.insert(user.id).inserted else { return }
+    let hasNewThreadComposer = Self.hasNewThreadComposer
+    func append(_ user: User, isOwnBot: Bool, beyondLimit: Bool = false) {
+      guard beyondLimit || people.count < WidgetChatsSnapshot.maximumPeopleCount,
+            seen.insert(user.id).inserted
+      else { return }
       let name = user.displayName
       people.append(WidgetPerson(
         userID: user.id,
@@ -311,7 +358,9 @@ actor AppDataUpdater {
         isBot: user.bot,
         isOwnBot: isOwnBot,
         directMessageLink: InlineDeepLink.user(id: user.id).url(scheme: scheme)?.absoluteString,
-        newThreadLink: NewThreadLink(mentionUserID: user.id).url(scheme: scheme)?.absoluteString
+        newThreadLink: hasNewThreadComposer
+          ? NewThreadLink(mentionUserID: user.id).url(scheme: scheme)?.absoluteString
+          : nil
       ))
     }
 
@@ -326,6 +375,14 @@ actor AppDataUpdater {
     for snapshot in byActivity {
       guard let user = snapshot.item.user?.user else { continue }
       append(user, isOwnBot: false)
+    }
+    guard !pickedUserIDs.isEmpty else { return people }
+    for bot in ownBots where pickedUserIDs.contains(bot.id) {
+      append(bot, isOwnBot: true, beyondLimit: true)
+    }
+    for snapshot in byActivity {
+      guard let user = snapshot.item.user?.user, pickedUserIDs.contains(user.id) else { continue }
+      append(user, isOwnBot: false, beyondLimit: true)
     }
     return people
   }
