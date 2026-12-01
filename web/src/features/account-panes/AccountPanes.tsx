@@ -9,7 +9,7 @@ import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
 import { rowKey, type ChatRow, type MemberRow, type UserRow } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { useModel, useSignal } from "@inline/reactive/react"
-import { pickFiles, type PickFilesDocument } from "@inline/platform"
+import { pickFiles, writeClipboardText, type ClipboardDocument, type PickFilesDocument } from "@inline/platform"
 import { LazyContextMenu } from "@inline/ui"
 import { Avatar, Button, IconButton, LazyMenuContent, TextField } from "@inline/ui/react"
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -21,7 +21,7 @@ import * as stylex from "@stylexjs/stylex"
 import { useState, type FormEvent, type ReactNode } from "react"
 import { AddPeopleBody, createAddPeople } from "../chat-info"
 import { signal } from "@inline/reactive"
-import { ActionForm, DeviceList, inviteTokenFrom, SpaceGroups, SpaceInvites, SpacesList, ThreadPlacement, UserProfile } from "./form-model"
+import { ActionForm, BotList, DeviceList, inviteTokenFrom, SpaceGroups, SpaceInvites, SpacesList, ThreadPlacement, UserProfile } from "./form-model"
 
 type Common = {
   readonly session: AccountSession
@@ -949,6 +949,117 @@ function PrivateMembersForm(props: { model: ThreadPlacement; spaceId: SpaceID; m
 }
 
 // ---------------------------------------------------------------------------
+// Bots (Settings > Account)
+
+/** Your bots (Mac Settings > Bots): New Bot, and per bot Show Token, Replace Token and Delete. */
+export function BotsSection(props: Common) {
+  const model = useModel(() => new BotList(props.session), [props.session])
+  const bots = useSignal(model.bots)
+  const token = useSignal(model.token)
+  const busy = useSignal(model.form.busy)
+  // View-local: the new-bot form open, and a destructive action waiting for its second click.
+  const [creating, setCreating] = useState(false)
+  const [armed, setArmed] = useState<{ id: string; at: number } | undefined>(undefined)
+  const confirm = (id: string, run: () => void) => {
+    if (armed?.id !== id) {
+      setArmed({ id, at: Date.now() })
+      return
+    }
+    if (Date.now() - armed.at < CONFIRM_DELAY_MS) return
+    setArmed(undefined)
+    run()
+  }
+  return (
+    <div {...stylex.props(styles.form)}>
+      {bots === undefined ? <p {...stylex.props(styles.description)}>Loading your bots…</p> : null}
+      {bots?.length === 0 ? <p {...stylex.props(styles.description)}>You have no bots yet.</p> : null}
+      <ul {...stylex.props(styles.memberList)}>
+        {(bots ?? []).map((bot) => (
+          <li key={bot.userId} {...stylex.props(styles.botItem)}>
+            <div {...stylex.props(styles.memberItem)}>
+              <span {...stylex.props(styles.memberRow)}>
+                <Avatar name={bot.name} seed={bot.userId} size="small" />
+                <span dir="auto" {...stylex.props(styles.memberName)}>
+                  {bot.name}
+                </span>
+                {bot.username ? <span {...stylex.props(styles.description)}>@{bot.username}</span> : null}
+              </span>
+            </div>
+            {token?.botUserId === bot.userId ? (
+              <div {...stylex.props(styles.actions, styles.start)}>
+                <code {...stylex.props(styles.token)}>{token.token}</code>
+                <Button
+                  size="small"
+                  onClick={() =>
+                    void writeClipboardText({ clipboard: navigator.clipboard, document: document as unknown as ClipboardDocument }, token.token)
+                  }
+                >
+                  Copy
+                </Button>
+                <Button size="small" onClick={() => model.hideToken()}>
+                  Hide Token
+                </Button>
+              </div>
+            ) : null}
+            <div {...stylex.props(styles.actions, styles.start)}>
+              <Button size="small" disabled={busy} onClick={() => void model.reveal(bot.userId)}>
+                Show Token
+              </Button>
+              <Button size="small" disabled={busy} onClick={() => confirm(`rotate:${bot.userId}`, () => void model.reveal(bot.userId, true))}>
+                {armed?.id === `rotate:${bot.userId}` ? "Replace for Good" : "Replace Token…"}
+              </Button>
+              <Button
+                size="small"
+                variant="destructive"
+                disabled={busy}
+                onClick={() => confirm(`delete:${bot.userId}`, () => void model.remove(bot.userId))}
+              >
+                {armed?.id === `delete:${bot.userId}` ? "Delete for Good" : "Delete…"}
+              </Button>
+            </div>
+            {armed?.id === `rotate:${bot.userId}` ? (
+              <p {...stylex.props(styles.description)}>The old token stops working; anything using it needs the new one.</p>
+            ) : null}
+            {armed?.id === `delete:${bot.userId}` ? (
+              <p {...stylex.props(styles.description)}>Its token is revoked; its messages stay in their chats.</p>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {creating ? (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            const element = event.currentTarget
+            void model.create(value(element, "name"), value(element, "username")).then((made) => {
+              if (made) setCreating(false)
+            })
+          }}
+          {...stylex.props(styles.form)}
+        >
+          <TextField label="Bot Name" name="name" maxLength={64} autoComplete="off" disabled={busy} />
+          <TextField label="Username" name="username" placeholder="username_bot" maxLength={40} autoComplete="off" disabled={busy} />
+          <p {...stylex.props(styles.description)}>Usernames end with “bot” and are not case-sensitive.</p>
+          <div {...stylex.props(styles.actions, styles.start)}>
+            <Button type="submit" variant="primary" disabled={busy}>
+              {busy ? "Creating…" : "Create Bot"}
+            </Button>
+            <Button onClick={() => setCreating(false)} disabled={busy}>
+              Cancel
+            </Button>
+          </div>
+        </form>
+      ) : (
+        <div {...stylex.props(styles.actions, styles.start)}>
+          <Button onClick={() => setCreating(true)}>New Bot…</Button>
+        </div>
+      )}
+      <ErrorText form={model.form} />
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
 // Profile editor (Settings > Account)
 
 export function ProfileEditor(props: Common) {
@@ -1077,6 +1188,18 @@ const styles = stylex.create({
   deviceRow: { display: "flex", alignItems: "center", gap: space.sm, paddingBlock: space.xs },
   memberList: { listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" },
   memberItem: { display: "flex", alignItems: "center", gap: space.xs },
+  botItem: { display: "flex", flexDirection: "column", gap: space.xs, paddingBlock: space.xs },
+  token: {
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+    fontSize: font.sizeCallout,
+    wordBreak: "break-all",
+    userSelect: "all",
+    paddingBlock: space.xs,
+    paddingInline: space.sm,
+    borderRadius: radius.small,
+    backgroundColor: `color-mix(in srgb, ${color.label} 6%, transparent)`,
+    maxInlineSize: "100%",
+  },
   memberRow: {
     display: "flex",
     alignItems: "center",

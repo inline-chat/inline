@@ -81,6 +81,12 @@ export function AccountPage(props: { model: SettingsModel; account: SettingsAcco
         />
       </Section>
 
+      {props.account.bots ? (
+        <Section title="Bots">
+          <div {...stylex.props(styles.editor)}>{props.account.bots}</div>
+        </Section>
+      ) : null}
+
       {props.account.privacy ? (
         <Section title="Privacy">
           <div {...stylex.props(styles.editor)}>{props.account.privacy}</div>

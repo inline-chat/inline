@@ -25,6 +25,8 @@ export type SettingsAccount = {
   readonly notificationMode?: import("react").ReactNode
   /** Discovery (Settings > Account > Privacy; the account panes' `PrivacyControls`). */
   readonly privacy?: import("react").ReactNode
+  /** The account's bots (the account panes' `BotsSection`). */
+  readonly bots?: import("react").ReactNode
 }
 
 export type SettingsViewProps = {

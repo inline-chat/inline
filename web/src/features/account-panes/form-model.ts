@@ -8,7 +8,7 @@
  * else stateful.
  */
 
-import type { ChatRow, DeviceSession, Intent, MemberRow, RowKey, SpaceRow, UserGroupRow, UserRow } from "@inline/core-protocol"
+import type { BotSummary, ChatRow, DeviceSession, Intent, MemberRow, RowKey, SpaceRow, UserGroupRow, UserRow } from "@inline/core-protocol"
 import { rowKey } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { computed, effect, signal, untracked, type ReadSignal } from "@inline/reactive"
@@ -225,6 +225,79 @@ export class SpaceGroups {
   dispose(): void {
     this.#unsubscribe()
     this.form.dispose()
+  }
+}
+
+/**
+ * The bots this account made (Mac Settings > Bots): listed from the server,
+ * made with a name and a username ending in "bot", their token shown on
+ * request (or replaced, which revokes the old one), deleted.
+ */
+export class BotList {
+  readonly form: ActionForm
+  readonly bots = signal<readonly BotSummary[] | undefined>(undefined)
+  /** The token on screen, for one bot at a time. */
+  readonly token = signal<{ botUserId: UserID; token: string } | undefined>(undefined)
+
+  readonly #stop: () => void
+
+  constructor(session: AccountSession) {
+    this.form = new ActionForm(session)
+    // Loads once connected (Settings opened at startup comes before the connection).
+    this.#stop = effect(() => {
+      if (session.coreResource.get()?.connection !== "connected" || this.bots.peek() !== undefined || this.form.busy.peek()) return
+      void untracked(() => this.load())
+    })
+  }
+
+  async load(): Promise<void> {
+    const outcome = await this.form.run({ kind: "listBots" }, "load your bots")
+    if (outcome) this.bots.set(outcome.bots ?? [])
+  }
+
+  async create(name: string, username: string): Promise<boolean> {
+    const handle = username.trim().replace(/^@/, "")
+    if (!name.trim()) {
+      this.form.fail("Give the bot a name.")
+      return false
+    }
+    if (!/^[A-Za-z0-9_]{2,32}bot$/i.test(handle)) {
+      this.form.fail("The username ends in \u201cbot\u201d and has only letters, digits and underscores.")
+      return false
+    }
+    const outcome = await this.form.run({ kind: "createBot", name: name.trim(), username: handle }, "create the bot")
+    if (!outcome) return false
+    const made = outcome.bots?.[0]
+    if (made) {
+      this.bots.set([...(this.bots.peek() ?? []), made])
+      if (outcome.token) this.token.set({ botUserId: made.userId, token: outcome.token })
+    }
+    return true
+  }
+
+  async reveal(botUserId: UserID, rotate = false): Promise<void> {
+    const outcome = await this.form.run(
+      rotate ? { kind: "rotateBotToken", botUserId } : { kind: "revealBotToken", botUserId },
+      rotate ? "replace the token" : "show the token",
+    )
+    if (outcome?.token) this.token.set({ botUserId, token: outcome.token })
+  }
+
+  hideToken(): void {
+    this.token.set(undefined)
+  }
+
+  async remove(botUserId: UserID): Promise<void> {
+    const outcome = await this.form.run({ kind: "deleteBot", botUserId }, "delete the bot")
+    if (!outcome) return
+    this.bots.set((this.bots.peek() ?? []).filter((bot) => bot.userId !== botUserId))
+    if (this.token.peek()?.botUserId === botUserId) this.token.set(undefined)
+  }
+
+  dispose(): void {
+    this.#stop()
+    this.form.dispose()
+    this.token.set(undefined)
   }
 }
 
