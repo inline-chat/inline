@@ -135,7 +135,7 @@ function SendOrVoice(props: { model: ComposerModel }) {
   const empty = useSignal(model.empty)
   const canSend = useSignal(model.composer.canSend)
   const editing = useSignal(model.composer.editing) !== null
-  if (voice && state !== "idle") return <RecordingControls voice={voice} />
+  if (voice && state !== "idle") return <RecordingControls voice={voice} recording={state === "recording"} onDone={() => void model.focus()} />
   if (voice && empty && !canSend && !editing) {
     return (
       <IconButton
@@ -150,27 +150,54 @@ function SendOrVoice(props: { model: ComposerModel }) {
   return <SendButton model={model} />
 }
 
-/** While recording: Cancel, the time with a level dot, and Send. */
-function RecordingControls(props: { voice: NonNullable<ComposerModel["voice"]> }) {
+/** While recording: Cancel, the time with a level dot, and Send. Focus moves to Cancel while it shows (Send waits for the microphone), and back to the editor after. */
+function RecordingControls(props: { voice: NonNullable<ComposerModel["voice"]>; recording: boolean; onDone: () => void }) {
   const { voice } = props
+  const focusSend = useModel(
+    () => ({
+      attach: (element: HTMLElement) => {
+        // From the microphone button (now gone): keep keyboard focus in the composer.
+        const doc = element.ownerDocument
+        const lost = () => !doc.activeElement || doc.activeElement === doc.body
+        // The microphone button leaves in the same commit: look again once it has.
+        queueMicrotask(() => {
+          if (lost() && element.isConnected) element.querySelector("button")?.focus({ preventScroll: true })
+        })
+      },
+    }),
+    [],
+  )
+  const groupRef = useElement(focusSend)
   const elapsed = useSignal(voice.recorder.elapsed)
   const level = useSignal(voice.recorder.level)
   const seconds = Math.floor(elapsed / 1000)
   const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
   return (
-    <div role="group" aria-label="Recording a voice message" {...stylex.props(styles.recording)}>
-      <IconButton label="Cancel Recording" icon={<CloseIcon />} size="small" onClick={() => voice.cancel()} />
+    <div ref={groupRef} role="group" aria-label="Recording a voice message" {...stylex.props(styles.recording)}>
+      <IconButton
+        label="Cancel Recording"
+        icon={<CloseIcon />}
+        size="small"
+        onClick={() => {
+          voice.cancel()
+          props.onDone()
+        }}
+      />
       <span aria-hidden="true" {...stylex.props(styles.recordDot, dynamic.levelScale(0.8 + Math.min(level, 1) * 0.6))} />
       <span role="timer" aria-live="off" {...stylex.props(styles.recordTime)}>
         {time}
       </span>
       <IconButton
-        label="Send Voice Message"
-        icon={<SendIcon />}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => void voice.send()}
-        style={[styles.send, styles.sendReady]}
-      />
+          label="Send Voice Message"
+          icon={<SendIcon />}
+          disabled={!props.recording}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            void voice.send()
+            props.onDone()
+          }}
+          style={[styles.send, styles.sendReady]}
+        />
     </div>
   )
 }

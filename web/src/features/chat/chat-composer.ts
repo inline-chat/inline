@@ -133,7 +133,14 @@ const lazyVoice = (options: VoiceMessageOptions): VoiceControl & { dispose(): vo
     start: async () => {
       await (await load())?.start()
     },
-    cancel: () => real?.cancel(),
+    cancel: () => {
+      error.set(null)
+      real?.cancel()
+    },
+    clearError: () => {
+      error.set(null)
+      real?.clearError()
+    },
     send: async () => (real ? real.send() : false),
     dispose: () => {
       disposed = true
@@ -145,7 +152,12 @@ const lazyVoice = (options: VoiceMessageOptions): VoiceControl & { dispose(): vo
 
 let outgoingModule: Promise<typeof import("@inline/composer/outgoing")> | undefined
 /** Markdown and links on the way out (`prepareOutgoingText`): its own chunk, fetched once. */
-const loadOutgoing = () => (outgoingModule ??= import("@inline/composer/outgoing"))
+const loadOutgoing = () =>
+  (outgoingModule ??= import("@inline/composer/outgoing").catch((error: unknown) => {
+    // A failed fetch is tried again by the next send.
+    outgoingModule = undefined
+    throw error
+  }))
 
 export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   // Fetch the send-time text processing while the chat opens.
@@ -173,8 +185,11 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
     // Typed Markdown and plain links become entities on the way out (Mac `ProcessEntities`).
     send: async (request) => {
       // Loaded since the chat opened (not on the first frame); resolved by the first send.
-      const { prepareOutgoingText } = await loadOutgoing()
-      const outgoing = prepareOutgoingText(request.text, request.entities)
+      // Without the chunk (offline on a first visit) the text goes as typed, never lost.
+      const outgoing = await loadOutgoing().then(
+        ({ prepareOutgoingText }) => prepareOutgoingText(request.text, request.entities),
+        () => ({ text: request.text, entities: [...request.entities] }),
+      )
       return chat.send({ ...request, text: outgoing.text, entities: outgoing.entities })
     },
     saveDraft: (text, entities, revision) => chat.saveDraft(text, entities, revision),
@@ -216,6 +231,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
     send: async (request) => {
       // The message ends this user's typing at once (the Mac sends the stop with the message).
       if (request.kind === "send") reporter?.stopTyping()
+      voice?.clearError()
       const outcome = await withFiles.send(request.kind === "send" && silent.peek() ? { ...request, silent: true } : request)
       if (outcome.status === "accepted" && request.kind === "send") onAccepted?.(request)
       return outcome

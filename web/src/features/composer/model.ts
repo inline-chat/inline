@@ -82,6 +82,8 @@ export type VoiceControl = {
   start(): Promise<void>
   cancel(): void
   send(): Promise<boolean>
+  /** Forget the last failure (the composer sent something else). */
+  clearError(): void
 }
 
 /** Whether sends notify the recipients, as a toggle the send button's menu flips. */

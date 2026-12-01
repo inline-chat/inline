@@ -39,6 +39,7 @@ type RecorderLike = {
   readonly state: string
   ondataavailable: ((event: { data: Blob }) => void) | null
   onstop: (() => void) | null
+  onerror?: (() => void) | null
   start(timeslice?: number): void
   stop(): void
 }
@@ -131,6 +132,7 @@ export class VoiceRecorder {
   #startedAt = 0
   #mimeType = ""
   #onMax: (() => void) | undefined
+  #stopping: Promise<VoiceRecording | undefined> | undefined
 
   constructor(env: VoiceRecorderEnv) {
     this.#env = env
@@ -171,6 +173,8 @@ export class VoiceRecorder {
     recorder.ondataavailable = (event) => {
       if (event.data.size > 0) this.#chunks.push(event.data)
     }
+    // The browser ended it (the microphone went away): drop it, release everything.
+    recorder.onerror = () => this.cancel()
     this.#recorder = recorder
     this.#analyser = this.#env.createAnalyser?.(stream)
     this.#startedAt = this.#env.now()
@@ -186,21 +190,30 @@ export class VoiceRecorder {
         this.#level.set(level)
         this.#levels.push(level)
       }
-      if (elapsed >= MAX_VOICE_MS) this.#onMax?.()
+      if (elapsed >= MAX_VOICE_MS) {
+        // Once: the stop clears this timer.
+        const onMax = this.#onMax
+        this.#onMax = undefined
+        onMax?.()
+      }
     }, 50)
   }
 
   /** End the recording and return it; undefined when it was too short or nothing was recorded. */
   stop(): Promise<VoiceRecording | undefined> {
+    // A second Send while the first is finishing gets the same recording.
+    if (this.#stopping) return this.#stopping
     const recorder = this.#recorder
     if (this.#state.peek() !== "recording" || !recorder) {
       this.cancel()
       return Promise.resolve(undefined)
     }
     this.#state.set("stopping")
+    if (this.#timer !== undefined) this.#env.clearInterval(this.#timer)
+    this.#timer = undefined
     const durationMs = this.#env.now() - this.#startedAt
-    return new Promise((resolve) => {
-      recorder.onstop = () => {
+    this.#stopping = new Promise<VoiceRecording | undefined>((resolve) => {
+      const finish = () => {
         const type = this.#mimeType.split(";")[0]!
         const blob = new Blob(this.#chunks, { type })
         const waveform = waveformFromLevels(this.#levels)
@@ -211,8 +224,17 @@ export class VoiceRecorder {
         }
         resolve({ blob, mimeType: type, fileName: `voice.${type === "audio/ogg" ? "ogg" : "m4a"}`, durationMs, waveform })
       }
+      // Already stopped by the browser: what was recorded is all there is.
+      if (recorder.state === "inactive") {
+        finish()
+        return
+      }
+      recorder.onstop = finish
       recorder.stop()
+    }).finally(() => {
+      this.#stopping = undefined
     })
+    return this.#stopping
   }
 
   /** Drop the recording and release the microphone. */
@@ -221,6 +243,7 @@ export class VoiceRecorder {
     if (recorder) {
       recorder.onstop = null
       recorder.ondataavailable = null
+      recorder.onerror = null
       if (recorder.state !== "inactive") recorder.stop()
     }
     this.#release()

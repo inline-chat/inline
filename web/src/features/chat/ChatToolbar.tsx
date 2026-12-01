@@ -45,14 +45,17 @@ class ToolbarModel {
     const handle = session.client.subscribe({ kind: "chatParticipants", chatId })
     this.#stop = () => handle.unsubscribe()
     this.people = computed(() => {
-      const keys = handle.list.get()
+      // People only: the roster also lists the groups with access.
+      const members = (handle.list.get() as RowKey[]).flatMap((key) => {
+        const row = store.rowByKey(key).get() as MemberRow | undefined
+        return row?.kind === "member" ? [row] : []
+      })
       const users: UserRow[] = []
-      for (const key of keys.slice(0, 3) as RowKey[]) {
-        const member = store.rowByKey(key).get() as MemberRow | undefined
-        const user = member ? (store.row("user", member.userId).get() as UserRow | undefined) : undefined
+      for (const member of members.slice(0, 3)) {
+        const user = store.row("user", member.userId).get() as UserRow | undefined
         if (user) users.push(user)
       }
-      return { users, count: keys.length }
+      return { users, count: members.length }
     })
   }
 
@@ -91,6 +94,8 @@ export function ChatToolbar(props: { session: AccountSession; chatId: ChatID; is
   const modeLabel = MODES.find((entry) => entry.mode === mode)?.label ?? "Default"
   return (
     <div {...stylex.props(styles.toolbar)}>
+      {/* A thread keeps the faces' place while its roster arrives, so the title does not move. */}
+      {!props.isDirect && people.count === 0 ? <span aria-hidden="true" {...stylex.props(styles.peopleSpace)} /> : null}
       {people.count > 0 ? (
         <button
           type="button"
@@ -159,6 +164,7 @@ const styles = stylex.create({
     cursor: "pointer",
   },
   faces: { display: "flex", alignItems: "center" },
+  peopleSpace: { inlineSize: "56px", blockSize: "24px" },
   face: { display: "flex", borderRadius: radius.pill, boxShadow: `0 0 0 1.5px ${color.windowBackground}` },
   faceOverlap: { marginInlineStart: "-6px" },
   count: { fontSize: font.sizeCallout, fontVariantNumeric: "tabular-nums" },

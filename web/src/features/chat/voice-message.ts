@@ -60,11 +60,15 @@ export class VoiceMessage {
   }
 
   /** Start recording (from a click). Says so when the microphone is refused. */
+  #cancelled = false
+
   async start(): Promise<void> {
     this.#error.set(null)
+    this.#cancelled = false
     try {
       await this.recorder.start(() => void this.send())
     } catch (error) {
+      if (this.#cancelled) return
       const name = (error as { name?: string } | undefined)?.name
       this.#error.set(
         name === "NotAllowedError" || name === "SecurityError"
@@ -77,7 +81,13 @@ export class VoiceMessage {
   }
 
   cancel(): void {
+    this.#cancelled = true
+    this.#error.set(null)
     this.recorder.cancel()
+  }
+
+  clearError(): void {
+    this.#error.set(null)
   }
 
   /** Stop and send. Resolves once the core has the send (or it was refused). */
@@ -133,6 +143,7 @@ export class VoiceMessage {
       this.#error.set("Couldn't send the voice message.")
       return false
     }
+    this.#error.set(null)
     return true
   }
 

@@ -79,4 +79,13 @@ describe("VoiceRecorder", () => {
     s.recorder.cancel()
     expect(s.recorder.state.peek()).toBe("idle")
   })
+
+  it("gives a second Send the same recording instead of dropping it", async () => {
+    const s = setup()
+    await s.recorder.start()
+    s.advance(1000)
+    const [first, second] = await Promise.all([s.recorder.stop(), s.recorder.stop()])
+    expect(first).toBeDefined()
+    expect(second).toBe(first)
+  })
 })
