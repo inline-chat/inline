@@ -1464,7 +1464,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
         return
       }
     }
-    cell.highlight(quote: request.quote, flashesRow: flashesRow)
+    cell.highlight(quote: request.quote, flashesRow: flashesRow, messageId: request.messageId)
   }
 
   // MARK: - Uncached unread line

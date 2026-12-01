@@ -518,7 +518,8 @@ class MessageTableCell: NSView {
 
   /// Flashes the row, or with `quote`, tints the quoted text when the message shows it.
   /// `flashesRow` flashes the row as well, held longer, so a search match is easy to spot.
-  func highlight(quote: String? = nil, flashesRow: Bool = false) {
+  /// `messageId` is the message the jump was for: on an album, its tile flashes too.
+  func highlight(quote: String? = nil, flashesRow: Bool = false, messageId: Int64? = nil) {
     if let quote, let messageView {
       // A shade of the message's own bubble; minimal rows have none and get a faint gray.
       let color = (messageView as? MessageViewAppKit)?.quoteHighlightColor
@@ -527,6 +528,10 @@ class MessageTableCell: NSView {
     }
     let currentMsgId = currentContent?.message.message.messageId
     let holdDuration: TimeInterval = flashesRow ? 1.2 : 0.4
+    // An album item a reply leads to is marked on its own tile, as Telegram does.
+    if let messageId, let messageView = messageView as? MessageViewAppKit {
+      messageView.highlightAlbumItem(messageId: messageId, fadeIn: 0.2, hold: holdDuration + 0.2, fadeOut: 0.35)
+    }
     // A newer flash on this row (stepping through matches quickly) owns the fade-out.
     highlightGeneration &+= 1
     let generation = highlightGeneration
