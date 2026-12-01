@@ -55,8 +55,18 @@ export type StartUploadInput = {
   mimeType: string
   kind: UploadKind
   thumbnailFileUniqueId?: string
+  /**
+   * A thumbnail uploading alongside (a video's poster): its file's unique ID,
+   * or undefined when it failed. The job waits for it, at most
+   * `THUMBNAIL_WAIT_MS`, before it creates the upload. Held in memory only: a
+   * job resumed after a restart goes without.
+   */
+  thumbnail?: Promise<string | undefined>
   metadata?: UploadJobMetadata
 }
+
+/** How long an upload waits for its thumbnail before it goes without. */
+export const THUMBNAIL_WAIT_MS = 20_000
 
 export type UploadEngineOptions = {
   rpc: MediaRpcCall
@@ -131,6 +141,8 @@ export class UploadEngine {
   readonly #processingTimeoutMs: number
   readonly #log: Log
   readonly #jobs = new Map<string, UploadJobRecord>()
+  /** Thumbnails still uploading for jobs that have not created their upload (`StartUploadInput.thumbnail`). */
+  readonly #thumbnails = new Map<string, Promise<string | undefined>>()
   readonly #running = new Map<string, Running>()
   /** Jobs being stopped; the scheduler leaves them alone until their owner decides their state. */
   readonly #stopping = new Set<string>()
@@ -195,6 +207,7 @@ export class UploadEngine {
     if (!isJobId(id)) throw new MediaError("invalid_source", "Invalid upload ID")
     const existing = this.#jobs.get(id)
     if (existing) return cloneJob(existing)
+    if (input.thumbnail && !input.thumbnailFileUniqueId) this.#thumbnails.set(id, input.thumbnail)
     const byteCount = input.source instanceof Uint8Array ? input.source.length : input.source.size
     const limit = maxBytesFor(input.kind)
     if (limit === undefined || byteCount <= 0 || byteCount > limit) {
@@ -247,6 +260,7 @@ export class UploadEngine {
 
   /** Cancels locally at once and tells the server; the row stays until the server confirms. */
   async cancel(id: string): Promise<void> {
+    this.#thumbnails.delete(id)
     const job = this.#jobs.get(id)
     if (!job || job.state === "complete" || job.state === "canceled") return
     await this.#stop(id)
@@ -276,6 +290,7 @@ export class UploadEngine {
 
   /** The consumer has the completion (or gave up on the job): forget the row and any bytes. */
   async release(id: string): Promise<void> {
+    this.#thumbnails.delete(id)
     const job = this.#jobs.get(id)
     if (!job) return
     if (job.state !== "complete" && job.state !== "canceled" && job.state !== "failed") {
@@ -505,6 +520,19 @@ export class UploadEngine {
   }
 
   async #create(job: UploadJobRecord, signal: AbortSignal): Promise<UploadComplete | undefined> {
+    const thumbnail = this.#thumbnails.get(job.id)
+    if (thumbnail) {
+      this.#thumbnails.delete(job.id)
+      let timer: unknown
+      const fileUniqueId = await Promise.race([
+        thumbnail.catch(() => undefined),
+        new Promise<undefined>((resolve) => {
+          timer = this.#clock.setTimeout(() => resolve(undefined), THUMBNAIL_WAIT_MS)
+        }),
+      ])
+      this.#clock.clearTimeout(timer)
+      if (fileUniqueId && !job.thumbnailFileUniqueId) job.thumbnailFileUniqueId = fileUniqueId
+    }
     job.state = "uploading"
     await this.#persist(job)
     this.#emit({ type: "upload-state", jobId: job.id, state: "uploading" })

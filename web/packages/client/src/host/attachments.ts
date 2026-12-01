@@ -25,6 +25,7 @@
 import { MessageSendMode, type InputMedia, type UploadComplete } from "@inline-chat/protocol/core"
 import {
   ATTACHMENT_PREVIEW_MAX_BYTES,
+  ATTACHMENT_THUMBNAIL_MAX_BYTES,
   isAttachmentId,
   isClientKey,
   rowKey,
@@ -257,7 +258,8 @@ export class AttachmentCoordinator implements MediaSendIntents {
       !dimension(intent.width) ||
       !dimension(intent.height) ||
       !dimension(intent.duration) ||
-      (intent.preview !== undefined && !(intent.preview instanceof Uint8Array))
+      (intent.preview !== undefined && !(intent.preview instanceof Uint8Array)) ||
+      (intent.thumbnail !== undefined && !(intent.thumbnail instanceof Blob))
     ) {
       report(result(tx, "rejected", { reason: "invalid" }))
       return
@@ -306,8 +308,11 @@ export class AttachmentCoordinator implements MediaSendIntents {
     try {
       await this.options.store.write(`${this.root}${stored.id}.json`, new TextEncoder().encode(encodeRecord(stored)))
       this.attachments.set(stored.id, stored)
+      // A video's poster uploads first, as a photo; the video names it when it creates its upload.
+      const thumbnail = kind === "video" ? this.uploadThumbnail(stored.id, intent.thumbnail) : undefined
       await this.options.media.startUpload({
         id: stored.id,
+        ...(thumbnail ? { thumbnail } : {}),
         source,
         fileName: info.fileName,
         mimeType: info.mimeType,
@@ -334,6 +339,29 @@ export class AttachmentCoordinator implements MediaSendIntents {
     }
     this.options.onChange(stored.id, [])
     report(result(tx, "confirmed"))
+  }
+
+  /**
+   * Upload a video's poster (a JPEG the UI made) as a photo and resolve with
+   * its file's unique ID, or undefined when there is none or it failed. Its
+   * job is released once it is done: only the ID is needed.
+   */
+  private uploadThumbnail(attachmentId: string, thumbnail: Blob | undefined): Promise<string | undefined> | undefined {
+    if (!thumbnail || thumbnail.size === 0 || thumbnail.size > ATTACHMENT_THUMBNAIL_MAX_BYTES) return undefined
+    if (thumbnail.type !== "image/jpeg" && thumbnail.type !== "image/png") return undefined
+    const { media } = this.options
+    const id = `${attachmentId}_poster`
+    return media
+      .startUpload({ id, source: thumbnail, fileName: "poster.jpg", mimeType: thumbnail.type, kind: uploadKindFor("photo") })
+      .then(() => media.uploadCompletion(id))
+      .then(
+        (complete) => complete.fileUniqueId || undefined,
+        (error: unknown) => {
+          this.options.log.warn("attachment.poster.failed", { error })
+          return undefined
+        },
+      )
+      .finally(() => void media.releaseUpload(id).catch(() => undefined))
   }
 
   private async send(tx: TxId, intent: Extract<Intent, { kind: "sendMedia" }>, report: IntentReport, now: number) {

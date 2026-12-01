@@ -197,6 +197,9 @@ export type MediaResource = {
 /** The largest `attachFile.preview` the core keeps; a larger one is ignored. */
 export const ATTACHMENT_PREVIEW_MAX_BYTES = 16 * 1024
 
+/** The largest video poster `attachFile.thumbnail` takes. */
+export const ATTACHMENT_THUMBNAIL_MAX_BYTES = 1_000_000
+
 /** An ID for a file attached on this device, chosen by the UI (`newAttachmentId`). */
 export type AttachmentId = string
 

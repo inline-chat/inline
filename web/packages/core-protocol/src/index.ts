@@ -743,6 +743,12 @@ export type Intent =
        * itself; for a photo this is used only when it cannot.
        */
       preview?: Uint8Array
+      /**
+       * A video's poster: a JPEG of its first frame (at most
+       * `ATTACHMENT_THUMBNAIL_MAX_BYTES`). Uploaded as the video's thumbnail,
+       * so every client shows a frame before it plays (the Mac uploads one).
+       */
+      thumbnail?: Blob
     }
   /** The composer dropped an attachment before sending: cancel its upload and forget it. */
   | { kind: "discardAttachment"; attachmentId: AttachmentId }

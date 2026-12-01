@@ -7,7 +7,7 @@ import { MemoryByteStore } from "../store/byte-store"
 import { testBytes, TransferServer } from "../testing/transfer-server"
 import { ByteStoreJobStore, MemoryMediaJobStore, type MediaJobStore } from "./job"
 import { PartWindow } from "./part-window"
-import { UploadEngine, type UploadEvent } from "./upload-engine"
+import { THUMBNAIL_WAIT_MS, UploadEngine, type UploadEvent } from "./upload-engine"
 
 const ROOT = "accounts/a1/media/"
 
@@ -38,6 +38,27 @@ const complete = (engine: UploadEngine, id = "job1") => () => engine.get(id)?.st
 const sameBytes = (actual: Uint8Array | undefined, expected: Uint8Array) => actual !== undefined && bytesEqual(actual, expected)
 
 describe("upload engine", () => {
+  it("names a thumbnail uploading alongside when it creates the upload, and goes without one that does not arrive", async () => {
+    const { clock, server, makeEngine } = setup()
+    const engine = makeEngine()
+    await engine.open()
+    let named!: (id: string | undefined) => void
+    await engine.start({ ...doc(testBytes(1000), "video1"), kind: UploadKind.VIDEO, thumbnail: new Promise((resolve) => (named = resolve)) })
+    await clock.advance(1_000)
+    // The create waits for the thumbnail.
+    expect(server.callsOf(Method.CREATE_UPLOAD)).toHaveLength(0)
+    named("poster-1")
+    await clock.runUntil(complete(engine, "video1"))
+    const create = server.callsOf(Method.CREATE_UPLOAD)[0]
+    expect(create?.oneofKind === "createUpload" && create.createUpload.thumbnailFileUniqueId).toBe("poster-1")
+
+    await engine.start({ ...doc(testBytes(1000), "video2"), kind: UploadKind.VIDEO, thumbnail: new Promise(() => {}) })
+    await clock.advance(THUMBNAIL_WAIT_MS + 1_000)
+    await clock.runUntil(complete(engine, "video2"))
+    const second = server.callsOf(Method.CREATE_UPLOAD)[1]
+    expect(second?.oneofKind === "createUpload" && second.createUpload.thumbnailFileUniqueId).toBeUndefined()
+  })
+
   it("uploads a multi-part file in 512 KB parts within the window and completes once", async () => {
     const { clock, server, store, events, makeEngine } = setup()
     const bytes = testBytes(4 * PART_SIZE + 1234)

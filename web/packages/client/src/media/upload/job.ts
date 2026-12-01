@@ -34,7 +34,8 @@ export type UploadJobRecord = {
   readonly mimeType: string
   readonly kind: UploadKind
   readonly byteCount: number
-  readonly thumbnailFileUniqueId?: string
+  /** Set at start, or when a thumbnail started with the job finished first (`StartUploadInput.thumbnail`). */
+  thumbnailFileUniqueId?: string
   readonly metadata?: UploadJobMetadata
   readonly createdAt: number
   updatedAt: number
