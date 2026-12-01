@@ -226,6 +226,7 @@ export const MessageRowView = memo(function MessageRowView(props: MessageRowView
                   classNames={bubble === "outgoing" ? outgoingTextClasses : textClasses}
                   onMention={context.handlers.onMention}
                   onThreadRef={context.handlers.onThreadRef}
+                  canActivate={context.handlers.canActivate}
                   onBotCommand={context.handlers.onBotCommand}
                   onAppLink={context.handlers.onAppLink}
                   onExternalLink={context.handlers.onExternalLink}

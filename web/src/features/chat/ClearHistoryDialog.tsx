@@ -82,13 +82,20 @@ export function ClearHistoryDialog(props: { controller: DialogController; form: 
       {range === "custom" ? (
         <label {...stylex.props(styles.option)}>
           Keep last
+          {/* Uncontrolled while typing (a cleared field is not 1); a whole number of days counts, and leaving the field shows what will be sent. */}
           <input
             type="number"
             min={1}
             max={MAX_KEEP_DAYS}
-            value={customDays}
+            defaultValue={customDays}
             disabled={busy}
-            onChange={(event) => form.setCustomDays(event.currentTarget.valueAsNumber)}
+            onChange={(event) => {
+              const days = event.currentTarget.valueAsNumber
+              if (Number.isFinite(days) && days >= 1) form.setCustomDays(days)
+            }}
+            onBlur={(event) => {
+              event.currentTarget.value = String(form.customDays.peek())
+            }}
             {...stylex.props(styles.days)}
           />
           days

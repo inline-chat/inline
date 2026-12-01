@@ -28,14 +28,17 @@ const setup = (status: IntentResult["status"] = "confirmed") => {
 describe("canClearHistory", () => {
   it("follows the server: direct chats, the thread's creator, space admins and owners", () => {
     expect(canClearHistory(thread({ peerUserId: "8" as UserID, spaceId: undefined }), me, undefined)).toBe(true)
-    expect(canClearHistory(thread({ createdBy: me }), me, undefined)).toBe(true)
+    expect(canClearHistory(thread({ createdBy: me, spaceId: undefined }), me, undefined)).toBe(true)
+    // A space thread's creator must still be in the space.
+    expect(canClearHistory(thread({ createdBy: me }), me, member("member"))).toBe(true)
+    expect(canClearHistory(thread({ createdBy: me }), me, undefined)).toBe(false)
     expect(canClearHistory(thread(), me, member("admin"))).toBe(true)
     expect(canClearHistory(thread(), me, member("owner"))).toBe(true)
     expect(canClearHistory(thread(), me, member("member"))).toBe(false)
     expect(canClearHistory(thread(), me, undefined)).toBe(false)
     // A home thread someone else made, and reply threads, are not offered.
     expect(canClearHistory(thread({ spaceId: undefined }), me, undefined)).toBe(false)
-    expect(canClearHistory(thread({ createdBy: me, parentChatId: "70" as ChatID }), me, undefined)).toBe(false)
+    expect(canClearHistory(thread({ createdBy: me, spaceId: undefined, parentChatId: "70" as ChatID }), me, undefined)).toBe(false)
     expect(canClearHistory(undefined, me, undefined)).toBe(false)
   })
 })
@@ -75,6 +78,10 @@ describe("ClearHistoryForm", () => {
     await form.submit()
     expect(await form.submit()).toBe(false)
     expect(form.error.peek()).toBeDefined()
+    // The next press asks again, showing the warning rather than the old refusal.
+    await form.submit()
+    expect(form.confirming.peek()).toBe(true)
+    expect(form.error.peek()).toBeUndefined()
     form.reset()
     expect(form.error.peek()).toBeUndefined()
     expect(form.range.peek()).toBe("90")

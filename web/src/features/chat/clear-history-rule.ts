@@ -12,6 +12,8 @@ import type { UserID } from "@inline/ids"
 export const canClearHistory = (chat: ChatRow | undefined, viewerId: UserID, member: MemberRow | undefined): boolean => {
   if (!chat || chat.parentChatId !== undefined) return false
   if (chat.peerUserId !== undefined) return true
-  if (chat.createdBy === viewerId) return true
-  return member !== undefined && member.spaceId === chat.spaceId && (member.role === "owner" || member.role === "admin")
+  // A home thread: its creator. A space's thread: a member of the space who made it, or its admins.
+  if (chat.spaceId === undefined) return chat.createdBy === viewerId
+  if (member === undefined || member.spaceId !== chat.spaceId) return false
+  return chat.createdBy === viewerId || member.role === "owner" || member.role === "admin"
 }

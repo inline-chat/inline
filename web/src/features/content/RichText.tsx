@@ -23,6 +23,7 @@ export function RichTextView(props: { text: RichText; ctx: RowContent }) {
       classNames={props.ctx.tone === "outgoing" ? outgoingClasses : incomingClasses}
       onMention={handlers.onMention}
       onThreadRef={handlers.onThreadRef}
+      canActivate={handlers.canActivate}
       onBotCommand={handlers.onBotCommand}
       onAppLink={handlers.onAppLink}
       onExternalLink={handlers.onExternalLink}

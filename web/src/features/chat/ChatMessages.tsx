@@ -37,6 +37,7 @@ import {
   type MessageRowContext,
 } from "../message"
 import type { ChatContent } from "./chat-content"
+import { opensEntity } from "./open-entity"
 import { noteAlbum } from "./albums"
 
 const formatters = new Map<string, TimeFormatter>()
@@ -100,6 +101,7 @@ export const createRenderItem = (options: RenderItemOptions): ((item: TimelineIt
         event.preventDefault()
         options.openDestination({ kind: "chat", chatId: target.chatId })
       },
+      canActivate: opensEntity,
       ...(options.onReplyClick ? { onReplyClick: options.onReplyClick } : {}),
       ...(options.onReactionClick ? { onReactionClick: options.onReactionClick } : {}),
     },

@@ -29,6 +29,7 @@ import type { ContentHandlers, ContentNames, MediaSources, OpenMediaInput } from
 import { buttonDisclosure, disclosureText } from "../content/buttons"
 import { downloadFailedText, downloadMessageFile } from "./download"
 import type { ChatContentOptions, ContentToast } from "./chat-content"
+import { opensEntity } from "./open-entity"
 
 /** A refusal or an uncertain outcome as a toast (the session's words and tone). */
 export const noticeToast = (notice: ActionNotice): ContentToast => ({
@@ -141,6 +142,7 @@ export const contentHandlers = (options: ChatContentOptions, currentSources: () 
       event.preventDefault()
       options.open({ kind: "chat", chatId: target.chatId })
     },
+    canActivate: opensEntity,
     onOpenReplies: ({ chatId }) => {
       const parentChatId = options.currentChatId()
       const destination: Destination =

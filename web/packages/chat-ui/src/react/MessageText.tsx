@@ -45,6 +45,12 @@ export type MessageTextHandlers = {
   readonly onMention?: (target: MentionTarget, event: MessageTextEvent) => void
   /** A thread reference was activated. */
   readonly onThreadRef?: (target: ThreadTarget, event: MessageTextEvent) => void
+  /**
+   * Whether a mention or thread reference opens anything (with its handler
+   * set). One that does not renders as styled text, not as a link that does
+   * nothing. Default: every target does.
+   */
+  readonly canActivate?: (target: MentionTarget | ThreadTarget) => boolean
   /** A bot command was activated. */
   readonly onBotCommand?: (node: BotCommandNode, event: MessageTextEvent) => void
   /**
@@ -255,7 +261,7 @@ const Inline = memo(function Inline({ node, ctx }: { node: InlineNode; ctx: Cont
           kind="mention"
           className={ctx.classNames.mention}
           data={mentionData(node.target)}
-          onActivate={onMention ? (event) => onMention(node.target, event) : undefined}
+          onActivate={onMention && (ctx.canActivate?.(node.target) ?? true) ? (event) => onMention(node.target, event) : undefined}
         >
           {runs(node.children, ctx)}
         </Interactive>
@@ -268,7 +274,7 @@ const Inline = memo(function Inline({ node, ctx }: { node: InlineNode; ctx: Cont
           kind="threadRef"
           className={ctx.classNames.threadRef}
           data={threadData(node.target)}
-          onActivate={onThreadRef ? (event) => onThreadRef(node.target, event) : undefined}
+          onActivate={onThreadRef && (ctx.canActivate?.(node.target) ?? true) ? (event) => onThreadRef(node.target, event) : undefined}
         >
           {runs(node.children, ctx)}
         </Interactive>
@@ -379,11 +385,11 @@ const emptyClassNames: MessageTextClassNames = {}
 
 /** Renders a message's text document. */
 export const MessageText = (props: MessageTextProps): ReactNode => {
-  const { classNames, onMention, onThreadRef, onBotCommand, onAppLink, onExternalLink } = props
+  const { classNames, onMention, onThreadRef, onBotCommand, onAppLink, onExternalLink, canActivate } = props
   // Stable while the handlers are, so memoized blocks bail out when their node is unchanged.
   const ctx = useMemo<Context>(
-    () => ({ classNames: classNames ?? emptyClassNames, onMention, onThreadRef, onBotCommand, onAppLink, onExternalLink }),
-    [classNames, onMention, onThreadRef, onBotCommand, onAppLink, onExternalLink],
+    () => ({ classNames: classNames ?? emptyClassNames, onMention, onThreadRef, onBotCommand, onAppLink, onExternalLink, canActivate }),
+    [classNames, onMention, onThreadRef, onBotCommand, onAppLink, onExternalLink, canActivate],
   )
   const inlineCtx = useMemo<Context>(() => ({ ...ctx, inline: true }), [ctx])
   const doc = props.highlightRanges && props.highlightRanges.length > 0 ? highlightTextDocument(props.document, props.highlightRanges) : props.document

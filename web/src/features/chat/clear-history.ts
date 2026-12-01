@@ -98,6 +98,8 @@ export class ClearHistoryForm {
   async submit(): Promise<boolean> {
     if (this.#form.busy.peek()) return false
     if (!this.#confirming.peek()) {
+      // The warning shows again, not an earlier refusal.
+      this.#form.clearError()
       this.#confirming.set(true)
       return false
     }

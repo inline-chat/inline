@@ -13,9 +13,10 @@ describe("threadCandidates", () => {
     chat(3, "Design review", 20),
     chat(4, undefined, 5, { peerUserId: "9" as UserID }),
     chat(5, "Launch reply", 40, { parentChatId: "1" as ChatID }),
+    chat(6, undefined, 50),
   ]
 
-  it("offers threads only, latest activity first, without the chat being written in", () => {
+  it("offers titled threads only, latest activity first, without the chat being written in", () => {
     expect(threadCandidates(chats, "").map((c) => c.id)).toEqual(["2", "3", "1"])
     expect(threadCandidates(chats, "", "2" as ChatID).map((c) => c.id)).toEqual(["3", "1"])
   })

@@ -6,8 +6,8 @@
  * thread link (a `thread` entity with the chat's ID), as the Mac does; every
  * client shows it as a link that opens the thread.
  *
- * Direct chats and reply threads are left out (the Mac links threads), and so
- * is the chat being written in.
+ * Direct chats, reply threads, archived and untitled threads are left out
+ * (the Mac's list), and so is the chat being written in.
  *
  * The chat lists are asked for at the first `[[`, and kept until `dispose`.
  *
@@ -47,6 +47,8 @@ export const threadCandidates = (chats: readonly ChatRow[], query: string, exclu
   const words = query.toLocaleLowerCase().split(/\s+/).filter(Boolean)
   const threads = chats.filter((chat) => {
     if (chat.id === exclude || chat.peerUserId !== undefined || chat.parentChatId !== undefined) return false
+    // An untitled thread has no name to link by (the Mac leaves them out too).
+    if (!chat.title?.trim()) return false
     if (words.length === 0) return true
     const title = threadLinkTitle(chat).toLocaleLowerCase()
     return words.every((word) => title.includes(word))
@@ -78,7 +80,7 @@ export class ThreadLinks {
     for (const handle of handles) {
       for (const key of handle.list.get() as readonly RowKey[]) {
         const dialog = store.rowByKey(key).get() as DialogRow | undefined
-        if (dialog?.kind !== "dialog" || chats.has(dialog.chatId)) continue
+        if (dialog?.kind !== "dialog" || dialog.archived === true || chats.has(dialog.chatId)) continue
         const chat = store.rowByKey(rowKey("chat", dialog.chatId)).get() as ChatRow | undefined
         if (chat?.kind === "chat") chats.set(chat.id, chat)
       }
@@ -99,7 +101,7 @@ export class ThreadLinks {
   #subscribe(): void {
     if (this.#disposed || this.#handles.peek().length > 0) return
     const { client } = this.#options
-    this.#handles.set([client.subscribe({ kind: "sidebar", mode: "all" }), client.subscribe({ kind: "sidebar", mode: "archived" })])
+    this.#handles.set([client.subscribe({ kind: "sidebar", mode: "all" })])
   }
 
   dispose(): void {

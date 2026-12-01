@@ -95,7 +95,7 @@ class ToolbarModel {
   /** The viewer's role in the thread's space, for the menu (asked for when the menu opens, kept while the pane is). */
   ensureRole(): void {
     const chat = this.chat.peek()
-    if (this.#stopSpace || !chat?.spaceId || chat.peerUserId !== undefined || chat.createdBy === this.#session.userId) return
+    if (this.#stopSpace || !chat?.spaceId || chat.peerUserId !== undefined) return
     const space: SpaceID = chat.spaceId
     const handle = this.#session.client.subscribe({ kind: "spaceMembers", spaceId: space })
     this.#stopSpace = () => handle.unsubscribe()
