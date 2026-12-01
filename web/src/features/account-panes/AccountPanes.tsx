@@ -322,8 +322,9 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
   const invited = useSignal(model.invited)
   const members = useSignal(model.members)
   const leaving = useSignal(model.leaveForm.busy)
-  // View-local: Leave asks once.
+  // View-local: Leave asks once, and not within a double click.
   const [confirmLeave, setConfirmLeave] = useState(false)
+  const [armedAt, setArmedAt] = useState(0)
   const isOwner = members.some(({ member }) => member.userId === props.session.userId && member.role === "owner")
   const canManage = members.some(
     ({ member }) => member.userId === props.session.userId && (member.role === "owner" || member.role === "admin"),
@@ -334,8 +335,11 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
   const leave = async () => {
     if (!confirmLeave) {
       setConfirmLeave(true)
+      setArmedAt(Date.now())
       return
     }
+    // The second click of a double click is not a confirmation.
+    if (Date.now() - armedAt < CONFIRM_DELAY_MS) return
     // The panes on this space's chats, found before its chats leave the device.
     const workspace = props.session.workspace
     const store = props.session.client.store
@@ -675,11 +679,19 @@ function ThreadPlacementForm(props: Common & { chatId: ChatID }) {
   const chat = useSignal(model.chat)
   const spaces = useSignal(model.spaces.spaces)
   const busy = useSignal(model.form.busy)
-  // View-local: choosing who keeps a thread made private.
+  const spaceMembers = useSignal(chat?.spaceId !== undefined ? model.spaceMembers(chat.spaceId) : noMembers)
+  // View-local: choosing who keeps a thread made private; Make Public asking once.
   const [choosing, setChoosing] = useState(false)
+  const [confirmPublic, setConfirmPublic] = useState(false)
   if (!chat || chat.peerUserId !== undefined) return null
   const current = chat.spaceId
   const space = spaces.find((row) => row.id === current)
+  // The server lets the thread's creator or the space's admins change these.
+  const me = props.session.userId
+  const role = spaceMembers.find(({ member }) => member.userId === me)?.member.role
+  if (chat.createdBy !== me && role !== "owner" && role !== "admin") return null
+  // Moves go between Home and a space, not from one space to another (the server's rule).
+  const targets = current !== undefined ? spaces.filter((row) => row.id === current) : spaces
   if (choosing && current !== undefined) {
     return (
       <PrivateMembersForm
@@ -711,8 +723,19 @@ function ThreadPlacementForm(props: Common & { chatId: ChatID }) {
               Make Private…
             </Button>
           ) : (
-            <Button disabled={busy} onClick={() => void model.makePublic()}>
-              Make Public
+            <Button
+              disabled={busy}
+              onClick={() => {
+                // Asks once: a public thread drops guests and people outside the space.
+                if (!confirmPublic) {
+                  setConfirmPublic(true)
+                  return
+                }
+                setConfirmPublic(false)
+                void model.makePublic()
+              }}
+            >
+              {confirmPublic ? "Make Public for the Space" : "Make Public…"}
             </Button>
           )}
         </div>
@@ -721,14 +744,14 @@ function ThreadPlacementForm(props: Common & { chatId: ChatID }) {
       )}
       {chat.isPublic ? (
         // The server moves private threads only.
-        <p {...stylex.props(styles.description)}>Make it private to move it to Home or another space.</p>
+        <p {...stylex.props(styles.description)}>Make it private to move it to Home.</p>
       ) : (
         <>
           <label {...stylex.props(styles.description)}>
             Move to{" "}
             <select name="space" defaultValue={current ?? "home"} disabled={busy}>
               <option value="home">Home</option>
-              {spaces.map((row) => (
+              {targets.map((row) => (
                 <option key={row.id} value={row.id}>
                   {row.name}
                 </option>
@@ -749,14 +772,20 @@ function ThreadPlacementForm(props: Common & { chatId: ChatID }) {
 
 type SpaceMemberEntry = { member: MemberRow; user: UserRow | undefined }
 
+/** A destructive button's second click counts only after this long (not the same double click). */
+const CONFIRM_DELAY_MS = 400
+
+const noMembers = { get: () => [] as readonly SpaceMemberEntry[], peek: () => [] as readonly SpaceMemberEntry[] }
+
 /** The space's user groups: everyone sees them; admins and the owner create, edit and delete them. */
 function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly SpaceMemberEntry[]; canManage: boolean }) {
   const model = useModel(() => new SpaceGroups(props.session, props.spaceId), [props.session, props.spaceId])
   const groups = useSignal(model.groups)
   const busy = useSignal(model.form.busy)
-  // View-local: the group being edited ("new" for a new one), and a delete waiting for its second click.
+  // View-local: the group being edited ("new" for a new one), and which group's delete waits for its
+  // second click (and since when: a double click must not count as both).
   const [editing, setEditing] = useState<string | undefined>(undefined)
-  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [armed, setArmed] = useState<{ groupId: string; at: number } | undefined>(undefined)
   if (groups.length === 0 && !props.canManage) return null
   const group = editing && editing !== "new" ? groups.find((row) => row.id === editing) : undefined
   if (editing && props.canManage) {
@@ -767,7 +796,10 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
           event.preventDefault()
           const data = new FormData(event.currentTarget)
           const name = String(data.get("name") ?? "")
-          const userIds = data.getAll("member").map(String) as UserID[]
+          // People in the group the list does not show (not loaded) stay in it.
+          const shown = new Set(props.members.map(({ member }) => member.userId))
+          const hidden = (group?.userIds ?? []).filter((userId) => !shown.has(userId))
+          const userIds = [...hidden, ...(data.getAll("member").map(String) as UserID[])]
           void model.save(group?.id, name, userIds).then((saved) => {
             if (saved) setEditing(undefined)
           })
@@ -799,7 +831,7 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
           </Button>
           <Button
             onClick={() => {
-              setConfirmDelete(false)
+              setArmed(undefined)
               setEditing(undefined)
             }}
             disabled={busy}
@@ -811,17 +843,18 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
               variant="destructive"
               disabled={busy}
               onClick={() => {
-                if (!confirmDelete) {
-                  setConfirmDelete(true)
+                if (armed?.groupId !== group.id) {
+                  setArmed({ groupId: group.id, at: Date.now() })
                   return
                 }
-                setConfirmDelete(false)
+                if (Date.now() - armed.at < CONFIRM_DELAY_MS) return
+                setArmed(undefined)
                 void model.remove(group.id).then((removed) => {
                   if (removed) setEditing(undefined)
                 })
               }}
             >
-              {confirmDelete ? "Delete for Everyone" : "Delete Group…"}
+              {armed?.groupId === group.id ? "Delete for Everyone" : "Delete Group…"}
             </Button>
           ) : null}
         </div>
@@ -885,7 +918,14 @@ function PrivateMembersForm(props: { model: ThreadPlacement; spaceId: SpaceID; m
           return (
             <li key={member.id}>
               <label {...stylex.props(styles.memberRow)}>
-                <input type="checkbox" name="member" value={member.userId} defaultChecked={self || props.model.participants.includes(member.userId)} disabled={self} />
+                <input
+                  type="checkbox"
+                  name="member"
+                  value={member.userId}
+                  // Everyone who sees it now is kept unless unchecked.
+                  defaultChecked={self || props.model.participants.length === 0 || props.model.participants.includes(member.userId)}
+                  disabled={self}
+                />
                 <Avatar name={name} seed={user ? userAvatarSeed(user) : member.userId} src={user?.photoUrl} size="small" />
                 <span dir="auto" {...stylex.props(styles.memberName)}>
                   {self ? `${name} (you)` : name}

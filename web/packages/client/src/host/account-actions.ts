@@ -34,7 +34,6 @@ import {
 } from "@inline/ids"
 import type { Db } from "../database"
 import { DbObjectKind } from "../database/models"
-import { DbQueryPlanType } from "../database/types"
 import { isPositiveId } from "../queries/validate"
 import type { RealtimeClient } from "../realtime/realtime"
 import {
@@ -49,7 +48,7 @@ import { pinMessage } from "../realtime/transactions/pin-message"
 import { updateDialogOpen } from "../realtime/transactions/update-dialog-open"
 import { Mutation, Query } from "../realtime/transactions/transaction"
 import { applyUpdates } from "../realtime/updates"
-import { putUserGroup } from "../realtime/updates/membership"
+import { purgeSpace, putUserGroup } from "../realtime/updates/membership"
 import { dialogForChat, inputPeerForChat } from "./peers"
 
 export type AccountActionIntent = Extract<
@@ -840,16 +839,9 @@ const perform = async (
           intent.kind === "leaveSpace"
             ? { oneofKind: "leaveSpace", leaveSpace: { spaceId } }
             : { oneofKind: "deleteSpace", deleteSpace: { spaceId } },
-          (_result, writer) => {
-            // The space, its chats and their dialogs leave this device with the membership.
-            for (const dialog of writer.queryCollection(DbQueryPlanType.Objects, DbObjectKind.Dialog, (row) => row.spaceId === intent.spaceId)) {
-              writer.delete(writer.ref(DbObjectKind.Dialog, dialog.id))
-            }
-            for (const chat of writer.queryCollection(DbQueryPlanType.Objects, DbObjectKind.Chat, (row) => row.spaceId === intent.spaceId)) {
-              writer.delete(writer.ref(DbObjectKind.Chat, chat.id))
-            }
-            if (writer.get(writer.ref(DbObjectKind.Space, intent.spaceId))) writer.delete(writer.ref(DbObjectKind.Space, intent.spaceId))
-          },
+          // The space and everything of it leave this device with the membership, as a
+          // removal from the server does (`purgeSpace`: chats, dialogs, members, groups, sync state).
+          (_result, writer) => purgeSpace(writer, intent.spaceId),
         ),
       )
       account.refreshCatalog?.()
