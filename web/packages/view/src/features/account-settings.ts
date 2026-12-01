@@ -57,6 +57,21 @@ export class AccountSettings {
     })
   }
 
+  /** Whether other people find this account by username in global search (Mac Privacy > Discovery). Default on. */
+  get appearInGlobalSearch(): ReadSignal<boolean> {
+    return (this.#discoverable ??= computed(() => this.row.get()?.privacy?.appearInGlobalSearch ?? true))
+  }
+
+  #discoverable: ReadSignal<boolean> | undefined
+
+  setAppearInGlobalSearch(on: boolean): ActionHandle {
+    const { client, intents } = this.#session
+    return actionHandle(client.intent({ kind: "updateUserSettings", patch: { privacy: { appearInGlobalSearch: on } } }), "change your privacy", {
+      store: client.store,
+      ...(intents ? { tracker: intents } : {}),
+    })
+  }
+
   /** Change the account-wide mode. The core keeps it through restarts and retries until the server has it. */
   setNotificationMode(mode: AccountNotificationMode): ActionHandle {
     const { client, intents } = this.#session

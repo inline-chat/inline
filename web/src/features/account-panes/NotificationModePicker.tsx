@@ -102,3 +102,40 @@ const styles = stylex.create({
   description: { fontSize: font.sizeCallout, color: color.secondaryLabel },
   error: { margin: 0, fontSize: font.sizeCallout, color: color.destructive },
 })
+
+/** Settings > Account > Privacy: whether others find you in global search (the Mac's Discovery toggle). */
+export function PrivacyControls(props: { session: AccountSession }) {
+  const settings = useModel(() => new AccountSettings(props.session), [props.session])
+  const discoverable = useSignal(settings.appearInGlobalSearch)
+  const [error, setError] = useState<string | undefined>(undefined)
+  const id = useId()
+  return (
+    <div {...stylex.props(styles.group)}>
+      <label {...stylex.props(styles.option)}>
+        <input
+          type="checkbox"
+          checked={discoverable}
+          aria-describedby={`${id}-description`}
+          onChange={(event) => {
+            setError(undefined)
+            void settings.setAppearInGlobalSearch(event.currentTarget.checked).outcome.then((outcome) => {
+              if (outcome.status === "rejected") setError(outcome.notice.text)
+            })
+          }}
+          {...stylex.props(styles.radio)}
+        />
+        <span {...stylex.props(styles.text)}>
+          <span {...stylex.props(styles.title)}>Appear in Global Search</span>
+          <span id={`${id}-description`} {...stylex.props(styles.description)}>
+            Allow other people to find you by username in global search.
+          </span>
+        </span>
+      </label>
+      {error ? (
+        <p role="alert" {...stylex.props(styles.error)}>
+          {error}
+        </p>
+      ) : null}
+    </div>
+  )
+}
