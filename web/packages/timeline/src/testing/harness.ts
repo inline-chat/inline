@@ -149,7 +149,7 @@ export const createHarness = (options: HarnessOptions = {}) => {
     /** The first message row starting inside the viewport: what the reader is reading. */
     reading(): ItemKey {
       for (const key of fake.host.visibleKeys()) {
-        if (!key.startsWith("m:")) continue
+        if (!key.startsWith("m:") && !key.startsWith("g:")) continue
         if ((fake.rowTop(key) ?? -1) >= 0) return key
       }
       throw new Error("no message row on screen")

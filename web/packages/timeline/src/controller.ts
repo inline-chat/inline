@@ -204,7 +204,8 @@ const detachedHost: TimelineHost = {
   subscribe: () => () => {},
 }
 
-const isMessageKey = (key: ItemKey) => key.startsWith("m:")
+/** A message row: `m:` (`messageItemKey`) or an album, `g:` (`albumItemKey`). */
+const isMessageKey = (key: ItemKey) => key.startsWith("m:") || key.startsWith("g:")
 const sameRange = (a: Range, b: Range) => a.start === b.start && a.end === b.end
 const sameButton = (a: LatestButton, b: LatestButton) => a.visible === b.visible && a.count === b.count
 
