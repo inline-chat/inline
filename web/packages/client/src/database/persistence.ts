@@ -91,6 +91,16 @@ export type InlinePersistenceOperation =
       toId: MessageID
       keep: MessageID[]
     }
+  | {
+      /**
+       * Delete a chat's stored messages with server IDs dated before
+       * `beforeDate` (seconds): history older than that was deleted for
+       * everyone (`clearChatHistory` keeping the last days).
+       */
+      type: "deleteMessagesBefore"
+      chatId: ChatID
+      beforeDate: number
+    }
 
 export type InlinePersistenceScanPage<K extends DbObjectKind> = {
   objects: DbModels[K][]

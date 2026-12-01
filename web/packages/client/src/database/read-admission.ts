@@ -1,3 +1,4 @@
+import { parseInlineId } from "@inline/ids"
 import type { ChatID } from "@inline/ids"
 import { DbObjectKind, type DbModel } from "./models"
 
@@ -41,6 +42,8 @@ export type DbReadStamp =
       to: bigint
       keep: ReadonlySet<string>
     }
+  /** A chat's server messages dated before `beforeDate` (seconds) were deleted. */
+  | { type: "clear-before"; chatId: ChatID; beforeDate: number }
 
 /**
  * Invariant 13. A disk read that began before a write was accepted must not
@@ -60,6 +63,9 @@ export class DbReadAdmission {
   private readonly clearedRanges: Array<
     Extract<DbReadStamp, { type: "clear-range" }>
   > = []
+  private readonly clearedBefore: Array<
+    Extract<DbReadStamp, { type: "clear-before" }>
+  > = []
 
   stamp(stamp: DbReadStamp) {
     if (stamp.type === "write") {
@@ -71,6 +77,13 @@ export class DbReadAdmission {
       this.clearedChats.add(stamp.chatId)
       for (const key of this.changed.keys()) {
         if (key.startsWith(prefix)) this.changed.set(key, null)
+      }
+      return
+    }
+    if (stamp.type === "clear-before") {
+      this.clearedBefore.push(stamp)
+      for (const [key, value] of this.changed) {
+        if (key.startsWith(prefix) && value && datedBefore(stamp, value)) this.changed.set(key, null)
       }
       return
     }
@@ -110,7 +123,18 @@ export class DbReadAdmission {
       ) {
         return undefined
       }
+      if (this.clearedBefore.some((clear) => clear.chatId === chatId && datedBefore(clear, stored))) {
+        return undefined
+      }
     }
     return stored
   }
+}
+
+/** A server message of the cleared chat dated before the cutoff (what `deleteMessagesBefore` deletes). */
+const datedBefore = (clear: Extract<DbReadStamp, { type: "clear-before" }>, row: DbModel): boolean => {
+  if (row.kind !== DbObjectKind.Message) return false
+  const message = row as { chatId?: unknown; messageId?: unknown; date?: unknown }
+  if (message.chatId !== clear.chatId || typeof message.date !== "number" || message.date <= 0) return false
+  return message.date < clear.beforeDate && parseInlineId<"message">(String(message.messageId), { positive: true }) != null
 }

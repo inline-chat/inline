@@ -181,40 +181,70 @@ describe("invariant 5: certified history is stored apart from cached rows", () =
     expect((await reload(store)).historyCoverage(chat)).toEqual([])
   })
 
-  it("invariant 5: clearing history older than a date keeps the newer rows and forgets coverage", async () => {
-    const { store } = createFaultableSqliteStore()
-    const db = await setup(store)
-    await admitPage(db, { mode: GetChatHistoryMode.HISTORY_MODE_LATEST, limit: 20 }, page(range(281, 300)))
-
-    // Dates are 1000 + id: everything before 1290 goes.
-    await db.commit(() => {
-      applyUpdates(db, [
-        Update.create({
-          update: {
-            oneofKind: "clearChatHistory",
-            clearChatHistory: {
-              target: { oneofKind: "peerId", peerId: { type: { oneofKind: "chat", chat: { chatId: 10n } } } },
-              beforeDate: 1290n,
-              deleteReplyThreads: false,
-              deletedChatIds: [],
-              orphanedChatIds: [],
-              detachedChatIds: [],
+  describe("clearing history older than a date (clearChatHistory keeping the last days)", () => {
+    // Dates are 1000 + id.
+    const clearBefore = (db: Db, beforeDate: number) =>
+      db.commit(() => {
+        applyUpdates(db, [
+          Update.create({
+            update: {
+              oneofKind: "clearChatHistory",
+              clearChatHistory: {
+                target: { oneofKind: "peerId", peerId: { type: { oneofKind: "chat", chat: { chatId: 10n } } } },
+                beforeDate: BigInt(beforeDate),
+                deleteReplyThreads: false,
+                deletedChatIds: [],
+                orphanedChatIds: [],
+                detachedChatIds: [],
+              },
             },
-          },
-        }),
-      ], "realtime")
-    })
-    const resident = (id: number) => db.get(db.ref(DbObjectKind.Message, messageKey(chat, messageId(id))))
-    expect(resident(289)).toBeUndefined()
-    expect(resident(290)).toBeDefined()
-    expect(resident(300)).toBeDefined()
-    expect(db.historyCoverage(chat)).toEqual([])
+          }),
+        ], "realtime")
+      })
+    const row = (db: Db, id: number) => db.get(db.ref(DbObjectKind.Message, messageKey(chat, messageId(id))))
+    const stored = async (store: InlinePersistenceStore, id: number) => {
+      const reloaded = await reload(store)
+      await reloaded.hydrateMessageWindow(chat, { limit: 50 })
+      return row(reloaded, id)
+    }
 
-    const reloaded = await reload(store)
-    const stored = async (id: number) =>
-      (await reloaded.hydrateMessageWindow(chat, { limit: 50 }), reloaded.get(reloaded.ref(DbObjectKind.Message, messageKey(chat, messageId(id)))))
-    expect(await stored(285)).toBeUndefined()
-    expect(await stored(295)).toBeDefined()
+    it("keeps the newer rows, the coverage and the last message", async () => {
+      const { store } = createFaultableSqliteStore()
+      const db = await setup(store)
+      await admitPage(db, { mode: GetChatHistoryMode.HISTORY_MODE_LATEST, limit: 20 }, page(range(281, 300)))
+      await clearBefore(db, 1290)
+      expect(row(db, 289)).toBeUndefined()
+      expect(row(db, 290)).toBeDefined()
+      expect(db.historyCoverage(chat)).toEqual([[281n, HISTORY_TOP]])
+      expect(db.get(db.ref(DbObjectKind.Chat, chat))?.lastMsgId).toBe(messageId(300))
+      expect(await stored(store, 285)).toBeUndefined()
+      expect(await stored(store, 295)).toBeDefined()
+    })
+
+    it("deletes stored rows the device never loaded", async () => {
+      const { store } = createFaultableSqliteStore()
+      const first = await setup(store)
+      await admitPage(first, { mode: GetChatHistoryMode.HISTORY_MODE_LATEST, limit: 20 }, page(range(281, 300)))
+      const db = await reload(store)
+      await db.commit(() => {
+        const current = db.get(db.ref(DbObjectKind.Chat, chat))!
+        db.replace({ ...current, date: 1300 })
+      })
+      expect(row(db, 285)).toBeUndefined()
+      await clearBefore(db, 1295)
+      expect(await stored(store, 294)).toBeUndefined()
+      expect(await stored(store, 295)).toBeDefined()
+      expect(db.get(db.ref(DbObjectKind.Chat, chat))?.lastMsgId).toBe(messageId(300))
+    })
+
+    it("leaves no last message when everything was older", async () => {
+      const { store } = createFaultableSqliteStore()
+      const db = await setup(store)
+      await admitPage(db, { mode: GetChatHistoryMode.HISTORY_MODE_LATEST, limit: 20 }, page(range(281, 300)))
+      await clearBefore(db, 1400)
+      expect(row(db, 300)).toBeUndefined()
+      expect(db.get(db.ref(DbObjectKind.Chat, chat))?.lastMsgId).toBeUndefined()
+    })
   })
 
   it("invariant 5: proves only what a page can prove", () => {

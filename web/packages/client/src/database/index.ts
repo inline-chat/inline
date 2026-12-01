@@ -10,6 +10,7 @@ import {
   DbModels,
   DbObjectKind,
   MessageSendingStatus,
+  messageKey,
   type MessageKey,
 } from "./models"
 import { FullChatWindowState } from "./full-chat-window"
@@ -282,12 +283,11 @@ export class Db {
 
   /**
    * A chat's history older than `beforeDate` (seconds) was deleted for
-   * everyone (`clearChatHistory` keeping the last days). Resident rows older
-   * than it go now, so an open window keeps what is left; stored rows up to
-   * the newest of those go too (message IDs grow with dates). Rows on disk
-   * the device cannot date are left to the server: coverage is forgotten, so
-   * the next page the window fetches proves its range and drops them
-   * (`admitHistoryPage`).
+   * everyone (`clearChatHistory` keeping the last days). Its server messages
+   * dated before it go, resident and stored, so an open window keeps what is
+   * left. Coverage stays: what it certified is still true of the server.
+   * The chat's last message moves to the newest one left on the device (none
+   * when the chat's activity is older than the cutoff: everything went).
    */
   clearMessagesBefore(chatId: ChatID, beforeDate: number) {
     this.assertWritable()
@@ -296,22 +296,28 @@ export class Db {
         DbObjectKind.Message,
         DbModels[DbObjectKind.Message]
       >(DbObjectKind.Message)
-      let newestDeleted: bigint | undefined
+      const serverId = (message: DbModels[DbObjectKind.Message]) =>
+        parseInlineId<"message">(message.messageId, { positive: true }) != null
+      let newestKept: DbModels[DbObjectKind.Message] | undefined
       for (const message of messages.getAll(
         (candidate) => candidate.chatId === chatId,
       )) {
-        if (message.date == null || message.date >= beforeDate) continue
-        // Server IDs only: local sends have negative temporary IDs.
-        if (parseInlineId<"message">(message.messageId, { positive: true }) != null) {
-          const id = BigInt(message.messageId)
-          if (newestDeleted === undefined || id > newestDeleted) newestDeleted = id
+        if (!serverId(message)) continue
+        if (message.date != null && message.date > 0 && message.date < beforeDate) {
+          this.delete(this.ref(DbObjectKind.Message, message.id))
+        } else if (!newestKept || BigInt(message.messageId) > BigInt(newestKept.messageId)) {
+          newestKept = message
         }
-        this.delete(this.ref(DbObjectKind.Message, message.id))
       }
-      if (newestDeleted !== undefined) {
-        messages.deleteStoredInRange(chatId, 0n, newestDeleted, new Set())
+      messages.deleteStoredBefore(chatId, beforeDate)
+
+      const chatRef = this.ref(DbObjectKind.Chat, chatId)
+      const chat = this.get(chatRef)
+      if (chat?.lastMsgId != null && parseInlineId<"message">(chat.lastMsgId, { positive: true }) != null) {
+        const last = this.get(this.ref(DbObjectKind.Message, messageKey(chatId, chat.lastMsgId)))
+        const lastGone = last ? last.date != null && last.date > 0 && last.date < beforeDate : (chat.date ?? 0) < beforeDate
+        if (lastGone) this.replace({ ...chat, lastMsgId: newestKept?.messageId })
       }
-      this.resetHistoryCoverage(chatId)
     })
   }
 
@@ -2399,6 +2405,19 @@ class Collection<K extends DbObjectKind, O extends DbModels[K] = DbModels[K]> {
       const object = this.objectsById.get(id) ?? found.get(id)
       return object ? [object] : []
     })
+  }
+
+  /** Delete stored (possibly unloaded) server messages of a chat dated before `beforeDate` (seconds). */
+  deleteStoredBefore(chatId: ChatID, beforeDate: number) {
+    if (!this.storage) return
+    this.recordStamp({ type: "clear-before", chatId, beforeDate })
+    this.schedulePersistence(
+      { type: "deleteMessagesBefore", chatId, beforeDate },
+      // Injected per-kind test adapters have no dated delete; the resident
+      // rows were removed individually.
+      () => Promise.resolve(),
+      this.usesPersistenceStore,
+    )
   }
 
   /** Delete stored (possibly unloaded) rows of a chat in an ID range. */

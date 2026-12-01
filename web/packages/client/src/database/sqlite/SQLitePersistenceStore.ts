@@ -888,6 +888,13 @@ export class SQLitePersistenceStore implements InlinePersistenceStore {
               JSON.stringify(operation.keep.map(String)),
             ],
           }
+        case "deleteMessagesBefore":
+          // `date_order` is the message's date in seconds (0 when it has none).
+          return {
+            sql: `DELETE FROM message
+              WHERE chat_id = ? AND message_id > 0 AND date_order > 0 AND date_order < ?`,
+            bind: [exactId(operation.chatId), operation.beforeDate],
+          }
       }
     })
     const statements = new StatementCache(db)
