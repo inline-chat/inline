@@ -3,9 +3,8 @@ import { flush, Show } from "solid-js"
 import { render } from "@solidjs/web"
 import { afterEach, describe, expect, it } from "vitest"
 import { signal } from "../signals"
-import { installSolidTracking } from "./index"
+import "./index"
 
-installSolidTracking()
 let dispose: (() => void) | undefined
 afterEach(() => {
   dispose?.()
@@ -68,8 +67,9 @@ describe("Solid 2 over @inline/reactive", () => {
     expect(root.textContent).toBe("shown")
   })
 
-  it("mistake: a boolean aria attribute renders as present or absent, not true/false", () => {
+  it("mistake: a boolean aria attribute renders as present or absent, not true/false (TypeScript rejects it)", () => {
     const selected = signal(false)
+    // @ts-expect-error ARIA states take "true" or "false"; a boolean renders as presence.
     const root = mount(() => <div aria-selected={selected.get()} />)
     expect(root.firstElementChild!.getAttribute("aria-selected")).toBeNull()
     selected.set(true)

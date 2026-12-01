@@ -17,10 +17,6 @@
       "types": "./src/auth/index.ts",
       "default": "./src/auth/index.ts"
     },
-    "./react": {
-      "types": "./src/react/index.tsx",
-      "default": "./src/react/index.tsx"
-    },
     "./sqlite": {
       "types": "./src/database/sqlite/index.ts",
       "default": "./src/database/sqlite/index.ts"
@@ -60,11 +56,9 @@
     "@inline/ids": "workspace:*",
     "@inline/log": "workspace:*",
     "@msgpack/msgpack": "3.1.3",
-    "@sqlite.org/sqlite-wasm": "3.54.1-build1",
-    "react": "^19.1.1"
+    "@sqlite.org/sqlite-wasm": "3.54.1-build1"
   },
   "devDependencies": {
-    "@types/react": "catalog:",
     "oxlint": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs"
-import babel from "@rolldown/plugin-babel"
 import stylex from "@stylexjs/unplugin"
-import react, { reactCompilerPreset } from "@vitejs/plugin-react"
+import solid from "@solidjs/vite-plugin"
 import { defineConfig, type HtmlTagDescriptor, type Plugin } from "vite"
 import { contentSecurityPolicy as hostingPolicy, headersFile } from "./tooling/hosting-headers"
 import { serviceWorkerPlugin } from "./tooling/service-worker-plugin"
@@ -209,8 +208,7 @@ export default defineConfig({
         "@inline/ui/tokens/*": [`${packagesDirectory}/ui/src/tokens/*`],
       },
     }),
-    react(),
-    babel({ presets: [reactCompilerPreset()] }),
+    solid(),
     appearanceBoot(),
     documentPolicy(),
     serviceWorkerPlugin({ buildId, killSwitch: process.env.INLINE_SW_KILL === "1" }),
@@ -223,7 +221,7 @@ export default defineConfig({
       { find: /^@inline-chat\/protocol$/, replacement: `${protocolSourceDirectory}/index.ts` },
       { find: /^@inline-chat\/protocol\/(.*)$/, replacement: `${protocolSourceDirectory}/$1` },
     ],
-    dedupe: ["react", "react-dom"],
+    dedupe: ["solid-js", "@solidjs/web", "@solidjs/signals"],
   },
   // sqlite-wasm locates its .wasm file relative to its own module; pre-bundling
   // moves the module and breaks that.

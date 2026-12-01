@@ -154,7 +154,7 @@ export const manifestKeyFor = (specifier: string, manifest: Manifest, from = "sr
   else {
     const match = /^@inline\/([^/]+)(?:\/(.+))?$/.exec(specifier)
     if (!match) return undefined
-    // The package's own `exports` first (`@inline/ui/menu-kit` is `src/react/menu-kit.tsx`), then the source layout.
+    // The package's own `exports` first (`@inline/ui/menu-kit` is `src/solid/menu-kit.tsx`), then the source layout.
     const exported = packageExport(match[1] ?? "", match[2])
     if (exported && manifest[exported]) return exported
     base = `packages/${match[1]}/src${match[2] ? `/${match[2]}` : "/index"}`

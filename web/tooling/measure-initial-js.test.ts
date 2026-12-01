@@ -81,9 +81,9 @@ describe("the boot path", () => {
   })
 
   it("resolves a package subpath through the package's exports, as the bundler does", () => {
-    // `@inline/ui/menu-kit` is `src/react/menu-kit.tsx` (packages/ui/package.json), not `src/menu-kit`.
-    const withKit = { ...manifest, "packages/ui/src/react/menu-kit.tsx": { file: "assets/menu-kit-M.js", isDynamicEntry: true } }
-    expect(manifestKeyFor("@inline/ui/menu-kit", withKit)).toBe("packages/ui/src/react/menu-kit.tsx")
+    // `@inline/ui/menu-kit` is `src/solid/menu-kit.tsx` (packages/ui/package.json), not `src/menu-kit`.
+    const withKit = { ...manifest, "packages/ui/src/solid/menu-kit.tsx": { file: "assets/menu-kit-M.js", isDynamicEntry: true } }
+    expect(manifestKeyFor("@inline/ui/menu-kit", withKit)).toBe("packages/ui/src/solid/menu-kit.tsx")
   })
 
   it("reads the app's own table: every first-paint and after-paint name has a literal importer", async () => {
@@ -146,7 +146,7 @@ describe("the breakdown", () => {
   it("names packages and app folders", () => {
     expect(packageOf("node_modules/react-dom/cjs/x.js")).toBe("react-dom")
     expect(packageOf("node_modules/@stylexjs/stylex/lib/x.mjs")).toBe("@stylexjs/stylex")
-    expect(packageOf("packages/ui/src/react/Menu.tsx")).toBe("@inline/ui")
+    expect(packageOf("packages/ui/src/solid/Menu.tsx")).toBe("@inline/ui")
     expect(packageOf("src/features/chat/ChatPane.tsx")).toBe("src/features/chat")
     expect(packageOf("src/app/boot.ts")).toBe("src/app")
     expect(packageOf("../packages/protocol/src/x.ts")).toBe("@inline-chat/protocol")

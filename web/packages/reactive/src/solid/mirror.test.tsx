@@ -3,9 +3,8 @@ import { flush, For } from "solid-js"
 import { render } from "@solidjs/web"
 import { expect, it } from "vitest"
 import { signal } from "../signals"
-import { installSolidTracking, liveMirrors } from "./index"
+import { liveMirrors } from "./index"
 
-installSolidTracking()
 
 it("a signal passed through props to many rows keeps updating", () => {
   const theme = signal("light")
@@ -45,7 +44,7 @@ it("an element reading two signals keeps both after one of them changes", () => 
   const theme = signal("light")
   const ids = ["a", "b", "c"]
   function Row(props: { id: string; selected: string; theme: string }) {
-    return <div data-theme={props.theme} aria-selected={String(props.selected === props.id)} />
+    return <div data-theme={props.theme} aria-selected={props.selected === props.id ? "true" : "false"} />
   }
   const root = document.createElement("div")
   render(() => <For each={ids}>{(id) => <Row id={id} selected={selected.get()} theme={theme.get()} />}</For>, root)

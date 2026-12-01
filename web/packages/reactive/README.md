@@ -7,8 +7,8 @@ Decides what re-renders and when: signal primitives, the scheduling lanes, the v
 | Import | What |
 | --- | --- |
 | `@inline/reactive` | Primitives, scheduler, view store, store client |
-| `@inline/reactive/react` | `useSignal`, `useModel`, `useElement` |
-| `@inline/reactive/react/testing` | Render counter and `mount` for render budget tests |
+| `@inline/reactive/solid` | `useSignal`, `useModel`, `useElement` |
+| `@inline/reactive/solid/testing` | Render counter and `mount` for render budget tests |
 | `@inline/reactive/testing` | Scripted core endpoint and synthetic rows, for tests in other packages |
 
 A Solid binding goes beside the React one as `src/solid/` when Solid 2 is stable.

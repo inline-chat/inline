@@ -9,13 +9,13 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
-    "./react": {
-      "types": "./src/react/index.tsx",
-      "default": "./src/react/index.tsx"
+    "./solid": {
+      "types": "./src/solid/index.ts",
+      "default": "./src/solid/index.ts"
     },
-    "./react/testing": {
-      "types": "./src/react/testing/index.tsx",
-      "default": "./src/react/testing/index.tsx"
+    "./solid/testing": {
+      "types": "./src/solid/testing/index.tsx",
+      "default": "./src/solid/testing/index.tsx"
     },
     "./testing": {
       "types": "./src/testing/index.ts",
@@ -29,15 +29,14 @@
   },
   "dependencies": {
     "@inline/core-protocol": "workspace:*",
+    "@solidjs/web": "2.0.4",
     "alien-signals": "3.2.1",
-    "react": "^19.3.1"
+    "solid-js": "2.0.4"
   },
   "devDependencies": {
-    "@types/react": "catalog:",
-    "@types/react-dom": "catalog:",
+    "@solidjs/vite-plugin": "3.0.1",
     "happy-dom": "20.14.5",
     "oxlint": "catalog:",
-    "react-dom": "^19.3.1",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },

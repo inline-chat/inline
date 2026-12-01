@@ -44,7 +44,7 @@
    "fileName": "assets/kit-K.js",
    "modules": [
     {
-     "id": "packages/ui/src/react/Button.tsx",
+     "id": "packages/ui/src/solid/Button.tsx",
      "rendered": 40,
      "gzip": 30
     }

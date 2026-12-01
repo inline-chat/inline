@@ -84,6 +84,26 @@ export const setErrorHandler = (handler: ErrorHandler | undefined): ErrorHandler
   return previous
 }
 
+/**
+ * A view framework's read hook (`@inline/reactive/solid`): called on a
+ * `get()` made outside our own tracking (no effect, computed or scope of
+ * ours is running, and not inside `untracked`), so a framework with its own
+ * tracking can subscribe its running computation. Reads inside our graph are
+ * ours: a computed read by a view subscribes the view to the computed only.
+ */
+let foreignRead: ((source: ReadSignal<unknown>) => void) | undefined
+/** Whether the framework is tracking reads right now (its computation is running). */
+let foreignTracking: (() => boolean) | undefined
+/** Nesting of `untracked`: a read there is untracked for every framework. */
+let untrackedDepth = 0
+export const setForeignReadHook = (hook: typeof foreignRead, tracking?: () => boolean) => {
+  foreignRead = hook
+  foreignTracking = hook ? tracking : undefined
+}
+const readOutside = (source: ReadSignal<unknown>) => {
+  if (foreignRead !== undefined && untrackedDepth === 0 && getActiveSub() === undefined) foreignRead(source)
+}
+
 /** How many computed getters are running (a write inside one is an error). */
 let computing = 0
 
@@ -98,15 +118,21 @@ const reportEffectError = (error: unknown) => {
 // ---------------------------------------------------------------------------
 // Core primitives
 
-/** Whether a tracking context (effect, computed or scope body) is active. */
-export const isTracking = (): boolean => getActiveSub() !== undefined
+/**
+ * Whether a tracking context is active: an effect, computed or scope body of
+ * ours, or a view framework's computation (see `setForeignReadHook`).
+ */
+export const isTracking = (): boolean =>
+  getActiveSub() !== undefined || (untrackedDepth === 0 && foreignTracking !== undefined && foreignTracking())
 
 /** Run `fn` without tracking the signals it reads. */
 export const untracked = <T>(fn: () => T): T => {
   const previous = setActiveSub(undefined)
+  untrackedDepth++
   try {
     return fn()
   } finally {
+    untrackedDepth--
     setActiveSub(previous)
   }
 }
@@ -138,12 +164,16 @@ export const signal = <T>(initial: T, options?: SignalOptions<T>): Signal<T> => 
     write(value)
     settleStale()
   }
-  return {
-    get: read,
+  const self: Signal<T> = {
+    get: () => {
+      readOutside(self)
+      return read()
+    },
     peek,
     set,
     update: (fn) => set(fn(peek())),
   }
+  return self
 }
 
 const writeInComputed = () =>
@@ -191,9 +221,10 @@ export const computed = <T>(fn: () => T, options?: SignalOptions<T>): ReadSignal
   }
   // The library hands a re-entrant read the unfinished value: refuse it instead.
   const cycle = () => new ReactiveRuleError("A computed read itself: its value depends on its own value.")
-  return {
+  const self: ReadSignal<T> = {
     get: () => {
       if (running) throw cycle()
+      readOutside(self)
       return unwrap(inner())
     },
     peek: () => {
@@ -201,6 +232,7 @@ export const computed = <T>(fn: () => T, options?: SignalOptions<T>): ReadSignal
       return unwrap(untracked(inner))
     },
   }
+  return self
 }
 
 /** alien-signals' "pending" flag: a source of the node changed after the node read it. */
@@ -349,11 +381,15 @@ export const observedSignal = <T>(initial: T): ObservedSignal<T> => {
     if (Object.is(peek(), value)) return
     write(value)
   }
-  return {
-    get: watched,
+  const self: ObservedSignal<T> = {
+    get: () => {
+      readOutside(self)
+      return watched()
+    },
     peek,
     set,
     update: (fn) => set(fn(peek())),
     observed: () => node?.subs !== undefined,
   }
+  return self
 }

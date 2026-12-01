@@ -13,10 +13,6 @@
       "types": "./src/core.ts",
       "default": "./src/core.ts"
     },
-    "./react": {
-      "types": "./src/react.tsx",
-      "default": "./src/react.tsx"
-    },
     "./flows": {
       "types": "./src/flows/index.ts",
       "default": "./src/flows/index.ts"
@@ -30,11 +26,9 @@
   "dependencies": {
     "@inline/config": "workspace:*",
     "@inline/ids": "workspace:*",
-    "@inline/reactive": "workspace:*",
-    "react": "^19.1.1"
+    "@inline/reactive": "workspace:*"
   },
   "devDependencies": {
-    "@types/react": "catalog:",
     "fake-indexeddb": "^6.2.5",
     "oxlint": "catalog:",
     "typescript": "catalog:",
