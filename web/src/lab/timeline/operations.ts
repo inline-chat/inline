@@ -853,11 +853,10 @@ export const createOperations = (lab: TimelineLab) => {
   const jumpNear = () =>
     jump("jump to a near message", () => {
       const height = viewportHeight()
-      const key = messageKeys().find((k) => {
-        const rect = rectOf(k)
-        return rect !== undefined && rect.top > height * 1.3 && rect.top < height * 1.9
-      })
-      if (!key) throw new Error("No rendered message about a viewport below.")
+      // About a viewport below; a tall row can cover that band, so take the first one starting past it.
+      const below = messageKeys().filter((k) => (rectOf(k)?.top ?? -Infinity) > height * 1.3)
+      const key = below.find((k) => rectOf(k)!.top < height * 1.9) ?? below[0]
+      if (!key) throw new Error("No rendered message more than a viewport below.")
       return key
     })
 
