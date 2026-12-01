@@ -1023,7 +1023,7 @@ export function BotsSection(props: Common) {
                   <Button
                     disabled={busy}
                     onClick={() =>
-                      void pickFiles(document as unknown as PickFilesDocument, { accept: "image/jpeg,image/png,image/webp,image/heic,image/gif" }).then(
+                      void pickFiles(document as unknown as PickFilesDocument, { accept: "image/jpeg,image/png" }).then(
                         ([file]) => (file ? model.setPhoto(bot.userId, file) : undefined),
                       )
                     }
@@ -1136,7 +1136,7 @@ export function ProfileEditor(props: Common) {
   const busy = useSignal(form.busy)
   const uploading = useSignal(photo.busy)
   const changePhoto = async () => {
-    const [file] = await pickFiles(document as unknown as PickFilesDocument, { accept: "image/jpeg,image/png,image/webp,image/heic,image/gif" })
+    const [file] = await pickFiles(document as unknown as PickFilesDocument, { accept: "image/jpeg,image/png" })
     if (!file) return
     await photo.run({ kind: "setProfilePhoto", file, fileName: file.name, mimeType: file.type || "image/jpeg" }, "change your photo")
   }

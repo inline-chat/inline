@@ -754,7 +754,16 @@ export class AccountCore implements QueryAccount {
   async uploadPhoto(file: Blob, fileName: string, mimeType: string): Promise<string | undefined> {
     const core = this.mediaCore
     if (!core) return undefined
-    const job = await core.uploads.start({ source: file, fileName, mimeType, kind: UploadKind.PHOTO })
+    // The server takes JPEG and PNG photos only: anything else (WebP, HEIC, GIF) is drawn into a JPEG first.
+    let source = file
+    let type = mimeType
+    if (type !== "image/jpeg" && type !== "image/png") {
+      const prepared = await core.prepareImage(file, "photo").catch(() => undefined)
+      if (prepared?.kind !== "image") return undefined
+      source = prepared.blob
+      type = prepared.mimeType
+    }
+    const job = await core.uploads.start({ source, fileName, mimeType: type, kind: UploadKind.PHOTO })
     let finished = false
     try {
       const complete = await core.uploads.completion(job.id)
