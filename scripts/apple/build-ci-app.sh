@@ -47,6 +47,8 @@ if [[ "$platform" == macos ]]; then
     echo "error: Sparkle framework path not found: $sparkle_framework_path" >&2
     exit 1
   fi
+  # xcodebuild expands $(inherited), not the shell: the single quotes are intended.
+  # shellcheck disable=SC2016
   release_settings=(
     'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SPARKLE'
     "FRAMEWORK_SEARCH_PATHS=$sparkle_framework_path"
