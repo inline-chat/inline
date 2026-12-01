@@ -245,3 +245,120 @@ describe("reload", () => {
     expect(workspace.focusedDestination.peek()).toEqual(chat("1"))
   })
 })
+
+/**
+ * A browser-like history: `go` is a traversal that runs later (a task),
+ * with its `popstate`; `push` and `replace` apply at once. `deliver` runs
+ * the queued traversals, as the browser does on its next turn.
+ */
+const deferredHistory = (path = "/") => {
+  const inner = createMemoryHistory(path)
+  const queued: number[] = []
+  const history = {
+    ...inner,
+    go: (delta: number) => {
+      queued.push(delta)
+    },
+    deliver: () => {
+      while (queued.length > 0) inner.go(queued.shift()!)
+    },
+    pending: () => queued.length,
+  }
+  return { history, inner }
+}
+
+describe("in-app Back with an asynchronous browser traversal", () => {
+  const deferredSetup = () => {
+    const { history, inner } = deferredHistory("/")
+    const workspace = new Workspace({ createId: () => "ws" })
+    let clock = 1000
+    const timers: (() => void)[] = []
+    const binding = bindWorkspaceToHistory(workspace, history, {
+      now: () => clock++,
+      setTimeout: (fn) => {
+        timers.push(fn)
+        return () => {
+          const index = timers.indexOf(fn)
+          if (index >= 0) timers.splice(index, 1)
+        }
+      },
+    })
+    const fireTimers = () => {
+      for (const fn of timers.splice(0)) fn()
+    }
+    return { workspace, history, inner, binding, fireTimers }
+  }
+
+  test("a click before the traversal lands is not undone by it", () => {
+    const { workspace, history, inner, binding } = deferredSetup()
+    workspace.open(chat("1"))
+    workspace.open(chat("2"))
+    expect(binding.back()).toBe(true)
+    // Back shows at once, before the browser catches up.
+    expect(workspace.focusedDestination.peek()).toEqual(chat("1"))
+    workspace.open(chat("3"))
+    history.deliver()
+    expect(workspace.focusedDestination.peek()).toEqual(chat("3"))
+    expect(inner.current().path).toBe("/c/3")
+    expect(paths(inner)).toEqual(["/", "/c/1", "/c/3"])
+    // And Back from there is chat 1, in the pane and the address bar.
+    expect(binding.back()).toBe(true)
+    history.deliver()
+    expect(workspace.focusedDestination.peek()).toEqual(chat("1"))
+    expect(inner.current().path).toBe("/c/1")
+  })
+
+  test("Back pressed twice before the browser answers goes back two entries", () => {
+    const { workspace, history, inner, binding } = deferredSetup()
+    workspace.open(chat("1"))
+    workspace.open(chat("2"))
+    workspace.open(chat("3"))
+    binding.back()
+    binding.back()
+    expect(workspace.focusedDestination.peek()).toEqual(chat("1"))
+    history.deliver()
+    expect(workspace.focusedDestination.peek()).toEqual(chat("1"))
+    expect(inner.current().path).toBe("/c/1")
+    expect(binding.forward()).toBe(true)
+    history.deliver()
+    expect(workspace.focusedDestination.peek()).toEqual(chat("2"))
+    expect(inner.current().path).toBe("/c/2")
+  })
+
+  test("the user's own browser Back while nothing is pending still moves the pane", () => {
+    const { workspace, inner } = deferredSetup()
+    workspace.open(chat("1"))
+    workspace.open(chat("2"))
+    inner.back()
+    expect(workspace.focusedDestination.peek()).toEqual(chat("1"))
+  })
+
+  test("a traversal that never answers is given up, and the held writes land", () => {
+    const { workspace, history, inner, binding, fireTimers } = deferredSetup()
+    workspace.open(chat("1"))
+    workspace.open(chat("2"))
+    binding.back()
+    workspace.open(chat("3"))
+    expect(inner.current().path).toBe("/c/2")
+    // The browser drops the traversal; after the timeout the click is written.
+    history.go = () => {}
+    fireTimers()
+    expect(inner.current().path).toBe("/c/3")
+    expect(workspace.focusedDestination.peek()).toEqual(chat("3"))
+  })
+
+  test("a focus change while Back is pending is written after the browser lands", () => {
+    const { workspace, history, inner, binding } = deferredSetup()
+    workspace.open(chat("1"))
+    workspace.open(chat("2"))
+    workspace.open(chat("5"), { intent: "otherPane" })
+    // Focus the left pane (an entry replace), go Back in it, then focus right again.
+    workspace.focus(paneId(workspace, left))
+    expect(inner.current().path).toBe("/c/2")
+    expect(binding.back()).toBe(true)
+    workspace.focus(paneId(workspace, right))
+    history.deliver()
+    expect(inner.current().path).toBe("/c/5")
+    expect(shown(workspace)).toEqual([chat("1"), chat("5")])
+  })
+})

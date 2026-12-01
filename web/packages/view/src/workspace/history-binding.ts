@@ -28,6 +28,14 @@
  *    the neighboring browser entry is that pane's neighboring entry, they move
  *    the browser (`history.go`) so the two stay in step; otherwise they move
  *    the pane and replace the current browser entry.
+ * 7. A browser traversal (`history.go`) is asynchronous: its `popstate`
+ *    arrives on a later task. So the in-app commands move the pane at once,
+ *    expect the traversal's `popstate` (and do not apply it again), and hold
+ *    any address-bar write made meanwhile (a click right after Back) until
+ *    the traversal has landed, then replay those writes in order. Writing
+ *    during a pending traversal would race it (tweb's
+ *    `appNavigationController` serializes for the same reason). A traversal
+ *    that never answers is given up after a second.
  *
  * The app never adds entries the user did not cause (no guard entries), so
  * browser Back leaves the app only from the first entry of the app's own
@@ -74,6 +82,18 @@ export type HistoryBinding = {
 export type HistoryBindingOptions = {
   /** Clock for entry sequence numbers. Defaults to `Date.now`. */
   readonly now?: () => number
+  /** Timer for giving up on a traversal that never answers. Returns the cancel function. */
+  readonly setTimeout?: (fn: () => void, ms: number) => () => void
+}
+
+/** How long an in-app Back or Forward waits for the browser's `popstate` before writing again. */
+export const TRAVERSAL_TIMEOUT_MS = 1_000
+
+type Write = { readonly mode: "push" | "replace"; readonly path: string; readonly stamp: HistoryStamp }
+
+const defaultSetTimeout = (fn: () => void, ms: number) => {
+  const id = globalThis.setTimeout(fn, ms)
+  return () => globalThis.clearTimeout(id)
 }
 
 export const bindWorkspaceToHistory = (
@@ -82,7 +102,15 @@ export const bindWorkspaceToHistory = (
   options: HistoryBindingOptions = {},
 ): HistoryBinding => {
   const now = options.now ?? Date.now
+  const setTimer = options.setTimeout ?? defaultSetTimeout
   let lastSeq = 0
+  /** Sequence numbers of the entries our own pending traversals will land on, in order. */
+  let expected: number[] = []
+  /** Address-bar writes held while a traversal is pending. */
+  let held: Write[] = []
+  let cancelTimeout: (() => void) | undefined
+  /** The entry our latest traversal lands on: where held writes start from. */
+  let traversalTarget: number | undefined
   let applying = false
   /** Stamps of the entries this binding knows about, by sequence number. */
   const known = new Map<number, HistoryStamp>()
@@ -99,15 +127,8 @@ export const bindWorkspaceToHistory = (
     return { ws: workspace.state.peek().id, pane: paneId, entry: entry.id, seq }
   }
 
-  const write = (mode: "push" | "replace") => {
-    const paneId = workspace.focusedPaneId.peek()
-    const destination = workspace.destination(paneId)
-    // Replacing keeps the entry's place in the order; pushing makes a new one.
-    const seq = mode === "replace" && currentSeq !== undefined ? currentSeq : nextSeq()
-    const stamp = stampFor(paneId, seq)
-    if (!destination || !stamp) return
+  const perform = ({ mode, path, stamp }: Write) => {
     const state: HistoryState = { inline: stamp }
-    const path = encodeDestination(destination)
     if (mode === "push") {
       if (currentSeq !== undefined) {
         for (const key of Array.from(known.keys())) if (key > currentSeq) known.delete(key)
@@ -116,8 +137,39 @@ export const bindWorkspaceToHistory = (
     } else {
       history.replace(path, state)
     }
-    known.set(seq, stamp)
-    currentSeq = seq
+    known.set(stamp.seq, stamp)
+    currentSeq = stamp.seq
+  }
+
+  const write = (mode: "push" | "replace") => {
+    const paneId = workspace.focusedPaneId.peek()
+    const destination = workspace.destination(paneId)
+    // Replacing keeps the entry's place in the order; pushing makes a new one.
+    const seq = mode === "replace" && currentSeq !== undefined ? currentSeq : nextSeq()
+    const stamp = stampFor(paneId, seq)
+    if (!destination || !stamp) return
+    const next: Write = { mode, path: encodeDestination(destination), stamp }
+    if (expected.length > 0) {
+      // Rule 7: the browser is still traversing; write after it lands. A
+      // later replace in the meantime replaces this entry (same sequence).
+      held.push(next)
+      currentSeq = seq
+      return
+    }
+    perform(next)
+  }
+
+  /** The pending traversals have landed (or were given up): replay the held writes. */
+  const settleTraversals = () => {
+    cancelTimeout?.()
+    cancelTimeout = undefined
+    expected = []
+    const writes = held
+    held = []
+    if (writes.length === 0) return
+    // The held writes were made from where the traversals took the browser.
+    if (traversalTarget !== undefined) currentSeq = traversalTarget
+    for (const entry of writes) perform(entry)
   }
 
   const onChange = (change: WorkspaceChange) => {
@@ -156,6 +208,23 @@ export const bindWorkspaceToHistory = (
   /** Make the workspace show `location`; then make sure the entry carries a valid stamp. */
   const arrive = (location: HistoryLocation) => {
     const stamp = readStamp(location.state)
+    if (expected.length > 0) {
+      if (stamp && stamp.seq === expected[0]) {
+        // Our own traversal: the pane already moved.
+        expected.shift()
+        lastSeq = Math.max(lastSeq, stamp.seq)
+        known.set(stamp.seq, stamp)
+        traversalTarget = stamp.seq
+        if (expected.length === 0) settleTraversals()
+        return
+      }
+      // Something else moved the browser meanwhile (the user's own Back): it wins.
+      cancelTimeout?.()
+      cancelTimeout = undefined
+      expected = []
+      held = []
+    }
+    traversalTarget = undefined
     const workspaceId = workspace.state.peek().id
     if (stamp && stamp.ws === workspaceId) {
       lastSeq = Math.max(lastSeq, stamp.seq)
@@ -197,10 +266,21 @@ export const bindWorkspaceToHistory = (
     if (!pane) return false
     const target = pane.entries[pane.index + direction]
     if (!target) return false
-    if (currentSeq !== undefined) {
+    // With writes held behind a traversal the browser's entries are not settled: move the pane only.
+    if (currentSeq !== undefined && held.length === 0) {
       const seqs = [...known.keys()].filter((seq) => (direction < 0 ? seq < currentSeq! : seq > currentSeq!))
       const neighbor = seqs.length > 0 ? known.get(direction < 0 ? Math.max(...seqs) : Math.min(...seqs)) : undefined
       if (neighbor && neighbor.pane === paneId && neighbor.entry === target.id) {
+        // Rule 7: move the pane now; the browser follows on a later task.
+        apply(() => {
+          if (direction < 0) workspace.back(paneId)
+          else workspace.forward(paneId)
+        })
+        expected.push(neighbor.seq)
+        currentSeq = neighbor.seq
+        traversalTarget = neighbor.seq
+        cancelTimeout?.()
+        cancelTimeout = setTimer(settleTraversals, TRAVERSAL_TIMEOUT_MS)
         history.go(direction)
         return true
       }
@@ -216,6 +296,7 @@ export const bindWorkspaceToHistory = (
     back: () => stepTo(-1),
     forward: () => stepTo(1),
     dispose: () => {
+      cancelTimeout?.()
       unsubscribeWorkspace()
       unlisten()
     },
