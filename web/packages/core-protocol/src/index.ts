@@ -650,6 +650,15 @@ export type Intent =
   | { kind: "inviteToSpace"; spaceId: SpaceID; email?: string; userId?: UserID; role?: "member" | "admin" }
   /** Leave a space. */
   | { kind: "leaveSpace"; spaceId: SpaceID }
+  /** The bots this account made (Mac Settings > Bots). Online. */
+  | { kind: "listBots" }
+  /** Make a bot; its token comes back once in `IntentResult.token`. The username ends in "bot". Online. */
+  | { kind: "createBot"; name: string; username: string }
+  /** A bot's current token (`revealBotToken`), or a new one that revokes the old (`rotateBotToken`). Online. */
+  | { kind: "revealBotToken"; botUserId: UserID }
+  | { kind: "rotateBotToken"; botUserId: UserID }
+  /** Delete a bot: its token is revoked; its messages stay. Online. */
+  | { kind: "deleteBot"; botUserId: UserID }
   /** A named group of a space's people to mention or add at once (Mac User Groups). Admins. Online. */
   | { kind: "createUserGroup"; spaceId: SpaceID; name: string; description?: string; userIds: UserID[] }
   /** Rename a group and set its people. Online. */
@@ -835,6 +844,9 @@ export type BotCommandInfo = {
 }
 
 /** A signed-in device of the account (`listSessions`). */
+/** A bot the account made, for Settings > Bots. */
+export type BotSummary = { userId: UserID; name: string; username?: string }
+
 export type DeviceSession = {
   id: string
   clientType: string
@@ -867,6 +879,10 @@ export type IntentResult = {
   commands?: BotCommandInfo[]
   /** For a `confirmed` `unreadActivity`: message IDs, oldest first. */
   messageIds?: MessageID[]
+  /** For a `confirmed` `listBots` or `createBot`: the bots, as people. */
+  bots?: BotSummary[]
+  /** For a `confirmed` `createBot`, `revealBotToken` or `rotateBotToken`: the bot's token. */
+  token?: string
   /** For a `rejected` account action: a short reason a person can read, when the server gave a known one. */
   message?: string
 }

@@ -19,7 +19,7 @@ import {
   type RpcCall,
   type RpcResult,
 } from "@inline-chat/protocol/core"
-import type { BotCommandInfo, DeviceSession, Intent, IntentResult, TxId } from "@inline/core-protocol"
+import type { BotCommandInfo, BotSummary, DeviceSession, Intent, IntentResult, TxId } from "@inline/core-protocol"
 import {
   chatId as toChatId,
   inlineId,
@@ -83,6 +83,11 @@ export type AccountActionIntent = Extract<
       | "createUserGroup"
       | "updateUserGroup"
       | "deleteUserGroup"
+      | "listBots"
+      | "createBot"
+      | "revealBotToken"
+      | "rotateBotToken"
+      | "deleteBot"
   }
 >
 
@@ -115,6 +120,11 @@ export const ACCOUNT_ACTION_INTENTS = new Set<Intent["kind"]>([
   "createUserGroup",
   "updateUserGroup",
   "deleteUserGroup",
+  "listBots",
+  "createBot",
+  "revealBotToken",
+  "rotateBotToken",
+  "deleteBot",
 ])
 
 export type AccountActionsAccount = {
@@ -331,6 +341,20 @@ const valid = (intent: AccountActionIntent): boolean => {
       )
     case "deleteUserGroup":
       return isPositiveId(intent.groupId)
+    case "listBots":
+      return true
+    case "createBot":
+      return (
+        typeof intent.name === "string" &&
+        intent.name.trim().length > 0 &&
+        intent.name.length <= 64 &&
+        typeof intent.username === "string" &&
+        /^[A-Za-z0-9_]{2,32}bot$/i.test(intent.username.trim())
+      )
+    case "revealBotToken":
+    case "rotateBotToken":
+    case "deleteBot":
+      return isPositiveId(intent.botUserId)
     case "setChatVisibility":
       return (
         isPositiveId(intent.chatId) &&
@@ -351,6 +375,12 @@ const valid = (intent: AccountActionIntent): boolean => {
       )
   }
 }
+
+const botSummary = (user: { id: bigint; firstName?: string; lastName?: string; username?: string }): BotSummary => ({
+  userId: toUserId(user.id),
+  name: [user.firstName, user.lastName].filter(Boolean).join(" ") || user.username || "Bot",
+  ...(user.username ? { username: user.username } : {}),
+})
 
 export const runAccountAction = async (
   account: AccountActionsAccount,
@@ -767,6 +797,61 @@ const perform = async (
       )
       // The thread's dialog moves with it; the catalog brings the dialog's new space.
       account.refreshCatalog?.()
+      return confirmed()
+    }
+
+    case "listBots": {
+      let bots: BotSummary[] = []
+      await realtime.execute(
+        new RpcQueryTransaction(Method.LIST_BOTS, { oneofKind: "listBots", listBots: {} }, (result) => {
+          if (result?.oneofKind !== "listBots") throw new Error("invalid")
+          bots = result.listBots.bots.map(botSummary)
+        }),
+      )
+      return confirmed({ bots })
+    }
+
+    case "createBot": {
+      let bots: BotSummary[] = []
+      let token = ""
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.CREATE_BOT,
+          { oneofKind: "createBot", createBot: { name: intent.name.trim(), username: intent.username.trim() } },
+          (result, writer) => {
+            if (result?.oneofKind !== "createBot") return
+            token = result.createBot.token
+            if (result.createBot.bot) {
+              upsertUser(writer, result.createBot.bot)
+              bots = [botSummary(result.createBot.bot)]
+            }
+          },
+        ),
+      )
+      return confirmed({ bots, token })
+    }
+
+    case "revealBotToken":
+    case "rotateBotToken": {
+      let token = ""
+      const botUserId = protocolId(intent.botUserId)
+      await realtime.execute(
+        intent.kind === "revealBotToken"
+          ? new RpcQueryTransaction(Method.REVEAL_BOT_TOKEN, { oneofKind: "revealBotToken", revealBotToken: { botUserId } }, (result) => {
+              if (result?.oneofKind !== "revealBotToken") throw new Error("invalid")
+              token = result.revealBotToken.token
+            })
+          : new RpcActionTransaction(Method.ROTATE_BOT_TOKEN, { oneofKind: "rotateBotToken", rotateBotToken: { botUserId } }, (result) => {
+              if (result?.oneofKind === "rotateBotToken") token = result.rotateBotToken.token
+            }),
+      )
+      return confirmed({ token })
+    }
+
+    case "deleteBot": {
+      await realtime.execute(
+        new RpcActionTransaction(Method.DELETE_BOT, { oneofKind: "deleteBot", deleteBot: { botUserId: protocolId(intent.botUserId) } }),
+      )
       return confirmed()
     }
 

@@ -78,6 +78,10 @@ export type ActionOutcome =
       readonly commands?: IntentResult["commands"]
       /** An `unreadActivity`'s message IDs, oldest first. */
       readonly messageIds?: IntentResult["messageIds"]
+      /** `listBots` and `createBot`. */
+      readonly bots?: IntentResult["bots"]
+      /** A bot's token (`createBot`, `revealBotToken`, `rotateBotToken`). */
+      readonly token?: IntentResult["token"]
     }
   | ActionRejection
   | ActionUncertain
@@ -173,6 +177,8 @@ export const actionOutcomeOf = (result: IntentResult, what: string): ActionOutco
         ...(result.sessions ? { sessions: result.sessions } : {}),
         ...(result.commands ? { commands: result.commands } : {}),
         ...(result.messageIds ? { messageIds: result.messageIds } : {}),
+        ...(result.bots ? { bots: result.bots } : {}),
+        ...(result.token ? { token: result.token } : {}),
       }
     case "rejected":
       return rejection(result.tx, what, result.reason ?? "server", result.message)
