@@ -408,3 +408,52 @@ fn an_answer_for_a_replaced_engine_is_ignored() {
     h.settle();
     h.assert_converged();
 }
+
+#[test]
+fn a_reconnect_restarts_a_round_stuck_on_a_failing_bucket() {
+    let mut h = Harness::new(SyncConfig::default(), 26);
+    h.store.last_sync_date = h.date();
+    h.restart();
+    h.advance(Duration::from_secs(100));
+    h.server_write(CHAT, false);
+    h.input(Input::Connected);
+    // Discovery hints the chat; its fetch keeps failing.
+    for _ in 0..10 {
+        if let Some(i) = h
+            .requests
+            .iter()
+            .position(|(_, r)| matches!(r, Request::GetUpdates(_)))
+        {
+            h.fail(i, RequestFailure::Transient);
+        } else if !h.writes.is_empty() {
+            h.commit(0);
+        } else if !h.requests.is_empty() {
+            h.answer(0);
+        } else if let Some(at) = h.deadline {
+            let by = at.saturating_duration_since(h.now);
+            h.advance(by.max(Duration::from_millis(1)));
+        }
+    }
+    // Meanwhile another bucket changes; a reconnect must look again at once.
+    h.server_write(SPACE, false);
+    h.input(Input::Disconnected);
+    h.input(Input::Connected);
+    assert_eq!(state_requests(&h), 1, "a fresh round on reconnect");
+    h.settle();
+    h.assert_converged();
+}
+
+#[test]
+fn an_explicit_catch_up_fetches_the_bucket() {
+    let mut h = Harness::new(SyncConfig::default(), 27);
+    h.input(Input::Connected);
+    h.settle();
+    h.server_write(CHAT, false);
+    h.server_write(CHAT, false);
+    h.input(Input::CatchUp {
+        bucket: CHAT,
+        through: 2,
+    });
+    h.settle();
+    h.assert_converged();
+}
