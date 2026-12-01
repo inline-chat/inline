@@ -1,8 +1,10 @@
 import AppKit
 import InlineKit
+import InlineProtocol
 import InlineUI
 import MemojiKit
 import MemojiPickerUI
+import MultipartFormDataKit
 import RealtimeV2
 import Security
 import SwiftUI
@@ -630,7 +632,19 @@ enum ProfilePhotoProcessor {
     var errorDescription: String? { "That image could not be used." }
   }
 
-  nonisolated static func prepare(_ data: Data) throws -> Data {
+  /// A square photo ready to upload: JPEG, or PNG when the image has transparency (logos).
+  struct Prepared: Sendable {
+    let data: Data
+    let isPNG: Bool
+
+    var filename: String { isPNG ? "profile-photo.png" : "profile-photo.jpg" }
+    var mimeType: MIMEType { isPNG ? .imagePng : .imageJpeg }
+  }
+
+  /// The server keeps the original next to 160, 320 and 800 px sizes, so nothing past 1280 is drawn.
+  static let maximumSide = 1_280
+
+  nonisolated static func prepare(_ data: Data) throws -> Prepared {
     guard data.count <= 10 * 1_024 * 1_024,
           let image = NSImage(data: data)
     else { throw ProcessingError.invalidImage }
@@ -649,7 +663,7 @@ enum ProfilePhotoProcessor {
     )
     guard let cropped = source.cropping(to: cropRect) else { throw ProcessingError.invalidImage }
 
-    let outputSide = min(side, 1_024)
+    let outputSide = min(side, maximumSide)
     guard let context = CGContext(
       data: nil,
       width: outputSide,
@@ -663,9 +677,32 @@ enum ProfilePhotoProcessor {
     context.interpolationQuality = .high
     context.clear(CGRect(x: 0, y: 0, width: outputSide, height: outputSide))
     context.draw(cropped, in: CGRect(x: 0, y: 0, width: outputSide, height: outputSide))
-    guard let output = context.makeImage(),
-          let png = NSBitmapImageRep(cgImage: output).representation(using: .png, properties: [:])
+    guard let output = context.makeImage() else { throw ProcessingError.invalidImage }
+    let rep = NSBitmapImageRep(cgImage: output)
+    let isPNG = hasTransparency(source)
+    guard let encoded = isPNG
+      ? rep.representation(using: .png, properties: [:])
+      : rep.representation(using: .jpeg, properties: [.compressionFactor: 0.86])
     else { throw ProcessingError.invalidImage }
-    return png
+    return Prepared(data: encoded, isPNG: isPNG)
   }
+
+  private nonisolated static func hasTransparency(_ image: CGImage) -> Bool {
+    switch image.alphaInfo {
+    case .none, .noneSkipFirst, .noneSkipLast: false
+    default: true
+    }
+  }
+}
+
+/// Stores the photo this device just uploaded as every size of the user's new photo, so the
+/// avatar shows it at once and never downloads it again.
+@MainActor
+func seedAvatarCache(_ user: InlineProtocol.User, data: Data) {
+  guard user.hasProfilePhoto, user.profilePhoto.hasPhotoID else { return }
+  UserAvatarImageSource.seed(
+    photoID: user.profilePhoto.photoID,
+    data: data,
+    scale: NSScreen.main?.backingScaleFactor ?? 2
+  )
 }

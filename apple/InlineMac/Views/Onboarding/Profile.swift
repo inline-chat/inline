@@ -172,9 +172,9 @@ final class OnboardingProfileSetupModel {
       }.value
       let upload = try await ApiClient.shared.uploadFile(
         type: .photo,
-        data: prepared,
-        filename: "profile-photo.png",
-        mimeType: .imagePng,
+        data: prepared.data,
+        filename: prepared.filename,
+        mimeType: prepared.mimeType,
         progress: { _ in }
       )
       let result = try await OnboardingSession.withConnection(realtime: realtimeV2, accountToken: account) { realtime in
@@ -182,8 +182,9 @@ final class OnboardingProfileSetupModel {
       }
       try await realtimeV2.applyUpdatesAndWait(result.updates, accountToken: account)
       try await save(result.user, account: account, preservesProfilePhoto: false)
-      await cacheSelectedPhoto(prepared, userID: result.user.id)
-      previewImage = NSImage(data: prepared)
+      await cacheSelectedPhoto(prepared.data, userID: result.user.id)
+      seedAvatarCache(result.user, data: prepared.data)
+      previewImage = NSImage(data: prepared.data)
       hasPhoto = true
       return true
     } catch {

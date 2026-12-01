@@ -115,12 +115,13 @@ final class AccountSettingsPhotoViewModel: ObservableObject {
       }.value
       let upload = try await ApiClient.shared.uploadFile(
         type: .photo,
-        data: prepared,
-        filename: "profile-photo.png",
-        mimeType: .imagePng,
+        data: prepared.data,
+        filename: prepared.filename,
+        mimeType: prepared.mimeType,
         progress: { _ in }
       )
       let result = try await realtimeV2.setProfilePhoto(fileUniqueID: upload.fileUniqueId)
+      seedAvatarCache(result.user, data: prepared.data)
       await realtimeV2.applyUpdates(result.updates)
       try await save(result.user)
       showUploadSheet = false

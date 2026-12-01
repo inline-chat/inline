@@ -113,6 +113,8 @@ struct SidebarChatIdentityIcon: View, Equatable {
         email: descriptor.email,
         username: descriptor.username,
         stableAvatarIdentity: descriptor.stableAvatarIdentity,
+        profilePhotoID: descriptor.profilePhotoID,
+        strippedThumb: descriptor.profileStrippedThumb,
         remoteURL: descriptor.remoteURL,
         localURL: descriptor.localURL,
         size: size

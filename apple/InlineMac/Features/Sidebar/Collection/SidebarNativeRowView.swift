@@ -33,6 +33,8 @@ struct SidebarNativeRowConfiguration {
     let email: String?
     let username: String?
     let stableAvatarIdentity: String?
+    let profilePhotoID: Int64?
+    let profileStrippedThumb: Data?
     let remoteURL: URL?
     let localURL: URL?
 
@@ -43,6 +45,8 @@ struct SidebarNativeRowConfiguration {
       email = descriptor.email
       username = descriptor.username
       stableAvatarIdentity = descriptor.stableAvatarIdentity
+      profilePhotoID = descriptor.profilePhotoID
+      profileStrippedThumb = descriptor.profileStrippedThumb
       remoteURL = descriptor.remoteURL
       localURL = descriptor.localURL
     }
@@ -54,6 +58,8 @@ struct SidebarNativeRowConfiguration {
       email = user.email
       username = user.username
       stableAvatarIdentity = user.stableAvatarIdentity
+      profilePhotoID = user.profilePhotoId
+      profileStrippedThumb = user.profileStrippedThumb
       remoteURL = user.getRemoteURL()
       localURL = user.getLocalURL()
     }
@@ -3884,6 +3890,8 @@ private final class SidebarNativeIdentityView: NSView {
         email: user.email,
         username: user.username,
         stableAvatarIdentity: user.stableAvatarIdentity,
+        profilePhotoID: user.profilePhotoID,
+        strippedThumb: user.profileStrippedThumb,
         remoteURL: user.remoteURL,
         localURL: user.localURL,
         size: size

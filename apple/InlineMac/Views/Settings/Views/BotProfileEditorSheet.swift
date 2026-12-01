@@ -188,7 +188,7 @@ final class BotProfileEditorViewModel: ObservableObject {
     errorState = nil
     defer { isSaving = false }
 
-    let prepared: Data
+    let prepared: ProfilePhotoProcessor.Prepared
     do {
       prepared = try await Task.detached(priority: .userInitiated) {
         try ProfilePhotoProcessor.prepare(data)
@@ -203,9 +203,9 @@ final class BotProfileEditorViewModel: ObservableObject {
     do {
       upload = try await ApiClient.shared.uploadFile(
         type: .photo,
-        data: prepared,
-        filename: "bot-profile-photo.png",
-        mimeType: .imagePng,
+        data: prepared.data,
+        filename: prepared.filename,
+        mimeType: prepared.mimeType,
         progress: { _ in }
       )
     } catch {
@@ -215,12 +215,14 @@ final class BotProfileEditorViewModel: ObservableObject {
     }
 
     do {
-      return try await update(
+      let updated = try await update(
         bot: bot,
         name: nil,
         photoFileUniqueId: upload.fileUniqueId,
         realtimeV2: realtimeV2
       )
+      seedAvatarCache(updated, data: prepared.data)
+      return updated
     } catch {
       Log.shared.error("Failed to set bot profile photo", error: error)
       showError(.updateFailed)
