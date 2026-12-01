@@ -112,7 +112,7 @@ struct UserAvatarEqualityTests {
     let thumbnail = try await withCheckedThrowingContinuation {
       (continuation: CheckedContinuation<(cacheTypeIsNone: Bool, data: Data?), any Error>) in
       manager.retrieveImage(
-        with: KF.ImageResource(downloadURL: source.url, cacheKey: source.cacheKey),
+        with: source.kingfisherSource,
         options: [.onlyFromCache, .processor(DownsamplingImageProcessor(size: CGSize(width: 22, height: 22)))],
         completionHandler: { result in
           switch result {
@@ -290,5 +290,56 @@ struct UserAvatarEqualityTests {
     #expect(avatar.stableAvatarIdentity == "unique:profile-unique-v3")
     #expect(avatar.remoteUrl == URL(string: "https://cdn.inline.chat/realtime.jpg?token=signed"))
     #expect(avatar.hasConfiguredPhoto)
+  }
+}
+
+@Suite("Peer photo avatars")
+struct PeerPhotoAvatarTests {
+  @Test("a photo ID loads the size that fills the view, keyed by photo and size")
+  @MainActor
+  func sizeFollowsTheView() throws {
+    var user = User(id: 42, email: nil, firstName: "Avatar")
+    user.profilePhotoId = 7
+    user.profileStrippedThumb = Data([1, 8, 8])
+    user.profileCdnUrl = "https://cdn.inline.chat/original.jpg"
+
+    func source(_ points: CGFloat?, scale: CGFloat = 3) throws -> UserAvatarImageSource {
+      try #require(UserAvatarImageSource(user: user, scale: scale, pointSize: points))
+    }
+    #expect(try source(32).origin == .peerPhoto(userID: 42, photoID: 7, size: .small))
+    // 56 pt at 3x is 168 px: within the small size's upscale tolerance.
+    #expect(try source(56).origin == .peerPhoto(userID: 42, photoID: 7, size: .small))
+    #expect(try source(92).origin == .peerPhoto(userID: 42, photoID: 7, size: .medium))
+    #expect(try source(240).origin == .peerPhoto(userID: 42, photoID: 7, size: .large))
+    #expect(try source(nil).origin == .peerPhoto(userID: 42, photoID: 7, size: .original))
+    #expect(try source(32).url == nil)
+    #expect(try source(32).cacheKey == "peer-photo:v1:7:a:scale300")
+
+    // A new photo is a new key; the same photo in another view of the same size shares it.
+    let sidebar = UserAvatar(user: user, size: 32)
+    let toolbar = UserAvatar(userInfo: UserInfo(user: user), size: 32)
+    #expect(sidebar.avatarCacheKey == toolbar.avatarCacheKey)
+    user.profilePhotoId = 8
+    #expect(UserAvatar(user: user, size: 32) != sidebar)
+  }
+
+  @Test("a photo this device just picked shows from its file over the photo ID")
+  @MainActor
+  func explicitLocalFileWins() throws {
+    var user = User(id: 42, email: nil, firstName: "Avatar")
+    user.profilePhotoId = 7
+    let avatar = UserAvatar(user: user, localAvatarURL: URL(fileURLWithPath: "/dev/null"))
+    let source = try #require(avatar.imageSource)
+    #expect(source.url == URL(fileURLWithPath: "/dev/null"))
+  }
+
+  @Test("users without a photo ID keep the legacy URL")
+  @MainActor
+  func legacyUsersUseTheirURL() throws {
+    var user = User(id: 42, email: nil, firstName: "Avatar")
+    user.profileFileUniqueId = "current-photo"
+    user.profileCdnUrl = "https://cdn.inline.chat/current.jpg"
+    let source = try #require(UserAvatarImageSource(user: user, scale: 2, pointSize: 32))
+    #expect(source.url == user.getRemoteURL())
   }
 }

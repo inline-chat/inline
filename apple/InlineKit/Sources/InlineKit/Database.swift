@@ -1614,6 +1614,15 @@ public extension AppDatabase {
       """)
     }
 
+    migrator.registerMigration("user profile photo graph") { db in
+      // The current photo's ID and stripped thumbnail. Sizes download by (user, photo ID, size).
+      // Existing rows stay nil, showing the legacy URL, until their users are fetched again.
+      try db.alter(table: "user") { table in
+        table.add(column: "profilePhotoId", .integer)
+        table.add(column: "profileStrippedThumb", .blob)
+      }
+    }
+
     return migrator
   }
 }

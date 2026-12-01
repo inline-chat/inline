@@ -14,13 +14,13 @@ public enum UserAvatarMenuImage {
   /// The photo, if it is decoded already or on disk (the avatar views keep each original there);
   /// nil when it has to be downloaded, or the user has no photo.
   public static func cached(for user: User, side: CGFloat, scale: CGFloat) -> UIImage? {
-    guard let source = UserAvatarImageSource(user: user, scale: scale) else { return nil }
+    guard let source = UserAvatarImageSource(user: user, scale: scale, pointSize: side) else { return nil }
     let key = cacheKey(source, side: side)
     if let image = images.object(forKey: key) { return image }
     let cachePath = KingfisherManager.shared.cache.cachePath(forKey: source.cacheKey)
     let file = FileManager.default.fileExists(atPath: cachePath)
       ? URL(fileURLWithPath: cachePath)
-      : source.url.isFileURL ? source.url : nil
+      : source.url?.isFileURL == true ? source.url : nil
     guard let file, let data = try? Data(contentsOf: file), let image = round(data, side: side, scale: scale) else {
       return nil
     }
@@ -37,7 +37,7 @@ public enum UserAvatarMenuImage {
   /// long; the download carries on and the next menu shows it.
   public static func load(for user: User, side: CGFloat, scale: CGFloat, timeout: Duration = .seconds(1.5)) async -> UIImage? {
     if let image = cached(for: user, side: side, scale: scale) { return image }
-    guard let source = UserAvatarImageSource(user: user, scale: scale) else { return nil }
+    guard let source = UserAvatarImageSource(user: user, scale: scale, pointSize: side) else { return nil }
     let key = cacheKey(source, side: side)
     let race = Race()
     return await withCheckedContinuation { continuation in

@@ -52,6 +52,8 @@ struct ChatListDatabaseRow {
     case profileFileUniqueID
     case profileCDNURL
     case profileLocalPath
+    case profilePhotoID
+    case profileStrippedThumb
     case lastMessageID
     case lastMessageDate
     case lastMessageText
@@ -76,6 +78,8 @@ struct ChatListDatabaseRow {
     case senderProfileFileUniqueID
     case senderProfileCDNURL
     case senderProfileLocalPath
+    case senderProfilePhotoID
+    case senderProfileStrippedThumb
     case draftText
     case draftRevision
     case draftHasAttachments

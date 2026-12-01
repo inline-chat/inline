@@ -537,6 +537,45 @@ private func downloadDestination() -> URL {
     #expect(active == 0)
   }
 
+  @Test func peerPhotoSizesAreAddressedByLocationWithoutAFileID() async throws {
+    let bytes = Data((0 ..< 3_000).map { UInt8($0 % 251) })
+    let transport = DownloadPartMock(bytes: bytes)
+    let destination = downloadDestination()
+    defer { try? FileManager.default.removeItem(at: destination) }
+    var location = FilePeerPhotoLocation()
+    location.peerID = .with { $0.user = .with { $0.userID = 42 } }
+    location.photoID = 7
+    location.size = "a"
+    let manager = NativeDownloadManager(window: 1 ... 4)
+    let result = try await manager.download(.init(
+      accountID: -1, fileUniqueID: PeerPhotoDownload.localKey(photoID: 7, size: .small), peerPhoto: location,
+      destination: destination, transport: transport
+    ))
+    #expect(try Data(contentsOf: result) == bytes)
+    let (requests, _, _) = await transport.snapshot()
+    #expect(!requests.isEmpty)
+    // The location names the file; the local key never reaches the server.
+    #expect(requests.allSatisfy { $0.fileUniqueID.isEmpty && $0.peerPhoto == location && !$0.hasMessage })
+
+    // A request may not name both a message and a peer photo.
+    await #expect(throws: NativeFileDownloadError.self) {
+      try await manager.download(.init(
+        accountID: -1, fileUniqueID: PeerPhotoDownload.localKey(photoID: 7, size: .small),
+        message: .with { $0.chatID = 1; $0.messageID = 1 }, peerPhoto: location,
+        destination: destination, transport: transport
+      ))
+    }
+  }
+
+  @Test func profilePhotoSizeFitsThePixelBox() {
+    #expect(ProfilePhotoSize.fitting(pixels: 96) == .small)
+    #expect(ProfilePhotoSize.fitting(pixels: 172) == .small)
+    #expect(ProfilePhotoSize.fitting(pixels: 276) == .medium)
+    #expect(ProfilePhotoSize.fitting(pixels: 600) == .large)
+    #expect(ProfilePhotoSize.fitting(pixels: 2_000) == .original)
+    #expect(ProfilePhotoSize.fitting(pixels: nil) == .original)
+  }
+
   @Test(arguments: [DownloadPartMock.Corruption.offset, .size, .length, .digest])
   func corruptRangeRemovesPartialFile(_ corruption: DownloadPartMock.Corruption) async throws {
     let transport = DownloadPartMock(bytes: Data(repeating: 3, count: 524_300), corruption: corruption)

@@ -18,6 +18,7 @@ public struct UserAvatar: View, Equatable {
       && lhs.remoteUrl == rhs.remoteUrl
       && lhs.localUrl == rhs.localUrl
       && lhs.prefersExplicitLocalSource == rhs.prefersExplicitLocalSource
+      && lhs.profilePhotoId == rhs.profilePhotoId
       && Self.avatarIdentity(
         stableAvatarIdentity: lhs.stableAvatarIdentity,
         remoteUrl: lhs.remoteUrl,
@@ -43,6 +44,10 @@ public struct UserAvatar: View, Equatable {
   let hasConfiguredPhoto: Bool
 
   var stableAvatarIdentity: String?
+  /// The current photo's ID; its sizes load by (user, photo ID, size).
+  var profilePhotoId: Int64?
+  /// The photo's stripped thumbnail, drawn blurred while a size loads.
+  var strippedThumb: Data?
   var remoteUrl: URL?
   var localUrl: URL?
   private var prefersExplicitLocalSource = false
@@ -80,6 +85,8 @@ public struct UserAvatar: View, Equatable {
     localUrl = Self.existingFileUrl(localAvatarURL) ?? Self.existingFileUrl(user.getLocalURL())
     prefersExplicitLocalSource = Self.existingFileUrl(localAvatarURL) != nil
     stableAvatarIdentity = user.stableAvatarIdentity
+    profilePhotoId = user.profilePhotoId
+    strippedThumb = user.profileStrippedThumb
     hasConfiguredPhoto = stableAvatarIdentity != nil || remoteUrl != nil || localUrl != nil
     self.ignoresSafeArea = ignoresSafeArea
     self.backgroundOpacity = backgroundOpacity
@@ -107,6 +114,8 @@ public struct UserAvatar: View, Equatable {
     remoteUrl = user.getRemoteURL() // ?? userInfo.profilePhoto?.first?.getRemoteURL()
     localUrl = Self.existingFileUrl(user.getLocalURL()) // ?? userInfo.profilePhoto?.first?.getLocalURL()
     stableAvatarIdentity = userInfo.stableAvatarIdentity
+    profilePhotoId = user.profilePhotoId
+    strippedThumb = user.profileStrippedThumb
     hasConfiguredPhoto = stableAvatarIdentity != nil || remoteUrl != nil || localUrl != nil
     firstName = user.firstName
     lastName = user.lastName
@@ -136,6 +145,8 @@ public struct UserAvatar: View, Equatable {
     email: String?,
     username: String?,
     stableAvatarIdentity: String?,
+    profilePhotoID: Int64? = nil,
+    strippedThumb: Data? = nil,
     remoteURL: URL?,
     localURL: URL?,
     size: CGFloat = 32,
@@ -149,9 +160,11 @@ public struct UserAvatar: View, Equatable {
     self.email = email
     self.username = username
     self.stableAvatarIdentity = stableAvatarIdentity
+    profilePhotoId = profilePhotoID
+    self.strippedThumb = strippedThumb
     remoteUrl = remoteURL
     localUrl = localURL
-    hasConfiguredPhoto = stableAvatarIdentity != nil || remoteURL != nil || localURL != nil
+    hasConfiguredPhoto = stableAvatarIdentity != nil || profilePhotoID != nil || remoteURL != nil || localURL != nil
     self.size = size
     self.ignoresSafeArea = ignoresSafeArea
     self.backgroundOpacity = backgroundOpacity
@@ -197,9 +210,18 @@ public struct UserAvatar: View, Equatable {
     showsPersonSymbol = presentation.showsPersonSymbol
   }
 
+  /// The blurred stripped thumbnail when the photo has one, else a gray circle.
   @ViewBuilder
   public var placeholder: some View {
-    Circle().fill(Color.gray.opacity(0.5)).frame(width: size, height: size).fixedSize()
+    if let strippedThumb, profilePhotoId != nil {
+      AvatarStrippedThumbnail(bytes: strippedThumb)
+        .frame(width: size, height: size)
+        .background(Color.gray.opacity(0.5))
+        .clipShape(Circle())
+        .fixedSize()
+    } else {
+      Circle().fill(Color.gray.opacity(0.5)).frame(width: size, height: size).fixedSize()
+    }
   }
 
   @ViewBuilder
@@ -246,10 +268,12 @@ public struct UserAvatar: View, Equatable {
   var imageSource: UserAvatarImageSource? {
     UserAvatarImageSource(
       userID: userId,
+      photoID: profilePhotoId,
       identity: stableAvatarIdentity,
       remoteURL: remoteUrl,
       localURL: localUrl,
       scale: renderScale,
+      pointSize: size,
       prefersExplicitLocalSource: prefersExplicitLocalSource
     )
   }
@@ -284,7 +308,7 @@ public struct UserAvatar: View, Equatable {
   @ViewBuilder
   public var avatar: some View {
     if let imageSource {
-      KFImage.url(imageSource.url, cacheKey: imageSource.cacheKey)
+      KFImage(source: imageSource.kingfisherSource)
         .setProcessor(DownsamplingImageProcessor(size: targetSize))
         .scaleFactor(renderScale)
         .cacheOriginalImage()
@@ -324,8 +348,8 @@ public struct UserAvatar: View, Equatable {
 
   private func cacheRemoteAvatarIfNeeded(source: UserAvatarImageSource) {
     guard cacheRemoteAvatar else { return }
-    let sourceUrl = source.url
-    guard sourceUrl.isFileURL == false else { return }
+    // Peer photo sizes live in the image cache by photo ID; only legacy URLs are mirrored.
+    guard let sourceUrl = source.url, sourceUrl.isFileURL == false else { return }
     guard localUrl?.lastPathComponent.hasPrefix(User.remoteProfilePhotoCacheFilePrefix) != true else { return }
 
     UserAvatarMirror.shared.mirror(

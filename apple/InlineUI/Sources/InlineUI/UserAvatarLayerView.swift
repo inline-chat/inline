@@ -30,6 +30,8 @@ public final class UserAvatarLayerView: UIView {
   private let initialsLabel = UILabel()
   private let symbolView = UIImageView()
   private let imageView = UIImageView()
+  /// The photo's stripped thumbnail, blurred, under the image while a size loads.
+  private let strippedView = InlineTinyThumbnailBackgroundView()
   private var signature: Signature?
 
   override public init(frame: CGRect) {
@@ -48,7 +50,8 @@ public final class UserAvatarLayerView: UIView {
     symbolView.contentMode = .center
     imageView.contentMode = .scaleAspectFill
     imageView.clipsToBounds = true
-    for view in [initialsLabel, symbolView, imageView] {
+    strippedView.translatesAutoresizingMaskIntoConstraints = true
+    for view in [initialsLabel, symbolView, strippedView, imageView] {
       view.isUserInteractionEnabled = false
       contentView.addSubview(view)
     }
@@ -83,16 +86,18 @@ public final class UserAvatarLayerView: UIView {
     let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UITraitCollection.current.displayScale
     let source = UserAvatarImageSource(
       userID: user.id,
+      photoID: user.profilePhotoId,
       identity: identity,
       remoteURL: remoteURL,
       localURL: localURL,
-      scale: scale
+      scale: scale,
+      pointSize: size
     )
     let signature = Signature(
       userId: user.id,
       seed: presentation.seed,
       showsPersonSymbol: presentation.showsPersonSymbol,
-      hasConfiguredPhoto: identity != nil || remoteURL != nil || localURL != nil,
+      hasConfiguredPhoto: identity != nil || user.profilePhotoId != nil || remoteURL != nil || localURL != nil,
       imageCacheKey: source?.cacheKey,
       size: size
     )
@@ -120,8 +125,10 @@ public final class UserAvatarLayerView: UIView {
 
     imageView.kf.cancelDownloadTask()
     imageView.image = nil
-    // While a photo loads, a gray circle stands in, as in `UserAvatar`.
-    let placeholder = UIColor.gray.withAlphaComponent(0.5)
+    // While a photo loads, its blurred stripped thumbnail stands in, or a gray circle, as in `UserAvatar`.
+    let strippedThumb = user.profilePhotoId == nil ? nil : user.profileStrippedThumb
+    strippedView.setStrippedBytes(strippedThumb)
+    let placeholder = strippedThumb == nil ? UIColor.gray.withAlphaComponent(0.5) : .clear
     if let source {
       showInitials(false)
       imageView.isHidden = false
@@ -132,6 +139,7 @@ public final class UserAvatarLayerView: UIView {
       imageView.isHidden = false
       imageView.backgroundColor = placeholder
     } else {
+      strippedView.setStrippedBytes(nil)
       showInitials(true)
       initialsLabel.isHidden = presentation.showsPersonSymbol
       symbolView.isHidden = !presentation.showsPersonSymbol
@@ -182,7 +190,7 @@ public final class UserAvatarLayerView: UIView {
     let side = max(size, 1)
     // Same processor, scale and key as `UserAvatar`'s KFImage, so both share cached images.
     imageView.kf.setImage(
-      with: source.url.convertToSource(overrideCacheKey: source.cacheKey),
+      with: source.kingfisherSource,
       options: [
         .processor(DownsamplingImageProcessor(size: CGSize(width: side, height: side))),
         .scaleFactor(scale),
@@ -195,8 +203,8 @@ public final class UserAvatarLayerView: UIView {
       // Kingfisher calls back on the main queue.
       MainActor.assumeIsolated {
         self?.imageView.backgroundColor = nil
-        let sourceURL = source.url
-        guard !sourceURL.isFileURL,
+        // Peer photo sizes live in the image cache by photo ID; only legacy URLs are mirrored.
+        guard let sourceURL = source.url, !sourceURL.isFileURL,
               localURL?.lastPathComponent.hasPrefix(User.remoteProfilePhotoCacheFilePrefix) != true
         else { return }
         UserAvatarMirror.shared.mirror(userId: userId, sourceURL: sourceURL, expectedAvatarIdentity: identity) {
@@ -232,6 +240,7 @@ public final class UserAvatarLayerView: UIView {
     CATransaction.commit()
     initialsLabel.frame = bounds
     symbolView.frame = bounds
+    strippedView.frame = bounds
     imageView.frame = bounds
   }
 }

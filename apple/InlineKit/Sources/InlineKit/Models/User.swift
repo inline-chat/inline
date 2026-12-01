@@ -9,10 +9,15 @@ import UniformTypeIdentifiers
 public struct ApiUserProfilePhotoReference: Codable, Hashable, Sendable {
   public let cdnURL: String?
   public let fileUniqueID: String?
+  /// The photo's ID and stripped thumbnail, when the server has its sizes.
+  public var photoID: Int64? = nil
+  public var strippedThumb: Data? = nil
 
-  public init(cdnURL: String?, fileUniqueID: String?) {
+  public init(cdnURL: String?, fileUniqueID: String?, photoID: Int64? = nil, strippedThumb: Data? = nil) {
     self.cdnURL = cdnURL
     self.fileUniqueID = fileUniqueID
+    self.photoID = photoID
+    self.strippedThumb = strippedThumb
   }
 }
 
@@ -80,7 +85,11 @@ public extension ApiUser {
       profilePhoto: user.hasProfilePhoto
         ? ApiUserProfilePhotoReference(
           cdnURL: user.profilePhoto.hasCdnURL ? user.profilePhoto.cdnURL : nil,
-          fileUniqueID: user.profilePhoto.hasFileUniqueID ? user.profilePhoto.fileUniqueID : nil
+          fileUniqueID: user.profilePhoto.hasFileUniqueID ? user.profilePhoto.fileUniqueID : nil,
+          photoID: user.profilePhoto.hasPhotoID ? user.profilePhoto.photoID : nil,
+          strippedThumb: user.profilePhoto.hasPhotoID && user.profilePhoto.hasStrippedThumb
+            ? user.profilePhoto.strippedThumb
+            : nil
         )
         : nil
     )
@@ -106,6 +115,12 @@ public struct User: FetchableRecord, Identifiable, Codable, Hashable, Persistabl
   public var profileCdnUrl: String?
   public var profileLocalPath: String?
   public var profileFileUniqueId: String?
+  /// The current photo's ID. Its sizes download by (user, photo ID, size) and are cached by it, so a
+  /// new photo is a new cache key. Nil for users without a photo, or whose photo the server only
+  /// has as an original (they show `profileCdnUrl`).
+  public var profilePhotoId: Int64?
+  /// The photo's stripped thumbnail, drawn blurred until a size loads.
+  public var profileStrippedThumb: Data?
   public var bot: Bool = false
   /// Public badge next to the name, from the server. Nil: none.
   public var badge: UserBadgeKind? = nil
@@ -127,6 +142,8 @@ public struct User: FetchableRecord, Identifiable, Codable, Hashable, Persistabl
     static let profileCdnUrl = Column(CodingKeys.profileCdnUrl)
     static let profileLocalPath = Column(CodingKeys.profileLocalPath)
     static let profileFileUniqueId = Column(CodingKeys.profileFileUniqueId)
+    static let profilePhotoId = Column(CodingKeys.profilePhotoId)
+    static let profileStrippedThumb = Column(CodingKeys.profileStrippedThumb)
     static let bot = Column(CodingKeys.bot)
     static let badge = Column(CodingKeys.badge)
   }
@@ -366,6 +383,14 @@ public extension ApiUser {
       user.profileCdnUrl = profileCdnUrl ?? existing.profileCdnUrl
       user.profileLocalPath = shouldClearCache ? nil : existing.profileLocalPath
       user.profileFileUniqueId = profileFileUniqueId ?? existing.profileFileUniqueId
+      // The legacy API carries no photo ID; a protocol user converted to this one does.
+      if let profilePhoto, profilePhoto.photoID != nil || profilePhoto.cdnURL != nil {
+        user.profilePhotoId = profilePhoto.photoID
+        user.profileStrippedThumb = profilePhoto.strippedThumb
+      } else {
+        user.profilePhotoId = existing.profilePhotoId
+        user.profileStrippedThumb = existing.profileStrippedThumb
+      }
 
       // Remove old cached file from disk if cache is being invalidated
       if shouldClearCache, let localURL = existing.getLocalURL() {
@@ -380,6 +405,8 @@ public extension ApiUser {
       user.profileFileId = file?.id
       user.profileCdnUrl = profileCdnUrl
       user.profileFileUniqueId = file?.fileUniqueId ?? profilePhoto?.fileUniqueID
+      user.profilePhotoId = profilePhoto?.photoID
+      user.profileStrippedThumb = profilePhoto?.strippedThumb
 
       // TODO: handle multiple files
       try user.save(db)
@@ -421,6 +448,11 @@ public extension User {
     }
 
     if user.hasProfilePhoto {
+      // A photo without an ID exists only as an original; it shows through the legacy URL.
+      profilePhotoId = user.profilePhoto.hasPhotoID ? user.profilePhoto.photoID : nil
+      profileStrippedThumb = user.profilePhoto.hasPhotoID && user.profilePhoto.hasStrippedThumb
+        ? user.profilePhoto.strippedThumb
+        : nil
       profileCdnUrl = user.profilePhoto.hasCdnURL ? user.profilePhoto.cdnURL : nil
       // Extract file unique ID from protocol if available
       if user.profilePhoto.hasFileUniqueID {
@@ -464,6 +496,12 @@ public extension User {
       user.profileCdnUrl = removesProfilePhoto ? nil : user.profileCdnUrl ?? existing.profileCdnUrl
       user.profileLocalPath = shouldClearCache ? nil : existing.profileLocalPath
       user.profileFileUniqueId = removesProfilePhoto ? nil : user.profileFileUniqueId ?? existing.profileFileUniqueId
+      // A payload with a photo states its ID (or its absence); one without keeps what we have
+      // only when it omits fields (min), as for the legacy fields above.
+      if !protocolUser.hasProfilePhoto, !removesProfilePhoto {
+        user.profilePhotoId = existing.profilePhotoId
+        user.profileStrippedThumb = existing.profileStrippedThumb
+      }
       // Preserve bot flag if not present in the update payload.
       if protocolUser.hasBot == false {
         user.bot = existing.bot
@@ -667,6 +705,9 @@ public extension File {
 
 public extension User {
   var stableAvatarIdentity: String? {
+    if let profilePhotoId {
+      return "photo:\(profilePhotoId)"
+    }
     if let fileUniqueId = normalizedAvatarIdentityValue(profileFileUniqueId) {
       return "unique:\(fileUniqueId)"
     }

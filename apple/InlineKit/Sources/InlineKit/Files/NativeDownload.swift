@@ -62,8 +62,11 @@ public actor NativeDownloadManager {
   }
   public struct Request: Sendable {
     public let accountID: Int64
+    /// The file's ID, or a local key for a peer photo size, whose location names the file.
     public let fileUniqueID: String
     public let message: FileMessageLocation?
+    /// Set instead of `message` for a size of a peer's current photo; the server resolves the file.
+    public let peerPhoto: FilePeerPhotoLocation?
     public let destination: URL
     public let maximumByteCount: UInt64
     public let accountToken: AuthAccountMutationToken?
@@ -75,6 +78,7 @@ public actor NativeDownloadManager {
     var key: Key { Key(accountID: accountID, fileUniqueID: fileUniqueID) }
     public init(
       accountID: Int64, fileUniqueID: String, message: FileMessageLocation? = nil,
+      peerPhoto: FilePeerPhotoLocation? = nil,
       destination: URL, maximumByteCount: UInt64 = 500_000_000,
       accountToken: AuthAccountMutationToken? = nil,
       validateAccount: @escaping @Sendable () throws -> Void = {},
@@ -83,6 +87,7 @@ public actor NativeDownloadManager {
       transport: any NativeFilePartFetching
     ) {
       self.accountID = accountID; self.fileUniqueID = fileUniqueID; self.message = message
+      self.peerPhoto = peerPhoto
       self.destination = destination; self.maximumByteCount = maximumByteCount
       self.accountToken = accountToken; self.validateAccount = validateAccount
       self.priority = priority; self.stallBudget = stallBudget; self.transport = transport
@@ -764,6 +769,8 @@ public actor NativeDownloadManager {
   private static func validate(_ request: Request) throws {
     guard request.destination.isFileURL, !request.destination.path.contains("\0"), request.maximumByteCount > 0,
           validFileID(request.fileUniqueID),
+          request.message == nil || request.peerPhoto == nil,
+          request.peerPhoto.map({ $0.photoID > 0 && !$0.size.isEmpty }) ?? true,
           request.message.map({ $0.chatID > 0 && $0.messageID > 0 && $0.chatID <= 2_147_483_647 && $0.messageID <= 2_147_483_647 }) ?? true
     else { throw NativeFileDownloadError.invalidRequest }
   }
@@ -870,6 +877,8 @@ public actor NativeDownloadManager {
       var base = GetFilePartInput()
       base.fileUniqueID = request.fileUniqueID; base.limit = NativeFileDownloader.partSize
       if let message = request.message { base.message = message }
+      // A peer photo location names its file; the request's file ID is only a local key.
+      if let peerPhoto = request.peerPhoto { base.peerPhoto = peerPhoto; base.fileUniqueID = "" }
       func input(_ index: Int) -> GetFilePartInput {
         var input = base; input.offset = UInt64(index) * partSize; return input
       }

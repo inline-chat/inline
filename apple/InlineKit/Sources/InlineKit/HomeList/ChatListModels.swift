@@ -53,6 +53,10 @@ public struct ChatListUserAvatarDescriptor: Codable, Hashable, Sendable {
   public let email: String?
   public let username: String?
   public let stableAvatarIdentity: String?
+  /// The current photo's ID; its sizes download by (user, photo ID, size).
+  public let profilePhotoID: Int64?
+  /// The photo's stripped thumbnail, drawn blurred until a size loads.
+  public let profileStrippedThumb: Data?
   public let remoteURL: URL?
   public let localURL: URL?
   /// A bot that is online now; drives the avatar's online dot.
@@ -67,6 +71,8 @@ public struct ChatListUserAvatarDescriptor: Codable, Hashable, Sendable {
     profileFileID: String? = nil,
     profileFileUniqueID: String? = nil,
     profileLocalPath: String? = nil,
+    profilePhotoID: Int64? = nil,
+    profileStrippedThumb: Data? = nil,
     remoteURL: URL? = nil,
     localURL: URL? = nil,
     isBotOnline: Bool = false
@@ -77,7 +83,12 @@ public struct ChatListUserAvatarDescriptor: Codable, Hashable, Sendable {
     self.lastName = lastName
     self.email = email
     self.username = username
-    if let profileFileUniqueID, profileFileUniqueID.isEmpty == false {
+    self.profilePhotoID = profilePhotoID
+    self.profileStrippedThumb = profilePhotoID == nil ? nil : profileStrippedThumb
+    // Matches User.stableAvatarIdentity.
+    if let profilePhotoID {
+      stableAvatarIdentity = "photo:\(profilePhotoID)"
+    } else if let profileFileUniqueID, profileFileUniqueID.isEmpty == false {
       stableAvatarIdentity = "unique:\(profileFileUniqueID)"
     } else if let profileFileID, profileFileID.isEmpty == false {
       stableAvatarIdentity = "id:\(profileFileID)"

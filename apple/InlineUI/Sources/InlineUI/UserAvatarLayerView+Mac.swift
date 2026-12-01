@@ -36,6 +36,9 @@ public final class UserAvatarLayerView: NSView {
   private var signature: Signature?
   private var configuration: (userInfo: UserInfo, size: CGFloat, viaMark: MessageViaPresentation.Mark?)?
   private var imageTask: DownloadTask?
+  private var strippedTask: Task<Void, Never>?
+  /// The photo replaced the blurred thumbnail, so a late thumbnail render must not cover it.
+  private var hasLoadedPhoto = false
   private var initialsFont: NSFont = .systemFont(ofSize: 17)
 
   override public var isFlipped: Bool { true }
@@ -91,16 +94,18 @@ public final class UserAvatarLayerView: NSView {
     let scale = displayScale
     let source = UserAvatarImageSource(
       userID: user.id,
+      photoID: user.profilePhotoId,
       identity: identity,
       remoteURL: remoteURL,
       localURL: localURL,
-      scale: scale
+      scale: scale,
+      pointSize: size
     )
     let signature = Signature(
       userId: user.id,
       seed: presentation.seed,
       showsPersonSymbol: presentation.showsPersonSymbol,
-      hasConfiguredPhoto: identity != nil || remoteURL != nil || localURL != nil,
+      hasConfiguredPhoto: identity != nil || user.profilePhotoId != nil || remoteURL != nil || localURL != nil,
       imageCacheKey: source?.cacheKey,
       size: size,
       scale: scale
@@ -128,13 +133,19 @@ public final class UserAvatarLayerView: NSView {
 
     imageTask?.cancel()
     imageTask = nil
+    strippedTask?.cancel()
+    strippedTask = nil
     imageLayer.contents = nil
-    // While a photo loads, a gray circle stands in, as in `UserAvatar`.
+    // While a photo loads, a gray circle stands in, as in `UserAvatar`, under its blurred stripped
+    // thumbnail when it has one.
     let placeholder = NSColor.gray.withAlphaComponent(0.5).cgColor
     if let source {
       showInitials(false)
       imageLayer.isHidden = false
       imageLayer.backgroundColor = placeholder
+      if let strippedThumb = user.profilePhotoId == nil ? nil : user.profileStrippedThumb {
+        showStripped(strippedThumb, signature: signature)
+      }
       loadImage(source, signature: signature, userId: user.id, identity: identity, localURL: localURL)
     } else if signature.hasConfiguredPhoto {
       showInitials(false)
@@ -189,6 +200,23 @@ public final class UserAvatarLayerView: NSView {
     borderLayer.isHidden = !shows
   }
 
+  /// Shows the blurred thumbnail now if it is rendered, else once it renders, unless the photo
+  /// loaded first.
+  private func showStripped(_ bytes: Data, signature: Signature) {
+    if let image = InlineTinyThumbnailImages.cached(bytes) {
+      imageLayer.contents = image
+      return
+    }
+    strippedTask = Task { [weak self] in
+      guard let image = await InlineTinyThumbnailImages.render(bytes), !Task.isCancelled else { return }
+      guard let self, self.signature == signature, !self.hasLoadedPhoto else { return }
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      self.imageLayer.contents = image
+      CATransaction.commit()
+    }
+  }
+
   private func loadImage(
     _ source: UserAvatarImageSource,
     signature: Signature,
@@ -198,8 +226,9 @@ public final class UserAvatarLayerView: NSView {
   ) {
     let side = max(signature.size, 1)
     // Same processor, scale and key as `UserAvatar`'s KFImage, so both share cached images.
+    hasLoadedPhoto = false
     imageTask = KingfisherManager.shared.retrieveImage(
-      with: source.url.convertToSource(overrideCacheKey: source.cacheKey),
+      with: source.kingfisherSource,
       options: [
         .processor(DownsamplingImageProcessor(size: CGSize(width: side, height: side))),
         .scaleFactor(signature.scale),
@@ -214,11 +243,13 @@ public final class UserAvatarLayerView: NSView {
         guard let self, self.signature == signature else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        self.hasLoadedPhoto = true
+        self.strippedTask?.cancel()
         self.imageLayer.contents = value.image.cgImage(forProposedRect: nil, context: nil, hints: nil)
         self.imageLayer.backgroundColor = nil
         CATransaction.commit()
-        let sourceURL = source.url
-        guard !sourceURL.isFileURL,
+        // Peer photo sizes live in the image cache by photo ID; only legacy URLs are mirrored.
+        guard let sourceURL = source.url, !sourceURL.isFileURL,
               localURL?.lastPathComponent.hasPrefix(User.remoteProfilePhotoCacheFilePrefix) != true
         else { return }
         UserAvatarMirror.shared.mirror(userId: userId, sourceURL: sourceURL, expectedAvatarIdentity: identity) {

@@ -935,3 +935,15 @@ private final class TinyThumbnailImageView: NSView {
   }
 }
 #endif
+
+/// Blurred stripped thumbnails as images, for avatars drawn with plain layers. Shares the render
+/// queue and cache with message photos' thumbnails.
+enum InlineTinyThumbnailImages {
+  static func cached(_ strippedBytes: Data) -> CGImage? {
+    TinyThumbnailRenderer.cachedImage(for: strippedBytes)?.image
+  }
+
+  static func render(_ strippedBytes: Data) async -> CGImage? {
+    await TinyThumbnailRenderer.prepare(strippedBytes: strippedBytes)?.image
+  }
+}
