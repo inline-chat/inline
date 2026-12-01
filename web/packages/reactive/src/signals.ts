@@ -16,9 +16,11 @@ import {
   effectScope as alienEffectScope,
   endBatch,
   getActiveSub,
+  getBatchDepth,
   setActiveSub,
   signal as alienSignal,
   startBatch,
+  trigger,
 } from "alien-signals"
 import type { ReactiveNode } from "alien-signals/system"
 
@@ -50,9 +52,8 @@ export type ErrorHandler = (error: unknown) => void
 
 /**
  * A misuse of the graph that would otherwise go unnoticed: a computed that
- * writes a signal, a computed that reads itself, an effect that writes a
- * signal it already read in the same run (it would not re-run and would show
- * a stale value).
+ * writes a signal, a computed that reads itself, effects that keep writing
+ * each other's (or their own) sources without settling.
  */
 export class ReactiveRuleError extends Error {
   override readonly name = "ReactiveRuleError"
@@ -120,6 +121,7 @@ export const batch = <T>(fn: () => T): T => {
     return fn()
   } finally {
     endBatch()
+    settleStale()
   }
 }
 
@@ -132,7 +134,9 @@ export const signal = <T>(initial: T, options?: SignalOptions<T>): Signal<T> => 
   const set = (value: T) => {
     if (computing > 0) throw writeInComputed()
     if (equals(peek(), value)) return
+    effectWrites?.push(read)
     write(value)
+    settleStale()
   }
   return {
     get: read,
@@ -202,36 +206,77 @@ export const computed = <T>(fn: () => T, options?: SignalOptions<T>): ReadSignal
 /** alien-signals' "pending" flag: a source of the node changed after the node read it. */
 const PENDING = 32
 
+/** Signals written by the effect run in progress (their raw readers), when one is running. */
+let effectWrites: (() => unknown)[] | undefined
+/** How deep effect runs are nested (a write inside an effect flushes inside it). */
+let effectDepth = 0
+/** Effects that wrote a source they had already read, with what they wrote: re-run once the flush is over. */
+let stale: (() => unknown)[][] = []
+let settling = false
+/** Re-runs of stale effects in one settle before it counts as a cycle. */
+const MAX_SETTLE_ROUNDS = 100
+
+/**
+ * Re-run the effects that went stale by writing their own sources, once no
+ * flush, batch or effect run is in progress. Reading what they wrote, inside
+ * `trigger`, marks them dirty and runs them; other subscribers of those
+ * signals are already up to date and do not re-run.
+ */
+const settleStale = () => {
+  if (settling || stale.length === 0 || effectDepth > 0 || getBatchDepth() > 0) return
+  settling = true
+  try {
+    let rounds = 0
+    while (stale.length > 0) {
+      if (++rounds > MAX_SETTLE_ROUNDS) {
+        stale = []
+        reportEffectError(new ReactiveRuleError("Effects kept writing signals they read and never settled (a cycle). Derive the value with computed(), or read what you write with peek()."))
+        break
+      }
+      const writes = stale
+      stale = []
+      trigger(() => {
+        for (const group of writes) for (const read of group) read()
+      })
+    }
+  } finally {
+    settling = false
+  }
+}
+
 /**
  * Run `fn` now and again whenever a signal it read changes. `fn` may return
  * a cleanup, which runs before the next run and on dispose. An error thrown
  * by `fn` or its cleanup goes to the error handler; the effect stays alive
  * with the dependencies it read before throwing.
  *
- * An effect that writes a signal it already read in the same run does not
- * re-run for that write (it would loop); it reports a `ReactiveRuleError`
- * so the stale read is not silent. Read with `peek` what you write, or
- * derive the value with `computed`.
+ * An effect may write a signal it already read in the same run (clearing a
+ * value it consumed, a state machine step): it runs again once the write
+ * that started it has finished, until it settles. One that never settles is
+ * reported as a cycle.
  */
-export const effect = (fn: () => void | Dispose): Dispose =>
-  alienEffect(() => {
+export const effect = (fn: () => void | Dispose): Dispose => {
+  const dispose = alienEffect(() => {
     // The effect's own node is the active subscriber while its function runs.
     const node = getActiveSub()
     // An effect created inside a computed's getter runs outside it.
     const outer = computing
+    const outerWrites = effectWrites
+    const writes: (() => unknown)[] = []
     computing = 0
-    let cleanup: void | Dispose
+    effectWrites = writes
+    effectDepth++
+    let cleanup: void | Dispose = undefined
     try {
       cleanup = fn()
     } catch (error) {
       reportEffectError(error)
-      return
     } finally {
       computing = outer
+      effectWrites = outerWrites
+      effectDepth--
     }
-    if (node !== undefined && (node.flags & PENDING) !== 0) {
-      reportEffectError(new ReactiveRuleError("An effect wrote a signal it read in the same run, so it will not re-run for that change. Read it with peek(), or derive the value with computed()."))
-    }
+    if (node !== undefined && (node.flags & PENDING) !== 0 && writes.length > 0) stale.push(writes)
     if (typeof cleanup !== "function") return
     const run = cleanup
     return () => {
@@ -242,6 +287,9 @@ export const effect = (fn: () => void | Dispose): Dispose =>
       }
     }
   })
+  settleStale()
+  return dispose
+}
 
 /**
  * Collect the effects (and nested scopes) created inside `fn`; disposing the

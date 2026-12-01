@@ -73,6 +73,14 @@ A harness counts renders per component. These must hold, and run in CI:
 
 Add a budget test with every list-like or high-frequency surface. A budget that fails is a bug in the data flow, not a number to raise.
 
+## Rules the graph enforces
+
+- A computed is pure. Writing a signal inside one throws `ReactiveRuleError` (the read rethrows it); so does a computed that reads itself, directly or through others, instead of returning a half-built value.
+- An effect may write a signal it already read in the same run (consuming a value by clearing it, a state step). It runs again once the write that started it is over, until it settles; effects that never settle are reported once as a cycle and dropped from that round. Writes stay synchronous: the re-run happens before the outer `set` or `batch` returns.
+- `onDispose` outside an owner does nothing.
+
+The contract tests (`signals.contract.test.ts`, "ownership" and "rules") pin each of these.
+
 ## Rules of thumb
 
 - Read signals as late and as narrowly as possible. Pass an ID down and let the row read its own data.

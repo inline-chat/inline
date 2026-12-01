@@ -574,13 +574,52 @@ describe("rules", () => {
     expect(() => b.get()).toThrow(ReactiveRuleError)
   })
 
-  it("reports an effect that writes a signal it already read in the same run", () => {
+  it("re-runs an effect that wrote a signal it already read, until it settles", () => {
     const count = signal(0)
+    const seen: number[] = []
     effect(() => {
+      seen.push(count.get())
       if (count.get() < 3) count.set(count.peek() + 1)
     })
-    expect(reported).toHaveLength(1)
-    expect(reported[0]).toBeInstanceOf(ReactiveRuleError)
+    expect(seen).toEqual([0, 1, 2, 3])
+    expect(reported).toEqual([])
+    // And again after an outside write, inside a batch.
+    batch(() => count.set(-1))
+    expect(seen.slice(4)).toEqual([-1, 0, 1, 2, 3])
+  })
+
+  it("re-runs an effect that consumed a value by clearing it, without reporting", () => {
+    const held = signal<string | undefined>(undefined)
+    const answered = signal(false)
+    const released: string[] = []
+    effect(() => {
+      const value = held.get()
+      if (!value || !answered.get()) return
+      untracked(() => {
+        released.push(value)
+        held.set(undefined)
+      })
+    })
+    held.set("old")
+    answered.set(true)
+    expect(released).toEqual(["old"])
+    expect(held.peek()).toBeUndefined()
+    held.set("next")
+    expect(released).toEqual(["old", "next"])
+    expect(reported).toEqual([])
+  })
+
+  it("reports effects that never settle, once, and keeps the graph usable", () => {
+    const a = signal(0)
+    const b = signal(0)
+    effect(() => b.set(a.get() + 1))
+    effect(() => a.set(b.get() + 1))
+    expect(reported.some((error) => error instanceof ReactiveRuleError)).toBe(true)
+    const seen: number[] = []
+    const c = signal(1)
+    effect(() => void seen.push(c.get()))
+    c.set(2)
+    expect(seen).toEqual([1, 2])
   })
 
   it("allows an effect to write what it reads with peek, or before reading it", () => {
