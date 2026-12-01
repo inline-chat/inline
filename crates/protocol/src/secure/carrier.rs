@@ -65,6 +65,39 @@ pub struct ObfuscatedClientHeader {
     pub inbound: AesCtrStream,
 }
 
+/// Server-side view of an accepted obfuscated2 header.
+pub struct ObfuscatedServerStreams {
+    /// Client-to-server stream after the header's 64 bytes.
+    pub inbound: AesCtrStream,
+    /// Server-to-client stream at offset zero.
+    pub outbound: AesCtrStream,
+    /// Logical DC the client asked for.
+    pub dc: i16,
+}
+
+/// Accepts a client's 64-byte obfuscated2 wire header and derives both
+/// server-side streams. Used by in-process test servers.
+pub fn accept_obfuscated_client_header(
+    wire_header: &[u8],
+) -> Result<ObfuscatedServerStreams, InvalidEncryptedRecord> {
+    let wire_header: [u8; 64] = wire_header.try_into().map_err(|_| InvalidEncryptedRecord)?;
+    let mut inbound = AesCtrStream::new(&wire_header[8..40], &wire_header[40..56])?;
+    let decrypted = inbound.process(&wire_header);
+    if decrypted[56..60] != [0xef; 4] {
+        return Err(InvalidEncryptedRecord);
+    }
+    let dc = i16::from_le_bytes([decrypted[60], decrypted[61]]);
+    let reversed: Vec<u8> = wire_header[..56].iter().rev().copied().collect();
+    // `reversed` holds plaintext[55..=0]; the client's inbound key and IV sit at
+    // reversed-plaintext offsets 8..40 and 40..56, which are plaintext 55..24 and 23..8.
+    let outbound = AesCtrStream::new(&reversed[0..32], &reversed[32..48])?;
+    Ok(ObfuscatedServerStreams {
+        inbound,
+        outbound,
+        dc,
+    })
+}
+
 /// Returns whether random bytes are safe as an obfuscated2 plaintext header.
 pub fn is_valid_obfuscated_header(header: &[u8]) -> bool {
     if header.len() != 64 || header[0] == 0xef {
@@ -99,4 +132,33 @@ pub fn create_obfuscated_client_header(
         outbound,
         inbound,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepted_header_mirrors_both_client_streams() {
+        let mut random = [7_u8; 64];
+        random[0] = 0x11;
+        random[4] = 0x22;
+        for (index, byte) in random.iter_mut().enumerate().skip(8) {
+            *byte = index as u8;
+        }
+        let mut client = create_obfuscated_client_header(&random, 2).unwrap();
+        let mut server = accept_obfuscated_client_header(&client.wire_header).unwrap();
+        assert_eq!(server.dc, 2);
+        let upstream = client.outbound.process(b"client to server");
+        assert_eq!(server.inbound.process(&upstream), b"client to server");
+        let downstream = server.outbound.process(b"server to client");
+        assert_eq!(client.inbound.process(&downstream), b"server to client");
+    }
+
+    #[test]
+    fn rejects_a_header_without_the_abridged_tag() {
+        let mut client = create_obfuscated_client_header(&[9; 64], 1).unwrap();
+        client.wire_header[57] ^= 0xff;
+        assert!(accept_obfuscated_client_header(&client.wire_header).is_err());
+    }
 }
