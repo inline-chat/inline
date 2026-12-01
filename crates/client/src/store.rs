@@ -349,6 +349,15 @@ pub trait ClientStore: fmt::Debug + Send + Sync + 'static {
         key: SyncBucketKey,
     ) -> BoxFuture<'static, StoreResult<SyncBucketState>>;
 
+    /// Lists every stored bucket cursor, so sync starts from all of them. A
+    /// store that cannot list them returns none; sync then learns each cursor
+    /// from its first write's fence, at the cost of one refetch per bucket.
+    fn sync_bucket_states(
+        &self,
+    ) -> BoxFuture<'static, StoreResult<Vec<(SyncBucketKey, SyncBucketState)>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     /// Saves the cursor for one update bucket.
     fn save_sync_bucket_state(
         &self,
@@ -1008,6 +1017,24 @@ impl ClientStore for InMemoryStore {
                 .get(&key)
                 .copied()
                 .unwrap_or_default())
+        })
+    }
+
+    fn sync_bucket_states(
+        &self,
+    ) -> BoxFuture<'static, StoreResult<Vec<(SyncBucketKey, SyncBucketState)>>> {
+        let store = self.clone();
+        Box::pin(async move {
+            let mut states: Vec<_> = store
+                .state
+                .lock()
+                .expect("in-memory store poisoned")
+                .sync_buckets
+                .iter()
+                .map(|(key, state)| (*key, *state))
+                .collect();
+            states.sort_by_key(|(key, _)| sync_bucket_sort_key(*key));
+            Ok(states)
         })
     }
 
@@ -2280,6 +2307,36 @@ impl SqliteStore {
             .map_err(sqlite_error)?;
         transaction.commit().map_err(sqlite_error)?;
         Ok(())
+    }
+
+    fn sync_bucket_states_sync(&self) -> StoreResult<Vec<(SyncBucketKey, SyncBucketState)>> {
+        let connection = self.connection.lock().expect("sqlite store poisoned");
+        let mut statement = connection
+            .prepare("SELECT bucket_kind, entity_id, seq, date FROM sync_buckets")
+            .map_err(sqlite_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    SyncBucketState {
+                        seq: row.get(2)?,
+                        date: row.get(3)?,
+                    },
+                ))
+            })
+            .map_err(sqlite_error)?;
+        let mut states = Vec::new();
+        for row in rows {
+            let (kind, entity_id, state) = row.map_err(sqlite_error)?;
+            // One unreadable row must not stop sync; that bucket starts over.
+            match sync_bucket_key_from_parts(&kind, entity_id) {
+                Ok(key) => states.push((key, state)),
+                Err(_) => log::warn!("skipping an unreadable sync bucket row {kind:?}"),
+            }
+        }
+        states.sort_by_key(|(key, _)| sync_bucket_sort_key(*key));
+        Ok(states)
     }
 
     fn sync_bucket_state_sync(&self, key: SyncBucketKey) -> StoreResult<SyncBucketState> {
@@ -3638,6 +3695,13 @@ impl ClientStore for SqliteStore {
     ) -> BoxFuture<'static, StoreResult<SyncBucketState>> {
         let store = self.clone();
         Box::pin(async move { store.sync_bucket_state_sync(key) })
+    }
+
+    fn sync_bucket_states(
+        &self,
+    ) -> BoxFuture<'static, StoreResult<Vec<(SyncBucketKey, SyncBucketState)>>> {
+        let store = self.clone();
+        Box::pin(async move { store.sync_bucket_states_sync() })
     }
 
     fn save_sync_bucket_state(
