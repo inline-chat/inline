@@ -5,7 +5,7 @@ import {
 } from "@inline-chat/protocol/core"
 import { ProtocolClient } from "../client/protocol-client"
 import { MockTransport } from "../transport/mock-transport"
-import { ConnectionManager } from "./connection-manager"
+import { ConnectionManager, defaultBackoffDelayMs } from "./connection-manager"
 import { describe, expect, it, vi } from "vitest"
 
 const waitFor = async (
@@ -25,6 +25,9 @@ const createConnection = (options?: {
   backgroundGraceMs?: number
   wakeProbeTimeoutMs?: number
   backoffDelayMs?: (attempt: number) => number
+  returnProbeAfterMs?: number
+  returnProbeTimeoutMs?: number
+  now?: () => number
 }) => {
   const transport = new MockTransport()
   const session = new ProtocolClient({
@@ -40,6 +43,9 @@ const createConnection = (options?: {
     backgroundGraceMs: options?.backgroundGraceMs,
     wakeProbeTimeoutMs: options?.wakeProbeTimeoutMs,
     backoffDelayMs: options?.backoffDelayMs,
+    returnProbeAfterMs: options?.returnProbeAfterMs,
+    returnProbeTimeoutMs: options?.returnProbeTimeoutMs,
+    now: options?.now,
   })
   return { transport, session, manager }
 }
@@ -318,5 +324,53 @@ describe("ConnectionManager", () => {
       "connectingTransport",
     )
     await context.manager.stop()
+  })
+
+  it("probes an open connection when the app returns after a while, and replaces it without a pong", async () => {
+    let clock = 0
+    const context = createConnection({
+      backgroundGraceMs: 60_000,
+      returnProbeAfterMs: 10_000,
+      returnProbeTimeoutMs: 10,
+      now: () => clock,
+    })
+    const starts = vi.spyOn(context.transport, "start")
+    await openConnection(context)
+    const pingsBefore = context.transport.sent.filter((message) => message.body.oneofKind === "ping").length
+
+    // Away for 30 s (inside the grace period, so the socket was kept).
+    await context.manager.setAppActive(false)
+    clock += 30_000
+    await context.manager.setAppActive(true)
+    await waitFor(() => context.transport.sent.filter((message) => message.body.oneofKind === "ping").length > pingsBefore)
+    // No pong: the connection is replaced.
+    await waitFor(() => starts.mock.calls.length === 2)
+    await context.manager.stop()
+  })
+
+  it("does not probe after a short absence", async () => {
+    let clock = 0
+    const context = createConnection({ backgroundGraceMs: 60_000, returnProbeAfterMs: 10_000, now: () => clock })
+    await openConnection(context)
+    const pingsBefore = context.transport.sent.filter((message) => message.body.oneofKind === "ping").length
+    await context.manager.setAppActive(false)
+    clock += 2_000
+    await context.manager.setAppActive(true)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(context.transport.sent.filter((message) => message.body.oneofKind === "ping").length).toBe(pingsBefore)
+    expect(context.manager.state).toBe("open")
+    await context.manager.stop()
+  })
+})
+
+describe("defaultBackoffDelayMs", () => {
+  it("grows to 8 s and spreads every delay by 20 percent", () => {
+    expect(defaultBackoffDelayMs(1, () => 0.5)).toBeCloseTo(600)
+    expect(defaultBackoffDelayMs(1, () => 0)).toBeCloseTo(480)
+    expect(defaultBackoffDelayMs(1, () => 0.999999)).toBeCloseTo(720, 0)
+    expect(defaultBackoffDelayMs(7, () => 0.5)).toBeCloseTo(7_608, 0)
+    expect(defaultBackoffDelayMs(9, () => 0)).toBe(8_000)
+    expect(defaultBackoffDelayMs(9, () => 0.999999)).toBeCloseTo(13_000, 0)
+    for (let attempt = 1; attempt < 20; attempt++) expect(defaultBackoffDelayMs(attempt, () => 0.999999)).toBeLessThanOrEqual(13_000)
   })
 })

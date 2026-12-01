@@ -28,14 +28,23 @@ export type ConnectionManagerOptions = {
   backgroundGraceMs?: number
   wakeProbeTimeoutMs?: number
   backoffDelayMs?: (attempt: number) => number
+  /** Probe an open connection when the app returns after at least this long away. */
+  returnProbeAfterMs?: number
+  /** How long the return probe waits for its pong. */
+  returnProbeTimeoutMs?: number
+  /** Wall clock; tests pass a fake. */
+  now?: () => number
 }
 
-const defaultBackoffDelayMs = (attempt: number) => {
-  if (attempt >= 8) return 8_000 + Math.random() * 5_000
-  return Math.min(
-    8_000,
-    200 + Math.pow(attempt, 1.5) * 400,
-  )
+/**
+ * Grows from 0.6 s to 8 s over seven attempts, then 8 to 13 s. Every delay
+ * is spread by ±20 % so clients that lost the server together (a deploy, a
+ * network blip) do not come back in lockstep.
+ */
+export const defaultBackoffDelayMs = (attempt: number, random: () => number = Math.random) => {
+  if (attempt >= 8) return 8_000 + random() * 5_000
+  const base = Math.min(8_000, 200 + Math.pow(attempt, 1.5) * 400)
+  return base * (0.8 + random() * 0.4)
 }
 
 /**
@@ -55,6 +64,10 @@ export class ConnectionManager {
   private readonly backgroundGraceMs: number
   private readonly wakeProbeTimeoutMs: number
   private readonly backoffDelayMs: (attempt: number) => number
+  private readonly returnProbeAfterMs: number
+  private readonly returnProbeTimeoutMs: number
+  private readonly now: () => number
+  private inactiveSince: number | null = null
   private userWantsConnection = false
   private authAvailable = true
   private networkAvailable = true
@@ -80,7 +93,10 @@ export class ConnectionManager {
     this.backgroundGraceMs = options.backgroundGraceMs ?? 30_000
     this.wakeProbeTimeoutMs = options.wakeProbeTimeoutMs ?? 2_000
     this.backoffDelayMs =
-      options.backoffDelayMs ?? defaultBackoffDelayMs
+      options.backoffDelayMs ?? ((attempt) => defaultBackoffDelayMs(attempt))
+    this.returnProbeAfterMs = options.returnProbeAfterMs ?? 10_000
+    this.returnProbeTimeoutMs = options.returnProbeTimeoutMs ?? 5_000
+    this.now = options.now ?? (() => Date.now())
     this.startListener()
   }
 
@@ -152,12 +168,23 @@ export class ConnectionManager {
     this.lifecycleGeneration += 1
 
     if (active) {
+      const awayMs = this.inactiveSince === null ? 0 : this.now() - this.inactiveSince
+      this.inactiveSince = null
+      const wasOpen = this.state === "open"
       this.attempt = 0
       this.backgroundGraceActive = false
       this.cancelBackgroundGrace()
       await this.evaluateConstraints()
+      // Kept open through the grace period: a hidden tab's timers are
+      // throttled, so the liveness pings may not have run. Check now rather
+      // than show a stale connection as connected.
+      if (wasOpen && this.state === "open" && awayMs >= this.returnProbeAfterMs) {
+        this.startWakeProbe(this.returnProbeTimeoutMs)
+      }
       return
     }
+
+    this.inactiveSince = this.now()
 
     if (
       this.state === "open" ||
@@ -495,7 +522,7 @@ export class ConnectionManager {
     this.backgroundGraceTimer = null
   }
 
-  private startWakeProbe() {
+  private startWakeProbe(timeoutMs = this.wakeProbeTimeoutMs) {
     this.cancelWakeProbe()
     if (this.state !== "open") return
 
@@ -515,7 +542,7 @@ export class ConnectionManager {
       }
       this.wakeProbeNonce = null
       void this.reconnectNow("wake-probe-timeout")
-    }, this.wakeProbeTimeoutMs)
+    }, timeoutMs)
     void this.session.sendPing(nonce)
   }
 

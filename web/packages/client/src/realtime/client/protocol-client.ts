@@ -144,6 +144,7 @@ export class ProtocolClient {
             this.log.trace("protocol.frame.received", {
               frameKind: event.message.body.oneofKind || "unknown",
             })
+            this.pingPong.received()
             await this.handleTransportMessage(event.message)
             break
 

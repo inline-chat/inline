@@ -74,7 +74,7 @@ Files: `core-host.ts` (commands, phases, contexts, publishing, sign-out), `accou
 
 ## Tests
 
-`__tests__/model-host.ts` runs the real host against the test server model (`ScriptedTransport` + `ModelServerEndpoint`) under fake time, answering edit, delete, reaction, message-action and logout RPCs from the model's own events. Pongs are answered a tick late (see "Needs fixing elsewhere").
+`__tests__/model-host.ts` runs the real host against the test server model (`ScriptedTransport` + `ModelServerEndpoint`) under fake time, answering edit, delete, reaction, message-action and logout RPCs from the model's own events. Pongs are answered a tick late.
 
 - `message-intents.test.ts`: edit (optimistic, invariant 4 ordering and failure, offline), delete (hide, refuse, cancel a queued send, delete a send already on the wire without showing its server row), react (optimistic, out of the outbox, offline), each of edit, delete and react under a lost acknowledgement, duplicated frames and a request lost on a dying connection; buttons and forms.
 - `sidebar-rows.test.ts`: the rows a sidebar row needs from the first result, one-row-changes-one-row, reorder, edit of a last message, a send named by client key, drafts.
@@ -117,7 +117,3 @@ Files: `core-host.ts` (commands, phases, contexts, publishing, sign-out), `accou
 - Search: the UI merges server hits (`searchServerMessages`) with local ones by message ID; the core does not merge them.
 - Acceptance uses `RealtimeClient.execute(transaction, { onAccepted })`.
 - Space rows are materialized by `spaces()`; chat and user profile photos are not `media` references.
-
-## Needs fixing elsewhere
-
-- `realtime/client/ping-pong.ts` (`ping`): the ping is registered after `await client.sendPing(nonce)`, so a pong delivered before `send` resolves is unmatched and the connection is dropped 30 s later. The scripted transport's `autoPong` does exactly that, so a long fake-time test reconnects every ~50 s (`model-host.ts` works around it). Register the nonce before sending.
