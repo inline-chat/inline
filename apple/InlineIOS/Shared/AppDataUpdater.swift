@@ -1,3 +1,5 @@
+import Auth
+import Combine
 import Foundation
 import GRDB
 import ImageIO
@@ -54,10 +56,17 @@ actor AppDataUpdater {
           Self.log.info("Share-extension data for \(data.chats.count) chats: \(shareWrite)")
 
           try Task.checkCancellation()
-          let widget = Self.makeWidgetSnapshot(from: snapshots, shareData: data)
+          let currentUserID = Auth.getCurrentUserId()
+          let ownBots = try await Self.fetchOwnBots(currentUserID: currentUserID)
+          let widget = Self.makeWidgetSnapshot(
+            from: snapshots,
+            shareData: data,
+            ownBots: ownBots,
+            currentUserID: currentUserID
+          )
           if try BridgeManager.shared.store?.write(widget) == .written {
-            WidgetCenter.shared.reloadTimelines(ofKind: WidgetChatsSnapshot.widgetKind)
-            Self.log.info("Widget data for \(widget.chats.count) chats written")
+            WidgetSnapshotReloads.reloadAll()
+            Self.log.info("Widget data for \(widget.chats.count) chats and \(widget.people.count) people written")
           }
         } catch is CancellationError {
           // Logout owns cache cleanup and intentionally cancels an in-flight refresh.
@@ -83,7 +92,7 @@ actor AppDataUpdater {
       self.refreshTask = nil
     }
     try BridgeManager.shared.clearSharedData()
-    WidgetCenter.shared.reloadTimelines(ofKind: WidgetChatsSnapshot.widgetKind)
+    WidgetSnapshotReloads.reloadAll()
   }
 
   func resumeSharedDataUpdates() {
@@ -150,57 +159,186 @@ actor AppDataUpdater {
     }
   }
 
-  /// The top of the chat list in its on-screen order. Avatars reuse the exports made for the share
-  /// extension, so the widget never decodes a full-size photo.
+  /// Chats in activity order, the people and agents to start threads with, and the spaces a
+  /// widget can narrow to. Avatars reuse the exports made for the share extension, so the
+  /// widget never decodes a full-size photo.
   private static func makeWidgetSnapshot(
     from snapshots: [HomeChatListItemSnapshot],
-    shareData: ShareExtensionData
+    shareData: ShareExtensionData,
+    ownBots: [User],
+    currentUserID: Int64?
   ) -> WidgetChatsSnapshot {
     let visible = snapshots.filter { !$0.archived }
-    let avatarPaths = Dictionary(
+    var avatarPaths = Dictionary(
       shareData.users.compactMap { user in user.profileSharedLocalPath.map { (user.id, $0) } },
       uniquingKeysWith: { first, _ in first }
     )
+    for bot in ownBots where avatarPaths[bot.id] == nil {
+      avatarPaths[bot.id] = intentAvatarLocalPath(for: bot)
+    }
+    let scheme = InlineDeepLink.configuredScheme
 
-    let chats = visible.prefix(WidgetChatsSnapshot.maximumChatCount).map { snapshot in
-      let item = snapshot.item
-      let kind: WidgetChat.Kind
-      let avatarPath: String?
-      let deepLink: InlineDeepLink?
-      switch snapshot.peerId {
-      case let .user(id):
-        kind = .user
-        avatarPath = avatarPaths[id]
-        deepLink = .user(id: id)
-      case let .thread(id):
-        kind = .thread
-        avatarPath = nil
-        deepLink = .chat(id: snapshot.chatId ?? id)
+    // The app's own order hoists pinned chats; widgets order by activity and use the rank
+    // only when they list pinned chats.
+    var pinnedRanks: [Int64: Int] = [:]
+    for snapshot in visible where snapshot.pinned {
+      pinnedRanks[snapshot.id] = pinnedRanks.count
+    }
+    let byActivity = visible.enumerated()
+      .sorted { lhs, rhs in
+        lhs.element.sortDate == rhs.element.sortDate
+          ? lhs.offset < rhs.offset
+          : lhs.element.sortDate > rhs.element.sortDate
       }
+      .map(\.element)
 
-      return WidgetChat(
-        id: snapshot.id,
-        kind: kind,
-        title: snapshot.title,
-        preview: snapshot.preview
-          .components(separatedBy: .newlines)
-          .joined(separator: " ")
-          .trimmingCharacters(in: .whitespacesAndNewlines),
-        date: snapshot.sortDate == .distantPast ? nil : snapshot.sortDate,
-        unreadCount: max(item.dialog.unreadCount ?? 0, 0),
-        isUnread: snapshot.unread,
-        isPinned: snapshot.pinned,
-        emoji: item.chat?.emoji,
-        initials: WidgetChat.initials(for: snapshot.title),
-        avatarPath: avatarPath,
-        deepLink: deepLink?.url?.absoluteString
+    let chats = byActivity.prefix(WidgetChatsSnapshot.maximumChatCount).map { snapshot in
+      widgetChat(
+        from: snapshot,
+        avatarPath: snapshot.peerId.asUserId().flatMap { avatarPaths[$0] },
+        pinnedRank: pinnedRanks[snapshot.id],
+        currentUserID: currentUserID,
+        scheme: scheme
       )
+    }
+
+    var spaces: [WidgetSpace] = []
+    var spaceIDs = Set<Int64>()
+    for snapshot in byActivity {
+      guard let space = snapshot.item.space, spaceIDs.insert(space.id).inserted else { continue }
+      spaces.append(WidgetSpace(id: space.id, name: space.displayName))
     }
 
     return WidgetChatsSnapshot(
       chats: Array(chats),
-      unreadChatCount: visible.count(where: \.unread)
+      people: widgetPeople(
+        byActivity: byActivity,
+        ownBots: ownBots,
+        avatarPaths: avatarPaths,
+        currentUserID: currentUserID,
+        scheme: scheme
+      ),
+      spaces: spaces,
+      unreadChatCount: visible.count(where: \.unread),
+      newThreadLink: NewThreadLink().url(scheme: scheme)?.absoluteString
     )
+  }
+
+  private static func widgetChat(
+    from snapshot: HomeChatListItemSnapshot,
+    avatarPath: String?,
+    pinnedRank: Int?,
+    currentUserID: Int64?,
+    scheme: String
+  ) -> WidgetChat {
+    let item = snapshot.item
+    let kind: WidgetChat.Kind
+    let deepLink: InlineDeepLink?
+    switch snapshot.peerId {
+    case let .user(id):
+      kind = .user
+      deepLink = .user(id: id)
+    case let .thread(id):
+      kind = .thread
+      deepLink = .chat(id: snapshot.chatId ?? id)
+    }
+
+    // The list preview reads "Sender: text" in threads and "Draft: text" for drafts; the
+    // widget styles those parts itself.
+    var preview = snapshot.preview
+    var senderName: String?
+    let isDraft = preview.hasPrefix("Draft: ") && item.dialog.draftMessage != nil
+    if isDraft {
+      preview = String(preview.dropFirst("Draft: ".count))
+    } else if kind == .thread, let message = item.lastMessage {
+      if let sender = message.senderInfo?.user.shortDisplayName, preview.hasPrefix("\(sender): ") {
+        preview = String(preview.dropFirst(sender.count + 2))
+      }
+      let isOwn = message.message.out == true || (currentUserID != nil && message.message.fromId == currentUserID)
+      senderName = isOwn ? String(localized: "You") : message.senderInfo?.user.shortDisplayName
+    }
+
+    return WidgetChat(
+      id: snapshot.id,
+      chatID: snapshot.chatId,
+      kind: kind,
+      peerUserID: snapshot.peerId.asUserId(),
+      title: snapshot.title,
+      spaceID: item.space?.id,
+      spaceName: snapshot.spaceTitle,
+      parentTitle: snapshot.parentTitle,
+      preview: preview
+        .components(separatedBy: .newlines)
+        .joined(separator: " ")
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+      senderName: senderName,
+      isDraft: isDraft,
+      date: snapshot.sortDate == .distantPast ? nil : snapshot.sortDate,
+      lastMessageID: item.lastMessage?.message.messageId,
+      unreadCount: max(item.dialog.unreadCount ?? 0, 0),
+      isUnread: snapshot.unread,
+      isPinned: snapshot.pinned,
+      pinnedRank: pinnedRank,
+      isBot: item.user?.user.bot == true,
+      emoji: item.chat?.emoji,
+      initials: WidgetChat.initials(for: snapshot.title),
+      avatarPath: avatarPath,
+      deepLink: deepLink?.url(scheme: scheme)?.absoluteString
+    )
+  }
+
+  /// The user's own agents first, then the people (and others' bots) they messaged most recently.
+  private static func widgetPeople(
+    byActivity: [HomeChatListItemSnapshot],
+    ownBots: [User],
+    avatarPaths: [Int64: String],
+    currentUserID: Int64?,
+    scheme: String
+  ) -> [WidgetPerson] {
+    var people: [WidgetPerson] = []
+    var seen = Set<Int64>()
+    if let currentUserID { seen.insert(currentUserID) }
+
+    func append(_ user: User, isOwnBot: Bool) {
+      guard people.count < WidgetChatsSnapshot.maximumPeopleCount, seen.insert(user.id).inserted else { return }
+      let name = user.displayName
+      people.append(WidgetPerson(
+        userID: user.id,
+        name: name,
+        shortName: user.shortDisplayName,
+        initials: WidgetChat.initials(for: name),
+        avatarPath: avatarPaths[user.id],
+        isBot: user.bot,
+        isOwnBot: isOwnBot,
+        directMessageLink: InlineDeepLink.user(id: user.id).url(scheme: scheme)?.absoluteString,
+        newThreadLink: NewThreadLink(mentionUserID: user.id).url(scheme: scheme)?.absoluteString
+      ))
+    }
+
+    // Agents the user talks to most recently come first among their own.
+    let recency = Dictionary(
+      byActivity.enumerated().compactMap { index, snapshot in snapshot.peerId.asUserId().map { ($0, index) } },
+      uniquingKeysWith: { first, _ in first }
+    )
+    for bot in ownBots.sorted(by: { (recency[$0.id] ?? .max, $0.id) < (recency[$1.id] ?? .max, $1.id) }) {
+      append(bot, isOwnBot: true)
+    }
+    for snapshot in byActivity {
+      guard let user = snapshot.item.user?.user else { continue }
+      append(user, isOwnBot: false)
+    }
+    return people
+  }
+
+  private static func fetchOwnBots(currentUserID: Int64?) async throws -> [User] {
+    guard let currentUserID else { return [] }
+    return try await AppDatabase.shared.reader.read { db in
+      let botIDs = try BotOwner
+        .filter(Column("ownerUserId") == currentUserID)
+        .fetchAll(db)
+        .map(\.botUserId)
+      return try User.fetchAll(db, keys: botIDs)
+    }
   }
 
   private static func fetchShareExtensionData(
@@ -294,6 +432,15 @@ actor AppDataUpdater {
       return nil
     }
 
+    // File names carry the photo's identity, so an existing file already holds this avatar.
+    // Skips decoding and re-encoding every avatar on each refresh.
+    if let identity = existingIntentAvatarIdentity(for: user) {
+      let relativePath = "\(BridgeManager.shared.intentAvatarDirectoryName)/\(intentAvatarFileName(for: user, identity: identity.identity, filenameExtension: identity.filenameExtension))"
+      if FileManager.default.fileExists(atPath: containerURL.appendingPathComponent(relativePath).path) {
+        return relativePath
+      }
+    }
+
     guard let export = intentAvatarExport(for: user) else {
       return nil
     }
@@ -355,6 +502,15 @@ actor AppDataUpdater {
       identity: "fallback-\(intentAvatarFallbackIdentity(for: user))",
       filenameExtension: "png"
     )
+  }
+
+  /// The identity `intentAvatarExport` would name the file with, without decoding anything.
+  private static func existingIntentAvatarIdentity(for user: User) -> (identity: String, filenameExtension: String)? {
+    if let sourceURL = user.getLocalURL(), FileManager.default.fileExists(atPath: sourceURL.path) {
+      return (user.profileFileUniqueId ?? user.profileLocalPath ?? "profile", "jpg")
+    }
+    guard !hasConfiguredProfilePhoto(user) else { return nil }
+    return ("fallback-\(intentAvatarFallbackIdentity(for: user))", "png")
   }
 
   private static func hasConfiguredProfilePhoto(_ user: User) -> Bool {
@@ -456,6 +612,23 @@ extension UIApplicationDelegate {
       }
     }
 
+    // While the app is open, chat list changes reach the widgets within a few seconds, so
+    // leaving the app never shows an older list than the one on screen.
+    NotificationCenter.default.addObserver(
+      forName: UIApplication.didBecomeActiveNotification,
+      object: nil,
+      queue: .main
+    ) { _ in
+      MainActor.assumeIsolated { WidgetForegroundRefresh.shared.start() }
+    }
+    NotificationCenter.default.addObserver(
+      forName: UIApplication.willResignActiveNotification,
+      object: nil,
+      queue: .main
+    ) { _ in
+      MainActor.assumeIsolated { WidgetForegroundRefresh.shared.stop() }
+    }
+
     NotificationCenter.default.addObserver(
       forName: UIApplication.didEnterBackgroundNotification,
       object: nil,
@@ -465,6 +638,28 @@ extension UIApplicationDelegate {
         SharedDataBackgroundRefresh(application: UIApplication.shared).start()
       }
     }
+  }
+}
+
+/// Refreshes the shared snapshot after chat list changes while the app is active.
+@MainActor
+private final class WidgetForegroundRefresh {
+  static let shared = WidgetForegroundRefresh()
+
+  private var cancellable: AnyCancellable?
+
+  func start() {
+    guard cancellable == nil, AppDatabase.shared.isPersistent else { return }
+    cancellable = AppDatabase.shared.homeChatListItemSnapshotsPublisher()
+      .dropFirst()
+      .debounce(for: .seconds(3), scheduler: DispatchQueue.main)
+      .sink { _ in
+        Task { await AppDataUpdater.shared.updateSharedData() }
+      }
+  }
+
+  func stop() {
+    cancellable = nil
   }
 }
 

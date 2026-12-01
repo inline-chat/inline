@@ -24,6 +24,8 @@
 		B1D6E7000000000100000011 /* InlineSharedSnapshot in Frameworks */ = {isa = PBXBuildFile; productRef = B1D6E7000000000100000010 /* InlineSharedSnapshot */; };
 		B1D6E7000000000100000013 /* InlineSharedSnapshot in Frameworks */ = {isa = PBXBuildFile; productRef = B1D6E7000000000100000012 /* InlineSharedSnapshot */; };
 		B1D6E7000000000100000015 /* InlineSharedSnapshot in Frameworks */ = {isa = PBXBuildFile; productRef = B1D6E7000000000100000014 /* InlineSharedSnapshot */; };
+		B1D6E7000000000100000017 /* InlineWidgetUI in Frameworks */ = {isa = PBXBuildFile; productRef = B1D6E7000000000100000016 /* InlineWidgetUI */; };
+		B1D6E7000000000100000019 /* InlineSharedSnapshot in Frameworks */ = {isa = PBXBuildFile; productRef = B1D6E7000000000100000018 /* InlineSharedSnapshot */; };
 		F0C05E000000000100000008 /* InlineFocusExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F0C05E000000000100000002 /* InlineFocusExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		F0C05E000000000100000009 /* InlineKit in Frameworks */ = {isa = PBXBuildFile; productRef = F0C05E00000000010000000A /* InlineKit */; };
 		A55C00012FA0003000000001 /* InlineMacScripting in Frameworks */ = {isa = PBXBuildFile; productRef = A55C00022FA0003000000001 /* InlineMacScripting */; };
@@ -320,6 +322,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B1D6E7000000000100000011 /* InlineSharedSnapshot in Frameworks */,
+				B1D6E7000000000100000017 /* InlineWidgetUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -434,6 +437,7 @@
 			files = (
 				E12407240000000100000005 /* InlineIntents in Frameworks */,
 				E12407240000000100000007 /* InlineNotificationFence in Frameworks */,
+				B1D6E7000000000100000019 /* InlineSharedSnapshot in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -528,6 +532,7 @@
 			name = InlineWidgetExtension;
 			packageProductDependencies = (
 				B1D6E7000000000100000010 /* InlineSharedSnapshot */,
+				B1D6E7000000000100000016 /* InlineWidgetUI */,
 			);
 			productName = InlineWidgetExtension;
 			productReference = B1D6E7000000000100000002 /* InlineWidgetExtension.appex */;
@@ -736,6 +741,7 @@
 			packageProductDependencies = (
 				E12407240000000100000004 /* InlineIntents */,
 				E12407240000000100000006 /* InlineNotificationFence */,
+				B1D6E7000000000100000018 /* InlineSharedSnapshot */,
 			);
 			productName = InlineNotificationExtension;
 			productReference = CD3AF2F92EE731EB001DA73E /* InlineNotificationExtension.appex */;
@@ -2575,6 +2581,14 @@
 			productName = InlineSharedSnapshot;
 		};
 		B1D6E7000000000100000014 /* InlineSharedSnapshot */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = InlineSharedSnapshot;
+		};
+		B1D6E7000000000100000016 /* InlineWidgetUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = InlineWidgetUI;
+		};
+		B1D6E7000000000100000018 /* InlineSharedSnapshot */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = InlineSharedSnapshot;
 		};

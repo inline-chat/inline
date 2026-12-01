@@ -4,6 +4,8 @@ import WidgetKit
 @main
 struct InlineWidgetBundle: WidgetBundle {
   var body: some Widget {
-    ChatsWidget()
+    InboxWidget()
+    PeopleWidget()
+    ChatWidget()
   }
 }

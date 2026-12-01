@@ -27,11 +27,17 @@ struct NewThreadComposer: View {
   @EnvironmentObject private var compactSpaceList: CompactSpaceList
   @State private var textController = NewThreadTextController()
 
-  init(initialSpaceID: Int64?, style: Style = .card, onCreated: @escaping (InlineKit.Peer) -> Void) {
+  init(
+    initialSpaceID: Int64?,
+    initialMentionUserID: Int64? = nil,
+    style: Style = .card,
+    onCreated: @escaping (InlineKit.Peer) -> Void
+  ) {
     self.style = style
     self.onCreated = onCreated
     _model = StateObject(wrappedValue: NewThreadComposeModel(
       initialSpaceID: initialSpaceID,
+      initialMentionUserID: initialMentionUserID,
       realtimeV2: Api.realtime,
       currentUserID: Auth.shared.getCurrentUserId()
     ))
@@ -457,12 +463,13 @@ struct NewThreadComposer: View {
 @available(iOS 26.0, *)
 struct NewThreadComposerSheet: View {
   let initialSpaceID: Int64?
+  var initialMentionUserID: Int64?
   let onCreated: (InlineKit.Peer) -> Void
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
     NavigationStack {
-      NewThreadComposer(initialSpaceID: initialSpaceID, style: .sheet) { peer in
+      NewThreadComposer(initialSpaceID: initialSpaceID, initialMentionUserID: initialMentionUserID, style: .sheet) { peer in
         dismiss()
         onCreated(peer)
       }
@@ -485,4 +492,5 @@ struct NewThreadComposerSheet: View {
 struct NewThreadSheetRequest: Identifiable {
   let id = UUID()
   let spaceID: Int64?
+  var mentionUserID: Int64?
 }

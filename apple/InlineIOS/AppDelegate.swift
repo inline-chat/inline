@@ -4,6 +4,7 @@ import Foundation
 import InlineConfig
 import InlineKit
 import InlineNotificationFence
+import InlineSharedSnapshot
 import Logger
 import Security
 import Sentry
@@ -90,6 +91,11 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
 
   @MainActor
   func handleDeepLink(_ url: URL, router: Router) -> Bool {
+    if let link = NewThreadLink(url: url) {
+      cancelPendingChatLink()
+      NewThreadLinkRouter.shared.pending = link
+      return true
+    }
     guard let deepLink = InlineDeepLink(url: url) ?? InlineDeepLink(universalLink: url) else { return false }
     cancelPendingChatLink()
 
@@ -351,8 +357,15 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
       completionHandler(.noData)
       return
     }
+    let readOps = NotificationSyncOps(syncPushUserInfo: userInfo)
     Task {
       let didRemoveAny = await NotificationSyncCleaner.applySyncPush(userInfo, account: account)
+      // The widgets follow reads from other devices while the app stays suspended.
+      if let readOps, !readOps.reads.isEmpty,
+         (try? BridgeManager.shared.store?.update(WidgetChatsSnapshot.self, { $0.applyReads(readOps) })) == true
+      {
+        WidgetSnapshotReloads.reloadAll()
+      }
       completionHandler(didRemoveAny ? .newData : .noData)
     }
   }

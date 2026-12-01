@@ -174,11 +174,23 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
       await syncOps.removeCovered(recipientUserID: recipientUserID)
     }
 
-    // Artwork jobs publish their completed fallback independently; all three share the deadline.
+    let widgetMessage = WidgetNotificationPatch.incomingMessage(content: content)
+    let widgetSyncOps = hydration.syncOps
+    @Sendable func updateWidgets() async {
+      guard !Task.isCancelled, isAccountCurrent() else { return }
+      let syncOps = widgetSyncOps
+      let message = widgetMessage
+      await Task.detached(priority: .utility) {
+        WidgetNotificationPatch.apply(message: message, syncOps: syncOps)
+      }.value
+    }
+
+    // Artwork jobs publish their completed fallback independently; all four share the deadline.
     async let avatar: Void = enrichAvatar()
     async let photo: Void = enrichPhoto()
     async let cleanup: Void = applySyncOps()
-    _ = await (avatar, photo, cleanup)
+    async let widgets: Void = updateWidgets()
+    _ = await (avatar, photo, cleanup, widgets)
     delivery.finish(with: bestContent)
   }
 

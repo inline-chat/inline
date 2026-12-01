@@ -224,7 +224,7 @@ private struct ExperimentalAuthedRootView: View {
       .environment(homeActions)
       .sheet(item: $newThreadSheet) { request in
         if #available(iOS 26.0, *) {
-          NewThreadComposerSheet(initialSpaceID: request.spaceID) { peer in
+          NewThreadComposerSheet(initialSpaceID: request.spaceID, initialMentionUserID: request.mentionUserID) { peer in
             openHomeDestination(.chat(peer: peer))
           }
           // Sheets do not reliably inherit environment objects installed beside them.
@@ -232,6 +232,10 @@ private struct ExperimentalAuthedRootView: View {
           .environment(\.auth, auth)
           .environment(\.realtimeV2, realtimeV2)
         }
+      }
+      .onReceive(NewThreadLinkRouter.shared.$pending.compactMap(\.self)) { link in
+        NewThreadLinkRouter.shared.pending = nil
+        openNewThreadLink(link)
       }
       .onReceive(NotificationCenter.default.publisher(for: .localDataCleared)) { _ in
         let previousBootstrap = invalidateHomeBootstrap(resetProgress: true)
@@ -1006,6 +1010,18 @@ private struct ExperimentalAuthedRootView: View {
       newThreadSheet = NewThreadSheetRequest(spaceID: spaceId)
     } else {
       createThreadInstantly(spaceId: spaceId)
+    }
+  }
+
+  /// From a widget: the composer with that person mentioned. Without the composer (before
+  /// iOS 26), a person opens their direct message instead.
+  private func openNewThreadLink(_ link: NewThreadLink) {
+    if #available(iOS 26.0, *) {
+      newThreadSheet = NewThreadSheetRequest(spaceID: link.spaceID, mentionUserID: link.mentionUserID)
+    } else if let userID = link.mentionUserID {
+      openHomeDestination(.chat(peer: .user(id: userID)))
+    } else {
+      createThreadInstantly(spaceId: link.spaceID)
     }
   }
 

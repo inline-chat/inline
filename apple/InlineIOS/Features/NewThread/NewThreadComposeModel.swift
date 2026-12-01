@@ -79,6 +79,7 @@ final class NewThreadComposeModel: ObservableObject {
 
   init(
     initialSpaceID: Int64?,
+    initialMentionUserID: Int64? = nil,
     database: AppDatabase = .shared,
     realtimeV2: RealtimeV2,
     currentUserID: Int64?,
@@ -99,6 +100,7 @@ final class NewThreadComposeModel: ObservableObject {
       }
       .store(in: &cancellables)
     restoreDraft()
+    if let initialMentionUserID { prefillMention(userID: initialMentionUserID) }
   }
 
   deinit {
@@ -633,6 +635,49 @@ final class NewThreadComposeModel: ObservableObject {
     attributedText = text
     restoredDraft = text
     updateMentions(in: text)
+  }
+
+  /// Starts the text with `@Name` for someone picked outside the composer (the New Thread
+  /// widget), ahead of any saved draft. With an agent, that makes the thread theirs.
+  private func prefillMention(userID: Int64) {
+    guard userID != currentUserID, !mentionedUserIDs.contains(userID),
+          let user = try? database.reader.read({ db in try InlineKit.User.fetchOne(db, id: userID) })
+    else { return }
+    let mention = Self.mentionText(for: user)
+    var entity = MessageEntity()
+    entity.type = .mention
+    entity.offset = 0
+    entity.length = Int64(mention.utf16.count)
+    entity.mention = MessageEntity.MessageEntityMention.with { $0.userID = userID }
+    var entities = MessageEntities()
+    entities.entities = [entity]
+    let configuration = ProcessEntities.Configuration(
+      font: NewThreadTextView.font,
+      primaryColor: .label,
+      linkColor: ThemeManager.shared.selected.accent,
+      convertMentionsToLink: false,
+      renderPhoneNumbers: false
+    )
+    let text = NSMutableAttributedString(
+      attributedString: ProcessEntities.toAttributedString(text: mention + " ", entities: entities, configuration: configuration)
+    )
+    text.append(attributedText)
+    attributedText = text
+    restoredDraft = text
+    updateMentions(in: text)
+    saveDraft()
+  }
+
+  /// `@Atlas` for a bot, `@Alex` for a person, as picking them from suggestions writes it.
+  static func mentionText(for user: InlineKit.User) -> String {
+    if user.bot == true,
+       let name = user.firstName?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !name.isEmpty
+    {
+      return "@\(name)"
+    }
+    let displayName = user.displayName
+    return "@\(displayName.split(separator: " ").first.map(String.init) ?? displayName)"
   }
 
   private func saveDraft() {
