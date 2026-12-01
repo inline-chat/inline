@@ -1,0 +1,28 @@
+[package]
+name = "inline-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Sans-IO Inline client core: update sync, bucket recovery, and the store contract."
+readme = "README.md"
+keywords = ["inline", "chat", "sync", "sans-io"]
+categories = ["api-bindings"]
+documentation = "https://docs.rs/inline-core"
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+# In-process bucket server, store, and deterministic driver for tests.
+testing = []
+
+[dependencies]
+inline-protocol = { version = "0.7.26", path = "../protocol" }
+inline-session = { version = "0.7.26", path = "../session" }
+
+[dev-dependencies]
+inline-core = { path = ".", features = ["testing"] }

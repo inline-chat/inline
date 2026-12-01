@@ -2087,6 +2087,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "inline-core"
+version = "0.7.26"
+dependencies = [
+ "inline-core",
+ "inline-protocol",
+ "inline-session",
+]
+
+[[package]]
 name = "inline-dots"
 version = "0.7.26"
 dependencies = [

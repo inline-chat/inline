@@ -8,6 +8,7 @@ members = [
   "crates/agent-driver-opencode",
   "crates/client",
   "crates/computer-use",
+  "crates/core",
   "crates/dots",
   "crates/muse",
   "crates/protocol",
