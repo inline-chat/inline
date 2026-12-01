@@ -2929,17 +2929,16 @@ class GlassComposeAppKit: NSView {
     {
       landsWithArrival = messageList.prepareOutgoingArrival(
         text: text, ghost: textEditor.textSnapshot(at: text.frame), over: self,
-        land: { [weak self] in self?.updateHeight(animate: true, motion: .send) }
+        land: { [weak self] in
+          self?.updateHeight(animate: true, motion: .send)
+          self?.textEditor.releaseAfterSend()
+        }
       )
     }
 
-    // Clear immediately (the placeholder comes back once the sent text has left)
-    if landsWithArrival {
-      textEditor.nextPlaceholderDelay = Double(SendMotion.duration) * 0.75
-      textEditor.hideCaret(for: Double(SendMotion.duration) * 0.75)
-    }
+    // Clear immediately; the caret and the placeholder come back as the sent text starts leaving.
+    if landsWithArrival { textEditor.holdForSend() }
     clear(animateHeight: animatesEditHeightChanges, updatesHeight: !landsWithArrival)
-    textEditor.nextPlaceholderDelay = 0
 
     // Cancel typing
     Task {

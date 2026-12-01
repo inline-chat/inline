@@ -1080,7 +1080,10 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       passage: { [weak self] id, offset, from, to in self?.passageOffset(id, offset, from: from, to: to) ?? offset },
       removalFocus: { _, view in
         CGPoint(x: view.bounds.midX, y: view.bounds.midY)
-      }
+      },
+      // The DM peer's notice stays under the newest message: a message arriving above it arrives at the newest end
+      // (without this a send above the notice never took its start, and its text's picture stayed in the composer).
+      trailing: { $0 == .statusNotice }
     ))
     // The day of the topmost message floats under the toolbar while the list moves (Telegram macOS): the day row's own
     // pill, taken over where it reaches the top and pushed off by the next day's; the row hides meanwhile.
@@ -1875,15 +1878,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     guard let pending = outgoingArrival else { return }
     outgoingArrival = nil
     if let ghost = pending.ghost {
-      let clip = ghost.superview
-      if animated {
-        NSAnimationContext.runAnimationGroup { context in
-          context.duration = 0.15
-          ghost.animator().alphaValue = 0
-        } completionHandler: { clip?.removeFromSuperview() }
-      } else {
-        clip?.removeFromSuperview()
-      }
+      if animated { Self.fadeOut(ghost) } else { ghost.superview?.removeFromSuperview() }
     }
     pending.land()
   }
@@ -1904,11 +1899,19 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     composerFollowEnd?.cancel()
     composerFollowEnd = nil
     let fadesGhost = renderStyle == .bubble
+    // The picture never outlives the send: if the list does not take the start in this change (the message did not
+    // arrive at the newest end), it fades where it is.
+    if let ghost = pending.ghost {
+      DispatchQueue.main.async { [weak ghost] in
+        guard let ghost, !ghost.departed, ghost.superview != nil else { return }
+        Self.fadeOut(ghost)
+      }
+    }
     return { [weak self] id, row, frame in
       guard let self, case .message = id, let found = message(for: id), found.message.message.out == true,
             let start = sendArrivalStart(row: row, frame: frame, text: pending.text)
       else {
-        pending.ghost?.superview?.removeFromSuperview()
+        pending.ghost.map(Self.fadeOut)
         return nil
       }
       if let ghost = pending.ghost {
@@ -1916,6 +1919,15 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       }
       return start
     }
+  }
+
+  /// A sent text's picture that does not leave with its row fades where it is, and goes with its clip.
+  private static func fadeOut(_ ghost: SendGhostView) {
+    let clip = ghost.superview
+    NSAnimationContext.runAnimationGroup { context in
+      context.duration = 0.15
+      ghost.animator().alphaValue = 0
+    } completionHandler: { clip?.removeFromSuperview() }
   }
 
   /// The picture of the sent text leaves with its row, on the row's track, clipped to the composer: inside it the
@@ -1928,6 +1940,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       ghost.superview?.removeFromSuperview()
       return
     }
+    ghost.departed = true
     // The row moves from `offset` to its place; the picture from where it is to the same place.
     let down: CGFloat = host.isFlipped ? offset.height : -offset.height
     ghost.setFrameOrigin(NSPoint(x: ghost.frame.minX - offset.width, y: ghost.frame.minY - down))
@@ -1989,6 +2002,9 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
 
   /// A picture of the text a send left the composer with, standing in for it until the message shows.
   final class SendGhostView: NSView {
+    /// Leaving with its row (`send`).
+    var departed = false
+
     init(frame: NSRect, image: NSImage) {
       super.init(frame: frame)
       wantsLayer = true
@@ -3202,6 +3218,8 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
   func journeyToLatest() { scrollToLatest() }
   /// The loaded message ids, oldest first (journeys).
   var journeyMessageIds: [Int64] { messages.map(\.message.messageId).filter { $0 > 0 } }
+  /// Shows (or hides) the DM notice under the newest message, as the peer's silencing does (journeys).
+  func journeySetStatusNotice(_ text: String?) { setStatusNotice(text) }
   #endif
 
   /// The day's row (or its first message's, when the window starts there) at the top of the usable area.
