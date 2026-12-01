@@ -66,8 +66,17 @@ A ready `MediaResource` carries `blob`: a handle to bytes the core keeps (an OPF
 | --- | --- |
 | `core`, `me`, `sidebar`, `chatWindow`, `chat`, `user`, `draft`, `newMessages`, `chatParticipants`, `spaceMembers`, `userGroups`, `spaces`, `userSettings`, `dialogFolders`, `media`, `composeActions`, `searchMessages`, `findInChat`, `countMessages`, `chatMedia`, `searchServerMessages`, `searchUsers` | materialized |
 | any other query kind | stays an empty list with no resource |
-| `sendText`, `markRead`, `saveDraft`, `setDialogOpen`, `editText`, `deleteMessages`, `react`, `retrySync`, `invokeAction`, `submitForm`, `updateUserSettings`, `setDialogNotifications`, `setDialogFollow`, `setDialogPinned`, `setDialogArchived`, `markUnread`, `readAll`, `attachFile`, `discardAttachment`, `sendMedia`, `retrySend`, `mediaHints`, `composeAction`, `addChatParticipants`, `removeChatParticipant` | implemented |
+| `sendText`, `markRead`, `saveDraft`, `setDialogOpen`, `editText`, `deleteMessages`, `react`, `retrySync`, `invokeAction`, `submitForm`, `updateUserSettings`, `setDialogNotifications`, `setDialogFollow`, `setDialogPinned`, `setDialogArchived`, `setDialogTranslation`, `markUnread`, `readAll`, `attachFile`, `discardAttachment`, `sendMedia`, `retrySend`, `mediaHints`, `composeAction`, `addChatParticipants`, `removeChatParticipant` | implemented |
+| account actions, online and not replayed (`client/src/host/account-actions.ts`): `createThread`, `openDirectChat`, `createReplyThread`, `updateProfile`, `setProfilePhoto`, `listSessions`, `botCommands`, `revokeSession`, `createSpace`, `joinSpaceByInvite`, `joinPublicSpace`, `spaceInviteLink`, `inviteToSpace`, `leaveSpace`, `updateChatInfo`, `deleteChat`, `clearChatHistory`, `forwardMessages`, `pinMessage`, `unreadActivity`, `translateMessages`, `readActivity`, `setMemberRole`, `removeMember`, `setChatVisibility`, `moveThread`, `deleteSpace`, `createUserGroup`, `updateUserGroup`, `deleteUserGroup`, `listBots`, `createBot`, `revealBotToken`, `rotateBotToken`, `deleteBot`, `updateBot` | implemented |
 | any other kind | rejected with reason `unsupported` |
+
+## Changes on 30 November and 1 December (all additive and optional)
+
+UI-to-core only; every one uses an RPC or field the server already has.
+
+- Intents: the account actions in the table above from `unreadActivity` on, plus `setDialogTranslation` (durable).
+- Fields: `sendText.silent`, `sendMedia.silent`, `sendMedia.groupedId`, `attachFile.waveform`, `attachFile.thumbnail` (a video's poster, uploaded as its thumbnail), `readAll.keepActivity`; `UserRow.timeZone`, `ChatRow.number`, `DialogRow.translationEnabled`, `AttachmentInfo.waveform`, settings `privacy.appearInGlobalSearch` and `privacy.transcribeVoiceMessages`.
+- Results: `IntentResult.commands`, `messageIds`, `bots`, `token`, `translations`; types `BotSummary`, `MessageTranslation`.
 
 ## Changes on 17 November (contract-2, all additive and optional)
 
