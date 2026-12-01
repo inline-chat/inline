@@ -135,6 +135,8 @@ export class MenuController {
   readonly #highlighted: Signal<string | null> = signal<string | null>(null)
   readonly #openSubmenu: Signal<string | null> = signal<string | null>(null)
   readonly #entries: ReadSignal<readonly MenuEntry[]>
+  /** Bumped at each open so the entries are read again. */
+  readonly #generation = signal(0)
   readonly #typeahead: Typeahead
   readonly #submenuTimer: Timer
   readonly #intent: HoverIntent
@@ -165,7 +167,12 @@ export class MenuController {
     this.id = createId("menu")
     this.triggerId = `${this.id}-trigger`
     this.#clock = options.clock ?? systemClock
-    this.#entries = computed(() => resolveEntries(this.#options.items))
+    // Entries are read again at each open: `items()` may depend on plain state (the row a
+    // context menu was opened on), not only on signals it reads.
+    this.#entries = computed(() => {
+      this.#generation.get()
+      return resolveEntries(this.#options.items)
+    })
     this.entries = this.#entries
     this.#typeahead = new Typeahead({ clock: this.#clock })
     this.#submenuTimer = new Timer(this.#clock)
@@ -256,6 +263,7 @@ export class MenuController {
     }
     // Showing, placing and focusing happen in the content part's effect.
     batch(() => {
+      this.#generation.set(this.#generation.peek() + 1)
       this.#isOpen.set(true)
       const highlight = options.highlight ?? "none"
       this.#highlighted.set(

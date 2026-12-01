@@ -479,3 +479,19 @@ describe("focus restore", () => {
     expect(document.activeElement).toBe(elsewhere)
   })
 })
+
+describe("MenuController entries", () => {
+  test("reads items again at each open, so a menu built from plain state (the row it opened on) is current", () => {
+    let target = "a"
+    const menu = new MenuController({
+      items: () => [{ type: "item", id: `remove-${target}`, label: `Remove ${target}` }],
+      clock: createManualClock(),
+    })
+    menu.open()
+    expect(menu.entries.peek().map((entry) => entry.id)).toEqual(["remove-a"])
+    menu.close()
+    target = "b"
+    menu.open()
+    expect(menu.entries.peek().map((entry) => entry.id)).toEqual(["remove-b"])
+  })
+})
