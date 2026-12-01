@@ -40,7 +40,7 @@ From `web/lab-perf.html` (the real app in a production build, driven through scr
 | Scroll and history paging | 13 ms frames, none over 32 ms | 32 ms | pass |
 | JS heap after the journeys | 49 MB | 250 MB after a day | pass (minutes of use) |
 | DOM size, worst | about 2,000 elements | about 15,000 nodes | pass |
-| Initial UI JavaScript | 245.8 kB signed in, 154.7 kB signed out (canonical method below; 259.5 kB signed in before the bundle pass) | 235 kB on React, 160 kB signed out | signed in over by 10.8 kB; measured cuts that reach 230 kB are listed in the app README |
+| Initial UI JavaScript | 267.2 kB signed in, 160.0 kB signed out on 1 December 2026 after the parity work of 30 November (245.8 kB signed in before it; canonical method below). React DOM alone is 58.4 kB of it | 235 kB on React, 160 kB signed out | signed in over by 32 kB; the remaining cuts are small (chat toolbar menus, translation and thread-link sources on first use); the structural one is the view framework |
 
 Anchor drift, measured by `web/lab-timeline.html`: 21 of 21 operations pass; at most 0.91 px in one operation; under 0.5 px accumulated over 100 prepends or resizes.
 
