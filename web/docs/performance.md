@@ -21,7 +21,7 @@ Reference machines: an M-series MacBook, and Chromium with 4x CPU throttling as 
 | Scroll and history paging | No frame over 32 ms; no visible anchor drift on prepend, resize and media load: under 1 px, and none that accumulates over repeated operations |
 | Leader tab handoff | 1 s, with no lost or duplicated send |
 | Memory | JS heap under 250 MB after a working day; DOM under about 15,000 nodes |
-| Initial UI JavaScript (signed in, `bun run size`) | 200 kB gzip on the target view framework; 235 kB while views are React, of which React and ReactDOM are about 67 kB. Signed out: 160 kB. The worker and WASM load in parallel and are not counted |
+| Initial UI JavaScript (signed in, `bun run size`) | 200 kB gzip. Signed out: 160 kB. The worker and WASM load in parallel and are not counted |
 
 ## First measurements
 
@@ -40,11 +40,11 @@ From `web/lab-perf.html` (the real app in a production build, driven through scr
 | Scroll and history paging | 13 ms frames, none over 32 ms | 32 ms | pass |
 | JS heap after the journeys | 49 MB | 250 MB after a day | pass (minutes of use) |
 | DOM size, worst | about 2,000 elements | about 15,000 nodes | pass |
-| Initial UI JavaScript | 267.2 kB signed in, 160.0 kB signed out on 1 December 2026 after the parity work of 30 November (245.8 kB signed in before it; canonical method below). React DOM alone is 58.4 kB of it | 235 kB on React, 160 kB signed out | signed in over by 32 kB; the remaining cuts are small (chat toolbar menus, translation and thread-link sources on first use); the structural one is the view framework |
+| Initial UI JavaScript | 206.9 kB signed in, 110.5 kB signed out on 1 December 2026 after the port to Solid 2 (267.2 and 160.0 kB on React the same day; canonical method below) | 200 kB, 160 kB signed out | signed in over by 7 kB; the remaining cuts are small (chat toolbar menus, translation and thread-link sources on first use) |
 
-Anchor drift, measured by `web/lab-timeline.html`: 21 of 21 operations pass; at most 0.91 px in one operation; under 0.5 px accumulated over 100 prepends or resizes.
+Anchor drift, measured by `web/lab-timeline.html` (`bun run lab timeline`): 25 of 25 operations pass at device pixel ratios 1, 1.5 and 2; at most 0.91 px in one operation; under 0.5 px accumulated over 100 prepends or resizes.
 
-On the bundle: React and ReactDOM are about 67 kB of the signed-in set (measured by building with them stubbed out: 245.0 kB to 180.8 kB, plus React itself). The rest is what the first frame uses: session models and the workspace, the UI kit, timeline, sidebar, composer, message row, link, store. Earlier figures (206, 247, 258 kB) were taken three different ways; the numbers above and from now on use the one method below.
+On the bundle: React and ReactDOM were about 67 kB of the signed-in set; Solid 2 and its web renderer replace them for about a third of that (22.7 against 73.9 kB on the same benchmark page). The rest is what the first frame uses: session models and the workspace, the UI kit, timeline, sidebar, composer, message row, link, store. Earlier figures (206, 247, 258 kB) were taken three different ways; the numbers above and from now on use the one method below.
 
 ## Standing rules
 

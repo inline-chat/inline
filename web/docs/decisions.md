@@ -48,13 +48,12 @@ Facts about libraries and browsers here were checked in November 2026. Re-check 
 
 | Decision | Status | Why | What would change it |
 | --- | --- | --- | --- |
-| Solid 2 is the target view framework; React is interim | Fixed | Owner's preference. Solid 2 had no stable release when this was written (`latest` was 1.9; 2.0 was a release candidate) | |
-| In React views: no effects, no Suspense, no heavy context or component state | Fixed | Owner's rule. Keeps the React layer thin and the port cheap | |
-| No React-bound router, data or state library | Fixed | Same reason | |
+| Views are Solid 2 | Fixed | Owner's preference, then measured (December 2026): zero component runs on updates in deep trees where React with the compiler re-ran 312 components; mistakes are caught by lint or types; deterministic tests with `flush()` | |
+| In views: no effects, no Suspense-style loading, no heavy context or component state | Fixed | Owner's rule. Keeps the view layer thin | |
+| No framework-bound router, data or state library | Fixed | Same reason | |
 | The stricter habits in `views.md` (portable JSX, per-region mounts) | Default | A direction, not a rule | |
-| React Compiler on | Default | Removes hand-written memoization | Build instability; turn it off rather than work around it |
 | StyleX for styling | Fixed | Owner's choice; compiles to static CSS, works under the content policy, ports to Solid | |
-| Signals through our own API, first implemented on `alien-signals` | Default | Small, fast, stable release. Solid's own reactive core is published separately and is the natural base once Solid 2 is stable | Contract tests exposing a problem, or the move to Solid |
+| Signals through our own API, implemented on `alien-signals`; Solid views track them through a per-signal mirror | Default | Small, fast, synchronous: the sync lane needs read-your-writes inside a batch, which Solid's deferred writes do not give (about 120 tests failed on `@solidjs/signals`) | Contract tests exposing a problem |
 | Top layer, `<dialog>` and the Popover API for layering; our own positioning function | Default | CSS anchor positioning is newer than the browser floor | Raising the floor |
 | A bounded window of real rows for long lists; no virtualizer library | Default | Selection, find in page and variable heights work natively; one scroll owner | Measured failure to meet the scroll budget |
 | One `contenteditable` composer with a model; no editor library | Default | We own input behavior; EditContext is not available in every engine | |
@@ -77,7 +76,7 @@ Every runtime dependency of the app is listed here with its reason. Add a row be
 
 | Package | Used by | Reason | Size (gzip) |
 | --- | --- | --- | --- |
-| `react`, `react-dom` | views | Interim view framework | in the 69 KB shell |
+| `solid-js`, `@solidjs/web` | views | View framework | about 23 KB in the shell (React and ReactDOM were 74 KB on the same benchmark page) |
 | `@stylexjs/stylex` | views | Styling runtime (small; most work is at build time) | in the shell |
 | `@sqlite.org/sqlite-wasm` (3.54.1 or later: it needs `preserveOnInitFailure`) | core | Storage | about 400 KB WASM, loaded in the worker |
 | `@protobuf-ts/runtime` | core, through `@inline-chat/protocol` | Wire format | worker only |
@@ -95,6 +94,7 @@ These are waiting on the project owner and are tracked outside this repository: 
 
 Newest first. One line each: date, what changed, why.
 
+- 2026-12-01: Views ported from React 19 to Solid 2.0.4. `@inline/reactive` stays on `alien-signals`; views read `signal.get()` directly. The React Compiler, `useSignal` and `memo` are gone. Owner's decision after the measurements in `views.md` and `reactivity.md`.
 - 2026-11-17: Initial JavaScript budget reworded after the first canonical measurement (`bun run size`): 200 kB gzip on the target view framework, 235 kB while views are React (React and ReactDOM are about 67 kB of it), 160 kB signed out. The earlier single figure of 200 could not be met on React without deferring code the first frame needs. Measured 245.8 kB signed in on that day.
 - 2026-11-17: Sign-out erases first. The core marks the account's storage, erases it and only then reports `signedOut`; the server logout is sent and never waited for; the page keeps the connection open until that report (bounded); an interrupted erase is finished before that storage is opened again; a sweep at boot removes storage no signed-in account owns.
 - 2026-11-17: A V3 revocation that arrives as a plain WebSocket close no longer erases local data on the web (the frame is outside V3's cryptography). Stricter than the Apple client; an authenticated revocation notice is a wire decision for the owner.

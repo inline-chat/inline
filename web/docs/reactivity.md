@@ -13,9 +13,9 @@ The `reactive` package decides what re-renders and when. Read this before writin
 
 `signal`, `computed`, `effect`, `batch`, `untracked`, exported from `reactive` under our own names. Callers never import the underlying library.
 
-The first implementation wraps `alien-signals`. Its own exports differ from ours (it has `startBatch` and `endBatch` rather than `batch`, and no `untracked`), which is one reason for the wrapper. A contract test suite pins the behavior we rely on: glitch-free reads, lazy computeds, batching, disposal. Because the API and the tests are ours, the implementation can be swapped. Solid 2's reactive core is published on its own as `@solidjs/signals`; when the app moves to Solid, `reactive` can be pointed at it so there is one reactive graph instead of two.
+The first implementation wraps `alien-signals`. Its own exports differ from ours (it has `startBatch` and `endBatch` rather than `batch`, and no `untracked`), which is one reason for the wrapper. A contract test suite pins the behavior we rely on: glitch-free reads, lazy computeds, batching, disposal. Because the API and the tests are ours, the implementation can be swapped.
 
-One difference to plan for: Solid 2 batches writes until the next microtask, and a read does not see the new value until then unless `flush()` is called. Our sync lane promises that a local echo is readable and painted in the same task. The contract tests state that promise, so a future implementation has to meet it (by flushing) rather than change it.
+It stays on `alien-signals` with Solid 2 views. Pointing `reactive` at Solid's own core (`@solidjs/signals`) was measured on 1 December 2026 and rejected: Solid defers writes until the next microtask or `flush()`, and a pending write is invisible even through `latest()`, so about 120 tests that read their own writes inside a batch failed; flushing every write instead broke "observers never see half a patch". Our sync lane promises that a local echo is readable in the same task, and the contract tests keep that promise.
 
 ## View store
 
@@ -46,15 +46,16 @@ Derived state lives in view models as computeds, not in views: timeline items (s
 
 ## Bindings
 
-The binding entry is the only framework-specific part of `reactive`.
+The binding entry (`@inline/reactive/solid`) is the only framework-specific part of `reactive`.
 
-- `useSignal(signal)` reads a signal and re-renders the component when it changes.
-- `useModel(factory)` creates a view model or controller for the component's lifetime and disposes it on unmount.
-- `useElement(controller)` hands a DOM element to a controller and tells it when the element goes away.
+- **Reading.** A view reads `signal.get()` in JSX, or in a function or memo called from JSX. That expression re-runs when the signal changes; the component does not. Importing the entry installs this: a `get()` made inside a Solid computation, outside our own effects and computeds, subscribes the computation through one Solid signal per source (a mirror), released a microtask after its last reader is cleaned up. A view that reads a computed is subscribed to the computed, not to what the computed reads. `untracked` and `peek` subscribe nobody.
+- `createModel(factory)` creates a view model or controller for the component's lifetime and disposes it, with the effects it created, when the component goes. The factory runs once.
+- `createDerivedModel(factory)` does the same, but rebuilds the model when a prop the factory read changes (the old one is disposed). It returns an accessor.
+- `attach(controller)` is a ref: `<div ref={attach(controller.scroller)} />`. It hands the element over once it is in the document and lets go when its owner is disposed.
 
-In React these sit on `useSyncExternalStore`, ref callbacks and effects. This is the one place effects are written (see `views.md`). In Solid each is a few lines.
+This is the one place view-framework effects are written (see `views.md`).
 
-Views read signals only through these bindings, never by calling a signal directly during render. The React Compiler cannot see a bare signal read and may memoize around it; a hook read looks like ordinary state to it.
+Do not read a signal or a prop into a constant at the top of a component and use the constant in JSX: a component body runs once, so the constant never changes. Read it where it is used.
 
 ## Boot snapshot
 
@@ -64,12 +65,12 @@ It has to be readable synchronously at start, which in a browser means `localSto
 
 ## Render budget tests
 
-A harness counts renders per component. These must hold, and run in CI:
+A harness (`@inline/reactive/solid/testing`) counts component runs (`countRender` at the top of a component body) and DOM changes (`mount(...).mutations()`). A component runs once when it is created, so after mount an update should run no component except the ones it creates. These must hold, and run in CI:
 
-- A reaction on one message renders exactly one row.
-- Typing in the composer renders no timeline component.
-- A presence change renders only the components that show presence.
-- Appending a message at the bottom renders the new row and nothing above it.
+- A reaction on one message changes that row's DOM and runs no component.
+- Typing in the composer changes no timeline DOM.
+- A presence change touches only the elements that show presence.
+- Appending a message at the bottom creates the new row and touches nothing above it.
 
 Add a budget test with every list-like or high-frequency surface. A budget that fails is a bug in the data flow, not a number to raise.
 

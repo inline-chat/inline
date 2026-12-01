@@ -2,40 +2,38 @@
 
 How view code is written, and how our UI kit is built. Read this before writing a `.tsx` file or a UI primitive.
 
-## Where we are going
+## Solid 2
 
-Solid 2 is the intended view framework. It had no stable release when this was written, so views are React for now, with the React Compiler. The aim is that the move is a port of thin files, not a rewrite: logic, state that matters, navigation and UI behavior live in framework-free TypeScript, and views render.
+Views are Solid 2 (`solid-js` and `@solidjs/web`). Solid 2 is neither Solid 1 nor React, and both priors produce bugs: read `node_modules/solid-js/CHEATSHEET.md` before writing a view. A component function runs once, when it is created. JSX expressions that read a signal re-run when it changes, and only they do. Our state stays in `reactive` signals, view models and controllers; a view reads `signal.get()` where it renders the value (`reactivity.md`, "Bindings").
 
-Before a package starts writing views, run `npm view solid-js dist-tags`. If `latest` is 2.x, write the new views in Solid, and say so in your report so the port of existing views can be planned.
-
-## Rules for React views
+## Rules for views
 
 Three things are banned in view files, and lint enforces the first two:
 
-1. **No effects.** No `useEffect`, `useLayoutEffect` or `useInsertionEffect`. Subscribing to data goes through the bindings in `reactive`. Wiring a DOM element goes through a ref callback (React 19 ref callbacks can return a cleanup function) or `useElement`. Anything that reacts to time, the network or other state is a view model's job.
-2. **No Suspense.** No `Suspense`, `use` or `lazy` for data or code. Loading states are data: a resource in the view store says whether a window is loading. Code splitting is done with dynamic imports in framework-free code.
+1. **No effects.** No `createEffect`, `createRenderEffect`, `createTrackedEffect`, `onSettled` or `onFlush`. Reading data is a `.get()` in JSX. Wiring a DOM element goes through `attach(controller)` from `@inline/reactive/solid`. Anything that reacts to time, the network or other state is a view model's job.
+2. **No framework loading.** No `Loading`, `Reveal`, `lazy` or async memos for data or code. Loading states are data: a resource in the view store says whether a window is loading. Code splitting is done with dynamic imports in framework-free code.
 3. **No heavy context or component state.** Lint cannot check this; reviewers do.
    - Context is for a few stable services (app services, the region's view model). Never put changing data in context.
-   - Component state is fine for small things that belong to one view and nobody else cares about: a hover flag, a disclosure that is not restored. If state is shared, persisted, restored after navigation, driven by a keyboard command, or worth a unit test, it belongs on a view model or controller.
+   - Component state (`createSignal`) is fine for small things that belong to one view and nobody else cares about: a hover flag, a disclosure that is not restored. If state is shared, persisted, restored after navigation, driven by a keyboard command, or worth a unit test, it belongs on a view model or controller.
+
+Solid-specific rules, each one a bug that otherwise renders stale without an error. Lint (`eslint-plugin-solid` through oxlint) or TypeScript catches the first four:
+
+- Do not destructure props; read `props.x` where it is used. Defaults with `props.x ?? fallback` or `merge`, rest props with `omit`.
+- No early returns in a component. Use `<Show>` or `<Switch>`/`<Match>`.
+- Lists use `<For>`, not `.map`, and have no `key`. A list of IDs is the cheapest: each row reads its own data.
+- ARIA states are strings: `aria-selected={selected ? "true" : "false"}`. A boolean renders as the attribute's presence or absence.
+- Do not read a signal or a prop into a constant at the top of a component body, or of a `<For>` or `<Show>` callback, and use the constant in JSX. It never updates. Read it in the JSX, or make it a function.
+- `createModel` reads its factory's props once. A model built from a prop that can change while the component stays (a pane that switches chats) uses `createDerivedModel`, or the parent keys the component (`<Show when={id()} keyed>`).
+- Event handlers are bound once: decide inside the handler, not in the binding expression.
+- Text inputs listen to `onInput`; `onChange` is the native commit event. `onFocus` and `onBlur` do not bubble; a container that tracks focus inside it uses `onFocusIn` and `onFocusOut`.
+- Solid's own `createSignal` writes are visible after a microtask or `flush()`. State a test or a model reads back synchronously belongs in our `signal`.
 
 Also:
 
-- No React-bound router, data, state or form library. Navigation is ours (`view/workspace`). A small React-only dependency for a view concern needs a recorded reason in `decisions.md`.
-- Import React names individually (`import { useState } from "react"`), not as a namespace.
-
-Everything else in ordinary React is allowed. Conditionals, `.map`, destructured props, `useState`, `useRef` and `useId` are fine. The React Compiler handles memoization; do not add `useMemo` or `useCallback` by hand without a measurement.
-
-## Habits that make the port cheap
-
-These are a direction, not rules. Prefer them when they cost nothing.
-
+- No framework-bound router, data, state or form library. Navigation is ours (`view/workspace`). A small Solid-only dependency for a view concern needs a recorded reason in `decisions.md`.
 - Keep a view file about rendering. If a view grows logic, move the logic out and unit-test it there.
-- Pass IDs to rows and let each row read its own data through `useSignal`.
-- Read `props.x` where it is natural. Solid 2 warns when props are destructured, because that loses reactivity.
-- Use camelCase handlers and native event semantics: `onInput` for text as it is typed, `onChange` when a value is committed.
-- Do not lean on React-only behavior: synthetic event quirks, `key` to reset state, `children` inspection, class components.
-- Style through StyleX only, so the styling layer ports unchanged (`stylex.props` in React, `stylex.attrs` in Solid).
-- Give each top-level region (sidebar, each pane, command bar, overlay layer) its own mount point and view model. Regions can then be ported one at a time.
+- Style through StyleX only. Static arguments: `{...stylex.attrs(styles.a, props.compact && styles.b)}`, which StyleX merges at build time. When an argument calls a function (an accessor, a memo, a dynamic style), use `{...sx(...)}` from `@inline/ui/solid`: StyleX's compiler throws on some such calls, and its runtime `attrs` loses dynamic styles. Conditions are booleans (`!!x && styles.y`).
+- Each top-level region (sidebar, each pane, command bar, overlay layer) has its own view model.
 
 ## The UI kit (`ui`)
 

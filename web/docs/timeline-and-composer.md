@@ -87,7 +87,7 @@ One owner. Only the timeline controller writes the scroll offset.
 
 - Unit, against a fake host: each mode transition; capture and restore with deleted rows; follow-zone and exact-bottom rules; user input cancelling a jump.
 - Browser: anchor drift on prepend, on pane resize, on delayed media, and during streaming above the reader; open at unread; jump to an uncached message. Selection across a trimmed row is tested by the selection work, later.
-- Render budgets: an incoming message renders one row; a reaction renders one row; typing renders none.
+- Render budgets: an incoming message creates one row; a reaction changes one row's DOM and runs no component; typing changes no timeline DOM.
 
 ## Composer
 

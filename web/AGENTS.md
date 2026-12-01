@@ -4,7 +4,7 @@
 
 - `web/` is the Inline web app, served on its own origin (`app.inline.chat`). The same bundle ships in Electron for Windows and Linux, and later as an optional Mac build.
 - `web/src` is the app shell. `web/packages/client` is the account core: SQLite store, sync, outbox and realtime client. `auth`, `ids`, `log` and `config` are small shared packages; `landing/` also uses `config`.
-- It uses Vite and StyleX. Views are React with the React Compiler for now. Solid 2 is the intended view framework once it has a stable release.
+- It uses Vite, StyleX and Solid 2 for views. Solid 2 is not Solid 1 and not React: read `node_modules/solid-js/CHEATSHEET.md` before writing a `.tsx` file.
 - The bar is the native Mac app: instant from local data, complete from the keyboard, correct under bad networks and crashes. Compare against it for anything a user can feel.
 
 ## Start here
@@ -28,7 +28,7 @@
 ## Hard rules
 
 - **Layers.** Imports point down. The core never imports the DOM or a view framework. UI code never imports the core's internals, the protobuf runtime or SQLite; it talks to the core through commands and query results. Plain `.ts` files are framework-free.
-- **Views.** No `useEffect` or its variants, no `Suspense`, and no heavy use of context or component state. Logic and state that matters live in view models and controllers. No React-bound router, data or state library. Details and the reasons are in `docs/views.md`.
+- **Views.** No `createEffect` or its variants, no `Loading` or `lazy`, and no heavy use of context or component state. Logic and state that matters live in view models and controllers. No framework-bound router, data or state library. Details and the reasons are in `docs/views.md`.
 - **Core invariants.** The numbered invariants in `docs/core.md` are tests. Do not land a change that breaks one.
 - **First frame from local data.** A spinner or empty flash for data that is on the device is a bug. Rows are pure. A draft or intent is dropped only after its durable commit.
 - **Security.** Production runs under a strict CSP with Trusted Types (`vite.config.ts`). No inline scripts, no third-party scripts, no raw HTML sinks. Do not weaken the policy.
