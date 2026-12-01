@@ -58,6 +58,7 @@
 
 - When starting a run add an entry to .running file with time started and the command used. Clear once it's done or stale.
 - Before attempting a new run, consult that file to see if there is a similar run in progress or other expensive runs that may clog the system resources if you run more simultaneous builds.
+- For Apple validation use `bun run check` instead of ad-hoc `swift test`/`xcodebuild`. It picks only the packages and apps your changes affect, reuses a pass for identical inputs (local receipts or the CI lane marker), runs one heavy build per Mac at a time so agents in a shared worktree share one build, sends the build to the MacBook Pro when this Mac is busy and that one is idle, and keeps `.running` itself. Narrow with `--only package:InlineKit,app:macos` and `--filter <swift test filter>`; force a machine with `--where local|remote`; preview with `--dry-run`.
 
 ### Subagents
 
