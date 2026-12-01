@@ -130,6 +130,17 @@ export const contentHandlers = (options: ChatContentOptions, currentSources: () 
       event.preventDefault()
       options.open(destination)
     },
+    // As in plain messages (`ChatMessages`): a person opens your chat with them, a thread link the thread.
+    onMention: (target, event) => {
+      if (target.kind !== "user") return
+      event.preventDefault()
+      options.open({ kind: "user", userId: target.userId })
+    },
+    onThreadRef: (target, event) => {
+      if (target.kind !== "chat") return
+      event.preventDefault()
+      options.open({ kind: "chat", chatId: target.chatId })
+    },
     onOpenReplies: ({ chatId }) => {
       const parentChatId = options.currentChatId()
       const destination: Destination =

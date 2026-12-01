@@ -89,6 +89,17 @@ export const createRenderItem = (options: RenderItemOptions): ((item: TimelineIt
         event.preventDefault()
         options.openDestination(destination)
       },
+      // The Mac's entity clicks: a person opens your chat with them; a thread link opens the thread.
+      onMention: (target, event) => {
+        if (target.kind !== "user") return
+        event.preventDefault()
+        options.openDestination({ kind: "user", userId: target.userId })
+      },
+      onThreadRef: (target, event) => {
+        if (target.kind !== "chat") return
+        event.preventDefault()
+        options.openDestination({ kind: "chat", chatId: target.chatId })
+      },
       ...(options.onReplyClick ? { onReplyClick: options.onReplyClick } : {}),
       ...(options.onReactionClick ? { onReactionClick: options.onReactionClick } : {}),
     },
