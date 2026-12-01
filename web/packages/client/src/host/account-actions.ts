@@ -19,7 +19,7 @@ import {
   type RpcCall,
   type RpcResult,
 } from "@inline-chat/protocol/core"
-import type { BotCommandInfo, BotSummary, DeviceSession, Intent, IntentResult, TxId } from "@inline/core-protocol"
+import type { BotCommandInfo, BotSummary, DeviceSession, Intent, IntentResult, MessageTranslation, TxId } from "@inline/core-protocol"
 import {
   chatId as toChatId,
   inlineId,
@@ -34,6 +34,7 @@ import {
 } from "@inline/ids"
 import type { Db } from "../database"
 import { DbObjectKind } from "../database/models"
+import { entitiesFromProtocol } from "../queries/rows"
 import { isPositiveId } from "../queries/validate"
 import type { RealtimeClient } from "../realtime/realtime"
 import {
@@ -75,6 +76,7 @@ export type AccountActionIntent = Extract<
       | "forwardMessages"
       | "pinMessage"
       | "unreadActivity"
+      | "translateMessages"
       | "readActivity"
       | "setMemberRole"
       | "removeMember"
@@ -114,6 +116,7 @@ export const ACCOUNT_ACTION_INTENTS = new Set<Intent["kind"]>([
   "forwardMessages",
   "pinMessage",
   "unreadActivity",
+  "translateMessages",
   "readActivity",
   "setMemberRole",
   "removeMember",
@@ -392,6 +395,16 @@ const valid = (intent: AccountActionIntent): boolean => {
       return isPositiveId(intent.chatId) && (intent.spaceId === undefined || isPositiveId(intent.spaceId))
     case "unreadActivity":
       return isPositiveId(intent.chatId)
+    case "translateMessages":
+      return (
+        isPositiveId(intent.chatId) &&
+        Array.isArray(intent.messageIds) &&
+        intent.messageIds.length > 0 &&
+        intent.messageIds.length <= 100 &&
+        intent.messageIds.every(isPositiveId) &&
+        typeof intent.language === "string" &&
+        /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(intent.language)
+      )
     case "readActivity":
       return (
         isPositiveId(intent.chatId) &&
@@ -1072,6 +1085,34 @@ const perform = async (
         }),
       )
       return confirmed()
+    }
+
+    case "translateMessages": {
+      let translations: MessageTranslation[] = []
+      await realtime.execute(
+        new RpcQueryTransaction(
+          Method.TRANSLATE_MESSAGES,
+          {
+            oneofKind: "translateMessages",
+            translateMessages: {
+              peerId: inputPeerForChat(db, intent.chatId),
+              messageIds: intent.messageIds.map((id) => BigInt(id)),
+              language: intent.language,
+            },
+          },
+          (result) => {
+            if (result?.oneofKind !== "translateMessages") throw new Error("invalid")
+            translations = result.translateMessages.translations.map((translation) => ({
+              messageId: toMessageId(translation.messageId),
+              language: translation.language,
+              text: translation.translation,
+              entities: entitiesFromProtocol(translation.entities),
+              rev: Number(translation.msgRev),
+            }))
+          },
+        ),
+      )
+      return confirmed({ translations })
     }
 
     case "unreadActivity": {

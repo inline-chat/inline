@@ -80,6 +80,8 @@ export type ActionOutcome =
       readonly messageIds?: IntentResult["messageIds"]
       /** `listBots` and `createBot`. */
       readonly bots?: IntentResult["bots"]
+      /** A `translateMessages`'s translations. */
+      readonly translations?: IntentResult["translations"]
       /** A bot's token (`createBot`, `revealBotToken`, `rotateBotToken`). */
       readonly token?: IntentResult["token"]
     }
@@ -178,6 +180,7 @@ export const actionOutcomeOf = (result: IntentResult, what: string): ActionOutco
         ...(result.commands ? { commands: result.commands } : {}),
         ...(result.messageIds ? { messageIds: result.messageIds } : {}),
         ...(result.bots ? { bots: result.bots } : {}),
+        ...(result.translations ? { translations: result.translations } : {}),
         ...(result.token ? { token: result.token } : {}),
       }
     case "rejected":

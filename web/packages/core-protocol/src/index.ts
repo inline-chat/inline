@@ -718,6 +718,12 @@ export type Intent =
   | { kind: "setDialogArchived"; chatId: ChatID; archived: boolean }
   /** Translate the chat's messages for this account (synced to its other sessions). Durable. */
   | { kind: "setDialogTranslation"; chatId: ChatID; enabled: boolean }
+  /**
+   * Translate messages of a chat into `language` (a BCP 47 code such as
+   * "en" or "zh-Hans"). Online, never replayed; the result carries
+   * `translations`. At most 100 messages, without gaps of more than 50.
+   */
+  | { kind: "translateMessages"; chatId: ChatID; messageIds: MessageID[]; language: string }
   /** Mark a dialog unread. Durable. */
   | { kind: "markUnread"; chatId: ChatID }
   /** "Mark as Read" from a chat list: everything, mentions and reactions too. Durable. */
@@ -875,6 +881,9 @@ export type BotCommandInfo = {
 /** A bot the account made, for Settings > Bots. */
 export type BotSummary = { userId: UserID; name: string; username?: string }
 
+/** A message's text in another language (`translateMessages`). `rev` is the message's edit revision it was made from. */
+export type MessageTranslation = { messageId: MessageID; language: string; text: string; entities: Entity[]; rev: number }
+
 export type DeviceSession = {
   id: string
   clientType: string
@@ -911,6 +920,8 @@ export type IntentResult = {
   bots?: BotSummary[]
   /** For a `confirmed` `createBot`, `revealBotToken` or `rotateBotToken`: the bot's token. */
   token?: string
+  /** For a `confirmed` `translateMessages`. */
+  translations?: MessageTranslation[]
   /** For a `rejected` account action: a short reason a person can read, when the server gave a known one. */
   message?: string
 }
