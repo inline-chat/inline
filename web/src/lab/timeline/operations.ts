@@ -65,6 +65,8 @@ export const REPETITIONS = {
   lateMedia: 20,
   append: 5,
   streamFrames: 60,
+  delete: 10,
+  midScroll: 30,
 }
 
 /** Rows loaded for the prepend and trim runs: all of them render, so the head of the window is on the page. */
@@ -150,6 +152,18 @@ export const createOperations = (lab: TimelineLab) => {
     box.dispatchEvent(new WheelEvent("wheel", { deltaY: dy, bubbles: true, cancelable: true }))
     box.scrollTop += dy
     await waiter.frames(2, undefined, "User scroll")
+  }
+
+  /**
+   * Hold a gesture open, as a finger on the screen or a scrollbar drag does:
+   * a press on the container makes the host report held input, so a scroll
+   * end (which a scripted scroll fires at once) does not end the gesture.
+   * Returns the release.
+   */
+  const holdGesture = () => {
+    const box = container()
+    box.dispatchEvent(new PointerEvent("pointerdown", { button: 0, pointerType: "mouse", bubbles: true, cancelable: true }))
+    return () => box.ownerDocument.defaultView?.dispatchEvent(new PointerEvent("pointerup", { button: 0, pointerType: "mouse", bubbles: true }))
   }
 
   /**
@@ -635,6 +649,137 @@ export const createOperations = (lab: TimelineLab) => {
       }
     })
 
+  /** Rows deleted above the reader (by someone else, or a delete for everyone): nothing the reader sees moves. */
+  const deleteAbove = (reps = REPETITIONS.delete) =>
+    run("delete rows above the reader", toReading, async () => {
+      const random = randomFor("delete-above")
+      const measures: RepMeasure[] = []
+      let removed = 0
+      for (let i = 0; i < reps; i++) {
+        const above = keysAbove().slice(-30)
+        if (above.length < 3) break
+        const victims = random.shuffle(above).slice(0, random.int(1, 3))
+        removed += victims.length
+        const { probe } = anchorProbe()
+        measures.push(await measure(probe, () => core.remove(victims)))
+      }
+      return {
+        metric: "anchor",
+        reps: measures,
+        checks: [
+          { ok: measures.length >= Math.min(reps, 5), message: `only ${measures.length} repetitions had rows above to delete` },
+          { ok: mode() === "reading", message: `mode ${mode()} after deleting` },
+        ],
+        notes: [`${removed} rows deleted`],
+      }
+    })
+
+  /**
+   * The row the controller anchors on is deleted: it restores with the next
+   * anchor (Mac `captureReadingPlace` keeps every visible row for this), so
+   * that row stays where it was.
+   */
+  const deleteAnchor = (reps = REPETITIONS.delete) =>
+    run("delete the anchored row", toReading, async () => {
+      const measures: RepMeasure[] = []
+      for (let i = 0; i < reps; i++) {
+        const anchors = controller.debug().anchors.filter((anchor) => rowElement(anchor.key))
+        const [victim, next] = anchors
+        if (!victim || !next) {
+          const all = controller.debug().anchors.map((anchor) => `${anchor.key}${rowElement(anchor.key) ? "" : " (gone)"}`)
+          throw new Error(`Fewer than two anchored rows on screen at repetition ${i + 1}: ${all.join(", ") || "none"}.`)
+        }
+        const probe = () => {
+          const top = topOf(next.key)
+          if (top === undefined) throw new Error(`The next anchored row ${next.key} left the DOM.`)
+          return top
+        }
+        measures.push(await measure(probe, () => core.remove([victim.key])))
+      }
+      return {
+        metric: "anchor",
+        reps: measures,
+        checks: [{ ok: mode() === "reading", message: `mode ${mode()} after deleting the anchored row` }],
+      }
+    })
+
+  /**
+   * An older page arrives while the reader is still scrolling up (no
+   * scroll end between the wheel steps): the content under the reader moves
+   * by the wheel steps only, never by the inserted height.
+   */
+  const prependMidScroll = (reps = REPETITIONS.midScroll) =>
+    run("prepend while scrolling", () => toReading(1.5, HEAD_ROWS), async () => {
+      const random = randomFor("prepend-mid-scroll")
+      const measures: RepMeasure[] = []
+      let scrolling = 0
+      for (let i = 0; i < reps; i++) {
+        const box = container()
+        const { key } = anchorProbe()
+        // The wheel's share of the reference row's movement in this repetition.
+        let wheeled = 0
+        const step = async (dy: number) => {
+          const before = box.scrollTop
+          await userScrollBy(-dy)
+          wheeled += before - box.scrollTop
+        }
+        const probe = () => {
+          const top = topOf(key)
+          if (top === undefined) throw new Error(`The reference row ${key} left the DOM.`)
+          return top - wheeled
+        }
+        const release = holdGesture()
+        try {
+          measures.push(
+            await measure(probe, async () => {
+              await step(random.int(20, 60))
+              if (controller.debug().userScrolling) scrolling += 1
+              if (core.prepend(random.int(10, 40)) === 0) throw new Error("The lab's history has no older rows left.")
+              await waiter.frames(2, undefined, "Rows mount mid-scroll")
+              await step(random.int(20, 60))
+            }),
+          )
+        } finally {
+          release()
+        }
+        await settle("Scrolling settles between pages")
+      }
+      return {
+        metric: "anchor",
+        reps: measures,
+        checks: [{ ok: scrolling === reps, message: `the page arrived during a gesture in ${scrolling} of ${reps} repetitions` }],
+      }
+    })
+
+  /** A row above the reader grows while a jump is animating: the jump still lands on its target. */
+  const jumpWhileResizing = () =>
+    run("jump while a row above resizes", toReading, async () => {
+      const { lo } = core.bounds()
+      const key = `m:${core.history[lo + 6]!.row.id}`
+      const id = core.messageOfKey(key)?.row.messageId
+      if (id === undefined) throw new Error("The jump target has no message ID.")
+      controller.jumpToMessage(id)
+      await waiter.frames(3, undefined, "The jump starts")
+      const animating = controller.debug().animating
+      // Grow rows between the target and the viewport, as media loading on the way would.
+      const between = messageKeys().filter((candidate) => {
+        const rect = rectOf(candidate)
+        return rect !== undefined && rect.bottom < 0 && candidate !== key
+      })
+      for (const row of between.slice(-6)) core.updateExtras(rowIdOf(row), (e) => ({ ...e, extra: e.extra + 80 }))
+      await land(`Landing on message ${id}`)
+      const error = landingError(key)
+      return {
+        metric: "landing",
+        reps: [{ final: error, maxAbs: Math.abs(error) }],
+        checks: [
+          { ok: animating, message: "the jump was not animating when the rows grew" },
+          { ok: mode() === "reading" || mode() === "following", message: `mode ${mode()} after landing` },
+        ],
+        notes: [`${Math.min(6, between.length)} rows grew by 80 px during the jump`],
+      }
+    })
+
   /** Wait for a jump to land, serving any window request it makes after `serveAfterMs`. */
   const land = async (what: string, serveAfterMs = 150) => {
     let served = false
@@ -886,6 +1031,10 @@ export const createOperations = (lab: TimelineLab) => {
     ["insetReading", insetReading],
     ["prepend", () => prepend()],
     ["trim", trim],
+    ["deleteAbove", () => deleteAbove()],
+    ["deleteAnchor", () => deleteAnchor()],
+    ["prependMidScroll", () => prependMidScroll()],
+    ["jumpWhileResizing", jumpWhileResizing],
     ["jumpNear", jumpNear],
     ["jumpFar", jumpFar],
     ["jumpUnloaded", jumpUnloaded],
@@ -931,6 +1080,7 @@ export const createOperations = (lab: TimelineLab) => {
       lab.beginRun()
       prepare()
       core.resetExtras()
+      core.restoreDeleted()
       try {
         for (const [, fn] of sequence) await fn()
         const results = lab.results.peek()
@@ -966,6 +1116,10 @@ export const createOperations = (lab: TimelineLab) => {
     openUnreadCached: () => single(openUnreadCached),
     openUnreadUncached: (delayMs?: number) => single(() => openUnreadUncached(delayMs)),
     trim: () => single(trim),
+    deleteAbove: (reps?: number) => single(() => deleteAbove(reps)),
+    deleteAnchor: (reps?: number) => single(() => deleteAnchor(reps)),
+    prependMidScroll: (reps?: number) => single(() => prependMidScroll(reps)),
+    jumpWhileResizing: () => single(jumpWhileResizing),
     runAll,
     /** Back to a window at latest with requests served on a timer (for scrolling by hand). */
     reset: () => serial(finish),

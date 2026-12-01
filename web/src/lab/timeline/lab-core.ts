@@ -69,6 +69,8 @@ export const createLabCore = (options: LabCoreOptions) => {
   let autoServe = true
   const pending: WindowRequest[] = []
   const requestLog = signal<readonly string[]>([])
+  /** Messages deleted in this session (by row ID): they leave the window, history keeps its indices. */
+  const deleted = new Set<string>()
 
   const currentWindow = (): TimelineWindow => ({
     hasOlder: lo > 0,
@@ -82,7 +84,10 @@ export const createLabCore = (options: LabCoreOptions) => {
   // Items
 
   const build = () => {
-    const rows = history.slice(lo, hi).map((message) => message.row)
+    const rows = history
+      .slice(lo, hi)
+      .map((message) => message.row)
+      .filter((row) => !deleted.has(row.id))
     const result = timelineItems(
       {
         rows,
@@ -244,6 +249,12 @@ export const createLabCore = (options: LabCoreOptions) => {
     return `m:${row.id}`
   }
 
+  /** Messages deleted for everyone: their rows leave the window. Keys are timeline keys (`m:<row id>`). */
+  const remove = (keys: readonly string[]) => {
+    for (const key of keys) if (key.startsWith("m:")) deleted.add(key.slice(2))
+    apply()
+  }
+
   // ---------------------------------------------------------------------------
   // Extras
 
@@ -291,6 +302,11 @@ export const createLabCore = (options: LabCoreOptions) => {
     openUnread,
     prepend,
     append,
+    remove,
+    /** Bring deleted messages back, for a fresh run. */
+    restoreDeleted: () => {
+      deleted.clear()
+    },
     /** The loaded window, as message indices. */
     bounds: () => ({ lo, hi, liveEnd }),
     rowIdOfKey: (key: string) => (key.startsWith("m:") ? key.slice(2) : undefined),

@@ -29,6 +29,15 @@ export const createRandom = (seed: number) => {
     int: (min: number, max: number) => min + Math.floor(next() * (max - min + 1)),
     pick: <T>(list: readonly T[]): T => list[Math.floor(next() * list.length)]!,
     chance: (p: number) => next() < p,
+    /** A shuffled copy. */
+    shuffle: <T>(list: readonly T[]): T[] => {
+      const copy = [...list]
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(next() * (i + 1))
+        ;[copy[i], copy[j]] = [copy[j]!, copy[i]!]
+      }
+      return copy
+    },
   }
 }
 

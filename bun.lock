@@ -380,6 +380,7 @@
         "@vitejs/plugin-react": "^6.3.0",
         "babel-plugin-react-compiler": "1.0.0",
         "oxlint": "catalog:",
+        "playwright-core": "1.63.0",
         "typescript": "catalog:",
         "vite": "^8.3.8",
         "vitest": "catalog:",
