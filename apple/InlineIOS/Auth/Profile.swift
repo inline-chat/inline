@@ -206,6 +206,14 @@ extension Profile {
     }
     try Auth.shared.handle.validateAccountMutation(mutationToken)
     try Task.checkCancellation()
+    if result.user.hasProfilePhoto, result.user.profilePhoto.hasPhotoID {
+      // The avatar shows the photo just uploaded at once, and never downloads it again.
+      UserAvatarImageSource.seed(
+        photoID: result.user.profilePhoto.photoID,
+        data: photo.data,
+        scale: UITraitCollection.current.displayScale
+      )
+    }
     try await realtimeV2.applyUpdatesAndWait(result.updates, accountToken: mutationToken)
     let savedUser = try await database.dbWriter.write { db in
       try Auth.shared.handle.validateAccountMutation(mutationToken)

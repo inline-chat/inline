@@ -51,7 +51,8 @@ enum OnboardingProfilePhotoProcessor {
         let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
           kCGImageSourceCreateThumbnailFromImageAlways: true,
           kCGImageSourceCreateThumbnailWithTransform: true,
-          kCGImageSourceThumbnailMaxPixelSize: 1_024,
+          // The server keeps the original next to 160, 320 and 800 px sizes.
+          kCGImageSourceThumbnailMaxPixelSize: 1_280,
           kCGImageSourceShouldCacheImmediately: true,
         ] as CFDictionary)
       else { throw OnboardingProfilePhotoError.invalidImage }
@@ -70,11 +71,14 @@ enum OnboardingProfilePhotoProcessor {
         output = thumbnail
       }
 
-      // Re-encode pixels only: never upload the original location/EXIF metadata.
+      // Re-encode pixels only: never upload the original location/EXIF metadata. JPEG, as photos
+      // picked from the library are; the server renders every avatar size from it.
       let encoded = NSMutableData()
-      guard let destination = CGImageDestinationCreateWithData(encoded, UTType.png.identifier as CFString, 1, nil)
+      guard let destination = CGImageDestinationCreateWithData(encoded, UTType.jpeg.identifier as CFString, 1, nil)
       else { throw OnboardingProfilePhotoError.invalidImage }
-      CGImageDestinationAddImage(destination, output, nil)
+      CGImageDestinationAddImage(destination, output, [
+        kCGImageDestinationLossyCompressionQuality: 0.86,
+      ] as CFDictionary)
       guard CGImageDestinationFinalize(destination) else { throw OnboardingProfilePhotoError.invalidImage }
       return encoded as Data
     }.value
@@ -380,7 +384,7 @@ struct OnboardingXPhotoPicker: View {
         let prepared = try await OnboardingProfilePhotoProcessor.prepare(data, cropToSquare: cropToSquare)
         try Task.checkCancellation()
         guard requestID == request, normalizedHandle == username else { return }
-        state = .found(try OnboardingProfilePhoto(data: prepared, xHandle: username))
+        state = .found(try OnboardingProfilePhoto(data: prepared, xHandle: username, fileFormat: .jpeg))
       } catch {
         guard !Task.isCancelled, requestID == request, normalizedHandle == username else { return }
         state = .failed(error.localizedDescription)

@@ -192,6 +192,8 @@ struct ExperimentalChatListRow: View, @MainActor Equatable {
         email: descriptor.email,
         username: descriptor.username,
         stableAvatarIdentity: descriptor.stableAvatarIdentity,
+        profilePhotoID: descriptor.profilePhotoID,
+        strippedThumb: descriptor.profileStrippedThumb,
         remoteURL: descriptor.remoteURL,
         localURL: descriptor.localURL,
         size: metrics.avatarSize
