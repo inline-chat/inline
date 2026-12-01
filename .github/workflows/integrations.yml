@@ -40,6 +40,11 @@ jobs:
           bun run --cwd web test:packages
           bun run --cwd web build
 
+      # Headless Google Chrome (preinstalled on ubuntu-latest): the Solid binding tests in a real
+      # browser, the timeline lab, and every page free of errors and Solid's development warnings.
+      - name: Browser checks
+        run: bun run --cwd web check:browser
+
   landing:
     name: Landing
     runs-on: ubuntu-latest

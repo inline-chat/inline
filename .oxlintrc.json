@@ -12,6 +12,10 @@
     {
       "name": "solid",
       "specifier": "./web/node_modules/eslint-plugin-solid/dist/index.mjs"
+    },
+    {
+      "name": "inline-solid",
+      "specifier": "./web/tooling/lint/oxlint-plugin-inline-solid.js"
     }
   ],
   "categories": {
@@ -51,22 +55,6 @@
           {
             "paths": [
               {
-                "name": "solid-js",
-                "importNames": [
-                  "createEffect",
-                  "createRenderEffect",
-                  "createTrackedEffect",
-                  "createReaction",
-                  "onSettled",
-                  "onFlush",
-                  "Loading",
-                  "Reveal",
-                  "lazy",
-                  "createResource"
-                ],
-                "message": "Views do not use effects or Suspense-style loading. Read signals in JSX, use createModel or attach from @inline/reactive/solid, or a view model. See web/docs/views.md."
-              },
-              {
                 "name": "react",
                 "message": "Views are Solid 2. See web/docs/views.md."
               },
@@ -98,7 +86,9 @@
         "solid/style-prop": "error",
         "solid/no-innerhtml": "error",
         "solid/event-handlers": "error",
-        "solid/prefer-for": "error"
+        "solid/prefer-for": "error",
+        "inline-solid/solid-api": "error",
+        "inline-solid/stylex-attrs-calls": "error"
       }
     },
     {
