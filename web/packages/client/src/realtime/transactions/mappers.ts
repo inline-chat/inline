@@ -81,6 +81,7 @@ export const upsertUser = (db: Db, user: User) => {
     min: user.min ?? undefined,
     pendingSetup: user.pendingSetup ?? undefined,
     bot: user.bot ?? undefined,
+    timeZone: user.timeZone || undefined,
     profilePhoto: user.profilePhoto
       ? {
           photoId: toId(user.profilePhoto.photoId, photoId),

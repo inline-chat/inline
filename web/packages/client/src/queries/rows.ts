@@ -62,6 +62,7 @@ export const userRow = (user: User): UserRow => ({
   ...(user.email ? { email: user.email } : {}),
   ...(user.bot ? { bot: true } : {}),
   ...(user.profilePhoto?.cdnUrl ? { photoUrl: user.profilePhoto.cdnUrl } : {}),
+  ...(user.timeZone ? { timeZone: user.timeZone } : {}),
 })
 
 export const spaceRow = (space: Space): SpaceRow => ({

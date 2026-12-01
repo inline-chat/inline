@@ -106,6 +106,8 @@ export type UserRow = {
   email?: string
   bot?: boolean
   photoUrl?: string
+  /** IANA time zone, when the user shares it. */
+  timeZone?: string
 }
 
 export type SpaceRow = {

@@ -96,6 +96,8 @@ export interface User extends DbModelBase<DbObjectKind.User> {
   min?: boolean
   pendingSetup?: boolean
   bot?: boolean
+  /** IANA name, when the user shares it (`User.time_zone`). */
+  timeZone?: string
 
   profilePhoto?: {
     fileUniqueId?: string
