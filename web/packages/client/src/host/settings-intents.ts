@@ -7,7 +7,7 @@
  *
  * Durable through host records (`durable.ts`), because their transactions
  * are new and the outbox registry does not know them: `updateUserSettings`,
- * `setDialogNotifications`, `setDialogArchived`, `readAll`.
+ * `setDialogNotifications`, `setDialogArchived`, `setDialogTranslation`, `readAll`.
  *
  * Every one is replay-safe on the server (a target state or a max), retried
  * after a lost acknowledgement or a dropped connection, and `accepted` only
@@ -34,6 +34,11 @@ import {
   type UpdateDialogArchivedContext,
 } from "../realtime/transactions/update-dialog-archived"
 import {
+  updateDialogTranslation,
+  UpdateDialogTranslationTransaction,
+  type UpdateDialogTranslationContext,
+} from "../realtime/transactions/update-dialog-translation"
+import {
   updateDialogNotificationSettings,
   UpdateDialogNotificationSettingsTransaction,
   type UpdateDialogNotificationSettingsContext,
@@ -56,6 +61,7 @@ export type SettingsIntent = Extract<
       | "setDialogFollow"
       | "setDialogPinned"
       | "setDialogArchived"
+      | "setDialogTranslation"
       | "markUnread"
       | "readAll"
   }
@@ -67,6 +73,7 @@ export const SETTINGS_INTENTS = new Set<Intent["kind"]>([
   "setDialogFollow",
   "setDialogPinned",
   "setDialogArchived",
+  "setDialogTranslation",
   "markUnread",
   "readAll",
 ])
@@ -147,6 +154,8 @@ export const decodeSettingsRecord = (payload: HostRecordPayload): Transaction | 
       return new UpdateDialogNotificationSettingsTransaction(context as UpdateDialogNotificationSettingsContext)
     case "dialogArchived":
       return new UpdateDialogArchivedTransaction(context as UpdateDialogArchivedContext)
+    case "dialogTranslation":
+      return new UpdateDialogTranslationTransaction(context as UpdateDialogTranslationContext)
     case "readAll":
       return new ReadDialogTransaction(context)
     default:
@@ -248,6 +257,16 @@ export const runSettingsIntent = async (
         tx,
         "dialogArchived",
         updateDialogArchived({ peerId, archived: intent.archived }),
+        report,
+        now,
+      )
+    case "setDialogTranslation":
+      if (typeof intent.enabled !== "boolean") return invalid()
+      return runHostDurable(
+        account,
+        tx,
+        "dialogTranslation",
+        updateDialogTranslation({ peerId, enabled: intent.enabled }),
         report,
         now,
       )

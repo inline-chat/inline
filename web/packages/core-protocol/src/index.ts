@@ -185,6 +185,8 @@ export type DialogRow = {
   unreadReactionsCount?: number
   /** The user's dialog folder; absent shows the dialog unfiled. */
   folderId?: string
+  /** The account translates this chat's messages (`setDialogTranslation`). */
+  translationEnabled?: boolean
 }
 
 export type EntityType =
@@ -714,6 +716,8 @@ export type Intent =
   | { kind: "setDialogPinned"; chatId: ChatID; pinned: boolean }
   /** Durable. */
   | { kind: "setDialogArchived"; chatId: ChatID; archived: boolean }
+  /** Translate the chat's messages for this account (synced to its other sessions). Durable. */
+  | { kind: "setDialogTranslation"; chatId: ChatID; enabled: boolean }
   /** Mark a dialog unread. Durable. */
   | { kind: "markUnread"; chatId: ChatID }
   /** "Mark as Read" from a chat list: everything, mentions and reactions too. Durable. */

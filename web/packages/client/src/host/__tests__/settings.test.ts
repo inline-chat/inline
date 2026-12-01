@@ -31,6 +31,7 @@ afterEach(async () => {
 
 type Server = {
   archived?: boolean
+  translation?: boolean
   readAll: number
   settings: { mode?: NotificationSettings_Mode; silent?: boolean }
 }
@@ -59,6 +60,16 @@ const boot = async (options: { online?: boolean } = {}) => {
           },
         } as Update
         return { result: { oneofKind: "updateDialogArchived", updateDialogArchived: { updates: [update] } } }
+      }
+      case "updateDialogTranslation": {
+        server.translation = input.updateDialogTranslation.enabled
+        const update = {
+          update: {
+            oneofKind: "dialogTranslation",
+            dialogTranslation: { peerId: chatPeer(10n), enabled: server.translation === true },
+          },
+        } as Update
+        return { result: { oneofKind: "updateDialogTranslation", updateDialogTranslation: { updates: [update] } } }
       }
       case "readMessages":
         if (input.readMessages.readActivity !== true) return undefined
@@ -121,6 +132,13 @@ const cases: Case[] = [
     shown: (mh) => dialog(mh)?.archived === true,
     applied: (_mh, server) => server.archived === true,
     resultKind: "updateDialogArchived",
+  },
+  {
+    name: "setDialogTranslation",
+    intent: { kind: "setDialogTranslation", chatId: chat, enabled: true },
+    shown: (mh) => dialog(mh)?.translationEnabled === true,
+    applied: (_mh, server) => server.translation === true,
+    resultKind: "updateDialogTranslation",
   },
   {
     name: "readAll",

@@ -133,6 +133,7 @@ export const dialogRow = (dialog: Dialog): DialogRow => ({
   ...optional("unreadMentionsCount", count(dialog.unreadMentionsCount)),
   ...optional("unreadReactionsCount", count(dialog.unreadReactionsCount)),
   ...(dialog.folderId != null ? { folderId: String(dialog.folderId) } : {}),
+  ...(dialog.translationEnabled === true ? { translationEnabled: true } : {}),
 })
 
 export const draftRow = (chatId: ChatID, draft: MessageDraft): DraftRow => {
