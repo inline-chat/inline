@@ -22,7 +22,7 @@ import type { AutocompleteCursor, ComposerSuggestion } from "./autocomplete"
 import { composerSize } from "./composer.stylex"
 import type { ComposerModel } from "./model"
 
-const listLabels = { mention: "People", emoji: "Emoji", command: "Commands", thread: "Threads" } as const
+const listLabels = { mention: "People", emoji: "Emoji", command: "Commands", thread: "Threads", threadNumber: "Threads" } as const
 
 export function AutocompletePopup(props: { model: ComposerModel; cursor: AutocompleteCursor }) {
   const autocomplete = props.model.autocomplete

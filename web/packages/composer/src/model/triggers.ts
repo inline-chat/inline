@@ -11,7 +11,7 @@ import type { DocState, Range } from "./types"
  * the caret) and the range to replace when an item is accepted (from the
  * trigger character to the end of the word, which may extend past the caret).
  */
-export type TriggerKind = "mention" | "emoji" | "command" | "thread"
+export type TriggerKind = "mention" | "emoji" | "command" | "thread" | "threadNumber"
 
 export type Trigger = {
   kind: TriggerKind
@@ -129,14 +129,33 @@ export const detectThreadLink = (text: string, caret: number): Trigger | null =>
 }
 
 /**
+ * `#` then digits up to the caret, at the start or after whitespace (Mac
+ * `ThreadLinkDetector.detectThreadNumberReferenceAt`): a thread by its
+ * number. The query is the digits.
+ */
+export const detectThreadNumber = (text: string, caret: number): Trigger | null => {
+  if (caret < 2 || caret > text.length) return null
+  let hash = caret - 1
+  while (hash >= 0) {
+    const code = text.charCodeAt(hash)
+    if (code === 35) break
+    if (code < 48 || code > 57) return null
+    hash--
+  }
+  if (hash < 0 || hash + 1 >= caret) return null
+  if (hash > 0 && !isBreak(text.charCodeAt(hash - 1))) return null
+  return { kind: "threadNumber", query: text.slice(hash + 1, caret), range: { from: hash, to: caret } }
+}
+
+/**
  * The trigger at a collapsed caret, if any. Command first (it is the most
- * specific), then a thread link, then mention, then emoji. A trigger whose range touches an atom
+ * specific), then a thread link, a thread number, mention, then emoji. A trigger whose range touches an atom
  * is ignored, so the `@` in an existing mention chip never re-triggers.
  */
 export const detectTrigger = (state: DocState): Trigger | null => {
   const { anchor, focus } = state.selection
   if (anchor !== focus) return null
-  const detectors = [detectCommand, detectThreadLink, detectMention, detectEmoji]
+  const detectors = [detectCommand, detectThreadLink, detectThreadNumber, detectMention, detectEmoji]
   for (const detect of detectors) {
     const trigger = detect(state.text, focus)
     if (!trigger) continue

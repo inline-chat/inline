@@ -231,7 +231,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         peekRow: (key) => session.client.store.peekRow(key),
         // One `suggest` for every list: `@` people, `:` emoji, `/` bot commands and `[[` threads.
         suggest: (trigger) =>
-          trigger.kind === "command" ? commands.suggest(trigger) : trigger.kind === "thread" ? threadLinks.suggest(trigger) : listed(trigger),
+          trigger.kind === "command" ? commands.suggest(trigger) : trigger.kind === "thread" || trigger.kind === "threadNumber" ? threadLinks.suggest(trigger) : listed(trigger),
         onAccepted: (request) => void mentions.afterSend(request.entities),
         reporter: createComposeReporter({ chatId: chat.chatId, clock: browserClock(), client: session.client }),
         // Voice messages; the row joins the window's end while it shows the latest messages.

@@ -1,7 +1,7 @@
 import type { ChatRow } from "@inline/core-protocol"
 import type { ChatID, UserID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
-import { MATCHED_THREADS, RECENT_THREADS, threadCandidates, threadLinkTitle } from "./thread-links"
+import { MATCHED_THREADS, RECENT_THREADS, threadCandidates, threadLinkTitle, threadNumberCandidates } from "./thread-links"
 
 const chat = (id: number, title: string | undefined, date: number, extra: Partial<ChatRow> = {}): ChatRow =>
   ({ kind: "chat", id: String(id) as ChatID, ...(title ? { title } : {}), lastActivityDate: date, ...extra }) as ChatRow
@@ -36,5 +36,14 @@ describe("threadCandidates", () => {
   it("names an untitled thread as the Mac does", () => {
     expect(threadLinkTitle({ title: "  " })).toBe("Untitled")
     expect(threadLinkTitle({ title: "Design" })).toBe("Design")
+  })
+})
+
+describe("threadNumberCandidates", () => {
+  it("matches numbers by prefix, the exact one first, untitled threads included", () => {
+    const chats = [chat(1, "Twelve", 10, { number: 12 }), chat(2, undefined, 30, { number: 1 }), chat(3, "Hundred", 20, { number: 120 }), chat(4, "Plain", 40)]
+    expect(threadNumberCandidates(chats, "12").map((c) => c.id)).toEqual(["1", "3"])
+    expect(threadNumberCandidates(chats, "1").map((c) => c.id)).toEqual(["2", "3", "1"])
+    expect(threadNumberCandidates(chats, "9")).toEqual([])
   })
 })

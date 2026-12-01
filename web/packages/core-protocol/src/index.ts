@@ -146,6 +146,8 @@ export type ChatRow = {
   lastActivityDate?: number
   /** The user who created the chat. */
   createdBy?: UserID
+  /** A thread's number in its space (or among its creator's home threads): `#12` links it. */
+  number?: number
   /** Messages pinned for everyone, as the server orders them (the newest pin first). */
   pinnedMessageIds?: MessageID[]
   /**

@@ -7,6 +7,7 @@ import {
   detectEmoji,
   detectMention,
   detectThreadLink,
+  detectThreadNumber,
   detectTrigger,
   insertAtom,
   setSelection,
@@ -93,5 +94,19 @@ describe("thread link trigger", () => {
     expect(detectThreadLink("[[a]] b", 7)).toBeNull()
     expect(detectThreadLink("[a", 2)).toBeNull()
     expect(detectThreadLink("[", 1)).toBeNull()
+  })
+})
+
+describe("thread number trigger", () => {
+  it("detects # and digits at the start or after whitespace", () => {
+    expect(detectThreadNumber("#12", 3)).toEqual({ kind: "threadNumber", query: "12", range: { from: 0, to: 3 } })
+    expect(detectThreadNumber("see #4", 6)?.query).toBe("4")
+    expect(detectTrigger(caretAt("see #4"))?.kind).toBe("threadNumber")
+  })
+
+  it("does not trigger on a bare #, a word or an anchor in a word", () => {
+    expect(detectThreadNumber("#", 1)).toBeNull()
+    expect(detectThreadNumber("#a1", 3)).toBeNull()
+    expect(detectThreadNumber("x#12", 4)).toBeNull()
   })
 })

@@ -1,6 +1,6 @@
 /**
  * `[[` in the composer: link a thread (Mac `ComposeAutocompleteViewModel`,
- * kind `.thread`). The list holds the account's threads, the ones with the
+ * kind `.thread`); `#` and digits links one by its number (`.threadNumber`). The list holds the account's threads, the ones with the
  * latest activity first: six while nothing is typed (the Mac's recents), up
  * to eight that match what is typed. Accepting inserts `[[Title]]` as one
  * thread link (a `thread` entity with the chat's ID), as the Mac does; every
@@ -57,6 +57,26 @@ export const threadCandidates = (chats: readonly ChatRow[], query: string, exclu
   return threads.slice(0, words.length === 0 ? RECENT_THREADS : MATCHED_THREADS)
 }
 
+/**
+ * The threads for `#` and digits (Mac `.threadNumber`): numbered threads
+ * whose number starts with the digits, the exact one first, then the latest
+ * activity. Untitled threads count: the number names them.
+ */
+export const threadNumberCandidates = (chats: readonly ChatRow[], digits: string, exclude?: ChatID): ChatRow[] => {
+  const threads = chats.filter(
+    (chat) =>
+      chat.id !== exclude &&
+      chat.peerUserId === undefined &&
+      chat.number !== undefined &&
+      String(chat.number).startsWith(digits),
+  )
+  threads.sort((a, b) => {
+    const exact = Number(String(b.number) === digits) - Number(String(a.number) === digits)
+    return exact !== 0 ? exact : (b.lastActivityDate ?? 0) - (a.lastActivityDate ?? 0)
+  })
+  return threads.slice(0, MATCHED_THREADS)
+}
+
 export class ThreadLinks {
   readonly #options: ThreadLinksOptions
   readonly #handles = signal<readonly SubscriptionHandle[]>([])
@@ -68,7 +88,7 @@ export class ThreadLinks {
 
   /** The composer's `suggest` for a `thread` trigger. Called inside a computed: it reads signals and never writes one. */
   readonly suggest = (trigger: Trigger): readonly ComposerSuggestion[] => {
-    if (trigger.kind !== "thread") return none
+    if (trigger.kind !== "thread" && trigger.kind !== "threadNumber") return none
     const handles = this.#handles.get()
     if (handles.length === 0) {
       // Subscribing writes signals; start it after the computed that asked.
@@ -85,15 +105,21 @@ export class ThreadLinks {
         if (chat?.kind === "chat") chats.set(chat.id, chat)
       }
     }
-    return threadCandidates([...chats.values()], trigger.query, this.#options.chatId).map((chat) => {
+    const byNumber = trigger.kind === "threadNumber"
+    const found = byNumber
+      ? threadNumberCandidates([...chats.values()], trigger.query, this.#options.chatId)
+      : threadCandidates([...chats.values()], trigger.query, this.#options.chatId)
+    return found.map((chat) => {
       const title = threadLinkTitle(chat)
       const space = chat.spaceId === undefined ? undefined : (store.rowByKey(rowKey("space", chat.spaceId)).get() as SpaceRow | undefined)
       return {
         id: `thread:${chat.id}`,
-        title,
+        title: byNumber ? `#${chat.number} ${title}` : title,
         subtitle: space?.kind === "space" ? space.name : "Home",
-        glyph: chat.emoji || "#",
-        item: { kind: "mention", atom: { type: "thread", chatId: chat.id }, label: linkText(title) },
+        // The number already starts with "#": only an emoji leads it.
+        ...(chat.emoji ? { glyph: chat.emoji } : byNumber ? {} : { glyph: "#" }),
+        // `#12` links by number, as the Mac writes it; `[[Title]]` by title.
+        item: { kind: "mention", atom: { type: "thread", chatId: chat.id }, label: byNumber ? `#${chat.number}` : linkText(title) },
       }
     })
   }
