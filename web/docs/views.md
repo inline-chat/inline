@@ -23,10 +23,19 @@ Solid-specific rules, each one a bug that otherwise renders stale without an err
 - Lists use `<For>`, not `.map`, and have no `key`. A list of IDs is the cheapest: each row reads its own data.
 - ARIA states are strings: `aria-selected={selected ? "true" : "false"}`. A boolean renders as the attribute's presence or absence.
 - Do not read a signal or a prop into a constant at the top of a component body, or of a `<For>` or `<Show>` callback, and use the constant in JSX. It never updates. Read it in the JSX, or make it a function.
+- In development, reading one of our signals or a prop into a constant in a component body logs `STRICT_READ_UNTRACKED`, as Solid does for its own signals; component tests and `bun run check:browser` fail on any such warning.
 - `createModel` reads its factory's props once. A model built from a prop that can change while the component stays (a pane that switches chats) uses `createDerivedModel`, or the parent keys the component (`<Show when={id()} keyed>`).
+- An element whose controller can change while it stays uses `attachCurrent(() => ...)`; `attach` hands the element to one controller for its life.
+- A `<Show>`'s function child receives an accessor unless the `<Show>` is `keyed`. A child that reads the value once (a controller prop) gets the value from a keyed `<Show>`.
 - Event handlers are bound once: decide inside the handler, not in the binding expression.
 - Text inputs listen to `onInput`; `onChange` is the native commit event. `onFocus` and `onBlur` do not bubble; a container that tracks focus inside it uses `onFocusIn` and `onFocusOut`.
 - Solid's own `createSignal` writes are visible after a microtask or `flush()`. State a test or a model reads back synchronously belongs in our `signal`.
+
+Views import only a listed part of Solid's API: control flow, `createSignal`, `createMemo`, `createUniqueId`, `untrack`, `children`, `merge`, `omit`, context, `Dynamic` and types (`inline-solid/solid-api` in `tooling/lint/oxlint-plugin-inline-solid.js`; `render` in entry files only). A breaking change in a Solid 2.x release then reaches these names, the bindings and the UI kit, not every view. Adding a name to the list needs a reason here.
+
+### Upgrading Solid or StyleX
+
+Pin exact versions. Upgrade on a branch and run `bun run solid-gate` (typecheck, lint, every test suite, then `check:browser`: the binding tests in Chrome including the randomized bridge test, the timeline lab, every page free of errors and warnings, and the check that every dynamic StyleX variable an element sets is one a stylesheet reads). Land it only when the gate passes.
 
 Also:
 

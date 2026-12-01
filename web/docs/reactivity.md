@@ -51,7 +51,10 @@ The binding entry (`@inline/reactive/solid`) is the only framework-specific part
 - **Reading.** A view reads `signal.get()` in JSX, or in a function or memo called from JSX. That expression re-runs when the signal changes; the component does not. Importing the entry installs this: a `get()` made inside a Solid computation, outside our own effects and computeds, subscribes the computation through one Solid signal per source (a mirror), released a microtask after its last reader is cleaned up. A view that reads a computed is subscribed to the computed, not to what the computed reads. `untracked` and `peek` subscribe nobody.
 - `createModel(factory)` creates a view model or controller for the component's lifetime and disposes it, with the effects it created, when the component goes. The factory runs once.
 - `createDerivedModel(factory)` does the same, but rebuilds the model when a prop the factory read changes (the old one is disposed). It returns an accessor.
-- `attach(controller)` is a ref: `<div ref={attach(controller.scroller)} />`. It hands the element over once it is in the document and lets go when its owner is disposed.
+- `attach(controller)` is a ref: `<div ref={attach(controller.scroller)} />`. It hands the element over once it is in the document and lets go when its owner is disposed. `attachCurrent(() => controller)` does the same for a controller that can change: the old one lets go and the new one takes the same element. What a controller reads while attaching is not tracked.
+- In development the binding also reports a read that freezes: one of our signals read in a component body outside any tracking scope is passed to Solid, which logs `STRICT_READ_UNTRACKED` as for its own signals.
+
+The bridge is tested three ways: unit tests (`src/solid/*.test.tsx`), the same tests in Chrome (`bun run test:chrome` in the package), and a randomized test (`random.test.tsx`) that runs seeded sequences of writes, batches, mounts and unmounts and checks every view against the graph after each step and that nothing leaks.
 
 This is the one place view-framework effects are written (see `views.md`).
 

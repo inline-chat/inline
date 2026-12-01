@@ -41,9 +41,18 @@
 
 The guides say what must be true. How you get there is yours. `docs/decisions.md` marks each decision as fixed or as a default; a default can be changed with a recorded reason. If you are blocked, pick the option that is easiest to reverse and keeps the layers, record it, and keep going.
 
+## Solid in one screen
+
+- Read state where it renders: `{model.title.get()}` in JSX, or `const title = () => model.title.get()`. A `.get()` or prop read into a constant at the top of a component never updates; in development it logs `STRICT_READ_UNTRACKED`, and tests and `check:browser` fail on it.
+- Models: `createModel(() => new X(...))` for the component's life; `createDerivedModel` when a prop it is built from can change; or key the component (`<Show when={id()} keyed>`).
+- Elements: `ref={attach(controller.part)}`; `ref={attachCurrent(() => current().part)}` when the controller can change while the element stays.
+- Styles: `{...stylex.attrs(...)}` with static arguments, `{...sx(...)}` from `@inline/ui/solid` when an argument calls a function. Lint enforces it.
+- Views import a listed part of Solid's API (`inline-solid/solid-api`); everything reactive beyond it goes through the bindings or a view model.
+- A `<Show>`'s function child gets an accessor unless the `<Show>` is `keyed`. Pass the value (`keyed`) to a child that reads it once, such as a controller prop.
+
 ## Checks
 
-From `web/`: `bun run typecheck` (covers the packages), `bun run lint`, `bun run test`, `bun run test:packages`, `bun run build`. `bun run dev` serves on port 8001, which the API's CORS allow-list includes.
+From `web/`: `bun run typecheck` (covers the packages), `bun run lint`, `bun run test`, `bun run test:packages`, `bun run build`, and `bun run check:browser` (headless Chrome: the binding tests, the timeline lab, every page free of errors and Solid warnings). Before upgrading Solid or StyleX, `bun run solid-gate` runs all of them. `bun run dev` serves on port 8001, which the API's CORS allow-list includes.
 
 Verify UI work in a browser before calling it done: light and dark, keyboard only, and a narrow window. Measure with a production build.
 

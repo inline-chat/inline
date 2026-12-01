@@ -67,3 +67,7 @@ The fault-injecting SQLite store in `packages/client/src/testing` covers the sto
 ## Running
 
 From `web/`: `bun run typecheck`, `bun run lint`, `bun run test`, `bun run test:packages`, `bun run build`. Browser and performance suites are added by the test infrastructure package and documented here when they exist.
+
+## Browser checks
+
+`bun run check:browser` (in CI after the unit tests) runs, in headless Google Chrome against a development server: the Solid binding tests, the timeline lab's operations, and every page (`tooling/smoke-pages.ts`) with no page error, console error or warning, and every inline StyleX variable read by some stylesheet. Accepted messages are listed in `smoke-pages.ts`, each with its reason; keep that list short.
