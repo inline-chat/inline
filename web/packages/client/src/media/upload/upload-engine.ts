@@ -67,6 +67,12 @@ export type StartUploadInput = {
 
 /** How long an upload waits for its thumbnail before it goes without. */
 export const THUMBNAIL_WAIT_MS = 20_000
+/**
+ * A thumbnail named this long ago is dropped when the upload starts over:
+ * the server expires an upload a day after it was made (`INLINE_UPLOAD_IDLE_TTL_MS`),
+ * and a video naming an expired one fails for good.
+ */
+export const THUMBNAIL_MAX_AGE_MS = 20 * 60 * 60 * 1000
 
 export type UploadEngineOptions = {
   rpc: MediaRpcCall
@@ -207,7 +213,6 @@ export class UploadEngine {
     if (!isJobId(id)) throw new MediaError("invalid_source", "Invalid upload ID")
     const existing = this.#jobs.get(id)
     if (existing) return cloneJob(existing)
-    if (input.thumbnail && !input.thumbnailFileUniqueId) this.#thumbnails.set(id, input.thumbnail)
     const byteCount = input.source instanceof Uint8Array ? input.source.length : input.source.size
     const limit = maxBytesFor(input.kind)
     if (limit === undefined || byteCount <= 0 || byteCount > limit) {
@@ -236,6 +241,8 @@ export class UploadEngine {
     }
     await this.#jobStore.put(job)
     this.#jobs.set(id, job)
+    // Held only once the job exists: a start that failed leaves nothing behind.
+    if (input.thumbnail && !input.thumbnailFileUniqueId) this.#thumbnails.set(id, input.thumbnail)
     this.#emit({ type: "upload-state", jobId: id, state: job.state })
     this.#pump()
     return cloneJob(job)
@@ -524,15 +531,30 @@ export class UploadEngine {
     if (thumbnail) {
       this.#thumbnails.delete(job.id)
       let timer: unknown
-      const fileUniqueId = await Promise.race([
-        thumbnail.catch(() => undefined),
-        new Promise<undefined>((resolve) => {
-          timer = this.#clock.setTimeout(() => resolve(undefined), THUMBNAIL_WAIT_MS)
-        }),
-      ])
-      this.#clock.clearTimeout(timer)
-      if (fileUniqueId && !job.thumbnailFileUniqueId) job.thumbnailFileUniqueId = fileUniqueId
+      let onAbort: (() => void) | undefined
+      try {
+        // Bounded, and a cancel (discard, sign-out) does not wait for it.
+        const fileUniqueId = await Promise.race([
+          thumbnail.catch(() => undefined),
+          new Promise<undefined>((resolve) => {
+            timer = this.#clock.setTimeout(() => resolve(undefined), THUMBNAIL_WAIT_MS)
+          }),
+          new Promise<never>((_, reject) => {
+            onAbort = () => reject(canceled())
+            if (signal.aborted) onAbort()
+            else signal.addEventListener("abort", onAbort, { once: true })
+          }),
+        ])
+        if (fileUniqueId && !job.thumbnailFileUniqueId) {
+          job.thumbnailFileUniqueId = fileUniqueId
+          job.thumbnailNamedAt = this.#clock.now()
+        }
+      } finally {
+        this.#clock.clearTimeout(timer)
+        if (onAbort) signal.removeEventListener("abort", onAbort)
+      }
     }
+    if (signal.aborted) throw canceled()
     job.state = "uploading"
     await this.#persist(job)
     this.#emit({ type: "upload-state", jobId: job.id, state: "uploading" })
@@ -767,6 +789,11 @@ export class UploadEngine {
 
   /** A server upload that is gone cannot be reused: the next create must not find it again. */
   async #rotateIdentity(job: UploadJobRecord, persist = true): Promise<void> {
+    if (job.thumbnailNamedAt !== undefined && this.#clock.now() - job.thumbnailNamedAt > THUMBNAIL_MAX_AGE_MS) {
+      // Starting over a day later: the thumbnail's upload has expired on the server; go without it.
+      job.thumbnailFileUniqueId = undefined
+      job.thumbnailNamedAt = undefined
+    }
     job.clientUploadId = randomBytes(16)
     job.identityGeneration += 1
     job.uploadId = undefined

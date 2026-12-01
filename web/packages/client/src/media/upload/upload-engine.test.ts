@@ -38,6 +38,23 @@ const complete = (engine: UploadEngine, id = "job1") => () => engine.get(id)?.st
 const sameBytes = (actual: Uint8Array | undefined, expected: Uint8Array) => actual !== undefined && bytesEqual(actual, expected)
 
 describe("upload engine", () => {
+  it("a cancel does not wait for a thumbnail that has not arrived", async () => {
+    const { clock, server, makeEngine } = setup()
+    const engine = makeEngine()
+    await engine.open()
+    await engine.start({ ...doc(testBytes(1000), "video3"), kind: UploadKind.VIDEO, thumbnail: new Promise(() => {}) })
+    await clock.advance(1_000)
+    let canceled = false
+    const cancel = engine.cancel("video3").then(() => (canceled = true))
+    await clock.advance(100)
+    expect(canceled).toBe(true)
+    await cancel
+    // Canceled (or already forgotten), never uploading.
+    expect(engine.get("video3")?.state ?? "canceled").toBe("canceled")
+    await clock.advance(30_000)
+    expect(server.callsOf(Method.CREATE_UPLOAD)).toHaveLength(0)
+  })
+
   it("names a thumbnail uploading alongside when it creates the upload, and goes without one that does not arrive", async () => {
     const { clock, server, makeEngine } = setup()
     const engine = makeEngine()

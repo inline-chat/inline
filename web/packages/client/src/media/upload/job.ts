@@ -36,6 +36,8 @@ export type UploadJobRecord = {
   readonly byteCount: number
   /** Set at start, or when a thumbnail started with the job finished first (`StartUploadInput.thumbnail`). */
   thumbnailFileUniqueId?: string
+  /** When a thumbnail started with the job was named (ms): the server forgets an upload a day after it, so an old one is dropped on restart. */
+  thumbnailNamedAt?: number
   readonly metadata?: UploadJobMetadata
   readonly createdAt: number
   updatedAt: number
