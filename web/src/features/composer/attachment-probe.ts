@@ -31,6 +31,8 @@ export type AttachmentProbe = {
   readonly duration?: number
   /** A complete tiny JPEG. */
   readonly preview?: Uint8Array
+  /** A video's poster: its frame as a JPEG inside `POSTER_MAX_SIDE`, uploaded as its thumbnail. */
+  readonly poster?: Blob
 }
 
 export type ProbeKind = "image" | "video"
@@ -41,6 +43,9 @@ export type AttachmentProber = (file: Blob, kind: ProbeKind) => Promise<Attachme
 export const PREVIEW_MAX_SIDE = 40
 /** The server's stripped thumbnail: sharp `quality: 20`. */
 export const PREVIEW_QUALITY = 0.2
+/** A video poster's longest side (the frame is never enlarged). */
+export const POSTER_MAX_SIDE = 1280
+export const POSTER_QUALITY = 0.82
 /** How long a video may take to give its metadata and a first frame. */
 export const VIDEO_PROBE_TIMEOUT_MS = 4_000
 /** How long the composer waits for any probe before handing the file to the core without it. */
@@ -59,9 +64,9 @@ export const sendsAsFile = (width: number, height: number): boolean => {
   return width < 50 && height < 50
 }
 
-/** The preview's size for a source of `width` by `height`: inside 40 px, never enlarged. */
-export const previewSize = (width: number, height: number): { width: number; height: number } => {
-  const scale = Math.min(1, PREVIEW_MAX_SIDE / Math.max(width, height, 1))
+/** The preview's size for a source of `width` by `height`: inside 40 px (or `maxSide`), never enlarged. */
+export const previewSize = (width: number, height: number, maxSide = PREVIEW_MAX_SIDE): { width: number; height: number } => {
+  const scale = Math.min(1, maxSide / Math.max(width, height, 1))
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) }
 }
 
@@ -92,7 +97,13 @@ type Canvas2D = {
 
 /** Draw `source` at the preview size on white and encode it as JPEG; undefined when the engine cannot. */
 export const encodePreview = async (source: CanvasImageSource, width: number, height: number): Promise<Uint8Array | undefined> => {
-  const size = previewSize(width, height)
+  const blob = await encodeJpeg(source, width, height, PREVIEW_MAX_SIDE, PREVIEW_QUALITY)
+  return blob ? new Uint8Array(await blob.arrayBuffer()) : undefined
+}
+
+/** Draw `source` inside `maxSide` on white and encode it as JPEG; undefined when the engine cannot. */
+const encodeJpeg = async (source: CanvasImageSource, width: number, height: number, maxSide: number, quality: number): Promise<Blob | undefined> => {
+  const size = previewSize(width, height, maxSide)
   let blob: Blob | null = null
   try {
     if (typeof OffscreenCanvas === "function") {
@@ -102,7 +113,7 @@ export const encodePreview = async (source: CanvasImageSource, width: number, he
       context.fillStyle = "#fff"
       context.fillRect(0, 0, size.width, size.height)
       context.drawImage(source, 0, 0, size.width, size.height)
-      blob = await canvas.convertToBlob({ type: "image/jpeg", quality: PREVIEW_QUALITY })
+      blob = await canvas.convertToBlob({ type: "image/jpeg", quality })
     } else if (typeof document !== "undefined") {
       const canvas = document.createElement("canvas")
       canvas.width = size.width
@@ -112,13 +123,13 @@ export const encodePreview = async (source: CanvasImageSource, width: number, he
       context.fillStyle = "#fff"
       context.fillRect(0, 0, size.width, size.height)
       context.drawImage(source, 0, 0, size.width, size.height)
-      blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", PREVIEW_QUALITY))
+      blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality))
     }
   } catch {
     return undefined
   }
   if (!blob || blob.type !== "image/jpeg") return undefined
-  return new Uint8Array(await blob.arrayBuffer())
+  return blob
 }
 
 const probeImage = async (file: Blob): Promise<AttachmentProbe> => {
@@ -144,14 +155,14 @@ const probeVideo = (file: Blob): Promise<AttachmentProbe> => {
     const url = URL.createObjectURL(file)
     let found: { width?: number; height?: number; duration?: number } = {}
     let done = false
-    const finish = (preview?: Uint8Array) => {
+    const finish = (preview?: Uint8Array, poster?: Blob) => {
       if (done) return
       done = true
       clearTimeout(timer)
       video.removeAttribute("src")
       video.load()
       URL.revokeObjectURL(url)
-      resolve({ ...found, ...(preview ? { preview } : {}) })
+      resolve({ ...found, ...(preview ? { preview } : {}), ...(poster ? { poster } : {}) })
     }
     const timer = setTimeout(() => finish(), VIDEO_PROBE_TIMEOUT_MS)
     video.muted = true
@@ -178,7 +189,14 @@ const probeVideo = (file: Blob): Promise<AttachmentProbe> => {
     video.addEventListener(
       "seeked",
       () => {
-        void encodePreview(video, video.videoWidth, video.videoHeight).then(finish, () => finish())
+        // The tiny preview for the sending row and the poster every client shows, from the same frame.
+        void Promise.all([
+          encodePreview(video, video.videoWidth, video.videoHeight),
+          encodeJpeg(video, video.videoWidth, video.videoHeight, POSTER_MAX_SIDE, POSTER_QUALITY),
+        ]).then(
+          ([preview, poster]) => finish(preview, poster),
+          () => finish(),
+        )
       },
       { once: true },
     )

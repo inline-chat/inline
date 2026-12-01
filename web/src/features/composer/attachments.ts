@@ -30,6 +30,7 @@ import type { SendOutcome, SendRequest } from "@inline/composer"
 import {
   albumGroupIds,
   ATTACHMENT_PREVIEW_MAX_BYTES,
+  ATTACHMENT_THUMBNAIL_MAX_BYTES,
   type AttachmentId,
   type AttachmentInfo,
   type Entity,
@@ -244,7 +245,7 @@ const activityRank: Record<UploadActivity, number> = { uploadingVideo: 3, upload
 export const attachHints = (
   hints: AttachmentProbe | undefined,
   kind: ProbeKind | undefined,
-): { as?: "document"; width?: number; height?: number; duration?: number; preview?: Uint8Array } => {
+): { as?: "document"; width?: number; height?: number; duration?: number; preview?: Uint8Array; thumbnail?: Blob } => {
   if (!hints || !kind) return {}
   const sized = hints.width !== undefined && hints.height !== undefined && hints.width > 0 && hints.height > 0
   if (kind === "image" && sized && sendsAsFile(hints.width!, hints.height!)) return { as: "document" }
@@ -252,6 +253,7 @@ export const attachHints = (
     ...(sized ? { width: hints.width!, height: hints.height! } : {}),
     ...(kind === "video" && hints.duration !== undefined ? { duration: hints.duration } : {}),
     ...(hints.preview && hints.preview.byteLength <= ATTACHMENT_PREVIEW_MAX_BYTES ? { preview: hints.preview } : {}),
+    ...(kind === "video" && hints.poster && hints.poster.size <= ATTACHMENT_THUMBNAIL_MAX_BYTES ? { thumbnail: hints.poster } : {}),
   }
 }
 
