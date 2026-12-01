@@ -8,7 +8,7 @@
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
 import type { DialogRow, Intent, MemberRow, RowKey, UserRow } from "@inline/core-protocol"
 import type { ChatID } from "@inline/ids"
-import { computed, type ReadSignal } from "@inline/reactive"
+import { computed, signal, type ReadSignal } from "@inline/reactive"
 import { useModel, useSignal } from "@inline/reactive/react"
 import { LazyContextMenu } from "@inline/ui"
 import { Avatar, IconButton, LazyMenuContent } from "@inline/ui/react"
@@ -34,6 +34,11 @@ const MODES: readonly { mode: Mode; label: string }[] = [
 class ToolbarModel {
   readonly people: ReadSignal<{ readonly users: readonly UserRow[]; readonly count: number }>
   readonly dialog: ReadSignal<DialogRow | undefined>
+  /**
+   * Archived as last set from this toolbar. The view store stops updating a dialog row the
+   * sidebar's list dropped (archiving it from the inbox), so the choice made here wins.
+   */
+  readonly archived = signal<boolean | undefined>(undefined)
   readonly #stopChat: () => void
   readonly #stop: () => void
 
@@ -107,20 +112,22 @@ export function ChatToolbar(props: {
   )
   const modeLabel = MODES.find((entry) => entry.mode === mode)?.label ?? "Default"
   // "…": the Mac toolbar menu's everyday items. The callbacks are read when it opens.
-  const latest = useRef(props)
-  latest.current = props
+  const latest = useRef({ props, dialog })
+  latest.current = { props, dialog }
   const more = useModel(
     () =>
       new LazyContextMenu({
         label: "Chat actions",
         items: () => {
-          const row = model.dialog.peek()
+          // The row this view rendered (it follows the dialog); a bare peek could be stale.
+          const row = latest.current.dialog
+          const archived = model.archived.peek() ?? row?.archived === true
           const unread = (row?.unreadCount ?? 0) > 0 || row?.unreadMark === true
           const run = (intent: Intent, what: string) =>
             void actionHandle(session.client.intent(intent), what, { store: session.client.store, tracker: session.intents })
-          const copy = latest.current.copy
+          const copy = latest.current.props.copy
           return [
-            { type: "item" as const, id: "info", label: "Chat Info", onSelect: () => latest.current.onOpenPeople() },
+            { type: "item" as const, id: "info", label: "Chat Info", onSelect: () => latest.current.props.onOpenPeople() },
             ...(copy
               ? [
                   { type: "separator" as const, id: "copy" },
@@ -140,9 +147,11 @@ export function ChatToolbar(props: {
             {
               type: "item" as const,
               id: "archive",
-              label: row?.archived ? "Unarchive" : "Archive",
-              onSelect: () =>
-                run({ kind: "setDialogArchived", chatId, archived: !row?.archived }, row?.archived ? "unarchive the chat" : "archive the chat"),
+              label: archived ? "Unarchive" : "Archive",
+              onSelect: () => {
+                model.archived.set(!archived)
+                run({ kind: "setDialogArchived", chatId, archived: !archived }, archived ? "unarchive the chat" : "archive the chat")
+              },
             },
           ]
         },
