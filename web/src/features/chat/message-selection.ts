@@ -24,6 +24,9 @@ export type MessageSelectionOptions = {
 
 const ROW_SELECTOR = "[data-message-row]"
 
+/** Orders `touchedAt` across panes. */
+let touchClock = 0
+
 export class MessageSelection {
   readonly #options: MessageSelectionOptions
   readonly #active = signal(false)
@@ -57,6 +60,13 @@ export class MessageSelection {
     if (next.size === 0) this.#active.set(false)
   }
 
+  #touchedAt = 0
+
+  /** When a pointer, a right click or focus last landed in this pane's messages (a page-wide counter; 0: never). */
+  get touchedAt(): number {
+    return this.#touchedAt
+  }
+
   /** End the selection. */
   clear(): void {
     this.#selected.set(new Set())
@@ -70,6 +80,10 @@ export class MessageSelection {
   attach(root: HTMLElement): Dispose {
     const doc = root.ownerDocument
     const paint = this.#options.paint
+    // The pane a message menu was just used in (a pointer, a right click, or focus for the keyboard's menu).
+    const touched = () => {
+      this.#touchedAt = ++touchClock
+    }
     const marked = new Set<HTMLElement>()
     const mark = () => {
       const selected = this.#selected.peek()
@@ -139,11 +153,17 @@ export class MessageSelection {
       })
     })
     root.addEventListener("click", onClick, true)
+    root.addEventListener("pointerdown", touched, true)
+    root.addEventListener("contextmenu", touched, true)
+    root.addEventListener("focusin", touched, true)
     doc.addEventListener("keydown", onKey)
     return () => {
       stop()
       observer?.disconnect()
       root.removeEventListener("click", onClick, true)
+      root.removeEventListener("pointerdown", touched, true)
+      root.removeEventListener("contextmenu", touched, true)
+      root.removeEventListener("focusin", touched, true)
       doc.removeEventListener("keydown", onKey)
       for (const element of marked) unmark(element)
       marked.clear()

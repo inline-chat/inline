@@ -426,7 +426,10 @@ export class MessageActions {
         ),
       ...(options.session.actions.forwardTo ? { forward: (target: MessageTarget) => this.startForward(target) } : {}),
       select: (target: MessageTarget) => {
-        const selection = this.#selections.get(target.chatId)?.at(-1)
+        // The pane the menu was used in: the one touched last (two panes can show one chat).
+        const selection = this.#selections
+          .get(target.chatId)
+          ?.reduce<MessageSelection | undefined>((best, each) => (!best || each.touchedAt >= best.touchedAt ? each : best), undefined)
         for (const member of this.#expand(target)) selection?.begin(member.rowId)
       },
       ...(options.open ? { open: options.open } : {}),

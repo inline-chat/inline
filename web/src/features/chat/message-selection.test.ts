@@ -39,4 +39,39 @@ describe("MessageSelection", () => {
     expect(selection.active.peek()).toBe(false)
     expect(selection.count.peek()).toBe(0)
   })
+
+  it("records when its pane was last touched, so Select reaches the pane whose menu was used", () => {
+    // A minimal root (Node's EventTarget does not match a boolean capture flag on removal).
+    const pane = () => {
+      const listeners = new Map<string, Set<() => void>>()
+      return {
+        ownerDocument: { addEventListener() {}, removeEventListener() {} },
+        dataset: {},
+        querySelectorAll: () => [],
+        parentElement: null,
+        addEventListener: (type: string, fn: () => void) => void (listeners.get(type) ?? listeners.set(type, new Set()).get(type)!).add(fn),
+        removeEventListener: (type: string, fn: () => void) => void listeners.get(type)?.delete(fn),
+        dispatchEvent: (event: Event) => {
+          for (const fn of listeners.get(event.type) ?? []) fn()
+        },
+      }
+    }
+    const left = make()
+    const right = make()
+    const leftRoot = pane()
+    const rightRoot = pane()
+    const detachLeft = left.attach(leftRoot as never)
+    const detachRight = right.attach(rightRoot as never)
+    expect(left.touchedAt).toBe(0)
+    rightRoot.dispatchEvent(new Event("contextmenu"))
+    leftRoot.dispatchEvent(new Event("pointerdown"))
+    expect(left.touchedAt).toBeGreaterThan(right.touchedAt)
+    rightRoot.dispatchEvent(new Event("focusin"))
+    expect(right.touchedAt).toBeGreaterThan(left.touchedAt)
+    detachLeft()
+    detachRight()
+    const before = left.touchedAt
+    leftRoot.dispatchEvent(new Event("pointerdown"))
+    expect(left.touchedAt).toBe(before)
+  })
 })
