@@ -53,7 +53,7 @@ import { MessageSelection } from "./message-selection"
 import type { ConfirmRequest } from "./message-actions"
 import { ChatActivity, type ActivityKind } from "./chat-activity"
 import { ChatPaneModel, paneDestination, type OpenChat } from "./chat-pane-model"
-import { ChatHeader } from "./ChatHeader"
+import { ChatHeader, PeerLocalTime } from "./ChatHeader"
 import { ChatToolbar } from "./ChatToolbar"
 import { createRenderItem } from "./ChatMessages"
 
@@ -329,6 +329,11 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
   }, [chat])
   const spellcheck = useSignal(services.preferences.spellCheck)
   const isDM = useSignal(chat.header).isDirect
+  const peerUserId = useSignal(chat.header).peerUserId
+  const localTime = useModel(
+    () => new PeerLocalTime(session.client.store.row("user", peerUserId ?? "") as ReadSignal<UserRow | undefined>, services.timeZone),
+    [peerUserId],
+  )
   const renderItem = useModel(
     () =>
       createRenderItem({
@@ -364,7 +369,11 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
           />
         }
       >
-        <ChatHeader chat={chat} onOpenInfo={() => void session.workspace.openInPane(paneId, { kind: "chatInfo", chatId: chat.chatId })} />
+        <ChatHeader
+          chat={chat}
+          localTime={localTime.text}
+          onOpenInfo={() => void session.workspace.openInPane(paneId, { kind: "chatInfo", chatId: chat.chatId })}
+        />
       </TitleStrip>
       <ThreadAnchorBar
         store={session.client.store}

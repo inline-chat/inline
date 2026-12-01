@@ -7,6 +7,9 @@
  * place) draws as `TypingLine`: the accent color with the Mac's dots.
  */
 
+import { peerLocalTime } from "@inline/chat-ui"
+import type { UserRow } from "@inline/core-protocol"
+import { computed, signal, type ReadSignal } from "@inline/reactive"
 import { useSignal } from "@inline/reactive/react"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -34,10 +37,12 @@ export const subtitleText = (subtitle: ChatSubtitle): string | undefined => {
  * `onOpenInfo`: the title opens chat info (the Mac opens it from the title
  * in the toolbar). Without it the title is plain text.
  */
-export function ChatHeader(props: { chat: OpenChat; onOpenInfo?: () => void }) {
+export function ChatHeader(props: { chat: OpenChat; onOpenInfo?: () => void; localTime?: ReadSignal<string | undefined> }) {
   const header = useSignal(props.chat.header)
   const subtitle = useSignal(props.chat.subtitle)
-  const text = subtitleText(subtitle)
+  const localTime = useSignal(props.localTime ?? noTime)
+  // A direct chat's quiet line: the peer's local time when it differs (Mac toolbar title).
+  const text = subtitleText(subtitle) ?? (header.isDirect && !header.peerIsBot ? localTime : undefined)
   const typing = subtitle.kind === "typing"
   return (
     <div {...stylex.props(styles.header)}>
@@ -64,6 +69,28 @@ export function ChatHeader(props: { chat: OpenChat; onOpenInfo?: () => void }) {
       )}
     </div>
   )
+}
+
+const noTime = { get: () => undefined, peek: () => undefined }
+
+/**
+ * A direct chat's peer's local time, "3:42 PM (+2 hr)" (`peerLocalTime`),
+ * kept current to the minute while the chat shows. Undefined when the peer
+ * shares no time zone or lives in the viewer's.
+ */
+export class PeerLocalTime {
+  readonly #now = signal(Date.now())
+  readonly text: ReadSignal<string | undefined>
+  readonly #timer: ReturnType<typeof setInterval>
+
+  constructor(peer: ReadSignal<UserRow | undefined>, viewerTimeZone: string) {
+    this.text = computed(() => peerLocalTime(peer.get()?.timeZone, viewerTimeZone, new Date(this.#now.get())))
+    this.#timer = setInterval(() => this.#now.set(Date.now()), 30_000)
+  }
+
+  dispose(): void {
+    clearInterval(this.#timer)
+  }
 }
 
 /** The activity line reads its own signal, so a change of who is typing renders only this. */
