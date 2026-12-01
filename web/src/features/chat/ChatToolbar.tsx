@@ -22,10 +22,12 @@ import { actionHandle, chatTitle, type AccountSession } from "@inline/view/featu
 import * as stylex from "@stylexjs/stylex"
 import { useRef, useState } from "react"
 import { canClearHistory } from "./clear-history-rule"
+import { chatExit, type ChatExit } from "./chat-exit"
 import type { ChatTranslation } from "./chat-translation"
 
 /** The Delete History dialog's code, loaded when it is first chosen. */
 type ClearHistoryChunk = typeof import("./ClearHistoryDialog")
+type ChatExitChunk = typeof import("./ChatExitDialog")
 
 type Mode = "default" | "all" | "mentions" | "none"
 
@@ -153,6 +155,10 @@ export function ChatToolbar(props: {
   latest.current = { props }
   // Delete History: its code loads when chosen; each choice mounts a fresh, open dialog.
   const [clearing, setClearing] = useState<{ readonly chunk: ClearHistoryChunk; readonly id: number } | undefined>(undefined)
+  // Delete or Leave Chat: its code loads when chosen, like Delete History.
+  const [exiting, setExiting] = useState<{ readonly chunk: ChatExitChunk; readonly exit: ChatExit; readonly id: number } | undefined>(undefined)
+  const openExit = (exit: ChatExit) =>
+    void import("./ChatExitDialog").then((chunk) => setExiting((previous) => ({ chunk, exit, id: (previous?.id ?? 0) + 1 })))
   const openClearHistory = () =>
     void import("./ClearHistoryDialog").then((chunk) => setClearing((previous) => ({ chunk, id: (previous?.id ?? 0) + 1 })))
   const title = useSignal(model.title)
@@ -209,18 +215,27 @@ export function ChatToolbar(props: {
               onSelect: () =>
                 run({ kind: "setDialogArchived", chatId, archived: !archived }, archived ? "unarchive the chat" : "archive the chat"),
             },
-            ...(model.clearable.get()
-              ? [
-                  { type: "separator" as const, id: "danger" },
-                  {
-                    type: "item" as const,
-                    id: "clearHistory",
-                    label: "Delete History…",
-                    destructive: true,
-                    onSelect: openClearHistory,
-                  },
-                ]
-              : []),
+            ...(() => {
+              // The Mac's last group: Delete History, then the way out of the thread.
+              const exit = chatExit(model.chat.get(), session.userId)
+              const danger = [
+                ...(model.clearable.get()
+                  ? [{ type: "item" as const, id: "clearHistory", label: "Delete History…", destructive: true, onSelect: openClearHistory }]
+                  : []),
+                ...(exit
+                  ? [
+                      {
+                        type: "item" as const,
+                        id: "exit",
+                        label: exit === "delete" ? "Delete Chat…" : "Leave Chat…",
+                        destructive: true,
+                        onSelect: () => openExit(exit),
+                      },
+                    ]
+                  : []),
+              ]
+              return danger.length > 0 ? [{ type: "separator" as const, id: "danger" }, ...danger] : []
+            })(),
           ]
         },
       }),
@@ -279,6 +294,17 @@ export function ChatToolbar(props: {
           chatId={chatId}
           chatTitle={title}
           onDone={() => latest.current.props.toast?.("History deleted")}
+        />
+      ) : null}
+      {exiting ? (
+        <exiting.chunk.ChatExitLauncher
+          key={exiting.id}
+          session={session}
+          chatId={chatId}
+          viewerId={session.userId}
+          exit={exiting.exit}
+          chatTitle={title}
+          onDone={(done) => latest.current.props.toast?.(done)}
         />
       ) : null}
     </div>
