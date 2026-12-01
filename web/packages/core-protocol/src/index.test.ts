@@ -321,12 +321,12 @@ describe("contract-2 additions (17 November)", () => {
 })
 
 describe("albumGroupIds (Mac albumSendRuns)", () => {
-  it("gives each run of two or more photos and videos one id, at most ten to a run", async () => {
+  it("gives each run of two or more photos, videos and files one id, at most ten to a run; a voice note goes alone", async () => {
     const { albumGroupIds } = await import("./data")
     let next = 0n
     const random = () => ++next
-    expect(albumGroupIds(["photo", "video", "document", "photo", "photo"], random)).toEqual(["1", "1", undefined, "2", "2"])
-    expect(albumGroupIds(["photo", "document", "photo"], random)).toEqual([undefined, undefined, undefined])
+    expect(albumGroupIds(["photo", "video", "voice", "photo", "document"], random)).toEqual(["1", "1", undefined, "2", "2"])
+    expect(albumGroupIds(["photo", "voice", "document"], random)).toEqual([undefined, undefined, undefined])
     const twelve = albumGroupIds(Array.from({ length: 12 }, () => "photo" as const), random)
     expect(new Set(twelve.slice(0, 10)).size).toBe(1)
     expect(twelve[10]).toBe(twelve[11])

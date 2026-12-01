@@ -166,6 +166,9 @@ const ratioOf = (row: Pick<MessageRow, "media" | "text">): number => {
   return media && "box" in media && media.box.width > 0 && media.box.height > 0 ? media.box.width / media.box.height : 1
 }
 
-/** An album's grid at the bubble's media width (`mediaMetrics.maxSide`), for its rows in order. */
+/** Whether an album row is in its grid (a photo or video); files are rows under it. */
+export const isAlbumMedia = (row: Pick<MessageRow, "media">): boolean => row.media?.kind === "photo" || row.media?.kind === "video"
+
+/** An album's grid at the bubble's media width (`mediaMetrics.maxSide`), for its photos and videos in order. */
 export const albumGridMosaic = (rows: readonly Pick<MessageRow, "media" | "text">[]): Mosaic =>
-  albumMosaic(rows.map(ratioOf), { width: mediaMetrics.maxSide })
+  albumMosaic(rows.filter(isAlbumMedia).map(ratioOf), { width: mediaMetrics.maxSide })

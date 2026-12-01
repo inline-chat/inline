@@ -209,6 +209,14 @@ describe("albums (Mac MessageAlbums.runs)", () => {
     expect(sizes).toEqual([10, 2])
   })
 
+  it("takes files into the album but never a voice note", () => {
+    const file = (id: number) => ({ ...msg(id, { date: NOON + id }), groupedId: "g", media: { kind: "document" as const, document: {} as never } })
+    const voice = { ...msg(4, { date: NOON + 4 }), groupedId: "g", media: { kind: "voice" as const, voice: {} as never } }
+    const rows = [photo(1, "g"), photo(2, "g"), file(3), voice]
+    const sizes = build(rows).items.flatMap((item) => (item.kind === "message" ? [item.album?.length ?? 1] : []))
+    expect(sizes).toEqual([3, 1])
+  })
+
   it("puts the unread line above an album that holds the first unread message", () => {
     const rows = [msg(1, { date: NOON }), photo(2, "g"), photo(3, "g")]
     const { items } = build(rows, { unread: { boundary: mid(1), lineAbove: mid(3) } })

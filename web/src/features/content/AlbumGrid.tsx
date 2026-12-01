@@ -9,20 +9,43 @@
  * narrower column: tiles are placed in percentages of the grid.
  */
 
-import { albumGridMosaic, mediaModel } from "@inline/chat-ui"
+import { albumGridMosaic, isAlbumMedia, mediaModel } from "@inline/chat-ui"
 import type { MessageRow } from "@inline/core-protocol"
 import { useModel } from "@inline/reactive/react"
 import * as stylex from "@stylexjs/stylex"
 import { memo } from "react"
 import type { ContentEnv } from "./env"
-import { VisualMedia } from "./MediaViews"
+import { DocumentRow, VisualMedia } from "./MediaViews"
 import { RowContent } from "./row-content"
 
 export const AlbumGrid = memo(function AlbumGrid(props: { rows: readonly MessageRow[]; env: ContentEnv }) {
-  const mosaic = albumGridMosaic(props.rows)
-  if (mosaic.tiles.length === 0) return null
+  const media = props.rows.filter(isAlbumMedia)
+  const files = props.rows.filter((row) => !isAlbumMedia(row))
+  const mosaic = albumGridMosaic(media)
   return (
-    <div role="group" aria-label={`Album, ${props.rows.length} items`} {...stylex.props(styles.grid, dynamic.size(mosaic.width, mosaic.height))}>
+    <div role="group" aria-label={`Album, ${props.rows.length} items`} {...stylex.props(styles.album)}>
+      {mosaic.tiles.length > 0 ? <Mosaic rows={media} mosaic={mosaic} env={props.env} /> : null}
+      {files.map((row) => (
+        <AlbumFile key={row.id} row={row} env={props.env} />
+      ))}
+    </div>
+  )
+})
+
+/** A file of the album, as its own message's document row (download, upload progress). */
+const AlbumFile = memo(function AlbumFile(props: { row: MessageRow; env: ContentEnv }) {
+  const { row, env } = props
+  const tone = row.out ? "outgoing" : "incoming"
+  const ctx = useModel(() => new RowContent(env, row.id, tone), [env, row.id, tone])
+  const model = mediaModel(row)
+  if (!model || model.kind !== "document" || !row.media) return null
+  return <DocumentRow model={model} raw={row.media} ctx={ctx} owner={ctx.mediaOwner(row)} />
+})
+
+function Mosaic(props: { rows: readonly MessageRow[]; mosaic: ReturnType<typeof albumGridMosaic>; env: ContentEnv }) {
+  const { mosaic } = props
+  return (
+    <div {...stylex.props(styles.grid, dynamic.size(mosaic.width, mosaic.height))}>
       {props.rows.map((row, index) => {
         const tile = mosaic.tiles[index]!
         return (
@@ -39,7 +62,7 @@ export const AlbumGrid = memo(function AlbumGrid(props: { rows: readonly Message
       })}
     </div>
   )
-})
+}
 
 /** One item's media, filling its tile. */
 const AlbumTile = memo(function AlbumTile(props: { row: MessageRow; env: ContentEnv; width: number; height: number }) {
@@ -54,6 +77,7 @@ const AlbumTile = memo(function AlbumTile(props: { row: MessageRow; env: Content
 })
 
 const styles = stylex.create({
+  album: { display: "flex", flexDirection: "column", gap: "6px", maxInlineSize: "100%" },
   grid: {
     position: "relative",
     maxInlineSize: "100%",

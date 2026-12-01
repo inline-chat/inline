@@ -157,9 +157,11 @@ const albumItem = (item: MessageItem): MessageItem => {
   const newest = album[album.length - 1]!
   const primary = album.find((row) => row.text.trim().length > 0) ?? lead
   const state = album.some((row) => row.state === "failed") ? "failed" : album.some((row) => row.state === "sending") ? "sending" : newest.state
+  // An album with files draws in a bubble, as a file does (Mac `MessageAlbumFilesView`); a grid alone has none.
+  const file = album.find((row) => row.media?.kind === "document")
   const bubble: MessageRow = {
     ...primary,
-    media: lead.media,
+    media: (file ?? lead).media,
     date: newest.date,
     ...(state ? { state } : {}),
   }

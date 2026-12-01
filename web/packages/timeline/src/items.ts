@@ -25,9 +25,9 @@ export type MessageItem = {
   /** The message; for an album, its oldest item (the album's identity, sender and reply). */
   row: MessageRow
   /**
-   * Photos and videos sent together (one `groupedId`, one sender, in a row),
-   * oldest first, at least two: one item drawn as one grid (Mac
-   * `MessageAlbums.runs`). Each stays its own message.
+   * Photos, videos and files sent together (one `groupedId`, one sender, in
+   * a row), oldest first, at least two: one item drawn as one bubble, a grid
+   * then file rows (Mac `MessageAlbums.runs`). Each stays its own message.
    */
   album?: readonly MessageRow[]
   /** First message of a sender run (shows the sender). */
@@ -166,12 +166,11 @@ export const canGroup = (
 /** The most items one album draws; a longer run splits (Mac `MessageAlbums.maxSize`). */
 export const ALBUM_MAX_ITEMS = 10
 
-/** A photo or video that is part of an album (not a sticker, not a service message). */
+/** A photo, video or file that is part of an album (not a sticker, a voice note or a service message; Mac `MessageAlbums.isEligible`). */
 export const isAlbumItem = (row: MessageRow): boolean =>
   row.groupedId !== undefined &&
   row.service === undefined &&
-  (row.media?.kind === "photo" || row.media?.kind === "video") &&
-  row.media.sticker !== true
+  (((row.media?.kind === "photo" || row.media?.kind === "video") && row.media.sticker !== true) || row.media?.kind === "document")
 
 /** `later` directly follows `earlier` in the same album: same sender, same album, same day. */
 const joinsAlbum = (earlier: MessageRow, later: MessageRow, timeZone: string): boolean =>

@@ -428,19 +428,20 @@ export const ALBUM_SEND_MAX = 10
 
 /**
  * Album ids for attachments sent together (Mac `albumSendRuns`): each run
- * of consecutive photos and videos, at most ten, gets one random positive
- * int64 when it has two or more; other items get none.
+ * of consecutive photos, videos and files, at most ten, gets one random
+ * positive int64 when it has two or more; a voice note sends alone.
  */
 export const albumGroupIds = (kinds: readonly AttachmentKind[], random: () => bigint = randomGroupedId): (string | undefined)[] => {
+  const eligible = (kind: AttachmentKind | undefined) => kind === "photo" || kind === "video" || kind === "document"
   const ids: (string | undefined)[] = kinds.map(() => undefined)
   let start = 0
   while (start < kinds.length) {
-    if (kinds[start] !== "photo" && kinds[start] !== "video") {
+    if (!eligible(kinds[start])) {
       start++
       continue
     }
     let end = start
-    while (end + 1 < kinds.length && end + 1 - start < ALBUM_SEND_MAX && (kinds[end + 1] === "photo" || kinds[end + 1] === "video")) end++
+    while (end + 1 < kinds.length && end + 1 - start < ALBUM_SEND_MAX && eligible(kinds[end + 1])) end++
     if (end > start) {
       const id = random().toString()
       for (let i = start; i <= end; i++) ids[i] = id
