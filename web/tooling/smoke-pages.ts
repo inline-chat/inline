@@ -1,0 +1,111 @@
+/**
+ * Load every page headless in the installed Google Chrome and fail on any
+ * page error, console error or console warning, including Solid's
+ * development diagnostics (a value read once that will never update, an
+ * uncaught error that halts updates). Run it against the development server:
+ * Solid reports those only in development builds.
+ *
+ *   bun tooling/smoke-pages.ts --base http://localhost:8011
+ *   bun tooling/smoke-pages.ts --base ... lab-sidebar.html "?demo=small"
+ *
+ * Every page also gets the dynamic-style check: each StyleX variable an
+ * element sets inline (`--x-...`) must be one some stylesheet reads. StyleX's
+ * runtime once wrote them in kebab case while the CSS read camel case, and
+ * every dynamic style (avatar colors, sizes) silently did nothing.
+ */
+
+import { readdirSync } from "node:fs"
+import { chromium } from "playwright-core"
+
+/** Known messages, by page, each with the reason it is accepted. Keep this short. */
+const accepted: { page: RegExp; message: RegExp; reason: string }[] = [
+  {
+    page: /lab-content\.html/,
+    message: /Failed to load resource: net::ERR_FILE_NOT_FOUND/,
+    reason: "The content lab revokes two preview object URLs before an image reads them; the same on React. Fix in the lab's media fixtures.",
+  },
+  {
+    page: /lab-find\.html/,
+    message: /HUGE_FAN_IN/,
+    reason: "The find lab renders all 4000 messages without a window on purpose; Solid notes the list's insert effect tracking every row.",
+  },
+  {
+    page: /lab-(core|storage|sw|perf)\.html/,
+    message: /WebSocketTransport|ERR_CONNECTION_REFUSED|websocket/i,
+    reason: "Core labs try the local API server (http://localhost:8000), which the check does not start.",
+  },
+]
+
+const args = process.argv.slice(2)
+const option = (flag: string) => {
+  const index = args.indexOf(flag)
+  return index >= 0 ? args[index + 1] : undefined
+}
+const base = option("--base") ?? "http://localhost:8001"
+const waitMs = Number(option("--wait") ?? 3500)
+const named = args.filter((arg, index) => !arg.startsWith("--") && !["--base", "--wait"].includes(args[index - 1] ?? ""))
+const root = new URL("..", import.meta.url).pathname
+/**
+ * Pages with no view code, left out of the default set: the storage lab is
+ * framework-free and drives SQLite on OPFS from workers. (On 1 December 2026
+ * it failed headless with an access handle already open on its pool file;
+ * the Solid port did not touch it.)
+ */
+const skipped = new Set(["lab-storage.html"])
+const pages =
+  named.length > 0
+    ? named
+    : ["", "?demo=small", ...readdirSync(root).filter((file) => /^lab-.+\.html$/.test(file) && !skipped.has(file)).sort()]
+
+const browser = await chromium.launch({ channel: "chrome", headless: true })
+let failed = 0
+try {
+  for (const path of pages) {
+    const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, serviceWorkers: "block" })
+    const page = await context.newPage()
+    const problems: string[] = []
+    const note = (text: string) => {
+      const line = text.split("\n")[0]!.slice(0, 300)
+      if (accepted.some((entry) => entry.page.test(path || "/") && entry.message.test(line))) return
+      if (!problems.includes(line)) problems.push(line)
+    }
+    page.on("pageerror", (error) => note(`page error: ${error.message}`))
+    page.on("console", (message) => {
+      if (message.type() === "error" || message.type() === "warning") note(`${message.type()}: ${message.text()}`)
+    })
+    await page.goto(`${base}/${path}`)
+    await page.waitForTimeout(waitMs)
+    const unread = await page.evaluate(() => {
+      const read = new Set<string>()
+      const walk = (rules: CSSRuleList) => {
+        for (const rule of Array.from(rules)) {
+          if ("cssRules" in rule && (rule as CSSGroupingRule).cssRules) walk((rule as CSSGroupingRule).cssRules)
+          for (const match of rule.cssText.matchAll(/var\((--x-[\w-]+)/g)) read.add(match[1]!)
+        }
+      }
+      for (const sheet of Array.from(document.styleSheets)) {
+        try {
+          walk(sheet.cssRules)
+        } catch {
+          // A cross-origin sheet; ours are same-origin.
+        }
+      }
+      const set = new Set<string>()
+      for (const element of Array.from(document.querySelectorAll<HTMLElement>("[style]"))) {
+        for (const name of Array.from(element.style)) if (name.startsWith("--x-")) set.add(name)
+      }
+      return [...set].filter((name) => !read.has(name))
+    })
+    for (const name of unread) note(`dynamic style: an element sets ${name}, which no stylesheet reads`)
+    const elements = await page.evaluate(() => document.body.querySelectorAll("*").length)
+    if (elements < 5) note("the page rendered nothing")
+    console.log(`${problems.length === 0 ? "ok  " : "FAIL"} ${(path || "/").padEnd(24)} ${String(elements).padStart(6)} elements`)
+    for (const problem of problems) console.log(`       ${problem}`)
+    if (problems.length > 0) failed++
+    await context.close()
+  }
+} finally {
+  await browser.close()
+}
+console.log(`\n${pages.length - failed} of ${pages.length} pages clean`)
+process.exit(failed > 0 ? 1 : 0)

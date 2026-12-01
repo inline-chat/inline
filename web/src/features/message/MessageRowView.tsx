@@ -290,8 +290,8 @@ export function MessageRowView(props: MessageRowViewProps) {
           <div {...stylex.attrs(styles.slotOutside)}>{outside()}</div>
         </Show>
       </div>
-      <Show when={active() ? props.context.actions : undefined}>
-        {(actions) => <QuickActions rowId={props.message.id} controller={actions()} />}
+      <Show when={active() ? props.context.actions : undefined} keyed>
+        {(actions) => <QuickActions rowId={props.message.id} controller={actions} />}
       </Show>
     </div>
   )

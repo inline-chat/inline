@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-import { createSignal, flush, Show } from "solid-js"
-import { afterEach, describe, expect, it } from "vitest"
+import { createSignal, flush, Show, untrack } from "solid-js"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { computed, effect, signal, untracked } from "../signals"
-import { attach, createDerivedModel, createModel, liveMirrors } from "./index"
+import { attach, attachCurrent, createDerivedModel, createModel, liveMirrors } from "./index"
 import { mount, update, type Mounted } from "./testing"
 
 let mounted: Mounted | undefined
@@ -73,6 +73,44 @@ describe("reading signals in views", () => {
     expect(mounted.container.textContent).toBe("b")
     expect(views).toBe(2)
     stop()
+  })
+})
+
+describe("reads that freeze", () => {
+  const warnings = () => {
+    const seen: string[] = []
+    const spy = vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => void seen.push(String(args[0])))
+    return { seen, restore: () => spy.mockRestore() }
+  }
+
+  it("warns, as Solid does for its own signals, when a component reads a signal into a constant", () => {
+    const title = signal("Launch")
+    const log = warnings()
+    function Frozen() {
+      const text = title.get()
+      return <h1>{text}</h1>
+    }
+    mounted = mount(() => <Frozen />)
+    log.restore()
+    expect(log.seen.some((line) => line.includes("STRICT_READ_UNTRACKED") && line.includes("<Frozen>"))).toBe(true)
+  })
+
+  it("stays quiet for reads in JSX, in untrack, in createModel's factory and in event handlers", () => {
+    const title = signal("Launch")
+    const log = warnings()
+    function Fine() {
+      const model = createModel(() => ({ start: title.get() }))
+      const once = untrack(() => title.get())
+      return (
+        <button type="button" onClick={() => title.get()}>
+          {title.get()} {model.start} {once}
+        </button>
+      )
+    }
+    mounted = mount(() => <Fine />)
+    mounted.container.querySelector("button")!.click()
+    log.restore()
+    expect(log.seen.filter((line) => line.includes("STRICT_READ_UNTRACKED"))).toEqual([])
   })
 })
 
@@ -193,5 +231,47 @@ describe("attach", () => {
       </>
     ))
     expect(seen).toEqual(["B"])
+  })
+})
+
+describe("attachCurrent", () => {
+  const recorder = (events: string[], name: string) => ({
+    attach(element: HTMLElement) {
+      events.push(`${name} attach ${element.isConnected}`)
+      return () => events.push(`${name} detach`)
+    },
+  })
+
+  it("hands the same element to the next controller when it changes, without remounting", () => {
+    const events: string[] = []
+    const first = recorder(events, "first")
+    const second = recorder(events, "second")
+    const current = signal<typeof first | undefined>(first)
+    let creations = 0
+    function Box() {
+      creations += 1
+      return <span ref={attachCurrent(() => current.get())} />
+    }
+    mounted = mount(() => <Box />)
+    const element = mounted.container.querySelector("span")
+    expect(events).toEqual(["first attach true"])
+    update(() => current.set(second))
+    expect(events).toEqual(["first attach true", "first detach", "second attach true"])
+    update(() => current.set(undefined))
+    expect(events.at(-1)).toBe("second detach")
+    expect(mounted.container.querySelector("span")).toBe(element)
+    expect(creations).toBe(1)
+    mounted.unmount()
+    mounted = undefined
+    expect(events.at(-1)).toBe("second detach")
+  })
+
+  it("does not re-attach for signals the controller reads while attaching", () => {
+    const value = signal(0)
+    let attaches = 0
+    const controller = signal({ attach: () => void (attaches += 1, value.get()) })
+    mounted = mount(() => <i ref={attachCurrent(() => controller.get())} />)
+    update(() => value.set(1))
+    expect(attaches).toBe(1)
   })
 })

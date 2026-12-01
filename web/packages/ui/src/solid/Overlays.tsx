@@ -3,7 +3,7 @@
 import * as stylex from "@stylexjs/stylex"
 import { attach } from "@inline/reactive/solid"
 import type { JSX } from "@solidjs/web"
-import { children, Show } from "solid-js"
+import { children, createMemo, Show } from "solid-js"
 import type { DialogController } from "../dialog/controller"
 import type { PopoverController } from "../popover/controller"
 import { color } from "../tokens/color.stylex"
@@ -49,9 +49,10 @@ export type DialogProps = {
  */
 export function Dialog(props: DialogProps) {
   const sheet = () => props.controller.presentation === "sheet"
-  // Resolved once each, so testing for content does not create it twice.
-  const body = children(() => props.children)
-  const footer = children(() => props.footer)
+  // Resolved once each, so testing for content does not create it twice; lazily, on the first read
+  // (in the JSX below), because resolving in the body reads the children's own conditions untracked.
+  const body = createMemo(() => children(() => props.children)(), { lazy: true })
+  const footer = createMemo(() => children(() => props.footer)(), { lazy: true })
   return (
     <dialog ref={attach(props.controller.content)} {...sx(shared.layerReset, styles.dialog, sheet() && styles.sheetPlacement)}>
       <div ref={attach(props.controller.surface)} {...sx(styles.surface, sheet() && styles.sheetSurface)}>

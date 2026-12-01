@@ -34,8 +34,8 @@ export function MessageActionLayers(props: {
     <>
       <ReactionPicker actions={props.actions} layers={props.layers} emoji={props.emoji} />
       <Confirmation actions={props.actions} layers={props.layers} />
-      <Show when={props.layers.forward}>
-        {(forward) => <ForwardPicker actions={props.actions} controller={forward()} chats={props.chats} />}
+      <Show when={props.layers.forward} keyed>
+        {(forward) => <ForwardPicker actions={props.actions} controller={forward} chats={props.chats} />}
       </Show>
     </>
   )

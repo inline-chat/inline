@@ -15,7 +15,7 @@
  * this module installs the hook.
  */
 
-import { createMemo, createSignal, getObserver, onCleanup, onSettled, untrack, type Accessor } from "solid-js"
+import { createEffect, createMemo, createSignal, getObserver, getOwner, onCleanup, onSettled, untrack, type Accessor } from "solid-js"
 import { effect, scoped, setForeignReadHook, untracked, type Dispose, type ReadSignal } from "../signals"
 
 // ---------------------------------------------------------------------------
@@ -28,7 +28,8 @@ const mirrorOf = (source: ReadSignal<unknown>): Mirror => {
   let mirror = mirrors.get(source)
   if (mirror) return mirror
   // Written from our effect, which may run while Solid is evaluating a component.
-  const [version, setVersion] = createSignal(0, { ownedWrite: true })
+  // The name is what Solid's diagnostics call it ("STRICT_READ_UNTRACKED ... read directly in <Row>").
+  const [version, setVersion] = createSignal(0, { ownedWrite: true, name: "@inline/reactive signal" })
   let first = true
   // A root effect: a mirror outlives the computation that created it.
   const stop = untracked(() =>
@@ -61,8 +62,21 @@ const releaseLater = (source: ReadSignal<unknown>, mirror: Mirror) => {
   })
 }
 
+/** Development builds and tests: report a read that freezes (see the hook). */
+const DEV = import.meta.env?.DEV === true
+
 setForeignReadHook((source) => {
-  if (getObserver() === null) return
+  if (getObserver() === null) {
+    // Not tracked. In a component body that is the read-once mistake: the value never updates.
+    // Solid reports it for its own signals only, so in development read the mirror here and let
+    // Solid decide (it stays quiet inside `untrack`, event handlers and other untracked code).
+    if (DEV && getOwner() !== null) {
+      const mirror = mirrorOf(source)
+      mirror.read()
+      if (mirror.readers === 0) releaseLater(source, mirror)
+    }
+    return
+  }
   const mirror = mirrorOf(source)
   mirror.read()
   // Every read holds the mirror until that run is cleaned up. Solid 2 runs a
@@ -155,6 +169,28 @@ export function attach<E extends Element>(controller: ElementController<E> | nul
       return typeof cleanup === "function" ? cleanup : undefined
     })
   }
+  return (next) => {
+    element = next
+  }
+}
+
+/**
+ * A ref for a controller that can change while the element stays:
+ * `<span ref={attachCurrent(() => box.source().part)} />`. The element is
+ * handed to the current controller once it is in the document; when the
+ * function returns another controller, the old one lets go and the new one
+ * takes the same element (no remount, so nothing inside it is rebuilt). What
+ * the function reads is tracked; what a controller reads while attaching is
+ * not. Call it in JSX or the component body, not in an event handler.
+ */
+export function attachCurrent<E extends Element>(current: () => ElementController<E> | null | undefined): (element: E) => void {
+  let element: E | undefined
+  createEffect(current, (controller) => {
+    const target = element
+    if (target === undefined || !controller) return
+    const cleanup = untrack(() => untracked(() => (typeof controller === "function" ? controller(target) : controller.attach(target))))
+    return typeof cleanup === "function" ? cleanup : undefined
+  })
   return (next) => {
     element = next
   }

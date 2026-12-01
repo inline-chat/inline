@@ -6,12 +6,12 @@
  * row's bytes at once; the image fades in after it decodes, inside the same
  * box. Loading and failing never change the box.
  *
- * Elements are handed to their controllers with `attach`, once. Where the
- * controller can change while the view stays (a new source for the box, a
- * new reveal for a new URL, a new player), the element is keyed on it
- * (`<Show keyed>`), so the old one lets go and the new one takes a fresh
- * element. Sources and reveals are identity-stable, so this happens only
- * when they really change.
+ * Elements are handed to their controllers with `attach`. A media box keeps
+ * its element when its source changes (`attachCurrent`: the old source lets
+ * go, the new one takes the same box), so nothing inside it is rebuilt. An
+ * image for a new URL and a new voice player get a fresh element instead
+ * (`<Show keyed>`): a new URL is a new image. Sources and reveals are
+ * identity-stable, so either happens only when they really change.
  */
 
 import * as stylex from "@stylexjs/stylex"
@@ -25,7 +25,7 @@ import {
   formatDuration,
 } from "@inline/chat-ui"
 import type { MediaContent, PhotoInfo } from "@inline/core-protocol"
-import { attach, createDerivedModel } from "@inline/reactive/solid"
+import { attach, attachCurrent, createDerivedModel } from "@inline/reactive/solid"
 import { IconButton, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -229,23 +229,19 @@ export function PhotoBox(props: {
 }) {
   const image = createRevealedImage(() => ({ ctx: props.ctx, mediaKey: props.mediaKey, photo: props.photo, box: props.box }))
   return (
-    <Show when={holdPart(image.source())} keyed>
-      {(part) => (
-        <span
-          ref={attach<HTMLSpanElement>(part)}
-          data-media-box={props.mediaKey}
-          {...sx(
-            styles.box,
-            props.sizing === "fixed" ? dynamic.fixed(props.box.width, props.box.height) : boxStyle(props.box),
-            props.radius === "small" ? styles.roundedSmall : props.radius === "none" ? null : styles.rounded,
-            styles.surface,
-          )}
-        >
-          <ImageLayers ctx={props.ctx} preview={props.preview} reveal={image.reveal()} status={image.status()} fit="cover" />
-          {props.children}
-        </span>
+    <span
+      ref={attachCurrent<HTMLSpanElement>(() => holdPart(image.source()))}
+      data-media-box={props.mediaKey}
+      {...sx(
+        styles.box,
+        props.sizing === "fixed" ? dynamic.fixed(props.box.width, props.box.height) : boxStyle(props.box),
+        props.radius === "small" ? styles.roundedSmall : props.radius === "none" ? null : styles.rounded,
+        styles.surface,
       )}
-    </Show>
+    >
+      <ImageLayers ctx={props.ctx} preview={props.preview} reveal={image.reveal()} status={image.status()} fit="cover" />
+      {props.children}
+    </span>
   )
 }
 
@@ -292,58 +288,54 @@ export function VisualMedia(props: {
     onOpenMedia?.({ rowId: props.ctx.rowId, key: media.key, kind: media.kind, photo: media.photo, video: media.video })
   }
   return (
-    <Show when={holdPart(image.source(), gifSource())} keyed>
-      {(part) => (
-        <div
-          ref={attach<HTMLDivElement>(part)}
-          data-media-box={props.media.key}
-          data-media-kind={props.media.kind}
-          {...sx(
-            styles.box,
-            props.fill ? styles.fill : boxStyle(props.media.box),
-            !props.media.sticker && !props.fill && styles.rounded,
-            !props.media.noBubble && styles.surface,
-          )}
-        >
-          <button
-            type="button"
-            aria-label={props.media.durationText ? `${label()}, ${props.media.durationText}` : label()}
-            disabled={!props.ctx.env.handlers.onOpenMedia}
-            onClick={open}
-            {...stylex.attrs(styles.cover, styles.hit)}
-          >
-            <ImageLayers
-              ctx={props.ctx}
-              preview={props.media.preview}
-              reveal={image.reveal()}
-              status={image.status()}
-              fit={props.media.sticker ? "contain" : "cover"}
-            />
-            <Show when={gifSource()}>{(source) => <GifLayer ctx={props.ctx} source={source()} />}</Show>
-            {props.media.kind === "video" && !upload() && (
-              <span aria-hidden="true" {...stylex.attrs(styles.play)}>
-                <PlayIcon size={18} />
-              </span>
-            )}
-            {props.media.durationText && (
-              <span aria-hidden="true" {...stylex.attrs(styles.badge)}>
-                {props.media.durationText}
-              </span>
-            )}
-            {props.media.kind === "gif" && (
-              <span aria-hidden="true" {...stylex.attrs(styles.badge)}>
-                GIF
-              </span>
-            )}
-          </button>
-          <Show when={upload()} fallback={image.status() === "failed" && <RetryOverlay onRetry={image.retry} />}>
-            {(upload) => (
-              <UploadOverlay upload={upload().source} state={upload().state} variant="media" noun={label().toLowerCase()} />
-            )}
-          </Show>
-        </div>
+    <div
+      ref={attachCurrent<HTMLDivElement>(() => holdPart(image.source(), gifSource()))}
+      data-media-box={props.media.key}
+      data-media-kind={props.media.kind}
+      {...sx(
+        styles.box,
+        props.fill ? styles.fill : boxStyle(props.media.box),
+        !props.media.sticker && !props.fill && styles.rounded,
+        !props.media.noBubble && styles.surface,
       )}
-    </Show>
+    >
+      <button
+        type="button"
+        aria-label={props.media.durationText ? `${label()}, ${props.media.durationText}` : label()}
+        disabled={!props.ctx.env.handlers.onOpenMedia}
+        onClick={open}
+        {...stylex.attrs(styles.cover, styles.hit)}
+      >
+        <ImageLayers
+          ctx={props.ctx}
+          preview={props.media.preview}
+          reveal={image.reveal()}
+          status={image.status()}
+          fit={props.media.sticker ? "contain" : "cover"}
+        />
+        <Show when={gifSource()}>{(source) => <GifLayer ctx={props.ctx} source={source()} />}</Show>
+        {props.media.kind === "video" && !upload() && (
+          <span aria-hidden="true" {...stylex.attrs(styles.play)}>
+            <PlayIcon size={18} />
+          </span>
+        )}
+        {props.media.durationText && (
+          <span aria-hidden="true" {...stylex.attrs(styles.badge)}>
+            {props.media.durationText}
+          </span>
+        )}
+        {props.media.kind === "gif" && (
+          <span aria-hidden="true" {...stylex.attrs(styles.badge)}>
+            GIF
+          </span>
+        )}
+      </button>
+      <Show when={upload()} fallback={image.status() === "failed" && <RetryOverlay onRetry={image.retry} />}>
+        {(upload) => (
+          <UploadOverlay upload={upload().source} state={upload().state} variant="media" noun={label().toLowerCase()} />
+        )}
+      </Show>
+    </div>
   )
 }
 
@@ -415,39 +407,35 @@ export function BlockImage(props: { image: ImageNode; ctx: RowContent; fixed?: b
     })
   }
   return (
-    <Show when={holdPart(revealed.source())} keyed>
-      {(part) => (
-        <div
-          ref={attach<HTMLDivElement>(part)}
-          data-media-box={props.image.key}
-          data-media-kind="image"
-          {...sx(
-            styles.box,
-            props.fixed ? dynamic.fixed(props.image.box.width, props.image.box.height) : boxStyle(props.image.box),
-            styles.rounded,
-            styles.surface,
-          )}
-        >
-          {props.image.state === "unavailable" ? (
-            <span role="img" aria-label={props.image.alt ?? "Image unavailable"} {...stylex.attrs(styles.cover, styles.unavailable)}>
-              <ImageOffIcon />
-            </span>
-          ) : (
-            <button type="button" aria-label={props.image.alt ?? "Image"} disabled={!canOpen()} onClick={open} {...stylex.attrs(styles.cover, styles.hit)}>
-              <ImageLayers
-                ctx={props.ctx}
-                preview={props.image.preview}
-                reveal={revealed.reveal()}
-                status={revealed.status()}
-                fit="cover"
-                label={props.image.alt || undefined}
-              />
-            </button>
-          )}
-          {revealed.status() === "failed" && <RetryOverlay onRetry={revealed.retry} />}
-        </div>
+    <div
+      ref={attachCurrent<HTMLDivElement>(() => holdPart(revealed.source()))}
+      data-media-box={props.image.key}
+      data-media-kind="image"
+      {...sx(
+        styles.box,
+        props.fixed ? dynamic.fixed(props.image.box.width, props.image.box.height) : boxStyle(props.image.box),
+        styles.rounded,
+        styles.surface,
       )}
-    </Show>
+    >
+      {props.image.state === "unavailable" ? (
+        <span role="img" aria-label={props.image.alt ?? "Image unavailable"} {...stylex.attrs(styles.cover, styles.unavailable)}>
+          <ImageOffIcon />
+        </span>
+      ) : (
+        <button type="button" aria-label={props.image.alt ?? "Image"} disabled={!canOpen()} onClick={open} {...stylex.attrs(styles.cover, styles.hit)}>
+          <ImageLayers
+            ctx={props.ctx}
+            preview={props.image.preview}
+            reveal={revealed.reveal()}
+            status={revealed.status()}
+            fit="cover"
+            label={props.image.alt || undefined}
+          />
+        </button>
+      )}
+      {revealed.status() === "failed" && <RetryOverlay onRetry={revealed.retry} />}
+    </div>
   )
 }
 
@@ -503,56 +491,52 @@ export function DocumentRow(props: {
     () => props.owner,
   )
   return (
-    <Show when={holdPart(revealed.source())} keyed>
-      {(part) => (
-        <div
-          ref={attach<HTMLDivElement>(part)}
-          data-media-box={props.model.key}
-          data-media-kind="document"
-          {...sx(styles.documentRow, dynamic.documentHeight(props.model.height, props.model.minWidth))}
-        >
+    <div
+      ref={attachCurrent<HTMLDivElement>(() => holdPart(revealed.source()))}
+      data-media-box={props.model.key}
+      data-media-kind="document"
+      {...sx(styles.documentRow, dynamic.documentHeight(props.model.height, props.model.minWidth))}
+    >
+      <Show
+        when={thumbnail()}
+        fallback={
           <Show
-            when={thumbnail()}
+            when={upload()}
             fallback={
-              <Show
-                when={upload()}
-                fallback={
-                  <span aria-hidden="true" {...sx(styles.fileIcon, outgoing() && styles.fileIconOutgoing)}>
-                    <FileKindIcon icon={props.model.icon} />
-                  </span>
-                }
-              >
-                {(upload) => <UploadOverlay upload={upload().source} state={upload().state} variant="file" noun="file" />}
-              </Show>
+              <span aria-hidden="true" {...sx(styles.fileIcon, outgoing() && styles.fileIconOutgoing)}>
+                <FileKindIcon icon={props.model.icon} />
+              </span>
             }
           >
-            <span {...stylex.attrs(styles.box, styles.documentThumbnail)}>
-              <ImageLayers ctx={props.ctx} preview={undefined} reveal={revealed.reveal()} status={revealed.status()} fit="cover" />
-              <Show when={upload()} fallback={revealed.status() === "failed" && <RetryOverlay onRetry={revealed.retry} />}>
-                {(upload) => <UploadOverlay upload={upload().source} state={upload().state} variant="media" noun="file" />}
-              </Show>
-            </span>
+            {(upload) => <UploadOverlay upload={upload().source} state={upload().state} variant="file" noun="file" />}
           </Show>
-          <span {...stylex.attrs(styles.documentText)}>
-            <span title={displayName()} dir="auto" {...stylex.attrs(styles.fileName)}>
-              <span {...stylex.attrs(styles.fileHead)}>{name().head}</span>
-              {name().tail && <span {...stylex.attrs(styles.fileTail)}>{name().tail}</span>}
-            </span>
-            <span {...sx(styles.fileMeta, outgoing() ? styles.onAccentSecondary : styles.secondary)}>
-              {props.model.sizeText}
-            </span>
-          </span>
-          <IconButton
-            label={`Download ${displayName()}`}
-            icon={<DownloadIcon />}
-            size="small"
-            disabled={!props.ctx.env.handlers.onDownload}
-            onClick={() => props.ctx.env.handlers.onDownload?.({ rowId: props.ctx.rowId, media: props.raw })}
-            style={outgoing() ? styles.onAccentControl : undefined}
-          />
-        </div>
-      )}
-    </Show>
+        }
+      >
+        <span {...stylex.attrs(styles.box, styles.documentThumbnail)}>
+          <ImageLayers ctx={props.ctx} preview={undefined} reveal={revealed.reveal()} status={revealed.status()} fit="cover" />
+          <Show when={upload()} fallback={revealed.status() === "failed" && <RetryOverlay onRetry={revealed.retry} />}>
+            {(upload) => <UploadOverlay upload={upload().source} state={upload().state} variant="media" noun="file" />}
+          </Show>
+        </span>
+      </Show>
+      <span {...stylex.attrs(styles.documentText)}>
+        <span title={displayName()} dir="auto" {...stylex.attrs(styles.fileName)}>
+          <span {...stylex.attrs(styles.fileHead)}>{name().head}</span>
+          {name().tail && <span {...stylex.attrs(styles.fileTail)}>{name().tail}</span>}
+        </span>
+        <span {...sx(styles.fileMeta, outgoing() ? styles.onAccentSecondary : styles.secondary)}>
+          {props.model.sizeText}
+        </span>
+      </span>
+      <IconButton
+        label={`Download ${displayName()}`}
+        icon={<DownloadIcon />}
+        size="small"
+        disabled={!props.ctx.env.handlers.onDownload}
+        onClick={() => props.ctx.env.handlers.onDownload?.({ rowId: props.ctx.rowId, media: props.raw })}
+        style={outgoing() ? styles.onAccentControl : undefined}
+      />
+    </div>
   )
 }
 
@@ -605,52 +589,48 @@ export function VoiceRow(props: {
   }
 
   return (
-    <Show when={holdPart(source())} keyed>
-      {(part) => (
-        <div
-          ref={attach<HTMLDivElement>(part)}
-          data-media-box={props.model.key}
-          data-media-kind="voice"
-          {...sx(styles.voiceRow, dynamic.fixed(props.model.width, props.model.height))}
-        >
-          <button
-            type="button"
-            aria-label={failed() ? "Couldn’t play. Try again" : playing() ? "Pause voice message" : "Play voice message"}
-            disabled={!player().canPlay && !failed()}
-            onClick={() => {
-              if (failed()) {
-                source().retry()
-                player().play()
-              } else {
-                player().toggle()
-              }
-            }}
-            {...sx(styles.voiceButton, outgoing() && styles.voiceButtonOutgoing)}
-          >
-            {failed() ? <RetryIcon /> : playing() ? <PauseIcon size={14} /> : <PlayIcon size={14} />}
-          </button>
-          <span
-            role="slider"
-            tabindex={player().canPlay ? 0 : -1}
-            aria-label="Playback position"
-            aria-valuemin={0}
-            aria-valuemax={Math.round(duration())}
-            aria-valuenow={Math.round(position())}
-            aria-valuetext={`${formatDuration(position())} of ${formatDuration(duration())}`}
-            onPointerDown={seekFromPointer}
-            onKeyDown={seekFromKey}
-            {...stylex.attrs(styles.waveform)}
-          >
-            <Waveform bars={props.model.bars} progress={progress()} outgoing={outgoing()} />
-          </span>
-          <span {...sx(styles.voiceTime, outgoing() ? styles.onAccentSecondary : styles.secondary)}>{time()}</span>
-          {/* Keyed on the player: each player takes its own element. */}
-          <Show when={player()} keyed>
-            {(player) => <audio ref={attach<HTMLAudioElement>(player.part)} preload="none" />}
-          </Show>
-        </div>
-      )}
-    </Show>
+    <div
+      ref={attachCurrent<HTMLDivElement>(() => holdPart(source()))}
+      data-media-box={props.model.key}
+      data-media-kind="voice"
+      {...sx(styles.voiceRow, dynamic.fixed(props.model.width, props.model.height))}
+    >
+      <button
+        type="button"
+        aria-label={failed() ? "Couldn’t play. Try again" : playing() ? "Pause voice message" : "Play voice message"}
+        disabled={!player().canPlay && !failed()}
+        onClick={() => {
+          if (failed()) {
+            source().retry()
+            player().play()
+          } else {
+            player().toggle()
+          }
+        }}
+        {...sx(styles.voiceButton, outgoing() && styles.voiceButtonOutgoing)}
+      >
+        {failed() ? <RetryIcon /> : playing() ? <PauseIcon size={14} /> : <PlayIcon size={14} />}
+      </button>
+      <span
+        role="slider"
+        tabindex={player().canPlay ? 0 : -1}
+        aria-label="Playback position"
+        aria-valuemin={0}
+        aria-valuemax={Math.round(duration())}
+        aria-valuenow={Math.round(position())}
+        aria-valuetext={`${formatDuration(position())} of ${formatDuration(duration())}`}
+        onPointerDown={seekFromPointer}
+        onKeyDown={seekFromKey}
+        {...stylex.attrs(styles.waveform)}
+      >
+        <Waveform bars={props.model.bars} progress={progress()} outgoing={outgoing()} />
+      </span>
+      <span {...sx(styles.voiceTime, outgoing() ? styles.onAccentSecondary : styles.secondary)}>{time()}</span>
+      {/* Keyed on the player: each player takes its own element. */}
+      <Show when={player()} keyed>
+        {(player) => <audio ref={attach<HTMLAudioElement>(player.part)} preload="none" />}
+      </Show>
+    </div>
   )
 }
 
