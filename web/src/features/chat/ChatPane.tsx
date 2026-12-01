@@ -366,6 +366,11 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
             chatId={chat.chatId}
             isDirect={isDM}
             onOpenPeople={() => void session.workspace.openInPane(paneId, { kind: "chatInfo", chatId: chat.chatId })}
+            copy={(text, what) =>
+              void services.copyText(text).then((copied) => {
+                if (copied) void shell.toasts.show({ duration: 3000, title: what })
+              })
+            }
           />
         }
       >

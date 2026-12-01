@@ -6,7 +6,7 @@
  */
 
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
-import type { DialogRow, MemberRow, RowKey, UserRow } from "@inline/core-protocol"
+import type { DialogRow, Intent, MemberRow, RowKey, UserRow } from "@inline/core-protocol"
 import type { ChatID } from "@inline/ids"
 import { computed, type ReadSignal } from "@inline/reactive"
 import { useModel, useSignal } from "@inline/reactive/react"
@@ -16,8 +16,10 @@ import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { toAppUrl } from "@inline/view"
 import { actionHandle, type AccountSession } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
+import { useRef } from "react"
 
 type Mode = "default" | "all" | "mentions" | "none"
 
@@ -32,9 +34,13 @@ const MODES: readonly { mode: Mode; label: string }[] = [
 class ToolbarModel {
   readonly people: ReadSignal<{ readonly users: readonly UserRow[]; readonly count: number }>
   readonly dialog: ReadSignal<DialogRow | undefined>
+  readonly #stopChat: () => void
   readonly #stop: () => void
 
   constructor(session: AccountSession, chatId: ChatID, roster: boolean) {
+    // The `chat` query brings the chat's dialog row and keeps it current, whatever the sidebar shows.
+    const chatSub = session.client.subscribe({ kind: "chat", chatId })
+    this.#stopChat = () => chatSub.unsubscribe()
     this.dialog = session.dialogFor(chatId)
     const store = session.client.store
     if (!roster) {
@@ -61,10 +67,18 @@ class ToolbarModel {
 
   dispose(): void {
     this.#stop()
+    this.#stopChat()
   }
 }
 
-export function ChatToolbar(props: { session: AccountSession; chatId: ChatID; isDirect: boolean; onOpenPeople: () => void }) {
+export function ChatToolbar(props: {
+  session: AccountSession
+  chatId: ChatID
+  isDirect: boolean
+  onOpenPeople: () => void
+  /** Copy to the clipboard, with its toast. Without it the copy items are left out. */
+  copy?: (text: string, what: string) => void
+}) {
   const { session, chatId } = props
   const model = useModel(() => new ToolbarModel(session, chatId, !props.isDirect), [session, chatId, props.isDirect])
   const people = useSignal(model.people)
@@ -92,6 +106,49 @@ export function ChatToolbar(props: { session: AccountSession; chatId: ChatID; is
     [model, session, chatId],
   )
   const modeLabel = MODES.find((entry) => entry.mode === mode)?.label ?? "Default"
+  // "…": the Mac toolbar menu's everyday items. The callbacks are read when it opens.
+  const latest = useRef(props)
+  latest.current = props
+  const more = useModel(
+    () =>
+      new LazyContextMenu({
+        label: "Chat actions",
+        items: () => {
+          const row = model.dialog.peek()
+          const unread = (row?.unreadCount ?? 0) > 0 || row?.unreadMark === true
+          const run = (intent: Intent, what: string) =>
+            void actionHandle(session.client.intent(intent), what, { store: session.client.store, tracker: session.intents })
+          const copy = latest.current.copy
+          return [
+            { type: "item" as const, id: "info", label: "Chat Info", onSelect: () => latest.current.onOpenPeople() },
+            ...(copy
+              ? [
+                  { type: "separator" as const, id: "copy" },
+                  {
+                    type: "item" as const,
+                    id: "link",
+                    label: "Copy Link",
+                    onSelect: () => copy(toAppUrl({ kind: "chat", chatId }, location.origin), "Link copied"),
+                  },
+                  { type: "item" as const, id: "id", label: "Copy Chat ID", onSelect: () => copy(String(chatId), "Chat ID copied") },
+                ]
+              : []),
+            { type: "separator" as const, id: "state" },
+            unread
+              ? { type: "item" as const, id: "read", label: "Mark as Read", onSelect: () => run({ kind: "readAll", chatId }, "mark the chat read") }
+              : { type: "item" as const, id: "unread", label: "Mark as Unread", onSelect: () => run({ kind: "markUnread", chatId }, "mark the chat unread") },
+            {
+              type: "item" as const,
+              id: "archive",
+              label: row?.archived ? "Unarchive" : "Archive",
+              onSelect: () =>
+                run({ kind: "setDialogArchived", chatId, archived: !row?.archived }, row?.archived ? "unarchive the chat" : "archive the chat"),
+            },
+          ]
+        },
+      }),
+    [model, session, chatId],
+  )
   return (
     <div {...stylex.props(styles.toolbar)}>
       {/* A thread keeps the faces' place while its roster arrives, so the title does not move. */}
@@ -126,7 +183,28 @@ export function ChatToolbar(props: { session: AccountSession; chatId: ChatID; is
         }}
       />
       <LazyMenuContent menu={menu} />
+      <IconButton
+        label="More"
+        icon={<MoreIcon />}
+        size="small"
+        aria-haspopup="menu"
+        onClick={(event) => {
+          const rect = event.currentTarget.getBoundingClientRect()
+          more.openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0, returnFocus: event.currentTarget })
+        }}
+      />
+      <LazyMenuContent menu={more} />
     </div>
+  )
+}
+
+function MoreIcon() {
+  return (
+    <svg width={15} height={15} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false">
+      <circle cx="3.5" cy="8" r="1.3" />
+      <circle cx="8" cy="8" r="1.3" />
+      <circle cx="12.5" cy="8" r="1.3" />
+    </svg>
   )
 }
 
