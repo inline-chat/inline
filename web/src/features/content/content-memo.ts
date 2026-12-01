@@ -2,9 +2,9 @@
  * The render models for one message's content, kept identity-stable across
  * updates. Rows arrive as fresh copies (a reaction, an edit, a streaming
  * append): every model is rebuilt with `chat-ui` and passed through
- * `reuseTree`, so an unchanged part keeps its object and its memoized view
- * renders nothing. The block tree goes through `updateBlockTree`, so a
- * streaming append changes one block.
+ * `reuseTree`, so an unchanged part keeps its object and its view updates
+ * nothing. The block tree goes through `updateBlockTree`, so a streaming
+ * append changes one block.
  *
  * Also the per-message disclosure state: which disclosures the user opened or
  * closed, by block key, so a toggle survives updates and decides which agent

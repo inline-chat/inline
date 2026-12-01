@@ -3,7 +3,7 @@
  * pane area (sizes and collapse persisted per account), the toasts, the
  * window-level status surface, and the focus targets the commands move
  * between. Framework-free; the shell view creates one per session with
- * `useModel` and hands it DOM elements through ref callbacks.
+ * `createModel` and hands it DOM elements through `attach` refs.
  *
  * It implements the session's view hooks (focus sidebar, focus composer,
  * toggle sidebar, quick search) and the runtime's shell hooks (type to

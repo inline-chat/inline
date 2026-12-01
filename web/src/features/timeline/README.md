@@ -15,7 +15,7 @@ surface.focus()                         // the app's "focus the message list" co
 surface.setInsets({ top: 0, bottom: composerHeight })
 ```
 
-Create both in the chat's view model (or a `useModel` factory) and dispose them with it: `surface.dispose()` stops the flash timer, `controller.dispose()` saves the reading place. `useModel` calls `dispose()` on what its factory returns.
+Create both in the chat's view model (or a `createModel` factory) and dispose them with it: `surface.dispose()` stops the flash timer, `controller.dispose()` saves the reading place. `createModel` calls `dispose()` on what its factory returns.
 
 ### `createTimelineSurface(options)` (`surface.ts`, framework-free)
 
@@ -26,21 +26,21 @@ Create both in the chat's view model (or a `useModel` factory) and dispose them 
 | `insets?` | Overlays at start (`{ top, bottom }`). |
 | `clock?`, `frames?` | For the DOM host and the flash timer; the browser's by default. |
 
-The surface exposes `keys` (rendered keys, identity-stable while membership is unchanged), `item(key)` and `flash(key)` (one signal per row), `olderEdge`, `newerEdge`, `empty`, the `root` and `container` parts the view attaches with `useElement`, `element()`, `focus()`, `insets()`, `setInsets()`, `dispose()`. The `container` part creates the DOM host (`createDomHost(container, { content })`) and calls `controller.attach`; its cleanup detaches and disposes the host.
+The surface exposes `keys` (rendered keys, identity-stable while membership is unchanged), `item(key)` and `flash(key)` (one signal per row), `olderEdge`, `newerEdge`, `empty`, the `root` and `container` parts the view attaches with `attach`, `element()`, `focus()`, `insets()`, `setInsets()`, `dispose()`. The `container` part creates the DOM host (`createDomHost(container, { content })`) and calls `controller.attach`; its cleanup detaches and disposes the host.
 
 ### `TimelineView` props
 
 | Prop | |
 | --- | --- |
 | `surface` | From `createTimelineSurface`. |
-| `renderItem(item)` | Renders a message, day separator or unread line. |
+| `renderItem(item)` | Renders a message, day separator or unread line, once per row. `item` is an accessor of the row's current item: read it in JSX so the row follows it in place. |
 | `label?` | Accessible name of the list (default "Messages"). |
 | `empty?` | Shown for a chat with no messages (default "No messages yet"). |
 | `style?` | StyleX styles for the root. The root fills its parent (`block-size: 100%`), so give the parent a definite height. |
 
 ## Rules a caller must keep
 
-1. **`renderItem` is stable**: a module-level function, or one memoized by its owner. A new function renders every row.
+1. **`renderItem` is stable**: a module-level function, or one built once per chat by its owner. A new function creates every row's content again.
 2. **Rows have no vertical margins** and read their own data. A message row takes the item and reads anything that changes often (reactions, streamed text, media state) through its own signals by ID. Spacing goes inside the row (padding). The wrapper is `display: flow-root`, so a stray child margin stays inside the row's box, but it still counts towards that row's height, never between rows.
 3. **Media reserves its box** from metadata. A late box is compensated (the lab measures it), but the guide's rule stands.
 4. **Nothing else writes `scrollTop`** on the container, and nothing calls `scrollIntoView` on rows. Navigation goes through `controller.jumpToMessage` and `jumpToLatest`.
@@ -49,13 +49,13 @@ The surface exposes `keys` (rendered keys, identity-stable while membership is u
 
 ## What the view guarantees
 
-- **Renders.** The list component reads `keys`; each row wrapper (`memo`) reads `item(key)` and `flash(key)`. A change to one row's content renders that row's wrapper and the caller's row, and nothing else; appending or prepending renders the new rows only (plus any existing item whose group edge or day-separator date changed, which is correct). A change inside a row that reads its own signal (streaming, a reaction, media) renders no timeline component. The components call `countRender` (`timeline:view`, `timeline:scroller`, `timeline:list`, `timeline:row`) for render budget tests.
+- **Renders.** The list component reads `keys` (a `<For>` keyed by item key); each row wrapper reads `item(key)` and `flash(key)` and calls `renderItem` once, with an accessor of its item, so a change to one row's content (or its group edge, or its day separator's date) updates that row in place and creates no component; appending or prepending creates the new rows only. A change inside a row that reads its own signal (streaming, a reaction, media) runs no timeline code at all. A new `renderItem` function creates every row's content again (the row elements stay). The components call `countRender` (`timeline:view`, `timeline:scroller`, `timeline:list`, `timeline:row`) for render budget tests.
 - **No scroll writes and no measuring** here. The container has `overflow-anchor: none` (in its styles, and set again by the DOM host).
 - **Rows** are the direct, keyed (`data-timeline-key`) children of `[data-timeline-content]`. Non-keyed children of that element are the edges: the older reserve (40 px, always present above the first row, a spinner inside while loading) and the newer placeholder (40 px below the last row while the rendered rows stop short of the live end). Neither changes height while present, so pages arriving move nothing beyond the controller's compensation. Known limit: when the window reaches latest with no new rows (no rows event), removing the newer placeholder shortens the content by 40 px under a reader resting at the very bottom, and the browser clamps; the controller treats that as an external scroll.
 - **Opening hidden.** While `controller.hidden` is true the container is laid out but `visibility: hidden` (the controller places rows while hidden) and `aria-busy`; the spinner overlay shows when `controller.spinner` turns true (after the controller's 250 ms); on reveal the list fades in over 200 ms (`REVEAL_FADE_MS`), instantly under reduced motion.
 - **Highlight flash.** A `highlight` change flashes that row for 850 ms (Mac: 0.2 s in, 0.4 s held, 0.25 s out) behind its content, without affecting layout. The surface clears the flash afterwards, so a row trimmed and rendered again later does not replay it. A highlight for a row that is not in the rendered range yet stays pending and its 850 ms start when the row renders (the controller only highlights rendered rows on landing; this guards any other order). Under reduced motion the tint appears and disappears without a fade.
 - **Jump to latest.** Placed like the Mac's: a 34 px circle centered 32 px from the trailing edge, 10 px above the bottom inset, with the count badge (Mac `ChatUnreadBadgeCount.format`: 999, 1.2K, 12K) at its top trailing corner. Always mounted and absolutely positioned (no layout shift); hidden it is `inert`, transparent and scaled to 0.8. Clicking it does not take focus (as on the Mac, focus stays in the composer); it is not in the tab order, since End and the app's command do the same from the keyboard. Its accessible name carries the count.
-- **Keyboard and focus.** The container is focusable (`tabIndex=0`) and a labelled region. Page Up and Down, Home and End, the arrows and Space scroll it natively, and its keydown reaches the DOM host, which reports the key to the controller as user input before the scroll. A click in the list focuses the container (the nearest focusable ancestor), so keys work after clicking a message. `surface.focus()` focuses it without scrolling. The focus ring shows for keyboard focus only.
+- **Keyboard and focus.** The container is focusable (`tabindex=0`) and a labelled region. Page Up and Down, Home and End, the arrows and Space scroll it natively, and its keydown reaches the DOM host, which reports the key to the controller as user input before the scroll. A click in the list focuses the container (the nearest focusable ancestor), so keys work after clicking a message. `surface.focus()` focuses it without scrolling. The focus ring shows for keyboard focus only.
 - **Styling.** StyleX with the kit's tokens, logical properties only (correct in right to left: the button moves to the left edge, the scrollbar follows the direction), light and dark through the tokens, and no motion under `prefers-reduced-motion`.
 
 ## The lab

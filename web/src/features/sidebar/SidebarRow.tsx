@@ -1,26 +1,33 @@
 /**
- * One recycled row (a slot). It stays mounted and swaps which chat it shows
- * (`controller.slot(i)`), so scrolling reuses the DOM: text and attributes
- * change, nothing mounts. It reads only its slot, its item and whether it is
- * the context menu's target, so a change to one chat renders one row and a
- * reorder renders none: the controller positions rows from outside. While
- * the list scrolls fast, a row entering is drawn lite (avatar color and
- * title) and filled in when scrolling settles.
+ * One recycled row (a slot). It is created once per slot and swaps which
+ * chat it shows (`controller.slot(i)`), so scrolling reuses the DOM: text
+ * and attributes change, nothing mounts. The component runs once; each DOM
+ * binding reads the slot's signals (its view, its item, whether it is the
+ * context menu's target, its compose activity) directly, so a change to one
+ * chat updates that row's text and attributes and runs no component, and a
+ * reorder touches no row binding: the controller positions rows from
+ * outside. While the list scrolls fast, a row entering is drawn lite (avatar
+ * color and title) and filled in when scrolling settles.
+ *
+ * The row element itself never changes for a slot (empty, loading, lite and
+ * full are attributes and children of the same element), so the controller's
+ * part keeps it and focus stays on it.
  *
  * Layout from the Mac row (`SidebarNativeRowView`, `Theme`): painted box
  * inset 8 px, radius 10, content inset 11 px, icon then 8 px, title 13 px,
  * preview 11 px, unread dot 5 px centered in the leading inset.
  */
 
-import { useElement, useSignal } from "@inline/reactive/react"
-import { countRender } from "@inline/reactive/react/testing"
+import { attach } from "@inline/reactive/solid"
+import { countRender } from "@inline/reactive/solid/testing"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
-import type { AvatarInput, SidebarItem } from "@inline/view/features"
+import type { AvatarInput, SidebarItem, SidebarPreview } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
-import { memo } from "react"
+import { sx } from "@inline/ui/solid"
+import { Match, Show, Switch } from "solid-js"
 import type { SidebarActivityStatus } from "./activity"
 import { avatarFace } from "./avatar"
 import { PinIcon } from "./icons"
@@ -36,116 +43,156 @@ export type SidebarRowProps = {
   unreadStyle: UnreadStyle
 }
 
-export const SidebarRow = memo(function SidebarRow(props: SidebarRowProps) {
+export function SidebarRow(props: SidebarRowProps) {
   countRender("sidebar:row")
-  const controller = props.controller
-  const view = useSignal(controller.slot(props.slot))
-  const item = useSignal(controller.itemOf(view.key))
-  const contextTarget = useSignal(controller.contextTargetOf(view.key))
-  const activity = useSignal(controller.activityOf(view.key))
-  const ref = useElement(controller.slotPart(props.slot))
-  const compact = !controller.metrics.showsPreview
-  const size = compact ? styles.rowCompact : styles.rowStandard
-  if (view.key === undefined) return <div ref={ref} hidden {...stylex.props(styles.row, size, styles.empty)} />
-  if (!item) return <div ref={ref} aria-label="Chat" {...stylex.props(styles.row, size)} />
-  if (view.lite) {
-    const face = avatarFace(item.title, item.avatar.seed)
-    return (
-      <div
-        ref={ref}
-        aria-label={item.title}
-        aria-selected={item.selected}
-        {...stylex.props(styles.row, size, item.selected && styles.selected)}
-      >
-        <span
-          aria-hidden="true"
-          {...stylex.props(
-            styles.avatar,
-            compact ? styles.avatarCompact : styles.avatarStandard,
-            dynamic.colors(face.colors.gradientTop, face.colors.background, face.colors.border),
-          )}
-        />
-        <div aria-hidden="true" {...stylex.props(styles.text)}>
-          <span dir="auto" {...stylex.props(styles.title)}>
-            {item.title}
-          </span>
-        </div>
-      </div>
-    )
+  // Per-slot and per-key signals, cached by the controller and the model: reading them is a map lookup.
+  const view = () => props.controller.slot(props.slot).get()
+  const item = () => props.controller.itemOf(view().key).get()
+  const activity = () => props.controller.activityOf(view().key).get()
+  const contextTarget = () => props.controller.contextTargetOf(view().key).get()
+  const compact = () => !props.controller.metrics.showsPreview
+  const dot = () => props.unreadStyle === "dot"
+  /** The item while the row is drawn lite; undefined otherwise. */
+  const lite = () => (view().lite ? item() : undefined)
+  /** The item while the row is drawn in full; undefined while empty, loading or lite. */
+  const full = () => (view().lite ? undefined : item())
+  const label = () => {
+    if (view().key === undefined) return undefined
+    const current = item()
+    if (!current) return "Chat"
+    return view().lite ? current.title : rowLabel(current, activity()?.text)
   }
-  const dot = props.unreadStyle === "dot"
-  const trailing = <Trailing item={item} showCount={!dot} />
+  const selected = () => {
+    const current = item()
+    return current === undefined ? undefined : current.selected ? "true" : "false"
+  }
   return (
     <div
-      ref={ref}
-      aria-label={rowLabel(item, activity?.text)}
-      aria-selected={item.selected}
-      {...stylex.props(
+      ref={attach(props.controller.slotPart(props.slot))}
+      hidden={view().key === undefined}
+      aria-label={label()}
+      aria-selected={selected()}
+      {...sx(
         styles.row,
-        size,
-        item.selected && styles.selected,
-        contextTarget && styles.contextTarget,
+        compact() ? styles.rowCompact : styles.rowStandard,
+        view().key === undefined && styles.empty,
+        !!item()?.selected && styles.selected,
+        full() !== undefined && contextTarget() && styles.contextTarget,
       )}
     >
-      {dot && item.hasUnread && (
-        <span aria-hidden="true" {...stylex.props(styles.leadingDot, item.prominent ? styles.prominentFill : styles.mutedFill)} />
-      )}
-      <SidebarAvatar avatar={item.avatar} title={item.title} compact={compact} />
-      <div aria-hidden="true" {...stylex.props(styles.text)}>
-        <div {...stylex.props(styles.line)}>
-          <span dir="auto" {...stylex.props(styles.title)}>
-            {item.title}
-          </span>
-          {compact && activity && <ActivityIndicator kind={activity.kind} />}
-          {compact ? trailing : !item.hasUnread && item.pinned && <PinIcon style={styles.pin} />}
-        </div>
-        {!compact && (
-          <div {...stylex.props(styles.line, styles.previewLine)}>
-            {activity ? <ActivityPreview status={activity} /> : <Preview item={item} />}
-            {item.hasUnread && trailing}
-          </div>
-        )}
-      </div>
+      <Switch>
+        <Match when={lite()}>
+          {(current) => (
+            <>
+              <span
+                aria-hidden="true"
+                {...sx(
+                  styles.avatar,
+                  compact() ? styles.avatarCompact : styles.avatarStandard,
+                  faceColors(current().title, current().avatar.seed),
+                )}
+              />
+              <div aria-hidden="true" {...stylex.attrs(styles.text)}>
+                <span dir="auto" {...stylex.attrs(styles.title)}>
+                  {current().title}
+                </span>
+              </div>
+            </>
+          )}
+        </Match>
+        <Match when={full()}>
+          {(current) => (
+            <>
+              <Show when={dot() && current().hasUnread}>
+                <span
+                  aria-hidden="true"
+                  {...sx(styles.leadingDot, current().prominent ? styles.prominentFill : styles.mutedFill)}
+                />
+              </Show>
+              <SidebarAvatar avatar={current().avatar} title={current().title} compact={compact()} />
+              <div aria-hidden="true" {...stylex.attrs(styles.text)}>
+                <div {...stylex.attrs(styles.line)}>
+                  <span dir="auto" {...stylex.attrs(styles.title)}>
+                    {current().title}
+                  </span>
+                  <Show
+                    when={compact()}
+                    fallback={
+                      <Show when={!current().hasUnread && current().pinned}>
+                        <PinIcon style={styles.pin} />
+                      </Show>
+                    }
+                  >
+                    <Show when={activity()}>{(status) => <ActivityIndicator kind={status().kind} />}</Show>
+                    <Trailing item={current()} showCount={!dot()} />
+                  </Show>
+                </div>
+                <Show when={!compact()}>
+                  <div {...stylex.attrs(styles.line, styles.previewLine)}>
+                    <Show when={activity()} fallback={<Preview preview={current().preview} />}>
+                      {(status) => <ActivityPreview status={status()} />}
+                    </Show>
+                    <Show when={current().hasUnread}>
+                      <Trailing item={current()} showCount={!dot()} />
+                    </Show>
+                  </div>
+                </Show>
+              </div>
+            </>
+          )}
+        </Match>
+      </Switch>
     </div>
   )
-})
+}
 
 /** The trailing accessory: the unread count (or a dot for a mark), else a pin. */
 function Trailing(props: { item: SidebarItem; showCount: boolean }) {
-  const item = props.item
-  if (item.hasUnread && props.showCount) {
-    const tone = item.prominent ? styles.prominentFill : styles.mutedFill
-    if (item.unreadCount > 0) return <span {...stylex.props(styles.badge, tone)}>{badgeText(item.unreadCount)}</span>
-    return <span {...stylex.props(styles.markDot, tone)} />
-  }
-  if (!item.hasUnread && item.pinned) return <PinIcon style={styles.pin} />
-  return null
+  const tone = () => (props.item.prominent ? styles.prominentFill : styles.mutedFill)
+  return (
+    <Switch>
+      <Match when={props.item.hasUnread && props.showCount && props.item.unreadCount > 0}>
+        <span {...sx(styles.badge, tone())}>{badgeText(props.item.unreadCount)}</span>
+      </Match>
+      <Match when={props.item.hasUnread && props.showCount}>
+        <span {...sx(styles.markDot, tone())} />
+      </Match>
+      <Match when={!props.item.hasUnread && props.item.pinned}>
+        <PinIcon style={styles.pin} />
+      </Match>
+    </Switch>
+  )
 }
 
-function Preview(props: { item: SidebarItem }) {
-  const preview = props.item.preview
-  if (preview.kind === "draft") {
-    return (
-      <span {...stylex.props(styles.preview)}>
-        <span {...stylex.props(styles.draftLabel)}>{DRAFT_LABEL}</span> <bdi>{preview.text}</bdi>
-      </span>
-    )
-  }
-  if (preview.kind === "message") {
-    // Threads name the sender first, as the Mac sidebar does ("Wendy: text").
-    return (
-      <span dir="auto" {...stylex.props(styles.preview)}>
-        {preview.sender ? (
-          <>
-            <bdi>{preview.sender}</bdi>: <bdi>{preview.text}</bdi>
-          </>
-        ) : (
-          preview.text
+function Preview(props: { preview: SidebarPreview }) {
+  return (
+    <Switch fallback={<span {...stylex.attrs(styles.preview)} />}>
+      <Match when={props.preview.kind === "draft" ? props.preview : undefined}>
+        {(draft) => (
+          <span {...stylex.attrs(styles.preview)}>
+            <span {...stylex.attrs(styles.draftLabel)}>{DRAFT_LABEL}</span>{" "}
+            <bdi>{draft().text}</bdi>
+          </span>
         )}
-      </span>
-    )
-  }
-  return <span {...stylex.props(styles.preview)} />
+      </Match>
+      <Match when={props.preview.kind === "message" ? props.preview : undefined}>
+        {/* Threads name the sender first, as the Mac sidebar does ("Wendy: text"). */}
+        {(message) => (
+          <span dir="auto" {...stylex.attrs(styles.preview)}>
+            <Show when={message().sender} fallback={message().text}>
+              {(sender) => (
+                <>
+                  <bdi>{sender()}</bdi>
+                  {": "}
+                  <bdi>{message().text}</bdi>
+                </>
+              )}
+            </Show>
+          </span>
+        )}
+      </Match>
+    </Switch>
+  )
 }
 
 /**
@@ -154,11 +201,9 @@ function Preview(props: { item: SidebarItem }) {
  */
 function ActivityPreview(props: { status: SidebarActivityStatus }) {
   return (
-    <span {...stylex.props(styles.activityLine)}>
+    <span {...stylex.attrs(styles.activityLine)}>
       <ActivityIndicator kind={props.status.kind} />
-      <span {...stylex.props(styles.preview, styles.activityText)}>
-        {props.status.text}
-      </span>
+      <span {...stylex.attrs(styles.preview, styles.activityText)}>{props.status.text}</span>
     </span>
   )
 }
@@ -169,19 +214,17 @@ function ActivityPreview(props: { status: SidebarActivityStatus }) {
  * work. Still under reduced motion.
  */
 function ActivityIndicator(props: { kind: SidebarActivityStatus["kind"] }) {
-  if (props.kind === "working") {
-    return (
-      <span aria-hidden="true" {...stylex.props(styles.indicator)}>
-        <span {...stylex.props(styles.ring)} />
-      </span>
-    )
-  }
-  const bars = props.kind === "recording"
+  const bars = () => props.kind === "recording"
   return (
-    <span aria-hidden="true" {...stylex.props(styles.indicator)}>
-      <span {...stylex.props(bars ? styles.bar : styles.dot, bars ? styles.bar1 : styles.dot1)} />
-      <span {...stylex.props(bars ? styles.bar : styles.dot, bars ? styles.bar2 : styles.dot2)} />
-      <span {...stylex.props(bars ? styles.bar : styles.dot, bars ? styles.bar3 : styles.dot3)} />
+    <span aria-hidden="true" {...stylex.attrs(styles.indicator)}>
+      <Show
+        when={props.kind !== "working"}
+        fallback={<span {...stylex.attrs(styles.ring)} />}
+      >
+        <span {...sx(bars() ? styles.bar : styles.dot, bars() ? styles.bar1 : styles.dot1)} />
+        <span {...sx(bars() ? styles.bar : styles.dot, bars() ? styles.bar2 : styles.dot2)} />
+        <span {...sx(bars() ? styles.bar : styles.dot, bars() ? styles.bar3 : styles.dot3)} />
+      </Show>
     </span>
   )
 }
@@ -192,39 +235,46 @@ function ActivityIndicator(props: { kind: SidebarActivityStatus["kind"] }) {
  * image loads.
  */
 export function SidebarAvatar(props: { avatar: AvatarInput; title: string; compact: boolean }) {
-  const avatar = props.avatar
-  const sizeStyle = props.compact ? styles.avatarCompact : styles.avatarStandard
-  if (avatar.kind === "user" && avatar.photoUrl) {
-    return (
-      <span aria-hidden="true" {...stylex.props(styles.avatar, sizeStyle, styles.avatarPhoto)}>
-        <img src={avatar.photoUrl} alt="" draggable={false} loading="lazy" decoding="async" {...stylex.props(styles.avatarImage)} />
-      </span>
-    )
-  }
-  if (avatar.kind === "chat" && avatar.emoji) {
-    return (
-      <span
-        aria-hidden="true"
-        {...stylex.props(styles.avatar, sizeStyle, props.compact ? styles.emojiBare : styles.emojiBackground)}
-      >
-        {avatar.emoji}
-      </span>
-    )
-  }
-  const face = avatarFace(props.title, avatar.seed)
+  const sizeStyle = () => (props.compact ? styles.avatarCompact : styles.avatarStandard)
+  const photoUrl = () => (props.avatar.kind === "user" ? props.avatar.photoUrl : undefined)
+  const emoji = () => (props.avatar.kind === "chat" ? props.avatar.emoji : undefined)
+  const face = () => avatarFace(props.title, props.avatar.seed)
   return (
-    <span
-      aria-hidden="true"
-      {...stylex.props(
-        styles.avatar,
-        sizeStyle,
-        styles.initials,
-        dynamic.colors(face.colors.gradientTop, face.colors.background, face.colors.border),
-      )}
+    <Switch
+      fallback={
+        <span
+          aria-hidden="true"
+          {...sx(styles.avatar, sizeStyle(), styles.initials, faceColors(props.title, props.avatar.seed))}
+        >
+          {face().initials}
+        </span>
+      }
     >
-      {face.initials}
-    </span>
+      <Match when={photoUrl()}>
+        {(url) => (
+          <span aria-hidden="true" {...sx(styles.avatar, sizeStyle(), styles.avatarPhoto)}>
+            <img src={url()} alt="" draggable="false" loading="lazy" decoding="async" {...stylex.attrs(styles.avatarImage)} />
+          </span>
+        )}
+      </Match>
+      <Match when={emoji()}>
+        {(glyph) => (
+          <span
+            aria-hidden="true"
+            {...sx(styles.avatar, sizeStyle(), props.compact ? styles.emojiBare : styles.emojiBackground)}
+          >
+            {glyph()}
+          </span>
+        )}
+      </Match>
+    </Switch>
   )
+}
+
+/** The avatar's gradient for a name and seed (cached per name in `avatar.ts`). */
+const faceColors = (name: string, seed: string) => {
+  const { colors } = avatarFace(name, seed)
+  return dynamic.colors(colors.gradientTop, colors.background, colors.border)
 }
 
 const bob = stylex.keyframes({

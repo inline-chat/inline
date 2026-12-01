@@ -4,7 +4,6 @@
  * toolbar and centered chats are left out until the web views honor them.
  */
 
-import { useSignal } from "@inline/reactive/react"
 import type { AppearanceController, UnreadBadgeStyle } from "@inline/ui/theme"
 import {
   AppearanceSwitch,
@@ -15,7 +14,7 @@ import {
   SidebarItemSizeControl,
   TextSizeStepper,
   ThemeSwatchGrid,
-} from "@inline/ui/react"
+} from "@inline/ui/solid"
 import { Row, Section } from "../Rows"
 import type { SettingsModel } from "../settings-model"
 
@@ -25,36 +24,34 @@ const BADGE_OPTIONS: readonly SegmentOption<UnreadBadgeStyle>[] = [
 ]
 
 export function AppearancePage(props: { model: SettingsModel; appearance: AppearanceController }) {
-  const { appearance, model } = props
-  const badgeStyle = useSignal(appearance.unreadBadgeStyle)
   return (
     <>
       <Section title="Appearance">
-        <Row model={model} item="appearance" control={() => <AppearanceSwitch controller={appearance} />} />
-        <Row model={model} item="theme" stacked control={() => <ThemeSwatchGrid controller={appearance} />} />
+        <Row model={props.model} item="appearance" control={() => <AppearanceSwitch controller={props.appearance} />} />
+        <Row model={props.model} item="theme" stacked control={() => <ThemeSwatchGrid controller={props.appearance} />} />
       </Section>
 
       <Section title="Sidebar">
-        <Row model={model} item="sidebarItemSize" control={() => <SidebarItemSizeControl controller={appearance} />} />
+        <Row model={props.model} item="sidebarItemSize" control={() => <SidebarItemSizeControl controller={props.appearance} />} />
       </Section>
 
       <Section title="Message Text">
-        <Row model={model} item="fonts" control={() => <MessageFontControl controller={appearance} />} />
-        <Row model={model} item="fontSize" control={() => <TextSizeStepper controller={appearance} />} />
-        <Row model={model} item="lineSpacing" stacked control={() => <LineSpacingControl controller={appearance} />} />
+        <Row model={props.model} item="fonts" control={() => <MessageFontControl controller={props.appearance} />} />
+        <Row model={props.model} item="fontSize" control={() => <TextSizeStepper controller={props.appearance} />} />
+        <Row model={props.model} item="lineSpacing" stacked control={() => <LineSpacingControl controller={props.appearance} />} />
       </Section>
 
       <Section title="Badges">
         <Row
-          model={model}
+          model={props.model}
           item="unreadBadgeStyle"
           description="How the sidebar marks chats with unread messages."
           control={() => (
             <SegmentedControl
               label="Unread Badge Style"
               options={BADGE_OPTIONS}
-              value={badgeStyle}
-              onChange={(value) => appearance.setUnreadBadgeStyle(value)}
+              value={props.appearance.unreadBadgeStyle.get()}
+              onChange={(value) => props.appearance.setUnreadBadgeStyle(value)}
             />
           )}
         />

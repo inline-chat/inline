@@ -7,12 +7,12 @@
 import * as stylex from "@stylexjs/stylex"
 import { type ForwardHeaderModel, type RepliesSummaryModel, serviceRowModel, type ViaModel } from "@inline/chat-ui"
 import type { MessageRow } from "@inline/core-protocol"
-import { Avatar } from "@inline/ui/react"
+import { Avatar, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { memo } from "react"
+import { createMemo, For, Show } from "solid-js"
 import type { ContentEnv } from "./env"
 import { ChevronIcon } from "./icons"
 import type { RowContent } from "./row-content"
@@ -33,116 +33,128 @@ export type ServiceRowProps = {
  * Renders nothing when `serviceRowModel` says the row is an ordinary message
  * (a transcript turn by its sender): render a message row then.
  */
-export const ServiceRow = memo(function ServiceRow(props: ServiceRowProps) {
-  const { message, env } = props
-  const sender = env.names.user?.(message.fromId)?.name
-  const model = serviceRowModel(message, sender ? { sender } : {})
-  if (!model) return null
-  const onLink = env.handlers.onServiceLink
+export function ServiceRow(props: ServiceRowProps) {
+  const model = createMemo(() => {
+    const sender = props.env.names.user?.(props.message.fromId)?.name
+    return serviceRowModel(props.message, sender ? { sender } : {})
+  })
   return (
-    <div
-      data-message-row={message.id}
-      data-service-row=""
-      data-timeline-key={props.itemKey}
-      {...stylex.props(styles.serviceRow, model.align === "start" && styles.serviceRowStart)}
-    >
-      <p dir="auto" {...stylex.props(styles.pill, model.align === "start" && styles.pillStart)}>
-        {model.segments.map((segment, index) => {
-          const link = segment.link
-          const tone = toneStyles[segment.tone]
-          return link && onLink ? (
-            <button
-              // Segments are positional and never reorder.
-              key={index}
-              type="button"
-              onClick={() => onLink(link)}
-              {...stylex.props(styles.segmentLink, tone)}
-            >
-              {segment.text}
-            </button>
-          ) : (
-            <span key={index} {...stylex.props(tone)}>
-              {segment.text}
-            </span>
-          )
-        })}
-      </p>
-    </div>
+    <Show when={model()}>
+      {(model) => (
+        <div
+          data-message-row={props.message.id}
+          data-service-row=""
+          data-timeline-key={props.itemKey}
+          {...sx(styles.serviceRow, model().align === "start" && styles.serviceRowStart)}
+        >
+          <p dir="auto" {...sx(styles.pill, model().align === "start" && styles.pillStart)}>
+            {/* Segments are positional and never reorder. */}
+            <For each={model().segments} keyed={false}>
+              {(segment) => (
+                <Show
+                  when={props.env.handlers.onServiceLink ? segment().link : undefined}
+                  fallback={<span {...sx(toneStyles[segment().tone])}>{segment().text}</span>}
+                >
+                  {(link) => (
+                    <button
+                      type="button"
+                      onClick={() => props.env.handlers.onServiceLink?.(link())}
+                      {...sx(styles.segmentLink, toneStyles[segment().tone])}
+                    >
+                      {segment().text}
+                    </button>
+                  )}
+                </Show>
+              )}
+            </For>
+          </p>
+        </div>
+      )}
+    </Show>
   )
-})
+}
 
 // ---------------------------------------------------------------------------
 // Forward header, "Sent via"
 
-export const ForwardLine = memo(function ForwardLine(props: { model: ForwardHeaderModel; ctx: RowContent }) {
-  const { model, ctx } = props
-  const onForward = ctx.env.handlers.onForward
-  const target = model.target
-  const tone = ctx.tone === "outgoing" ? styles.lineOutgoing : styles.lineIncoming
-  if (target && onForward) {
-    return (
-      <button type="button" onClick={() => onForward(target)} {...stylex.props(styles.line, styles.lineButton, tone)}>
-        {model.text}
-      </button>
-    )
-  }
-  return <span {...stylex.props(styles.line, tone)}>{model.text}</span>
-})
-
-export const ViaLine = memo(function ViaLine(props: { model: ViaModel; ctx: RowContent }) {
-  const { model, ctx } = props
+export function ForwardLine(props: { model: ForwardHeaderModel; ctx: RowContent }) {
+  const tone = () => (props.ctx.tone === "outgoing" ? styles.lineOutgoing : styles.lineIncoming)
   return (
-    <span title={model.tooltip} {...stylex.props(styles.via, ctx.tone === "outgoing" ? styles.lineOutgoing : styles.subtle)}>
-      {model.label}
+    <Show
+      when={props.ctx.env.handlers.onForward ? props.model.target : undefined}
+      fallback={<span {...sx(styles.line, tone())}>{props.model.text}</span>}
+    >
+      {(target) => (
+        <button
+          type="button"
+          onClick={() => props.ctx.env.handlers.onForward?.(target())}
+          {...sx(styles.line, styles.lineButton, tone())}
+        >
+          {props.model.text}
+        </button>
+      )}
+    </Show>
+  )
+}
+
+export function ViaLine(props: { model: ViaModel; ctx: RowContent }) {
+  return (
+    <span
+      title={props.model.tooltip}
+      {...stylex.attrs(styles.via, props.ctx.tone === "outgoing" ? styles.lineOutgoing : styles.subtle)}
+    >
+      {props.model.label}
     </span>
   )
-})
+}
 
 // ---------------------------------------------------------------------------
 // Reply thread summary (Mac `ReplyThreadSummaryView`)
 
-export const RepliesSummary = memo(function RepliesSummary(props: { model: RepliesSummaryModel; ctx: RowContent }) {
-  const { model, ctx } = props
-  const onOpen = ctx.env.handlers.onOpenReplies
-  const people = model.avatars.map((userId) => ({ userId, person: ctx.env.names.user?.(userId) }))
-  const label = model.title ? `${model.title}, ${model.label}` : model.label
+export function RepliesSummary(props: { model: RepliesSummaryModel; ctx: RowContent }) {
+  const label = () => (props.model.title ? `${props.model.title}, ${props.model.label}` : props.model.label)
   return (
     <button
       type="button"
-      aria-label={model.hasUnread ? `${label}, unread` : label}
-      disabled={!onOpen}
-      onClick={onOpen ? () => onOpen({ rowId: ctx.rowId, chatId: model.chatId }) : undefined}
-      {...stylex.props(styles.summary, model.title ? styles.summaryTitled : styles.summaryPlain)}
+      aria-label={props.model.hasUnread ? `${label()}, unread` : label()}
+      disabled={!props.ctx.env.handlers.onOpenReplies}
+      onClick={() => props.ctx.env.handlers.onOpenReplies?.({ rowId: props.ctx.rowId, chatId: props.model.chatId })}
+      {...stylex.attrs(styles.summary, props.model.title ? styles.summaryTitled : styles.summaryPlain)}
     >
-      {model.title && (
-        <span dir="auto" {...stylex.props(styles.summaryTitle)}>
-          {model.title}
+      {props.model.title && (
+        <span dir="auto" {...stylex.attrs(styles.summaryTitle)}>
+          {props.model.title}
         </span>
       )}
-      <span {...stylex.props(styles.summaryLine)}>
-        {people.length > 0 && (
-          <span aria-hidden="true" {...stylex.props(styles.avatars)}>
-            {people.map(({ userId, person }) => (
-              <span key={userId} {...stylex.props(styles.avatar)}>
-                <Avatar
-                  name={person?.name ?? "User"}
-                  seed={person?.seed ?? userId}
-                  {...(person?.photoUrl ? { src: person.photoUrl } : {})}
-                  size="small"
-                />
-              </span>
-            ))}
+      <span {...stylex.attrs(styles.summaryLine)}>
+        {props.model.avatars.length > 0 && (
+          <span aria-hidden="true" {...stylex.attrs(styles.avatars)}>
+            <For each={props.model.avatars}>
+              {(userId) => {
+                const person = () => props.ctx.env.names.user?.(userId)
+                return (
+                  <span {...stylex.attrs(styles.avatar)}>
+                    <Avatar
+                      name={person()?.name ?? "User"}
+                      seed={person()?.seed ?? userId}
+                      src={person()?.photoUrl}
+                      size="small"
+                    />
+                  </span>
+                )
+              }}
+            </For>
           </span>
         )}
-        <span {...stylex.props(styles.count, model.title !== undefined && styles.countSmall)}>{model.label}</span>
-        {model.hasUnread && <span aria-hidden="true" {...stylex.props(styles.unread)} />}
-        <span aria-hidden="true" {...stylex.props(styles.chevron)}>
+        <span {...stylex.attrs(styles.count, props.model.title !== undefined && styles.countSmall)}>{props.model.label}</span>
+        {props.model.hasUnread && <span aria-hidden="true" {...stylex.attrs(styles.unread)} />}
+        <span aria-hidden="true" {...stylex.attrs(styles.chevron)}>
           <ChevronIcon />
         </span>
       </span>
     </button>
   )
-})
+}
 
 const styles = stylex.create({
   serviceRow: {

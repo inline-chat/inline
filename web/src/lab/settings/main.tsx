@@ -14,7 +14,7 @@
  *   lab-settings.html?page=appearance&theme=dark&dir=rtl&width=narrow&os=windows&permission=denied&storage=notPersistent&update=ready
  */
 
-import { useSignal } from "@inline/reactive/react"
+import "@inline/reactive/solid"
 import { startDocumentAppearance } from "@inline/ui/theme/stylex"
 import { memoryAppearanceStorage, THEME_IDS, THEME_TITLES, type Appearance, type ThemeId } from "@inline/ui/theme"
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -22,9 +22,10 @@ import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { OS } from "@inline/view"
+import { render } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { StrictMode } from "react"
-import { createRoot } from "react-dom/client"
+import { sx } from "@inline/ui/solid"
+import { For } from "solid-js"
 import { SettingsView } from "../../features/settings"
 import { labParams, SettingsLab, type LabDir, type LabEstimate, type LabPermission, type LabStorage, type LabUpdate } from "./lab"
 
@@ -32,7 +33,7 @@ if (import.meta.env.DEV) {
   void import("virtual:stylex:runtime")
 }
 
-// First: the document's appearance, in this task, before React renders. In memory, so the lab never changes the app's.
+// First: the document's appearance, in this task, before Solid renders. In memory, so the lab never changes the app's.
 const appearance = startDocumentAppearance({ storage: memoryAppearanceStorage(), writeBootRecord: false })
 const params = labParams(location.search)
 appearance.setAppearance(params.theme)
@@ -48,31 +49,23 @@ if (params.page) lab.history.set({ entries: [params.page], index: 0 })
 lab.expose()
 
 function Lab() {
-  const page = useSignal(lab.page)
-  const platform = useSignal(lab.platform)
-  const prompt = useSignal(lab.prompt)
-  const shortcuts = useSignal(lab.shortcuts)
-  const account = useSignal(lab.account)
-  const pendingCount = useSignal(lab.pendingCount)
-  const mediaHandler = useSignal(lab.mediaHandler)
-  const narrow = useSignal(lab.narrow)
   return (
-    <div {...stylex.props(styles.page)}>
+    <div {...stylex.attrs(styles.page)}>
       <ControlStrip />
-      <div {...stylex.props(styles.main)}>
-        <div data-lab-stage="" {...stylex.props(styles.stage, narrow && styles.stageNarrow)}>
+      <div {...stylex.attrs(styles.main)}>
+        <div data-lab-stage="" {...sx(styles.stage, lab.narrow.get() && styles.stageNarrow)}>
           <SettingsView
-            page={page}
+            page={lab.page.get()}
             onNavigate={lab.navigate}
             appearance={lab.appearance}
-            platform={platform}
+            platform={lab.platform.get()}
             preferences={lab.preferences}
-            {...(account ? { account } : {})}
-            pendingCount={pendingCount}
-            shortcuts={shortcuts}
-            notificationPrompt={prompt}
+            account={lab.account.get()}
+            pendingCount={lab.pendingCount.get()}
+            shortcuts={lab.shortcuts.get()}
+            notificationPrompt={lab.prompt.get()}
             buildId="web-2026.11.17-lab"
-            {...(mediaHandler ? { onClearCachedMedia: lab.onClearCachedMedia } : {})}
+            onClearCachedMedia={lab.mediaHandler.get() ? lab.onClearCachedMedia : undefined}
           />
         </div>
         <StatePanel />
@@ -82,72 +75,68 @@ function Lab() {
 }
 
 function ControlStrip() {
-  const history = useSignal(lab.history)
-  const settings = useSignal(lab.appearance.settings)
+  const history = () => lab.history.get()
+  const settings = () => lab.appearance.settings.get()
   return (
-    <header aria-label="Lab controls" {...stylex.props(styles.strip)}>
-      <h1 {...stylex.props(styles.title)}>Settings lab</h1>
-      <button type="button" disabled={history.index === 0} onClick={() => lab.back()}>
+    <header aria-label="Lab controls" {...stylex.attrs(styles.strip)}>
+      <h1 {...stylex.attrs(styles.title)}>Settings lab</h1>
+      <button type="button" disabled={history().index === 0} onClick={() => lab.back()}>
         Back
       </button>
-      <button type="button" disabled={history.index >= history.entries.length - 1} onClick={() => lab.forward()}>
+      <button type="button" disabled={history().index >= history().entries.length - 1} onClick={() => lab.forward()}>
         Forward
       </button>
       <Segmented<Appearance>
         label="Theme"
-        value={settings.appearance}
+        value={settings().appearance}
         options={["light", "dark", "system"]}
         onChange={(next) => lab.setAppearance(next)}
       />
-      <label {...stylex.props(styles.segment)}>
+      <label {...stylex.attrs(styles.segment)}>
         Palette
-        <select value={settings.theme} onChange={(event) => lab.setTheme(event.currentTarget.value as ThemeId)}>
-          {THEME_IDS.map((id) => (
-            <option key={id} value={id}>
-              {THEME_TITLES[id]}
-            </option>
-          ))}
+        <select value={settings().theme} onChange={(event) => lab.setTheme(event.currentTarget.value as ThemeId)}>
+          <For each={THEME_IDS}>{(id) => <option value={id}>{THEME_TITLES[id]}</option>}</For>
         </select>
       </label>
-      <Segmented<LabDir> label="Direction" value={useSignal(lab.dir)} options={["ltr", "rtl"]} onChange={(next) => lab.setDir(next)} />
-      <Check label="Narrow" checked={useSignal(lab.narrow)} onChange={(next) => lab.narrow.set(next)} />
+      <Segmented<LabDir> label="Direction" value={lab.dir.get()} options={["ltr", "rtl"]} onChange={(next) => lab.setDir(next)} />
+      <Check label="Narrow" checked={lab.narrow.get()} onChange={(next) => lab.narrow.set(next)} />
       <button type="button" onClick={() => lab.showNarrowAppearance()}>
         Appearance, narrow
       </button>
-      <Segmented<OS> label="OS" value={useSignal(lab.os)} options={["mac", "windows", "linux"]} onChange={(next) => lab.os.set(next)} />
+      <Segmented<OS> label="OS" value={lab.os.get()} options={["mac", "windows", "linux"]} onChange={(next) => lab.os.set(next)} />
       <Segmented<LabPermission>
         label="Permission"
-        value={useSignal(lab.permission)}
+        value={lab.permission.get()}
         options={["default", "granted", "denied", "unavailable"]}
         onChange={(next) => lab.setPermission(next)}
       />
       <Segmented<LabStorage>
         label="Storage"
-        value={useSignal(lab.storage)}
+        value={lab.storage.get()}
         options={["persistent", "notPersistent", "unknown", "unavailable"]}
         onChange={(next) => lab.setStorage(next)}
       />
       <Segmented<LabEstimate>
         label="Usage"
-        value={useSignal(lab.estimate)}
+        value={lab.estimate.get()}
         options={["measuring", "small", "large"]}
         onChange={(next) => lab.setEstimate(next)}
       />
       <Segmented<LabUpdate>
         label="Update"
-        value={useSignal(lab.update)}
+        value={lab.update.get()}
         options={["none", "available", "ready"]}
         onChange={(next) => lab.setUpdate(next)}
       />
-      <Check label="Signed in" checked={useSignal(lab.signedIn)} onChange={(next) => lab.signedIn.set(next)} />
-      <Check label="Account loading" checked={useSignal(lab.accountLoading)} onChange={(next) => lab.setAccountLoading(next)} />
+      <Check label="Signed in" checked={lab.signedIn.get()} onChange={(next) => lab.signedIn.set(next)} />
+      <Check label="Account loading" checked={lab.accountLoading.get()} onChange={(next) => lab.setAccountLoading(next)} />
       <Segmented<"0" | "1" | "3">
         label="Unsent"
-        value={String(useSignal(lab.pendingCount)) as "0" | "1" | "3"}
+        value={String(lab.pendingCount.get()) as "0" | "1" | "3"}
         options={["0", "1", "3"]}
         onChange={(next) => lab.pendingCount.set(Number(next))}
       />
-      <Check label="Media cache handler" checked={useSignal(lab.mediaHandler)} onChange={(next) => lab.mediaHandler.set(next)} />
+      <Check label="Media cache handler" checked={lab.mediaHandler.get()} onChange={(next) => lab.mediaHandler.set(next)} />
       <button type="button" onClick={() => lab.otherTabUpdate({ sendKey: lab.otherTab.sendKey.peek() === "enter" ? "modEnter" : "enter" })}>
         Other tab: toggle send key
       </button>
@@ -159,18 +148,23 @@ function ControlStrip() {
 }
 
 function StatePanel() {
-  const snapshot = useSignal(lab.snapshot)
-  const { events, preferences, otherTabPreferences, appearance: appearanceSettings, ...rest } = snapshot
+  const snapshot = () => lab.snapshot.get()
+  const rest = () => {
+    const { events: _events, preferences: _preferences, otherTabPreferences: _other, appearance: _appearance, ...others } = snapshot()
+    return others
+  }
   return (
-    <aside aria-label="Lab state" {...stylex.props(styles.panel)}>
-      <h2 {...stylex.props(styles.panelTitle)}>Preferences (this tab, other tab)</h2>
-      <pre {...stylex.props(styles.pre)}>{JSON.stringify({ preferences, otherTabPreferences }, null, 2)}</pre>
-      <h2 {...stylex.props(styles.panelTitle)}>State</h2>
-      <pre {...stylex.props(styles.pre)}>{JSON.stringify(rest, null, 2)}</pre>
-      <h2 {...stylex.props(styles.panelTitle)}>Appearance</h2>
-      <pre {...stylex.props(styles.pre)}>{JSON.stringify(appearanceSettings, null, 2)}</pre>
-      <h2 {...stylex.props(styles.panelTitle)}>Events</h2>
-      <pre {...stylex.props(styles.pre)}>{events.join("\n")}</pre>
+    <aside aria-label="Lab state" {...stylex.attrs(styles.panel)}>
+      <h2 {...stylex.attrs(styles.panelTitle)}>Preferences (this tab, other tab)</h2>
+      <pre {...stylex.attrs(styles.pre)}>
+        {JSON.stringify({ preferences: snapshot().preferences, otherTabPreferences: snapshot().otherTabPreferences }, null, 2)}
+      </pre>
+      <h2 {...stylex.attrs(styles.panelTitle)}>State</h2>
+      <pre {...stylex.attrs(styles.pre)}>{JSON.stringify(rest(), null, 2)}</pre>
+      <h2 {...stylex.attrs(styles.panelTitle)}>Appearance</h2>
+      <pre {...stylex.attrs(styles.pre)}>{JSON.stringify(snapshot().appearance, null, 2)}</pre>
+      <h2 {...stylex.attrs(styles.panelTitle)}>Events</h2>
+      <pre {...stylex.attrs(styles.pre)}>{snapshot().events.join("\n")}</pre>
     </aside>
   )
 }
@@ -178,27 +172,29 @@ function StatePanel() {
 /** The lab's own switchers: plain radios and checkboxes, so the lab does not depend on the kit it shows. */
 function Segmented<T extends string>(props: { label: string; value: T; options: readonly T[]; onChange: (value: T) => void }) {
   return (
-    <fieldset {...stylex.props(styles.segmented)}>
-      <legend {...stylex.props(styles.legend)}>{props.label}</legend>
-      {props.options.map((option) => (
-        <label key={option} {...stylex.props(styles.segment)}>
-          <input
-            type="radio"
-            name={`lab-${props.label}`}
-            value={option}
-            checked={props.value === option}
-            onChange={() => props.onChange(option)}
-          />
-          {option}
-        </label>
-      ))}
+    <fieldset {...stylex.attrs(styles.segmented)}>
+      <legend {...stylex.attrs(styles.legend)}>{props.label}</legend>
+      <For each={props.options}>
+        {(option) => (
+          <label {...stylex.attrs(styles.segment)}>
+            <input
+              type="radio"
+              name={`lab-${props.label}`}
+              value={option}
+              checked={props.value === option}
+              onChange={() => props.onChange(option)}
+            />
+            {option}
+          </label>
+        )}
+      </For>
     </fieldset>
   )
 }
 
 function Check(props: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
   return (
-    <label {...stylex.props(styles.segment)}>
+    <label {...stylex.attrs(styles.segment)}>
       <input type="checkbox" checked={props.checked} onChange={(event) => props.onChange(event.currentTarget.checked)} />
       {props.label}
     </label>
@@ -278,10 +274,4 @@ const styles = stylex.create({
 })
 
 const container = document.getElementById("root")
-if (container) {
-  createRoot(container).render(
-    <StrictMode>
-      <Lab />
-    </StrictMode>,
-  )
-}
+if (container) render(() => <Lab />, container)

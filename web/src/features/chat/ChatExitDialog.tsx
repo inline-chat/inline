@@ -9,13 +9,14 @@
  */
 
 import type { ChatID, UserID } from "@inline/ids"
-import { useModel, useSignal } from "@inline/reactive/react"
+import { attach, createModel } from "@inline/reactive/solid"
 import { DialogController } from "@inline/ui"
-import { Button, Dialog } from "@inline/ui/react"
+import { Button, Dialog } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import type { AccountSession } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
+import { Show } from "solid-js"
 import { ActionForm } from "../account-panes/form-model"
 import type { ChatExit } from "./chat-exit"
 
@@ -32,23 +33,21 @@ export function ChatExitLauncher(props: {
   chatTitle: string
   onDone: (title: string) => void
 }) {
-  const controller = useModel(() => new DialogController({ role: "alertdialog" }))
-  const form = useModel(() => new ActionForm(props.session), [props.session])
-  const busy = useSignal(form.busy)
-  const error = useSignal(form.error)
-  const words = WORDS[props.exit]
-  const openOnMount = useModel(
-    () => (element: HTMLElement | null) => {
-      if (element) queueMicrotask(() => controller.open())
-    },
-    [controller],
-  )
+  const controller = createModel(() => new DialogController({ role: "alertdialog" }))
+  // A launcher lives for one choice in one session: the session does not change.
+  const form = createModel(() => new ActionForm(props.session))
+  const busy = () => form.busy.get()
+  const error = () => form.error.get()
+  const words = () => WORDS[props.exit]
+  // Open once in the document, after the dialog's own element is attached (its part attaches after this one).
+  const openOnMount = () => queueMicrotask(() => controller.open())
   const run = async () => {
+    const what = words()
     const outcome = await form.run(
       props.exit === "delete"
         ? { kind: "deleteChat", chatId: props.chatId }
         : { kind: "removeChatParticipant", chatId: props.chatId, userId: props.viewerId },
-      words.what,
+      what.what,
     )
     if (!outcome) return
     controller.close("action")
@@ -58,31 +57,31 @@ export function ChatExitLauncher(props: {
       const destination = pane.entries[pane.index]?.destination
       if (destination && "chatId" in destination && destination.chatId === props.chatId) workspace.replace({ kind: "empty" }, pane.id)
     }
-    props.onDone(words.done)
+    props.onDone(what.done)
   }
   return (
-    <span ref={openOnMount} {...stylex.props(styles.host)}>
+    <span ref={attach(openOnMount)} {...stylex.attrs(styles.host)}>
       <Dialog
         controller={controller}
-        title={words.title}
-        description={`${words.short} “${props.chatTitle}”? This removes it from your chat list.`}
+        title={words().title}
+        description={`${words().short} “${props.chatTitle}”? This removes it from your chat list.`}
         closeButton={false}
         footer={
           <>
-            <Button onClick={() => controller.close("button")} disabled={busy}>
+            <Button onClick={() => controller.close("button")} disabled={busy()}>
               Cancel
             </Button>
-            <Button variant="destructive" onClick={() => void run()} disabled={busy}>
-              {busy ? words.busy : words.short}
+            <Button variant="destructive" onClick={() => void run()} disabled={busy()}>
+              {busy() ? words().busy : words().short}
             </Button>
           </>
         }
       >
-        {error ? (
-          <p role="alert" {...stylex.props(styles.error)}>
-            {error}
+        <Show when={error()}>
+          <p role="alert" {...stylex.attrs(styles.error)}>
+            {error()}
           </p>
-        ) : null}
+        </Show>
       </Dialog>
     </span>
   )

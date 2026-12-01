@@ -5,7 +5,7 @@
  */
 
 import { signal, type ReadSignal } from "@inline/reactive"
-import type { RenderCounter } from "@inline/reactive/react/testing"
+import type { RenderCounter } from "@inline/reactive/solid/testing"
 import { browserClock, browserFrames, createTimelineController } from "@inline/timeline"
 import { createTimelineSurface } from "../../features/timeline"
 import { browserFrameScheduler, createFrameWaiter } from "./frames"

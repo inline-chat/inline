@@ -15,69 +15,89 @@ import {
   formButtonLabel,
   type FormSession,
 } from "@inline/chat-ui"
-import { useModel, useSignal } from "@inline/reactive/react"
-import { Button, Progress } from "@inline/ui/react"
+import { createDerivedModel } from "@inline/reactive/solid"
+import { Button, Progress, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { useId } from "react"
+import { createMemo, createUniqueId, For, Match, Show, Switch, untrack } from "solid-js"
 import { FormController, formLockReason } from "./form-controller"
 import { contentText, RichTextView } from "./RichText"
 import type { RowContent } from "./row-content"
 
 export function FormView(props: { block: FormBlock; ctx: RowContent }) {
-  const { block, ctx } = props
-  const submit = ctx.env.handlers.onSubmitForm
-  const controller = useModel(
-    () =>
-      new FormController(
-        block,
-        submit ? (values) => submit({ rowId: ctx.rowId, formId: block.formId, values }) : undefined,
-      ),
-    [ctx, block.formId],
-  )
-  const session = useSignal(controller.session)
-  const error = useSignal(controller.error)
-  const lock = formLockReason(block, ctx.env.canUse)
-  const editable = lock === undefined && controller.editable(block)
-  const sending = session.phase === "submitting"
-  const statusId = useId()
-  const set = (fieldId: string, answer: FormAnswer) => controller.setAnswer(block, fieldId, answer)
+  const formId = createMemo(() => props.block.formId)
+  // One controller per form ID (the row content is fixed for this view): a
+  // new node for the same form keeps the answers.
+  const controller = createDerivedModel(() => {
+    const id = formId()
+    return untrack(() => {
+      const ctx = props.ctx
+      const submit = ctx.env.handlers.onSubmitForm
+      return new FormController(props.block, submit ? (values) => submit({ rowId: ctx.rowId, formId: id, values }) : undefined)
+    })
+  })
+  const session = () => controller().session.get()
+  const error = () => controller().error.get()
+  const lock = () => formLockReason(props.block, props.ctx.env.canUse)
+  const editable = () => {
+    // `editable` peeks at the session; read it here so this follows it.
+    session()
+    return lock() === undefined && controller().editable(props.block)
+  }
+  const sending = () => session().phase === "submitting"
+  const statusId = createUniqueId()
+  const set = (fieldId: string, answer: FormAnswer) => controller().setAnswer(props.block, fieldId, answer)
 
   return (
     <form
-      noValidate
-      dir={block.dir ?? "auto"}
-      aria-describedby={error || lock ? statusId : undefined}
+      novalidate
+      dir={props.block.dir ?? "auto"}
+      aria-describedby={error() || lock() ? statusId : undefined}
       onSubmit={(event) => {
         event.preventDefault()
-        if (editable) void controller.submit(block)
+        if (editable()) void controller().submit(props.block)
       }}
-      {...stylex.props(styles.form)}
+      {...stylex.attrs(styles.form)}
     >
-      {block.title && (
-        <div {...stylex.props(styles.title)}>
-          <RichTextView text={block.title} ctx={ctx} />
-        </div>
-      )}
-      {block.fields.map((field) => (
-        <Field key={field.key} field={field} session={session} editable={editable} ctx={ctx} onAnswer={set} />
-      ))}
-      <div {...stylex.props(styles.footer)}>
-        <Button type="submit" variant="primary" size="small" disabled={!editable || sending}>
-          {sending && <Progress variant="spinner" label="Sending" />}
-          {formButtonLabel(block, session)}
-        </Button>
-        {(error ?? lock) && (
-          <span id={statusId} role={error ? "alert" : undefined} {...stylex.props(styles.status, error !== undefined && styles.error)}>
-            {error ?? lock}
-          </span>
+      <Show when={props.block.title}>
+        {(title) => (
+          <div {...stylex.attrs(styles.title)}>
+            <RichTextView text={title()} ctx={props.ctx} />
+          </div>
         )}
+      </Show>
+      <For each={props.block.fields} keyed={(field) => field.key}>
+        {(field) => <Field field={field()} session={session()} editable={editable()} ctx={props.ctx} onAnswer={set} />}
+      </For>
+      <div {...stylex.attrs(styles.footer)}>
+        <Button type="submit" variant="primary" size="small" disabled={!editable() || sending()}>
+          {sending() && <Progress variant="spinner" label="Sending" />}
+          {formButtonLabel(props.block, session())}
+        </Button>
+        <Show when={error() ?? lock()}>
+          {(status) => (
+            <span
+              id={statusId}
+              role={error() ? "alert" : undefined}
+              {...sx(styles.status, error() !== undefined && styles.error)}
+            >
+              {status()}
+            </span>
+          )}
+        </Show>
       </div>
     </form>
   )
 }
+
+type FormInput = FormFieldNode["input"]
+type InputOf<K extends FormInput["kind"]> = Extract<FormInput, { kind: K }>
+const inputOf = <K extends FormInput["kind"]>(input: FormInput, kind: K): InputOf<K> | undefined =>
+  input.kind === kind ? (input as InputOf<K>) : undefined
+
+const noSelection = { kind: "selection" as const, optionIds: [] as readonly string[], otherText: undefined }
 
 function Field(props: {
   field: FormFieldNode
@@ -86,203 +106,239 @@ function Field(props: {
   ctx: RowContent
   onAnswer: (fieldId: string, answer: FormAnswer) => void
 }) {
-  const { field, session, editable, ctx, onAnswer } = props
-  const labelId = useId()
-  const descriptionId = useId()
-  const answer = session.answers[field.fieldId]
-  const input = field.input
-  const describedBy = field.description ? descriptionId : undefined
-  const label = (
-    <span id={labelId} {...stylex.props(styles.label)}>
-      <RichTextView text={field.label} ctx={ctx} />
-      {field.required && (
-        <span aria-hidden="true" {...stylex.props(styles.required)}>
+  const labelId = createUniqueId()
+  const descriptionId = createUniqueId()
+  const answer = () => props.session.answers[props.field.fieldId]
+  const describedBy = () => (props.field.description ? descriptionId : undefined)
+  const label = () => (
+    <span id={labelId} {...stylex.attrs(styles.label)}>
+      <RichTextView text={props.field.label} ctx={props.ctx} />
+      {props.field.required && (
+        <span aria-hidden="true" {...stylex.attrs(styles.required)}>
           {" *"}
         </span>
       )}
     </span>
   )
-  const description = field.description && (
-    <span id={descriptionId} {...stylex.props(contentText.caption, contentText.secondary)}>
-      <RichTextView text={field.description} ctx={ctx} />
-    </span>
+  const description = () => (
+    <Show when={props.field.description}>
+      {(description) => (
+        <span id={descriptionId} {...stylex.attrs(contentText.caption, contentText.secondary)}>
+          <RichTextView text={description()} ctx={props.ctx} />
+        </span>
+      )}
+    </Show>
   )
-
-  let control
-  switch (input.kind) {
-    case "text": {
-      const value = answer?.kind === "text" ? answer.value : ""
-      const common = {
-        "aria-labelledby": labelId,
-        "aria-describedby": describedBy,
-        "aria-required": field.required || undefined,
-        disabled: !editable,
-        maxLength: input.maxLength,
-        placeholder: input.placeholder,
-        value,
-      }
-      control =
-        input.style === "multiline" ? (
-          <textarea
-            {...common}
-            rows={3}
-            dir="auto"
-            onChange={(event) => onAnswer(field.fieldId, { kind: "text", value: event.currentTarget.value })}
-            {...stylex.props(styles.input, styles.textarea)}
-          />
-        ) : (
-          <input
-            {...common}
-            type={input.style === "secret" ? "password" : "text"}
-            autoComplete="off"
-            spellCheck={input.style === "secret" ? false : undefined}
-            dir="auto"
-            onChange={(event) => onAnswer(field.fieldId, { kind: "text", value: event.currentTarget.value })}
-            {...stylex.props(styles.input)}
-          />
-        )
-      break
-    }
-    case "number": {
-      const value = answer?.kind === "number" && answer.value !== undefined ? String(answer.value) : ""
-      control = (
-        <input
-          type="number"
-          inputMode={input.integer ? "numeric" : "decimal"}
-          aria-labelledby={labelId}
-          aria-describedby={describedBy}
-          aria-required={field.required || undefined}
-          disabled={!editable}
-          min={input.min}
-          max={input.max}
-          step={input.integer ? Math.max(1, Math.round(input.step)) : input.step}
-          value={value}
-          onChange={(event) => {
-            const raw = event.currentTarget.value
-            const parsed = raw.trim() === "" ? undefined : Number(raw)
-            onAnswer(field.fieldId, {
-              kind: "number",
-              value: parsed !== undefined && Number.isFinite(parsed) ? parsed : undefined,
-            })
-          }}
-          {...stylex.props(styles.input, styles.number)}
-        />
-      )
-      break
-    }
-    case "toggle": {
-      const checked = answer?.kind === "toggle" ? answer.value : input.defaultValue
-      return (
-        <label {...stylex.props(styles.field, styles.toggleRow)}>
-          <input
-            type="checkbox"
-            role="switch"
-            aria-describedby={describedBy}
-            disabled={!editable}
-            checked={checked}
-            onChange={(event) => onAnswer(field.fieldId, { kind: "toggle", value: event.currentTarget.checked })}
-            {...stylex.props(styles.check)}
-          />
-          <span {...stylex.props(styles.toggleText)}>
-            {label}
-            {description}
-          </span>
-        </label>
-      )
-    }
-    case "select": {
-      const selection = answer?.kind === "selection" ? answer : { kind: "selection" as const, optionIds: [] as readonly string[] }
-      control =
-        input.presentation === "menu" && !input.multiple ? (
-          <select
-            aria-labelledby={labelId}
-            aria-describedby={describedBy}
-            aria-required={field.required || undefined}
-            disabled={!editable}
-            value={selection.optionIds[0] ?? ""}
-            onChange={(event) =>
-              onAnswer(field.fieldId, {
-                kind: "selection",
-                optionIds: event.currentTarget.value ? [event.currentTarget.value] : [],
-              })
-            }
-            {...stylex.props(styles.input)}
-          >
-            <option value="">Choose…</option>
-            {input.options.map((option) => (
-              <option key={option.key} value={option.optionId}>
-                {option.label.document.text}
-                {option.recommended ? " (Recommended)" : ""}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <div role={input.multiple ? "group" : "radiogroup"} aria-labelledby={labelId} aria-describedby={describedBy} {...stylex.props(styles.options)}>
-            {input.options.map((option) => (
-              <OptionRow
-                key={option.key}
-                option={option}
-                name={`${field.key}:${labelId}`}
-                multiple={input.multiple}
-                checked={selection.optionIds.includes(option.optionId)}
-                disabled={!editable}
-                ctx={ctx}
-                onChange={(checked) => {
-                  const ids = input.multiple
-                    ? checked
-                      ? [...selection.optionIds, option.optionId]
-                      : selection.optionIds.filter((id) => id !== option.optionId)
-                    : [option.optionId]
-                  onAnswer(field.fieldId, {
-                    kind: "selection",
-                    optionIds: ids,
-                    ...(input.multiple && selection.otherText ? { otherText: selection.otherText } : {}),
-                  })
-                }}
-              />
-            ))}
-          </div>
-        )
-      if (input.allowOther) {
-        control = (
-          <>
-            {control}
-            <input
-              type="text"
-              aria-label="Your answer"
-              placeholder="Your answer"
-              dir="auto"
-              disabled={!editable}
-              value={selection.otherText ?? ""}
-              onChange={(event) => {
-                const otherText = event.currentTarget.value
-                onAnswer(field.fieldId, {
-                  kind: "selection",
-                  // A single choice is either an option or "Other".
-                  optionIds: input.multiple || otherText.trim() === "" ? selection.optionIds : [],
-                  otherText,
-                })
-              }}
-              {...stylex.props(styles.input)}
-            />
-          </>
-        )
-      }
-      break
-    }
+  const required = () => (props.field.required ? "true" : undefined)
+  const textValue = () => {
+    const current = answer()
+    return current?.kind === "text" ? current.value : ""
+  }
+  const numberValue = () => {
+    const current = answer()
+    return current?.kind === "number" && current.value !== undefined ? String(current.value) : ""
+  }
+  const toggleValue = (defaultValue: boolean) => {
+    const current = answer()
+    return current?.kind === "toggle" ? current.value : defaultValue
+  }
+  const answerText = (event: { currentTarget: { value: string } }) =>
+    props.onAnswer(props.field.fieldId, { kind: "text", value: event.currentTarget.value })
+  const selection = () => {
+    const current = answer()
+    return current?.kind === "selection" ? current : noSelection
   }
 
+  const select = (input: () => InputOf<"select">) => (
+    <>
+      <Show
+        when={input().presentation === "menu" && !input().multiple}
+        fallback={
+          <div
+            role={input().multiple ? "group" : "radiogroup"}
+            aria-labelledby={labelId}
+            aria-describedby={describedBy()}
+            {...stylex.attrs(styles.options)}
+          >
+            <For each={input().options} keyed={(option) => option.key}>
+              {(option) => (
+                <OptionRow
+                  option={option()}
+                  name={`${props.field.key}:${labelId}`}
+                  multiple={input().multiple}
+                  checked={selection().optionIds.includes(option().optionId)}
+                  disabled={!props.editable}
+                  ctx={props.ctx}
+                  onChange={(checked) => {
+                    const current = selection()
+                    const optionId = option().optionId
+                    const ids = input().multiple
+                      ? checked
+                        ? [...current.optionIds, optionId]
+                        : current.optionIds.filter((id) => id !== optionId)
+                      : [optionId]
+                    props.onAnswer(props.field.fieldId, {
+                      kind: "selection",
+                      optionIds: ids,
+                      ...(input().multiple && current.otherText ? { otherText: current.otherText } : {}),
+                    })
+                  }}
+                />
+              )}
+            </For>
+          </div>
+        }
+      >
+        <select
+          aria-labelledby={labelId}
+          aria-describedby={describedBy()}
+          aria-required={required()}
+          disabled={!props.editable}
+          value={selection().optionIds[0] ?? ""}
+          onChange={(event) =>
+            props.onAnswer(props.field.fieldId, {
+              kind: "selection",
+              optionIds: event.currentTarget.value ? [event.currentTarget.value] : [],
+            })
+          }
+          {...stylex.attrs(styles.input)}
+        >
+          <option value="">Choose…</option>
+          <For each={input().options} keyed={(option) => option.key}>
+            {(option) => (
+              <option value={option().optionId}>
+                {option().label.document.text}
+                {option().recommended ? " (Recommended)" : ""}
+              </option>
+            )}
+          </For>
+        </select>
+      </Show>
+      <Show when={input().allowOther}>
+        <input
+          type="text"
+          aria-label="Your answer"
+          placeholder="Your answer"
+          dir="auto"
+          disabled={!props.editable}
+          value={selection().otherText ?? ""}
+          onInput={(event) => {
+            const otherText = event.currentTarget.value
+            props.onAnswer(props.field.fieldId, {
+              kind: "selection",
+              // A single choice is either an option or "Other".
+              optionIds: input().multiple || otherText.trim() === "" ? selection().optionIds : [],
+              otherText,
+            })
+          }}
+          {...stylex.attrs(styles.input)}
+        />
+      </Show>
+    </>
+  )
+
   return (
-    <div {...stylex.props(styles.field)}>
-      {field.header && (
-        <div {...stylex.props(styles.header)}>
-          <RichTextView text={field.header} ctx={ctx} />
+    <Switch
+      fallback={
+        <div {...stylex.attrs(styles.field)}>
+          <Show when={props.field.header}>
+            {(header) => (
+              <div {...stylex.attrs(styles.header)}>
+                <RichTextView text={header()} ctx={props.ctx} />
+              </div>
+            )}
+          </Show>
+          {label()}
+          {description()}
+          <Switch>
+            <Match when={inputOf(props.field.input, "text")}>
+              {(input) => (
+                <Show
+                  when={input().style === "multiline"}
+                  fallback={
+                    <input
+                      type={input().style === "secret" ? "password" : "text"}
+                      autocomplete="off"
+                      spellcheck={input().style === "secret" ? false : undefined}
+                      dir="auto"
+                      aria-labelledby={labelId}
+                      aria-describedby={describedBy()}
+                      aria-required={required()}
+                      disabled={!props.editable}
+                      maxlength={input().maxLength}
+                      placeholder={input().placeholder}
+                      value={textValue()}
+                      onInput={answerText}
+                      {...stylex.attrs(styles.input)}
+                    />
+                  }
+                >
+                  <textarea
+                    rows={3}
+                    dir="auto"
+                    aria-labelledby={labelId}
+                    aria-describedby={describedBy()}
+                    aria-required={required()}
+                    disabled={!props.editable}
+                    maxlength={input().maxLength}
+                    placeholder={input().placeholder}
+                    value={textValue()}
+                    onInput={answerText}
+                    {...stylex.attrs(styles.input, styles.textarea)}
+                  />
+                </Show>
+              )}
+            </Match>
+            <Match when={inputOf(props.field.input, "number")}>
+              {(input) => (
+                <input
+                  type="number"
+                  inputmode={input().integer ? "numeric" : "decimal"}
+                  aria-labelledby={labelId}
+                  aria-describedby={describedBy()}
+                  aria-required={required()}
+                  disabled={!props.editable}
+                  min={input().min}
+                  max={input().max}
+                  step={input().integer ? Math.max(1, Math.round(input().step)) : input().step}
+                  value={numberValue()}
+                  onInput={(event) => {
+                    const raw = event.currentTarget.value
+                    const parsed = raw.trim() === "" ? undefined : Number(raw)
+                    props.onAnswer(props.field.fieldId, {
+                      kind: "number",
+                      value: parsed !== undefined && Number.isFinite(parsed) ? parsed : undefined,
+                    })
+                  }}
+                  {...stylex.attrs(styles.input, styles.number)}
+                />
+              )}
+            </Match>
+            <Match when={inputOf(props.field.input, "select")}>{(input) => select(input)}</Match>
+          </Switch>
         </div>
-      )}
-      {label}
-      {description}
-      {control}
-    </div>
+      }
+    >
+      <Match when={inputOf(props.field.input, "toggle")}>
+        {(input) => (
+          <label {...stylex.attrs(styles.field, styles.toggleRow)}>
+            <input
+              type="checkbox"
+              role="switch"
+              aria-describedby={describedBy()}
+              disabled={!props.editable}
+              checked={toggleValue(input().defaultValue)}
+              onChange={(event) => props.onAnswer(props.field.fieldId, { kind: "toggle", value: event.currentTarget.checked })}
+              {...stylex.attrs(styles.check)}
+            />
+            <span {...stylex.attrs(styles.toggleText)}>
+              {label()}
+              {description()}
+            </span>
+          </label>
+        )}
+      </Match>
+    </Switch>
   )
 }
 
@@ -295,31 +351,32 @@ function OptionRow(props: {
   ctx: RowContent
   onChange: (checked: boolean) => void
 }) {
-  const { option } = props
   return (
-    <label {...stylex.props(styles.option, props.checked && styles.optionChecked)}>
+    <label {...stylex.attrs(styles.option, props.checked && styles.optionChecked)}>
       <input
         type={props.multiple ? "checkbox" : "radio"}
         name={props.name}
-        value={option.optionId}
+        value={props.option.optionId}
         checked={props.checked}
         disabled={props.disabled}
         onChange={(event) => props.onChange(event.currentTarget.checked)}
-        {...stylex.props(styles.check)}
+        {...stylex.attrs(styles.check)}
       />
-      <span {...stylex.props(styles.optionText)}>
-        <span {...stylex.props(styles.optionLabel)}>
-          <RichTextView text={option.label} ctx={props.ctx} />
-          {option.recommended && <span {...stylex.props(styles.recommended)}>Recommended</span>}
+      <span {...stylex.attrs(styles.optionText)}>
+        <span {...stylex.attrs(styles.optionLabel)}>
+          <RichTextView text={props.option.label} ctx={props.ctx} />
+          {props.option.recommended && <span {...stylex.attrs(styles.recommended)}>Recommended</span>}
         </span>
-        {option.description && (
-          <span {...stylex.props(contentText.caption, contentText.secondary)}>
-            <RichTextView text={option.description} ctx={props.ctx} />
-          </span>
-        )}
-        {option.preview && (
-          <code dir="ltr" {...stylex.props(contentText.mono, styles.preview)}>
-            {option.preview}
+        <Show when={props.option.description}>
+          {(description) => (
+            <span {...stylex.attrs(contentText.caption, contentText.secondary)}>
+              <RichTextView text={description()} ctx={props.ctx} />
+            </span>
+          )}
+        </Show>
+        {props.option.preview && (
+          <code dir="ltr" {...stylex.attrs(contentText.mono, styles.preview)}>
+            {props.option.preview}
           </code>
         )}
       </span>

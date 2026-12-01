@@ -15,7 +15,7 @@ import type { ChatMediaFilter, ChatRow, ComposeActionKind, ComposeActivity, Dial
 import { rowKey } from "@inline/core-protocol"
 import { chatId as toChatId, spaceId as toSpaceId, userId as toUserId, type ChatID, type DialogID, type UserID } from "@inline/ids"
 import { safeLink } from "@inline/chat-ui"
-import { browserClock, browserScheduler, computed, createStoreClient, signal, untracked, type ReadSignal, type StoreClient } from "@inline/reactive"
+import { browserClock, browserScheduler, computed, createStoreClient, effect, signal, untracked, type ReadSignal, type Signal, type StoreClient } from "@inline/reactive"
 import { IntentTracker } from "@inline/view/features"
 import type { ChatInfoTab } from "@inline/view"
 import { createChatInfoModel, type ChatInfoModel, type ChatInfoPaneTab } from "../../features/chat-info/chat-info-model"
@@ -108,6 +108,17 @@ type Models = {
   reporter: ComposeReporter
   composer: ComposerModel
   stopFollow: () => void
+}
+
+/** A signal an effect keeps equal to `fn()`, for a derivation that may write (create a model on first read). */
+const keptByEffect = <T>(fn: () => T): ReadSignal<T> => {
+  let kept: Signal<T> | undefined
+  effect(() => {
+    const value = fn()
+    if (kept) kept.set(value)
+    else kept = signal(value)
+  })
+  return kept!
 }
 
 export class ChatInfoLab {
@@ -467,31 +478,40 @@ export class ChatInfoLab {
   }
 
   /** `state()` as a signal for the lab's panel: follows the store, the lab's own signals and the controls. */
-  readonly snapshot: ReadSignal<ReturnType<ChatInfoLab["state"]>> = computed(() => {
-    const models = this.models.get()
-    this.client.store.revision.get()
-    this.events.get()
-    this.offline.get()
-    this.intentMode.get()
-    this.dir.get()
-    models.typing.status.get()
-    models.info.copyState.get()
-    models.info.tabsController.selectedId.get()
-    models.info.list.activeId.get()
-    models.composer.composer.autocomplete.get()
-    for (const id of ["notifications", "follow", "pin", "archive", "unread"] as const) models.info.control(id).get()
-    this.notices.get()
-    this.mediaActions.get()
-    models.info.members.ids.get()
-    models.info.members.state.get()
-    models.info.members.question.get()
-    models.info.addPeople.isOpen.get()
-    models.info.addPeople.matches.get()
-    models.info.addPeople.picked.get()
-    models.info.mediaGrid.active.get()
-    models.info.mediaGrid.columns.get()
-    return untracked(() => this.state())
-  })
+  private kept: ReadSignal<ReturnType<ChatInfoLab["state"]>> | undefined
+  /**
+   * Everything worth asserting, kept current. Kept by an effect, not a
+   * computed: reading the state creates the media tabs' models on first use,
+   * a write. Created on first read, once every field exists.
+   */
+  get snapshot(): ReadSignal<ReturnType<ChatInfoLab["state"]>> {
+    this.kept ??= keptByEffect(() => {
+      const models = this.models.get()
+      this.client.store.revision.get()
+      this.events.get()
+      this.offline.get()
+      this.intentMode.get()
+      this.dir.get()
+      models.typing.status.get()
+      models.info.copyState.get()
+      models.info.tabsController.selectedId.get()
+      models.info.list.activeId.get()
+      models.composer.composer.autocomplete.get()
+      for (const id of ["notifications", "follow", "pin", "archive", "unread"] as const) models.info.control(id).get()
+      this.notices.get()
+      this.mediaActions.get()
+      models.info.members.ids.get()
+      models.info.members.state.get()
+      models.info.members.question.get()
+      models.info.addPeople.isOpen.get()
+      models.info.addPeople.matches.get()
+      models.info.addPeople.picked.get()
+      models.info.mediaGrid.active.get()
+      models.info.mediaGrid.columns.get()
+      return untracked(() => this.state())
+    })
+    return this.kept
+  }
 
   /** Everything worth asserting, as plain data. */
   state() {

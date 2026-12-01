@@ -9,10 +9,10 @@
  */
 
 import * as stylex from "@stylexjs/stylex"
-import { Progress } from "@inline/ui/react"
+import { Progress } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
-import { memo } from "react"
+import { Show } from "solid-js"
 
 export type DaySeparatorRowProps = {
   /** "Today", "Yesterday" or "Nov 17, 2026": `TimeFormatter.dayLabel(date).text`, prepared above the list. */
@@ -21,15 +21,15 @@ export type DaySeparatorRowProps = {
 }
 
 /** The day separator. */
-export const DaySeparatorRow = memo(function DaySeparatorRow(props: DaySeparatorRowProps) {
+export function DaySeparatorRow(props: DaySeparatorRowProps) {
   return (
-    <div role="separator" aria-label={props.label} data-timeline-key={props.itemKey} {...stylex.props(styles.day)}>
-      <span aria-hidden="true" {...stylex.props(styles.dayLabel)}>
+    <div role="separator" aria-label={props.label} data-timeline-key={props.itemKey} {...stylex.attrs(styles.day)}>
+      <span aria-hidden="true" {...stylex.attrs(styles.dayLabel)}>
         {props.label}
       </span>
     </div>
   )
-})
+}
 
 export type UnreadLineRowProps = {
   readonly label?: string
@@ -37,16 +37,16 @@ export type UnreadLineRowProps = {
 }
 
 /** The unread line: placed by the timeline above the first unread message, fixed for the visit. */
-export const UnreadLineRow = memo(function UnreadLineRow(props: UnreadLineRowProps) {
-  const label = props.label ?? "Unread messages"
+export function UnreadLineRow(props: UnreadLineRowProps) {
+  const label = () => props.label ?? "Unread messages"
   return (
-    <div role="separator" aria-label={label} data-timeline-key={props.itemKey} {...stylex.props(styles.unread)}>
-      <div aria-hidden="true" {...stylex.props(styles.unreadBand)}>
-        <span {...stylex.props(styles.unreadLabel)}>{label}</span>
+    <div role="separator" aria-label={label()} data-timeline-key={props.itemKey} {...stylex.attrs(styles.unread)}>
+      <div aria-hidden="true" {...stylex.attrs(styles.unreadBand)}>
+        <span {...stylex.attrs(styles.unreadLabel)}>{label()}</span>
       </div>
     </div>
   )
-})
+}
 
 export type LoadingOlderRowProps = {
   /** Shows the spinner. The row keeps its height either way. */
@@ -55,13 +55,15 @@ export type LoadingOlderRowProps = {
 }
 
 /** Stands at the top of a window that has older history, with a reserved, fixed height. */
-export const LoadingOlderRow = memo(function LoadingOlderRow(props: LoadingOlderRowProps) {
+export function LoadingOlderRow(props: LoadingOlderRowProps) {
   return (
-    <div data-timeline-key={props.itemKey} aria-busy={props.loading} {...stylex.props(styles.loading)}>
-      {props.loading && <Progress variant="spinner" label="Loading older messages" />}
+    <div data-timeline-key={props.itemKey} aria-busy={props.loading ? "true" : "false"} {...stylex.attrs(styles.loading)}>
+      <Show when={props.loading}>
+        <Progress variant="spinner" label="Loading older messages" />
+      </Show>
     </div>
   )
-})
+}
 
 const styles = stylex.create({
   day: {

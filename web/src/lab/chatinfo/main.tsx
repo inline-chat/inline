@@ -15,16 +15,17 @@
  *   lab-chatinfo.html?scenario=public&theme=dark&dir=rtl&narrow=1
  */
 
-import { useSignal } from "@inline/reactive/react"
+import "@inline/reactive/solid"
 import { startDocumentAppearance } from "@inline/ui/theme/stylex"
 import { memoryAppearanceStorage, type Appearance } from "@inline/ui/theme"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { render } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { StrictMode } from "react"
-import { createRoot } from "react-dom/client"
+import { sx } from "@inline/ui/solid"
+import { createMemo, For, Show } from "solid-js"
 import { ChatInfoPane } from "../../features/chat-info"
 import type { IntentMode } from "../../features/chat-info/testing"
 import { ComposerView } from "../../features/composer"
@@ -48,24 +49,28 @@ lab.narrow.set(params.get("narrow") === "1")
 lab.expose()
 
 function Lab() {
-  const models = useSignal(lab.models)
-  const narrow = useSignal(lab.narrow)
-  const typing = useSignal(models.typing.status)
+  // The pane and the composer are keyed on the models: a new scenario is a new chat, so they mount again.
   return (
-    <div {...stylex.props(styles.page)}>
+    <div {...stylex.attrs(styles.page)}>
       <ControlStrip />
-      <main {...stylex.props(styles.main)}>
-        <section data-lab-stage="" aria-label="Chat info pane" {...stylex.props(styles.stage, narrow && styles.stageNarrow)}>
-          <ChatInfoPane key={models.info.chatId} model={models.info} />
+      <main {...stylex.attrs(styles.main)}>
+        <section data-lab-stage="" aria-label="Chat info pane" {...sx(styles.stage, lab.narrow.get() && styles.stageNarrow)}>
+          <Show when={lab.models.get()} keyed>
+            {(models) => <ChatInfoPane model={models.info} />}
+          </Show>
         </section>
-        <section aria-label="Composer and typing" {...stylex.props(styles.side)}>
-          <h2 {...stylex.props(styles.panelTitle)}>Typing line</h2>
-          <p {...stylex.props(styles.typingRow)} data-lab-typing="">
-            {typing ? <TypingLine status={typing} /> : <span {...stylex.props(styles.muted)}>Nobody is typing</span>}
+        <section aria-label="Composer and typing" {...stylex.attrs(styles.side)}>
+          <h2 {...stylex.attrs(styles.panelTitle)}>Typing line</h2>
+          <p {...stylex.attrs(styles.typingRow)} data-lab-typing="">
+            <Show when={lab.models.get().typing.status.get()} fallback={<span {...stylex.attrs(styles.muted)}>Nobody is typing</span>}>
+              {(typing) => <TypingLine status={typing()} />}
+            </Show>
           </p>
-          <h2 {...stylex.props(styles.panelTitle)}>Composer (type @ for mentions)</h2>
-          <div {...stylex.props(styles.composer)}>
-            <ComposerView key={models.info.chatId} model={models.composer} placeholder="Message" />
+          <h2 {...stylex.attrs(styles.panelTitle)}>Composer (type @ for mentions)</h2>
+          <div {...stylex.attrs(styles.composer)}>
+            <Show when={lab.models.get()} keyed>
+              {(models) => <ComposerView model={models.composer} placeholder="Message" />}
+            </Show>
           </div>
           <StatePanel />
         </section>
@@ -75,29 +80,31 @@ function Lab() {
 }
 
 function ControlStrip() {
-  const scenario = useSignal(lab.scenario)
-  const settings = useSignal(appearance.settings)
   return (
-    <header aria-label="Lab controls" {...stylex.props(styles.strip)}>
-      <h1 {...stylex.props(styles.title)}>Chat info lab</h1>
-      <label {...stylex.props(styles.segment)}>
+    <header aria-label="Lab controls" {...stylex.attrs(styles.strip)}>
+      <h1 {...stylex.attrs(styles.title)}>Chat info lab</h1>
+      <label {...stylex.attrs(styles.segment)}>
         Chat
-        <select value={scenario} onChange={(event) => lab.setScenario(event.currentTarget.value as Scenario)}>
-          {SCENARIOS.map((id) => (
-            <option key={id} value={id}>
-              {SCENARIO_LABELS[id]}
-            </option>
-          ))}
+        <select value={lab.scenario.get()} onChange={(event) => lab.setScenario(event.currentTarget.value as Scenario)}>
+          <For each={SCENARIOS}>
+            {(id) => (
+              <option value={id} selected={lab.scenario.get() === id}>
+                {SCENARIO_LABELS[id]}
+              </option>
+            )}
+          </For>
         </select>
       </label>
-      <label {...stylex.props(styles.segment)}>
+      <label {...stylex.attrs(styles.segment)}>
         Outcome
-        <select value={useSignal(lab.intentMode)} onChange={(event) => lab.setIntentMode(event.currentTarget.value as IntentMode)}>
-          {INTENT_MODES.map((mode) => (
-            <option key={mode} value={mode}>
-              {mode}
-            </option>
-          ))}
+        <select value={lab.intentMode.get()} onChange={(event) => lab.setIntentMode(event.currentTarget.value as IntentMode)}>
+          <For each={INTENT_MODES}>
+            {(mode) => (
+              <option value={mode} selected={lab.intentMode.get() === mode}>
+                {mode}
+              </option>
+            )}
+          </For>
         </select>
       </label>
       <button type="button" onClick={() => lab.settleHeld("confirmed")}>
@@ -106,8 +113,8 @@ function ControlStrip() {
       <button type="button" onClick={() => lab.settleHeld("uncertain")}>
         Held → uncertain
       </button>
-      <Check label="Offline" checked={useSignal(lab.offline)} onChange={(next) => lab.offline.set(next)} />
-      <span {...stylex.props(styles.group)}>
+      <Check label="Offline" checked={lab.offline.get()} onChange={(next) => lab.offline.set(next)} />
+      <span {...stylex.attrs(styles.group)}>
         Typing:
         <button type="button" onClick={() => lab.typing(1)}>
           1
@@ -143,22 +150,29 @@ function ControlStrip() {
       <button type="button" onClick={() => lab.restartBig()}>
         Big list: reload
       </button>
-      <Segmented<Appearance> label="Theme" value={settings.appearance} options={["light", "dark", "system"]} onChange={(next) => appearance.setAppearance(next)} />
-      <Segmented<LabDir> label="Direction" value={useSignal(lab.dir)} options={["ltr", "rtl"]} onChange={(next) => lab.setDir(next)} />
-      <Check label="Narrow" checked={useSignal(lab.narrow)} onChange={(next) => lab.narrow.set(next)} />
+      <Segmented<Appearance>
+        label="Theme"
+        value={appearance.settings.get().appearance}
+        options={["light", "dark", "system"]}
+        onChange={(next) => appearance.setAppearance(next)}
+      />
+      <Segmented<LabDir> label="Direction" value={lab.dir.get()} options={["ltr", "rtl"]} onChange={(next) => lab.setDir(next)} />
+      <Check label="Narrow" checked={lab.narrow.get()} onChange={(next) => lab.narrow.set(next)} />
     </header>
   )
 }
 
 function StatePanel() {
-  const snapshot = useSignal(lab.snapshot)
-  const { events, ...rest } = snapshot
+  const parts = createMemo(() => {
+    const { events, ...rest } = lab.snapshot.get()
+    return { events, rest }
+  })
   return (
-    <div {...stylex.props(styles.state)}>
-      <h2 {...stylex.props(styles.panelTitle)}>State</h2>
-      <pre {...stylex.props(styles.pre)}>{JSON.stringify(rest, null, 2)}</pre>
-      <h2 {...stylex.props(styles.panelTitle)}>Events</h2>
-      <pre {...stylex.props(styles.pre)}>{events.join("\n")}</pre>
+    <div {...stylex.attrs(styles.state)}>
+      <h2 {...stylex.attrs(styles.panelTitle)}>State</h2>
+      <pre {...stylex.attrs(styles.pre)}>{JSON.stringify(parts().rest, null, 2)}</pre>
+      <h2 {...stylex.attrs(styles.panelTitle)}>Events</h2>
+      <pre {...stylex.attrs(styles.pre)}>{parts().events.join("\n")}</pre>
     </div>
   )
 }
@@ -166,21 +180,29 @@ function StatePanel() {
 /** The lab's own switchers: plain radios and checkboxes, so the lab does not depend on the kit it shows. */
 function Segmented<T extends string>(props: { label: string; value: T; options: readonly T[]; onChange: (value: T) => void }) {
   return (
-    <fieldset {...stylex.props(styles.segmented)}>
-      <legend {...stylex.props(styles.legend)}>{props.label}</legend>
-      {props.options.map((option) => (
-        <label key={option} {...stylex.props(styles.segment)}>
-          <input type="radio" name={`lab-${props.label}`} value={option} checked={props.value === option} onChange={() => props.onChange(option)} />
-          {option}
-        </label>
-      ))}
+    <fieldset {...stylex.attrs(styles.segmented)}>
+      <legend {...stylex.attrs(styles.legend)}>{props.label}</legend>
+      <For each={props.options}>
+        {(option) => (
+          <label {...stylex.attrs(styles.segment)}>
+            <input
+              type="radio"
+              name={`lab-${props.label}`}
+              value={option}
+              checked={props.value === option}
+              onChange={() => props.onChange(option)}
+            />
+            {option}
+          </label>
+        )}
+      </For>
     </fieldset>
   )
 }
 
 function Check(props: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
   return (
-    <label {...stylex.props(styles.segment)}>
+    <label {...stylex.attrs(styles.segment)}>
       <input type="checkbox" checked={props.checked} onChange={(event) => props.onChange(event.currentTarget.checked)} />
       {props.label}
     </label>
@@ -248,10 +270,4 @@ const styles = stylex.create({
 })
 
 const root = document.getElementById("root")
-if (root) {
-  createRoot(root).render(
-    <StrictMode>
-      <Lab />
-    </StrictMode>,
-  )
-}
+if (root) render(() => <Lab />, root)

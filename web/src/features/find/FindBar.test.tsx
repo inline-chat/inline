@@ -1,0 +1,118 @@
+// @vitest-environment happy-dom
+/**
+ * The find bar over a real `FindInChatModel` and a fake source: it mounts on
+ * open, the field drives the query through input events, the previews list
+ * the matches, and stepping updates two rows without running a component.
+ * Escape on a bar button closes. No untracked-read reports from Solid.
+ */
+import type { FindInChatHit } from "@inline/core-protocol"
+import type { ChatID, MessageID, UserID } from "@inline/ids"
+import { manualTime } from "@inline/reactive"
+import { createRenderCounter, mount, update, type Mounted, type RenderCounter } from "@inline/reactive/solid/testing"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { FindBar } from "./FindBar"
+import { FindInChatModel } from "./find-model"
+import type { FindCount, FindInChatSource, FindPage } from "./find-source"
+
+// StyleX is compiled by the app's build, not by Vitest: a stand-in whose classes name the styles applied.
+
+const hit = (n: number): FindInChatHit => ({
+  messageId: String(n) as MessageID,
+  fromId: "2" as UserID,
+  date: 1_700_000_000 + n,
+  out: false,
+  text: `please deploy build ${n}`,
+  ranges: [[7, 13]],
+  cursor: `c${n}`,
+})
+
+const microtasks = async (rounds = 10) => {
+  for (let i = 0; i < rounds; i++) await Promise.resolve()
+}
+
+let mounted: Mounted | undefined
+let model: FindInChatModel | undefined
+let counter: RenderCounter | undefined
+let reports: string[] = []
+
+beforeEach(() => {
+  reports = []
+  const record = (...args: unknown[]) => void reports.push(args.map(String).join(" "))
+  vi.spyOn(console, "warn").mockImplementation(record)
+  vi.spyOn(console, "error").mockImplementation(record)
+})
+
+afterEach(() => {
+  mounted?.unmount()
+  mounted = undefined
+  model?.dispose()
+  model = undefined
+  counter?.dispose()
+  vi.restoreAllMocks()
+  expect(reports).toEqual([])
+})
+
+const setup = () => {
+  const time = manualTime()
+  const page: FindPage = { hits: [hit(10), hit(9), hit(8)], hasOlder: false, indexComplete: true, truncated: false }
+  const source: FindInChatSource = {
+    find: () => Promise.resolve(page),
+    count: () => Promise.resolve<FindCount>({ count: 3, capped: false, indexComplete: true }),
+  }
+  const find = new FindInChatModel({ chatId: "42" as ChatID, source, clock: time, jump: () => {} })
+  model = find
+  mounted = mount(() => <FindBar model={find} platform={{ os: "mac" } as never} now={() => 1_700_000_100_000} />)
+  return { find, time }
+}
+
+const input = () => mounted!.container.querySelector<HTMLInputElement>('input[aria-label="Search in chat"]')
+const options = () => Array.from(mounted!.container.querySelectorAll("[role=option]"))
+
+describe("FindBar", () => {
+  it("renders nothing while closed, and the field once open", () => {
+    const { find } = setup()
+    expect(input()).toBeNull()
+    update(() => find.open())
+    expect(input()).not.toBeNull()
+    update(() => find.close())
+    expect(input()).toBeNull()
+  })
+
+  it("searches what is typed, lists the matches, and steps through them updating two rows", async () => {
+    const { find, time } = setup()
+    update(() => find.open())
+    const field = input()!
+    update(() => {
+      field.value = "deploy"
+      field.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    expect(find.query.peek()).toBe("deploy")
+    update(() => time.advance(120))
+    await microtasks()
+    update(() => {})
+    expect(options()).toHaveLength(3)
+    expect(options()[0]?.querySelector("mark")?.textContent).toBe("deploy")
+    const selected = () => options().filter((option) => option.getAttribute("aria-selected") === "true")
+    expect(selected()).toEqual([options()[0]])
+
+    const rows = options()
+    counter = createRenderCounter()
+    // The arrows move through the list while it shows (the field's key handling).
+    update(() => field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })))
+    expect(selected()).toEqual([rows[1]])
+    expect(options()).toEqual(rows)
+    expect(counter.countPrefix("find:row")).toBe(0)
+
+    // Next hides the list and shows the match in the chat.
+    update(() => find.next())
+    expect(options()).toHaveLength(0)
+  })
+
+  it("closes on Escape from a bar button", () => {
+    const { find } = setup()
+    update(() => find.open())
+    const button = mounted!.container.querySelector<HTMLButtonElement>('button[aria-label="Close Search (Esc)"]')!
+    update(() => button.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })))
+    expect(find.isOpen.peek()).toBe(false)
+  })
+})

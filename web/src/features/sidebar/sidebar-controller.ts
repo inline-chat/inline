@@ -90,7 +90,7 @@ export type SidebarOpenEvent = {
   readonly via: "keyboard" | "pointer"
 }
 
-/** Callbacks the view refreshes on every render; read when they fire, never captured. */
+/** Callbacks the view keeps current (getters over its props); read when they fire, never captured. */
 export type SidebarCallbacks = {
   readonly actions?: SidebarActions
   /** Compose activity per chat, for the rows (see `activity.ts`). */
@@ -346,7 +346,7 @@ export class SidebarController {
     })
 
     // Position, number and tab-index every mounted row when the list, the
-    // current row or the count changes. Rows never re-render for this.
+    // current row or the count changes. No row binding runs for this.
     this.#disposers.push(
       effect(() => {
         const slotKeys = this.slotKeys.get()
@@ -416,15 +416,15 @@ export class SidebarController {
 
   // MARK: Callbacks and parts
 
-  /** The view calls this on every render with the latest props. */
+  /** The view calls this once per controller, with getters over its latest props. */
   setCallbacks(callbacks: SidebarCallbacks): void {
     this.#callbacks = callbacks
   }
 
   /**
-   * The compose activity a row shows for `key`, per key so a change renders
+   * The compose activity a row shows for `key`, per key so a change updates
    * that row alone. Undefined while nobody composes, or without `typingFor`.
-   * Equal statuses keep the value, so a refresh of the same activity renders
+   * Equal statuses keep the value, so a refresh of the same activity changes
    * nothing.
    */
   activityOf(key: RowKey | undefined): ReadSignal<SidebarActivityStatus | undefined> {
@@ -447,7 +447,7 @@ export class SidebarController {
     return cached
   }
 
-  /** Whether `key`'s row is the context menu's target, per key so one row re-renders. */
+  /** Whether `key`'s row is the context menu's target, per key so one row updates. */
   isContextTarget(key: RowKey): ReadSignal<boolean> {
     let cached = this.#contextSignals.get(key)
     if (!cached) {
@@ -473,7 +473,7 @@ export class SidebarController {
     return key === undefined ? NO_ITEM : this.model.item(key)
   }
 
-  /** What recycled row `slot` shows. Per slot, so a slot re-renders only when its key or lite flag changes. */
+  /** What recycled row `slot` shows. Per slot, so a slot's bindings run only when its key or lite flag changes. */
   slot(slot: number): ReadSignal<SlotView> {
     let view = this.#slotViews[slot]
     if (!view) {
@@ -535,7 +535,7 @@ export class SidebarController {
       this.#pendingFocus = undefined
       element.focus({ preventScroll: true })
     } else {
-      // A new slot, mounted by the next render (the current row is always in the window).
+      // A new slot, whose row the view creates on the next update (the current row is always in the window).
       this.#pendingFocus = key
     }
     return true

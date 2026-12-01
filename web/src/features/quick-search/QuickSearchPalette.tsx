@@ -4,14 +4,15 @@
  * the window's top, rows of the sidebar's height, 11 px section headings).
  *
  * Mount it once in the signed-in shell with the session's wiring; it renders
- * nothing visible until the model opens. Rows are memoized and read only
- * whether they are active, so a keystroke renders only rows whose item
- * changed and moving the highlight renders two rows.
+ * nothing visible until the model opens. Rows read only whether they are
+ * active and keep their item while its content is the same, so a keystroke
+ * updates only rows whose item changed and moving the highlight updates two
+ * rows.
  */
 
-import { useElement, useModel, useSignal } from "@inline/reactive/react"
-import { countRender } from "@inline/reactive/react/testing"
-import { Kbd, Progress } from "@inline/ui/react"
+import { attach, createModel } from "@inline/reactive/solid"
+import { countRender } from "@inline/reactive/solid/testing"
+import { Kbd, Progress, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
@@ -21,7 +22,7 @@ import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { AsyncSectionState, QuickSearchEmptyState, QuickSearchItem, QuickSearchSection } from "@inline/view/quick-search"
 import * as stylex from "@stylexjs/stylex"
-import { memo } from "react"
+import { createMemo, For, Match, Show, Switch } from "solid-js"
 import { QuickSearchPaletteController, type RowVisual } from "./palette-controller"
 import { sameItem, type TextSegment } from "./present"
 import type { QuickSearchWiring } from "./wiring"
@@ -33,29 +34,37 @@ export type QuickSearchPaletteProps = {
 }
 
 export function QuickSearchPalette(props: QuickSearchPaletteProps) {
-  countRender("quick-search:palette")
-  const controller = useModel(() => new QuickSearchPaletteController({ quickSearch: props.quickSearch }), [props.quickSearch])
-  const dialogRef = useElement(controller.dialog.content)
-  const surfaceRef = useElement(controller.dialog.surface)
-  const inputRef = useElement(controller.input)
-  const open = useSignal(controller.model.isOpen)
+  // Keyed on the wiring: the controller and its parts belong to one.
   return (
-    <dialog ref={dialogRef} {...stylex.props(styles.dialog)}>
-      <div ref={surfaceRef} {...stylex.props(styles.surface)}>
-        <div {...stylex.props(styles.header)}>
+    <Show when={props.quickSearch} keyed>
+      {(quickSearch) => <Palette quickSearch={quickSearch} placeholder={props.placeholder} />}
+    </Show>
+  )
+}
+
+function Palette(props: QuickSearchPaletteProps) {
+  countRender("quick-search:palette")
+  const controller = createModel(() => new QuickSearchPaletteController({ quickSearch: props.quickSearch }))
+  return (
+    <dialog ref={attach(controller.dialog.content)} {...stylex.attrs(styles.dialog)}>
+      <div ref={attach(controller.dialog.surface)} {...stylex.attrs(styles.surface)}>
+        <div {...stylex.attrs(styles.header)}>
           <SearchIcon />
+          {/* Not controlled: the controller's `input` part listens to input events and owns the value. */}
           <input
-            ref={inputRef}
+            ref={attach(controller.input)}
             type="text"
             dir="auto"
             aria-label="Search"
             placeholder={props.placeholder ?? "Search chats, members, and messages"}
-            enterKeyHint="go"
-            {...stylex.props(styles.input)}
+            enterkeyhint="go"
+            {...stylex.attrs(styles.input)}
           />
         </div>
-        <div aria-hidden="true" {...stylex.props(styles.divider)} />
-        {open ? <Results controller={controller} /> : <div {...stylex.props(styles.scroller)} />}
+        <div aria-hidden="true" {...stylex.attrs(styles.divider)} />
+        <Show when={controller.model.isOpen.get()} fallback={<div {...stylex.attrs(styles.scroller)} />}>
+          <Results controller={controller} />
+        </Show>
         <Footer mac={controller.quickSearch.platform.os === "mac"} />
       </div>
     </dialog>
@@ -65,198 +74,192 @@ export function QuickSearchPalette(props: QuickSearchPaletteProps) {
 // ---------------------------------------------------------------------------
 // Results
 
-const Results = memo(function Results(props: { controller: QuickSearchPaletteController }) {
+function Results(props: { controller: QuickSearchPaletteController }) {
   countRender("quick-search:results")
-  const { controller } = props
-  const model = controller.model
-  const sections = useSignal(model.sections)
-  const empty = useSignal(model.emptyState)
-  const messages = useSignal(model.messagesState)
-  const global = useSignal(model.globalState)
-  const scrollerRef = useElement(controller.scroller)
-  const listRef = useElement(controller.list)
+  const model = () => props.controller.model
+  const sections = () => model().sections.get()
   return (
-    <div ref={scrollerRef} {...stylex.props(styles.scroller)}>
-      <div ref={listRef} {...stylex.props(styles.list)}>
-        {sections.map((section) => (
-          <Section key={section.kind} section={section} controller={controller} />
-        ))}
+    <div ref={attach(props.controller.scroller)} {...stylex.attrs(styles.scroller)}>
+      <div ref={attach(props.controller.list)} {...stylex.attrs(styles.list)}>
+        <For each={sections()} keyed={(section) => section.kind}>
+          {(section) => <Section section={section()} controller={props.controller} />}
+        </For>
       </div>
-      <Status empty={empty} hasItems={sections.length > 0} messages={messages} global={global} />
+      <Status
+        empty={model().emptyState.get()}
+        hasItems={sections().length > 0}
+        messages={model().messagesState.get()}
+        global={model().globalState.get()}
+      />
     </div>
   )
-})
+}
 
-const Section = memo(function Section(props: { section: QuickSearchSection; controller: QuickSearchPaletteController }) {
+function Section(props: { section: QuickSearchSection; controller: QuickSearchPaletteController }) {
   countRender("quick-search:section")
-  const { section, controller } = props
-  const headingId = controller.sectionId(section.kind)
+  const headingId = () => props.controller.sectionId(props.section.kind)
   return (
-    <div role="presentation" {...stylex.props(styles.section)}>
-      <div id={headingId} aria-hidden="true" {...stylex.props(styles.heading)}>
-        {section.title}
+    <div role="presentation" {...stylex.attrs(styles.section)}>
+      <div id={headingId()} aria-hidden="true" {...stylex.attrs(styles.heading)}>
+        {props.section.title}
       </div>
-      <div role="group" aria-labelledby={headingId} {...stylex.props(styles.group)}>
-        {section.items.map((item) => (
-          <Row key={item.id} item={item} controller={controller} />
-        ))}
+      <div role="group" aria-labelledby={headingId()} {...stylex.attrs(styles.group)}>
+        <For each={props.section.items} keyed={(item) => item.id}>
+          {(item) => <Row item={item()} controller={props.controller} />}
+        </For>
       </div>
     </div>
   )
-})
+}
 
 type RowProps = { item: QuickSearchItem; controller: QuickSearchPaletteController }
 
-const Row = memo(
-  function Row(props: RowProps) {
-    countRender("quick-search:row")
-    const { item, controller } = props
-    const active = useSignal(controller.isActive(item.id))
-    const presentation = controller.present(item)
-    return (
-      <div
-        id={controller.optionId(item.id)}
-        role="option"
-        aria-selected={active}
-        aria-label={presentation.label}
-        data-quick-search-id={item.id}
-        {...stylex.props(styles.row, active && styles.rowActive)}
-      >
-        <RowIcon visual={presentation.visual} />
-        <span {...stylex.props(styles.text)}>
-          <span
-            dir="auto"
-            data-quick-search-part="title"
-            {...stylex.props(styles.title, item.kind === "message" && styles.messageTitle)}
-          >
-            <Segments segments={presentation.title} />
+function Row(props: RowProps) {
+  countRender("quick-search:row")
+  // Local items are rebuilt per query: an item with the same content keeps the one the row shows.
+  const item = createMemo(() => props.item, { equals: sameItem })
+  const active = () => props.controller.isActive(item().id).get()
+  const presentation = () => props.controller.present(item())
+  return (
+    <div
+      id={props.controller.optionId(item().id)}
+      role="option"
+      aria-selected={active() ? "true" : "false"}
+      aria-label={presentation().label}
+      data-quick-search-id={item().id}
+      {...sx(styles.row, active() && styles.rowActive)}
+    >
+      <RowIcon visual={presentation().visual} />
+      <span {...stylex.attrs(styles.text)}>
+        <span
+          dir="auto"
+          data-quick-search-part="title"
+          {...sx(styles.title, item().kind === "message" && styles.messageTitle)}
+        >
+          <Segments segments={presentation().title} />
+        </span>
+        <Show when={presentation().secondary.length > 0}>
+          <span dir="auto" data-quick-search-part="secondary" {...stylex.attrs(styles.secondary)}>
+            <Segments segments={presentation().secondary} />
           </span>
-          {presentation.secondary.length > 0 && (
-            <span dir="auto" data-quick-search-part="secondary" {...stylex.props(styles.secondary)}>
-              <Segments segments={presentation.secondary} />
+        </Show>
+      </span>
+      <span {...stylex.attrs(styles.trailing)}>
+        <Show when={presentation().shortcut}>
+          {(shortcut) => (
+            <span dir="ltr" {...stylex.attrs(styles.shortcut)}>
+              <Kbd keys={shortcut()} />
             </span>
           )}
-        </span>
-        <span {...stylex.props(styles.trailing)}>
-          {presentation.shortcut && (
-            <span dir="ltr" {...stylex.props(styles.shortcut)}>
-              <Kbd keys={presentation.shortcut} />
-            </span>
-          )}
-          <span {...stylex.props(styles.kind)}>{presentation.trailing}</span>
-        </span>
-      </div>
-    )
-  },
-  (previous, next) => previous.controller === next.controller && sameItem(previous.item, next.item),
-)
+        </Show>
+        <span {...stylex.attrs(styles.kind)}>{presentation().trailing}</span>
+      </span>
+    </div>
+  )
+}
 
 /** Text split at the matcher's ranges, as text nodes; highlights are `<mark>`. */
 function Segments(props: { segments: readonly TextSegment[] }) {
   return (
-    <>
-      {props.segments.map((segment, index) =>
-        segment.highlighted ? (
-          <mark key={index} {...stylex.props(styles.mark)}>
-            {segment.text}
-          </mark>
-        ) : (
-          segment.text
-        ),
+    <For each={props.segments} keyed={false}>
+      {(segment) => (
+        <Show when={segment().highlighted} fallback={segment().text}>
+          <mark {...stylex.attrs(styles.mark)}>{segment().text}</mark>
+        </Show>
       )}
-    </>
+    </For>
   )
 }
 
+type Visual<K extends RowVisual["kind"]> = Extract<RowVisual, { kind: K }>
+
 function RowIcon(props: { visual: RowVisual }) {
-  const visual = props.visual
-  switch (visual.kind) {
-    case "photo":
-      return (
-        <span aria-hidden="true" {...stylex.props(styles.icon)}>
-          <span {...stylex.props(styles.avatar, styles.circle)}>
-            <img src={visual.url} alt="" draggable={false} loading="lazy" decoding="async" {...stylex.props(styles.photo)} />
-          </span>
-        </span>
-      )
-    case "emoji":
-      return (
-        <span aria-hidden="true" {...stylex.props(styles.icon)}>
-          <span {...stylex.props(styles.avatar, styles.circle, styles.emoji)}>{visual.emoji}</span>
-        </span>
-      )
-    case "initials":
-      return (
-        <span aria-hidden="true" {...stylex.props(styles.icon)}>
-          <span
-            {...stylex.props(
-              styles.avatar,
-              visual.shape === "square" ? styles.square : styles.circle,
-              styles.initials,
-              dynamic.avatarColors(visual.colors.gradientTop, visual.colors.background, visual.colors.border),
-            )}
-          >
-            {visual.initials}
-          </span>
-        </span>
-      )
-    case "command":
-      return (
-        <span aria-hidden="true" {...stylex.props(styles.icon)}>
-          <span {...stylex.props(styles.avatar, styles.circle, styles.glyph)}>
+  const as = <K extends RowVisual["kind"]>(kind: K) => (props.visual.kind === kind ? (props.visual as Visual<K>) : undefined)
+  return (
+    <span aria-hidden="true" {...stylex.attrs(styles.icon)}>
+      <Switch>
+        <Match when={as("photo")}>
+          {(visual) => (
+            <span {...stylex.attrs(styles.avatar, styles.circle)}>
+              <img src={visual().url} alt="" draggable={false} loading="lazy" decoding="async" {...stylex.attrs(styles.photo)} />
+            </span>
+          )}
+        </Match>
+        <Match when={as("emoji")}>
+          {(visual) => <span {...stylex.attrs(styles.avatar, styles.circle, styles.emoji)}>{visual().emoji}</span>}
+        </Match>
+        <Match when={as("initials")}>
+          {(visual) => (
+            <span
+              {...sx(
+                styles.avatar,
+                visual().shape === "square" ? styles.square : styles.circle,
+                styles.initials,
+                dynamic.avatarColors(visual().colors.gradientTop, visual().colors.background, visual().colors.border),
+              )}
+            >
+              {visual().initials}
+            </span>
+          )}
+        </Match>
+        <Match when={as("command")}>
+          <span {...stylex.attrs(styles.avatar, styles.circle, styles.glyph)}>
             <CommandGlyph />
           </span>
-        </span>
-      )
-    case "create":
-      return (
-        <span aria-hidden="true" {...stylex.props(styles.icon)}>
-          <span {...stylex.props(styles.avatar, styles.circle, styles.glyph)}>
+        </Match>
+        <Match when={as("create")}>
+          <span {...stylex.attrs(styles.avatar, styles.circle, styles.glyph)}>
             <PlusGlyph />
           </span>
-        </span>
-      )
-  }
+        </Match>
+      </Switch>
+    </span>
+  )
 }
 
 // ---------------------------------------------------------------------------
 // Empty, loading and error states
 
 function Status(props: { empty: QuickSearchEmptyState; hasItems: boolean; messages: AsyncSectionState; global: AsyncSectionState }) {
-  if (!props.hasItems) {
-    if (props.empty === "loading") return <Searching />
-    const text =
-      props.empty === "error"
-        ? "Failed to load"
-        : props.empty === "noResults"
-          ? "No results found"
-          : "Type to search chats, people and commands"
-    return (
-      <div role="status" {...stylex.props(styles.statusRow)}>
-        {text}
-      </div>
-    )
-  }
   // Below everything shown, so it never moves a row that is already there.
-  const pending = props.messages.status === "pending" || props.global.status === "pending"
-  const errors: string[] = []
-  if (props.messages.status === "error") errors.push("Messages failed to load")
-  if (props.global.status === "error") errors.push("Global search failed to load")
+  const pending = () => props.messages.status === "pending" || props.global.status === "pending"
+  const errors = createMemo(() => {
+    const errors: string[] = []
+    if (props.messages.status === "error") errors.push("Messages failed to load")
+    if (props.global.status === "error") errors.push("Global search failed to load")
+    return errors
+  })
+  const emptyText = () =>
+    props.empty === "error" ? "Failed to load" : props.empty === "noResults" ? "No results found" : "Type to search chats, people and commands"
   return (
-    <>
-      {errors.map((text) => (
-        <div key={text} role="status" {...stylex.props(styles.statusRow)}>
-          {text}
+    <Switch>
+      <Match when={!props.hasItems && props.empty === "loading"}>
+        <Searching />
+      </Match>
+      <Match when={!props.hasItems}>
+        <div role="status" {...stylex.attrs(styles.statusRow)}>
+          {emptyText()}
         </div>
-      ))}
-      {pending && <Searching />}
-    </>
+      </Match>
+      <Match when={props.hasItems}>
+        <For each={errors()}>
+          {(text) => (
+            <div role="status" {...stylex.attrs(styles.statusRow)}>
+              {text}
+            </div>
+          )}
+        </For>
+        <Show when={pending()}>
+          <Searching />
+        </Show>
+      </Match>
+    </Switch>
   )
 }
 
 function Searching() {
   return (
-    <div {...stylex.props(styles.statusRow, styles.searching)}>
+    <div {...stylex.attrs(styles.statusRow, styles.searching)}>
       <Progress variant="spinner" label="Searching" />
       <span>Searching…</span>
     </div>
@@ -267,12 +270,12 @@ function Searching() {
 // Footer
 
 function Footer(props: { mac: boolean }) {
-  const mod = props.mac ? "⌘" : "Ctrl"
-  const enter = props.mac ? "↩" : "Enter"
+  const mod = () => (props.mac ? "⌘" : "Ctrl")
+  const enter = () => (props.mac ? "↩" : "Enter")
   return (
-    <div aria-hidden="true" {...stylex.props(styles.footer)}>
-      <Hint keys={[enter]} label="Open" />
-      <Hint keys={[mod, enter]} label="Other pane" />
+    <div aria-hidden="true" {...stylex.attrs(styles.footer)}>
+      <Hint keys={[enter()]} label="Open" />
+      <Hint keys={[mod(), enter()]} label="Other pane" />
       <Hint keys={["↑", "↓"]} label="Move" />
       <Hint keys={[props.mac ? "⇥" : "Tab"]} label="Sections" />
       <Hint keys={[props.mac ? "esc" : "Esc"]} label="Close" />
@@ -282,7 +285,7 @@ function Footer(props: { mac: boolean }) {
 
 function Hint(props: { keys: readonly string[]; label: string }) {
   return (
-    <span {...stylex.props(styles.hint)}>
+    <span {...stylex.attrs(styles.hint)}>
       <span dir="ltr">
         <Kbd keys={props.keys} />
       </span>
@@ -296,9 +299,9 @@ function Hint(props: { keys: readonly string[]; label: string }) {
 
 function SearchIcon() {
   return (
-    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" {...stylex.props(styles.searchIcon)}>
-      <circle cx="7" cy="7" r="4.75" fill="none" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M10.5 10.5 14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" {...stylex.attrs(styles.searchIcon)}>
+      <circle cx="7" cy="7" r="4.75" fill="none" stroke="currentColor" stroke-width="1.5" />
+      <path d="M10.5 10.5 14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
     </svg>
   )
 }
@@ -310,8 +313,8 @@ function CommandGlyph() {
         d="M5.5 5.5h5v5h-5zM5.5 5.5V4a1.5 1.5 0 1 0-1.5 1.5h1.5Zm5 0V4a1.5 1.5 0 1 1 1.5 1.5h-1.5Zm0 5V12a1.5 1.5 0 1 0 1.5-1.5h-1.5Zm-5 0V12A1.5 1.5 0 1 1 4 10.5h1.5Z"
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.3"
-        strokeLinejoin="round"
+        stroke-width="1.3"
+        stroke-linejoin="round"
       />
     </svg>
   )
@@ -320,7 +323,7 @@ function CommandGlyph() {
 function PlusGlyph() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+      <path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
     </svg>
   )
 }

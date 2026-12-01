@@ -10,15 +10,14 @@
  * (images as thumbnails, files as rows, a remove control on each).
  */
 
-import { useSignal } from "@inline/reactive/react"
-import { CloseIcon, IconButton } from "@inline/ui/react"
+import { CloseIcon, IconButton, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
-import { memo } from "react"
+import { For, Show } from "solid-js"
 import { displayFileName } from "../content/file-name"
 import type { AttachmentStatus, ComposerAttachments, PendingAttachment } from "./attachments"
 import { FileIcon, RetryIcon } from "./icons"
@@ -27,30 +26,33 @@ const CHIP = 64
 
 /** Pending attachments, then a line saying what was refused. Renders nothing when both are empty. */
 export function AttachmentStripView(props: { attachments: ComposerAttachments }) {
-  const items = useSignal(props.attachments.items)
-  const notice = useSignal(props.attachments.notice)
-  if (items.length === 0 && notice === null) return null
+  const items = () => props.attachments.items.get()
+  const notice = () => props.attachments.notice.get()
   return (
-    <div {...stylex.props(styles.region)} onMouseDown={(event) => event.stopPropagation()}>
-      {items.length > 0 && (
-        <ul aria-label="Attachments" {...stylex.props(styles.strip)}>
-          {items.map((item) => (
-            <AttachmentChip key={item.id} item={item} attachments={props.attachments} />
-          ))}
-        </ul>
-      )}
-      {notice !== null && (
-        <div role="alert" {...stylex.props(styles.notice)}>
-          <span {...stylex.props(styles.noticeText)}>{notice}</span>
-          <IconButton
-            size="small"
-            label="Dismiss"
-            icon={<CloseIcon size={10} />}
-            onClick={() => props.attachments.dismissNotice()}
-          />
-        </div>
-      )}
-    </div>
+    <Show when={items().length > 0 || notice() !== null}>
+      <div {...stylex.attrs(styles.region)} onMouseDown={(event) => event.stopPropagation()}>
+        <Show when={items().length > 0}>
+          <ul aria-label="Attachments" {...stylex.attrs(styles.strip)}>
+            <For each={items()} keyed={(item) => item.id}>
+              {(item) => <AttachmentChip item={item()} attachments={props.attachments} />}
+            </For>
+          </ul>
+        </Show>
+        <Show when={notice()}>
+          {(text) => (
+            <div role="alert" {...stylex.attrs(styles.notice)}>
+              <span {...stylex.attrs(styles.noticeText)}>{text()}</span>
+              <IconButton
+                size="small"
+                label="Dismiss"
+                icon={<CloseIcon size={10} />}
+                onClick={() => props.attachments.dismissNotice()}
+              />
+            </div>
+          )}
+        </Show>
+      </div>
+    </Show>
   )
 }
 
@@ -67,94 +69,117 @@ const statusText = (status: AttachmentStatus): string => {
   }
 }
 
-const AttachmentChip = memo(function AttachmentChip(props: { item: PendingAttachment; attachments: ComposerAttachments }) {
-  const { item, attachments } = props
-  const status = useSignal(item.status)
-  const posterUrl = useSignal(item.posterUrl)
+function AttachmentChip(props: { item: PendingAttachment; attachments: ComposerAttachments }) {
+  const status = () => props.item.status.get()
   // A picture of it: the image itself, or a video's poster frame once the probe made one.
-  const picture = item.kind === "image" ? item.thumbnailUrl : item.kind === "video" ? posterUrl : undefined
-  const failed = status.phase === "failed"
-  const busy = status.phase === "staging" || status.phase === "uploading"
-  const detail = statusText(status)
+  const picture = () =>
+    props.item.kind === "image" ? props.item.thumbnailUrl : props.item.kind === "video" ? props.item.posterUrl.get() : undefined
+  const failed = () => status().phase === "failed"
+  const busy = () => status().phase === "staging" || status().phase === "uploading"
+  const detail = () => statusText(status())
+  const fraction = () => {
+    const current = status()
+    return current.phase === "uploading" ? current.fraction : 0
+  }
   // Shown without bidi controls (a dropped `invoice\u202Efdp.exe` reads as is) and in its own isolated element.
-  const fileName = displayFileName(item.fileName)
+  const fileName = () => displayFileName(props.item.fileName)
   return (
     <li
-      title={failed ? `${fileName}: ${detail}` : fileName}
-      {...stylex.props(styles.chip, picture !== undefined ? styles.imageChip : styles.fileChip, failed && styles.failedChip)}
+      title={failed() ? `${fileName()}: ${detail()}` : fileName()}
+      {...sx(styles.chip, picture() !== undefined ? styles.imageChip : styles.fileChip, failed() && styles.failedChip)}
     >
-      {picture !== undefined ? (
-        <>
-          <img src={picture} alt={fileName} draggable={false} decoding="async" {...stylex.props(styles.thumbnail)} />
-          {item.kind === "video" ? (
-            <span aria-hidden="true" {...stylex.props(styles.playMark)}>
-              <svg width={10} height={10} viewBox="0 0 10 10" fill="currentColor" focusable="false">
-                <path d="M2.5 1.5v7l6-3.5z" />
-              </svg>
+      <Show
+        when={picture()}
+        fallback={
+          <>
+            <span aria-hidden="true" {...stylex.attrs(styles.fileIcon)}>
+              <FileIcon size={16} />
             </span>
-          ) : null}
-        </>
-      ) : (
-        <>
-          <span aria-hidden="true" {...stylex.props(styles.fileIcon)}>
-            <FileIcon size={16} />
-          </span>
-          <span {...stylex.props(styles.fileText)}>
-            <span dir="auto" {...stylex.props(styles.fileName)}>
-              {fileName}
+            <span {...stylex.attrs(styles.fileText)}>
+              <span dir="auto" {...stylex.attrs(styles.fileName)}>
+                {fileName()}
+              </span>
+              <span {...sx(styles.fileMeta, failed() && styles.failedText)}>{detail() || props.item.sizeText}</span>
             </span>
-            <span {...stylex.props(styles.fileMeta, failed && styles.failedText)}>{detail || item.sizeText}</span>
-          </span>
-        </>
-      )}
-      {picture !== undefined && busy && (
-        <span role="progressbar" aria-label={`Uploading ${fileName}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={status.phase === "uploading" ? Math.round(status.fraction * 100) : 0} {...stylex.props(styles.ringLayer)}>
-          <MiniRing fraction={status.phase === "uploading" ? status.fraction : 0} />
+          </>
+        }
+      >
+        {(url) => (
+          <>
+            <img src={url()} alt={fileName()} draggable={false} decoding="async" {...stylex.attrs(styles.thumbnail)} />
+            <Show when={props.item.kind === "video"}>
+              <span aria-hidden="true" {...stylex.attrs(styles.playMark)}>
+                <svg width={10} height={10} viewBox="0 0 10 10" fill="currentColor">
+                  <path d="M2.5 1.5v7l6-3.5z" />
+                </svg>
+              </span>
+            </Show>
+          </>
+        )}
+      </Show>
+      <Show when={picture() !== undefined && busy()}>
+        <span
+          role="progressbar"
+          aria-label={`Uploading ${fileName()}`}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(fraction() * 100)}
+          {...stylex.attrs(styles.ringLayer)}
+        >
+          <MiniRing fraction={fraction()} />
         </span>
-      )}
-      {failed && (
+      </Show>
+      <Show when={failed()}>
         <button
           type="button"
-          aria-label={`Try ${fileName} again`}
-          title={detail}
-          onClick={() => attachments.retry(item.id)}
-          {...stylex.props(styles.retry, picture !== undefined ? styles.retryOverImage : styles.retryInline)}
+          aria-label={`Try ${fileName()} again`}
+          title={detail()}
+          onClick={() => props.attachments.retry(props.item.id)}
+          {...sx(styles.retry, picture() !== undefined ? styles.retryOverImage : styles.retryInline)}
         >
           <RetryIcon size={12} />
         </button>
-      )}
+      </Show>
       <button
         type="button"
-        aria-label={`Remove ${fileName}`}
+        aria-label={`Remove ${fileName()}`}
         title="Remove"
-        onClick={() => attachments.remove(item.id)}
-        {...stylex.props(styles.remove)}
+        onClick={() => props.attachments.remove(props.item.id)}
+        {...stylex.attrs(styles.remove)}
       >
         <CloseIcon size={8} />
       </button>
     </li>
   )
-})
+}
+
+const RING_SIZE = 24
+const RING_RADIUS = 9.5
+const CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
 
 /** A small progress ring; never empty while something is happening. */
 function MiniRing(props: { fraction: number }) {
-  const size = 24
-  const r = 9.5
-  const circumference = 2 * Math.PI * r
-  const fraction = Math.max(0.04, Math.min(1, props.fraction))
+  const fraction = () => Math.max(0.04, Math.min(1, props.fraction))
   return (
-    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true" focusable="false" {...stylex.props(styles.ring)}>
-      <circle cx={12} cy={12} r={r} fill="none" strokeWidth={2.5} {...stylex.props(styles.ringTrack)} />
+    <svg
+      width={RING_SIZE}
+      height={RING_SIZE}
+      viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`}
+      aria-hidden="true"
+     
+      {...stylex.attrs(styles.ring)}
+    >
+      <circle cx={12} cy={12} r={RING_RADIUS} fill="none" stroke-width={2.5} {...stylex.attrs(styles.ringTrack)} />
       <circle
         cx={12}
         cy={12}
-        r={r}
+        r={RING_RADIUS}
         fill="none"
-        strokeWidth={2.5}
-        strokeLinecap="round"
-        strokeDasharray={circumference}
-        strokeDashoffset={circumference * (1 - fraction)}
-        {...stylex.props(styles.ringArc)}
+        stroke-width={2.5}
+        stroke-linecap="round"
+        stroke-dasharray={String(CIRCUMFERENCE)}
+        stroke-dashoffset={CIRCUMFERENCE * (1 - fraction())}
+        {...stylex.attrs(styles.ringArc)}
       />
     </svg>
   )

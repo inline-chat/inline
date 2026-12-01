@@ -168,7 +168,7 @@ export class FindBarController {
     this.model.activate(hit)
   }
 
-  /** Created inside `useModel`'s scope, so the constructor's effect is disposed with it. */
+  /** Created inside `createModel`'s scope, so the constructor's effect is disposed with it. */
   dispose(): void {
     this.#active.clear()
     this.#listElement = null

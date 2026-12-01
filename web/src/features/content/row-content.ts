@@ -1,9 +1,9 @@
 /**
  * Per-message state for `MessageContent`, created once per row view
- * (`useModel`) and shared by its blocks: the model memo, the disclosure
- * toggles and the buttons in flight. Its identity is the "context" every
- * memoized block view compares, so it changes only with the environment, the
- * row ID or the bubble tone.
+ * (`createDerivedModel`) and shared by its blocks: the model memo, the
+ * disclosure toggles and the buttons in flight. It changes only with the
+ * environment, the row ID or the bubble tone, and the views under it are
+ * keyed on it, so they may treat it as fixed.
  */
 
 import type { MessageRow, MessageRowId } from "@inline/core-protocol"
@@ -29,8 +29,8 @@ export class RowContent {
 
   /**
    * Who the row's media belongs to, for the media layer. The same object while
-   * the fields it carries are unchanged, so memoized media views re-render
-   * only when the message gets its ID, finishes or fails its upload.
+   * the fields it carries are unchanged, so media views update only when the
+   * message gets its ID, finishes or fails its upload.
    */
   mediaOwner(message: MessageRow): MediaOwner {
     const previous = this.#owner

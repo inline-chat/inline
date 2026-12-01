@@ -5,20 +5,19 @@
  */
 
 import type { FileIcon } from "@inline/chat-ui"
-import type { ReactNode } from "react"
+import type { JSX } from "@solidjs/web"
 
-const Svg = (props: { size?: number; children: ReactNode; viewBox?: string }) => (
+const Svg = (props: { size?: number; children: JSX.Element; viewBox?: string }) => (
   <svg
     width={props.size ?? 16}
     height={props.size ?? 16}
     viewBox={props.viewBox ?? "0 0 16 16"}
     fill="none"
     stroke="currentColor"
-    strokeWidth="1.5"
-    strokeLinecap="round"
-    strokeLinejoin="round"
+    stroke-width="1.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
     aria-hidden="true"
-    focusable="false"
   >
     {props.children}
   </svg>
@@ -113,23 +112,24 @@ export const CircleIcon = (props: { size?: number; filled?: boolean }) => (
   </Svg>
 )
 
-const filePaths: Record<FileIcon, ReactNode> = {
-  pdf: <path d="M5 9.5h1.2a1 1 0 0 0 0-2H5v4M8.5 7.5v4h.8a2 2 0 0 0 0-4zM12 11.5v-4h1.6M12 9.5h1.2" strokeWidth="1.1" />,
-  image: (
+// Functions, not elements: a Solid element is one DOM node and can sit in one place only.
+const filePaths: Record<FileIcon, () => JSX.Element> = {
+  pdf: () => <path d="M5 9.5h1.2a1 1 0 0 0 0-2H5v4M8.5 7.5v4h.8a2 2 0 0 0 0-4zM12 11.5v-4h1.6M12 9.5h1.2" stroke-width="1.1" />,
+  image: () => (
     <>
       <circle cx="6" cy="6.2" r="1.1" />
       <path d="m3.5 12 3.2-3 2 2 1.6-1.4L13 12" />
     </>
   ),
-  video: <path d="M6.5 6v4.2L10 8.1z" fill="currentColor" stroke="none" />,
-  audio: <path d="M6.5 11V5.5l4-1V10M6.5 11a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0zM10.5 10a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0z" />,
-  archive: <path d="M8 3v1.2M8 5.4v1.2M8 7.8V9M7 10.2h2v2H7z" />,
-  code: <path d="M6.2 5.8 4 8l2.2 2.2M9.8 5.8 12 8l-2.2 2.2" />,
-  text: <path d="M5 5.5h6M5 8h6M5 10.5h4" />,
-  spreadsheet: <path d="M4.5 5h7v6.5h-7zM4.5 7.2h7M4.5 9.4h7M7.2 5v6.5" />,
-  presentation: <path d="M4 5h8v5H4zM8 10v2M6.5 12h3" />,
-  document: <path d="M5 5.5h6M5 8h6M5 10.5h6" />,
+  video: () => <path d="M6.5 6v4.2L10 8.1z" fill="currentColor" stroke="none" />,
+  audio: () => <path d="M6.5 11V5.5l4-1V10M6.5 11a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0zM10.5 10a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0z" />,
+  archive: () => <path d="M8 3v1.2M8 5.4v1.2M8 7.8V9M7 10.2h2v2H7z" />,
+  code: () => <path d="M6.2 5.8 4 8l2.2 2.2M9.8 5.8 12 8l-2.2 2.2" />,
+  text: () => <path d="M5 5.5h6M5 8h6M5 10.5h4" />,
+  spreadsheet: () => <path d="M4.5 5h7v6.5h-7zM4.5 7.2h7M4.5 9.4h7M7.2 5v6.5" />,
+  presentation: () => <path d="M4 5h8v5H4zM8 10v2M6.5 12h3" />,
+  document: () => <path d="M5 5.5h6M5 8h6M5 10.5h6" />,
 }
 
 /** The glyph inside a document row's circle. */
-export const FileKindIcon = (props: { icon: FileIcon }) => <Svg size={18}>{filePaths[props.icon]}</Svg>
+export const FileKindIcon = (props: { icon: FileIcon }) => <Svg size={18}>{filePaths[props.icon]()}</Svg>

@@ -7,23 +7,25 @@
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import * as stylex from "@stylexjs/stylex"
+import { Show } from "solid-js"
 import type { ComposeStatus } from "./presentation"
 
 export function TypingLine(props: { status: ComposeStatus | undefined }) {
-  const status = props.status
-  if (!status) return null
-  const animated = status.kind !== "working"
   return (
-    <span {...stylex.props(styles.line)}>
-      {status.text}
-      {animated ? (
-        <span aria-hidden="true" {...stylex.props(styles.dots)}>
-          <span {...stylex.props(styles.dot)}>.</span>
-          <span {...stylex.props(styles.dot, styles.dot2)}>.</span>
-          <span {...stylex.props(styles.dot, styles.dot3)}>.</span>
+    <Show when={props.status}>
+      {(status) => (
+        <span {...stylex.attrs(styles.line)}>
+          {status().text}
+          <Show when={status().kind !== "working"}>
+            <span aria-hidden="true" {...stylex.attrs(styles.dots)}>
+              <span {...stylex.attrs(styles.dot)}>.</span>
+              <span {...stylex.attrs(styles.dot, styles.dot2)}>.</span>
+              <span {...stylex.attrs(styles.dot, styles.dot3)}>.</span>
+            </span>
+          </Show>
         </span>
-      ) : null}
-    </span>
+      )}
+    </Show>
   )
 }
 

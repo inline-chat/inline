@@ -6,11 +6,11 @@ Lab: `web/lab-messages.html` (`src/lab/messages/`). `?theme=dark&dir=rtl&counts=
 
 ## Components
 
-### `MessageRowView` (memoized)
+### `MessageRowView`
 
 | Prop | Type | Notes |
 | --- | --- | --- |
-| `message` | `MessageRow` | The row as the view store has it. A new object re-renders the row. |
+| `message` | `MessageRow` | The row as the view store has it. A new object updates the parts of the row whose values changed. |
 | `firstInGroup`, `lastInGroup` | `boolean` | From the timeline's `MessageItem`. First shows the sender's name; last shows the avatar and the bubble's tail. |
 | `context` | `MessageRowContext` | Shared by every row of a list; see below. Keep its identity. |
 | `sender` | `SenderPresentation?` | From `presentSender(user)`. Needed for others' messages outside DMs. |
@@ -19,7 +19,7 @@ Lab: `web/lab-messages.html` (`src/lab/messages/`). `?theme=dark&dir=rtl&counts=
 | `itemKey` | `string?` | Written as `data-timeline-key`. |
 | `tabIndex` | `number?` | For the list's roving tab stop. Rows are not focusable by default. |
 
-`MessageRowSignalView` takes `row: ReadSignal<MessageRow \| undefined>` instead of `message` and reads it with `useSignal`, so a change to one message re-renders that row and a list change re-renders none. It renders nothing while the row is missing.
+`MessageRowSignalView` takes `row: ReadSignal<MessageRow \| undefined>` instead of `message` and reads it in its JSX, so a change to one message updates that row in place and a list change touches none. It renders nothing while the row is missing.
 
 `MessageRowContext`, created once per list (and again only when one of its fields changes):
 
@@ -30,9 +30,9 @@ Lab: `web/lab-messages.html` (`src/lab/messages/`). `?theme=dark&dir=rtl&counts=
 | `interfaceDir` | Optional `"ltr"` or `"rtl"`. When set, every row writes it as its own `dir`, so nothing above the rows can make a row follow its text. Unset, rows inherit. |
 | `handlers` | `MessageRowHandlers`: `onReplyClick(rowId, messageId)`, `onReactionClick(rowId, reaction)` (`reaction.mine` says remove or add), `onSenderClick(userId)`, and `MessageText`'s `onMention`, `onThreadRef`, `onBotCommand`, `onAppLink`, `onExternalLink`. |
 | `actions` | `MessageActionsController?`. Without it, rows show no quick actions and have no menu. |
-| `content` | `MessageRowContentSource<ReactNode>`: **the content slots** (see "Content slots"). Build it once with `slottedContent(render)` and keep it. |
+| `content` | `MessageRowContentSource<JSX.Element>`: **the content slots** (see "Content slots"). Build it once with `slottedContent(render)` and keep it. |
 | `highlightRangesFor` | Optional `(rowId) => ReadSignal<FindRanges \| undefined> \| undefined`: find in chat. Pass `findHighlights.rangesFor` (see "Find in chat"). |
-| `emojiEngine` | Optional `ReadSignal<EmojiEngine \| undefined>`: the emoji feature's `services.loader.engine`. Chips are then named "thumbs up, 3, including you" (`reactionChipLabel`); before it loads, or without it, by the emoji ("👍, 3, including you"). Its one change (the data arriving) re-renders the rows that have reactions, once. |
+| `emojiEngine` | Optional `ReadSignal<EmojiEngine \| undefined>`: the emoji feature's `services.loader.engine`. Chips are then named "thumbs up, 3, including you" (`reactionChipLabel`); before it loads, or without it, by the emoji ("👍, 3, including you"). Its one change (the data arriving) updates the chips' names, once. |
 | `reactorsFor` | Optional `(rowId, emoji) => Reactor[] \| undefined`: who reacted, in order, for the chip's tooltip ("Ada, You", `reactionTooltip`). Nothing supplies it yet: `ReactionSummary` has no reactor list (see "Needs"). Without it the tooltip says "You" when the viewer is the one reactor, and nothing otherwise. |
 | `viewerId` | Optional: the viewer's user ID, so the tooltip says "You". |
 | `renderContent` | Deprecated: the old single slot above the text, ignored when `content` is set. |
@@ -42,7 +42,7 @@ Lab: `web/lab-messages.html` (`src/lab/messages/`). `?theme=dark&dir=rtl&counts=
 The row never imports the content views; it takes a source with two functions:
 
 - `plan(message)` returns a `ContentPlan` or null: which slots have something (`above`, `below`, `outside`), whether the content **replaces the row's text** (`replacesText`, set when the message has rich blocks, which are a projection of `text`), and whether to draw **without the bubble** (`noBubble`: stickers and PNG photos without a caption, from chat-ui's `mediaModel`). The default, `planContent`, reads only row fields, is cached per row object and returns one interned object per combination.
-- `render(message, slot, options)` draws one slot; the row calls it only for slots the plan marks. `options.highlightRanges` carries find ranges to the `above` slot when the content replaces the text.
+- `render(message, slot, options)` draws one slot; the row calls it only for slots the plan marks, once while the slot stays. `message` is a function that reads the current message: read it in the JSX (`message={message()}`) so a new copy of the message updates the content in place. `options.highlightRanges` carries find ranges to the `above` slot when the content replaces the text.
 
 | Slot | Where | Content sections (`CONTENT_SLOT_SECTIONS`) |
 | --- | --- | --- |
@@ -60,17 +60,17 @@ const content = slottedContent((message, slot) => (
 const context: MessageRowContext = { times, isDM, handlers, content }   // once per list
 ```
 
-`CONTENT_SLOT_SECTIONS` holds constant arrays, so `MessageContent`'s memo keeps holding. When `replacesText` is set the row skips its own text (and its text memo), so a streaming block message re-renders the row's shell and the content's changed block, nothing else.
+`CONTENT_SLOT_SECTIONS` holds constant arrays, so `MessageContent`'s memo keeps holding. When `replacesText` is set the row skips its own text (and its text memo), so a streaming block message updates the `above` slot's content in place (it reads the current message) and leaves the row's own elements in place.
 
 ### Find in chat
 
-`FindHighlights` (framework-free) holds the persistent find highlight: `showRow(rowId, ranges)` for the active match, `show(map)` for several rows, `clear()`. `rangesFor(rowId)` is a cached per-row computed that compares ranges by value, so when the active match moves only the row it left and the row it reached re-render; a new array with the same ranges re-renders nothing. Ranges are UTF-16 `[start, end)` into `message.text`; `normalizeRanges` clips, sorts and merges them, `findOccurrences` is a simple case-insensitive matcher (the lab's stand-in for the find controller).
+`FindHighlights` (framework-free) holds the persistent find highlight: `showRow(rowId, ranges)` for the active match, `show(map)` for several rows, `clear()`. `rangesFor(rowId)` is a cached per-row computed that compares ranges by value, so when the active match moves only the row it left and the row it reached update; a new array with the same ranges changes nothing. Ranges are UTF-16 `[start, end)` into `message.text`; `normalizeRanges` clips, sorts and merges them, `findOccurrences` is a simple case-insensitive matcher (the lab's stand-in for the find controller).
 
-The row passes its ranges to `MessageText` as `highlightRanges` (matched runs become `<mark data-kind="find">`, styled through `classNames.find`: solid orange with dark text in every bubble, theme and appearance, distinct from the translucent yellow `highlight` entity, and the system `Mark`/`MarkText` colors in forced colors). When the content replaces the text (rich blocks), the row passes them to the content instead, as `render(message, "above", { highlightRanges })`; every other slot call gets `{}`. The content side has to forward them to its blocks.
+The row passes its ranges to `MessageText` as `highlightRanges` (matched runs become `<mark data-kind="find">`, styled through `classNames.find`: solid orange with dark text in every bubble, theme and appearance, distinct from the translucent yellow `highlight` entity, and the system `Mark`/`MarkText` colors in forced colors). When the content replaces the text (rich blocks), the row passes them to the content instead, as `render(current, "above", { highlightRanges })`; every other slot call gets `{}`. The content side has to forward them to its blocks.
 
 What a row shows (Mac `MessageView`, `MessageSizeCalculator`): others' messages at the inline start in the secondary bubble, your own at the inline end in the accent bubble; outside DMs others' rows keep an avatar column, the name on the first message of a run, the avatar at the bottom of the last; the tail on the last message of a run; emoji-only text without a reply, content or unsupported content has no bubble and renders at 64, 42 or 18 px for one, up to three, or more emoji. Inside the bubble, in order: the reply line, the `above` slot, the unsupported-content line, the text with the time beside its last line when it fits (else below, at the end; the `below` slot sits between the text and the time), then the reactions; the `outside` slot follows the bubble. A content plan with `noBubble` draws the row like an emoji-only message: no background, no tail, the time under the content. The time shows "edited" before it when `editDate` is set, and own messages have a fixed 12 px state glyph slot after it: a clock (sending), a check (sent), a red triangle (failed), and a dotted ring (uncertain, "Not confirmed yet"), which reads as neither failed nor delivered.
 
-### `DaySeparatorRow`, `UnreadLineRow`, `LoadingOlderRow` (memoized)
+### `DaySeparatorRow`, `UnreadLineRow`, `LoadingOlderRow`
 
 - `DaySeparatorRow({ label, itemKey? })`: 34 px, label 12 px secondary, raised 4 px (Mac `DateSeparatorTableCell`). Pass `formatter.dayLabel(item.date).text`, prepared above the list.
 - `UnreadLineRow({ label? = "Unread messages", itemKey? })`: 42 px, a 24 px tinted band (Mac `UnreadSeparatorTableCell`).
@@ -81,8 +81,8 @@ What a row shows (Mac `MessageView`, `MessageSizeCalculator`): others' messages 
 `new MessageActionsController({ actionsFor, label?, document?, menuKit? })`, one per list:
 
 - `actionsFor(rowId)` returns the row's `MessageAction`s in menu order: `{ id, label, icon?, shortcut?, keyshortcuts?, enabled, destructive?, quick?, group?, run(invocation) }`. A menu item's accessible name is its label; `shortcut` is the visible hint (hidden from assistive technology) and `keyshortcuts` the `aria-keyshortcuts` value ("Meta+E"; derived from the hint by the kit's menu when omitted). Actions marked `quick` also show in the hover capsule; "More Actions" is always last there and opens the menu at the button. `group` changes put a separator in the menu. `run` gets `{ rowId, via: "quick" | "menu", anchor? }` (the button's rectangle for quick actions, to anchor an emoji picker). The command registry can supply these later.
-- `list`: a part to attach to the list element or any ancestor of the rows (`useElement(controller.list)`). It tracks the hovered row and the row holding keyboard focus by delegated events, and opens the context menu on secondary click, the context menu key or Shift+F10. Links and editable fields keep the browser's menu.
-- `isActive(rowId)`: a per-row signal, true while hovered, holding keyboard focus (`:focus-visible`), or with its menu open. A hover change re-renders the two rows involved.
+- `list`: a part to attach to the list element or any ancestor of the rows (`ref={attach(controller.list)}`). It tracks the hovered row and the row holding keyboard focus by delegated events, and opens the context menu on secondary click, the context menu key or Shift+F10. Links and editable fields keep the browser's menu.
+- `isActive(rowId)`: a per-row signal, true while hovered, holding keyboard focus (`:focus-visible`), or with its menu open. A hover change updates the two rows involved.
 - `openMenu(rowId, rect, { keyboard })`, `runQuick(rowId, action, rect)`, `setHovered`, `setFocused`, `dispose()`.
 - **The menu loads on first use.** `contextMenu` is the kit's `LazyContextMenu`: rows and the list import none of the menu's code. The first secondary click (or the context menu key, Shift+F10, More Actions) loads the kit's menu chunk; the browser's menu is prevented at once and the menu opens where it would have when the code arrives (tested with a late loader in `actions.test.ts` and the kit). `warmMenu()` loads it ahead; the app should rather warm the shared chunk once (see the kit README, "Menus load on first use": `menus: () => import("@inline/ui/menu-kit")` in `view-chunks.ts` `chunkImporters` and `afterFirstPaint`). Measured on 17 November (analysis build, `bun run size`): signed in 248.5 kB before; the stub experiment on the menu view, menu controller and context menu controller gave 243.0 kB (5.5 kB); after the cut 243.1 kB, with the same stub on the new tree taking off only 0.3 kB (chunk layout), and the menu kit chunk 6.4 kB deferred. The trigger, `LazyContextMenu`, `Lazy` and `LazyMenuContent` that replace it on the first frame are about 1.5 kB of that.
 - **Hover actions stay on the first frame.** The capsule (`QuickActions` and the action glyphs) measures about 1.1 kB gzip (`RowActions.tsx` 0.84 with the region and menu host, about half of `icons.tsx`'s 0.96); loading it on first hover would save that at the risk of a capsule that appears late under the pointer, so it stays.
@@ -111,11 +111,11 @@ In order (`orderReactions`), each a toggle button: `aria-pressed` and the accent
 
 ## Rules a caller keeps, so rows stay pure
 
-1. **Stable props.** Create `context` (and its `handlers`) once above the list. Get `sender` and `reply` from the cached helpers, not fresh literals. A new object in any prop re-renders the row.
+1. **Stable props.** Create `context` (and its `handlers`) once above the list. Get `sender` and `reply` from the cached helpers, not fresh literals. A new object in any prop updates every part of the row that reads it.
 2. **Prepared data only.** No store reads, measurement or date formatting in a row: the time comes from `context.times`, labels from the formatter above the list, names and colors from `presentSender`.
-3. **Rows from a list are memoized.** These components are wrapped in `memo`; if you wrap them, wrap that component in `memo` too (the React Compiler does not stop a list re-render from re-running row bodies).
+3. **Rows run once.** A row component runs when it is created; a new `message` (or another prop) updates only the expressions that read what changed. Key lists by row ID (`<For each={ids}>`) so a list change creates only new rows. A content slot is built again when the row's message object changes (`render` takes the message as a value), so keep row objects identical while unchanged.
 4. **No vertical margins.** Rows carry their spacing inside (1 px between rows, 8 px above the first of a run), as the timeline's compensation requires. Do not add margins around them.
-5. **Streaming.** Hand the row each new `MessageRow` (coalesced to one per frame by the reactive scheduler); its memo and `updateTextDocument` re-render only the growing paragraph.
+5. **Streaming.** Hand the row each new `MessageRow` (coalesced to one per frame by the reactive scheduler); its text memo and `updateTextDocument` update only the growing paragraph.
 6. **Direction.** Never put a message's direction (`dirAttribute`, `TextDocument.dir`) on a row or anything around it, and never `dir="auto"` on the list or its content element: `dir="auto"` resolves from the first strong letter of everything inside, so one Arabic message would mirror the whole list. A row's side comes from `message.out` in the interface direction (incoming at the inline start, outgoing at the inline end); the avatar, name, bubble, tail, time, reactions, reply line, quick actions and separators all follow the interface. The text's direction goes on the text container inside the bubble only (`rowLayout(...).textDir`); the sender name and reply text are `<bdi>` isolates, so they keep their glyph order while aligning with the interface. Mac: `MessageView` places the avatar and bubble by `outgoing` alone.
 7. **`content-visibility` is not used on rows**: it breaks find in page and the timeline's anchoring. Do not add it.
 8. **Content reserves its size.** Whatever the slots render has its final box in the first frame.

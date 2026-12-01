@@ -7,92 +7,104 @@
 
 import * as stylex from "@stylexjs/stylex"
 import type { ButtonModel, ButtonRowsModel } from "@inline/chat-ui"
-import { useSignal } from "@inline/reactive/react"
-import { Progress } from "@inline/ui/react"
+import { Progress, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { memo, useId } from "react"
-import { presentButton } from "./buttons"
+import { createMemo, createUniqueId, For, Match, Show, Switch } from "solid-js"
+import { type ButtonPresentation, presentButton } from "./buttons"
 import { ExternalIcon } from "./icons"
 import type { RowContent } from "./row-content"
 
+const linkOf = (presentation: ButtonPresentation) => (presentation.kind === "link" ? presentation.link : undefined)
+const reasonOf = (presentation: ButtonPresentation) => (presentation.kind === "disabled" ? presentation.reason : undefined)
+
 export function ActionButton(props: { button: ButtonModel; ctx: RowContent; grow?: boolean }) {
-  const { button, ctx } = props
-  const presentation = presentButton(button, ctx.env.canUse)
-  const pending = useSignal(ctx.runner.isPending(button.actionId))
-  const reasonId = useId()
-  const look = [styles.button, toneStyles[button.style], props.grow && styles.grow]
-  if (presentation.kind === "link") {
-    const link = presentation.link
-    const onExternalLink = ctx.env.handlers.onExternalLink
-    return (
-      <a
-        href={link.href}
-        target="_blank"
-        rel="noopener noreferrer"
-        title={link.href}
-        onClick={onExternalLink ? (event) => onExternalLink(link, event) : undefined}
-        {...stylex.props(...look)}
-      >
-        <span {...stylex.props(styles.label)}>{button.label}</span>
-        <ExternalIcon />
-      </a>
-    )
-  }
-  if (presentation.kind === "disabled") {
-    return (
-      <span {...stylex.props(styles.disabledCell, props.grow && styles.grow)}>
-        <button type="button" disabled aria-describedby={reasonId} {...stylex.props(...look, styles.disabled)}>
-          <span {...stylex.props(styles.label)}>{button.label}</span>
-        </button>
-        <span id={reasonId} {...stylex.props(styles.reason)}>
-          {presentation.reason}
-        </span>
-      </span>
-    )
-  }
-  const onAction = ctx.env.handlers.onAction
+  const presentation = createMemo(() => presentButton(props.button, props.ctx.env.canUse))
+  const pending = () => props.ctx.runner.isPending(props.button.actionId).get()
+  const reasonId = createUniqueId()
+  const look = () => [styles.button, toneStyles[props.button.style], !!props.grow && styles.grow]
   return (
-    <button
-      type="button"
-      aria-busy={pending || undefined}
-      disabled={!onAction}
-      onClick={onAction ? () => ctx.runner.run(button, () => onAction({ rowId: ctx.rowId, button })) : undefined}
-      {...stylex.props(...look, !onAction && styles.disabled)}
+    <Switch
+      fallback={
+        <button
+          type="button"
+          aria-busy={pending() ? "true" : undefined}
+          disabled={!props.ctx.env.handlers.onAction}
+          onClick={() => {
+            const onAction = props.ctx.env.handlers.onAction
+            if (!onAction) return
+            const button = props.button
+            props.ctx.runner.run(button, () => onAction({ rowId: props.ctx.rowId, button }))
+          }}
+          {...sx(...look(), !props.ctx.env.handlers.onAction && styles.disabled)}
+        >
+          {pending() && <Progress variant="spinner" label="Waiting for the bot" />}
+          <span {...stylex.attrs(styles.label)}>{props.button.label}</span>
+        </button>
+      }
     >
-      {pending && <Progress variant="spinner" label="Waiting for the bot" />}
-      <span {...stylex.props(styles.label)}>{button.label}</span>
-    </button>
+      <Match when={linkOf(presentation())}>
+        {(link) => (
+          <a
+            href={link().href}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={link().href}
+            onClick={(event) => props.ctx.env.handlers.onExternalLink?.(link(), event)}
+            {...sx(...look())}
+          >
+            <span {...stylex.attrs(styles.label)}>{props.button.label}</span>
+            <ExternalIcon />
+          </a>
+        )}
+      </Match>
+      <Match when={reasonOf(presentation())}>
+        {(reason) => (
+          <span {...stylex.attrs(styles.disabledCell, !!props.grow && styles.grow)}>
+            <button type="button" disabled aria-describedby={reasonId} {...sx(...look(), styles.disabled)}>
+              <span {...stylex.attrs(styles.label)}>{props.button.label}</span>
+            </button>
+            <span id={reasonId} {...stylex.attrs(styles.reason)}>
+              {reason()}
+            </span>
+          </span>
+        )}
+      </Match>
+    </Switch>
   )
 }
 
 /** The message's button rows, under the bubble. */
-export const ButtonRows = memo(function ButtonRows(props: { model: ButtonRowsModel; ctx: RowContent }) {
-  if (props.model.rows.length === 0) return null
+export function ButtonRows(props: { model: ButtonRowsModel; ctx: RowContent }) {
   return (
-    <div role="group" aria-label="Message actions" {...stylex.props(styles.rows)}>
-      {props.model.rows.map((row) => (
-        <div key={row.map((button) => button.key).join("|")} {...stylex.props(styles.row)}>
-          {row.map((button) => (
-            <ActionButton key={button.key} button={button} ctx={props.ctx} grow />
-          ))}
-        </div>
-      ))}
-    </div>
+    <Show when={props.model.rows.length > 0}>
+      <div role="group" aria-label="Message actions" {...stylex.attrs(styles.rows)}>
+        <For each={props.model.rows} keyed={(row) => row.map((button) => button.key).join("|")}>
+          {(row) => (
+            <div {...stylex.attrs(styles.row)}>
+              <For each={row()} keyed={(button) => button.key}>
+                {(button) => <ActionButton button={button()} ctx={props.ctx} grow />}
+              </For>
+            </div>
+          )}
+        </For>
+      </div>
+    </Show>
   )
-})
+}
 
 /** A row of card buttons that keep their natural width. */
 export function CardButtons(props: { buttons: readonly ButtonModel[]; ctx: RowContent }) {
-  if (props.buttons.length === 0) return null
   return (
-    <div {...stylex.props(styles.cardButtons)}>
-      {props.buttons.map((button) => (
-        <ActionButton key={button.key} button={button} ctx={props.ctx} />
-      ))}
-    </div>
+    <Show when={props.buttons.length > 0}>
+      <div {...stylex.attrs(styles.cardButtons)}>
+        <For each={props.buttons} keyed={(button) => button.key}>
+          {(button) => <ActionButton button={button()} ctx={props.ctx} />}
+        </For>
+      </div>
+    </Show>
   )
 }
 

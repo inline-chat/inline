@@ -13,7 +13,7 @@ const env = createContentEnv({ handlers, names, me, canUse })        // once per
 const context: MessageRowContext = { times, isDM, handlers, renderContent: contentRenderer(env) }
 ```
 
-`contentRenderer(env)` returns null for a message with nothing to draw (`messageHasContent`), so text-only rows keep their layout. Keep `env` and the renderer stable: a new `env` re-renders every row's content. Render service messages (`row.service`) with `ServiceRow` instead of a message row; it returns null for a transcript turn by its own speaker, which is an ordinary message.
+`contentRenderer(env)` returns null for a message with nothing to draw (`messageHasContent`), so text-only rows keep their layout. Keep `env` and the renderer stable: a new `env` rebuilds every row's content. Render service messages (`row.service`) with `ServiceRow` instead of a message row; it returns null for a transcript turn by its own speaker, which is an ordinary message.
 
 ### Placement (read before wiring)
 
@@ -27,12 +27,12 @@ The row has one slot, above the text. `MessageContent` draws its sections in a f
 
 | Component | Props | Notes |
 | --- | --- | --- |
-| `MessageContent` (memo) | `message: MessageRow`, `env: ContentEnv`, `sections?: readonly ContentSection[]` | One per row. Creates a `RowContent` (model memo, disclosure state, buttons in flight) with `useModel`, keyed by env, row ID and tone (`message.out`). |
+| `MessageContent` | `message: MessageRow`, `env: ContentEnv`, `sections?: readonly ContentSection[]`, `highlightRanges?` | One per row. Creates a `RowContent` (model memo, disclosure state, buttons in flight) with `createDerivedModel` from env, row ID and tone (`message.out`), and keys everything under it on that `RowContent`. A fresh row copy rebuilds the models through `ContentMemo`; one memo per section stops an unchanged part from updating. |
 | `contentRenderer(env, sections?)` | | A `renderContent` for `MessageRowContext`. |
-| `ServiceRow` (memo) | `message`, `env`, `itemKey?` | A whole timeline row (centered pill; transcripts start-aligned, full width). Link segments call `onServiceLink`. |
-| `ForwardLine`, `ViaLine`, `RepliesSummary` (memo) | `model`, `ctx: RowContent` | Exported for a row that places them itself. |
+| `ServiceRow` | `message`, `env`, `itemKey?` | A whole timeline row (centered pill; transcripts start-aligned, full width). Link segments call `onServiceLink`. |
+| `ForwardLine`, `ViaLine`, `RepliesSummary` | `model`, `ctx: RowContent` | Exported for a row that places them itself. |
 | `VisualMedia`, `DocumentRow`, `VoiceRow`, `BlockImage`, `Album`, `PhotoBox` | model plus `ctx` | Media pieces. `PhotoBox` is a non-interactive photo of known size for use inside links and cards. |
-| `RichBlocks`, `BlockView` (memo) | `blocks` / `block`, `ctx` | One component per block kind; memoized by node identity. |
+| `RichBlocks`, `BlockView` | `blocks` / `block`, `ctx` | One component per block kind. Blocks are listed by key (`<For keyed>`); a new node for a key updates that block's bindings, never recreates its view (a form keeps its answers). |
 | `FormView`, `ButtonRows`, `ActionButton`, `CardButtons`, `UrlPreviewCard`, `ExternalTaskCard`, `Attachments` | model plus `ctx` | |
 
 ### `ContentEnv` (`createContentEnv(input)` fills defaults)
@@ -56,7 +56,7 @@ The row has one slot, above the text. `MessageContent` draws its sections in a f
 `createContentEnv` defaults to `cdnMediaSources` (the row's signed `cdnUrl`). The app passes the real layer, `createCoreMediaSources` from `features/media` (see its README), which implements the same interface over the core's `media` query. The interface grew additively on 17 November for it:
 
 - `photo(photo, box, owner?, thumbnail?)`, `video(video, owner?)`, `voice(voice, owner?)`: `owner` (`MediaOwner`: chat, message ID, the local attachment ID of a send, client key, row state) names the message whose own media this is; `MessageContent` builds it with `RowContent.mediaOwner(row)` (one object per distinct value) and passes it to `VisualMedia`, `DocumentRow` and `VoiceRow` as the optional `owner` prop. Block images and link previews are asked for without one.
-- `MediaSource.part?`: every media box (photo, video, GIF, sticker, block image, `PhotoBox`, document, voice) hands its element to it with `useElement`, so a layer that loads on demand holds the bytes while the box is on the page and can watch its visibility. A GIF's box holds both its thumbnail and its video.
+- `MediaSource.part?`: every media box (photo, video, GIF, sticker, block image, `PhotoBox`, document, voice) hands its element to it with `attach`, so a layer that loads on demand holds the bytes while the box is on the page and can watch its visibility. A GIF's box holds both its thumbnail and its video.
 - `MediaSourceState.pending.progress?`: download progress, when known.
 - `upload?(owner)`: an `UploadSource` (`state`: phase and fraction; `part`; `cancel()`; `resend()`) for a send from this device. `UploadOverlay` draws it inside the box while the row is `sending` (a progress ring with "Cancel Upload") or `failed` ("Resend"); a document without a thumbnail shows it in its 36 px icon slot. Nothing changes size: the overlay is an absolute layer or takes the slot's fixed size. `upload.ts` has the pure rules (`showsUpload`, `ringFraction`).
 
@@ -67,7 +67,7 @@ The row has one slot, above the text. `MessageContent` draws its sections in a f
 - **Final size in the first frame.** Visual media, block images and link-preview media boxes take their width from the model and their height from `aspect-ratio`, so a narrow column scales them without a later reflow. Albums, documents, voice notes, task cards and widget placeholders have fixed sizes. Loading, failing, retrying and revealing happen inside the box (absolute layers).
 - **Preview, then decoded image.** The blurred preview is the box's background from the row's bytes (an object URL set through the CSSOM, never a `data:` string or inline `<style>`). The image sits at opacity 0 and is shown after `img.decode()` (GIFs after `loadeddata`); reduced motion makes the fade 0 ms. A failed load shows a quiet retry button inside the box.
 - **Native elements.** `<img>` (`decoding="async"`), `<video>` for GIFs only (muted, looped, `playsInline`, `preload="metadata"`, poster first; not mounted under reduced motion), `<audio preload="none">` behind our own control. Nothing here fetches; only elements' own `src` loads. No iframes: a widget is a placeholder of its reserved height.
-- **Streaming renders one block.** `ContentMemo` passes every model through `reuseTree` and the block tree through `updateBlockTree`, so unchanged parts keep identity across fresh row copies; `BlockView` is memoized by node and the stable `RowContent`.
+- **Streaming updates one block.** `ContentMemo` passes every model through `reuseTree` and the block tree through `updateBlockTree`, so unchanged parts keep identity across fresh row copies; each view reads its own node, so only the changed block's bindings run. Views are Solid: components run once, and an element handed to a controller with `attach` is keyed (`<Show keyed>`) on that controller when it can change (a new source, a new URL's reveal, a new player).
 - **Links** come only from the allowlist (`safeLink` output in the models): previews, task cards and `openUrl` buttons are anchors with `target="_blank" rel="noopener noreferrer"` and call `onExternalLink` first. A refused URL leaves text, or a disabled button with "This action isn’t available".
 - **Secrets.** A secret form field is a password input that never starts filled; answers live in the `FormController` for the life of the view only and secret ones are emptied after a successful submit.
 - **One submit.** `FormController` wraps `chat-ui`'s `beginSubmit` / `submitSucceeded` / `submitFailed`.
@@ -77,11 +77,11 @@ The row has one slot, above the text. `MessageContent` draws its sections in a f
 
 `RevealController` (`url`, `kind`, `loaded`, `onStatus`; `status`, `instant`, `part`, `retry`), `PreviewUrls`, `LoadedMedia`, `GifPlaybackController` (injectable visibility, page and motion conditions), `VoicePlayerController` + `PlaybackGroup`, `FormController` + `formLockReason`, `ActionRunner` + `presentButton`, `ElapsedTimer`, `TransientFlag`, `ContentMemo`, `DisclosureState`, `messageHasContent`, `cdnMediaSources`, `splitFileName`.
 
-Tests: `bunx vitest run src/features/content` from `web/` (30 tests, Node, fakes for elements and a manual clock; `media-owner.test.ts` covers `RowContent.mediaOwner` and the upload rules).
+Tests: `bunx vitest run src/features/content` from `web/` (Node, fakes for elements and a manual clock; `media-owner.test.ts` covers `RowContent.mediaOwner` and the upload rules; `MessageContent.test.tsx` mounts content in happy-dom and checks that a fresh row copy runs no component and changes no DOM).
 
 ## Lab
 
-`lab-content.html`: every media kind (fast, slow, failing once, never arriving, missing), every block kind and status, every agent card state, forms (type "fail" as the release name to see a refused submit), attachments, button behaviors, headers and service rows, in real `MessageRowSignalView` rows; a streaming agent message with per-block render counts; and a height check. All bytes are made in the page: pictures on a canvas, real stripped thumbnails from a small encoder against `strippedJpeg`'s header, WAV voice notes, GIFs recorded to WebM with `MediaRecorder`. No StrictMode, so render counts are real.
+`lab-content.html`: every media kind (fast, slow, failing once, never arriving, missing), every block kind and status, every agent card state, forms (type "fail" as the release name to see a refused submit), attachments, button behaviors, headers and service rows, in real `MessageRowSignalView` rows; a streaming agent message with per-block render counts; and a height check. All bytes are made in the page: pictures on a canvas, real stripped thumbnails from a small encoder against `strippedJpeg`'s header, WAV voice notes, GIFs recorded to WebM with `MediaRecorder`. Block counts are `onBlockRender` calls: one per block node a view is given.
 
 Automation: `globalThis.__contentLabControl` has `setAppearance("light" | "dark" | "system")`, `setTheme(id)`, `setDirection("ltr" | "rtl")`, `setCanApprove(bool)`, `setSlowDelay(ms)`, `reloadMedia()`, `checkHeights()` (resolves to the results), `startStream(rate)`, `stopStream()`, `resetStream()`, `streamCounts()`. `globalThis.__contentLab` exposes `log`, `heights`, `streaming`, `blockRenders` and `rows`.
 

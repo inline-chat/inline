@@ -4,7 +4,7 @@
  * resident, and a draft that arrives later), registered with the shell for
  * focus and with the unsaved-work tracker for the service worker's reload
  * check and the `pagehide` flush. Framework-free; the pane view creates it
- * with `useModel` per chat, and disposing it flushes the pending draft.
+ * with `createModel` per chat, and disposing it flushes the pending draft.
  *
  * Also, when given: `@` suggestions (`suggest`, from `ChatMentions`), the
  * rule-14 check after a send with mentions (`onAccepted`), this user's

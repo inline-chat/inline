@@ -11,10 +11,11 @@ import { motion } from "@inline/ui/tokens/motion.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { type InputHTMLAttributes, type Ref, useId } from "react"
+import { createUniqueId, omit, Show } from "solid-js"
 
-export type FieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, "style" | "className" | "size"> & {
+export type FieldProps = Omit<JSX.InputHTMLAttributes<HTMLInputElement>, "style" | "class" | "size" | "ref"> & {
   label: string
   /** Short help under the field, read as part of its description. */
   hint?: string
@@ -23,37 +24,38 @@ export type FieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, "style" | "
   invalid: boolean
   /** `code` centers the digits and spaces them out. */
   variant?: "text" | "code"
-  ref?: Ref<HTMLInputElement>
+  ref?: (element: HTMLInputElement) => void
 }
 
-export function Field({ label, hint, messageId, invalid, variant = "text", ref, ...rest }: FieldProps) {
-  const id = useId()
+export function Field(props: FieldProps) {
+  const rest = omit(props, "label", "hint", "messageId", "invalid", "variant", "ref")
+  const id = createUniqueId()
   const hintId = `${id}-hint`
-  const describedBy = [hint ? hintId : null, invalid ? messageId : null].filter(Boolean).join(" ") || undefined
+  const describedBy = () => [props.hint ? hintId : null, props.invalid ? props.messageId : null].filter(Boolean).join(" ") || undefined
   return (
-    <div {...stylex.props(styles.field)}>
-      <label htmlFor={id} {...stylex.props(styles.label)}>
-        {label}
+    <div {...stylex.attrs(styles.field)}>
+      <label for={id} {...stylex.attrs(styles.label)}>
+        {props.label}
       </label>
       <input
         id={id}
         dir="auto"
         {...rest}
-        aria-invalid={invalid || undefined}
-        aria-describedby={describedBy}
-        ref={ref}
-        {...stylex.props(
+        aria-invalid={props.invalid ? "true" : undefined}
+        aria-describedby={describedBy()}
+        ref={props.ref}
+        {...stylex.attrs(
           styles.input,
-          variant === "code" && styles.code,
-          invalid && styles.invalid,
-          rest.readOnly && styles.busy,
+          props.variant === "code" && styles.code,
+          props.invalid && styles.invalid,
+          !!props.readonly && styles.busy,
         )}
       />
-      {hint && (
-        <span id={hintId} {...stylex.props(styles.hint)}>
-          {hint}
+      <Show when={props.hint}>
+        <span id={hintId} {...stylex.attrs(styles.hint)}>
+          {props.hint}
         </span>
-      )}
+      </Show>
     </div>
   )
 }

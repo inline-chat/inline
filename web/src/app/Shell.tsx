@@ -19,12 +19,13 @@
  */
 
 import { browserClock } from "@inline/reactive"
-import { useElement, useModel, useSignal } from "@inline/reactive/react"
-import { SplitView, ToastRegion } from "@inline/ui/react"
+import { attach, createModel } from "@inline/reactive/solid"
+import { SplitView, ToastRegion } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import type { AccountSession } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
+import { Match, Show, Switch } from "solid-js"
 import { attachmentStripChunk } from "../features/composer/strip-chunk"
 import { PaneArea } from "./PaneArea"
 import { browserAfterPaint } from "./perf"
@@ -34,9 +35,11 @@ import { SidebarColumn } from "./SidebarColumn"
 import { NotificationPromptBanner, StatusBanner, StatusScreen } from "./StatusSurfaces"
 import { queueShellWarmup, shellWarmers } from "./shell-warmup"
 
+/** The session is the shell's for its life: the gate keys the shell by it (`App.tsx`), so the model is built once. */
 export function Shell(props: { services: AppServices; session: AccountSession }) {
-  const { services, session } = props
-  const shell = useModel(() => {
+  const shell = createModel(() => {
+    const services = props.services
+    const session = props.session
     // Quick Search opens a chat: its composer takes typing at once (focusComposerWhenReady).
     const opened: { model?: ShellModel } = {}
     const model = new ShellModel({
@@ -76,8 +79,9 @@ export function Shell(props: { services: AppServices; session: AccountSession })
       })
     opened.model = model
     return model
-  }, [session])
-  const marker = useModel(() => (_element: HTMLElement) => {
+  })
+  const marker = (_element: HTMLElement) => {
+    const services = props.services
     services.runtime.metrics.markAfterPaint("shellPaint")
     const { views } = services
     // Content right after the paint (rows on screen wait for it); the rest on the idle lane (shell-warmup.ts).
@@ -93,92 +97,120 @@ export function Shell(props: { services: AppServices; session: AccountSession })
         ...(shell.emoji ? { emoji: shell.emoji } : {}),
       }),
     })
-  })
-  const paintRef = useElement(marker)
-  const surface = useSignal(shell.surface)
-  if (surface.kind === "screen" && surface.screen === "signingOut") {
-    // The core is erasing the account and refuses every intent: nothing here may act until the gate moves on.
-    return (
-      <div ref={paintRef} {...stylex.props(styles.window)}>
-        <StatusScreen services={services} screen="signingOut" />
-      </div>
-    )
   }
-  const narrow = useSignal(shell.narrow)
-  const showsList = useSignal(shell.narrowShowsList)
+  const surface = () => shell.surface.get()
+  // The core is erasing the account and refuses every intent: nothing here may act until the gate moves on.
+  const signingOut = () => {
+    const current = surface()
+    return current.kind === "screen" && current.screen === "signingOut"
+  }
+  const narrow = () => shell.narrow.get()
   return (
-    <div ref={paintRef} {...stylex.props(styles.window)}>
-      {narrow ? (
-        showsList ? (
-          <SidebarColumn services={services} shell={shell} />
-        ) : (
-          <MainColumn services={services} shell={shell} />
-        )
-      ) : (
-      <SplitView
-        controller={shell.split}
-        style={styles.split}
-        panes={[
-          { id: SIDEBAR_PANE, content: <SidebarColumn services={services} shell={shell} /> },
-          { id: MAIN_PANE, content: <MainColumn services={services} shell={shell} /> },
-        ]}
-      />
-      )}
-      <QuickSearch services={services} shell={shell} />
-      <MessageLayers services={services} shell={shell} />
-      <ToastRegion queue={shell.toasts} />
-      <MediaViewerLayer services={services} shell={shell} />
+    <div ref={attach(marker)} {...stylex.attrs(styles.window)}>
+      <Show when={!signingOut()} fallback={<StatusScreen services={props.services} screen="signingOut" />}>
+        <Switch fallback={<WideLayout services={props.services} shell={shell} />}>
+          <Match when={narrow() && shell.narrowShowsList.get()}>
+            <SidebarColumn services={props.services} shell={shell} />
+          </Match>
+          <Match when={narrow()}>
+            <MainColumn services={props.services} shell={shell} />
+          </Match>
+        </Switch>
+        <QuickSearch services={props.services} shell={shell} />
+        <MessageLayers services={props.services} shell={shell} />
+        <ToastRegion queue={shell.toasts} />
+        <MediaViewerLayer services={props.services} shell={shell} />
+      </Show>
     </div>
   )
 }
 
+/** The sidebar and the main column in the resizable split. The panes' content is created once, with the layout. */
+function WideLayout(props: { services: AppServices; shell: ShellModel }) {
+  const panes = [
+    { id: SIDEBAR_PANE, content: <SidebarColumn services={props.services} shell={props.shell} /> },
+    { id: MAIN_PANE, content: <MainColumn services={props.services} shell={props.shell} /> },
+  ]
+  return <SplitView controller={props.shell.split} style={styles.split} panes={panes} />
+}
+
 /** The reaction picker and the confirmation alert, once their chunk is there (both closed until asked). */
 function MessageLayers(props: { services: AppServices; shell: ShellModel }) {
-  const chunk = useSignal(props.services.views.layers.value)
-  const layers = useSignal(props.shell.messageActions.layers)
-  if (!chunk || !layers) return null
   return (
-    <chunk.MessageActionLayers
-      actions={props.shell.messageActions}
-      layers={layers}
-      emoji={props.shell.emoji}
-      chats={props.shell.forwardChats}
-    />
+    <Show when={props.services.views.layers.value.get()} keyed>
+      {(chunk) => (
+        <Show when={props.shell.messageActions.layers.get()} keyed>
+          {(layers) => (
+            <chunk.MessageActionLayers
+              actions={props.shell.messageActions}
+              layers={layers}
+              emoji={props.shell.emoji}
+              chats={props.shell.forwardChats}
+            />
+          )}
+        </Show>
+      )}
+    </Show>
   )
 }
 
-/** The media viewer while one is open (its chunk loaded on the first photo or video opened). */
+/** The media viewer while one is open (its chunk loaded on the first photo or video opened). Keyed: each open is its own model. */
 function MediaViewerLayer(props: { services: AppServices; shell: ShellModel }) {
-  const chunk = useSignal(props.services.views.mediaViewer.value)
-  const viewer = useSignal(props.shell.mediaViewer?.viewer ?? noViewer)
-  if (!chunk || !viewer) return null
-  return <chunk.MediaViewer model={viewer} />
+  return (
+    <Show when={props.services.views.mediaViewer.value.get()} keyed>
+      {(chunk) => (
+        <Show when={props.shell.mediaViewer?.viewer.get()} keyed>
+          {(viewer) => <chunk.MediaViewer model={viewer} />}
+        </Show>
+      )}
+    </Show>
+  )
 }
-
-const noViewer = { get: () => undefined, peek: () => undefined }
 
 /** The palette, once Quick Search's chunk is there (a closed `<dialog>`: nothing shows until it opens). */
 function QuickSearch(props: { services: AppServices; shell: ShellModel }) {
-  const chunk = useSignal(props.services.views.quickSearch.value)
-  const wiring = useSignal(props.shell.quickSearch)
-  if (!chunk || !wiring) return null
-  return <chunk.QuickSearchPalette quickSearch={wiring} />
+  return (
+    <Show when={props.services.views.quickSearch.value.get()} keyed>
+      {(chunk) => (
+        <Show when={props.shell.quickSearch.get()} keyed>
+          {(wiring) => <chunk.QuickSearchPalette quickSearch={wiring} />}
+        </Show>
+      )}
+    </Show>
+  )
 }
 
 function MainColumn(props: { services: AppServices; shell: ShellModel }) {
-  const surface = useSignal(props.shell.surface)
-  const core = useSignal(props.shell.session.coreResource)
-  if (surface.kind === "screen") {
-    return <StatusScreen services={props.services} screen={surface.screen} failure={core?.failure} />
+  const surface = () => props.shell.surface.get()
+  const screen = () => {
+    const current = surface()
+    return current.kind === "screen" ? current.screen : undefined
+  }
+  const banner = () => {
+    const current = surface()
+    return current.kind === "banner" ? current.banner : undefined
   }
   return (
-    <main {...stylex.props(styles.main)}>
-      {surface.kind === "banner" && <StatusBanner banner={surface.banner} />}
-      <NotificationPromptBanner services={props.services} />
-      <div {...stylex.props(styles.panes)}>
-        <PaneArea services={props.services} shell={props.shell} />
-      </div>
-    </main>
+    <Show
+      when={screen()}
+      fallback={
+        <main {...stylex.attrs(styles.main)}>
+          <Show when={banner()}>{(kind) => <StatusBanner banner={kind()} />}</Show>
+          <NotificationPromptBanner services={props.services} />
+          <div {...stylex.attrs(styles.panes)}>
+            <PaneArea services={props.services} shell={props.shell} />
+          </div>
+        </main>
+      }
+    >
+      {(kind) => (
+        <StatusScreen
+          services={props.services}
+          screen={kind()}
+          failure={props.shell.session.coreResource.get()?.failure}
+        />
+      )}
+    </Show>
   )
 }
 

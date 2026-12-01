@@ -7,9 +7,10 @@
  *   lab-theme.html?appearance=dark&theme=pink&textSize=16
  */
 
+import "@inline/reactive/solid"
 import * as stylex from "@stylexjs/stylex"
-import { type ReactNode, StrictMode } from "react"
-import { createRoot } from "react-dom/client"
+import { render, type JSX } from "@solidjs/web"
+import { For } from "solid-js"
 import { THEME_IDS, THEME_TITLES, type ThemeId, type Variant, contrastRows, type ContrastRow } from "@inline/ui/theme"
 import {
   AppearanceSwitch,
@@ -21,7 +22,7 @@ import {
   TextSizeStepper,
   ThemeScope,
   ThemeSwatchGrid,
-} from "@inline/ui/react"
+} from "@inline/ui/solid"
 import { startDocumentAppearance } from "@inline/ui/theme/stylex"
 import { chatText } from "@inline/ui/tokens/chat-text.stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -37,27 +38,28 @@ if (import.meta.env.DEV) {
   void import("virtual:stylex:runtime")
 }
 
-// First thing: apply the stored appearance to <html> in this task, before React renders.
+// First thing: apply the stored appearance to <html> in this task, before Solid renders.
 const appearance = startDocumentAppearance()
 applyQuery(appearance)
 
 const rows = contrastRows()
+const VARIANTS = ["light", "dark"] as const
 
 function Lab() {
   return (
-    <div {...stylex.props(styles.page)}>
-      <header {...stylex.props(styles.header)}>
-        <h1 {...stylex.props(styles.title)}>Theme lab</h1>
-        <p {...stylex.props(styles.note)}>
+    <div {...stylex.attrs(styles.page)}>
+      <header {...stylex.attrs(styles.header)}>
+        <h1 {...stylex.attrs(styles.title)}>Theme lab</h1>
+        <p {...stylex.attrs(styles.note)}>
           Controls apply to this document and persist; reload to check there is no flash of the wrong appearance.
         </p>
       </header>
-      <main {...stylex.props(styles.main)}>
-        <section aria-labelledby="controls-title" {...stylex.props(styles.section)}>
-          <h2 id="controls-title" {...stylex.props(styles.sectionTitle)}>
+      <main {...stylex.attrs(styles.main)}>
+        <section aria-labelledby="controls-title" {...stylex.attrs(styles.section)}>
+          <h2 id="controls-title" {...stylex.attrs(styles.sectionTitle)}>
             Appearance settings
           </h2>
-          <div {...stylex.props(styles.controls)}>
+          <div {...stylex.attrs(styles.controls)}>
             <Row label="Appearance">
               <AppearanceSwitch controller={appearance} />
             </Row>
@@ -77,19 +79,19 @@ function Lab() {
           <ThemeSwatchGrid controller={appearance} />
         </section>
 
-        <section aria-labelledby="themes-title" {...stylex.props(styles.section)}>
-          <h2 id="themes-title" {...stylex.props(styles.sectionTitle)}>
+        <section aria-labelledby="themes-title" {...stylex.attrs(styles.section)}>
+          <h2 id="themes-title" {...stylex.attrs(styles.sectionTitle)}>
             Every theme, light and dark
           </h2>
-          <div {...stylex.props(styles.grid)}>
-            {THEME_IDS.map((theme) =>
-              (["light", "dark"] as const).map((variant) => <Specimen key={`${theme}-${variant}`} theme={theme} variant={variant} />),
-            )}
+          <div {...stylex.attrs(styles.grid)}>
+            <For each={THEME_IDS}>
+              {(theme) => <For each={VARIANTS}>{(variant) => <Specimen theme={theme} variant={variant} />}</For>}
+            </For>
           </div>
         </section>
 
-        <section aria-labelledby="contrast-title" {...stylex.props(styles.section)}>
-          <h2 id="contrast-title" {...stylex.props(styles.sectionTitle)}>
+        <section aria-labelledby="contrast-title" {...stylex.attrs(styles.section)}>
+          <h2 id="contrast-title" {...stylex.attrs(styles.sectionTitle)}>
             Contrast (WCAG 2, AA)
           </h2>
           <ContrastTable rows={rows} />
@@ -99,10 +101,10 @@ function Lab() {
   )
 }
 
-function Row(props: { label: string; children: ReactNode }) {
+function Row(props: { label: string; children: JSX.Element }) {
   return (
-    <div {...stylex.props(styles.row)}>
-      <span {...stylex.props(styles.rowLabel)}>{props.label}</span>
+    <div {...stylex.attrs(styles.row)}>
+      <span {...stylex.attrs(styles.rowLabel)}>{props.label}</span>
       {props.children}
     </div>
   )
@@ -111,58 +113,58 @@ function Row(props: { label: string; children: ReactNode }) {
 /** One theme in one appearance: window, sidebar, message run, controls, a menu, a field, focus rings. */
 function Specimen(props: { theme: ThemeId; variant: Variant }) {
   return (
-    <figure {...stylex.props(styles.figure)}>
-      <figcaption {...stylex.props(styles.caption)}>
+    <figure {...stylex.attrs(styles.figure)}>
+      <figcaption {...stylex.attrs(styles.caption)}>
         {THEME_TITLES[props.theme]}, {props.variant}
       </figcaption>
       <ThemeScope theme={props.theme} appearance={props.variant} style={styles.window}>
-        <div {...stylex.props(styles.sidebar)}>
-          <div {...stylex.props(styles.sidebarRow, styles.sidebarRowSelected)}>
-            <span {...stylex.props(styles.sidebarIcon, styles.sidebarIconSelected)} />
+        <div {...stylex.attrs(styles.sidebar)}>
+          <div {...stylex.attrs(styles.sidebarRow, styles.sidebarRowSelected)}>
+            <span {...stylex.attrs(styles.sidebarIcon, styles.sidebarIconSelected)} />
             General
           </div>
-          <div {...stylex.props(styles.sidebarRow)}>
-            <span {...stylex.props(styles.sidebarIcon)} />
+          <div {...stylex.attrs(styles.sidebarRow)}>
+            <span {...stylex.attrs(styles.sidebarIcon)} />
             Design
           </div>
-          <div {...stylex.props(styles.sidebarRow)}>
-            <span {...stylex.props(styles.sidebarIcon)} />
+          <div {...stylex.attrs(styles.sidebarRow)}>
+            <span {...stylex.attrs(styles.sidebarIcon)} />
             Mo
           </div>
-          <div {...stylex.props(styles.sidebarFolder)}>Folder</div>
+          <div {...stylex.attrs(styles.sidebarFolder)}>Folder</div>
         </div>
-        <div {...stylex.props(styles.content)}>
-          <div {...stylex.props(styles.toolbar)}>
-            <span {...stylex.props(styles.toolbarTitle)}>General</span>
-            <span {...stylex.props(styles.secondary)}>3 members</span>
+        <div {...stylex.attrs(styles.content)}>
+          <div {...stylex.attrs(styles.toolbar)}>
+            <span {...stylex.attrs(styles.toolbarTitle)}>General</span>
+            <span {...stylex.attrs(styles.secondary)}>3 members</span>
           </div>
-          <div {...stylex.props(styles.messages)}>
-            <div {...stylex.props(styles.bubble, styles.otherBubble)}>
+          <div {...stylex.attrs(styles.messages)}>
+            <div {...stylex.attrs(styles.bubble, styles.otherBubble)}>
               Shipping the theme lab today, see{" "}
-              <span {...stylex.props(styles.bubbleLink)}>inline.chat/docs</span>
+              <span {...stylex.attrs(styles.bubbleLink)}>inline.chat/docs</span>
             </div>
-            <div {...stylex.props(styles.bubble, styles.otherBubble)}>Light and dark both?</div>
-            <div {...stylex.props(styles.bubble, styles.ownBubble)}>Yes, and every Mac theme.</div>
-            <div {...stylex.props(styles.emoji)} aria-label="emoji-only message">
+            <div {...stylex.attrs(styles.bubble, styles.otherBubble)}>Light and dark both?</div>
+            <div {...stylex.attrs(styles.bubble, styles.ownBubble)}>Yes, and every Mac theme.</div>
+            <div {...stylex.attrs(styles.emoji)} aria-label="emoji-only message">
               🎉
             </div>
           </div>
-          <div {...stylex.props(styles.controlsRow)}>
+          <div {...stylex.attrs(styles.controlsRow)}>
             <Button variant="primary" size="small">
               Send
             </Button>
             <Button size="small">Cancel</Button>
-            <span {...stylex.props(styles.focusSample)}>Focus ring</span>
+            <span {...stylex.attrs(styles.focusSample)}>Focus ring</span>
           </div>
-          <div {...stylex.props(styles.controlsRow)}>
+          <div {...stylex.attrs(styles.controlsRow)}>
             <TextField label="Message" hideLabel placeholder="Message" size="small" />
           </div>
-          <div role="presentation" {...stylex.props(styles.menu)}>
-            <div {...stylex.props(styles.menuItem)}>Reply</div>
-            <div {...stylex.props(styles.menuItem, styles.menuItemSelected)}>Copy Text</div>
-            <div {...stylex.props(styles.menuItem, styles.destructive)}>Delete</div>
+          <div role="presentation" {...stylex.attrs(styles.menu)}>
+            <div {...stylex.attrs(styles.menuItem)}>Reply</div>
+            <div {...stylex.attrs(styles.menuItem, styles.menuItemSelected)}>Copy Text</div>
+            <div {...stylex.attrs(styles.menuItem, styles.destructive)}>Delete</div>
           </div>
-          <div {...stylex.props(styles.replyPane)}>Reply thread pane</div>
+          <div {...stylex.attrs(styles.replyPane)}>Reply thread pane</div>
         </div>
       </ThemeScope>
     </figure>
@@ -171,33 +173,35 @@ function Specimen(props: { theme: ThemeId; variant: Variant }) {
 
 function ContrastTable(props: { rows: readonly ContrastRow[] }) {
   return (
-    <div {...stylex.props(styles.tableWrap)}>
-      <table {...stylex.props(styles.table)}>
+    <div {...stylex.attrs(styles.tableWrap)}>
+      <table {...stylex.attrs(styles.table)}>
         <thead>
           <tr>
-            <th {...stylex.props(styles.th)}>Theme</th>
-            <th {...stylex.props(styles.th)}>Pair</th>
-            <th {...stylex.props(styles.th)}>Colors</th>
-            <th {...stylex.props(styles.th)}>Ratio</th>
-            <th {...stylex.props(styles.th)}>Minimum</th>
-            <th {...stylex.props(styles.th)}>Result</th>
+            <th {...stylex.attrs(styles.th)}>Theme</th>
+            <th {...stylex.attrs(styles.th)}>Pair</th>
+            <th {...stylex.attrs(styles.th)}>Colors</th>
+            <th {...stylex.attrs(styles.th)}>Ratio</th>
+            <th {...stylex.attrs(styles.th)}>Minimum</th>
+            <th {...stylex.attrs(styles.th)}>Result</th>
           </tr>
         </thead>
         <tbody>
-          {props.rows.map((row) => (
-            <tr key={`${row.theme}-${row.variant}-${row.pair.id}`}>
-              <td {...stylex.props(styles.td)}>
-                {THEME_TITLES[row.theme]} {row.variant}
-              </td>
-              <td {...stylex.props(styles.td)}>{row.pair.title}</td>
-              <td {...stylex.props(styles.td, styles.mono)}>
-                {row.foreground} on {row.background}
-              </td>
-              <td {...stylex.props(styles.td, styles.mono)}>{row.ratio.toFixed(2)}</td>
-              <td {...stylex.props(styles.td, styles.mono)}>{row.pair.minimum}</td>
-              <td {...stylex.props(styles.td, row.passes ? styles.pass : styles.fail)}>{row.passes ? "Pass" : "Fail"}</td>
-            </tr>
-          ))}
+          <For each={props.rows}>
+            {(row) => (
+              <tr>
+                <td {...stylex.attrs(styles.td)}>
+                  {THEME_TITLES[row.theme]} {row.variant}
+                </td>
+                <td {...stylex.attrs(styles.td)}>{row.pair.title}</td>
+                <td {...stylex.attrs(styles.td, styles.mono)}>
+                  {row.foreground} on {row.background}
+                </td>
+                <td {...stylex.attrs(styles.td, styles.mono)}>{row.ratio.toFixed(2)}</td>
+                <td {...stylex.attrs(styles.td, styles.mono)}>{row.pair.minimum}</td>
+                <td {...stylex.attrs(styles.td, row.passes ? styles.pass : styles.fail)}>{row.passes ? "Pass" : "Fail"}</td>
+              </tr>
+            )}
+          </For>
         </tbody>
       </table>
     </div>
@@ -416,8 +420,4 @@ const styles = stylex.create({
 const root = document.getElementById("root")
 if (!root) throw new Error("Missing #root")
 
-createRoot(root).render(
-  <StrictMode>
-    <Lab />
-  </StrictMode>,
-)
+render(() => <Lab />, root)

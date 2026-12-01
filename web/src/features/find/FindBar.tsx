@@ -10,14 +10,14 @@
  * timeline's insets, so opening and closing it move nothing in the chat.
  *
  * Render it inside the chat pane's message area; it renders nothing while
- * the model is closed. Rows are memoized and read only whether they are
- * current, so moving through matches renders two rows.
+ * the model is closed. Rows read only whether they are current, so moving
+ * through matches updates two rows.
  */
 
 import type { MessageID } from "@inline/ids"
-import { useElement, useModel, useSignal } from "@inline/reactive/react"
-import { countRender } from "@inline/reactive/react/testing"
-import { Avatar, Button, IconButton, Progress } from "@inline/ui/react"
+import { attach, createModel } from "@inline/reactive/solid"
+import { countRender } from "@inline/reactive/solid/testing"
+import { Avatar, Button, IconButton, Progress, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { layer } from "@inline/ui/tokens/layer.stylex"
@@ -28,7 +28,8 @@ import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { Platform } from "@inline/view"
 import * as stylex from "@stylexjs/stylex"
-import { memo, type ReactNode } from "react"
+import type { JSX } from "@solidjs/web"
+import { createMemo, For, Match, Show, Switch } from "solid-js"
 import { findShortcuts } from "./commands"
 import { FindBarController, type FindBarControllerOptions } from "./find-bar-controller"
 import type { FindHit, FindInChatModel } from "./find-model"
@@ -47,30 +48,46 @@ export type FindBarProps = {
 
 export function FindBar(props: FindBarProps) {
   countRender("find:bar")
-  const open = useSignal(props.model.isOpen)
-  if (!open) return null
-  return <OpenFindBar {...props} />
+  // Keyed on the model: the bar's controller is built for one model.
+  return (
+    <Show when={props.model.isOpen.get() ? props.model : undefined} keyed>
+      {(model) => <OpenFindBar {...props} model={model} />}
+    </Show>
+  )
 }
 
 function OpenFindBar(props: FindBarProps) {
-  const { model, platform } = props
-  const controller = useModel(
+  // Built once per open: `FindBar` keys this on the model; the other options are read once, as before.
+  const controller = createModel(
     () =>
       new FindBarController({
-        model,
-        platform,
+        model: props.model,
+        platform: props.platform,
         ...(props.sender ? { sender: props.sender } : {}),
         ...(props.now ? { now: props.now } : {}),
       }),
-    [model],
   )
-  const showsResults = useSignal(model.showsResults)
-  const state = useSignal(model.state)
+  const model = controller.model
   return (
-    <div {...stylex.props(styles.overlay)} data-find-bar="">
-      <div role="search" aria-label="Find in chat" onKeyDown={(event) => controller.barKeyDown(event)} {...stylex.props(styles.bar)}>
+    <div {...stylex.attrs(styles.overlay)} data-find-bar="">
+      <div
+        role="search"
+        aria-label="Find in chat"
+        onKeyDown={(event) =>
+          // The controller reads composition through `nativeEvent` (its React-era shape); a Solid event is the native one.
+          controller.barKeyDown({
+            key: event.key,
+            defaultPrevented: event.defaultPrevented,
+            nativeEvent: event,
+            preventDefault: () => event.preventDefault(),
+          })
+        }
+        {...stylex.attrs(styles.bar)}
+      >
         <Field controller={controller} placeholder={props.placeholder ?? "Search in Chat"} />
-        {showsResults && state !== "idle" ? <Panel controller={controller} /> : null}
+        <Show when={model.showsResults.get() && model.state.get() !== "idle"}>
+          <Panel controller={controller} />
+        </Show>
       </div>
     </div>
   )
@@ -81,61 +98,57 @@ function OpenFindBar(props: FindBarProps) {
 
 function Field(props: { controller: FindBarController; placeholder: string }) {
   countRender("find:field")
-  const { controller } = props
-  const model = controller.model
-  const inputRef = useElement(controller.input)
-  const state = useSignal(model.state)
-  const counter = useSignal(model.counterText)
-  const canGoOlder = useSignal(model.canGoOlder)
-  const canGoNewer = useSignal(model.canGoNewer)
-  const showsResults = useSignal(model.showsResults)
-  const query = useSignal(model.query)
-  const nextHint = shortcutHint(findShortcuts.findNext, controller.platform)
-  const previousHint = shortcutHint(findShortcuts.findPrevious, controller.platform)
+  const model = () => props.controller.model
+  const showsResults = () => model().showsResults.get()
+  const nextHint = () => shortcutHint(findShortcuts.findNext, props.controller.platform)
+  const previousHint = () => shortcutHint(findShortcuts.findPrevious, props.controller.platform)
   return (
-    <div {...stylex.props(styles.field)}>
+    <div {...stylex.attrs(styles.field)}>
       <SearchGlyph />
+      {/* Not controlled: the controller's `input` part listens to input events and owns the value. */}
       <input
-        ref={inputRef}
+        ref={attach(props.controller.input)}
         type="text"
         dir="auto"
         aria-label="Search in chat"
         placeholder={props.placeholder}
-        enterKeyHint="search"
-        {...stylex.props(styles.input)}
+        enterkeyhint="search"
+        {...stylex.attrs(styles.input)}
       />
-      {state === "searching" ? <Progress variant="spinner" label="Searching" /> : null}
-      <span role="status" aria-live="polite" {...stylex.props(styles.counter)}>
-        {counter ?? ""}
+      <Show when={model().state.get() === "searching"}>
+        <Progress variant="spinner" label="Searching" />
+      </Show>
+      <span role="status" aria-live="polite" {...stylex.attrs(styles.counter)}>
+        {model().counterText.get() ?? ""}
       </span>
-      <span {...stylex.props(styles.buttons)}>
+      <span {...stylex.attrs(styles.buttons)}>
         <IconButton
           size="small"
-          label={nextHint ? `Next Match (${nextHint})` : "Next Match"}
-          aria-keyshortcuts={ariaShortcut(findShortcuts.findNext, controller.platform)}
+          label={nextHint() ? `Next Match (${nextHint()})` : "Next Match"}
+          aria-keyshortcuts={ariaShortcut(findShortcuts.findNext, props.controller.platform)}
           icon={<ChevronUpGlyph />}
-          disabled={!canGoOlder}
+          disabled={!model().canGoOlder.get()}
           onPointerDown={keepFocus}
-          onClick={() => model.next()}
+          onClick={() => model().next()}
         />
         <IconButton
           size="small"
-          label={previousHint ? `Previous Match (${previousHint})` : "Previous Match"}
-          aria-keyshortcuts={ariaShortcut(findShortcuts.findPrevious, controller.platform)}
+          label={previousHint() ? `Previous Match (${previousHint()})` : "Previous Match"}
+          aria-keyshortcuts={ariaShortcut(findShortcuts.findPrevious, props.controller.platform)}
           icon={<ChevronDownGlyph />}
-          disabled={!canGoNewer}
+          disabled={!model().canGoNewer.get()}
           onPointerDown={keepFocus}
-          onClick={() => model.previous()}
+          onClick={() => model().previous()}
         />
         <IconButton
           size="small"
-          label={showsResults ? "Show in Chat" : "Show as List"}
-          icon={showsResults ? <BubbleGlyph /> : <ListGlyph />}
-          disabled={query.length === 0}
+          label={showsResults() ? "Show in Chat" : "Show as List"}
+          icon={showsResults() ? <BubbleGlyph /> : <ListGlyph />}
+          disabled={model().query.get().length === 0}
           onPointerDown={keepFocus}
-          onClick={() => model.toggleResults()}
+          onClick={() => model().toggleResults()}
         />
-        <IconButton size="small" label="Close Search (Esc)" icon={<CloseGlyph />} onClick={() => model.close()} />
+        <IconButton size="small" label="Close Search (Esc)" icon={<CloseGlyph />} onClick={() => model().close()} />
       </span>
     </div>
   )
@@ -151,153 +164,135 @@ const keepFocus = (event: { preventDefault(): void; button: number }) => {
 
 function Panel(props: { controller: FindBarController }) {
   countRender("find:panel")
-  const { controller } = props
-  const model = controller.model
-  const hits = useSignal(model.hits)
-  const state = useSignal(model.state)
-  const stale = useSignal(model.stale)
-  const loadingMore = useSignal(model.loadingMore)
-  const pagingFailed = useSignal(model.pagingFailed)
-  const indexComplete = useSignal(model.indexComplete)
-  if (hits.length === 0) {
-    return (
-      <div {...stylex.props(styles.panel, styles.panelEmpty)}>
-        <EmptyState state={state} onRetry={() => model.retry()} />
-      </div>
-    )
-  }
-  const footer = loadingMore || pagingFailed || !indexComplete
+  const model = () => props.controller.model
+  const hits = () => model().hits.get()
+  const footer = () => model().loadingMore.get() || model().pagingFailed.get() || !model().indexComplete.get()
   return (
-    <div {...stylex.props(styles.panel)}>
-      <Rows controller={controller} hits={hits} stale={stale} height={listHeight(hits.length, footer)} />
-      {footer ? (
-        <div {...stylex.props(styles.footer)}>
-          {loadingMore ? (
-            <>
-              <Progress variant="spinner" label="Searching older messages" />
-              <span>Searching older messages…</span>
-            </>
-          ) : pagingFailed ? (
-            <>
-              <span>Couldn’t load older matches.</span>
-              <Button size="small" variant="plain" onPointerDown={keepFocus} onClick={() => model.retry()}>
-                Retry
-              </Button>
-            </>
-          ) : (
-            <span>Still indexing messages on this device; older matches may be missing.</span>
-          )}
+    <Show
+      when={hits().length > 0}
+      fallback={
+        <div {...stylex.attrs(styles.panel, styles.panelEmpty)}>
+          <EmptyState state={model().state.get()} onRetry={() => model().retry()} />
         </div>
-      ) : null}
-    </div>
+      }
+    >
+      <div {...stylex.attrs(styles.panel)}>
+        <Rows controller={props.controller} hits={hits()} stale={model().stale.get()} height={listHeight(hits().length, footer())} />
+        <Show when={footer()}>
+          <div {...stylex.attrs(styles.footer)}>
+            <Switch fallback={<span>Still indexing messages on this device; older matches may be missing.</span>}>
+              <Match when={model().loadingMore.get()}>
+                <Progress variant="spinner" label="Searching older messages" />
+                <span>Searching older messages…</span>
+              </Match>
+              <Match when={model().pagingFailed.get()}>
+                <span>Couldn’t load older matches.</span>
+                <Button size="small" variant="plain" onPointerDown={keepFocus} onClick={() => model().retry()}>
+                  Retry
+                </Button>
+              </Match>
+            </Switch>
+          </div>
+        </Show>
+      </div>
+    </Show>
   )
 }
 
 function EmptyState(props: { state: string; onRetry: () => void }) {
-  switch (props.state) {
-    case "searching":
-      return <Progress variant="spinner" label="Searching" />
-    case "error":
-      return (
-        <>
-          <span>Couldn’t search messages.</span>
-          <Button size="small" variant="plain" onPointerDown={keepFocus} onClick={props.onRetry}>
-            Retry
-          </Button>
-        </>
-      )
-    case "indexIncomplete":
-      return <span>No messages found yet. Still indexing messages on this device…</span>
-    default:
-      return <span>No messages found</span>
-  }
+  return (
+    <Switch fallback={<span>No messages found</span>}>
+      <Match when={props.state === "searching"}>
+        <Progress variant="spinner" label="Searching" />
+      </Match>
+      <Match when={props.state === "error"}>
+        <span>Couldn’t search messages.</span>
+        <Button size="small" variant="plain" onPointerDown={keepFocus} onClick={() => props.onRetry()}>
+          Retry
+        </Button>
+      </Match>
+      <Match when={props.state === "indexIncomplete"}>
+        <span>No messages found yet. Still indexing messages on this device…</span>
+      </Match>
+    </Switch>
+  )
 }
 
-const Rows = memo(function Rows(props: { controller: FindBarController; hits: readonly FindHit[]; stale: boolean; height: number }) {
+function Rows(props: { controller: FindBarController; hits: readonly FindHit[]; stale: boolean; height: number }) {
   countRender("find:rows")
-  const { controller, hits } = props
-  const listRef = useElement(controller.list)
-  const range = useSignal(controller.window)
-  const hasOlder = useSignal(controller.model.hasOlder)
-  const rows: ReactNode[] = []
-  for (let index = range.start; index < range.end; index++) {
-    const hit = hits[index]
-    if (!hit) continue
-    rows.push(
-      <Row
-        key={hit.messageId}
-        controller={controller}
-        hit={hit}
-        index={index}
-        setSize={hasOlder ? -1 : hits.length}
-      />,
-    )
-  }
+  const range = () => props.controller.window.get()
+  const setSize = () => (props.controller.model.hasOlder.get() ? -1 : props.hits.length)
+  // The hits in the window, with their places in the whole list.
+  const visible = createMemo(() => {
+    const { start, end } = range()
+    const rows: { readonly hit: FindHit; readonly index: number }[] = []
+    for (let index = start; index < end; index++) {
+      const hit = props.hits[index]
+      if (hit) rows.push({ hit, index })
+    }
+    return rows
+  })
   return (
-    <div ref={listRef} {...stylex.props(styles.list, dynamic.listHeight(props.height), props.stale && styles.stale)}>
-      <div aria-hidden="true" {...stylex.props(dynamic.spacer(range.before))} />
-      {rows}
-      <div aria-hidden="true" {...stylex.props(dynamic.spacer(range.after))} />
+    <div ref={attach(props.controller.list)} {...sx(styles.list, dynamic.listHeight(props.height), props.stale && styles.stale)}>
+      <div aria-hidden="true" {...sx(dynamic.spacer(range().before))} />
+      <For each={visible()} keyed={(entry) => entry.hit.messageId}>
+        {(entry) => <Row controller={props.controller} hit={entry().hit} index={entry().index} setSize={setSize()} />}
+      </For>
+      <div aria-hidden="true" {...sx(dynamic.spacer(range().after))} />
     </div>
   )
-})
+}
 
-const Row = memo(function Row(props: { controller: FindBarController; hit: FindHit; index: number; setSize: number }) {
+function Row(props: { controller: FindBarController; hit: FindHit; index: number; setSize: number }) {
   countRender("find:row")
-  const { controller, hit } = props
-  const active = useSignal(controller.isActive(hit.messageId as MessageID))
-  const presentation = controller.present(hit)
+  const active = () => props.controller.isActive(props.hit.messageId as MessageID).get()
+  // Cached per hit object by the controller.
+  const presentation = () => props.controller.present(props.hit)
   return (
     <div
-      id={controller.optionId(hit.messageId)}
+      id={props.controller.optionId(props.hit.messageId)}
       role="option"
-      aria-selected={active}
+      aria-selected={active() ? "true" : "false"}
       aria-posinset={props.index + 1}
       aria-setsize={props.setSize}
-      onPointerDown={(event) => controller.rowPointerDown(event)}
-      onClick={() => controller.rowClick(hit)}
-      {...stylex.props(styles.row, active && styles.rowActive)}
+      onPointerDown={(event) => props.controller.rowPointerDown(event)}
+      onClick={() => props.controller.rowClick(props.hit)}
+      {...sx(styles.row, active() && styles.rowActive)}
     >
-      <span aria-hidden="true" {...stylex.props(styles.avatar)}>
-        <Avatar
-          name={presentation.sender.name}
-          {...(presentation.sender.seed !== undefined ? { seed: presentation.sender.seed } : {})}
-          {...(presentation.sender.photoUrl !== undefined ? { src: presentation.sender.photoUrl } : {})}
-        />
+      <span aria-hidden="true" {...stylex.attrs(styles.avatar)}>
+        <Avatar name={presentation().sender.name} seed={presentation().sender.seed} src={presentation().sender.photoUrl} />
       </span>
-      <span {...stylex.props(styles.rowText)}>
-        <span {...stylex.props(styles.rowHeader)}>
-          <span dir="auto" {...stylex.props(styles.sender)}>
-            {presentation.sender.name}
+      <span {...stylex.attrs(styles.rowText)}>
+        <span {...stylex.attrs(styles.rowHeader)}>
+          <span dir="auto" {...stylex.attrs(styles.sender)}>
+            {presentation().sender.name}
           </span>
-          <span {...stylex.props(styles.date)}>{presentation.date}</span>
+          <span {...stylex.attrs(styles.date)}>{presentation().date}</span>
         </span>
-        <span dir="auto" {...stylex.props(styles.snippet)}>
-          {presentation.snippet.map((run, index) =>
-            run.highlighted ? (
-              <mark key={index} {...stylex.props(styles.mark)}>
-                {run.text}
-              </mark>
-            ) : (
-              <span key={index}>{run.text}</span>
-            ),
-          )}
+        <span dir="auto" {...stylex.attrs(styles.snippet)}>
+          <For each={presentation().snippet} keyed={false}>
+            {(run) => (
+              <Show when={run().highlighted} fallback={<span>{run().text}</span>}>
+                <mark {...stylex.attrs(styles.mark)}>{run().text}</mark>
+              </Show>
+            )}
+          </For>
         </span>
       </span>
     </div>
   )
-})
+}
 
 // ---------------------------------------------------------------------------
 // Glyphs (SF Symbols' magnifyingglass, chevron.up, chevron.down, list.bullet, bubble.left, xmark)
 
-const Glyph = (props: { children: ReactNode }) => (
-  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+const Glyph = (props: { children: JSX.Element }) => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width={1.6} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     {props.children}
   </svg>
 )
 const SearchGlyph = () => (
-  <span {...stylex.props(styles.searchGlyph)}>
+  <span {...stylex.attrs(styles.searchGlyph)}>
     <Glyph>
       <circle cx="7" cy="7" r="4.25" />
       <path d="M10.2 10.2L13.5 13.5" />

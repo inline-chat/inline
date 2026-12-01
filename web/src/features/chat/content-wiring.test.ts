@@ -598,7 +598,7 @@ describe("message content on the frame its row is on", () => {
   it("the content environment exists in the same task the chunk arrives, with no other event", () => {
     const s = setup()
     const seen: (string | undefined)[] = []
-    // What a slot's `useSignal(content.env)` subscribes to.
+    // What a slot's `content.env.get()` subscribes to.
     const stop = effect(() => void seen.push(s.content.env.get() ? "env" : undefined))
     expect(seen).toEqual([undefined])
     s.arrive()

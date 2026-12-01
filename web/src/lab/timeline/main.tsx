@@ -11,18 +11,18 @@
  * `__timelineLab.trace`.
  */
 
-import { useElement, useSignal } from "@inline/reactive/react"
-import { countRender, createRenderCounter } from "@inline/reactive/react/testing"
+import { attach } from "@inline/reactive/solid"
+import { countRender, createRenderCounter } from "@inline/reactive/solid/testing"
 import type { DaySeparatorItem, MessageItem, TimelineItem } from "@inline/timeline"
-import { Button } from "@inline/ui/react"
+import { Button, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { render, type JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { memo, useState, type ReactNode } from "react"
-import { createRoot } from "react-dom/client"
-import { TimelineView } from "../../features/timeline"
+import { createSignal, For, Match, Show, Switch } from "solid-js"
+import { type RenderTimelineItem, TimelineView } from "../../features/timeline"
 import { createTimelineLab, DEFAULT_SEED, type TimelineLab } from "./lab"
 import { createOperations, REPETITIONS, type TimelineLabControl } from "./operations"
 import { DRIFT_BUDGET_PX, resultsAsText } from "./results"
@@ -47,7 +47,8 @@ const initialDir: Dir = params.get("dir") === "rtl" ? "rtl" : "ltr"
 applyTheme(initialTheme)
 applyDir(initialDir)
 
-// No StrictMode: render counts are part of what the lab measures, and StrictMode renders twice.
+// Render counts are part of what the lab measures: in Solid they count
+// component creations (a component runs once; updates re-run bindings only).
 const counter = createRenderCounter()
 const lab = createTimelineLab({ seed, counter, trace: params.get("trace") === "1" })
 const control = createOperations(lab)
@@ -60,79 +61,96 @@ const SENDERS: Record<string, string> = { "1": "You", "2": "Ada", "3": "Grace", 
 const timeFormat = new Intl.DateTimeFormat("en", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" })
 const dayFormat = new Intl.DateTimeFormat("en", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" })
 
-const LabMessage = memo(function LabMessage(props: { item: MessageItem }) {
+function LabMessage(props: { item: MessageItem }) {
   countRender("lab:row")
-  const { row } = props.item
-  const extras = useSignal(lab.core.extras(row.id))
+  const row = () => props.item.row
+  const extras = () => lab.core.extras(props.item.row.id).get()
   return (
-    <div {...stylex.props(rowStyles.message, props.item.firstInGroup && rowStyles.groupStart)}>
-      {props.item.firstInGroup ? (
-        <div {...stylex.props(rowStyles.sender)}>
-          <span {...stylex.props(row.out ? rowStyles.nameOut : rowStyles.name)}>{SENDERS[row.fromId] ?? row.fromId}</span>
-          <span {...stylex.props(rowStyles.time)}>{timeFormat.format(row.date * 1000)}</span>
-          <span {...stylex.props(rowStyles.time)}>#{row.messageId}</span>
+    <div {...stylex.attrs(rowStyles.message, props.item.firstInGroup && rowStyles.groupStart)}>
+      <Show when={props.item.firstInGroup}>
+        <div {...stylex.attrs(rowStyles.sender)}>
+          <span {...sx(row().out ? rowStyles.nameOut : rowStyles.name)}>{SENDERS[row().fromId] ?? row().fromId}</span>
+          <span {...stylex.attrs(rowStyles.time)}>{timeFormat.format(row().date * 1000)}</span>
+          <span {...stylex.attrs(rowStyles.time)}>#{row().messageId}</span>
         </div>
-      ) : null}
-      <p dir="auto" {...stylex.props(rowStyles.text)}>
-        {row.text}
-        {extras.stream ? <span {...stylex.props(rowStyles.stream)}>{extras.stream}</span> : null}
+      </Show>
+      <p dir="auto" {...stylex.attrs(rowStyles.text)}>
+        {row().text}
+        <Show when={extras().stream}>
+          <span {...stylex.attrs(rowStyles.stream)}>{extras().stream}</span>
+        </Show>
       </p>
-      {extras.media ? (
-        <div
-          aria-label={extras.media.height > 0 ? "Media" : "Media loading"}
-          data-lab-media=""
-          {...stylex.props(rowStyles.media, extras.media.height > 0 && rowStyles.mediaShown, dynamic.blockSize(extras.media.height))}
-        />
-      ) : null}
-      {extras.extra > 0 ? <div {...stylex.props(rowStyles.extra, dynamic.blockSize(extras.extra))} /> : null}
+      <Show when={extras().media}>
+        {(media) => (
+          <div
+            aria-label={media().height > 0 ? "Media" : "Media loading"}
+            data-lab-media=""
+            {...sx(rowStyles.media, media().height > 0 && rowStyles.mediaShown, dynamic.blockSize(media().height))}
+          />
+        )}
+      </Show>
+      <Show when={extras().extra > 0}>
+        <div {...sx(rowStyles.extra, dynamic.blockSize(extras().extra))} />
+      </Show>
     </div>
   )
-})
+}
 
 function DayRow(props: { item: DaySeparatorItem }) {
   return (
-    <div {...stylex.props(rowStyles.day)}>
-      <span {...stylex.props(rowStyles.dayLabel)}>{dayFormat.format(props.item.date * 1000)}</span>
+    <div {...stylex.attrs(rowStyles.day)}>
+      <span {...stylex.attrs(rowStyles.dayLabel)}>{dayFormat.format(props.item.date * 1000)}</span>
     </div>
   )
 }
 
 function UnreadRow() {
   return (
-    <div role="separator" aria-label="Unread messages" {...stylex.props(rowStyles.unread)}>
-      <span {...stylex.props(rowStyles.unreadRule)} />
-      <span {...stylex.props(rowStyles.unreadLabel)}>Unread messages</span>
-      <span {...stylex.props(rowStyles.unreadRule)} />
+    <div role="separator" aria-label="Unread messages" {...stylex.attrs(rowStyles.unread)}>
+      <span {...stylex.attrs(rowStyles.unreadRule)} />
+      <span {...stylex.attrs(rowStyles.unreadLabel)}>Unread messages</span>
+      <span {...stylex.attrs(rowStyles.unreadRule)} />
     </div>
   )
 }
 
-/** Module level, so it is stable: changing it would render every row. */
-const renderItem = (item: TimelineItem) => {
-  if (item.kind === "message") return <LabMessage item={item} />
-  if (item.kind === "day") return <DayRow item={item} />
-  return <UnreadRow />
-}
+const messageItem = (item: TimelineItem) => (item.kind === "message" ? item : undefined)
+const dayItem = (item: TimelineItem) => (item.kind === "day" ? item : undefined)
+
+/**
+ * Module level, so it is stable: a new function would create every row
+ * again. Runs once per row; a new item for the key updates the row in place.
+ */
+const renderItem: RenderTimelineItem = (item) => (
+  <Switch>
+    <Match when={messageItem(item())}>{(message) => <LabMessage item={message()} />}</Match>
+    <Match when={dayItem(item())}>{(day) => <DayRow item={day()} />}</Match>
+    <Match when={item().kind === "unread"}>
+      <UnreadRow />
+    </Match>
+  </Switch>
+)
 
 // ---------------------------------------------------------------------------
 // Page
 
 function Frame(props: { lab: TimelineLab }) {
-  const ref = useElement(props.lab.frame)
-  const inset = useSignal(props.lab.composerInset)
+  const inset = () => props.lab.composerInset.get()
   return (
-    <div ref={ref} {...stylex.props(pageStyles.frame)}>
+    <div ref={attach(props.lab.frame)} {...stylex.attrs(pageStyles.frame)}>
       <TimelineView surface={props.lab.surface} renderItem={renderItem} label="Lab messages" />
-      {inset > 0 ? <div aria-hidden="true" {...stylex.props(pageStyles.composer, dynamic.blockSize(inset))} /> : null}
+      <Show when={inset() > 0}>
+        <div aria-hidden="true" {...sx(pageStyles.composer, dynamic.blockSize(inset()))} />
+      </Show>
     </div>
   )
 }
 
-function Group(props: { title: string; children: ReactNode }) {
+function Group(props: { title: string; children: JSX.Element }) {
   return (
-    <fieldset {...stylex.props(pageStyles.group)}>
-      <legend {...stylex.props(pageStyles.legend)}>{props.title}</legend>
-      <div {...stylex.props(pageStyles.buttons)}>{props.children}</div>
+    <fieldset {...stylex.attrs(pageStyles.group)}>
+      <legend {...stylex.attrs(pageStyles.legend)}>{props.title}</legend>
+      <div {...stylex.attrs(pageStyles.buttons)}>{props.children}</div>
     </fieldset>
   )
 }
@@ -148,7 +166,7 @@ function Act(props: { label: string; run: () => unknown }) {
 function Controls() {
   const c = control
   return (
-    <div {...stylex.props(pageStyles.controls)}>
+    <div {...stylex.attrs(pageStyles.controls)}>
       <Group title="Measure everything">
         <Button size="small" variant="primary" onClick={() => void c.runAll()}>
           Run all
@@ -203,105 +221,114 @@ function Controls() {
   )
 }
 
+const THEMES = ["system", "light", "dark"] as const
+const DIRS = ["ltr", "rtl"] as const
+
 function Appearance() {
-  const [theme, setTheme] = useState<Theme>(initialTheme)
-  const [dir, setDir] = useState<Dir>(initialDir)
+  const [theme, setTheme] = createSignal<Theme>(initialTheme)
+  const [dir, setDir] = createSignal<Dir>(initialDir)
   return (
     <Group title="Appearance">
-      {(["system", "light", "dark"] as const).map((value) => (
-        <Button
-          key={value}
-          size="small"
-          variant={theme === value ? "primary" : "secondary"}
-          onClick={() => {
-            setTheme(value)
-            applyTheme(value)
-          }}
-        >
-          {value}
-        </Button>
-      ))}
-      {(["ltr", "rtl"] as const).map((value) => (
-        <Button
-          key={value}
-          size="small"
-          variant={dir === value ? "primary" : "secondary"}
-          onClick={() => {
-            setDir(value)
-            applyDir(value)
-          }}
-        >
-          {value}
-        </Button>
-      ))}
+      <For each={THEMES}>
+        {(value) => (
+          <Button
+            size="small"
+            variant={theme() === value ? "primary" : "secondary"}
+            onClick={() => {
+              setTheme(value)
+              applyTheme(value)
+            }}
+          >
+            {value}
+          </Button>
+        )}
+      </For>
+      <For each={DIRS}>
+        {(value) => (
+          <Button
+            size="small"
+            variant={dir() === value ? "primary" : "secondary"}
+            onClick={() => {
+              setDir(value)
+              applyDir(value)
+            }}
+          >
+            {value}
+          </Button>
+        )}
+      </For>
     </Group>
   )
 }
 
 function Status() {
-  const status = useSignal(lab.status)
-  const mode = useSignal(lab.controller.mode)
-  const log = useSignal(lab.core.requestLog)
+  const status = () => lab.status.get()
   return (
-    <p role="status" {...stylex.props(pageStyles.status, status.state === "error" && pageStyles.fail)}>
-      {status.state}: {status.message} · mode {mode} · requests {log.slice(-4).join(", ") || "none"}
+    <p role="status" {...sx(pageStyles.status, status().state === "error" && pageStyles.fail)}>
+      {status().state}: {status().message} · mode {lab.controller.mode.get()} · requests{" "}
+      {lab.core.requestLog.get().slice(-4).join(", ") || "none"}
     </p>
   )
 }
 
+const HEADERS = ["Operation", "Metric", "Reps", "Max |drift| px", "Accumulated px", "List", "Rows", "Lab rows", "Mode", "Result"]
+
 function Results() {
-  const results = useSignal(lab.results)
-  if (results.length === 0) return <p {...stylex.props(pageStyles.muted)}>No results yet. Run all, or one operation.</p>
+  const results = () => lab.results.get()
   return (
-    <>
-      <div {...stylex.props(pageStyles.tableWrap)}>
-        <table data-timeline-lab-results="" {...stylex.props(pageStyles.table)}>
+    <Show
+      when={results().length > 0}
+      fallback={<p {...stylex.attrs(pageStyles.muted)}>No results yet. Run all, or one operation.</p>}
+    >
+      <div {...stylex.attrs(pageStyles.tableWrap)}>
+        <table data-timeline-lab-results="" {...stylex.attrs(pageStyles.table)}>
           <thead>
             <tr>
-              {["Operation", "Metric", "Reps", "Max |drift| px", "Accumulated px", "List", "Rows", "Lab rows", "Mode", "Result"].map((h) => (
-                <th key={h} {...stylex.props(pageStyles.cell, pageStyles.head)}>
-                  {h}
-                </th>
-              ))}
+              <For each={HEADERS}>{(h) => <th {...stylex.attrs(pageStyles.cell, pageStyles.head)}>{h}</th>}</For>
             </tr>
           </thead>
           <tbody>
-            {results.map((r, index) => (
-              <tr key={`${r.operation}-${index}`}>
-                <td {...stylex.props(pageStyles.cell)}>{r.operation}</td>
-                <td {...stylex.props(pageStyles.cell)}>{r.metric}</td>
-                <td {...stylex.props(pageStyles.cell, pageStyles.number)}>{r.repetitions}</td>
-                <td {...stylex.props(pageStyles.cell, pageStyles.number)}>{r.maxAbsDrift}</td>
-                <td {...stylex.props(pageStyles.cell, pageStyles.number)}>{r.accumulatedDrift}</td>
-                <td {...stylex.props(pageStyles.cell, pageStyles.number)}>{r.renders.list}</td>
-                <td {...stylex.props(pageStyles.cell, pageStyles.number)}>{r.renders.rows}</td>
-                <td {...stylex.props(pageStyles.cell, pageStyles.number)}>{r.renders.labRows}</td>
-                <td {...stylex.props(pageStyles.cell)}>
-                  {r.modeBefore} → {r.modeAfter}
-                </td>
-                <td {...stylex.props(pageStyles.cell, r.pass ? pageStyles.pass : pageStyles.fail)}>
-                  {r.pass ? "pass" : `fail: ${r.failures.join("; ")}`}
-                  {r.notes.length ? <div {...stylex.props(pageStyles.muted)}>{r.notes.join("; ")}</div> : null}
-                </td>
-              </tr>
-            ))}
+            {/* Results are appended, never edited: each object keeps its row. */}
+            <For each={results()}>
+              {(r) => (
+                <tr>
+                  <td {...stylex.attrs(pageStyles.cell)}>{r.operation}</td>
+                  <td {...stylex.attrs(pageStyles.cell)}>{r.metric}</td>
+                  <td {...stylex.attrs(pageStyles.cell, pageStyles.number)}>{r.repetitions}</td>
+                  <td {...stylex.attrs(pageStyles.cell, pageStyles.number)}>{r.maxAbsDrift}</td>
+                  <td {...stylex.attrs(pageStyles.cell, pageStyles.number)}>{r.accumulatedDrift}</td>
+                  <td {...stylex.attrs(pageStyles.cell, pageStyles.number)}>{r.renders.list}</td>
+                  <td {...stylex.attrs(pageStyles.cell, pageStyles.number)}>{r.renders.rows}</td>
+                  <td {...stylex.attrs(pageStyles.cell, pageStyles.number)}>{r.renders.labRows}</td>
+                  <td {...stylex.attrs(pageStyles.cell)}>
+                    {r.modeBefore} → {r.modeAfter}
+                  </td>
+                  <td {...stylex.attrs(pageStyles.cell, r.pass ? pageStyles.pass : pageStyles.fail)}>
+                    {r.pass ? "pass" : `fail: ${r.failures.join("; ")}`}
+                    <Show when={r.notes.length > 0}>
+                      <div {...stylex.attrs(pageStyles.muted)}>{r.notes.join("; ")}</div>
+                    </Show>
+                  </td>
+                </tr>
+              )}
+            </For>
           </tbody>
         </table>
       </div>
       <details>
         <summary>As text</summary>
-        <pre {...stylex.props(pageStyles.pre)}>{resultsAsText(results)}</pre>
+        <pre {...stylex.attrs(pageStyles.pre)}>{resultsAsText(results())}</pre>
       </details>
-    </>
+    </Show>
   )
 }
 
 function LabPage() {
   return (
-    <main {...stylex.props(pageStyles.page)}>
-      <section {...stylex.props(pageStyles.panel)}>
-        <h1 {...stylex.props(pageStyles.title)}>Timeline lab</h1>
-        <p {...stylex.props(pageStyles.muted)}>
+    <main {...stylex.attrs(pageStyles.page)}>
+      <section {...stylex.attrs(pageStyles.panel)}>
+        <h1 {...stylex.attrs(pageStyles.title)}>Timeline lab</h1>
+        <p {...stylex.attrs(pageStyles.muted)}>
           Seed {seed}, device pixel ratio {globalThis.devicePixelRatio}. Budget: under {DRIFT_BUDGET_PX} px after each operation and
           nothing accumulating. Keep this window in front while it runs: hidden windows get no animation frames.
         </p>
@@ -467,5 +494,5 @@ const pageStyles = stylex.create({
 // Start
 
 const container = document.getElementById("root")
-if (container) createRoot(container).render(<LabPage />)
+if (container) render(() => <LabPage />, container)
 if (params.get("run") === "all") void control.runAll()

@@ -10,11 +10,13 @@
  */
 
 import type { MessageState } from "@inline/core-protocol"
-import { useElement, useSignal } from "@inline/reactive/react"
+import { attach } from "@inline/reactive/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import * as stylex from "@stylexjs/stylex"
+import { sx } from "@inline/ui/solid"
+import { Show } from "solid-js"
 import { CancelIcon, RetryIcon } from "./icons"
 import type { UploadSource } from "./sources"
 import { ringFraction } from "./upload"
@@ -28,75 +30,79 @@ export function UploadOverlay(props: {
   /** What is uploading, for the controls' names ("photo", "file"). */
   noun: string
 }) {
-  const { upload } = props
-  const ref = useElement(upload.part)
-  const state = useSignal(upload.state)
-  const failed = props.state === "failed"
-  const size = props.variant === "media" ? 44 : 36
+  const failed = () => props.state === "failed"
+  const size = () => (props.variant === "media" ? 44 : 36)
   const stroke = 2.5
-  const r = (size - stroke) / 2 - 1
-  const circumference = 2 * Math.PI * r
-  const fraction = ringFraction(state)
+  const r = () => (size() - stroke) / 2 - 1
+  const circumference = () => 2 * Math.PI * r()
+  const control = () => [styles.control, props.variant === "media" ? styles.mediaControl : styles.fileControl]
   return (
-    <span ref={ref} {...stylex.props(props.variant === "media" ? styles.mediaLayer : styles.fileSlot)}>
-      {failed ? (
-        <button
-          type="button"
-          aria-label={`Resend ${props.noun}`}
-          title="Resend"
-          onClick={(event) => {
-            event.stopPropagation()
-            upload.resend()
-          }}
-          {...stylex.props(styles.control, props.variant === "media" ? styles.mediaControl : styles.fileControl)}
-        >
-          <RetryIcon />
-        </button>
-      ) : (
-        <button
-          type="button"
-          aria-label={`Cancel upload of ${props.noun}`}
-          title="Cancel Upload"
-          onClick={(event) => {
-            event.stopPropagation()
-            upload.cancel()
-          }}
-          {...stylex.props(styles.control, props.variant === "media" ? styles.mediaControl : styles.fileControl)}
-        >
-          <svg
-            width={size}
-            height={size}
-            viewBox={`0 0 ${size} ${size}`}
-            aria-hidden="true"
-            focusable="false"
-            {...stylex.props(styles.ring)}
-          >
-            <circle
-              cx={size / 2}
-              cy={size / 2}
-              r={r}
-              fill="none"
-              strokeWidth={stroke}
-              strokeLinecap="round"
-              strokeDasharray={circumference}
-              strokeDashoffset={circumference * (1 - fraction)}
-              {...stylex.props(styles.arc)}
-            />
-          </svg>
-          <CancelIcon size={14} />
-        </button>
-      )}
-      {!failed && (
-        <span
-          role="progressbar"
-          aria-label={`Uploading ${props.noun}`}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Math.round(fraction * 100)}
-          {...stylex.props(styles.hidden)}
-        />
-      )}
-    </span>
+    // Keyed on the upload: its part holds the progress while this element shows it.
+    <Show when={props.upload} keyed>
+      {(upload) => {
+        const fraction = () => ringFraction(upload.state.get())
+        return (
+          <span ref={attach(upload.part)} {...stylex.attrs(props.variant === "media" ? styles.mediaLayer : styles.fileSlot)}>
+            {failed() ? (
+              <button
+                type="button"
+                aria-label={`Resend ${props.noun}`}
+                title="Resend"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  upload.resend()
+                }}
+                {...sx(...control())}
+              >
+                <RetryIcon />
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label={`Cancel upload of ${props.noun}`}
+                title="Cancel Upload"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  upload.cancel()
+                }}
+                {...sx(...control())}
+              >
+                <svg
+                  width={size()}
+                  height={size()}
+                  viewBox={`0 0 ${size()} ${size()}`}
+                  aria-hidden="true"
+                  {...stylex.attrs(styles.ring)}
+                >
+                  <circle
+                    cx={size() / 2}
+                    cy={size() / 2}
+                    r={r()}
+                    fill="none"
+                    stroke-width={stroke}
+                    stroke-linecap="round"
+                    stroke-dasharray={String(circumference())}
+                    stroke-dashoffset={circumference() * (1 - fraction())}
+                    {...stylex.attrs(styles.arc)}
+                  />
+                </svg>
+                <CancelIcon size={14} />
+              </button>
+            )}
+            {!failed() && (
+              <span
+                role="progressbar"
+                aria-label={`Uploading ${props.noun}`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(fraction() * 100)}
+                {...stylex.attrs(styles.hidden)}
+              />
+            )}
+          </span>
+        )
+      }}
+    </Show>
   )
 }
 

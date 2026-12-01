@@ -6,14 +6,15 @@
  * (framework-free); nothing here holds state that matters.
  */
 
-import { useElement, useSignal } from "@inline/reactive/react"
-import { IconButton } from "@inline/ui/react"
+import { attach } from "@inline/reactive/solid"
+import { IconButton } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
-import { useRef } from "react"
+import { Dynamic } from "@solidjs/web"
+import { Show } from "solid-js"
 import type { ComposerAttachments } from "./attachments"
 import type { DropTarget } from "./drop-target"
 import { AttachIcon } from "./icons"
@@ -25,11 +26,12 @@ import { attachmentStripChunk } from "./strip-chunk"
  * file, `ComposerAttachments.add`), so the first frame carries none of it.
  */
 export function AttachmentStrip(props: { attachments: ComposerAttachments }) {
-  const items = useSignal(props.attachments.items)
-  const notice = useSignal(props.attachments.notice)
-  const chunk = useSignal(attachmentStripChunk.value)
-  if ((items.length === 0 && notice === null) || !chunk) return null
-  return <chunk.AttachmentStripView attachments={props.attachments} />
+  const shown = () => props.attachments.items.get().length > 0 || props.attachments.notice.get() !== null
+  return (
+    <Show when={shown() ? attachmentStripChunk.value.get() : undefined}>
+      {(chunk) => <Dynamic component={chunk().AttachmentStripView} attachments={props.attachments} />}
+    </Show>
+  )
 }
 
 /**
@@ -37,7 +39,7 @@ export function AttachmentStrip(props: { attachments: ComposerAttachments }) {
  * composer's row, the size of the send button.
  */
 export function AttachButton(props: { attachments: ComposerAttachments; disabled?: boolean }) {
-  const input = useRef<HTMLInputElement>(null)
+  let input: HTMLInputElement | undefined
   return (
     <>
       <IconButton
@@ -46,16 +48,17 @@ export function AttachButton(props: { attachments: ComposerAttachments; disabled
         disabled={props.disabled}
         // Keep the caret in the editor when pressed with a pointer.
         onMouseDown={(event) => event.preventDefault()}
-        onClick={() => input.current?.click()}
+        onClick={() => input?.click()}
         style={styles.attach}
       />
       <input
-        ref={input}
+        ref={(element) => (input = element)}
         type="file"
         multiple
         hidden
-        tabIndex={-1}
+        tabindex={-1}
         aria-hidden="true"
+        // A file choice is a commit: the native change event.
         onChange={(event) => {
           const files = Array.from(event.currentTarget.files ?? [])
           event.currentTarget.value = ""
@@ -72,22 +75,22 @@ export function AttachButton(props: { attachments: ComposerAttachments; disabled
  * positioned ancestor and lets every pointer event through.
  */
 export function DropOverlay(props: { target: DropTarget; label?: string }) {
-  const active = useSignal(props.target.active)
-  if (!active) return null
   return (
-    <div aria-hidden="true" {...stylex.props(styles.overlay)}>
-      <div {...stylex.props(styles.overlayFrame)}>
-        <span {...stylex.props(styles.overlayIcon)}>
-          <AttachIcon size={22} />
-        </span>
-        <span {...stylex.props(styles.overlayText)}>{props.label ?? "Drop files to attach them"}</span>
+    <Show when={props.target.active.get()}>
+      <div aria-hidden="true" {...stylex.attrs(styles.overlay)}>
+        <div {...stylex.attrs(styles.overlayFrame)}>
+          <span {...stylex.attrs(styles.overlayIcon)}>
+            <AttachIcon size={22} />
+          </span>
+          <span {...stylex.attrs(styles.overlayText)}>{props.label ?? "Drop files to attach them"}</span>
+        </div>
       </div>
-    </div>
+    </Show>
   )
 }
 
-/** Hands the chat pane's root to a drop target: `ref={useDropTarget(target)}`. */
-export const useDropTarget = (target: DropTarget) => useElement(target)
+/** Hands the chat pane's root to a drop target: `ref={useDropTarget(target)}`. Call it in JSX or a component body. */
+export const useDropTarget = (target: DropTarget) => attach(target)
 
 const styles = stylex.create({
   attach: {

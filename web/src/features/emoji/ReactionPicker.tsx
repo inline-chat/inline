@@ -5,8 +5,8 @@
  * popover. Behavior is in `ReactionPickerController`.
  */
 
-import { useElement, useSignal } from "@inline/reactive/react"
-import { ContextMenuArea, PopoverContent } from "@inline/ui/react"
+import { attach } from "@inline/reactive/solid"
+import { ContextMenuArea, PopoverContent, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
@@ -14,14 +14,18 @@ import { radius } from "@inline/ui/tokens/radius.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
+import { For, Show } from "solid-js"
 import { EmojiPicker, EmojiPickerPlaceholder } from "./EmojiPicker"
 import { emojiTokens } from "./emoji.stylex"
 import type { ReactionPickerController } from "./reaction-picker"
 
 /** In a popover the caller owns (`MessageActions.picker`): `<PopoverContent controller={popover} style={reactionPickerPopoverStyle}>`. */
 export function ReactionPickerView(props: { controller: ReactionPickerController }) {
-  const mode = useSignal(props.controller.mode)
-  return mode === "full" ? <FullPicker controller={props.controller} /> : <QuickRow controller={props.controller} />
+  return (
+    <Show when={props.controller.mode.get() === "full"} fallback={<QuickRow controller={props.controller} />}>
+      <FullPicker controller={props.controller} />
+    </Show>
+  )
 }
 
 /** With the controller's own popover. */
@@ -34,51 +38,53 @@ export function ReactionPickerPopover(props: { controller: ReactionPickerControl
 }
 
 function FullPicker(props: { controller: ReactionPickerController }) {
-  const picker = useSignal(props.controller.full)
-  return picker ? <EmojiPicker controller={picker} /> : <EmojiPickerPlaceholder />
+  return (
+    <Show when={props.controller.full.get()} keyed fallback={<EmojiPickerPlaceholder />}>
+      {(picker) => <EmojiPicker controller={picker} />}
+    </Show>
+  )
 }
 
 function QuickRow(props: { controller: ReactionPickerController }) {
-  const { controller } = props
-  const rowRef = useElement(controller.row)
-  const items = useSignal(controller.quick)
-  const focus = useSignal(controller.focusIndex)
+  const items = () => props.controller.quick.get()
+  const focus = () => props.controller.focusIndex.get()
   return (
-    <ContextMenuArea controller={controller.suggestionMenu} style={styles.area}>
-      <div ref={rowRef} {...stylex.props(styles.row)}>
-        <div {...stylex.props(styles.strip)}>
+    <ContextMenuArea controller={props.controller.suggestionMenu} style={styles.area}>
+      <div ref={attach(props.controller.row)} {...stylex.attrs(styles.row)}>
+        <div {...stylex.attrs(styles.strip)}>
           {/* Keyed by place, not emoji: a new row for a new message updates the
               buttons in place, so the focused one is never moved in the DOM
               (which blurs it) and stays at the controller's focus index. */}
-          {items.map((item, index) => (
-            <button
-              key={index}
-              type="button"
-              data-quick-index={index}
-              tabIndex={focus === index ? 0 : -1}
-              aria-pressed={item.mine}
-              aria-label={item.mine ? `Remove ${item.emoji}` : `React with ${item.emoji}`}
-              title={item.removable ? "Right-click to remove from suggestions" : undefined}
-              onClick={() => controller.choose(item.emoji)}
-              {...stylex.props(styles.quick, styles.focusRing, item.mine && styles.quickMine)}
-            >
-              <span aria-hidden="true" {...stylex.props(styles.emojiText)}>
-                {item.emoji}
-              </span>
-            </button>
-          ))}
+          <For each={items()} keyed={false}>
+            {(item, index) => (
+              <button
+                type="button"
+                data-quick-index={index}
+                tabindex={focus() === index ? 0 : -1}
+                aria-pressed={item().mine ? "true" : "false"}
+                aria-label={item().mine ? `Remove ${item().emoji}` : `React with ${item().emoji}`}
+                title={item().removable ? "Right-click to remove from suggestions" : undefined}
+                onClick={() => props.controller.choose(item().emoji)}
+                {...sx(styles.quick, styles.focusRing, item().mine && styles.quickMine)}
+              >
+                <span aria-hidden="true" {...stylex.attrs(styles.emojiText)}>
+                  {item().emoji}
+                </span>
+              </button>
+            )}
+          </For>
         </div>
         <button
           type="button"
-          data-quick-index={items.length}
-          tabIndex={focus === items.length ? 0 : -1}
+          data-quick-index={items().length}
+          tabindex={focus() === items().length ? 0 : -1}
           aria-label="More reactions"
           aria-haspopup="dialog"
-          onClick={() => controller.expand()}
-          {...stylex.props(styles.more, styles.focusRing)}
+          onClick={() => props.controller.expand()}
+          {...stylex.attrs(styles.more, styles.focusRing)}
         >
-          <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" {...stylex.props(styles.plus)}>
-            <path d="M8 3v10M3 8h10" strokeWidth="1.8" strokeLinecap="round" fill="none" />
+          <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" {...stylex.attrs(styles.plus)}>
+            <path d="M8 3v10M3 8h10" stroke-width="1.8" stroke-linecap="round" fill="none" />
           </svg>
         </button>
       </div>

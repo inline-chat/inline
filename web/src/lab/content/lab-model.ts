@@ -3,8 +3,8 @@
  * one row), the content environment, media sources that make every byte in
  * the page with controllable timing (fast, slow, failing once, never, missing,
  * and a hold for the height check), a streaming driver with per-block render
- * counts, and the height check. Framework-free; views read it with
- * `useSignal`.
+ * counts, and the height check. Framework-free; views read its signals in
+ * JSX.
  */
 
 import { userAvatarSeed, userShortName } from "@inline/chat-ui"

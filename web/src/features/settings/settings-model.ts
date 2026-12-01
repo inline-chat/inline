@@ -189,8 +189,8 @@ export class SettingsModel {
 
   /**
    * The part that keeps the list in step with the destination. The view
-   * attaches `destination(props.page)` to its root; a new page gives a new
-   * part, so the sync runs at commit, not during render.
+   * makes a page body per destination page and attaches `destination(page)`
+   * to it, so the sync runs once the body is in the document, not during render.
    */
   destination(page: SettingsPage | undefined): Part {
     const key = page ?? ""

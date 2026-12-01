@@ -37,8 +37,8 @@ Rules (Mac `ChatParticipantsWithMembersViewModel`): a chat with a parent inherit
 ## Chat info pane
 
 ```tsx
-// In the pane registry, for { kind: "chatInfo", chatId, tab }:
-const model = useModel(
+// In the pane registry, for { kind: "chatInfo", chatId, tab }, keyed by chat (one model per chat):
+const model = createModel(
   () =>
     createChatInfoModel({
       client: session.client,
@@ -61,7 +61,6 @@ const model = useModel(
       // New (members): outcomes of Add and Remove for the app's toasts.
       onNotice: (notice) => toasts.show(notice.kind === "done" ? { tone: "info", text: notice.text } : notice),
     }),
-  [chatId],
 )
 return <ChatInfoPane model={model} />
 ```

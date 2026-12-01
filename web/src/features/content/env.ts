@@ -3,7 +3,7 @@
  * controllers (preview URLs, revealed media, one voice note at a time, GIF
  * playback), the handlers the content calls, and how names resolve. Create
  * one per list (or per app) and keep its identity: a new environment
- * re-renders every row's content.
+ * rebuilds every row's content.
  */
 
 import type {
@@ -15,7 +15,7 @@ import type {
   TextRenderOptions,
   TimelineStyle,
 } from "@inline/chat-ui"
-import type { MessageTextHandlers } from "@inline/chat-ui/react"
+import type { MessageTextHandlers } from "@inline/chat-ui/solid"
 import type {
   ForwardHeader,
   MediaContent,
@@ -93,7 +93,11 @@ export type ContentLayout = {
   readonly locale?: string
 }
 
-/** Hooks for labs and diagnostics. Called while rendering; keep them cheap and side-effect free for the app. */
+/**
+ * Hooks for labs and diagnostics. Called while rendering (`onBlockRender`
+ * once per block node a view is given); keep them cheap and side-effect free
+ * for the app.
+ */
 export type ContentDebug = {
   readonly onBlockRender?: (rowId: MessageRowId, key: string) => void
   readonly onMediaStatus?: (rowId: MessageRowId, key: string, status: RevealStatus) => void

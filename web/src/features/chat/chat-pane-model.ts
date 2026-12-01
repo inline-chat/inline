@@ -2,7 +2,7 @@
  * The chat pane's model: which chat a pane shows, and the wiring between its
  * `ChatModel` (from the session's resident cache) and the timeline
  * controller (`@inline/timeline`). Framework-free; `ChatPane.tsx` creates
- * one per pane with `useModel` and calls `show(destination)` as the pane's
+ * one per pane with `createModel` and calls `show(destination)` as the pane's
  * destination changes.
  *
  * - Showing another chat reuses the pane: the old chat's controller saves
@@ -17,7 +17,7 @@
  *   the store client applies a patch batch at the start of a frame, the
  *   chat model's signals change inside that batch, the effect below runs
  *   when the batch ends and calls `setItems`, the controller publishes
- *   `rendered` synchronously, and the view commits in the microtask React
+ *   `rendered` synchronously, and the view updates in the microtask Solid
  *   queues. Nothing here waits for another frame, a timer or a microtask.
  *   `onStage` marks each hand-off (`ChatPaneStage`).
  */
@@ -440,7 +440,7 @@ export type DraftFollower = {
 /**
  * A chat opened cold has no draft row until the core answers. When it
  * arrives, put it in the composer, unless the user already typed.
- * Call inside an owner (`useModel`'s scope); returns the disposer.
+ * Call inside an owner (`createModel`'s scope); returns the disposer.
  */
 export const followDraft = (chat: OpenChat, composer: DraftFollower): Dispose =>
   effect(() => {

@@ -6,7 +6,7 @@ import * as stylex from "@stylexjs/stylex"
 
 export function UnavailablePage(props: { title: string }) {
   return (
-    <p {...stylex.props(styles.text)}>
+    <p {...stylex.attrs(styles.text)}>
       {props.title} settings are not available on the web yet. They are in the Inline app for Mac and iOS.
     </p>
   )

@@ -1,9 +1,10 @@
 /**
  * Message lab: every case the message row views handle, a streaming row, and
  * 500 rows in a plain scrolling container to judge density. Switch light,
- * dark, direction and DM layout in the strip; "Render counts" shows how many
- * times each row has rendered (React Profiler commits), so you can check that
- * a reaction, a flash or a streaming update renders one row only.
+ * dark, direction and DM layout in the strip; "Update counts" shows how many
+ * times each row's DOM has changed since it mounted (one count per batch of
+ * DOM changes, from a MutationObserver per row), so you can check that a
+ * reaction, a flash or a streaming update touches one row only.
  *
  * Query parameters set the starting state for screenshots:
  *   lab-messages.html?theme=dark&dir=rtl&counts=1
@@ -15,16 +16,16 @@
  * menu's code arrives; `warmMenu()`, `loadEmojiNames()`, `closePicker()`.
  */
 
+import { attach } from "@inline/reactive/solid"
 import * as stylex from "@stylexjs/stylex"
 import type { MessageRow } from "@inline/core-protocol"
-import { useSignal } from "@inline/reactive/react"
 import type { TimelineItem } from "@inline/timeline"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { memo, Profiler, type ProfilerOnRenderCallback, StrictMode, useState } from "react"
-import { createRoot } from "react-dom/client"
+import { render } from "@solidjs/web"
+import { createMemo, createSignal, For, Match, Switch, untrack } from "solid-js"
 import {
   CONTENT_SLOT_SECTIONS,
   DaySeparatorRow,
@@ -65,32 +66,39 @@ const lab = new MessageLab()
 exposeLab(lab)
 
 // ---------------------------------------------------------------------------
-// Render counts: one Profiler per row; the badge is written directly, so
-// counting never renders anything.
+// Update counts: a MutationObserver per row counts the batches of DOM changes
+// the row gets after it mounts (in Solid a row's component runs once; an
+// update re-runs only the bindings that read what changed). The badge is
+// written directly and its own changes are not counted, so counting never
+// updates anything else.
 
-const renderCounts = new Map<string, number>()
+const updateCounts = new Map<string, number>()
 const badges = new Map<string, HTMLElement>()
 let countsVisible = params.get("counts") === "1"
-
-const onRowRender: ProfilerOnRenderCallback = (id) => {
-  const count = (renderCounts.get(id) ?? 0) + 1
-  renderCounts.set(id, count)
-  const badge = badges.get(id)
-  if (badge) badge.textContent = String(count)
-}
 
 const setCountsVisible = (visible: boolean) => {
   countsVisible = visible
   for (const badge of badges.values()) badge.hidden = !visible
 }
 
-const badgeRef = (id: string) => (element: HTMLElement | null) => {
-  if (!element) return
-  badges.set(id, element)
-  element.textContent = String(renderCounts.get(id) ?? 0)
-  element.hidden = !countsVisible
+/** Wires one row's probe: `element` holds the row and, last, its badge. */
+const probe = (id: string) => (element: HTMLElement) => {
+  const badge = element.lastElementChild instanceof HTMLElement ? element.lastElementChild : null
+  if (badge) {
+    badges.set(id, badge)
+    badge.textContent = String(updateCounts.get(id) ?? 0)
+    badge.hidden = !countsVisible
+  }
+  const observer = new MutationObserver((records) => {
+    if (badge && records.every((record) => badge.contains(record.target))) return
+    const count = (updateCounts.get(id) ?? 0) + 1
+    updateCounts.set(id, count)
+    if (badge) badge.textContent = String(count)
+  })
+  observer.observe(element, { subtree: true, childList: true, attributes: true, characterData: true })
   return () => {
-    if (badges.get(id) === element) badges.delete(id)
+    observer.disconnect()
+    if (badge && badges.get(id) === badge) badges.delete(id)
   }
 }
 
@@ -150,8 +158,8 @@ const contentEnv = createContentEnv({
   },
 })
 
-const content = slottedContent((message: MessageRow, slot) => (
-  <MessageContent message={message} env={contentEnv} sections={CONTENT_SLOT_SECTIONS[slot]} />
+const content = slottedContent((message: () => MessageRow, slot) => (
+  <MessageContent message={message()} env={contentEnv} sections={CONTENT_SLOT_SECTIONS[slot]} />
 ))
 
 const highlightRangesFor = (rowId: string) => lab.find.rangesFor(rowId)
@@ -178,76 +186,86 @@ const contextFor = (isDM: boolean): MessageRowContext => {
 // ---------------------------------------------------------------------------
 // Rows
 
-/** One timeline item, the way the timeline view will place it. */
-const Item = memo(function Item(props: { item: TimelineItem; context: MessageRowContext; scope?: string }) {
-  const { item } = props
-  if (item.kind === "day") return <DaySeparatorRow itemKey={item.key} label={lab.formatter.dayLabel(item.date).text} />
-  if (item.kind === "unread") return <UnreadLineRow itemKey={item.key} />
-  return (
-    <LabRow
-      rowId={item.row.id}
-      firstInGroup={item.firstInGroup}
-      lastInGroup={item.lastInGroup}
-      itemKey={item.key}
-      initial={item.row}
-      context={props.context}
-      probeId={props.scope ? `${props.scope}/${item.row.id}` : item.row.id}
-    />
-  )
-})
+const dayItem = (item: TimelineItem) => (item.kind === "day" ? item : undefined)
+const messageItem = (item: TimelineItem) => (item.kind === "message" ? item : undefined)
 
-const LabRow = memo(function LabRow(props: {
+/** One timeline item, the way the timeline view will place it. */
+function Item(props: { item: TimelineItem; context: MessageRowContext; scope?: string }) {
+  return (
+    <Switch>
+      <Match when={dayItem(props.item)}>
+        {(day) => <DaySeparatorRow itemKey={day().key} label={lab.formatter.dayLabel(day().date).text} />}
+      </Match>
+      <Match when={props.item.kind === "unread"}>
+        <UnreadLineRow itemKey={props.item.key} />
+      </Match>
+      <Match when={messageItem(props.item)}>
+        {(item) => (
+          <LabRow
+            rowId={item().row.id}
+            firstInGroup={item().firstInGroup}
+            lastInGroup={item().lastInGroup}
+            itemKey={item().key}
+            initial={item().row}
+            context={props.context}
+            probeId={props.scope ? `${props.scope}/${item().row.id}` : item().row.id}
+          />
+        )}
+      </Match>
+    </Switch>
+  )
+}
+
+function LabRow(props: {
   rowId: string
   firstInGroup: boolean
   lastInGroup: boolean
   itemKey: string
   initial: MessageRow
   context: MessageRowContext
-  /** Render-count key; the same row shown twice gets two. */
+  /** Update-count key; the same row shown twice gets two. */
   probeId?: string
 }) {
-  const probeId = props.probeId ?? props.rowId
-  const highlight = useSignal(lab.highlightFor(props.rowId))
+  // Presentations for the row's first message, built once per row (the lab's rows keep their ID).
+  const sender = createMemo(() => lab.sender(props.initial))
+  const reply = createMemo(() => lab.reply(props.initial))
+  // The row is keyed by its ID, so its probe key is fixed for its life: read once.
+  const probeKey = untrack(() => props.probeId ?? props.rowId)
   return (
-    <div {...stylex.props(styles.probe)}>
-      <Profiler id={probeId} onRender={onRowRender}>
-        <MessageRowSignalView
-          row={lab.row(props.rowId)}
-          firstInGroup={props.firstInGroup}
-          lastInGroup={props.lastInGroup}
-          itemKey={props.itemKey}
-          context={props.context}
-          sender={lab.sender(props.initial)}
-          reply={lab.reply(props.initial)}
-          highlight={highlight}
-        />
-      </Profiler>
-      <span ref={badgeRef(probeId)} aria-hidden="true" {...stylex.props(styles.badge)} />
+    <div ref={attach(probe(probeKey))} {...stylex.attrs(styles.probe)}>
+      <MessageRowSignalView
+        row={lab.row(props.rowId)}
+        firstInGroup={props.firstInGroup}
+        lastInGroup={props.lastInGroup}
+        itemKey={props.itemKey}
+        context={props.context}
+        sender={sender()}
+        reply={reply()}
+        highlight={lab.highlightFor(props.rowId).get()}
+      />
+      <span aria-hidden="true" {...stylex.attrs(styles.badge)} />
     </div>
   )
-})
+}
 
 function Gallery(props: { context: MessageRowContext }) {
-  const loading = useSignal(lab.loadingOlder)
   return (
     <MessageActionsRegion controller={lab.actions} style={styles.list}>
-      <LoadingOlderRow itemKey="loading" loading={loading} />
-      {lab.galleryItems.map((item) => (
-        <Item key={item.key} item={item} context={props.context} />
-      ))}
+      <LoadingOlderRow itemKey="loading" loading={lab.loadingOlder.get()} />
+      <For each={lab.galleryItems}>{(item) => <Item item={item} context={props.context} />}</For>
     </MessageActionsRegion>
   )
 }
 
 function StreamingRow(props: { context: MessageRowContext }) {
-  const streaming = useSignal(lab.streaming)
+  const streaming = () => lab.streaming.get()
   return (
     <div>
-      <div {...stylex.props(styles.controls)}>
-        <button type="button" onClick={() => (streaming ? lab.stopStream() : lab.startStream(30))}>
-          {streaming ? "Stop" : "Start"} streaming (30 updates/s)
+      <div {...stylex.attrs(styles.controls)}>
+        <button type="button" onClick={() => (streaming() ? lab.stopStream() : lab.startStream(30))}>
+          {streaming() ? "Stop" : "Start"} streaming (30 updates/s)
         </button>
-        <button type="button" onClick={() => lab.startStream(60)} disabled={streaming}>
+        <button type="button" onClick={() => lab.startStream(60)} disabled={streaming()}>
           Start at 60/s
         </button>
         <button type="button" onClick={() => lab.resetStream()}>
@@ -268,6 +286,8 @@ function StreamingRow(props: { context: MessageRowContext }) {
   )
 }
 
+const DIRS = ["ltr", "rtl"] as const
+
 /**
  * The same rows in a left-to-right and a right-to-left interface, whatever
  * the page's direction switch says. The panel's `dir` stands for the
@@ -275,17 +295,17 @@ function StreamingRow(props: { context: MessageRowContext }) {
  */
 function DirectionPanels(props: { context: MessageRowContext }) {
   return (
-    <div {...stylex.props(styles.panels)}>
-      {(["ltr", "rtl"] as const).map((dir) => (
-        <div key={dir} dir={dir} {...stylex.props(styles.panel)}>
-          <p {...stylex.props(styles.panelTitle)}>{dir === "ltr" ? "Left-to-right interface" : "Right-to-left interface"}</p>
-          <MessageActionsRegion controller={lab.actions} style={styles.list}>
-            {lab.directionItems.map((item) => (
-              <Item key={item.key} item={item} context={props.context} scope={dir} />
-            ))}
-          </MessageActionsRegion>
-        </div>
-      ))}
+    <div {...stylex.attrs(styles.panels)}>
+      <For each={DIRS}>
+        {(dir) => (
+          <div dir={dir} {...stylex.attrs(styles.panel)}>
+            <p {...stylex.attrs(styles.panelTitle)}>{dir === "ltr" ? "Left-to-right interface" : "Right-to-left interface"}</p>
+            <MessageActionsRegion controller={lab.actions} style={styles.list}>
+              <For each={lab.directionItems}>{(item) => <Item item={item} context={props.context} scope={dir} />}</For>
+            </MessageActionsRegion>
+          </div>
+        )}
+      </For>
     </div>
   )
 }
@@ -293,9 +313,7 @@ function DirectionPanels(props: { context: MessageRowContext }) {
 function ContentRows(props: { context: MessageRowContext }) {
   return (
     <MessageActionsRegion controller={lab.actions} style={styles.list}>
-      {lab.contentItems.map((item) => (
-        <Item key={item.key} item={item} context={props.context} />
-      ))}
+      <For each={lab.contentItems}>{(item) => <Item item={item} context={props.context} />}</For>
     </MessageActionsRegion>
   )
 }
@@ -303,9 +321,7 @@ function ContentRows(props: { context: MessageRowContext }) {
 function LongList(props: { context: MessageRowContext }) {
   return (
     <MessageActionsRegion controller={lab.actions} style={styles.scroller}>
-      {lab.longItems.map((item) => (
-        <Item key={item.key} item={item} context={props.context} />
-      ))}
+      <For each={lab.longItems}>{(item) => <Item item={item} context={props.context} />}</For>
     </MessageActionsRegion>
   )
 }
@@ -316,9 +332,8 @@ const revealRow = (rowId: string | undefined) => {
 
 /** Find in chat, as the find bar will drive it: the active match's row is highlighted. */
 function FindBar() {
-  const status = useSignal(lab.findStatus)
   return (
-    <div role="search" {...stylex.props(styles.check)}>
+    <div role="search" {...stylex.attrs(styles.check)}>
       <input
         type="search"
         aria-label="Find in chat"
@@ -336,16 +351,15 @@ function FindBar() {
       <button type="button" aria-label="Next match" onClick={() => revealRow(lab.nextMatch(1))}>
         ↓
       </button>
-      <output aria-live="polite">{status}</output>
+      <output aria-live="polite">{lab.findStatus.get()}</output>
     </div>
   )
 }
 
 function Log() {
-  const text = useSignal(lab.log)
   return (
-    <output aria-live="polite" {...stylex.props(styles.log)}>
-      {text}
+    <output aria-live="polite" {...stylex.attrs(styles.log)}>
+      {lab.log.get()}
     </output>
   )
 }
@@ -360,18 +374,17 @@ const randomLongRow = (): string | undefined => {
 }
 
 function Lab() {
-  const [theme, setTheme] = useState<Theme>(initialTheme)
-  const [dir, setDir] = useState<Dir>(initialDir)
-  const isDM = useSignal(lab.isDM)
-  const loading = useSignal(lab.loadingOlder)
-  const context = contextFor(isDM)
+  const [theme, setTheme] = createSignal<Theme>(initialTheme)
+  const [dir, setDir] = createSignal<Dir>(initialDir)
+  // A new context when the DM switch changes: rows get it as a prop and update in place.
+  const context = () => contextFor(lab.isDM.get())
   return (
-    <div {...stylex.props(styles.page)}>
-      <header {...stylex.props(styles.header)}>
-        <h1 {...stylex.props(styles.title)}>Message lab</h1>
+    <div {...stylex.attrs(styles.page)}>
+      <header {...stylex.attrs(styles.header)}>
+        <h1 {...stylex.attrs(styles.title)}>Message lab</h1>
         <Segmented
           label="Appearance"
-          value={theme}
+          value={theme()}
           options={["system", "light", "dark"]}
           onChange={(next) => {
             applyTheme(next)
@@ -380,27 +393,27 @@ function Lab() {
         />
         <Segmented
           label="Direction"
-          value={dir}
+          value={dir()}
           options={["ltr", "rtl"]}
           onChange={(next) => {
             applyDir(next)
             setDir(next)
           }}
         />
-        <label {...stylex.props(styles.check)}>
-          <input type="checkbox" checked={isDM} onChange={(event) => lab.isDM.set(event.currentTarget.checked)} />
+        <label {...stylex.attrs(styles.check)}>
+          <input type="checkbox" checked={lab.isDM.get()} onChange={(event) => lab.isDM.set(event.currentTarget.checked)} />
           DM chat
         </label>
-        <label {...stylex.props(styles.check)}>
+        <label {...stylex.attrs(styles.check)}>
+          <input type="checkbox" checked={countsVisible} onChange={(event) => setCountsVisible(event.currentTarget.checked)} />
+          Update counts
+        </label>
+        <label {...stylex.attrs(styles.check)}>
           <input
             type="checkbox"
-            defaultChecked={countsVisible}
-            onChange={(event) => setCountsVisible(event.currentTarget.checked)}
+            checked={lab.loadingOlder.get()}
+            onChange={(event) => lab.loadingOlder.set(event.currentTarget.checked)}
           />
-          Render counts
-        </label>
-        <label {...stylex.props(styles.check)}>
-          <input type="checkbox" checked={loading} onChange={(event) => lab.loadingOlder.set(event.currentTarget.checked)} />
           Loading older
         </label>
         <button
@@ -411,7 +424,7 @@ function Lab() {
             lab.toggleReaction(id, "🔥")
             document.querySelector(`[data-message-row="${id}"]`)?.scrollIntoView({ block: "center" })
             lab.flash(id)
-            lab.note(`Toggled 🔥 on ${id} and flashed it: only that row renders`)
+            lab.note(`Toggled 🔥 on ${id} and flashed it: only that row updates`)
           }}
         >
           React and flash a random row
@@ -419,51 +432,51 @@ function Lab() {
         <FindBar />
         <Log />
       </header>
-      <main {...stylex.props(styles.main)}>
-        <section aria-labelledby="gallery-title" {...stylex.props(styles.section)}>
-          <h2 id="gallery-title" {...stylex.props(styles.sectionTitle)}>
+      <main {...stylex.attrs(styles.main)}>
+        <section aria-labelledby="gallery-title" {...stylex.attrs(styles.section)}>
+          <h2 id="gallery-title" {...stylex.attrs(styles.sectionTitle)}>
             Gallery
           </h2>
-          <p {...stylex.props(styles.hint)}>
+          <p {...stylex.attrs(styles.hint)}>
             Runs of several senders, own and others, every entity, long words and code lines, right to left and mixed
             text, emoji-only, each delivery state, edited, replies, reactions, unsupported content, the media slot and
             the separators. Right-click a message for its menu; links keep the browser&apos;s menu.
           </p>
-          <Gallery context={context} />
+          <Gallery context={context()} />
         </section>
-        <section aria-labelledby="content-title" {...stylex.props(styles.section)}>
-          <h2 id="content-title" {...stylex.props(styles.sectionTitle)}>
+        <section aria-labelledby="content-title" {...stylex.attrs(styles.section)}>
+          <h2 id="content-title" {...stylex.attrs(styles.sectionTitle)}>
             Content
           </h2>
-          <p {...stylex.props(styles.hint)}>
+          <p {...stylex.attrs(styles.hint)}>
             The real content views in the row&apos;s slots: a photo above its caption, a link preview and &quot;Sent
             via&quot; below the text, bot buttons and a reply summary under the bubble, a sticker and a PNG without a
             caption with no bubble, and rich blocks in place of the text (it must appear once). Media has no URL here,
             so boxes show their reserved size.
           </p>
-          <ContentRows context={context} />
+          <ContentRows context={context()} />
         </section>
-        <section aria-labelledby="direction-title" {...stylex.props(styles.section)}>
-          <h2 id="direction-title" {...stylex.props(styles.sectionTitle)}>
+        <section aria-labelledby="direction-title" {...stylex.attrs(styles.section)}>
+          <h2 id="direction-title" {...stylex.attrs(styles.sectionTitle)}>
             Direction
           </h2>
-          <p {...stylex.props(styles.hint)}>
+          <p {...stylex.attrs(styles.hint)}>
             Arabic from another sender must sit at the interface&apos;s start with its avatar and name there too;
             your own messages at its end, in either script. Only the text inside each bubble takes its own direction.
           </p>
-          <DirectionPanels context={context} />
+          <DirectionPanels context={context()} />
         </section>
-        <section aria-labelledby="stream-title" {...stylex.props(styles.section)}>
-          <h2 id="stream-title" {...stylex.props(styles.sectionTitle)}>
+        <section aria-labelledby="stream-title" {...stylex.attrs(styles.section)}>
+          <h2 id="stream-title" {...stylex.attrs(styles.sectionTitle)}>
             Streaming
           </h2>
-          <StreamingRow context={context} />
+          <StreamingRow context={context()} />
         </section>
-        <section aria-labelledby="long-title" {...stylex.props(styles.section)}>
-          <h2 id="long-title" {...stylex.props(styles.sectionTitle)}>
+        <section aria-labelledby="long-title" {...stylex.attrs(styles.section)}>
+          <h2 id="long-title" {...stylex.attrs(styles.sectionTitle)}>
             500 rows
           </h2>
-          <LongList context={context} />
+          <LongList context={context()} />
         </section>
       </main>
     </div>
@@ -473,20 +486,22 @@ function Lab() {
 /** Plain radio buttons, so the lab does not depend on the kit for its own chrome. */
 function Segmented<T extends string>(props: { label: string; value: T; options: readonly T[]; onChange: (value: T) => void }) {
   return (
-    <fieldset {...stylex.props(styles.segmented)}>
-      <legend {...stylex.props(styles.legend)}>{props.label}</legend>
-      {props.options.map((option) => (
-        <label key={option} {...stylex.props(styles.check)}>
-          <input
-            type="radio"
-            name={props.label}
-            value={option}
-            checked={props.value === option}
-            onChange={() => props.onChange(option)}
-          />
-          {option}
-        </label>
-      ))}
+    <fieldset {...stylex.attrs(styles.segmented)}>
+      <legend {...stylex.attrs(styles.legend)}>{props.label}</legend>
+      <For each={props.options}>
+        {(option) => (
+          <label {...stylex.attrs(styles.check)}>
+            <input
+              type="radio"
+              name={props.label}
+              value={option}
+              checked={props.value === option}
+              onChange={() => props.onChange(option)}
+            />
+            {option}
+          </label>
+        )}
+      </For>
     </fieldset>
   )
 }
@@ -594,10 +609,4 @@ const styles = stylex.create({
 })
 
 const root = document.getElementById("root")
-if (root) {
-  createRoot(root).render(
-    <StrictMode>
-      <Lab />
-    </StrictMode>,
-  )
-}
+if (root) render(() => <Lab />, root)

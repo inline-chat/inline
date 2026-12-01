@@ -5,7 +5,7 @@
  * removes it (and does nothing else: no link, no media), Escape or Cancel
  * ends it, and a bar takes the composer's place with Forward and Delete.
  *
- * Rows never re-render for it: the controller marks the mounted rows
+ * Rows never update for it: the controller marks the mounted rows
  * (`data-selected`, a tint and an accent edge through the CSSOM, which the
  * content policy allows) and marks rows the list mounts later as they come.
  *

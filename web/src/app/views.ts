@@ -1,7 +1,7 @@
 /**
- * Code splitting without React `lazy`: a view chunk is loaded with a dynamic
+ * Code splitting without Solid's `lazy`: a view chunk is loaded with a dynamic
  * import in framework-free code and published on a signal, which the gate
- * reads with `useSignal`. The sign-in screen and the signed-in shell are
+ * reads in its JSX (`<Show when={chunk.value.get()}>`). The sign-in screen and the signed-in shell are
  * separate chunks; the gate shows a neutral frame until the one it needs has
  * arrived (from the service worker's cache after the first visit).
  */

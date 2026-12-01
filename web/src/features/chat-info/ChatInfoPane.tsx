@@ -5,16 +5,17 @@
  * changing renders one row.
  */
 
-import { useElement, useSignal } from "@inline/reactive/react"
-import { Avatar, Badge, Button, ContextMenuArea, Dialog, SegmentedControl, Switch, Tabs } from "@inline/ui/react"
+import { attach } from "@inline/reactive/solid"
+import { Avatar, Badge, Button, ContextMenuArea, Dialog, SegmentedControl, Switch, sx, Tabs } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { RowKey } from "@inline/core-protocol"
+import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { memo, type ReactNode } from "react"
+import { For, Show } from "solid-js"
 import type { UserID } from "@inline/ids"
 import type { AddPeopleModel } from "./add-people"
 import { NOTIFICATION_CHOICES, type ChatInfoModel, type ControlId, type NotificationChoice } from "./chat-info-model"
@@ -24,16 +25,16 @@ import { ChatMediaTab } from "./ChatMediaTab"
 export function ChatInfoPane(props: {
   model: ChatInfoModel
   /** More settings under the dialog's (rename and delete a thread), from the app. */
-  settingsExtra?: ReactNode
+  settingsExtra?: JSX.Element
 }) {
-  const tabs = useSignal(props.model.tabs)
+  const tabs = () => props.model.tabs.get()
   return (
-    <section aria-label="Chat info" {...stylex.props(styles.pane)}>
+    <section aria-label="Chat info" {...stylex.attrs(styles.pane)}>
       <Header model={props.model} />
-      {tabs.length > 1 ? (
+      <Show when={tabs().length > 1} fallback={<SettingsPanel model={props.model} extra={props.settingsExtra} />}>
         <Tabs
           controller={props.model.tabsController}
-          tabs={tabs}
+          tabs={tabs()}
           renderPanel={(id) =>
             id === "participants" ? (
               <ParticipantsPanel model={props.model} />
@@ -44,52 +45,61 @@ export function ChatInfoPane(props: {
             )
           }
         />
-      ) : (
-        <SettingsPanel model={props.model} extra={props.settingsExtra} />
-      )}
+      </Show>
     </section>
   )
 }
 
 function Header(props: { model: ChatInfoModel }) {
-  const header = useSignal(props.model.header)
-  const avatar = header.avatar
+  const header = () => props.model.header.get()
+  const avatar = () => header().avatar
+  const emoji = () => {
+    const current = avatar()
+    return current.kind === "chat" ? current.emoji : undefined
+  }
+  const photo = () => {
+    const current = avatar()
+    return current.kind === "user" ? current.photoUrl : undefined
+  }
   return (
-    <header {...stylex.props(styles.header)}>
-      {avatar.kind === "chat" && avatar.emoji ? (
-        <span aria-hidden="true" {...stylex.props(styles.emojiAvatar)}>
-          {avatar.emoji}
+    <header {...stylex.attrs(styles.header)}>
+      <Show
+        when={emoji()}
+        fallback={
+          <span aria-hidden="true" {...stylex.attrs(styles.avatarWrap)}>
+            <Avatar name={header().title} seed={avatar().seed} size="large" {...(photo() ? { src: photo() } : {})} />
+          </span>
+        }
+      >
+        <span aria-hidden="true" {...stylex.attrs(styles.emojiAvatar)}>
+          {emoji()}
         </span>
-      ) : (
-        <span aria-hidden="true" {...stylex.props(styles.avatarWrap)}>
-          <Avatar name={header.title} seed={avatar.seed} size="large" {...(avatar.kind === "user" && avatar.photoUrl ? { src: avatar.photoUrl } : {})} />
-        </span>
-      )}
-      <h2 dir="auto" {...stylex.props(styles.title)}>
-        {header.title}
+      </Show>
+      <h2 dir="auto" {...stylex.attrs(styles.title)}>
+        {header().title}
       </h2>
-      <p {...stylex.props(styles.subtitle)}>
-        {header.kindLabel}
-        {header.countText ? ` · ${header.countText}` : null}
+      <p {...stylex.attrs(styles.subtitle)}>
+        {header().kindLabel}
+        {header().countText ? ` · ${header().countText}` : null}
       </p>
-      <ChatIdRow model={props.model} chatId={header.chatIdText} />
+      <ChatIdRow model={props.model} chatId={header().chatIdText} />
     </header>
   )
 }
 
 function ChatIdRow(props: { model: ChatInfoModel; chatId: string }) {
-  const copyState = useSignal(props.model.copyState)
+  const copyState = () => props.model.copyState.get()
   return (
-    <div {...stylex.props(styles.idRow)}>
-      <span {...stylex.props(styles.idLabel)}>Chat ID</span>
-      <code {...stylex.props(styles.idValue)}>{props.chatId}</code>
-      {props.model.canCopy ? (
+    <div {...stylex.attrs(styles.idRow)}>
+      <span {...stylex.attrs(styles.idLabel)}>Chat ID</span>
+      <code {...stylex.attrs(styles.idValue)}>{props.chatId}</code>
+      <Show when={props.model.canCopy}>
         <Button size="small" aria-label="Copy chat ID" onClick={() => props.model.copyChatId()}>
           Copy
         </Button>
-      ) : null}
-      <span role="status" {...stylex.props(styles.idStatus)}>
-        {copyState === "copied" ? "Copied" : copyState === "failed" ? "Couldn't copy" : ""}
+      </Show>
+      <span role="status" {...stylex.attrs(styles.idStatus)}>
+        {copyState() === "copied" ? "Copied" : copyState() === "failed" ? "Couldn't copy" : ""}
       </span>
     </div>
   )
@@ -98,36 +108,31 @@ function ChatIdRow(props: { model: ChatInfoModel; chatId: string }) {
 // MARK: Participants
 
 function ParticipantsPanel(props: { model: ChatInfoModel }) {
-  const participants = props.model.participants
-  const ids = useSignal(props.model.members.ids)
-  const status = useSignal(participants.status)
-  const empty = useSignal(participants.showEmpty)
-  const canAdd = useSignal(props.model.members.canAdd)
-  const listRef = useElement(props.model.list.root)
+  const ids = () => props.model.members.ids.get()
+  const status = () => props.model.participants.status.get()
   return (
-    <div {...stylex.props(styles.panel)}>
-      <div {...stylex.props(styles.panelBar)}>
-        <p role="status" {...stylex.props(styles.listStatus)}>
-          {status === "loading" ? "Updating…" : status === "failed" ? "Couldn't refresh the list. Showing what's on this device." : ""}
+    <div {...stylex.attrs(styles.panel)}>
+      <div {...stylex.attrs(styles.panelBar)}>
+        <p role="status" {...stylex.attrs(styles.listStatus)}>
+          {status() === "loading" ? "Updating…" : status() === "failed" ? "Couldn't refresh the list. Showing what's on this device." : ""}
         </p>
-        {canAdd ? (
+        <Show when={props.model.members.canAdd.get()}>
           <Button size="small" onClick={() => props.model.addPeople.open()}>
             Add People
           </Button>
-        ) : null}
+        </Show>
       </div>
       <AddPeople model={props.model.addPeople} />
-      {empty && ids.length === 0 ? (
-        <p {...stylex.props(styles.note)}>No access grants found in this chat.</p>
-      ) : (
+      <Show
+        when={!(props.model.participants.showEmpty.get() && ids().length === 0)}
+        fallback={<p {...stylex.attrs(styles.note)}>No access grants found in this chat.</p>}
+      >
         <ContextMenuArea controller={props.model.participantMenu}>
-          <div ref={listRef} {...stylex.props(styles.list, styles.focusRing)}>
-            {ids.map((key) => (
-              <ParticipantRow key={key} model={props.model} id={key} />
-            ))}
+          <div ref={attach(props.model.list.root)} {...stylex.attrs(styles.list, styles.focusRing)}>
+            <For each={ids()}>{(key) => <ParticipantRow model={props.model} id={key} />}</For>
           </div>
         </ContextMenuArea>
-      )}
+      </Show>
       <MemberActionLine model={props.model} />
       <RemoveDialog model={props.model} />
     </div>
@@ -135,131 +140,177 @@ function ParticipantsPanel(props: { model: ChatInfoModel }) {
 }
 
 function AddPeople(props: { model: AddPeopleModel }) {
-  const open = useSignal(props.model.isOpen)
-  if (!open) return null
-  return <AddPeopleBody model={props.model} />
+  return (
+    <Show when={props.model.isOpen.get()}>
+      <AddPeopleBody model={props.model} />
+    </Show>
+  )
 }
 
 /** The people picker; `embedded` leaves out Cancel and Add (New Thread uses its own button). */
 export function AddPeopleBody(props: { model: AddPeopleModel; embedded?: boolean }) {
-  const picker = props.model
-  const query = useSignal(picker.query)
-  const matches = useSignal(picker.matches)
-  const picked = useSignal(picker.pickedPeople)
-  const loading = useSignal(picker.loading)
-  const active = useSignal(picker.listbox.activeId)
-  const listRef = useElement(picker.listbox.passiveRoot)
+  const picker = () => props.model
+  const query = () => picker().query.get()
+  const matches = () => picker().matches.get()
+  const picked = () => picker().pickedPeople.get()
+  const active = () => picker().listbox.activeId.get()
   return (
-    <div role="group" aria-label="Add people" {...stylex.props(styles.addPanel)}>
-      {picked.length > 0 ? (
-        <ul aria-label="Picked" {...stylex.props(styles.chips)}>
-          {picked.map((person) => (
-            <li key={person.userId} {...stylex.props(styles.chip)}>
-              <span dir="auto">{person.name}</span>
-              <button type="button" aria-label={`Remove ${person.name}`} onClick={() => picker.toggle(person.userId)} {...stylex.props(styles.chipRemove, styles.focusRing)}>
-                ×
-              </button>
-            </li>
-          ))}
+    <div role="group" aria-label="Add people" {...stylex.attrs(styles.addPanel)}>
+      <Show when={picked().length > 0}>
+        <ul aria-label="Picked" {...stylex.attrs(styles.chips)}>
+          <For each={picked()} keyed={(person) => person.userId}>
+            {(person) => (
+              <li {...stylex.attrs(styles.chip)}>
+                <span dir="auto">{person().name}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${person().name}`}
+                  onClick={() => picker().toggle(person().userId)}
+                  {...stylex.attrs(styles.chipRemove, styles.focusRing)}
+                >
+                  ×
+                </button>
+              </li>
+            )}
+          </For>
         </ul>
-      ) : null}
+      </Show>
       <input
-        ref={props.embedded ? undefined : focusOnMount}
+        ref={attach(props.embedded ? null : focusOnMount)}
         type="search"
         dir="auto"
         aria-label="Search people"
         placeholder="Search people"
         role="combobox"
-        aria-expanded={matches.length > 0}
-        aria-controls={picker.listbox.id}
-        aria-activedescendant={active === null ? undefined : picker.listbox.optionDomId(active)}
-        value={query}
-        onInput={(event) => picker.setQuery(event.currentTarget.value)}
-        onChange={() => {}}
+        aria-expanded={matches().length > 0 ? "true" : "false"}
+        aria-controls={picker().listbox.id}
+        aria-activedescendant={active() === null ? undefined : picker().listbox.optionDomId(active()!)}
+        value={query()}
+        onInput={(event) => picker().setQuery(event.currentTarget.value)}
         onKeyDown={(event) => {
-          if (picker.handleKey(event.key)) event.preventDefault()
+          if (picker().handleKey(event.key)) event.preventDefault()
         }}
-        {...stylex.props(styles.search, styles.focusRing)}
+        {...stylex.attrs(styles.search, styles.focusRing)}
       />
-      <div ref={listRef} aria-label="People" aria-multiselectable="true" {...stylex.props(styles.addList)}>
-        {matches.map((person) => (
-          <AddPeopleRow key={person.userId} model={picker} userId={person.userId} name={person.name} username={person.username} avatar={person.avatar} />
-        ))}
+      <div ref={attach(picker().listbox.passiveRoot)} aria-label="People" aria-multiselectable="true" {...stylex.attrs(styles.addList)}>
+        <For each={matches()} keyed={(person) => person.userId}>
+          {(person) => (
+            <AddPeopleRow
+              model={picker()}
+              userId={person().userId}
+              name={person().name}
+              username={person().username}
+              avatar={person().avatar}
+            />
+          )}
+        </For>
       </div>
-      {matches.length === 0 ? <p {...stylex.props(styles.listStatus)}>{loading ? "Loading people…" : query ? "No one matches." : picker.searchesServer.get() ? "Type a name to find people." : "Everyone here is already in this chat."}</p> : null}
-      {props.embedded ? null : (
-        <div {...stylex.props(styles.addActions)}>
-          <Button size="small" onClick={() => picker.close()}>
+      <Show when={matches().length === 0}>
+        <p {...stylex.attrs(styles.listStatus)}>
+          {picker().loading.get()
+            ? "Loading people…"
+            : query()
+              ? "No one matches."
+              : picker().searchesServer.get()
+                ? "Type a name to find people."
+                : "Everyone here is already in this chat."}
+        </p>
+      </Show>
+      <Show when={!props.embedded}>
+        <div {...stylex.attrs(styles.addActions)}>
+          <Button size="small" onClick={() => picker().close()}>
             Cancel
           </Button>
-          <Button size="small" variant="primary" disabled={picked.length === 0} onClick={() => picker.submit()}>
+          <Button size="small" variant="primary" disabled={picked().length === 0} onClick={() => picker().submit()}>
             Add
           </Button>
         </div>
-      )}
+      </Show>
     </div>
   )
 }
 
-/** Focus the search field when the picker opens, without scrolling. */
-const focusOnMount = (element: HTMLInputElement | null) => {
-  element?.focus({ preventScroll: true })
+/** Focus the search field when the picker opens (once it is in the document), without scrolling. */
+const focusOnMount = (element: HTMLInputElement) => {
+  element.focus({ preventScroll: true })
 }
 
-function AddPeopleRow(props: { model: AddPeopleModel; userId: UserID; name: string; username: string | undefined; avatar: { name: string; seed: string; src?: string } }) {
-  const ref = useElement(props.model.listbox.option(props.userId))
-  const active = useSignal(props.model.listbox.isActive(props.userId))
-  const picked = useSignal(props.model.isPicked(props.userId))
+function AddPeopleRow(props: {
+  model: AddPeopleModel
+  userId: UserID
+  name: string
+  username: string | undefined
+  avatar: { name: string; seed: string; src?: string }
+}) {
+  // A row is keyed by its user: `userId` is fixed for its life.
+  const picked = () => props.model.isPicked(props.userId).get()
   return (
-    <div ref={ref} aria-selected={picked} {...stylex.props(styles.row, active && styles.rowActive)}>
-      <span aria-hidden="true" {...stylex.props(styles.rowAvatar)}>
+    <div
+      ref={attach(props.model.listbox.option(props.userId))}
+      aria-selected={picked() ? "true" : "false"}
+      {...sx(styles.row, props.model.listbox.isActive(props.userId).get() && styles.rowActive)}
+    >
+      <span aria-hidden="true" {...stylex.attrs(styles.rowAvatar)}>
         <Avatar name={props.avatar.name} seed={props.avatar.seed} size="regular" {...(props.avatar.src ? { src: props.avatar.src } : {})} />
       </span>
-      <span {...stylex.props(styles.rowText)}>
-        <span dir="auto" {...stylex.props(styles.rowTitle)}>
+      <span {...stylex.attrs(styles.rowText)}>
+        <span dir="auto" {...stylex.attrs(styles.rowTitle)}>
           {props.name}
         </span>
-        {props.username ? (
-          <span dir="auto" {...stylex.props(styles.rowSubtitle)}>
+        <Show when={props.username}>
+          <span dir="auto" {...stylex.attrs(styles.rowSubtitle)}>
             @{props.username}
           </span>
-        ) : null}
+        </Show>
       </span>
-      {picked ? <span aria-hidden="true" {...stylex.props(styles.check)}>✓</span> : null}
+      <Show when={picked()}>
+        <span aria-hidden="true" {...stylex.attrs(styles.check)}>
+          ✓
+        </span>
+      </Show>
     </div>
   )
 }
 
+/** The participants' action line. One element always, so the live region exists before it speaks. */
 function MemberActionLine(props: { model: ChatInfoModel }) {
-  const state = useSignal(props.model.members.state)
-  if (state.kind === "idle") return <p role="status" {...stylex.props(styles.message)} />
-  const tone = state.kind === "failed" ? styles.messageError : state.kind === "uncertain" ? styles.messageWarning : null
-  const text = state.kind === "pending" || state.kind === "done" ? state.text : `${state.notice.title}. ${state.notice.text}`
+  const state = () => props.model.members.state.get()
+  const tone = () => {
+    const kind = state().kind
+    return kind === "failed" ? styles.messageError : kind === "uncertain" ? styles.messageWarning : null
+  }
+  const text = () => {
+    const current = state()
+    if (current.kind === "idle") return ""
+    return current.kind === "pending" || current.kind === "done" ? current.text : `${current.notice.title}. ${current.notice.text}`
+  }
   return (
-    <p role={state.kind === "failed" ? "alert" : "status"} {...stylex.props(styles.message, tone)}>
-      {text}{" "}
-      {state.kind === "pending" ? null : (
-        <button type="button" onClick={() => props.model.members.dismiss()} {...stylex.props(styles.dismiss, styles.focusRing)}>
-          Dismiss
-        </button>
-      )}
+    <p role={state().kind === "failed" ? "alert" : "status"} {...sx(styles.message, tone())}>
+      <Show when={state().kind !== "idle"}>
+        {text()}{" "}
+        <Show when={state().kind !== "pending"}>
+          <button type="button" onClick={() => props.model.members.dismiss()} {...stylex.attrs(styles.dismiss, styles.focusRing)}>
+            Dismiss
+          </button>
+        </Show>
+      </Show>
     </p>
   )
 }
 
 function RemoveDialog(props: { model: ChatInfoModel }) {
-  const question = useSignal(props.model.members.question)
+  const question = () => props.model.members.question.get()
   return (
     <Dialog
       controller={props.model.removeDialog}
-      title={question?.title ?? "Remove participant?"}
-      {...(question ? { description: question.text } : {})}
+      title={question()?.title ?? "Remove participant?"}
+      description={question()?.text}
       closeButton={false}
       footer={
         <>
           <Button onClick={() => props.model.members.cancelRemove()}>Cancel</Button>
           <Button variant="destructive" onClick={() => props.model.members.confirmRemove()}>
-            {question?.confirm ?? "Remove"}
+            {question()?.confirm ?? "Remove"}
           </Button>
         </>
       }
@@ -267,66 +318,99 @@ function RemoveDialog(props: { model: ChatInfoModel }) {
   )
 }
 
-const ParticipantRow = memo(function ParticipantRow(props: { model: ChatInfoModel; id: RowKey }) {
-  const item = useSignal(props.model.participants.member(props.id))
-  const active = useSignal(props.model.list.isActive(props.id))
-  const ref = useElement(props.model.list.option(props.id))
+function ParticipantRow(props: { model: ChatInfoModel; id: RowKey }) {
+  // A row is keyed by its member's key: `id` is fixed for its life.
+  const item = () => props.model.participants.member(props.id).get()
+  const user = () => {
+    const current = item()
+    return current?.kind === "user" ? current : undefined
+  }
+  const group = () => {
+    const current = item()
+    return current?.kind === "group" ? current : undefined
+  }
   return (
-    <div ref={ref} data-participant={props.id} {...stylex.props(styles.row, active && styles.rowActive)}>
-      <span aria-hidden="true" {...stylex.props(styles.rowAvatar)}>
-        {item ? <Avatar name={item.avatar.name} seed={item.avatar.seed} size="regular" {...(item.avatar.src ? { src: item.avatar.src } : {})} /> : null}
+    <div
+      ref={attach(props.model.list.option(props.id))}
+      data-participant={props.id}
+      {...sx(styles.row, props.model.list.isActive(props.id).get() && styles.rowActive)}
+    >
+      <span aria-hidden="true" {...stylex.attrs(styles.rowAvatar)}>
+        <Show when={item()}>
+          {(current) => (
+            <Avatar
+              name={current().avatar.name}
+              seed={current().avatar.seed}
+              size="regular"
+              {...(current().avatar.src ? { src: current().avatar.src } : {})}
+            />
+          )}
+        </Show>
       </span>
-      <span {...stylex.props(styles.rowText)}>
-        <span {...stylex.props(styles.rowTitleLine)}>
-          <span dir="auto" {...stylex.props(styles.rowTitle)}>
-            {item?.name ?? ""}
+      <span {...stylex.attrs(styles.rowText)}>
+        <span {...stylex.attrs(styles.rowTitleLine)}>
+          <span dir="auto" {...stylex.attrs(styles.rowTitle)}>
+            {item()?.name ?? ""}
           </span>
-          {item?.kind === "user" && item.isViewer ? <span {...stylex.props(styles.you)}>You</span> : null}
-          {item?.kind === "user" && item.role ? <Badge>{item.role === "owner" ? "Owner" : "Admin"}</Badge> : null}
-          {item?.kind === "user" && item.restricted ? <Badge>Restricted</Badge> : null}
-          {item?.kind === "user" && item.bot ? <Badge tone="warning">Bot</Badge> : null}
+          <Show when={user()?.isViewer}>
+            <span {...stylex.attrs(styles.you)}>You</span>
+          </Show>
+          <Show when={user()?.role}>{(role) => <Badge>{role() === "owner" ? "Owner" : "Admin"}</Badge>}</Show>
+          <Show when={user()?.restricted}>
+            <Badge>Restricted</Badge>
+          </Show>
+          <Show when={user()?.bot}>
+            <Badge tone="warning">Bot</Badge>
+          </Show>
         </span>
-        {item?.kind === "group" ? (
-          <span dir="auto" {...stylex.props(styles.rowSubtitle)}>
-            {item.subtitle}
-          </span>
-        ) : item?.username ? (
-          <span dir="auto" {...stylex.props(styles.rowSubtitle)}>
-            @{item.username}
-          </span>
-        ) : null}
+        <Show
+          when={group()}
+          fallback={
+            <Show when={user()?.username}>
+              <span dir="auto" {...stylex.attrs(styles.rowSubtitle)}>
+                @{user()?.username}
+              </span>
+            </Show>
+          }
+        >
+          {(current) => (
+            <span dir="auto" {...stylex.attrs(styles.rowSubtitle)}>
+              {current().subtitle}
+            </span>
+          )}
+        </Show>
       </span>
     </div>
   )
-})
+}
 
 // MARK: Settings
 
-function SettingsPanel(props: { model: ChatInfoModel; extra?: ReactNode }) {
-  const settings = useSignal(props.model.settings)
+function SettingsPanel(props: { model: ChatInfoModel; extra?: JSX.Element }) {
+  const settings = () => props.model.settings.get()
   return (
-    <div {...stylex.props(styles.panel, styles.settings)}>
+    <div {...stylex.attrs(styles.panel, styles.settings)}>
       <SettingRow model={props.model} control="notifications" label="Notifications">
         <SegmentedControl<NotificationChoice>
           label="Notifications"
           options={NOTIFICATION_CHOICES}
-          value={settings.notifications}
+          value={settings().notifications}
           onChange={(value) => props.model.setNotifications(value)}
         />
       </SettingRow>
-      {settings.isThread ? (
+      <Show when={settings().isThread}>
         <SettingRow
           model={props.model}
           control="follow"
           description={
-            settings.following
+            settings().following
               ? "New messages bring this thread to the sidebar."
               : "Mentions and replies still bring this thread to the sidebar."
           }
         >
           <Switch controller={props.model.followSwitch} label="Follow thread" />
         </SettingRow>
-      ) : null}
+      </Show>
       <SettingRow model={props.model} control="pin">
         <Switch controller={props.model.pinSwitch} label="Pin in sidebar" />
       </SettingRow>
@@ -334,7 +418,7 @@ function SettingsPanel(props: { model: ChatInfoModel; extra?: ReactNode }) {
         <Switch controller={props.model.archiveSwitch} label="Archived" />
       </SettingRow>
       <SettingRow model={props.model} control="unread">
-        <Button disabled={!settings.available || settings.unread} onClick={() => props.model.markUnread()}>
+        <Button disabled={!settings().available || settings().unread} onClick={() => props.model.markUnread()}>
           Mark as Unread
         </Button>
       </SettingRow>
@@ -343,28 +427,42 @@ function SettingsPanel(props: { model: ChatInfoModel; extra?: ReactNode }) {
   )
 }
 
-function SettingRow(props: { model: ChatInfoModel; control: ControlId; label?: string; description?: string; children: ReactNode }) {
+function SettingRow(props: { model: ChatInfoModel; control: ControlId; label?: string; description?: string; children: JSX.Element }) {
   return (
-    <div {...stylex.props(styles.settingRow)}>
-      {props.label ? <span {...stylex.props(styles.settingLabel)}>{props.label}</span> : null}
-      <div {...stylex.props(styles.settingControl)}>{props.children}</div>
-      {props.description ? <p {...stylex.props(styles.settingDescription)}>{props.description}</p> : null}
+    <div {...stylex.attrs(styles.settingRow)}>
+      <Show when={props.label}>
+        <span {...stylex.attrs(styles.settingLabel)}>{props.label}</span>
+      </Show>
+      <div {...stylex.attrs(styles.settingControl)}>{props.children}</div>
+      <Show when={props.description}>
+        <p {...stylex.attrs(styles.settingDescription)}>{props.description}</p>
+      </Show>
       <ControlMessage model={props.model} control={props.control} />
     </div>
   )
 }
 
+/** A control's outcome line. One element always, so the live region exists before it speaks. */
 function ControlMessage(props: { model: ChatInfoModel; control: ControlId }) {
-  const state = useSignal(props.model.control(props.control))
-  if (state.kind === "idle" || state.kind === "pending") return <p role="status" {...stylex.props(styles.message)} />
-  const tone = state.kind === "failed" ? styles.messageError : state.kind === "uncertain" ? styles.messageWarning : null
-  const text = state.kind === "waiting" ? state.text : `${state.notice.title}. ${state.notice.text}`
+  const state = () => props.model.control(props.control).get()
+  const quiet = () => state().kind === "idle" || state().kind === "pending"
+  const tone = () => {
+    const kind = state().kind
+    return kind === "failed" ? styles.messageError : kind === "uncertain" ? styles.messageWarning : null
+  }
+  const text = () => {
+    const current = state()
+    if (current.kind === "idle" || current.kind === "pending") return ""
+    return current.kind === "waiting" ? current.text : `${current.notice.title}. ${current.notice.text}`
+  }
   return (
-    <p role={state.kind === "failed" ? "alert" : "status"} {...stylex.props(styles.message, tone)}>
-      {text}{" "}
-      <button type="button" onClick={() => props.model.dismiss(props.control)} {...stylex.props(styles.dismiss, styles.focusRing)}>
-        Dismiss
-      </button>
+    <p role={state().kind === "failed" ? "alert" : "status"} {...sx(styles.message, tone())}>
+      <Show when={!quiet()}>
+        {text()}{" "}
+        <button type="button" onClick={() => props.model.dismiss(props.control)} {...stylex.attrs(styles.dismiss, styles.focusRing)}>
+          Dismiss
+        </button>
+      </Show>
     </p>
   )
 }

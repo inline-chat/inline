@@ -13,17 +13,18 @@
  * `web/src/features/media/README.md`.
  */
 
+import { attach, createModel } from "@inline/reactive/solid"
 import type { MediaRef, MediaResource, MessageRow, UploadProgress } from "@inline/core-protocol"
-import { useElement, useModel, useSignal } from "@inline/reactive/react"
 import type { Appearance } from "@inline/ui/theme"
 import { startDocumentAppearance } from "@inline/ui/theme/stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { render } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { memo } from "react"
-import { createRoot } from "react-dom/client"
+import { sx } from "@inline/ui/solid"
+import { For, Show } from "solid-js"
 import { DropOverlay } from "../../features/composer/AttachmentStrip"
 import { attachmentStripChunk } from "../../features/composer/strip-chunk"
 import { pictureBlob } from "../content/pictures"
@@ -224,13 +225,12 @@ Object.assign(globalThis, {
 // Views
 
 function Lab() {
-  const dropRef = useElement(lab.drop)
   return (
-    <div {...stylex.props(styles.page)}>
+    <div {...stylex.attrs(styles.page)}>
       <Panel />
-      <div ref={dropRef} {...stylex.props(styles.pane)}>
+      <div ref={attach(lab.drop)} {...stylex.attrs(styles.pane)}>
         <Timeline />
-        <div {...stylex.props(styles.composer)}>
+        <div {...stylex.attrs(styles.composer)}>
           <ComposerView model={lab.composer} attachments={lab.attachments} placeholder="Message" />
         </div>
         <DropOverlay target={lab.drop} />
@@ -241,83 +241,92 @@ function Lab() {
 }
 
 function Timeline() {
-  const rows = useSignal(lab.core.rows)
-  const ref = useElement(lab.visibility)
   return (
-    <div ref={ref} data-lab-timeline="" {...stylex.props(styles.timeline)}>
-      {rows.map((row) => (
-        <TimelineRow key={row.id} row={row} />
-      ))}
+    <div ref={attach(lab.visibility)} data-lab-timeline="" {...stylex.attrs(styles.timeline)}>
+      {/* Rows are replaced on every change and keep their ID: one row per ID. */}
+      <For each={lab.core.rows.get()} keyed={(row) => row.id}>
+        {(row) => <TimelineRow row={row()} />}
+      </For>
     </div>
   )
 }
 
-const TimelineRow = memo(function TimelineRow(props: { row: MessageRow }) {
-  const { row } = props
-  const measure = useModel(() => lab.measureRow(row.id), [row.id])
-  const ref = useElement(measure)
+function TimelineRow(props: { row: MessageRow }) {
+  // The list is keyed by row ID, so the ID is fixed for this component's life.
+  const measure = createModel(() => lab.measureRow(props.row.id))
   return (
-    <div ref={ref} data-row={row.id} {...stylex.props(styles.row, row.out && styles.rowOut)}>
-      <div {...stylex.props(styles.bubble, row.out ? styles.bubbleOut : styles.bubbleIn)}>
-        <MessageContent message={row} env={lab.env} />
-        {row.text && (
-          <div dir="auto" {...stylex.props(styles.text)}>
-            {row.text}
+    <div ref={attach(measure)} data-row={props.row.id} {...stylex.attrs(styles.row, props.row.out && styles.rowOut)}>
+      <div {...stylex.attrs(styles.bubble, props.row.out ? styles.bubbleOut : styles.bubbleIn)}>
+        <MessageContent message={props.row} env={lab.env} />
+        <Show when={props.row.text}>
+          <div dir="auto" {...stylex.attrs(styles.text)}>
+            {props.row.text}
           </div>
-        )}
-        <div {...stylex.props(styles.meta)}>
-          {row.messageId ? `#${row.messageId}` : "local"} · {row.state}
+        </Show>
+        <div {...stylex.attrs(styles.meta)}>
+          {props.row.messageId ? `#${props.row.messageId}` : "local"} · {props.row.state}
         </div>
       </div>
-      {!row.out && row.messageId && <MediaButtons messageId={row.messageId} />}
+      <Show when={!props.row.out && props.row.messageId}>{(messageId) => <MediaButtons messageId={messageId()} />}</Show>
     </div>
   )
-})
+}
 
 function MediaButtons(props: { messageId: string }) {
-  const id = props.messageId
   return (
-    <div {...stylex.props(styles.buttons)}>
-      <LabButton label="Queued" onClick={() => void control.setMedia(id, "queued")} />
-      <LabButton label="30%" onClick={() => void control.setMedia(id, "downloading", 0.3)} />
-      <LabButton label="70%" onClick={() => void control.setMedia(id, "downloading", 0.7)} />
-      <LabButton label="Ready" onClick={() => void control.setMedia(id, "ready")} />
-      <LabButton label="Failed" onClick={() => void control.setMedia(id, "failed")} />
-      <LabButton label="Absent" onClick={() => void control.setMedia(id, "absent")} />
+    <div {...stylex.attrs(styles.buttons)}>
+      <LabButton label="Queued" onClick={() => void control.setMedia(props.messageId, "queued")} />
+      <LabButton label="30%" onClick={() => void control.setMedia(props.messageId, "downloading", 0.3)} />
+      <LabButton label="70%" onClick={() => void control.setMedia(props.messageId, "downloading", 0.7)} />
+      <LabButton label="Ready" onClick={() => void control.setMedia(props.messageId, "ready")} />
+      <LabButton label="Failed" onClick={() => void control.setMedia(props.messageId, "failed")} />
+      <LabButton label="Absent" onClick={() => void control.setMedia(props.messageId, "absent")} />
     </div>
   )
 }
 
 function LabButton(props: { label: string; onClick: () => void }) {
   return (
-    <button type="button" onClick={props.onClick} {...stylex.props(styles.button)}>
+    <button type="button" onClick={() => props.onClick()} {...stylex.attrs(styles.button)}>
       {props.label}
     </button>
   )
 }
 
 function Panel() {
-  useSignal(lab.tick)
-  const auto = useSignal(lab.core.auto)
-  const uploading = useSignal(lab.core.uploading)
-  const changes = useSignal(lab.heightChanges)
-  const hints = useSignal(lab.core.hints)
-  useSignal(lab.core.rows)
-  const stats = lab.sources.stats()
-  const live = lab.liveUrls()
+  // The source and URL counts are not signals: they are read again on each tick and row change.
+  const stats = () => {
+    lab.tick.get()
+    lab.core.rows.get()
+    return lab.sources.stats()
+  }
+  const live = () => {
+    lab.tick.get()
+    lab.core.rows.get()
+    return lab.liveUrls()
+  }
+  const urls = () => {
+    lab.tick.get()
+    lab.core.rows.get()
+    return { media: lab.urls.live(), previews: lab.previewUrls.live() }
+  }
+  const auto = () => lab.core.auto.get()
+  const uploading = () => lab.core.uploading.get()
+  const changes = () => lab.heightChanges.get()
   return (
-    <div {...stylex.props(styles.panel)}>
-      <strong {...stylex.props(styles.title)}>Attachments lab</strong>
-      <span data-lab-live-urls={live} {...stylex.props(styles.counter, live === 0 && styles.counterZero)}>
-        Live object URLs: {live} (media and thumbnails {lab.urls.live()}, previews {lab.previewUrls.live()})
+    <div {...stylex.attrs(styles.panel)}>
+      <strong {...stylex.attrs(styles.title)}>Attachments lab</strong>
+      <span data-lab-live-urls={live()} {...sx(styles.counter, live() === 0 && styles.counterZero)}>
+        Live object URLs: {live()} (media and thumbnails {urls().media}, previews {urls().previews})
       </span>
-      <span {...stylex.props(styles.stat)}>
-        Entries {stats.entries} · held {stats.held} · subscribed {stats.subscribed} · idle {stats.idle} · nearby hints {hints.length}
+      <span {...stylex.attrs(styles.stat)}>
+        Entries {stats().entries} · held {stats().held} · subscribed {stats().subscribed} · idle {stats().idle} · nearby hints{" "}
+        {lab.core.hints.get().length}
       </span>
-      <span {...stylex.props(styles.stat, changes.length > 0 && styles.bad)}>Row height changes: {changes.length}</span>
-      <div {...stylex.props(styles.buttons)}>
-        <LabButton label={auto ? "Auto: on" : "Auto: off"} onClick={() => control.setAuto(!auto)} />
-        <LabButton label={uploading ? "Pause uploads" : "Resume uploads"} onClick={() => control.pauseUploads(uploading)} />
+      <span {...sx(styles.stat, changes().length > 0 && styles.bad)}>Row height changes: {changes().length}</span>
+      <div {...stylex.attrs(styles.buttons)}>
+        <LabButton label={auto() ? "Auto: on" : "Auto: off"} onClick={() => control.setAuto(!auto())} />
+        <LabButton label={uploading() ? "Pause uploads" : "Resume uploads"} onClick={() => control.pauseUploads(uploading())} />
         <LabButton label="Add image" onClick={() => void control.addImages(1)} />
         <LabButton label="Add 3 images" onClick={() => void control.addImages(3)} />
         <LabButton label="Add PDF" onClick={() => control.addFile()} />
@@ -336,14 +345,16 @@ function Panel() {
 }
 
 function Log() {
-  const log = useSignal(lab.core.log)
   return (
-    <ol aria-label="Core log" {...stylex.props(styles.log)}>
-      {log.slice(-24).map((entry, index) => (
-        <li key={`${entry.at}-${index}`}>
-          {entry.at} {entry.text}
-        </li>
-      ))}
+    <ol aria-label="Core log" {...stylex.attrs(styles.log)}>
+      {/* Entries are appended objects: each keeps its item. */}
+      <For each={lab.core.log.get().slice(-24)}>
+        {(entry) => (
+          <li>
+            {entry.at} {entry.text}
+          </li>
+        )}
+      </For>
     </ol>
   )
 }
@@ -427,4 +438,4 @@ const styles = stylex.create({
 })
 
 const root = document.getElementById("root")
-if (root) createRoot(root).render(<Lab />)
+if (root) render(() => <Lab />, root)

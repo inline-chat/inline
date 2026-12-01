@@ -3,25 +3,28 @@
  * (`web/src/features/message/`): a message row with its sender and its
  * content slots, a service row, the day separator and the unread line.
  * `createRenderItem` returns a function that is stable for one chat (the
- * timeline view re-renders every row when it changes), with the row context
- * (and its content source) created once alongside it.
+ * timeline view creates every row's content again when it changes), with
+ * the row context (and its content source) created once alongside it. A row is
+ * created once and follows its item in place.
  *
  * Content (`chat-content.ts`) is a chunk of its own, loaded after the
  * shell's first paint. Each slot reads the chunk itself, so its arrival
- * renders the slots and not the rows; until it is there a photo or video
+ * updates the slots and not the rows; until it is there a photo or video
  * slot keeps its final box, and other slots stay empty.
  */
 
 import { albumGridMosaic, createTimeFormatter, mediaModel, type TimeFormatter } from "@inline/chat-ui"
-import type { MessageItem, TimelineItem } from "@inline/timeline"
-import { useElement, useSignal } from "@inline/reactive/react"
+import type { DaySeparatorItem, MessageItem, TimelineItem } from "@inline/timeline"
+import { attach } from "@inline/reactive/solid"
 import type { Destination } from "@inline/view"
 import type { ReadSignal, ViewStore } from "@inline/reactive"
 import { receivedMessageRowId, type MessageRow, type MessageRowId, type ReactionSummary, type UserRow } from "@inline/core-protocol"
 import type { MessageID } from "@inline/ids"
 import { color } from "@inline/ui/tokens/color.stylex"
+import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { memo, type ReactNode } from "react"
+import { sx } from "@inline/ui/solid"
+import { createMemo, Match, Show, Switch, type Accessor } from "solid-js"
 import {
   createMessageTimes,
   DaySeparatorRow,
@@ -86,7 +89,7 @@ export type RowTranslation = {
   translationOf(row: MessageRow): ShownTranslation | undefined
 }
 
-export const createRenderItem = (options: RenderItemOptions): ((item: TimelineItem) => ReactNode) => {
+export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<TimelineItem>) => JSX.Element) => {
   const formatter = formatterFor(options.timeZone)
   const chatContent = options.content
   const context: MessageRowContext = {
@@ -120,9 +123,9 @@ export const createRenderItem = (options: RenderItemOptions): ((item: TimelineIt
     ...(options.viewerId !== undefined ? { viewerId: options.viewerId } : {}),
     ...(chatContent
       ? {
-          content: slottedContent((message: MessageRow, slot: ContentSlot, slotOptions: ContentRenderOptions) => (
+          content: slottedContent((message: () => MessageRow, slot: ContentSlot, slotOptions: ContentRenderOptions) => (
             <ContentSlotItem
-              message={message}
+              message={message()}
               slot={slot}
               content={chatContent}
               {...(slotOptions.highlightRanges ? { highlightRanges: slotOptions.highlightRanges } : {})}
@@ -132,32 +135,39 @@ export const createRenderItem = (options: RenderItemOptions): ((item: TimelineIt
       : {}),
   }
   const dayLabels = new Map<string, string>()
-  return (item) => {
-    switch (item.kind) {
-      case "message":
-        return (
+  const dayLabel = (item: DaySeparatorItem): string => {
+    let label = dayLabels.get(item.dayKey)
+    if (label === undefined) {
+      label = formatter.dayLabel(item.date).text
+      dayLabels.set(item.dayKey, label)
+    }
+    return label
+  }
+  // Called once per row; the row follows its item (an item's kind is fixed for its key).
+  return (item) => (
+    <Switch>
+      <Match when={asMessage(item())}>
+        {(message) => (
           <ChatMessageItem
-            item={item.album ? albumItem(item) : item}
+            item={message().album ? albumItem(message()) : message()}
             context={context}
             store={options.store}
             content={chatContent}
             messageRow={options.messageRow}
             translation={options.translation}
           />
-        )
-      case "day": {
-        let label = dayLabels.get(item.dayKey)
-        if (label === undefined) {
-          label = formatter.dayLabel(item.date).text
-          dayLabels.set(item.dayKey, label)
-        }
-        return <DaySeparatorRow label={label} />
-      }
-      case "unread":
-        return <UnreadLineRow />
-    }
-  }
+        )}
+      </Match>
+      <Match when={asDay(item())}>{(day) => <DaySeparatorRow label={dayLabel(day())} />}</Match>
+      <Match when={item().kind === "unread"}>
+        <UnreadLineRow />
+      </Match>
+    </Switch>
+  )
 }
+
+const asMessage = (item: TimelineItem): MessageItem | undefined => (item.kind === "message" ? item : undefined)
+const asDay = (item: TimelineItem): DaySeparatorItem | undefined => (item.kind === "day" ? item : undefined)
 
 // ---------------------------------------------------------------------------
 // Albums
@@ -198,7 +208,7 @@ const albumItem = (item: MessageItem): MessageItem => {
 }
 
 /** A message with its sender, read from the sender's own user row; a service message once content is there. */
-const ChatMessageItem = memo(function ChatMessageItem(props: {
+function ChatMessageItem(props: {
   item: MessageItem
   context: MessageRowContext
   store: ViewStore
@@ -206,12 +216,31 @@ const ChatMessageItem = memo(function ChatMessageItem(props: {
   messageRow: ((messageId: MessageID) => MessageRow | undefined) | undefined
   translation: RowTranslation | undefined
 }) {
-  const message = props.item.row
-  const user = useSignal(props.store.row("user", message.fromId)) as UserRow | undefined
-  if (message.service !== undefined && props.content) return <ServiceItem {...props} sender={user} />
-  if (message.replyToMessageId !== undefined) return <ReplyingItemRow {...props} sender={user} replyTo={message.replyToMessageId} />
-  return <MessageItemRow {...props} sender={user} />
-})
+  const message = () => props.item.row
+  const user = () => props.store.row("user", message().fromId).get() as UserRow | undefined
+  return (
+    <Switch
+      fallback={<MessageItemRow item={props.item} context={props.context} sender={user()} translation={props.translation} />}
+    >
+      <Match when={message().service !== undefined && props.content}>
+        <ServiceItem item={props.item} context={props.context} content={props.content} sender={user()} translation={props.translation} />
+      </Match>
+      <Match when={message().replyToMessageId}>
+        {(replyTo) => (
+          <ReplyingItemRow
+            item={props.item}
+            context={props.context}
+            store={props.store}
+            sender={user()}
+            replyTo={replyTo()}
+            messageRow={props.messageRow}
+            translation={props.translation}
+          />
+        )}
+      </Match>
+    </Switch>
+  )
+}
 
 /** A reply: the replied-to message and its sender are read from their own rows, so the quote fills in when they load. */
 function ReplyingItemRow(props: {
@@ -223,13 +252,15 @@ function ReplyingItemRow(props: {
   messageRow: ((messageId: MessageID) => MessageRow | undefined) | undefined
   translation: RowTranslation | undefined
 }) {
-  const received = useSignal(
-    props.store.row("message", receivedMessageRowId(props.item.row.chatId, props.replyTo)),
-  ) as MessageRow | undefined
-  const replied = received ?? props.messageRow?.(props.replyTo)
-  const repliedSender = useSignal(props.store.row("user", replied?.fromId ?? "")) as UserRow | undefined
-  const reply = presentReply(props.replyTo, replied, replied && repliedSender ? presentSender(repliedSender) : undefined)
-  return <MessageItemRow item={props.item} context={props.context} sender={props.sender} reply={reply} translation={props.translation} />
+  const replied = () =>
+    (props.store.row("message", receivedMessageRowId(props.item.row.chatId, props.replyTo)).get() as MessageRow | undefined) ??
+    props.messageRow?.(props.replyTo)
+  const reply = () => {
+    const quoted = replied()
+    const repliedSender = props.store.row("user", quoted?.fromId ?? "").get() as UserRow | undefined
+    return presentReply(props.replyTo, quoted, quoted && repliedSender ? presentSender(repliedSender) : undefined)
+  }
+  return <MessageItemRow item={props.item} context={props.context} sender={props.sender} reply={reply()} translation={props.translation} />
 }
 
 function MessageItemRow(props: {
@@ -239,12 +270,18 @@ function MessageItemRow(props: {
   reply?: ReturnType<typeof presentReply>
   translation?: RowTranslation | undefined
 }) {
-  // Read for its changes: a translation arriving or going re-renders the row.
-  useSignal(props.translation?.version ?? noVersion)
-  const shown = props.translation?.translationOf(props.item.row)
+  const shown = () => {
+    // Read for its changes: a translation arriving or going updates the row.
+    void (props.translation?.version ?? noVersion).get()
+    return props.translation?.translationOf(props.item.row)
+  }
+  const message = () => {
+    const translation = shown()
+    return translation ? translatedRow(props.item.row, translation) : props.item.row
+  }
   return (
     <MessageRowView
-      message={shown ? translatedRow(props.item.row, shown) : props.item.row}
+      message={message()}
       firstInGroup={props.item.firstInGroup}
       lastInGroup={props.item.lastInGroup}
       context={props.context}
@@ -260,18 +297,31 @@ function ServiceItem(props: {
   context: MessageRowContext
   content: ChatContent | undefined
   sender: UserRow | undefined
+  translation: RowTranslation | undefined
 }) {
-  const content = props.content
-  const chunk = useSignal(content ? content.chunk : noChunk)
-  const env = useSignal(content ? content.env : noEnv)
-  if (chunk && env && chunk.isServiceRow(props.item.row, env)) return <chunk.ServiceRowView message={props.item.row} env={env} />
-  return <MessageItemRow item={props.item} context={props.context} sender={props.sender} />
+  const chunk = () => (props.content ? props.content.chunk : noChunk).get()
+  const env = () => (props.content ? props.content.env : noEnv).get()
+  // Keyed on the chunk (one module for the page): the row view is created once it is there.
+  const serviceChunk = () => {
+    const loaded = chunk()
+    const current = env()
+    return loaded && current && loaded.isServiceRow(props.item.row, current) ? loaded : undefined
+  }
+  return (
+    <Show
+      when={serviceChunk()}
+      keyed
+      fallback={<MessageItemRow item={props.item} context={props.context} sender={props.sender} translation={props.translation} />}
+    >
+      {(loaded) => <loaded.ServiceRowView message={props.item.row} env={env()!} />}
+    </Show>
+  )
 }
 
 const noChunk = { get: () => undefined, peek: () => undefined }
 const noVersion = { get: () => 0, peek: () => 0 }
 
-/** The row with its translation as its text: the same object for the same row and translation, so the row view stays memoized. */
+/** The row with its translation as its text: the same object for the same row and translation, so the row view sees no change. */
 const translatedRows = new WeakMap<MessageRow, { shown: ShownTranslation; row: MessageRow }>()
 const translatedRow = (row: MessageRow, shown: ShownTranslation): MessageRow => {
   const cached = translatedRows.get(row)
@@ -283,35 +333,46 @@ const translatedRow = (row: MessageRow, shown: ShownTranslation): MessageRow => 
 const noEnv = noChunk
 
 /** One content slot: the content once its chunk is there, else a placeholder of the final size where it is known. */
-const ContentSlotItem = memo(function ContentSlotItem(props: {
-  message: MessageRow
-  slot: ContentSlot
-  content: ChatContent
-  highlightRanges?: FindRanges
-}) {
-  const chunk = useSignal(props.content.chunk)
-  const env = useSignal(props.content.env)
-  const album = props.slot === "above" ? albumOfBubble.get(props.message) : undefined
-  if (album) return chunk && env ? <chunk.AlbumGridView rows={album} env={env} /> : <AlbumPlaceholder rows={album} />
-  if (chunk && env) {
-    return (
-      <chunk.ContentSlotView
-        message={props.message}
-        slot={props.slot}
-        env={env}
-        {...(props.highlightRanges ? { highlightRanges: props.highlightRanges } : {})}
-      />
-    )
-  }
-  return props.slot === "above" ? <MediaPlaceholder message={props.message} previews={props.content.previews} /> : null
-})
+function ContentSlotItem(props: { message: MessageRow; slot: ContentSlot; content: ChatContent; highlightRanges?: FindRanges }) {
+  const env = () => props.content.env.get()
+  // The chunk once the environment is there too; keyed below (one module for the page).
+  const ready = () => (env() ? props.content.chunk.get() : undefined)
+  const album = () => (props.slot === "above" ? albumOfBubble.get(props.message) : undefined)
+  return (
+    <Switch
+      fallback={
+        <Show when={props.slot === "above"}>
+          <MediaPlaceholder message={props.message} previews={props.content.previews} />
+        </Show>
+      }
+    >
+      <Match when={album()}>
+        {(rows) => (
+          <Show when={ready()} keyed fallback={<AlbumPlaceholder rows={rows()} />}>
+            {(loaded) => <loaded.AlbumGridView rows={rows()} env={env()!} />}
+          </Show>
+        )}
+      </Match>
+      <Match when={ready()} keyed>
+        {(loaded) => (
+          <loaded.ContentSlotView
+            message={props.message}
+            slot={props.slot}
+            env={env()!}
+            {...(props.highlightRanges ? { highlightRanges: props.highlightRanges } : {})}
+          />
+        )}
+      </Match>
+    </Switch>
+  )
+}
 
 /** An album's grid box until the content chunk is here, so the row keeps its final height. */
 function AlbumPlaceholder(props: { rows: readonly MessageRow[] }) {
-  const mosaic = albumGridMosaic(props.rows)
+  const mosaic = () => albumGridMosaic(props.rows)
   return (
-    <div aria-hidden="true" {...stylex.props(styles.placeholder)}>
-      <div {...stylex.props(styles.media, styles.rounded, dynamic.box(mosaic.width, mosaic.height))} />
+    <div aria-hidden="true" {...stylex.attrs(styles.placeholder)}>
+      <div {...sx(styles.media, styles.rounded, dynamic.box(mosaic().width, mosaic().height))} />
     </div>
   )
 }
@@ -323,16 +384,23 @@ function AlbumPlaceholder(props: { rows: readonly MessageRow[] }) {
  * there yet; the preview's object URL is the one the content view reuses.
  */
 function MediaPlaceholder(props: { message: MessageRow; previews: ChatContent["previews"] }) {
-  const media = mediaModel(props.message)
-  const preview = media && "preview" in media ? media.preview : undefined
-  const previewRef = useElement<HTMLSpanElement>(props.previews.part(preview))
-  if (!media || (media.kind !== "photo" && media.kind !== "video" && media.kind !== "gif")) return null
+  const media = createMemo(() => {
+    const model = mediaModel(props.message)
+    return model && (model.kind === "photo" || model.kind === "video" || model.kind === "gif") ? model : undefined
+  })
   return (
-    <div aria-hidden="true" {...stylex.props(styles.placeholder)}>
-      <div {...stylex.props(styles.media, !media.sticker && styles.rounded, dynamic.box(media.box.width, media.box.height))}>
-        {preview && <span ref={previewRef} {...stylex.props(styles.preview)} />}
-      </div>
-    </div>
+    <Show when={media()}>
+      {(model) => (
+        <div aria-hidden="true" {...stylex.attrs(styles.placeholder)}>
+          <div {...sx(styles.media, !model().sticker && styles.rounded, dynamic.box(model().box.width, model().box.height))}>
+            {/* Keyed by the preview, so the layer attaches to the preview it shows. */}
+            <Show when={"preview" in model() ? model().preview : undefined} keyed>
+              {(preview) => <span ref={attach<HTMLSpanElement>(props.previews.part(preview))} {...stylex.attrs(styles.preview)} />}
+            </Show>
+          </div>
+        </div>
+      )}
+    </Show>
   )
 }
 

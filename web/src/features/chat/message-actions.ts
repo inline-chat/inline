@@ -35,7 +35,7 @@
  *   never lost or done unasked; if the chunk cannot load, the question is
  *   declined with a toast.
  *
- * Framework-free; the shell creates one per session with `useModel`.
+ * Framework-free; the shell creates one per session with `createModel`.
  */
 
 import type { ActionAnswer, MessageRow, MessageRowId } from "@inline/core-protocol"

@@ -7,69 +7,74 @@
  * character by the model's `popup` part, holding the UI kit listbox in its
  * passive form (focus stays in the editor, which points at the active row
  * with `aria-activedescendant`). Rows read their own active state, so moving
- * the cursor re-renders two rows.
+ * the cursor updates two rows.
  */
 
-import { useElement, useSignal } from "@inline/reactive/react"
-import { Avatar } from "@inline/ui/react"
+import { attach, createModel } from "@inline/reactive/solid"
+import { Avatar, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { shadow } from "@inline/ui/tokens/shadow.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
+import { For, Show } from "solid-js"
 import type { AutocompleteCursor, ComposerSuggestion } from "./autocomplete"
 import { composerSize } from "./composer.stylex"
 import type { ComposerModel } from "./model"
 
 const listLabels = { mention: "People", emoji: "Emoji", command: "Commands", thread: "Threads", threadNumber: "Threads" } as const
 
+/** `cursor` is read once: the caller keys this view on it. */
 export function AutocompletePopup(props: { model: ComposerModel; cursor: AutocompleteCursor }) {
-  const autocomplete = props.model.autocomplete
-  const popupRef = useElement(props.model.popup)
-  const listRef = useElement(props.cursor.listbox.passiveRoot)
-  const rows = useSignal(autocomplete.suggestions)
-  const kind = useSignal(autocomplete.kind)
+  const autocomplete = () => props.model.autocomplete
+  const listbox = createModel(() => props.cursor.listbox.passiveRoot)
   return (
-    <div ref={popupRef} popover="manual" {...stylex.props(styles.popup)}>
-      <div ref={listRef} aria-label={kind ? listLabels[kind] : "Suggestions"} {...stylex.props(styles.list)}>
-        {rows.map((row) => (
-          <SuggestionRow key={row.id} cursor={props.cursor} row={row} />
-        ))}
+    <div ref={attach(props.model.popup)} popover="manual" {...stylex.attrs(styles.popup)}>
+      <div
+        ref={attach(listbox)}
+        aria-label={autocomplete().kind.get() ? listLabels[autocomplete().kind.get()!] : "Suggestions"}
+        {...stylex.attrs(styles.list)}
+      >
+        <For each={autocomplete().suggestions.get()} keyed={(row) => row.id}>
+          {(row) => <SuggestionRow cursor={props.cursor} row={row()} />}
+        </For>
       </div>
     </div>
   )
 }
 
 function SuggestionRow(props: { cursor: AutocompleteCursor; row: ComposerSuggestion }) {
-  const { row } = props
-  const ref = useElement(props.cursor.listbox.option(row.id))
-  const active = useSignal(props.cursor.listbox.isActive(row.id))
+  // Rows are keyed by id, so the id (and its option part) is fixed for this row.
+  const option = createModel(() => props.cursor.listbox.option(props.row.id))
+  const active = () => props.cursor.listbox.isActive(props.row.id).get()
   return (
-    <div ref={ref} {...stylex.props(styles.row, active && styles.rowActive)}>
-      {row.avatar ? (
-        // The row's title names it; the avatar is decoration here.
-        <span aria-hidden="true" {...stylex.props(styles.avatar)}>
-          <Avatar
-            name={row.avatar.name}
-            size="small"
-            {...(row.avatar.seed !== undefined ? { seed: row.avatar.seed } : {})}
-            {...(row.avatar.src !== undefined ? { src: row.avatar.src } : {})}
-          />
-        </span>
-      ) : row.glyph ? (
-        <span aria-hidden="true" {...stylex.props(styles.glyph)}>
-          {row.glyph}
-        </span>
-      ) : null}
-      <span dir="auto" {...stylex.props(styles.title)}>
-        {row.title}
+    <div ref={attach(option)} {...sx(styles.row, active() && styles.rowActive)}>
+      <Show
+        when={props.row.avatar}
+        fallback={
+          <Show when={props.row.glyph}>
+            <span aria-hidden="true" {...stylex.attrs(styles.glyph)}>
+              {props.row.glyph}
+            </span>
+          </Show>
+        }
+      >
+        {(avatar) => (
+          // The row's title names it; the avatar is decoration here.
+          <span aria-hidden="true" {...stylex.attrs(styles.avatar)}>
+            <Avatar name={avatar().name} size="small" seed={avatar().seed} src={avatar().src} />
+          </span>
+        )}
+      </Show>
+      <span dir="auto" {...stylex.attrs(styles.title)}>
+        {props.row.title}
       </span>
-      {row.subtitle ? (
-        <span dir="auto" {...stylex.props(styles.subtitle, active && styles.subtitleActive)}>
-          {row.subtitle}
+      <Show when={props.row.subtitle}>
+        <span dir="auto" {...sx(styles.subtitle, active() && styles.subtitleActive)}>
+          {props.row.subtitle}
         </span>
-      ) : null}
+      </Show>
     </div>
   )
 }

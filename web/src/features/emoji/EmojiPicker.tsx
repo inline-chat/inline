@@ -4,31 +4,36 @@
  * `EmojiPickerController`; every behavior is there. Only the rows that
  * intersect the viewport (plus two on each side) are in the DOM, positioned
  * by transform inside a spacer of the full height; a highlight move
- * re-renders the two rows involved.
+ * updates the two rows involved.
  */
 
-import { useElement, useSignal } from "@inline/reactive/react"
-import { IconButton } from "@inline/ui/react"
+import { attach, createModel } from "@inline/reactive/solid"
+import { IconButton, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
-import { memo } from "react"
+import { createMemo, For, Show } from "solid-js"
 import { emojiTokens } from "./emoji.stylex"
 import type { GridRow } from "./grid"
 import type { EmojiPickerController, PickerItem } from "./picker"
 import { SKIN_TONE_LABELS, SKIN_TONES } from "./tone"
 
+type CellsRow = Extract<GridRow, { kind: "cells" }>
+
+/**
+ * `controller` is read once (its parts attach to this view's elements): a
+ * caller with a new controller remounts it (`<Show keyed>`).
+ */
 export function EmojiPicker(props: { controller: EmojiPickerController }) {
-  const { controller } = props
   return (
-    <div data-emoji-picker="" {...stylex.props(styles.root)}>
-      <SearchBar controller={controller} />
-      <GridArea controller={controller} />
-      <PreviewLine controller={controller} />
-      <TabBar controller={controller} />
+    <div data-emoji-picker="" {...stylex.attrs(styles.root)}>
+      <SearchBar controller={props.controller} />
+      <GridArea controller={props.controller} />
+      <PreviewLine controller={props.controller} />
+      <TabBar controller={props.controller} />
     </div>
   )
 }
@@ -36,90 +41,99 @@ export function EmojiPicker(props: { controller: EmojiPickerController }) {
 /** The picker's box while its data loads, so the popover does not change size when it arrives. */
 export function EmojiPickerPlaceholder() {
   return (
-    <div data-emoji-picker="" aria-busy="true" {...stylex.props(styles.root)}>
-      <div {...stylex.props(styles.searchBar)} />
-      <div {...stylex.props(styles.scroller, styles.placeholder)}>Loading…</div>
-      <div {...stylex.props(styles.preview)} />
-      <div {...stylex.props(styles.tabs)} />
+    <div data-emoji-picker="" aria-busy="true" {...stylex.attrs(styles.root)}>
+      <div {...stylex.attrs(styles.searchBar)} />
+      <div {...stylex.attrs(styles.scroller, styles.placeholder)}>Loading…</div>
+      <div {...stylex.attrs(styles.preview)} />
+      <div {...stylex.attrs(styles.tabs)} />
     </div>
   )
 }
 
 function SearchBar(props: { controller: EmojiPickerController }) {
-  const { controller } = props
-  const searchRef = useElement(controller.search)
-  const toneOpen = useSignal(controller.toneMenuOpen)
-  const tone = useSignal(controller.skinTone)
-  const sample = controller.toneSamples.find((entry) => entry.tone === tone)?.emoji ?? "✋"
+  const tone = () => props.controller.skinTone.get()
+  const sample = () => props.controller.toneSamples.find((entry) => entry.tone === tone())?.emoji ?? "✋"
   return (
-    <div {...stylex.props(styles.searchBar)}>
-      <input ref={searchRef} type="search" placeholder="Search emoji" aria-label="Search emoji" {...stylex.props(styles.search)} />
-      {toneOpen ? (
-        <div role="radiogroup" aria-label="Skin tone" {...stylex.props(styles.tones)}>
-          {SKIN_TONES.map((choice) => (
-            <ToneChoice key={choice} controller={controller} tone={choice} />
-          ))}
+    <div {...stylex.attrs(styles.searchBar)}>
+      {/* The controller's `search` part listens to the field's input events and writes its value. */}
+      <input ref={attach(props.controller.search)} type="search" placeholder="Search emoji" aria-label="Search emoji" {...stylex.attrs(styles.search)} />
+      <Show
+        when={props.controller.toneMenuOpen.get()}
+        fallback={
+          <IconButton
+            label={`Skin tone: ${SKIN_TONE_LABELS[tone()]}`}
+            aria-haspopup="true"
+            aria-expanded="false"
+            onClick={() => props.controller.openToneMenu()}
+            icon={
+              <span aria-hidden="true" {...stylex.attrs(styles.emojiText, styles.toneGlyph)}>
+                {sample()}
+              </span>
+            }
+          />
+        }
+      >
+        <div role="radiogroup" aria-label="Skin tone" {...stylex.attrs(styles.tones)}>
+          <For each={SKIN_TONES}>{(choice) => <ToneChoice controller={props.controller} tone={choice} />}</For>
         </div>
-      ) : (
-        <IconButton
-          label={`Skin tone: ${SKIN_TONE_LABELS[tone]}`}
-          aria-haspopup="true"
-          aria-expanded={false}
-          onClick={() => controller.openToneMenu()}
-          icon={
-            <span aria-hidden="true" {...stylex.props(styles.emojiText, styles.toneGlyph)}>
-              {sample}
-            </span>
-          }
-        />
-      )}
+      </Show>
     </div>
   )
 }
 
 function ToneChoice(props: { controller: EmojiPickerController; tone: (typeof SKIN_TONES)[number] }) {
-  const ref = useElement(props.controller.toneChoice(props.tone))
-  const sample = props.controller.toneSamples.find((entry) => entry.tone === props.tone)?.emoji ?? "✋"
+  // One choice per tone, never reused for another.
+  const choice = createModel(() => props.controller.toneChoice(props.tone))
+  const sample = () => props.controller.toneSamples.find((entry) => entry.tone === props.tone)?.emoji ?? "✋"
   return (
-    <button ref={ref} type="button" aria-label={SKIN_TONE_LABELS[props.tone]} {...stylex.props(styles.toneChoice, styles.focusRing)}>
-      <span aria-hidden="true" {...stylex.props(styles.emojiText, styles.toneGlyph)}>
-        {sample}
+    <button ref={attach(choice)} type="button" aria-label={SKIN_TONE_LABELS[props.tone]} {...stylex.attrs(styles.toneChoice, styles.focusRing)}>
+      <span aria-hidden="true" {...stylex.attrs(styles.emojiText, styles.toneGlyph)}>
+        {sample()}
       </span>
     </button>
   )
 }
 
 function GridArea(props: { controller: EmojiPickerController }) {
-  const { controller } = props
-  const gridRef = useElement(controller.grid)
-  const layout = useSignal(controller.layout)
-  const range = useSignal(controller.window)
-  const sections = useSignal(controller.sections)
-  const empty = useSignal(controller.isEmpty)
-  const inset = useSignal(controller.inset)
-  const rows = layout.rows.slice(range.start, range.end)
+  const layout = () => props.controller.layout.get()
+  const range = () => props.controller.window.get()
+  const sections = () => props.controller.sections.get()
+  const rows = createMemo(() => layout().rows.slice(range().start, range().end))
   return (
-    <div ref={gridRef} {...stylex.props(styles.scroller, styles.focusRingInset)}>
-      {empty ? (
-        <div role="row" aria-rowindex={1} {...stylex.props(styles.emptyRow)}>
+    <div ref={attach(props.controller.grid)} {...stylex.attrs(styles.scroller, styles.focusRingInset)}>
+      <Show when={props.controller.isEmpty.get()}>
+        <div role="row" aria-rowindex={1} {...stylex.attrs(styles.emptyRow)}>
           <div role="gridcell">No Results</div>
         </div>
-      ) : null}
-      <div role="presentation" {...stylex.props(styles.spacer, dynamic.height(layout.height))}>
-        {rows.map((row, offset) =>
-          row.kind === "header" ? (
-            <HeaderRow key={row.key} row={row} title={sections[row.section]?.title ?? ""} rowIndex={range.start + offset + 1} columns={layout.columns} inset={inset} />
-          ) : (
-            <CellRow
-              key={row.key}
-              controller={controller}
-              row={row}
-              items={sections[row.section]?.items ?? none}
-              rowIndex={range.start + offset + 1}
-              inset={inset}
-            />
-          ),
-        )}
+      </Show>
+      <div role="presentation" {...sx(styles.spacer, dynamic.height(layout().height))}>
+        {/* A key names one row of one kind, so a row never changes kind. */}
+        <For each={rows()} keyed={(row) => row.key}>
+          {(row, offset) => (
+            <Show
+              when={row().kind === "cells" ? (row() as CellsRow) : undefined}
+              fallback={
+                <HeaderRow
+                  row={row()}
+                  title={sections()[row().section]?.title ?? ""}
+                  rowIndex={range().start + offset() + 1}
+                  columns={layout().columns}
+                  inset={props.controller.inset.get()}
+                />
+              }
+            >
+              {(cells) => (
+                <CellRow
+                  controller={props.controller}
+                  row={cells()}
+                  items={sections()[cells().section]?.items ?? none}
+                  rowIndex={range().start + offset() + 1}
+                  inset={props.controller.inset.get()}
+                />
+              )}
+            </Show>
+          )}
+        </For>
       </div>
     </div>
   )
@@ -127,92 +141,92 @@ function GridArea(props: { controller: EmojiPickerController }) {
 
 const none: readonly PickerItem[] = []
 
-const HeaderRow = memo(function HeaderRow(props: { row: GridRow; title: string; rowIndex: number; columns: number; inset: number }) {
+function HeaderRow(props: { row: GridRow; title: string; rowIndex: number; columns: number; inset: number }) {
   return (
-    <div role="row" aria-rowindex={props.rowIndex} {...stylex.props(styles.row, styles.headerRow, dynamic.place(props.row.top, props.inset))}>
-      <div role="rowheader" aria-colspan={props.columns} {...stylex.props(styles.headerText)}>
+    <div role="row" aria-rowindex={props.rowIndex} {...sx(styles.row, styles.headerRow, dynamic.place(props.row.top, props.inset))}>
+      <div role="rowheader" aria-colspan={props.columns} {...stylex.attrs(styles.headerText)}>
         {props.title}
       </div>
     </div>
   )
-})
+}
 
-const CellRow = memo(function CellRow(props: {
+function CellRow(props: {
   controller: EmojiPickerController
-  row: Extract<GridRow, { kind: "cells" }>
+  row: CellsRow
   items: readonly PickerItem[]
   rowIndex: number
   inset: number
 }) {
-  const { controller, row } = props
-  const highlighted = useSignal(controller.rowHighlight(row.section, row.start, row.count))
-  const cells = props.items.slice(row.start, row.start + row.count)
+  // One signal per row: a highlight move updates the two rows involved.
+  const highlight = createMemo(() => props.controller.rowHighlight(props.row.section, props.row.start, props.row.count))
+  const highlighted = () => highlight().get()
+  const cells = createMemo(() => props.items.slice(props.row.start, props.row.start + props.row.count))
   return (
-    <div role="row" aria-rowindex={props.rowIndex} {...stylex.props(styles.row, styles.cellRow, dynamic.place(row.top, props.inset))}>
-      {cells.map((item, offset) => (
-        <div
-          key={item.id}
-          id={controller.cellId({ section: row.section, item: row.start + offset })}
-          role="gridcell"
-          aria-colindex={offset + 1}
-          aria-selected={highlighted === offset}
-          aria-label={item.info.label}
-          data-section={row.section}
-          data-item={row.start + offset}
-          {...stylex.props(styles.cell, styles.emojiText, highlighted === offset && styles.cellActive)}
-        >
-          {item.emoji}
-        </div>
-      ))}
+    <div role="row" aria-rowindex={props.rowIndex} {...sx(styles.row, styles.cellRow, dynamic.place(props.row.top, props.inset))}>
+      <For each={cells()} keyed={(item) => item.id}>
+        {(item, offset) => (
+          <div
+            id={props.controller.cellId({ section: props.row.section, item: props.row.start + offset() })}
+            role="gridcell"
+            aria-colindex={offset() + 1}
+            aria-selected={highlighted() === offset() ? "true" : "false"}
+            aria-label={item().info.label}
+            data-section={props.row.section}
+            data-item={props.row.start + offset()}
+            {...sx(styles.cell, styles.emojiText, highlighted() === offset() && styles.cellActive)}
+          >
+            {item().emoji}
+          </div>
+        )}
+      </For>
     </div>
   )
-})
+}
 
 function PreviewLine(props: { controller: EmojiPickerController }) {
-  const item = useSignal(props.controller.preview)
   return (
-    <div id={props.controller.previewId} {...stylex.props(styles.preview)}>
-      {item ? (
-        <>
-          <span aria-hidden="true" {...stylex.props(styles.emojiText, styles.previewGlyph)}>
-            {item.emoji}
-          </span>
-          <span {...stylex.props(styles.previewName)}>{item.info.label}</span>
-          <span dir="ltr" {...stylex.props(styles.previewCode)}>
-            :{item.info.shortcode}:
-          </span>
-        </>
-      ) : (
-        <span {...stylex.props(styles.previewHint)}>Pick an emoji</span>
-      )}
+    <div id={props.controller.previewId} {...stylex.attrs(styles.preview)}>
+      <Show when={props.controller.preview.get()} fallback={<span {...stylex.attrs(styles.previewHint)}>Pick an emoji</span>}>
+        {(item) => (
+          <>
+            <span aria-hidden="true" {...stylex.attrs(styles.emojiText, styles.previewGlyph)}>
+              {item().emoji}
+            </span>
+            <span {...stylex.attrs(styles.previewName)}>{item().info.label}</span>
+            <span dir="ltr" {...stylex.attrs(styles.previewCode)}>
+              :{item().info.shortcode}:
+            </span>
+          </>
+        )}
+      </Show>
     </div>
   )
 }
 
 function TabBar(props: { controller: EmojiPickerController }) {
-  const { controller } = props
-  const ref = useElement(controller.tabBar)
-  const active = useSignal(controller.activeTab)
-  const stop = active ?? 0
+  const active = () => props.controller.activeTab.get()
+  const stop = () => active() ?? 0
   return (
-    <div ref={ref} {...stylex.props(styles.tabs)}>
-      {controller.tabs.map((tab) => (
-        <IconButton
-          key={tab.id}
-          label={tab.title}
-          size="small"
-          data-tab-index={tab.index}
-          tabIndex={tab.index === stop ? 0 : -1}
-          aria-current={active === tab.index ? "true" : undefined}
-          onClick={() => controller.selectTab(tab.index)}
-          style={[styles.tab, active === tab.index && styles.tabActive]}
-          icon={
-            <span aria-hidden="true" {...stylex.props(styles.emojiText, styles.tabGlyph, active === tab.index && styles.tabGlyphActive)}>
-              {tab.glyph}
-            </span>
-          }
-        />
-      ))}
+    <div ref={attach(props.controller.tabBar)} {...stylex.attrs(styles.tabs)}>
+      <For each={props.controller.tabs}>
+        {(tab) => (
+          <IconButton
+            label={tab.title}
+            size="small"
+            data-tab-index={tab.index}
+            tabindex={tab.index === stop() ? 0 : -1}
+            aria-current={active() === tab.index ? "true" : undefined}
+            onClick={() => props.controller.selectTab(tab.index)}
+            style={[styles.tab, active() === tab.index && styles.tabActive]}
+            icon={
+              <span aria-hidden="true" {...sx(styles.emojiText, styles.tabGlyph, active() === tab.index && styles.tabGlyphActive)}>
+                {tab.glyph}
+              </span>
+            }
+          />
+        )}
+      </For>
     </div>
   )
 }

@@ -4,9 +4,9 @@
  * over the session's `SidebarModel`), and the account footer with Sign Out.
  */
 
-import { useElement, useModel, useSignal } from "@inline/reactive/react"
+import { attach, createModel } from "@inline/reactive/solid"
 import { LazyContextMenu } from "@inline/ui"
-import { IconButton, LazyMenuContent } from "@inline/ui/react"
+import { IconButton, LazyMenuContent } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
@@ -21,49 +21,53 @@ import { UpdateButton } from "./StatusSurfaces"
 import { StripTitle, TitleStrip } from "./TitleStrip"
 
 export function SidebarColumn(props: { services: AppServices; shell: ShellModel }) {
-  const { shell, services } = props
-  const ref = useElement(shell.sidebarElement)
   return (
-    <nav ref={ref} aria-label="Sidebar" {...{ [FOCUS_REGION_ATTRIBUTE]: "sidebar" }} {...stylex.props(styles.column)}>
+    <nav
+      ref={attach(props.shell.sidebarElement)}
+      aria-label="Sidebar"
+      {...{ [FOCUS_REGION_ATTRIBUTE]: "sidebar" }}
+      {...stylex.attrs(styles.column)}
+    >
       <TitleStrip
         tone="sidebar"
-        leading={<SidebarToggle shell={shell} />}
+        leading={<SidebarToggle shell={props.shell} />}
         trailing={
           <>
-            <UpdateButton services={services} />
-            <NewButton shell={shell} />
+            <UpdateButton services={props.services} />
+            <NewButton shell={props.shell} />
           </>
         }
       >
         <StripTitle>Inline</StripTitle>
       </TitleStrip>
-      <div {...stylex.props(styles.list)}>
+      <div {...stylex.attrs(styles.list)}>
         <SidebarView
-          model={shell.session.sidebar}
-          ready={shell.sidebarReady}
-          actions={shell.session.actions.sidebarActionsFor}
-          typingFor={shell.typingFor}
-          handle={shell.sidebarHandle}
+          model={props.shell.session.sidebar}
+          ready={props.shell.sidebarReady}
+          actions={props.shell.session.actions.sidebarActionsFor}
+          typingFor={props.shell.typingFor}
+          handle={props.shell.sidebarHandle}
           onOpened={(event) => {
+            const shell = props.shell
             if (event.intent === "here") shell.showChatColumn()
             if (event.via === "pointer" && event.intent === "here" && !shell.narrow.peek()) shell.focusComposerWhenReady()
           }}
         />
       </div>
-      <AccountFooter services={services} shell={shell} />
+      <AccountFooter services={props.services} shell={props.shell} />
     </nav>
   )
 }
 
 export function SidebarToggle(props: { shell: ShellModel }) {
-  const collapsed = useSignal(props.shell.sidebarCollapsed)
-  const narrow = useSignal(props.shell.narrow)
+  const collapsed = () => props.shell.sidebarCollapsed.get()
+  const narrow = () => props.shell.narrow.get()
   return (
     <IconButton
-      label={narrow ? (collapsed ? "Back to Chats" : "Show Chat") : collapsed ? "Show Sidebar" : "Hide Sidebar"}
+      label={narrow() ? (collapsed() ? "Back to Chats" : "Show Chat") : collapsed() ? "Show Sidebar" : "Hide Sidebar"}
       icon={<SidebarIcon />}
       size="small"
-      aria-expanded={!collapsed}
+      aria-expanded={collapsed() ? "false" : "true"}
       onClick={() => props.shell.toggleSidebar()}
     />
   )
@@ -74,8 +78,9 @@ export function SidebarToggle(props: { shell: ShellModel }) {
  * the Mac sidebar's "+" menu. The menu's code is the shared menu kit chunk.
  */
 function NewButton(props: { shell: ShellModel }) {
-  const { shell } = props
-  const menu = useModel(() => {
+  // The shell is the column's for its life (one per `Shell`).
+  const menu = createModel(() => {
+    const shell = props.shell
     const workspace = shell.session.workspace
     return new LazyContextMenu({
       label: "New",
@@ -97,7 +102,7 @@ function NewButton(props: { shell: ShellModel }) {
         ]
       },
     })
-  }, [shell])
+  })
   return (
     <>
       <IconButton
@@ -120,23 +125,23 @@ function NewButton(props: { shell: ShellModel }) {
 }
 
 function AccountFooter(props: { services: AppServices; shell: ShellModel }) {
-  const me = useSignal(props.shell.session.me)
-  const workspace = props.shell.session.workspace
+  const me = () => props.shell.session.me.get()
+  const workspace = () => props.shell.session.workspace
   return (
-    <footer {...stylex.props(styles.footer)}>
+    <footer {...stylex.attrs(styles.footer)}>
       <button
         type="button"
-        {...stylex.props(styles.name)}
-        onClick={() => void workspace.open({ kind: "settings", page: "account" })}
+        {...stylex.attrs(styles.name)}
+        onClick={() => void workspace().open({ kind: "settings", page: "account" })}
         title="Account settings"
       >
-        <span dir="auto">{me ? userDisplayName(me) : ""}</span>
+        <span dir="auto">{me() ? userDisplayName(me()!) : ""}</span>
       </button>
       <IconButton
         label="Settings"
         icon={<GearIcon />}
         size="small"
-        onClick={() => void workspace.open({ kind: "settings" })}
+        onClick={() => void workspace().open({ kind: "settings" })}
       />
     </footer>
   )

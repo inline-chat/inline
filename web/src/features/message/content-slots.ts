@@ -61,8 +61,13 @@ export type ContentRenderOptions = {
 export type MessageRowContentSource<Node> = {
   /** Pure and cheap; null when the message has no content. Same input, same (interned) result. */
   readonly plan: (message: MessageRow) => ContentPlan | null
-  /** The content for one slot. Called only for slots the plan marks. */
-  readonly render: (message: MessageRow, slot: ContentSlot, options: ContentRenderOptions) => Node
+  /**
+   * The content for one slot. Called only for slots the plan marks, once
+   * while the slot stays: `message` reads the row's current message, so read
+   * it where it renders (`<MessageContent message={message()} />`) and a new
+   * copy of the message (a reaction, an edit) updates the content in place.
+   */
+  readonly render: (message: () => MessageRow, slot: ContentSlot, options: ContentRenderOptions) => Node
 }
 
 const plans = new Map<number, ContentPlan>()
@@ -120,6 +125,6 @@ export const planContent = (row: MessageRow): ContentPlan | null => {
  * (or another plan function). Create it once per renderer.
  */
 export const slottedContent = <Node>(
-  render: (message: MessageRow, slot: ContentSlot, options: ContentRenderOptions) => Node,
+  render: (message: () => MessageRow, slot: ContentSlot, options: ContentRenderOptions) => Node,
   plan: (message: MessageRow) => ContentPlan | null = planContent,
 ): MessageRowContentSource<Node> => ({ plan, render })

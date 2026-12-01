@@ -7,37 +7,45 @@
  */
 
 import type { RowKey } from "@inline/core-protocol"
-import { useElement, useSignal } from "@inline/reactive/react"
-import { Button } from "@inline/ui/react"
+import { attach } from "@inline/reactive/solid"
+import { Button } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
-import { memo } from "react"
+import { createMemo, For, Match, Show, Switch } from "solid-js"
 import type { ChatInfoModel } from "./chat-info-model"
-import type { ChatMediaModel, ChatMediaTabId } from "./chat-media-model"
+import type { ChatMediaItem, ChatMediaModel, ChatMediaTabId } from "./chat-media-model"
 
 /** The box a cell asks a photo variant for. */
 const CELL_BOX = { width: 160, height: 160 }
 
+type ItemOf<K extends ChatMediaItem["kind"]> = Extract<ChatMediaItem, { readonly kind: K }>
+
+const ofKind = <K extends ChatMediaItem["kind"]>(item: ChatMediaItem | undefined, kind: K): ItemOf<K> | undefined =>
+  item?.kind === kind ? (item as ItemOf<K>) : undefined
+
 export function ChatMediaTab(props: { model: ChatInfoModel; tab: ChatMediaTabId }) {
+  // One panel per tab (the kit's Tabs renders each tab's own): `tab` is fixed for its life.
   const media = props.model.mediaTab(props.tab)
-  const ids = useSignal(media.ids)
-  const sentinelRef = useElement(media.sentinel)
+  const ids = () => media.ids.get()
   return (
-    <div {...stylex.props(styles.panel)}>
-      {props.tab === "media" ? (
-        <MediaGrid model={props.model} media={media} ids={ids} />
-      ) : ids.length > 0 ? (
-        <ul aria-label={tabLabels[props.tab]} {...stylex.props(styles.rows)}>
-          {ids.map((key) => (
-            <MediaRow key={key} model={props.model} media={media} id={key} />
-          ))}
-        </ul>
-      ) : null}
-      <span ref={sentinelRef} aria-hidden="true" {...stylex.props(styles.sentinel)} />
+    <div {...stylex.attrs(styles.panel)}>
+      <Show
+        when={props.tab === "media"}
+        fallback={
+          <Show when={ids().length > 0}>
+            <ul aria-label={tabLabels[props.tab]} {...stylex.attrs(styles.rows)}>
+              <For each={ids()}>{(key) => <MediaRow model={props.model} media={media} id={key} />}</For>
+            </ul>
+          </Show>
+        }
+      >
+        <MediaGrid model={props.model} media={media} ids={ids()} />
+      </Show>
+      <span ref={attach(media.sentinel)} aria-hidden="true" {...stylex.attrs(styles.sentinel)} />
       <Footer media={media} />
     </div>
   )
@@ -46,175 +54,189 @@ export function ChatMediaTab(props: { model: ChatInfoModel; tab: ChatMediaTabId 
 const tabLabels: Record<ChatMediaTabId, string> = { media: "Photos and videos", files: "Files", voice: "Voice memos", links: "Links" }
 
 function MediaGrid(props: { model: ChatInfoModel; media: ChatMediaModel; ids: readonly RowKey[] }) {
-  const gridRef = useElement(props.model.mediaGrid.root)
-  const visibilityRef = useElement(props.model.mediaVisibility)
-  if (props.ids.length === 0) return null
   return (
-    <div ref={visibilityRef}>
-      <ul ref={gridRef} aria-label="Photos and videos" {...stylex.props(styles.grid)}>
-        {props.ids.map((key, index) => (
-          <MediaCell key={key} model={props.model} media={props.media} id={key} index={index} />
-        ))}
-      </ul>
-    </div>
+    <Show when={props.ids.length > 0}>
+      <div ref={attach(props.model.mediaVisibility)}>
+        <ul ref={attach(props.model.mediaGrid.root)} aria-label="Photos and videos" {...stylex.attrs(styles.grid)}>
+          {/* By position: a cell's index (its tab stop, its part in the grid) stays; the item at it may change. */}
+          <For each={props.ids} keyed={false}>
+            {(key, index) => <MediaCell model={props.model} media={props.media} id={key()} index={index} />}
+          </For>
+        </ul>
+      </div>
+    </Show>
   )
 }
 
-const MediaCell = memo(function MediaCell(props: { model: ChatInfoModel; media: ChatMediaModel; id: RowKey; index: number }) {
-  const item = useSignal(props.media.item(props.id))
-  const tabStop = useSignal(props.model.mediaGrid.isTabStop(props.index))
-  const cellRef = useElement(props.model.mediaGrid.cell(props.index))
-  const sources = props.model.media?.sources
-  const photo = item?.kind === "media" ? item.photo : undefined
-  const source = photo && sources && item ? sources.photo(photo, CELL_BOX, item.owner, item.kind === "media" && item.video !== undefined) : undefined
+function MediaCell(props: { model: ChatInfoModel; media: ChatMediaModel; id: RowKey; index: number }) {
+  const item = () => props.media.item(props.id).get()
+  const mediaItem = () => ofKind(item(), "media")
+  // Asked once per item change, not per read.
+  const source = createMemo(() => {
+    const current = mediaItem()
+    const sources = props.model.media?.sources
+    if (!current?.photo || !sources) return undefined
+    return sources.photo(current.photo, CELL_BOX, current.owner, current.video !== undefined)
+  })
   return (
-    <li {...stylex.props(styles.cellItem)}>
+    <li {...stylex.attrs(styles.cellItem)}>
       <button
-        ref={cellRef}
+        ref={attach(props.model.mediaGrid.cell(props.index))}
         type="button"
-        tabIndex={tabStop ? 0 : -1}
-        aria-label={item?.kind === "media" ? item.label : "Media"}
+        tabindex={props.model.mediaGrid.isTabStop(props.index).get() ? 0 : -1}
+        aria-label={mediaItem()?.label ?? "Media"}
         onClick={() => props.model.mediaGrid.open(props.index)}
-        {...stylex.props(styles.cell, styles.focusRing)}
+        {...stylex.attrs(styles.cell, styles.focusRing)}
       >
-        {source ? <Thumbnail source={source} /> : null}
-        {item?.kind === "media" && item.durationText ? <span {...stylex.props(styles.duration)}>{item.durationText}</span> : null}
+        <Show when={source()} keyed>
+          {(current) => <Thumbnail source={current} />}
+        </Show>
+        <Show when={mediaItem()?.durationText}>
+          {(duration) => <span {...stylex.attrs(styles.duration)}>{duration()}</span>}
+        </Show>
       </button>
     </li>
   )
-})
+}
 
 type Source = NonNullable<ReturnType<NonNullable<ChatInfoModel["media"]>["sources"]["photo"]>>
 
 function Thumbnail(props: { source: Source }) {
-  const state = useSignal(props.source.state)
-  const holdRef = useElement(props.source.part ?? noPart)
+  // Keyed by its source above: `source` is fixed for its life.
+  const ready = () => {
+    const state = props.source.state.get()
+    return state.status === "ready" ? state : undefined
+  }
   return (
-    <span ref={holdRef} {...stylex.props(styles.thumbnailBox)}>
-      {state.status === "ready" ? <img src={state.url} alt="" draggable={false} decoding="async" {...stylex.props(styles.thumbnail)} /> : null}
+    <span ref={attach(props.source.part)} {...stylex.attrs(styles.thumbnailBox)}>
+      <Show when={ready()}>
+        {(state) => <img src={state().url} alt="" draggable={false} decoding="async" {...stylex.attrs(styles.thumbnail)} />}
+      </Show>
     </span>
   )
 }
 
-const noPart = { attach: () => () => {} }
-
-const MediaRow = memo(function MediaRow(props: { model: ChatInfoModel; media: ChatMediaModel; id: RowKey }) {
-  const item = useSignal(props.media.item(props.id))
-  if (!item) return null
-  const handlers = props.model.media
-  switch (item.kind) {
-    case "file":
-      return (
-        <li {...stylex.props(styles.row)}>
-          <span aria-hidden="true" {...stylex.props(styles.badge)}>
-            {item.typeText}
-          </span>
-          <span {...stylex.props(styles.rowText)}>
-            <span dir="auto" {...stylex.props(styles.rowTitle)}>
-              {item.fileName}
+function MediaRow(props: { model: ChatInfoModel; media: ChatMediaModel; id: RowKey }) {
+  const item = () => props.media.item(props.id).get()
+  const handlers = () => props.model.media
+  return (
+    <Switch>
+      <Match when={ofKind(item(), "file")}>
+        {(file) => (
+          <li {...stylex.attrs(styles.row)}>
+            <span aria-hidden="true" {...stylex.attrs(styles.badge)}>
+              {file().typeText}
             </span>
-            <span {...stylex.props(styles.rowSubtitle)}>
-              {item.sizeText} · {item.dateText}
+            <span {...stylex.attrs(styles.rowText)}>
+              <span dir="auto" {...stylex.attrs(styles.rowTitle)}>
+                {file().fileName}
+              </span>
+              <span {...stylex.attrs(styles.rowSubtitle)}>
+                {file().sizeText} · {file().dateText}
+              </span>
             </span>
-          </span>
-          {handlers?.onDownload ? (
-            <Button size="small" aria-label={`Download ${item.fileName}`} onClick={() => handlers.onDownload?.({ rowId: item.rowId, media: item.media })}>
-              Download
-            </Button>
-          ) : null}
-        </li>
-      )
-    case "voice":
-      return (
-        <li {...stylex.props(styles.row)}>
-          <span aria-hidden="true" {...stylex.props(styles.badge)}>
-            ♪
-          </span>
-          <span {...stylex.props(styles.rowText)}>
-            <span {...stylex.props(styles.rowTitle)}>Voice memo</span>
-            <span dir="auto" {...stylex.props(styles.rowSubtitle)}>
-              {item.senderName} · {item.dateText}
-            </span>
-          </span>
-          <span {...stylex.props(styles.rowMeta)}>{item.durationText}</span>
-        </li>
-      )
-    case "link":
-      return (
-        <li {...stylex.props(styles.row)}>
-          <span aria-hidden="true" {...stylex.props(styles.badge)}>
-            ↗
-          </span>
-          <span {...stylex.props(styles.rowText)}>
-            {item.url ? (
-              <a
-                href={item.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                dir="auto"
-                onClick={(event) => {
-                  if (!handlers?.onOpenLink || !item.url) return
-                  event.preventDefault()
-                  handlers.onOpenLink(item.url)
-                }}
-                {...stylex.props(styles.rowTitle, styles.link, styles.focusRing)}
+            <Show when={handlers()?.onDownload}>
+              <Button
+                size="small"
+                aria-label={`Download ${file().fileName}`}
+                onClick={() => handlers()?.onDownload?.({ rowId: file().rowId, media: file().media })}
               >
-                {item.title}
-              </a>
-            ) : (
-              <span dir="auto" {...stylex.props(styles.rowTitle)}>
-                {item.title}
+                Download
+              </Button>
+            </Show>
+          </li>
+        )}
+      </Match>
+      <Match when={ofKind(item(), "voice")}>
+        {(voice) => (
+          <li {...stylex.attrs(styles.row)}>
+            <span aria-hidden="true" {...stylex.attrs(styles.badge)}>
+              ♪
+            </span>
+            <span {...stylex.attrs(styles.rowText)}>
+              <span {...stylex.attrs(styles.rowTitle)}>Voice memo</span>
+              <span dir="auto" {...stylex.attrs(styles.rowSubtitle)}>
+                {voice().senderName} · {voice().dateText}
               </span>
-            )}
-            {item.subtitle ? (
-              <span dir="auto" {...stylex.props(styles.rowSubtitle)}>
-                {item.subtitle}
-              </span>
-            ) : null}
-          </span>
-        </li>
-      )
-    case "media":
-      return null
-  }
-})
+            </span>
+            <span {...stylex.attrs(styles.rowMeta)}>{voice().durationText}</span>
+          </li>
+        )}
+      </Match>
+      <Match when={ofKind(item(), "link")}>
+        {(link) => (
+          <li {...stylex.attrs(styles.row)}>
+            <span aria-hidden="true" {...stylex.attrs(styles.badge)}>
+              ↗
+            </span>
+            <span {...stylex.attrs(styles.rowText)}>
+              <Show
+                when={link().url}
+                fallback={
+                  <span dir="auto" {...stylex.attrs(styles.rowTitle)}>
+                    {link().title}
+                  </span>
+                }
+              >
+                {(url) => (
+                  <a
+                    href={url()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    dir="auto"
+                    onClick={(event) => {
+                      const open = handlers()?.onOpenLink
+                      if (!open) return
+                      event.preventDefault()
+                      open(url())
+                    }}
+                    {...stylex.attrs(styles.rowTitle, styles.link, styles.focusRing)}
+                  >
+                    {link().title}
+                  </a>
+                )}
+              </Show>
+              <Show when={link().subtitle}>
+                <span dir="auto" {...stylex.attrs(styles.rowSubtitle)}>
+                  {link().subtitle}
+                </span>
+              </Show>
+            </span>
+          </li>
+        )}
+      </Match>
+    </Switch>
+  )
+}
 
+/** The tab's footer. The status line is one element across its states, so the live region exists before it speaks. */
 function Footer(props: { media: ChatMediaModel }) {
-  const footer = useSignal(props.media.footer)
-  switch (footer.kind) {
-    case "pending":
-    case "end":
-      return <p role="status" {...stylex.props(styles.footer)} />
-    case "loading":
-      return (
-        <p role="status" {...stylex.props(styles.footer)}>
-          {footer.empty ? "Loading history…" : "Loading…"}
-        </p>
-      )
-    case "more":
-      return (
-        <div {...stylex.props(styles.footer)}>
+  const footer = () => props.media.footer.get()
+  const statusText = () => {
+    const current = footer()
+    if (current.kind === "loading") return current.empty ? "Loading history…" : "Loading…"
+    if (current.kind === "empty") return current.text
+    return ""
+  }
+  return (
+    <Switch fallback={<p role="status" {...stylex.attrs(styles.footer)}>{statusText()}</p>}>
+      <Match when={footer().kind === "more"}>
+        <div {...stylex.attrs(styles.footer)}>
           <Button size="small" onClick={() => props.media.loadMore()}>
             Load More
           </Button>
         </div>
-      )
-    case "failed":
-      return (
-        <div role="alert" {...stylex.props(styles.footer)}>
+      </Match>
+      <Match when={footer().kind === "failed"}>
+        <div role="alert" {...stylex.attrs(styles.footer)}>
           <span>Couldn't load history.</span>
           <Button size="small" onClick={() => props.media.retry()}>
             Retry
           </Button>
         </div>
-      )
-    case "empty":
-      return (
-        <p role="status" {...stylex.props(styles.footer)}>
-          {footer.text}
-        </p>
-      )
-  }
+      </Match>
+    </Switch>
+  )
 }
 
 const styles = stylex.create({

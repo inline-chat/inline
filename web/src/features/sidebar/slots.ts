@@ -3,9 +3,9 @@
  * key of the window and keeps it while that key stays in the window. A key
  * that leaves frees its slot; a key that enters takes a free one. So:
  *
- * - scrolling re-renders only the slots whose key changed, reusing their DOM
+ * - scrolling updates only the slots whose key changed, reusing their DOM
  *   (text and attributes change; nothing mounts or unmounts);
- * - a reorder inside the window changes no slot, so no row renders (the
+ * - a reorder inside the window changes no slot, so no row binding runs (the
  *   controller moves the elements);
  * - the focused row's element never moves or remounts.
  *
@@ -45,7 +45,7 @@ export const assignSlots = (previous: SlotKeys, window: readonly RowKey[], slack
   return next
 }
 
-/** Keys of `next` that `previous` did not show: the slots that must render. */
+/** Keys of `next` that `previous` did not show: the slots that must update. */
 export const enteringKeys = (previous: SlotKeys, next: SlotKeys): RowKey[] => {
   if (previous === next) return []
   const before = new Set(previous)

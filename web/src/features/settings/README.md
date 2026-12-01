@@ -12,7 +12,7 @@ The `settings` destination's view, and the local preferences store the composer,
 | `settings-model.ts` | `SettingsModel`: page list (kit `ListboxController`), destination sync, search field and results, reveal and highlight, narrow column |
 | `controls.ts` | `BoundToggle` (a switch over a setting's signal), `ClearMediaAction`, `refreshEstimateOnShow` |
 | `format.ts` | Bytes with `Intl`, key caps, shortcut filter, and the plain-language copy for send keys, sign-out, permission, storage and updates |
-| `SettingsView.tsx`, `Rows.tsx`, `icons.tsx`, `pages/*.tsx` | The views. No effects; lifecycle through `useModel` and `useElement` |
+| `SettingsView.tsx`, `Rows.tsx`, `icons.tsx`, `pages/*.tsx` | The Solid views. No effects; lifecycle through `createModel`, `createDerivedModel` and `attach` |
 | `types.ts` | `SettingsViewProps`, `SettingsAccount` |
 
 ## Mounting it for the `settings` destination
@@ -36,11 +36,11 @@ The shell maps `{ kind: "settings", page? }` to a pane that renders:
 ```
 
 - `onNavigate(page)` should be `workspace.openInPane(paneId, { kind: "settings", page })` (a history entry per page, so Back walks pages as the Mac settings window's Back does). Keep the function stable: a new identity rebuilds the view's model and drops the search text. Create it in the pane's model, not inline.
-- The view renders the page from `props.page`, so after Back the first frame is already the right page. It syncs its list selection at commit through a ref part (`model.destination(page)`), never during render.
+- The view renders the page from `props.page`, so after Back the first frame is already the right page. It syncs its list selection through a part on the page body, made per page (`model.destination(page)`), once that body is in the document, never during render.
 - `account` absent: the Account page is not listed, and `/settings/account` shows "not available".
 - Pages the web lacks (`privacy`, `sessions`, `bots`, `connectors`, `audio-video`, `experimental`, `debug`) are not listed; a link to one shows a short "not available on the web yet" page instead of falling back silently.
 - Page IDs reuse the destination's: Keyboard Shortcuts is `hotkeys`, About is `updates` (the nearest Mac pages).
-- `shortcuts` is plain data built once; rebuild it if commands are registered later (or pass a new value on re-render).
+- `shortcuts` is plain data built once; rebuild it if commands are registered later (or pass a new value).
 - The region needs a definite height (it fills its pane: `block-size: 100%`). Its two columns collapse to one below 600px of its own width (a container query, not the window width).
 
 ## The preferences store
@@ -56,7 +56,7 @@ const preferences = new PreferencesStore({
 | Field | Default (Mac) | Read by |
 | --- | --- | --- |
 | `sendKey`: `"enter"` or `"modEnter"` | Enter sends | Composer: `new ComposerModel({ sendKey: preferences.sendKey, ... })` (the same `SendKey` type) |
-| `spellCheck` | on | Composer view: `<ComposerView spellcheck={useSignal(preferences.spellCheck)} />`. In Electron also mirror it to `platform.spellcheck.setEnabled` |
+| `spellCheck` | on | Composer view: `<ComposerView spellcheck={preferences.spellCheck.get()} />`. In Electron also mirror it to `platform.spellcheck.setEnabled` |
 | `replyThreadsInSidePane` | off | Whoever opens a reply thread: `intent: preferences.replyThreadsInSidePane.peek() ? "otherPane" : "here"` |
 | `notificationSounds` | on | `attachNotifications({ settings: { soundEnabled: () => preferences.notificationSounds.peek() } })` |
 | `appBadge` | on | `attachNotifications({ badgeEnabled: preferences.appBadge })` |

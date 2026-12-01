@@ -7,14 +7,14 @@
  * `DialogController`). No zoom yet. Part of the viewer's chunk.
  */
 
-import { useElement, useSignal } from "@inline/reactive/react"
-import { ChevronIcon, CloseIcon, IconButton, Progress } from "@inline/ui/react"
+import { attach } from "@inline/reactive/solid"
+import { ChevronIcon, CloseIcon, IconButton, Progress } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
-import type { KeyboardEvent } from "react"
+import { Match, Show, Switch } from "solid-js"
 import type { MediaSource } from "../content/sources"
 import type { MediaViewerModel } from "./media-viewer"
 
@@ -25,25 +25,21 @@ const directionOf = (element: Element): "ltr" | "rtl" =>
     : "ltr"
 
 export function MediaViewer(props: { model: MediaViewerModel }) {
-  const { model } = props
-  const dialog = model.dialog
-  const contentRef = useElement(dialog.content ?? null)
-  const surfaceRef = useElement(dialog.surface ?? null)
-  const onKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {
+  const onKeyDown = (event: KeyboardEvent & { currentTarget: HTMLDialogElement }) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-    if (model.key(event.key, directionOf(event.currentTarget))) event.preventDefault()
+    if (props.model.key(event.key, directionOf(event.currentTarget))) event.preventDefault()
   }
   return (
-    <dialog ref={contentRef} onKeyDown={onKeyDown} {...stylex.props(styles.dialog)}>
-      <div ref={surfaceRef} {...stylex.props(styles.frame)}>
-        <div {...stylex.props(styles.bar)}>
-          <Position model={model} />
-          <IconButton label="Close" icon={<CloseIcon />} onClick={() => model.close()} style={styles.button} />
+    <dialog ref={attach(props.model.dialog.content)} onKeyDown={onKeyDown} {...stylex.attrs(styles.dialog)}>
+      <div ref={attach(props.model.dialog.surface)} {...stylex.attrs(styles.frame)}>
+        <div {...stylex.attrs(styles.bar)}>
+          <Position model={props.model} />
+          <IconButton label="Close" icon={<CloseIcon />} onClick={() => props.model.close()} style={styles.button} />
         </div>
-        <div {...stylex.props(styles.stage)}>
-          <StepButton model={model} step="previous" />
-          <Current model={model} />
-          <StepButton model={model} step="next" />
+        <div {...stylex.attrs(styles.stage)}>
+          <StepButton model={props.model} step="previous" />
+          <Current model={props.model} />
+          <StepButton model={props.model} step="next" />
         </div>
       </div>
     </dialog>
@@ -51,59 +47,81 @@ export function MediaViewer(props: { model: MediaViewerModel }) {
 }
 
 function Position(props: { model: MediaViewerModel }) {
-  const position = useSignal(props.model.position)
   return (
-    <p aria-live="polite" {...stylex.props(styles.position)}>
-      {position ?? ""}
+    <p aria-live="polite" {...stylex.attrs(styles.position)}>
+      {props.model.position.get() ?? ""}
     </p>
   )
 }
 
 function StepButton(props: { model: MediaViewerModel; step: "previous" | "next" }) {
-  const enabled = useSignal(props.step === "next" ? props.model.canNext : props.model.canPrevious)
-  if (props.model.items.length < 2) return <span {...stylex.props(styles.stepSpace)} />
+  const enabled = () => (props.step === "next" ? props.model.canNext : props.model.canPrevious).get()
   return (
-    <IconButton
-      label={props.step === "next" ? "Next" : "Previous"}
-      icon={<ChevronIcon style={props.step === "previous" ? styles.back : undefined} />}
-      disabled={!enabled}
-      onClick={() => (props.step === "next" ? props.model.next() : props.model.previous())}
-      style={styles.button}
-    />
+    <Show when={props.model.items.length >= 2} fallback={<span {...stylex.attrs(styles.stepSpace)} />}>
+      <IconButton
+        label={props.step === "next" ? "Next" : "Previous"}
+        icon={<ChevronIcon style={props.step === "previous" ? styles.back : undefined} />}
+        disabled={!enabled()}
+        onClick={() => (props.step === "next" ? props.model.next() : props.model.previous())}
+        style={styles.button}
+      />
+    </Show>
   )
 }
 
 function Current(props: { model: MediaViewerModel }) {
-  const item = useSignal(props.model.current)
-  const source = useSignal(props.model.source)
-  if (!item || !source) return <div {...stylex.props(styles.media)} />
-  return <MediaView key={item.key} source={source} kind={item.kind} label={item.kind === "video" ? "Video" : "Photo"} />
+  const item = () => props.model.current.get()
+  const source = () => props.model.source.get()
+  // Keyed by the item, so stepping to another one starts its view afresh (a video from the start).
+  return (
+    <Show when={item() && source() ? item()!.key : undefined} keyed fallback={<div {...stylex.attrs(styles.media)} />}>
+      {(_key) => <MediaView source={source()!} kind={item()!.kind} label={item()!.kind === "video" ? "Video" : "Photo"} />}
+    </Show>
+  )
 }
 
 function MediaView(props: { source: MediaSource; kind: "photo" | "video"; label: string }) {
-  const state = useSignal(props.source.state)
+  const state = () => props.source.state.get()
+  const ready = () => {
+    const current = state()
+    return current.status === "ready" ? current : undefined
+  }
+  const pending = () => {
+    const current = state()
+    return current.status === "pending" ? current : undefined
+  }
   return (
-    <div {...stylex.props(styles.media)}>
-      {state.status === "ready" ? (
-        props.kind === "video" ? (
-          <video src={state.url} controls autoPlay playsInline aria-label={props.label} {...stylex.props(styles.fit)} />
-        ) : (
-          <img src={state.url} alt={props.label} decoding="async" {...stylex.props(styles.fit)} />
-        )
-      ) : state.status === "pending" ? (
-        <Progress
-          variant="spinner"
-          label={`Loading ${props.label.toLowerCase()}`}
-          {...(state.progress !== undefined ? { value: state.progress } : {})}
-        />
-      ) : (
-        <div {...stylex.props(styles.failed)}>
-          <p {...stylex.props(styles.failedText)}>{`This ${props.label.toLowerCase()} couldn't be loaded.`}</p>
-          <button type="button" onClick={() => props.source.retry()} {...stylex.props(styles.retry)}>
-            Try Again
-          </button>
-        </div>
-      )}
+    <div {...stylex.attrs(styles.media)}>
+      <Switch
+        fallback={
+          <div {...stylex.attrs(styles.failed)}>
+            <p {...stylex.attrs(styles.failedText)}>{`This ${props.label.toLowerCase()} couldn't be loaded.`}</p>
+            <button type="button" onClick={() => props.source.retry()} {...stylex.attrs(styles.retry)}>
+              Try Again
+            </button>
+          </div>
+        }
+      >
+        <Match when={ready()}>
+          {(current) => (
+            <Show
+              when={props.kind === "video"}
+              fallback={<img src={current().url} alt={props.label} decoding="async" {...stylex.attrs(styles.fit)} />}
+            >
+              <video src={current().url} controls autoplay playsinline aria-label={props.label} {...stylex.attrs(styles.fit)} />
+            </Show>
+          )}
+        </Match>
+        <Match when={pending()}>
+          {(current) => (
+            <Progress
+              variant="spinner"
+              label={`Loading ${props.label.toLowerCase()}`}
+              {...(current().progress !== undefined ? { value: current().progress } : {})}
+            />
+          )}
+        </Match>
+      </Switch>
     </div>
   )
 }

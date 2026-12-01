@@ -6,14 +6,15 @@
 
 import * as stylex from "@stylexjs/stylex"
 import type { MessageRowId } from "@inline/core-protocol"
-import { useElement } from "@inline/reactive/react"
+import { attach } from "@inline/reactive/solid"
 import type { Rect } from "@inline/ui"
-import { IconButton, LazyMenuContent } from "@inline/ui/react"
+import { IconButton, LazyMenuContent } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { layer } from "@inline/ui/tokens/layer.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import type { MouseEvent, ReactNode } from "react"
+import type { JSX } from "@solidjs/web"
+import { For } from "solid-js"
 import { type MessageActionsController, QUICK_ACTION_ATTRIBUTE, quickActions } from "./actions"
 import { ActionIcon } from "./icons"
 
@@ -29,26 +30,25 @@ const rectOf = (element: Element): Rect => {
  * never moves layout.
  */
 export function QuickActions(props: { rowId: MessageRowId; controller: MessageActionsController }) {
-  const { rowId, controller } = props
-  const actions = quickActions(controller.actionsFor(rowId))
-  const openMore = (event: MouseEvent<HTMLButtonElement>) => {
+  const openMore = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
     // `detail` is 0 for a click from the keyboard (Enter or Space).
-    controller.openMenu(rowId, rectOf(event.currentTarget), { keyboard: event.detail === 0 })
+    props.controller.openMenu(props.rowId, rectOf(event.currentTarget), { keyboard: event.detail === 0 })
   }
   return (
-    <div role="toolbar" aria-label="Message actions" {...stylex.props(styles.capsule)}>
-      {actions.map((action) => (
-        <IconButton
-          key={action.id}
-          size="small"
-          label={action.label}
-          icon={<ActionIcon icon={action.icon} />}
-          disabled={!action.enabled}
-          {...{ [QUICK_ACTION_ATTRIBUTE]: action.id }}
-          style={styles.button}
-          onClick={(event) => controller.runQuick(rowId, action, rectOf(event.currentTarget))}
-        />
-      ))}
+    <div role="toolbar" aria-label="Message actions" {...stylex.attrs(styles.capsule)}>
+      <For each={quickActions(props.controller.actionsFor(props.rowId))} keyed={(action) => action.id}>
+        {(action) => (
+          <IconButton
+            size="small"
+            label={action().label}
+            icon={<ActionIcon icon={action().icon} />}
+            disabled={!action().enabled}
+            {...{ [QUICK_ACTION_ATTRIBUTE]: action().id }}
+            style={styles.button}
+            onClick={(event) => props.controller.runQuick(props.rowId, action(), rectOf(event.currentTarget))}
+          />
+        )}
+      </For>
       <IconButton
         size="small"
         label="More Actions"
@@ -79,12 +79,11 @@ export function MessageActionsMenu(props: { controller: MessageActionsController
  */
 export function MessageActionsRegion(props: {
   controller: MessageActionsController
-  children: ReactNode
+  children: JSX.Element
   style?: stylex.StyleXStyles
 }) {
-  const ref = useElement(props.controller.list)
   return (
-    <div ref={ref} {...stylex.props(props.style)}>
+    <div ref={attach(props.controller.list)} {...stylex.attrs(props.style)}>
       {props.children}
       <MessageActionsMenu controller={props.controller} />
     </div>

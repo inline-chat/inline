@@ -6,52 +6,60 @@
  * there), so none of this is in the shell's chunk.
  */
 
-import { useModel, useSignal } from "@inline/reactive/react"
+import { createModel } from "@inline/reactive/solid"
 import type { Destination } from "@inline/view"
 import { detectPlatform } from "@inline/view"
+import { createMemo, Show } from "solid-js"
 import { BotsSection, DeviceSessions, NotificationModePicker, PrivacyControls, ProfileEditor } from "../features/account-panes"
 import { SettingsView } from "../features/settings"
 import type { PaneViewProps } from "./PaneArea"
 import { SettingsPaneModel } from "./settings-pane"
 
+/** The shell and the pane are the body's for its life (the pane view stays per pane), so the model is built once. */
 export function SettingsBody(props: Omit<PaneViewProps, "leading">) {
-  const { services, shell, paneId } = props
-  const model = useModel(
+  const model = createModel(
     () =>
       new SettingsPaneModel({
-        workspace: shell.session.workspace,
-        paneId,
-        me: shell.session.me,
-        signOut: () => services.runtime.signOut(),
-        deviceName: services.deviceName,
-        registry: services.runtime.app.registry,
+        workspace: props.shell.session.workspace,
+        paneId: props.paneId,
+        me: props.shell.session.me,
+        signOut: () => props.services.runtime.signOut(),
+        deviceName: props.services.deviceName,
+        registry: props.services.runtime.app.registry,
         platform: detectPlatform({ navigator, desktop: false }),
       }),
-    [shell, paneId],
   )
-  const account = useSignal(model.account)
-  const prompt = useSignal(services.notificationPrompt)
-  const destination: Extract<Destination, { kind: "settings" }> | undefined =
+  const prompt = () => props.services.notificationPrompt.get()
+  const destination = (): Extract<Destination, { kind: "settings" }> | undefined =>
     props.destination.kind === "settings" ? props.destination : undefined
-  if (!account) return null
+  const session = () => props.shell.session
   return (
-    <SettingsView
-      page={destination?.page}
-      onNavigate={model.openPage}
-      appearance={services.appearance}
-      platform={services.platform}
-      preferences={services.preferences}
-      account={{
-        ...account,
-        profileEditor: <ProfileEditor session={shell.session} />,
-        devices: <DeviceSessions session={shell.session} />,
-        notificationMode: <NotificationModePicker session={shell.session} />,
-        privacy: <PrivacyControls session={shell.session} />,
-        bots: <BotsSection session={shell.session} />,
+    <Show when={model.account.get()}>
+      {(account) => {
+        // The account pages' sections, created once with the view (not per read of the prop); the account's data stays live.
+        const sections = {
+          profileEditor: <ProfileEditor session={session()} />,
+          devices: <DeviceSessions session={session()} />,
+          notificationMode: <NotificationModePicker session={session()} />,
+          privacy: <PrivacyControls session={session()} />,
+          bots: <BotsSection session={session()} />,
+        }
+        // One object per account value: reading the prop again creates nothing.
+        const merged = createMemo(() => ({ ...account(), ...sections }))
+        return (
+          <SettingsView
+            page={destination()?.page}
+            onNavigate={model.openPage}
+            appearance={props.services.appearance}
+            platform={props.services.platform}
+            preferences={props.services.preferences}
+            account={merged()}
+            shortcuts={model.shortcuts}
+            {...(prompt() ? { notificationPrompt: prompt()! } : {})}
+            buildId={props.services.buildId}
+          />
+        )
       }}
-      shortcuts={model.shortcuts}
-      {...(prompt ? { notificationPrompt: prompt } : {})}
-      buildId={services.buildId}
-    />
+    </Show>
   )
 }

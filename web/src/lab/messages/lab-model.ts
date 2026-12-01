@@ -2,7 +2,7 @@
  * The message lab's model: row signals (so changing one message re-renders
  * one row, as the view store does), timeline items from the real
  * `timelineItems`, the row actions, a highlight, and a streaming driver.
- * Framework-free; the views read it through `useSignal`.
+ * Framework-free; the views read its signals in JSX.
  */
 
 import { createTimeFormatter, type TimeFormatter } from "@inline/chat-ui"

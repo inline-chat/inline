@@ -6,7 +6,7 @@
  */
 
 import type { MessageRow } from "@inline/core-protocol"
-import type { ReactNode } from "react"
+import type { JSX } from "@solidjs/web"
 import { AlbumGrid, createContentEnv, MessageContent, ServiceRow, type ContentEnv } from "../content"
 import { CONTENT_SLOT_SECTIONS, type ContentSlot, type FindRanges } from "../message"
 import { serviceRowModel } from "@inline/chat-ui"
@@ -42,7 +42,7 @@ export const isServiceRow = (message: MessageRow, env: ContentEnv): boolean => {
 }
 
 /** A service message's row. */
-export function ServiceRowView(props: { message: MessageRow; env: ContentEnv }): ReactNode {
+export function ServiceRowView(props: { message: MessageRow; env: ContentEnv }): JSX.Element {
   return <ServiceRow message={props.message} env={props.env} />
 }
 

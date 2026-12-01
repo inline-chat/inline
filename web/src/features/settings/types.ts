@@ -18,15 +18,15 @@ export type SettingsAccount = {
   /** `app.signOut()`. Called after the user confirms. */
   readonly signOut: () => void | Promise<unknown>
   /** Edits the name and username, under the profile (the account panes' `ProfileEditor`). */
-  readonly profileEditor?: import("react").ReactNode
+  readonly profileEditor?: import("@solidjs/web").JSX.Element
   /** The account's other signed-in devices, with Sign Out (the account panes' `DeviceSessions`). */
-  readonly devices?: import("react").ReactNode
+  readonly devices?: import("@solidjs/web").JSX.Element
   /** Which messages notify on every device (Settings > Notifications; the account panes' `NotificationModePicker`). */
-  readonly notificationMode?: import("react").ReactNode
+  readonly notificationMode?: import("@solidjs/web").JSX.Element
   /** Discovery and voice transcription (Settings > Account > Privacy; the account panes' `PrivacyControls`). */
-  readonly privacy?: import("react").ReactNode
+  readonly privacy?: import("@solidjs/web").JSX.Element
   /** The account's bots (the account panes' `BotsSection`). */
-  readonly bots?: import("react").ReactNode
+  readonly bots?: import("@solidjs/web").JSX.Element
 }
 
 export type SettingsViewProps = {

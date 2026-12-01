@@ -1,25 +1,25 @@
 /** Account: who is signed in, this device, and Sign Out with a plain warning about what it erases. */
 
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
-import { useModel, useSignal } from "@inline/reactive/react"
+import { createModel } from "@inline/reactive/solid"
 import { DialogController } from "@inline/ui"
-import { Avatar, Button, Dialog } from "@inline/ui/react"
+import { Avatar, Button, Dialog } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
-import { useState } from "react"
+import { createSignal, Show } from "solid-js"
 import { signOutWarning } from "../format"
 import { Note, Row, Section } from "../Rows"
 import type { SettingsModel } from "../settings-model"
 import type { SettingsAccount } from "../types"
 
 export function AccountPage(props: { model: SettingsModel; account: SettingsAccount; pendingCount: number }) {
-  const me = useSignal(props.account.me)
-  const dialog = useModel(() => new DialogController({ role: "alertdialog" }))
+  const me = () => props.account.me.get()
+  const dialog = createModel(() => new DialogController({ role: "alertdialog" }))
   // View-only: true while the sign-out the user confirmed is running.
-  const [signingOut, setSigningOut] = useState(false)
-  const name = userDisplayName(me)
+  const [signingOut, setSigningOut] = createSignal(false)
+  const name = () => userDisplayName(me())
 
   const confirm = () => {
     setSigningOut(true)
@@ -36,36 +36,54 @@ export function AccountPage(props: { model: SettingsModel; account: SettingsAcco
     <>
       <Section title="Profile">
         <Row model={props.model} item="profile">
-          {me ? (
-            <div {...stylex.props(styles.profile)}>
-              <Avatar name={name} seed={userAvatarSeed(me)} src={me.photoUrl} size="large" label={`${name}'s photo`} />
-              <div {...stylex.props(styles.names)}>
-                <span dir="auto" {...stylex.props(styles.name)}>
-                  {name}
-                </span>
-                {me.username ? (
-                  <span dir="auto" {...stylex.props(styles.secondary)}>
-                    @{me.username}
+          <Show when={me()} fallback={<Note>Loading your account…</Note>}>
+            {(me) => (
+              <div {...stylex.attrs(styles.profile)}>
+                <Avatar name={name()} seed={userAvatarSeed(me())} src={me().photoUrl} size="large" label={`${name()}'s photo`} />
+                <div {...stylex.attrs(styles.names)}>
+                  <span dir="auto" {...stylex.attrs(styles.name)}>
+                    {name()}
                   </span>
-                ) : null}
+                  <Show when={me().username}>
+                    <span dir="auto" {...stylex.attrs(styles.secondary)}>
+                      @{me().username}
+                    </span>
+                  </Show>
+                </div>
               </div>
-            </div>
-          ) : (
-            <Note>Loading your account…</Note>
-          )}
+            )}
+          </Show>
         </Row>
-        {props.account.profileEditor ? <div {...stylex.props(styles.editor)}>{props.account.profileEditor}</div> : null}
+        <Show when={props.account.profileEditor}>
+          <div {...stylex.attrs(styles.editor)}>{props.account.profileEditor}</div>
+        </Show>
       </Section>
 
       <Section title="Account">
         <Row
           model={props.model}
           item="username"
-          control={() => <Note>{me?.username ? <span dir="auto">@{me.username}</span> : "Not set"}</Note>}
+          control={() => (
+            <Note>
+              <Show when={me()?.username} fallback="Not set">
+                <span dir="auto">@{me()?.username}</span>
+              </Show>
+            </Note>
+          )}
         />
-        {me?.email ? (
-          <Row model={props.model} item="email" control={() => <Note><span dir="auto">{me.email}</span></Note>} />
-        ) : null}
+        <Show when={me()?.email}>
+          {(email) => (
+            <Row
+              model={props.model}
+              item="email"
+              control={() => (
+                <Note>
+                  <span dir="auto">{email()}</span>
+                </Note>
+              )}
+            />
+          )}
+        </Show>
       </Section>
 
       <Section title="Session">
@@ -73,31 +91,31 @@ export function AccountPage(props: { model: SettingsModel; account: SettingsAcco
           model={props.model}
           item="thisDevice"
           description={props.account.deviceName}
-          control={({ titleId }) => (
-            <Button variant="destructive" aria-describedby={titleId} onClick={() => dialog.open()}>
+          control={(ids) => (
+            <Button variant="destructive" aria-describedby={ids.titleId} onClick={() => dialog.open()}>
               Sign Out…
             </Button>
           )}
         />
       </Section>
 
-      {props.account.bots ? (
+      <Show when={props.account.bots}>
         <Section title="Bots">
-          <div {...stylex.props(styles.editor)}>{props.account.bots}</div>
+          <div {...stylex.attrs(styles.editor)}>{props.account.bots}</div>
         </Section>
-      ) : null}
+      </Show>
 
-      {props.account.privacy ? (
+      <Show when={props.account.privacy}>
         <Section title="Privacy">
-          <div {...stylex.props(styles.editor)}>{props.account.privacy}</div>
+          <div {...stylex.attrs(styles.editor)}>{props.account.privacy}</div>
         </Section>
-      ) : null}
+      </Show>
 
-      {props.account.devices ? (
+      <Show when={props.account.devices}>
         <Section title="Devices">
-          <div {...stylex.props(styles.editor)}>{props.account.devices}</div>
+          <div {...stylex.attrs(styles.editor)}>{props.account.devices}</div>
         </Section>
-      ) : null}
+      </Show>
 
       <Dialog
         controller={dialog}
@@ -106,11 +124,11 @@ export function AccountPage(props: { model: SettingsModel; account: SettingsAcco
         closeButton={false}
         footer={
           <>
-            <Button onClick={() => dialog.close("button")} disabled={signingOut}>
+            <Button onClick={() => dialog.close("button")} disabled={signingOut()}>
               Cancel
             </Button>
-            <Button variant="destructive" onClick={confirm} disabled={signingOut}>
-              {signingOut ? "Signing Out…" : "Sign Out"}
+            <Button variant="destructive" onClick={confirm} disabled={signingOut()}>
+              {signingOut() ? "Signing Out…" : "Sign Out"}
             </Button>
           </>
         }

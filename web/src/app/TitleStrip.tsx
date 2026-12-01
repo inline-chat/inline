@@ -10,32 +10,40 @@ import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import type { ReactNode } from "react"
+import { children, Show } from "solid-js"
 
 export function TitleStrip(props: {
   /** Controls at the leading edge (the sidebar toggle). */
-  leading?: ReactNode
+  leading?: JSX.Element
   /** The title area: a title, or a chat header. */
-  children?: ReactNode
+  children?: JSX.Element
   /** Controls at the trailing edge. */
-  trailing?: ReactNode
+  trailing?: JSX.Element
   /** The sidebar's strip uses the sidebar color. */
   tone?: "sidebar" | "pane"
 }) {
+  // Resolved once each: the slots are tested and then placed.
+  const leading = children(() => props.leading)
+  const trailing = children(() => props.trailing)
   return (
-    <header data-window-drag="" {...stylex.props(styles.strip, props.tone === "sidebar" && styles.sidebar)}>
-      {props.leading && <div {...stylex.props(styles.controls)}>{props.leading}</div>}
-      <div {...stylex.props(styles.title)}>{props.children}</div>
-      {props.trailing && <div {...stylex.props(styles.controls)}>{props.trailing}</div>}
+    <header data-window-drag="" {...stylex.attrs(styles.strip, props.tone === "sidebar" && styles.sidebar)}>
+      <Show when={leading()}>
+        <div {...stylex.attrs(styles.controls)}>{leading()}</div>
+      </Show>
+      <div {...stylex.attrs(styles.title)}>{props.children}</div>
+      <Show when={trailing()}>
+        <div {...stylex.attrs(styles.controls)}>{trailing()}</div>
+      </Show>
     </header>
   )
 }
 
 /** A plain one-line title in a strip. */
-export function StripTitle(props: { children: ReactNode }) {
+export function StripTitle(props: { children: JSX.Element }) {
   return (
-    <h1 {...stylex.props(styles.text)}>
+    <h1 {...stylex.attrs(styles.text)}>
       <span dir="auto">{props.children}</span>
     </h1>
   )

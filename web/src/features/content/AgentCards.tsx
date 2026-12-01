@@ -7,6 +7,7 @@
  */
 
 import * as stylex from "@stylexjs/stylex"
+import { sx } from "@inline/ui/solid"
 import {
   type ApprovalBlock,
   documentText,
@@ -22,7 +23,8 @@ import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { type ReactNode, useState } from "react"
+import type { JSX } from "@solidjs/web"
+import { children, createSignal, For, Match, Show, Switch } from "solid-js"
 import { RichBlocks } from "./BlockViews"
 import { ActionButton, CardButtons } from "./ButtonViews"
 import { contentText, RichTextView } from "./RichText"
@@ -30,37 +32,40 @@ import type { RowContent } from "./row-content"
 
 type CardBlock = PlanProposalBlock | ApprovalBlock | ReviewBlock | TaskSuggestionBlock | NextStepBlock | PromptSuggestionsBlock
 
+type CardOf<K extends CardBlock["kind"]> = Extract<CardBlock, { kind: K }>
+const cardOf = <K extends CardBlock["kind"]>(block: CardBlock, kind: K): CardOf<K> | undefined =>
+  block.kind === kind ? (block as CardOf<K>) : undefined
+
 export function AgentCard(props: { block: CardBlock; ctx: RowContent }) {
-  const { block, ctx } = props
-  switch (block.kind) {
-    case "planProposal":
-      return <PlanCard block={block} ctx={ctx} />
-    case "approval":
-      return <ApprovalCard block={block} ctx={ctx} />
-    case "review":
-      return <ReviewCard block={block} ctx={ctx} />
-    case "taskSuggestion":
-      return <TaskSuggestionCard block={block} ctx={ctx} />
-    case "nextStep":
-      return <NextStepCard block={block} ctx={ctx} />
-    case "promptSuggestions":
-      return <PromptChips block={block} ctx={ctx} />
-  }
+  return (
+    <Switch>
+      <Match when={cardOf(props.block, "planProposal")}>{(block) => <PlanCard block={block()} ctx={props.ctx} />}</Match>
+      <Match when={cardOf(props.block, "approval")}>{(block) => <ApprovalCard block={block()} ctx={props.ctx} />}</Match>
+      <Match when={cardOf(props.block, "review")}>{(block) => <ReviewCard block={block()} ctx={props.ctx} />}</Match>
+      <Match when={cardOf(props.block, "taskSuggestion")}>
+        {(block) => <TaskSuggestionCard block={block()} ctx={props.ctx} />}
+      </Match>
+      <Match when={cardOf(props.block, "nextStep")}>{(block) => <NextStepCard block={block()} ctx={props.ctx} />}</Match>
+      <Match when={cardOf(props.block, "promptSuggestions")}>{(block) => <PromptChips block={block()} ctx={props.ctx} />}</Match>
+    </Switch>
+  )
 }
 
 function Card(props: {
   kind: string
-  dir: string | undefined
-  title: ReactNode
+  dir: "ltr" | "rtl" | undefined
+  title: JSX.Element
   chip?: { text: string; tone: ChipTone } | undefined
-  children?: ReactNode
-  footer?: ReactNode
+  children?: JSX.Element
+  footer?: JSX.Element
 }) {
   return (
-    <section data-card={props.kind} dir={props.dir ?? "auto"} {...stylex.props(styles.card)}>
-      <header {...stylex.props(styles.header)}>
-        <div {...stylex.props(styles.title)}>{props.title}</div>
-        {props.chip && <span {...stylex.props(styles.chip, chipTones[props.chip.tone])}>{props.chip.text}</span>}
+    <section data-card={props.kind} dir={props.dir ?? "auto"} {...stylex.attrs(styles.card)}>
+      <header {...stylex.attrs(styles.header)}>
+        <div {...stylex.attrs(styles.title)}>{props.title}</div>
+        <Show when={props.chip}>
+          {(chip) => <span {...sx(styles.chip, chipTones[chip().tone])}>{chip().text}</span>}
+        </Show>
       </header>
       {props.children}
       {props.footer}
@@ -85,89 +90,110 @@ const decisionTone = (state: DecisionState | undefined): ChipTone => {
 }
 
 /** Buttons while pending, else the decision note. */
-function Decision(props: { block: PlanProposalBlock | ApprovalBlock | TaskSuggestionBlock; ctx: RowContent; extra?: ReactNode }) {
-  const { block, ctx } = props
-  if (block.showButtons && (block.buttons.length > 0 || props.extra)) {
-    return (
-      <div {...stylex.props(styles.footer)}>
-        <CardButtons buttons={block.buttons} ctx={ctx} />
-        {props.extra}
-      </div>
-    )
-  }
-  if (block.note || props.extra) {
-    return (
-      <div {...stylex.props(styles.footer)}>
-        {block.note && <p {...stylex.props(styles.note)}>{block.note}</p>}
-        {props.extra}
-      </div>
-    )
-  }
-  return null
+function Decision(props: {
+  block: PlanProposalBlock | ApprovalBlock | TaskSuggestionBlock
+  ctx: RowContent
+  extra?: JSX.Element
+}) {
+  // Resolved once: it is inspected and drawn.
+  const extra = children(() => props.extra)
+  return (
+    <Switch>
+      <Match when={props.block.showButtons && (props.block.buttons.length > 0 || !!extra())}>
+        <div {...stylex.attrs(styles.footer)}>
+          <CardButtons buttons={props.block.buttons} ctx={props.ctx} />
+          {extra()}
+        </div>
+      </Match>
+      <Match when={props.block.note || extra()}>
+        <div {...stylex.attrs(styles.footer)}>
+          {props.block.note && <p {...stylex.attrs(styles.note)}>{props.block.note}</p>}
+          {extra()}
+        </div>
+      </Match>
+    </Switch>
+  )
 }
 
-const titleOf = (block: { title: PlanProposalBlock["title"]; defaultTitle: string }, ctx: RowContent): ReactNode =>
-  block.title ? <RichTextView text={block.title} ctx={ctx} /> : block.defaultTitle
+/** The card's title: its text, or the kind's default words. */
+function CardTitle(props: { block: { title: PlanProposalBlock["title"]; defaultTitle: string }; ctx: RowContent }) {
+  return (
+    <Show when={props.block.title} fallback={props.block.defaultTitle}>
+      {(title) => <RichTextView text={title()} ctx={props.ctx} />}
+    </Show>
+  )
+}
 
 /** Rough line count of a plan, for "Show full plan": list items count one each. */
 const planLines = (blocks: readonly RichBlock[]): number =>
   blocks.reduce((sum, block) => sum + (block.kind === "list" ? block.items.length : block.kind === "separator" ? 0 : 1), 0)
 
 function PlanCard(props: { block: PlanProposalBlock; ctx: RowContent }) {
-  const { block, ctx } = props
-  const [expanded, setExpanded] = useState(false)
-  const long = planLines(block.children) > block.collapseAfterLines
-  const collapsed = long && !expanded
+  const [expanded, setExpanded] = createSignal(false)
+  const long = () => planLines(props.block.children) > props.block.collapseAfterLines
+  const collapsed = () => long() && !expanded()
   return (
     <Card
       kind="planProposal"
-      dir={block.dir}
-      title={titleOf(block, ctx)}
-      chip={block.chip ? { text: block.chip, tone: decisionTone(block.state) } : undefined}
-      footer={<Decision block={block} ctx={ctx} />}
+      dir={props.block.dir}
+      title={<CardTitle block={props.block} ctx={props.ctx} />}
+      chip={props.block.chip ? { text: props.block.chip, tone: decisionTone(props.block.state) } : undefined}
+      footer={<Decision block={props.block} ctx={props.ctx} />}
     >
-      <div {...stylex.props(styles.body, collapsed && styles.collapsed, collapsed && dynamic.lines(block.collapseAfterLines))}>
-        <RichBlocks blocks={block.children} ctx={ctx} />
+      <div
+        {...sx(
+          styles.body,
+          collapsed() && styles.collapsed,
+          collapsed() && dynamic.lines(props.block.collapseAfterLines),
+        )}
+      >
+        <RichBlocks blocks={props.block.children} ctx={props.ctx} />
       </div>
-      {long && (
-        <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} {...stylex.props(styles.more)}>
-          {expanded ? "Show less" : "Show full plan"}
+      <Show when={long()}>
+        <button
+          type="button"
+          aria-expanded={expanded() ? "true" : "false"}
+          onClick={() => setExpanded(!expanded())}
+          {...stylex.attrs(styles.more)}
+        >
+          {expanded() ? "Show less" : "Show full plan"}
         </button>
-      )}
+      </Show>
     </Card>
   )
 }
 
 function ApprovalCard(props: { block: ApprovalBlock; ctx: RowContent }) {
-  const { block, ctx } = props
   return (
     <Card
       kind="approval"
-      dir={block.dir}
-      title={titleOf(block, ctx)}
-      chip={block.chip ? { text: block.chip, tone: decisionTone(block.state) } : undefined}
-      footer={<Decision block={block} ctx={ctx} />}
+      dir={props.block.dir}
+      title={<CardTitle block={props.block} ctx={props.ctx} />}
+      chip={props.block.chip ? { text: props.block.chip, tone: decisionTone(props.block.state) } : undefined}
+      footer={<Decision block={props.block} ctx={props.ctx} />}
     >
-      {block.command !== undefined && (
-        <pre dir="ltr" tabIndex={0} {...stylex.props(styles.command)}>
-          <code>{block.command}</code>
+      {props.block.command !== undefined && (
+        <pre dir="ltr" tabindex={0} {...stylex.attrs(styles.command)}>
+          <code>{props.block.command}</code>
         </pre>
       )}
-      {block.cwd !== undefined && (
-        <div dir="ltr" {...stylex.props(contentText.mono, contentText.secondary, styles.cwd)}>
-          {block.cwd}
+      {props.block.cwd !== undefined && (
+        <div dir="ltr" {...stylex.attrs(contentText.mono, contentText.secondary, styles.cwd)}>
+          {props.block.cwd}
         </div>
       )}
-      {block.reason && (
-        <div {...stylex.props(contentText.secondary)}>
-          <RichTextView text={block.reason} ctx={ctx} />
+      <Show when={props.block.reason}>
+        {(reason) => (
+          <div {...stylex.attrs(contentText.secondary)}>
+            <RichTextView text={reason()} ctx={props.ctx} />
+          </div>
+        )}
+      </Show>
+      <Show when={props.block.children.length > 0}>
+        <div {...stylex.attrs(styles.body)}>
+          <RichBlocks blocks={props.block.children} ctx={props.ctx} />
         </div>
-      )}
-      {block.children.length > 0 && (
-        <div {...stylex.props(styles.body)}>
-          <RichBlocks blocks={block.children} ctx={ctx} />
-        </div>
-      )}
+      </Show>
     </Card>
   )
 }
@@ -178,73 +204,93 @@ const verdictTone = (verdict: ReviewBlock["verdict"]): ChipTone =>
 const outcomeLabels = { fixed: "Fixed", skipped: "Skipped", noChangeNeeded: "No change needed" } as const
 
 function ReviewCard(props: { block: ReviewBlock; ctx: RowContent }) {
-  const { block, ctx } = props
   return (
-    <Card kind="review" dir={block.dir} title={titleOf(block, ctx)} chip={{ text: block.chip, tone: verdictTone(block.verdict) }}>
-      {block.summary && (
-        <div {...stylex.props(styles.body)}>
-          <RichTextView text={block.summary} ctx={ctx} />
-        </div>
-      )}
-      {block.findings.length > 0 && (
-        <ol {...stylex.props(styles.findings)}>
-          {block.findings.map((finding) => (
-            <li key={finding.key} {...stylex.props(styles.finding)}>
-              <div {...stylex.props(styles.findingHead)}>
-                {finding.priorityLabel && (
-                  <span {...stylex.props(styles.priority, priorityTones[finding.priority ?? "p3"])}>{finding.priorityLabel}</span>
-                )}
-                <span {...stylex.props(styles.findingTitle)}>
-                  <RichTextView text={finding.title} ctx={ctx} />
-                </span>
-                {finding.outcome && <span {...stylex.props(styles.chip, chipTones.neutral)}>{outcomeLabels[finding.outcome]}</span>}
-              </div>
-              {(finding.path || finding.category || finding.confidence) && (
-                <div {...stylex.props(styles.findingMeta, contentText.caption, contentText.secondary)}>
-                  {finding.path && (
-                    <span dir="ltr" {...stylex.props(contentText.mono, contentText.ellipsis)}>
-                      {finding.lines ? `${finding.path}:${finding.lines}` : finding.path}
+    <Card
+      kind="review"
+      dir={props.block.dir}
+      title={<CardTitle block={props.block} ctx={props.ctx} />}
+      chip={{ text: props.block.chip, tone: verdictTone(props.block.verdict) }}
+    >
+      <Show when={props.block.summary}>
+        {(summary) => (
+          <div {...stylex.attrs(styles.body)}>
+            <RichTextView text={summary()} ctx={props.ctx} />
+          </div>
+        )}
+      </Show>
+      <Show when={props.block.findings.length > 0}>
+        <ol {...stylex.attrs(styles.findings)}>
+          <For each={props.block.findings} keyed={(finding) => finding.key}>
+            {(finding) => (
+              <li {...stylex.attrs(styles.finding)}>
+                <div {...stylex.attrs(styles.findingHead)}>
+                  {finding().priorityLabel && (
+                    <span {...sx(styles.priority, priorityTones[finding().priority ?? "p3"])}>
+                      {finding().priorityLabel}
                     </span>
                   )}
-                  {finding.category && <span>{finding.category}</span>}
-                  {finding.confidence && <span>{finding.confidence === "confirmed" ? "Confirmed" : "Plausible"}</span>}
+                  <span {...stylex.attrs(styles.findingTitle)}>
+                    <RichTextView text={finding().title} ctx={props.ctx} />
+                  </span>
+                  <Show when={finding().outcome}>
+                    {(outcome) => <span {...stylex.attrs(styles.chip, chipTones.neutral)}>{outcomeLabels[outcome()]}</span>}
+                  </Show>
                 </div>
-              )}
-              {finding.body && (
-                <div {...stylex.props(contentText.caption)}>
-                  <RichTextView text={finding.body} ctx={ctx} />
-                </div>
-              )}
-              {finding.button && (
-                <div>
-                  <ActionButton button={finding.button} ctx={ctx} />
-                </div>
-              )}
-            </li>
-          ))}
+                {(finding().path || finding().category || finding().confidence) && (
+                  <div {...stylex.attrs(styles.findingMeta, contentText.caption, contentText.secondary)}>
+                    {finding().path && (
+                      <span dir="ltr" {...stylex.attrs(contentText.mono, contentText.ellipsis)}>
+                        {finding().lines ? `${finding().path}:${finding().lines}` : finding().path}
+                      </span>
+                    )}
+                    {finding().category && <span>{finding().category}</span>}
+                    {finding().confidence && <span>{finding().confidence === "confirmed" ? "Confirmed" : "Plausible"}</span>}
+                  </div>
+                )}
+                <Show when={finding().body}>
+                  {(body) => (
+                    <div {...stylex.attrs(contentText.caption)}>
+                      <RichTextView text={body()} ctx={props.ctx} />
+                    </div>
+                  )}
+                </Show>
+                <Show when={finding().button}>
+                  {(button) => (
+                    <div>
+                      <ActionButton button={button()} ctx={props.ctx} />
+                    </div>
+                  )}
+                </Show>
+              </li>
+            )}
+          </For>
         </ol>
-      )}
+      </Show>
     </Card>
   )
 }
 
 function TaskSuggestionCard(props: { block: TaskSuggestionBlock; ctx: RowContent }) {
-  const { block, ctx } = props
-  const open = ctx.env.handlers.onOpenPeer
-  const thread = block.openThread
   return (
     <Card
       kind="taskSuggestion"
-      dir={block.dir}
-      title={<RichTextView text={block.title} ctx={ctx} />}
-      chip={block.chip ? { text: block.chip, tone: decisionTone(block.state) } : undefined}
+      dir={props.block.dir}
+      title={<RichTextView text={props.block.title} ctx={props.ctx} />}
+      chip={props.block.chip ? { text: props.block.chip, tone: decisionTone(props.block.state) } : undefined}
       footer={
         <Decision
-          block={block}
-          ctx={ctx}
+          block={props.block}
+          ctx={props.ctx}
           extra={
-            thread && open ? (
-              <button type="button" onClick={() => open(thread)} {...stylex.props(styles.more)}>
+            props.block.openThread && props.ctx.env.handlers.onOpenPeer ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const thread = props.block.openThread
+                  if (thread) props.ctx.env.handlers.onOpenPeer?.(thread)
+                }}
+                {...stylex.attrs(styles.more)}
+              >
                 Open thread
               </button>
             ) : undefined
@@ -252,57 +298,59 @@ function TaskSuggestionCard(props: { block: TaskSuggestionBlock; ctx: RowContent
         />
       }
     >
-      {block.brief && (
-        <div {...stylex.props(contentText.secondary)}>
-          <RichTextView text={block.brief} ctx={ctx} />
-        </div>
-      )}
+      <Show when={props.block.brief}>
+        {(brief) => (
+          <div {...stylex.attrs(contentText.secondary)}>
+            <RichTextView text={brief()} ctx={props.ctx} />
+          </div>
+        )}
+      </Show>
     </Card>
   )
 }
 
 function NextStepCard(props: { block: NextStepBlock; ctx: RowContent }) {
-  const { block, ctx } = props
   return (
     <Card
       kind="nextStep"
-      dir={block.dir}
-      title={<RichTextView text={block.recap} ctx={ctx} />}
-      chip={block.chip ? { text: block.chip, tone: "warning" } : undefined}
+      dir={props.block.dir}
+      title={<RichTextView text={props.block.recap} ctx={props.ctx} />}
+      chip={props.block.chip ? { text: props.block.chip, tone: "warning" } : undefined}
       footer={
-        block.buttons.length > 0 ? (
-          <div {...stylex.props(styles.footer)}>
-            <CardButtons buttons={block.buttons} ctx={ctx} />
+        props.block.buttons.length > 0 ? (
+          <div {...stylex.attrs(styles.footer)}>
+            <CardButtons buttons={props.block.buttons} ctx={props.ctx} />
           </div>
         ) : undefined
       }
     >
-      {block.question && (
-        <div {...stylex.props(styles.question)}>
-          <RichTextView text={block.question} ctx={ctx} />
-        </div>
-      )}
+      <Show when={props.block.question}>
+        {(question) => (
+          <div {...stylex.attrs(styles.question)}>
+            <RichTextView text={question()} ctx={props.ctx} />
+          </div>
+        )}
+      </Show>
     </Card>
   )
 }
 
 function PromptChips(props: { block: PromptSuggestionsBlock; ctx: RowContent }) {
-  const { block, ctx } = props
-  const compose = ctx.env.handlers.onCompose
   return (
-    <div role="group" aria-label="Suggested prompts" dir={block.dir ?? "auto"} {...stylex.props(styles.prompts)}>
-      {block.prompts.map((prompt) => (
-        <button
-          key={prompt.key}
-          type="button"
-          title={prompt.composeText}
-          disabled={!compose}
-          onClick={compose ? () => compose(prompt.composeText) : undefined}
-          {...stylex.props(styles.prompt)}
-        >
-          {documentText(prompt.label.document)}
-        </button>
-      ))}
+    <div role="group" aria-label="Suggested prompts" dir={props.block.dir ?? "auto"} {...stylex.attrs(styles.prompts)}>
+      <For each={props.block.prompts} keyed={(prompt) => prompt.key}>
+        {(prompt) => (
+          <button
+            type="button"
+            title={prompt().composeText}
+            disabled={!props.ctx.env.handlers.onCompose}
+            onClick={() => props.ctx.env.handlers.onCompose?.(prompt().composeText)}
+            {...stylex.attrs(styles.prompt)}
+          >
+            {documentText(prompt().label.document)}
+          </button>
+        )}
+      </For>
     </div>
   )
 }

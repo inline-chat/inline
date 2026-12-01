@@ -8,49 +8,55 @@
  * The bodies' own code (models included) is in their chunks, not the shell's.
  */
 
-import { useModel, useSignal } from "@inline/reactive/react"
-import { Button } from "@inline/ui/react"
+import { createModel } from "@inline/reactive/solid"
+import { Button } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import type { ReactNode } from "react"
+import { Show } from "solid-js"
 import { StripTitle, TitleStrip } from "./TitleStrip"
 import type { Loadable } from "./views"
 
 export function ChunkPane<C>(props: {
   readonly title: string
-  readonly leading: ReactNode
+  readonly leading: JSX.Element
+  /** Read once: a pane view passes the same chunk for its life. */
   readonly chunk: Loadable<C>
   /** "Settings couldn't load", "Chat info couldn't load". */
   readonly failedText: string
   /** The body scrolls as a whole (chat info); otherwise the body manages its own scrolling (settings). */
   readonly scrolls?: boolean
-  readonly children: (chunk: C) => ReactNode
+  readonly children: (chunk: C) => JSX.Element
 }) {
-  const { chunk } = props
-  useModel(() => {
-    void chunk.load()
+  // Start loading when the pane opens.
+  createModel(() => {
+    void props.chunk.load()
     return {}
-  }, [chunk])
-  const loaded = useSignal(chunk.value)
-  const failed = useSignal(chunk.error)
+  })
   return (
-    <div {...stylex.props(styles.pane)}>
+    <div {...stylex.attrs(styles.pane)}>
       <TitleStrip leading={props.leading}>
         <StripTitle>{props.title}</StripTitle>
       </TitleStrip>
-      <div {...stylex.props(styles.body, props.scrolls && styles.scrolls)}>
-        {loaded ? (
-          props.children(loaded)
-        ) : failed ? (
-          <div role="alert" {...stylex.props(styles.failed)}>
-            <p {...stylex.props(styles.text)}>{props.failedText} Check your connection and try again.</p>
-            <Button variant="primary" onClick={() => void chunk.load()}>
-              Try Again
-            </Button>
-          </div>
-        ) : null}
+      <div {...stylex.attrs(styles.body, !!props.scrolls && styles.scrolls)}>
+        <Show
+          when={props.chunk.value.get()}
+          keyed
+          fallback={
+            <Show when={props.chunk.error.get()}>
+              <div role="alert" {...stylex.attrs(styles.failed)}>
+                <p {...stylex.attrs(styles.text)}>{props.failedText} Check your connection and try again.</p>
+                <Button variant="primary" onClick={() => void props.chunk.load()}>
+                  Try Again
+                </Button>
+              </div>
+            </Show>
+          }
+        >
+          {(loaded) => props.children(loaded)}
+        </Show>
       </div>
     </div>
   )

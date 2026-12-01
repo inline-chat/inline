@@ -9,8 +9,8 @@
  */
 
 import type { ReadSignal } from "@inline/reactive"
-import { useModel, useSignal } from "@inline/reactive/react"
-import { Avatar, Button, Dialog, PopoverContent, TextField } from "@inline/ui/react"
+import { createModel } from "@inline/reactive/solid"
+import { Avatar, Button, Dialog, PopoverContent, sx, TextField } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -18,7 +18,7 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
 import type { MessageTarget } from "@inline/view/features"
 import type { ChatCandidate } from "@inline/view/quick-search"
-import { useState } from "react"
+import { createMemo, createSignal, For, Show } from "solid-js"
 import type { SessionEmoji } from "../../app/emoji-session"
 import type { EmojiChunk, EmojiServices } from "../emoji"
 import { deleteConfirmText, QUICK_REACTIONS, reactionTarget, type MessageActions, type MessageLayers } from "./message-actions"
@@ -34,7 +34,9 @@ export function MessageActionLayers(props: {
     <>
       <ReactionPicker actions={props.actions} layers={props.layers} emoji={props.emoji} />
       <Confirmation actions={props.actions} layers={props.layers} />
-      {props.layers.forward ? <ForwardPicker actions={props.actions} layers={props.layers} chats={props.chats} /> : null}
+      <Show when={props.layers.forward}>
+        {(forward) => <ForwardPicker actions={props.actions} controller={forward()} chats={props.chats} />}
+      </Show>
     </>
   )
 }
@@ -42,27 +44,34 @@ export function MessageActionLayers(props: {
 const noChats = { get: () => undefined, peek: () => undefined }
 
 /** Forward: a filter and the chats in sidebar order; Return or a click forwards to the first or chosen chat. */
-function ForwardPicker(props: { actions: MessageActions; layers: MessageLayers; chats?: ReadSignal<readonly ChatCandidate[] | undefined> }) {
-  const targets = useSignal(props.actions.forwardTargets)
-  const chats = useSignal(props.chats ?? noChats) ?? []
+function ForwardPicker(props: {
+  actions: MessageActions
+  controller: NonNullable<MessageLayers["forward"]>
+  chats?: ReadSignal<readonly ChatCandidate[] | undefined> | undefined
+}) {
+  const chats = () => (props.chats ?? noChats).get() ?? []
   // View-local: the filter text.
-  const [query, setQuery] = useState("")
-  const needle = query.trim().toLowerCase()
-  const shown = (needle ? chats.filter((chat) => chat.title.toLowerCase().includes(needle)) : chats)
-    .filter((chat) => !chat.archived)
-    .slice(0, 50)
+  const [query, setQuery] = createSignal("")
+  const shown = createMemo(() => {
+    const needle = query().trim().toLowerCase()
+    const all = chats()
+    return (needle ? all.filter((chat) => chat.title.toLowerCase().includes(needle)) : all).filter((chat) => !chat.archived).slice(0, 50)
+  })
   const pick = (chat: ChatCandidate) => {
     setQuery("")
     props.actions.forwardTo(chat.chatId, chat.title)
   }
+  const description = () => {
+    const targets = props.actions.forwardTargets.get()
+    if (!targets) return undefined
+    return targets.length > 1 ? `Choose a chat to forward ${targets.length} messages to.` : "Choose a chat to forward the message to."
+  }
   return (
-    <Dialog controller={props.layers.forward!} title="Forward" description={
-        targets ? (targets.length > 1 ? `Choose a chat to forward ${targets.length} messages to.` : "Choose a chat to forward the message to.") : undefined
-      }>
+    <Dialog controller={props.controller} title="Forward" description={description()}>
       <form
         onSubmit={(event) => {
           event.preventDefault()
-          const first = shown[0]
+          const first = shown()[0]
           if (first) pick(first)
         }}
       >
@@ -71,24 +80,28 @@ function ForwardPicker(props: { actions: MessageActions; layers: MessageLayers; 
           label="Search chats"
           hideLabel
           placeholder="Search chats"
-          value={query}
-          autoComplete="off"
+          value={query()}
+          autocomplete="off"
           onInput={(event) => setQuery(event.currentTarget.value)}
         />
       </form>
-      <ul role="list" {...stylex.props(styles.chatList)}>
-        {shown.map((chat) => (
-          <li key={chat.key}>
-            <button type="button" onClick={() => pick(chat)} {...stylex.props(styles.chatRow)}>
-              <Avatar name={chat.title} seed={chat.chatId} size="small" />
-              <span dir="auto" {...stylex.props(styles.chatTitle)}>
-                {chat.emoji ? `${chat.emoji} ` : ""}
-                {chat.title}
-              </span>
-            </button>
-          </li>
-        ))}
-        {shown.length === 0 ? <li {...stylex.props(styles.detail)}>{chats.length === 0 ? "Loading chats…" : "No chats match."}</li> : null}
+      <ul role="list" {...stylex.attrs(styles.chatList)}>
+        <For each={shown()}>
+          {(chat) => (
+            <li>
+              <button type="button" onClick={() => pick(chat)} {...stylex.attrs(styles.chatRow)}>
+                <Avatar name={chat.title} seed={chat.chatId} size="small" />
+                <span dir="auto" {...stylex.attrs(styles.chatTitle)}>
+                  {chat.emoji ? `${chat.emoji} ` : ""}
+                  {chat.title}
+                </span>
+              </button>
+            </li>
+          )}
+        </For>
+        <Show when={shown().length === 0}>
+          <li {...stylex.attrs(styles.detail)}>{chats().length === 0 ? "Loading chats…" : "No chats match."}</li>
+        </Show>
       </ul>
     </Dialog>
   )
@@ -102,84 +115,90 @@ const noValue = { get: () => undefined, peek: () => undefined }
  * in the same popover) once its code is there; the few common emoji before.
  */
 function ReactionPicker(props: { actions: MessageActions; layers: MessageLayers; emoji?: SessionEmoji | undefined }) {
-  const services = useSignal(props.emoji?.services ?? noValue)
-  const pickers = useSignal(props.emoji?.pickers ?? noValue)
-  if (services && pickers) return <EmojiReactionPicker actions={props.actions} layers={props.layers} services={services} pickers={pickers} />
-  return <QuickReactionRow actions={props.actions} layers={props.layers} />
+  const ready = () => {
+    const services = (props.emoji?.services ?? noValue).get()
+    const pickers = (props.emoji?.pickers ?? noValue).get()
+    return services && pickers ? { services, pickers } : undefined
+  }
+  return (
+    <Show when={ready()} keyed fallback={<QuickReactionRow actions={props.actions} layers={props.layers} />}>
+      {(loaded) => <EmojiReactionPicker actions={props.actions} layers={props.layers} services={loaded.services} pickers={loaded.pickers} />}
+    </Show>
+  )
 }
 
 function EmojiReactionPicker(props: { actions: MessageActions; layers: MessageLayers; services: EmojiServices; pickers: EmojiChunk }) {
-  const { actions, layers, services, pickers } = props
-  const picker = useModel(
+  // Keyed on `services` and `pickers` above; `actions` and `layers` are the session's, fixed for the shell.
+  const picker = createModel(
     () =>
-      new pickers.ReactionPickerController({
-        services,
-        popover: layers.picker,
-        target: actions.pickerTarget,
+      new props.pickers.ReactionPickerController({
+        services: props.services,
+        popover: props.layers.picker,
+        target: props.actions.pickerTarget,
         describe: (value) => reactionTarget(value as MessageTarget),
         // Toggles; runs while the popover is still open, so `choose` still sees its target.
-        onChoose: (emoji) => actions.choose(emoji),
+        onChoose: (emoji) => props.actions.choose(emoji),
       }),
-    [actions, layers, services, pickers],
   )
   return (
-    <PopoverContent controller={layers.picker} style={pickers.reactionPickerPopoverStyle}>
-      <pickers.ReactionPickerView controller={picker} />
+    <PopoverContent controller={props.layers.picker} style={props.pickers.reactionPickerPopoverStyle}>
+      <props.pickers.ReactionPickerView controller={picker} />
     </PopoverContent>
   )
 }
 
 function QuickReactionRow(props: { actions: MessageActions; layers: MessageLayers }) {
-  const { actions } = props
-  const target = useSignal(actions.pickerTarget)
-  const mine = new Set(target?.row.reactions?.filter((reaction) => reaction.mine).map((reaction) => reaction.emoji) ?? [])
+  const mine = createMemo(
+    () => new Set(props.actions.pickerTarget.get()?.row.reactions?.filter((reaction) => reaction.mine).map((reaction) => reaction.emoji) ?? []),
+  )
   return (
     <PopoverContent controller={props.layers.picker} style={styles.picker}>
-      <div role="group" aria-label="Reactions" {...stylex.props(styles.row)}>
-        {QUICK_REACTIONS.map((emoji) => (
-          <button
-            key={emoji}
-            type="button"
-            aria-pressed={mine.has(emoji)}
-            aria-label={mine.has(emoji) ? `Remove ${emoji}` : `React with ${emoji}`}
-            onClick={() => actions.choose(emoji)}
-            {...stylex.props(styles.emoji, mine.has(emoji) && styles.mine)}
-          >
-            {emoji}
-          </button>
-        ))}
+      <div role="group" aria-label="Reactions" {...stylex.attrs(styles.row)}>
+        <For each={QUICK_REACTIONS}>
+          {(emoji) => (
+            <button
+              type="button"
+              aria-pressed={mine().has(emoji) ? "true" : "false"}
+              aria-label={mine().has(emoji) ? `Remove ${emoji}` : `React with ${emoji}`}
+              onClick={() => props.actions.choose(emoji)}
+              {...sx(styles.emoji, mine().has(emoji) && styles.mine)}
+            >
+              {emoji}
+            </button>
+          )}
+        </For>
       </div>
     </PopoverContent>
   )
 }
 
 function Confirmation(props: { actions: MessageActions; layers: MessageLayers }) {
-  const { actions } = props
-  const pending = useSignal(actions.pendingConfirm)
+  const pending = () => props.actions.pendingConfirm.get()
   return (
     <Dialog
       controller={props.layers.confirm}
-      title={pending?.title ?? deleteConfirmText.title}
-      {...(pending?.description ? { description: pending.description } : {})}
+      title={pending()?.title ?? deleteConfirmText.title}
+      description={pending()?.description || undefined}
       closeButton={false}
-      children={
-        pending?.detail ? (
-          <p dir="auto" {...stylex.props(styles.detail)}>
-            {pending.detail}
-          </p>
-        ) : null
-      }
       footer={
         <>
-          <Button variant="secondary" onClick={() => actions.cancelPending()}>
+          <Button variant="secondary" onClick={() => props.actions.cancelPending()}>
             Cancel
           </Button>
-          <Button variant={pending?.destructive === false ? "primary" : "destructive"} onClick={() => actions.confirmPending()}>
-            {pending?.confirmLabel ?? deleteConfirmText.confirmLabel}
+          <Button variant={pending()?.destructive === false ? "primary" : "destructive"} onClick={() => props.actions.confirmPending()}>
+            {pending()?.confirmLabel ?? deleteConfirmText.confirmLabel}
           </Button>
         </>
       }
-    />
+    >
+      <Show when={pending()?.detail}>
+        {(detail) => (
+          <p dir="auto" {...stylex.attrs(styles.detail)}>
+            {detail()}
+          </p>
+        )}
+      </Show>
+    </Dialog>
   )
 }
 

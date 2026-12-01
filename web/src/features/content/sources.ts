@@ -23,7 +23,7 @@ export type MediaSourceState =
   /** Nothing to load: no stored size, or a URL the allowlist refused. */
   | { readonly status: "failed" }
 
-/** Something a view hands a DOM element to, and that lets go when the cleanup runs (`useElement`). */
+/** Something a view hands a DOM element to, and that lets go when the cleanup runs (`attach`). */
 export type ElementPart = { attach(element: Element): () => void }
 
 export type MediaSource = {
@@ -41,7 +41,7 @@ export type MediaSource = {
 /**
  * The message a piece of media belongs to, so a media layer can ask the core
  * for its bytes. Built by `RowContent.mediaOwner(row)`, which keeps one object
- * per distinct value (memoized views compare it by identity).
+ * per distinct value (views compare it by identity).
  */
 export type MediaOwner = {
   readonly chatId: ChatID

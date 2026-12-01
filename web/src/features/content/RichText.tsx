@@ -6,7 +6,7 @@
 
 import * as stylex from "@stylexjs/stylex"
 import type { RichText } from "@inline/chat-ui"
-import { type MessageTextClassNames, MessageText } from "@inline/chat-ui/react"
+import { type MessageTextClassNames, MessageText } from "@inline/chat-ui/solid"
 import { chatText } from "@inline/ui/tokens/chat-text.stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -16,17 +16,16 @@ import { themeColor } from "@inline/ui/tokens/theme-color.stylex"
 import type { RowContent } from "./row-content"
 
 export function RichTextView(props: { text: RichText; ctx: RowContent }) {
-  const handlers = props.ctx.env.handlers
   return (
     <MessageText
       document={props.text.document}
       classNames={props.ctx.tone === "outgoing" ? outgoingClasses : incomingClasses}
-      onMention={handlers.onMention}
-      onThreadRef={handlers.onThreadRef}
-      canActivate={handlers.canActivate}
-      onBotCommand={handlers.onBotCommand}
-      onAppLink={handlers.onAppLink}
-      onExternalLink={handlers.onExternalLink}
+      onMention={props.ctx.env.handlers.onMention}
+      onThreadRef={props.ctx.env.handlers.onThreadRef}
+      canActivate={props.ctx.env.handlers.canActivate}
+      onBotCommand={props.ctx.env.handlers.onBotCommand}
+      onAppLink={props.ctx.env.handlers.onAppLink}
+      onExternalLink={props.ctx.env.handlers.onExternalLink}
     />
   )
 }

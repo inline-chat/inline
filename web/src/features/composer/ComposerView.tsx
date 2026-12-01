@@ -2,24 +2,25 @@
  * The message composer: renders a `ComposerModel` (see model.ts).
  *
  * The editing surface is one element handed to the composer package's DOM
- * binding through the model's `surface` part; React renders no children into
- * it. Everything that changes while typing lives in small child components
- * that read their own signals, so typing re-renders nothing here; the
- * placeholder and the send button re-render only when emptiness or
+ * binding through the model's `surface` part; the view renders no children
+ * into it. Everything that changes while typing is read by the small
+ * expressions and child components that show it, so typing updates nothing
+ * here; the placeholder and the send button change only when emptiness or
  * sendability flips. See README.md.
  */
 
 import type { ComposerClassNames } from "@inline/composer"
-import { useElement, useModel, useSignal } from "@inline/reactive/react"
+import { attach, createModel } from "@inline/reactive/solid"
 import { LazyContextMenu } from "@inline/ui"
-import { CloseIcon, IconButton, LazyMenuContent } from "@inline/ui/react"
+import { CloseIcon, IconButton, LazyMenuContent, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
-import { useId, type MouseEvent, type ReactNode } from "react"
+import { Dynamic, type JSX } from "@solidjs/web"
+import { createUniqueId, Match, Show, Switch } from "solid-js"
 import { AttachButton, AttachmentStrip } from "./AttachmentStrip"
 import type { ComposerAttachments } from "./attachments"
 import { composerSize } from "./composer.stylex"
@@ -49,58 +50,72 @@ export type ComposerViewProps = {
    * (the emoji button). The caller gives them a fixed size from the first
    * frame, so nothing moves when their code arrives.
    */
-  trailing?: ReactNode
+  trailing?: JSX.Element
 }
 
+type DivMouseEvent = MouseEvent & { currentTarget: HTMLDivElement; target: Element }
+type ButtonMouseEvent = MouseEvent & { currentTarget: HTMLButtonElement; target: Element }
+
+const keepFocus = (event: MouseEvent) => event.preventDefault()
+
 export function ComposerView(props: ComposerViewProps) {
-  const model = props.model
-  const placeholder = props.placeholder ?? "Message"
-  const errorId = useId()
-  const surface = useModel(() => model.surface({ classNames: editorClassNames, spellcheck: props.spellcheck ?? true }), [model])
-  const surfaceRef = useElement(surface)
+  // The surface belongs to one model: a new model builds a new composer.
+  return <Show when={props.model} keyed>{(model) => <Composer {...props} model={model} />}</Show>
+}
+
+function Composer(props: ComposerViewProps) {
+  const placeholder = () => props.placeholder ?? "Message"
+  const errorId = createUniqueId()
+  // `spellcheck` is read once here (the surface's initial value); the attribute below follows the prop.
+  const surface = createModel(() => props.model.surface({ classNames: editorClassNames, spellcheck: props.spellcheck ?? true }))
 
   /** A press on the pill's own padding puts the caret in the editor instead of doing nothing. */
-  const focusFromChrome = (event: MouseEvent<HTMLDivElement>) => {
+  const focusFromChrome = (event: DivMouseEvent) => {
     if (event.target !== event.currentTarget) return
     event.preventDefault()
-    model.focus()
+    props.model.focus()
   }
 
   return (
-    <div {...stylex.props(styles.region)}>
-      <div onMouseDown={focusFromChrome} {...stylex.props(styles.pill)}>
-        <Banner model={model} />
-        {props.attachments && <AttachmentStrip attachments={props.attachments} />}
-        <div onMouseDown={focusFromChrome} {...stylex.props(styles.row)}>
-          {props.attachments && <AttachControl model={model} attachments={props.attachments} />}
-          <div {...stylex.props(styles.field)}>
+    <div {...stylex.attrs(styles.region)}>
+      <div onMouseDown={focusFromChrome} {...stylex.attrs(styles.pill)}>
+        <Banner model={props.model} />
+        <Show when={props.attachments}>{(attachments) => <AttachmentStrip attachments={attachments()} />}</Show>
+        <div onMouseDown={focusFromChrome} {...stylex.attrs(styles.row)}>
+          <Show when={props.attachments}>{(attachments) => <AttachControl model={props.model} attachments={attachments()} />}</Show>
+          <div {...stylex.attrs(styles.field)}>
             <div
-              ref={surfaceRef}
-              aria-label={props.label ?? placeholder}
-              aria-placeholder={placeholder}
+              ref={attach(surface)}
+              aria-label={props.label ?? placeholder()}
+              aria-placeholder={placeholder()}
               aria-describedby={errorId}
-              spellCheck={props.spellcheck ?? true}
-              {...stylex.props(styles.editor)}
+              spellcheck={props.spellcheck ?? true}
+              {...stylex.attrs(styles.editor)}
             />
-            <Placeholder model={model} text={placeholder} showHint={props.showSendHint ?? true} />
+            <Placeholder model={props.model} text={placeholder()} showHint={props.showSendHint ?? true} />
           </div>
           {props.trailing}
-          <SendOrVoice model={model} />
+          <SendOrVoice model={props.model} />
         </div>
       </div>
-      <ErrorLine model={model} id={errorId} />
-      <AutocompleteLayer model={model} />
+      <ErrorLine model={props.model} id={errorId} />
+      <AutocompleteLayer model={props.model} />
     </div>
   )
 }
 
 /** The autocomplete popup, once its chunk (cursor and view) is here: loaded on the first trigger. */
 function AutocompleteLayer(props: { model: ComposerModel }) {
-  const chunk = useSignal(props.model.autocomplete.chunk)
-  const cursor = useSignal(props.model.autocomplete.cursor)
-  const Popup = chunk?.AutocompletePopup
-  if (!Popup || !cursor) return null
-  return <Popup model={props.model} cursor={cursor} />
+  return (
+    <Show when={props.model.autocomplete.chunk.get()?.AutocompletePopup}>
+      {(Popup) => (
+        // Keyed: the popup attaches the cursor's listbox once.
+        <Show when={props.model.autocomplete.cursor.get()} keyed>
+          {(cursor) => <Dynamic component={Popup()} model={props.model} cursor={cursor} />}
+        </Show>
+      )}
+    </Show>
+  )
 }
 
 /**
@@ -113,14 +128,15 @@ function AttachControl(props: { model: ComposerModel; attachments: ComposerAttac
 }
 
 function Placeholder(props: { model: ComposerModel; text: string; showHint: boolean }) {
-  const empty = useSignal(props.model.empty)
-  const hint = useSignal(props.model.sendHint)
-  if (!empty) return null
   return (
-    <div aria-hidden="true" {...stylex.props(styles.placeholder)}>
-      <span {...stylex.props(styles.placeholderText)}>{props.text}</span>
-      {props.showHint && <span {...stylex.props(styles.hint)}>{hint}</span>}
-    </div>
+    <Show when={props.model.empty.get()}>
+      <div aria-hidden="true" {...stylex.attrs(styles.placeholder)}>
+        <span {...stylex.attrs(styles.placeholderText)}>{props.text}</span>
+        <Show when={props.showHint}>
+          <span {...stylex.attrs(styles.hint)}>{props.model.sendHint.get()}</span>
+        </Show>
+      </div>
+    </Show>
   )
 }
 
@@ -129,89 +145,86 @@ const idleRecorder = { get: () => "idle" as const, peek: () => "idle" as const }
 
 /** Send, or the microphone while the composer is empty (Telegram and the Mac), or the recording's controls. */
 function SendOrVoice(props: { model: ComposerModel }) {
-  const { model } = props
-  const voice = model.voice
-  const state = useSignal(voice?.recorder.state ?? idleRecorder)
-  const empty = useSignal(model.empty)
-  const canSend = useSignal(model.composer.canSend)
-  const editing = useSignal(model.composer.editing) !== null
-  if (voice && state !== "idle") return <RecordingControls voice={voice} recording={state === "recording"} onDone={() => void model.focus()} />
-  if (voice && empty && !canSend && !editing) {
-    return (
-      <IconButton
-        label="Record Voice Message"
-        icon={<MicIcon />}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => void voice.start()}
-        style={[styles.send, styles.mic]}
-      />
-    )
+  const state = () => (props.model.voice?.recorder.state ?? idleRecorder).get()
+  const showMic = () => {
+    const composer = props.model.composer
+    return props.model.empty.get() && !composer.canSend.get() && composer.editing.get() === null
   }
-  return <SendButton model={model} />
+  return (
+    <Switch fallback={<SendButton model={props.model} />}>
+      <Match when={state() !== "idle" ? props.model.voice : undefined}>
+        {(voice) => <RecordingControls voice={voice()} recording={state() === "recording"} onDone={() => void props.model.focus()} />}
+      </Match>
+      <Match when={showMic() ? props.model.voice : undefined}>
+        {(voice) => (
+          <IconButton
+            label="Record Voice Message"
+            icon={<MicIcon />}
+            onMouseDown={keepFocus}
+            onClick={() => void voice().start()}
+            style={[styles.send, styles.mic]}
+          />
+        )}
+      </Match>
+    </Switch>
+  )
 }
 
 /** While recording: Cancel, the time with a level dot, and Send. Focus moves to Cancel while it shows (Send waits for the microphone), and back to the editor after. */
 function RecordingControls(props: { voice: NonNullable<ComposerModel["voice"]>; recording: boolean; onDone: () => void }) {
-  const { voice } = props
-  const focusSend = useModel(
-    () => ({
-      attach: (element: HTMLElement) => {
-        // From the microphone button (now gone): keep keyboard focus in the composer.
-        const doc = element.ownerDocument
-        const lost = () => !doc.activeElement || doc.activeElement === doc.body
-        // The microphone button leaves in the same commit: look again once it has.
-        queueMicrotask(() => {
-          if (lost() && element.isConnected) element.querySelector("button")?.focus({ preventScroll: true })
-        })
-      },
-    }),
-    [],
-  )
-  const groupRef = useElement(focusSend)
-  const elapsed = useSignal(voice.recorder.elapsed)
-  const level = useSignal(voice.recorder.level)
-  const seconds = Math.floor(elapsed / 1000)
-  const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
+  const focusFirst = (element: HTMLElement) => {
+    // From the microphone button (now gone): keep keyboard focus in the composer.
+    const doc = element.ownerDocument
+    const lost = () => !doc.activeElement || doc.activeElement === doc.body
+    // The microphone button may leave in the same update: look again once it has.
+    queueMicrotask(() => {
+      if (lost() && element.isConnected) element.querySelector("button")?.focus({ preventScroll: true })
+    })
+  }
+  const seconds = () => Math.floor(props.voice.recorder.elapsed.get() / 1000)
+  const time = () => `${Math.floor(seconds() / 60)}:${String(seconds() % 60).padStart(2, "0")}`
   return (
-    <div ref={groupRef} role="group" aria-label="Recording a voice message" {...stylex.props(styles.recording)}>
+    <div ref={attach(focusFirst)} role="group" aria-label="Recording a voice message" {...stylex.attrs(styles.recording)}>
       <IconButton
         label="Cancel Recording"
         icon={<CloseIcon />}
         size="small"
         onClick={() => {
-          voice.cancel()
+          props.voice.cancel()
           props.onDone()
         }}
       />
-      <span aria-hidden="true" {...stylex.props(styles.recordDot, dynamic.levelScale(0.8 + Math.min(level, 1) * 0.6))} />
-      <span role="timer" aria-live="off" {...stylex.props(styles.recordTime)}>
-        {time}
+      <span
+        aria-hidden="true"
+        {...sx(styles.recordDot, dynamic.levelScale(0.8 + Math.min(props.voice.recorder.level.get(), 1) * 0.6))}
+      />
+      <span role="timer" aria-live="off" {...stylex.attrs(styles.recordTime)}>
+        {time()}
       </span>
       <IconButton
-          label="Send Voice Message"
-          icon={<SendIcon />}
-          disabled={!props.recording}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => {
-            void voice.send()
-            props.onDone()
-          }}
-          style={[styles.send, styles.sendReady]}
-        />
+        label="Send Voice Message"
+        icon={<SendIcon />}
+        disabled={!props.recording}
+        onMouseDown={keepFocus}
+        onClick={() => {
+          void props.voice.send()
+          props.onDone()
+        }}
+        style={[styles.send, styles.sendReady]}
+      />
     </div>
   )
 }
 
 function SendButton(props: { model: ComposerModel }) {
-  const { model } = props
-  const canSend = useSignal(model.composer.canSend)
-  const sending = useSignal(model.composer.sending)
-  const editing = useSignal(model.composer.editing) !== null
-  const sendKey = useSignal(model.sendKey)
-  const silent = useSignal(model.silent?.value ?? noSilent)
+  const canSend = () => props.model.composer.canSend.get()
+  const sending = () => props.model.composer.sending.get()
+  const editing = () => props.model.composer.editing.get() !== null
+  const silent = () => (props.model.silent?.value ?? noSilent).get()
   // A secondary click offers "Send as Silent" (the Mac compose menu's option), kept on until turned off.
-  const menu = useModel(() => {
-    const toggle = model.silent
+  // The model is fixed for this component (`ComposerView` is keyed by it).
+  const menu = createModel(() => {
+    const toggle = props.model.silent
     if (!toggle) return undefined
     return new LazyContextMenu({
       label: "Send options",
@@ -226,31 +239,28 @@ function SendButton(props: { model: ComposerModel }) {
         },
       ],
     })
-  }, [model])
+  })
   return (
     <>
       <IconButton
-        label={editing ? "Save" : silent ? "Send silently" : "Send"}
-        icon={sending ? <PendingIcon /> : silent && !editing ? <SilentIcon /> : <SendIcon />}
-        {...(menu ? { "aria-haspopup": "menu" as const } : {})}
-        onContextMenu={
-          menu
-            ? (event: MouseEvent<HTMLButtonElement>) => {
-                event.preventDefault()
-                menu.openAt({ x: event.clientX, y: event.clientY, width: 0, height: 0 }, { keyboard: false, returnFocus: event.currentTarget })
-              }
-            : undefined
-        }
-        // aria-disabled, not disabled: a disabled button drops keyboard focus mid-send.
-        aria-disabled={!canSend}
-        aria-busy={sending || undefined}
-        aria-keyshortcuts={sendShortcut(sendKey, model.platform)}
-        // Keep focus (and the caret) in the editor when the button is pressed with a pointer.
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => {
-          if (canSend) model.send()
+        label={editing() ? "Save" : silent() ? "Send silently" : "Send"}
+        icon={sending() ? <PendingIcon /> : silent() && !editing() ? <SilentIcon /> : <SendIcon />}
+        aria-haspopup={menu ? "menu" : undefined}
+        onContextMenu={(event: ButtonMouseEvent) => {
+          if (!menu) return
+          event.preventDefault()
+          menu.openAt({ x: event.clientX, y: event.clientY, width: 0, height: 0 }, { keyboard: false, returnFocus: event.currentTarget })
         }}
-        style={[styles.send, canSend || sending ? styles.sendReady : styles.sendIdle]}
+        // aria-disabled, not disabled: a disabled button drops keyboard focus mid-send.
+        aria-disabled={canSend() ? "false" : "true"}
+        aria-busy={sending() ? "true" : undefined}
+        aria-keyshortcuts={sendShortcut(props.model.sendKey.get(), props.model.platform)}
+        // Keep focus (and the caret) in the editor when the button is pressed with a pointer.
+        onMouseDown={keepFocus}
+        onClick={() => {
+          if (canSend()) props.model.send()
+        }}
+        style={[styles.send, canSend() || sending() ? styles.sendReady : styles.sendIdle]}
       />
       {menu ? <LazyMenuContent menu={menu} /> : null}
     </>
@@ -258,41 +268,44 @@ function SendButton(props: { model: ComposerModel }) {
 }
 
 function Banner(props: { model: ComposerModel }) {
-  const banner = useSignal(props.model.banner)
-  if (!banner) return null
-  const sender = banner.preview?.senderName
   return (
-    <div {...stylex.props(styles.banner)}>
-      <span aria-hidden="true" {...stylex.props(styles.bannerBar)} />
-      <div {...stylex.props(styles.bannerText)}>
-        <div {...stylex.props(styles.bannerTitle)}>
-          {banner.kind === "edit" ? (
-            "Edit Message"
-          ) : sender ? (
-            <>
-              Reply to <bdi>{sender}</bdi>
-            </>
-          ) : (
-            "Reply"
-          )}
-        </div>
-        {banner.preview?.text ? (
-          <div dir="auto" {...stylex.props(styles.bannerPreview)}>
-            {banner.preview.text}
+    <Show when={props.model.banner.get()}>
+      {(banner) => (
+        <div {...stylex.attrs(styles.banner)}>
+          <span aria-hidden="true" {...stylex.attrs(styles.bannerBar)} />
+          <div {...stylex.attrs(styles.bannerText)}>
+            <div {...stylex.attrs(styles.bannerTitle)}>
+              {banner().kind === "edit" ? (
+                "Edit Message"
+              ) : banner().preview?.senderName ? (
+                <>
+                  Reply to <bdi>{banner().preview?.senderName}</bdi>
+                </>
+              ) : (
+                "Reply"
+              )}
+            </div>
+            <Show when={banner().preview?.text}>
+              {(text) => (
+                <div dir="auto" {...stylex.attrs(styles.bannerPreview)}>
+                  {text()}
+                </div>
+              )}
+            </Show>
           </div>
-        ) : null}
-      </div>
-      <IconButton
-        size="small"
-        label={banner.kind === "edit" ? "Cancel edit" : "Cancel reply"}
-        icon={<CloseIcon size={12} />}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => {
-          props.model.dismissBanner()
-          props.model.focus()
-        }}
-      />
-    </div>
+          <IconButton
+            size="small"
+            label={banner().kind === "edit" ? "Cancel edit" : "Cancel reply"}
+            icon={<CloseIcon size={12} />}
+            onMouseDown={keepFocus}
+            onClick={() => {
+              props.model.dismissBanner()
+              props.model.focus()
+            }}
+          />
+        </div>
+      )}
+    </Show>
   )
 }
 
@@ -300,11 +313,9 @@ function Banner(props: { model: ComposerModel }) {
 const noError = { get: () => null, peek: () => null }
 
 function ErrorLine(props: { model: ComposerModel; id: string }) {
-  const text = useSignal(props.model.errorText)
-  const voiceError = useSignal(props.model.voice?.error ?? noError)
   return (
-    <div id={props.id} role="alert" {...stylex.props(styles.error)}>
-      {text ?? voiceError}
+    <div id={props.id} role="alert" {...stylex.attrs(styles.error)}>
+      {props.model.errorText.get() ?? (props.model.voice?.error ?? noError).get()}
     </div>
   )
 }
@@ -333,18 +344,18 @@ const marks = stylex.create({
 
 /** Class names the composer binding puts on lines, marked runs and atoms. */
 const editorClassNames: ComposerClassNames = {
-  line: stylex.props(marks.line).className,
-  bold: stylex.props(marks.bold).className,
-  italic: stylex.props(marks.italic).className,
-  underline: stylex.props(marks.underline).className,
-  strikethrough: stylex.props(marks.strikethrough).className,
-  code: stylex.props(marks.code).className,
-  pre: stylex.props(marks.pre).className,
-  textUrl: stylex.props(marks.link).className,
-  link: stylex.props(marks.link).className,
-  highlight: stylex.props(marks.highlight).className,
-  blockquote: stylex.props(marks.blockquote).className,
-  atom: stylex.props(marks.atom).className,
+  line: stylex.attrs(marks.line).class,
+  bold: stylex.attrs(marks.bold).class,
+  italic: stylex.attrs(marks.italic).class,
+  underline: stylex.attrs(marks.underline).class,
+  strikethrough: stylex.attrs(marks.strikethrough).class,
+  code: stylex.attrs(marks.code).class,
+  pre: stylex.attrs(marks.pre).class,
+  textUrl: stylex.attrs(marks.link).class,
+  link: stylex.attrs(marks.link).class,
+  highlight: stylex.attrs(marks.highlight).class,
+  blockquote: stylex.attrs(marks.blockquote).class,
+  atom: stylex.attrs(marks.atom).class,
 }
 
 const styles = stylex.create({

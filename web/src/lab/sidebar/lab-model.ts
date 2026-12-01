@@ -1,12 +1,15 @@
 /**
  * The sidebar lab's model: a real `SidebarModel` over the real store client
  * and scheduler, fed by `LabCore` through the scripted endpoint. It runs the
- * operations, measures what each one rendered, and publishes plain state on
+ * operations, measures what each one cost, and publishes plain state on
  * `globalThis.__sidebarLab` and functions on `globalThis.__sidebarLabControl`.
  *
- * "Rows rendered by the last operation": the render counter is reset, the
- * operation runs, and the count is read after the frame lane applied the
- * patch and React committed (a frame, then a task).
+ * What the last operation cost: the render counter is reset and pending DOM
+ * changes dropped, the operation runs, and both are read after the frame
+ * lane applied the patch and Solid updated the DOM (a frame, then a task).
+ * A Solid component runs once, so the counter counts components created (a
+ * row scrolled or inserted into view, a list rebuilt); an update to a row
+ * that stays creates none and shows up as DOM changes instead.
  */
 
 import type { RowKey } from "@inline/core-protocol"
@@ -21,7 +24,7 @@ import {
   type StoreClient,
   untracked,
 } from "@inline/reactive"
-import type { RenderCounter } from "@inline/reactive/react/testing"
+import type { RenderCounter } from "@inline/reactive/solid/testing"
 import { Workspace, type OpenIntent } from "@inline/view"
 import { SidebarModel, type SidebarItem, type SidebarMode } from "@inline/view/features"
 import {
@@ -42,13 +45,15 @@ export type LabDir = "ltr" | "rtl"
 
 export type OperationResult = {
   readonly name: string
-  /** `SidebarRow` bodies rendered. */
+  /** `SidebarRow` components created. */
   readonly rows: number
-  /** `SidebarList` renders. */
+  /** `SidebarList` components created. */
   readonly lists: number
-  /** Every counted component. */
+  /** Every counted component created. */
   readonly total: number
-  /** From the call to the commit, including the frame wait. */
+  /** DOM changes in the stage: each added or removed node, changed attribute and changed text counts once. */
+  readonly mutations: number
+  /** From the call to the DOM update, including the frame wait. */
   readonly ms: number
 }
 
@@ -60,16 +65,21 @@ export type ScrollResult = {
   readonly frameMs: { readonly median: number; readonly p95: number; readonly max: number }
   /**
    * Script per frame: from the scroll event to the next animation frame
-   * callback, which covers the list's scroll handling and React's commit
+   * callback, which covers the list's scroll handling and Solid's DOM update
    * (not style, layout or paint).
    */
   readonly scriptMs: { readonly median: number; readonly p95: number; readonly max: number }
   /** `long-animation-frame` entries (frames over 50 ms), where the browser reports them. */
   readonly longFrames: { readonly supported: boolean; readonly count: number; readonly maxMs: number; readonly scriptMs: number }
+  /** Row components created while scrolling. */
   readonly rowsRendered: number
   readonly maxRowsInOneFrame: number
-  /** Rows rendered while lite rows were filled in after the scroll stopped. */
+  /** Rows created while lite rows were filled in after the scroll stopped. */
   readonly fillRows: number
+  /** DOM changes in the stage while scrolling, at most in one frame, and while lite rows were filled in. */
+  readonly mutations: number
+  readonly maxMutationsInOneFrame: number
+  readonly fillMutations: number
   /** Visible options in the DOM at most (empty spare slots are hidden and not counted). */
   readonly maxRenderedAtOnce: number
 }
@@ -94,6 +104,33 @@ type Session = {
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
 const nextTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+/**
+ * DOM changes under the lab's stage (`[data-lab-stage]`), counted the way
+ * `mount(...).mutations()` counts them in tests. Observes from the first call.
+ */
+class StageMutations {
+  #observer: MutationObserver | undefined
+  #seen = 0
+
+  #tally = (records: MutationRecord[]) => {
+    for (const record of records) this.#seen += record.type === "childList" ? record.addedNodes.length + record.removedNodes.length : 1
+  }
+
+  /** Changes since the last call. */
+  take(): number {
+    if (!this.#observer) {
+      const stage = document.querySelector("[data-lab-stage]")
+      if (!stage) return 0
+      this.#observer = new MutationObserver(this.#tally)
+      this.#observer.observe(stage, { subtree: true, childList: true, attributes: true, characterData: true })
+    }
+    this.#tally(this.#observer.takeRecords())
+    const total = this.#seen
+    this.#seen = 0
+    return total
+  }
+}
 
 /** The open menu's items (the row menu and its open submenu), for a browser check. */
 const openMenuEntries = () =>
@@ -131,6 +168,7 @@ export class SidebarLab {
   readonly lastScroll = signal<ScrollResult | undefined>(undefined)
   readonly log = signal<readonly string[]>([])
   readonly ready: ReadSignal<boolean>
+  readonly #mutations = new StageMutations()
   #count = 300
   #busy: Promise<unknown> = Promise.resolve()
 
@@ -209,8 +247,9 @@ export class SidebarLab {
 
   /**
    * Someone starts (or changes what they are doing) in the chat at
-   * `position`: expect 1 row rendered and 0 lists. The same activity again
-   * renders nothing; `stopTyping` renders the row once more.
+   * `position`: expect no component created and only that row's DOM to
+   * change. The same activity again changes nothing; `stopTyping` changes
+   * the row back.
    */
   typing(position?: number, kind: SidebarActivityStatus["kind"] = "typing", text?: string) {
     const words: Record<SidebarActivityStatus["kind"], string> = {
@@ -242,7 +281,7 @@ export class SidebarLab {
     return found
   }
 
-  /** Reverse the first visible unpinned rows: a pure reorder. Expect 0 rows rendered. */
+  /** Reverse the first visible unpinned rows: a pure reorder. Expect 0 rows created. */
   reorder(from = 0, span = 8) {
     return this.#run("reorder", () => this.session.peek().core.reorder(from, span))
   }
@@ -313,7 +352,8 @@ export class SidebarLab {
    * Scroll the list over `frames` frames: by default from top to bottom (a
    * very fast scroll at 5,000 chats), or `step` pixels per frame from the
    * top (a slow scroll). Measures frame gaps, script per frame, long
-   * animation frames, and rows rendered, then waits for lite rows to fill in.
+   * animation frames, rows created and DOM changes, then waits for lite rows
+   * to fill in.
    */
   async scrollTest(frames = 120, step?: number): Promise<ScrollResult> {
     const scroller = document.querySelector<HTMLElement>('[data-lab-stage] [role="listbox"]')?.parentElement
@@ -322,6 +362,7 @@ export class SidebarLab {
     await nextFrame()
     await new Promise((resolve) => setTimeout(resolve, 300))
     this.counter.reset()
+    this.#mutations.take()
     const max = scroller.scrollHeight - scroller.clientHeight
     const perFrame = step ?? max / frames
     let scrollAt: number | undefined
@@ -338,6 +379,8 @@ export class SidebarLab {
     let last = performance.now()
     let maxRows = 0
     let maxRendered = 0
+    let mutations = 0
+    let maxMutations = 0
     for (let frame = 1; frame <= frames; frame++) {
       const before = this.counter.count("sidebar:row")
       scrollAt = undefined
@@ -348,6 +391,9 @@ export class SidebarLab {
       if (scrollAt !== undefined) scripts.push(now - scrollAt)
       last = now
       maxRows = Math.max(maxRows, this.counter.count("sidebar:row") - before)
+      const changed = this.#mutations.take()
+      mutations += changed
+      maxMutations = Math.max(maxMutations, changed)
       maxRendered = Math.max(maxRendered, scroller.querySelectorAll('[role="option"]:not([hidden])').length)
     }
     const scrolled = this.counter.count("sidebar:row")
@@ -371,6 +417,9 @@ export class SidebarLab {
       rowsRendered: scrolled,
       maxRowsInOneFrame: maxRows,
       fillRows: this.counter.count("sidebar:row") - scrolled,
+      mutations,
+      maxMutationsInOneFrame: maxMutations,
+      fillMutations: this.#mutations.take(),
       maxRenderedAtOnce: maxRendered,
     }
     this.lastScroll.set(result)
@@ -422,10 +471,11 @@ export class SidebarLab {
     this.log.set([line, ...this.log.peek()].slice(0, 8))
   }
 
-  /** Run one operation at a time and measure what it rendered. */
+  /** Run one operation at a time and measure what it cost. */
   #run(name: string, fn: () => void): Promise<OperationResult> {
     const run = this.#busy.then(async () => {
       this.counter.reset()
+      this.#mutations.take()
       const start = performance.now()
       fn()
       await nextFrame()
@@ -435,6 +485,7 @@ export class SidebarLab {
         rows: this.counter.count("sidebar:row"),
         lists: this.counter.count("sidebar:list"),
         total: this.counter.total(),
+        mutations: this.#mutations.take(),
         ms: Math.round((performance.now() - start) * 10) / 10,
       }
       this.lastOp.set(result)

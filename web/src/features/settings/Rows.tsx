@@ -7,28 +7,32 @@
  */
 
 import type { ReadSignal } from "@inline/reactive"
-import { useElement, useModel, useSignal } from "@inline/reactive/react"
+import { attach, createModel } from "@inline/reactive/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { type ReactNode, useId } from "react"
+import { sx } from "@inline/ui/solid"
+import { children, createUniqueId, Show } from "solid-js"
 import { itemSpec, type SettingsItemId } from "./catalog"
 import { BoundToggle } from "./controls"
 import type { SettingsModel } from "./settings-model"
 
-export function Section(props: { title: string; description?: string; children: ReactNode }) {
-  const id = useId()
+export function Section(props: { title: string; description?: string; children: JSX.Element }) {
+  const id = createUniqueId()
   return (
-    <section aria-labelledby={id} {...stylex.props(styles.section)}>
-      <h2 id={id} {...stylex.props(styles.sectionTitle)}>
+    <section aria-labelledby={id} {...stylex.attrs(styles.section)}>
+      <h2 id={id} {...stylex.attrs(styles.sectionTitle)}>
         {props.title}
       </h2>
-      {props.description ? <p {...stylex.props(styles.sectionDescription)}>{props.description}</p> : null}
-      <div {...stylex.props(styles.group)}>{props.children}</div>
+      <Show when={props.description}>
+        <p {...stylex.attrs(styles.sectionDescription)}>{props.description}</p>
+      </Show>
+      <div {...stylex.attrs(styles.group)}>{props.children}</div>
     </section>
   )
 }
@@ -38,41 +42,52 @@ export type RowIds = { readonly titleId: string; readonly descriptionId: string 
 export function Row(props: {
   model: SettingsModel
   item: SettingsItemId
-  description?: ReactNode
+  description?: JSX.Element
   /** The control. Gets the row's title and description IDs for `aria-labelledby` and `aria-describedby`. */
-  control?: (ids: RowIds) => ReactNode
+  control?: (ids: RowIds) => JSX.Element
   /** Put the control under the title (wide controls like the theme grid). */
   stacked?: boolean
   /** Content under the title and description, before a stacked control (status text). */
-  children?: ReactNode
+  children?: JSX.Element
 }) {
-  const id = useId()
+  const id = createUniqueId()
   const titleId = `${id}-title`
-  const descriptionId = props.description ? `${id}-description` : undefined
-  const highlighted = useSignal(props.model.isHighlighted(props.item))
-  const ref = useElement(props.model.row(props.item))
+  // Resolved once: it is tested, shown and decides the description ID.
+  const description = children(() => props.description)
+  const descriptionId = () => (description() ? `${id}-description` : undefined)
   return (
     <div
-      ref={ref}
+      ref={attach(props.model.row(props.item))}
       data-settings-item={props.item}
-      {...stylex.props(styles.row, props.stacked && styles.rowStacked, highlighted && styles.rowHighlighted)}
+      {...sx(
+        styles.row,
+        !!props.stacked && styles.rowStacked,
+        props.model.isHighlighted(props.item).get() && styles.rowHighlighted,
+      )}
     >
-      <div {...stylex.props(styles.text, props.stacked && styles.textStacked)}>
-        <span id={titleId} {...stylex.props(styles.title)}>
+      <div {...stylex.attrs(styles.text, !!props.stacked && styles.textStacked)}>
+        <span id={titleId} {...stylex.attrs(styles.title)}>
           {itemSpec(props.item).title}
         </span>
-        {props.description ? (
-          <span id={descriptionId} {...stylex.props(styles.description)}>
-            {props.description}
+        <Show when={description()}>
+          <span id={descriptionId()} {...stylex.attrs(styles.description)}>
+            {description()}
           </span>
-        ) : null}
+        </Show>
         {props.children}
       </div>
-      {props.control ? (
-        <div {...stylex.props(styles.control, props.stacked && styles.controlStacked)}>
-          {props.control({ titleId, descriptionId })}
-        </div>
-      ) : null}
+      <Show when={props.control}>
+        {(control) => (
+          <div {...stylex.attrs(styles.control, !!props.stacked && styles.controlStacked)}>
+            {control()({
+              titleId,
+              get descriptionId() {
+                return descriptionId()
+              },
+            })}
+          </div>
+        )}
+      </Show>
     </div>
   )
 }
@@ -84,30 +99,27 @@ export function SettingSwitch(props: {
   ids: RowIds
   disabled?: boolean
 }) {
-  const bound = useModel(() => new BoundToggle(props.value, props.onChange, { disabled: props.disabled ?? false }), [
-    props.value,
-    props.disabled,
-  ])
-  const on = useSignal(bound.toggle.pressed)
+  // The setting's signal and `disabled` are fixed for the switch's life (one switch per row and setting).
+  const bound = createModel(() => new BoundToggle(props.value, props.onChange, { disabled: props.disabled ?? false }))
   return (
     <button
       type="button"
-      ref={useElement(bound.toggle.root)}
+      ref={attach(bound.toggle.root)}
       aria-labelledby={props.ids.titleId}
       aria-describedby={props.ids.descriptionId}
-      {...stylex.props(styles.track, on && styles.trackOn, props.disabled && styles.disabled)}
+      {...sx(styles.track, bound.toggle.pressed.get() && styles.trackOn, !!props.disabled && styles.disabled)}
     >
-      <span {...stylex.props(styles.thumb, on && styles.thumbOn)} />
+      <span {...sx(styles.thumb, bound.toggle.pressed.get() && styles.thumbOn)} />
     </button>
   )
 }
 
 /** Plain secondary text in a row (a status, a value). */
-export function Note(props: { children: ReactNode; tone?: "normal" | "warning" | "strong"; live?: boolean }) {
+export function Note(props: { children: JSX.Element; tone?: "normal" | "warning" | "strong"; live?: boolean }) {
   return (
     <span
       aria-live={props.live ? "polite" : undefined}
-      {...stylex.props(styles.note, props.tone === "warning" && styles.noteWarning, props.tone === "strong" && styles.noteStrong)}
+      {...stylex.attrs(styles.note, props.tone === "warning" && styles.noteWarning, props.tone === "strong" && styles.noteStrong)}
     >
       {props.children}
     </span>

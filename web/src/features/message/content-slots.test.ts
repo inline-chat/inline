@@ -88,9 +88,9 @@ describe("planContent", () => {
       outside: ["buttons", "replies"],
     })
     const calls: string[] = []
-    const source = slottedContent((message, slot) => calls.push(`${message.id}:${slot}`))
+    const source = slottedContent((message, slot) => calls.push(`${message().id}:${slot}`))
     expect(source.plan).toBe(planContent)
-    source.render(row(), "below", {})
+    source.render(() => row(), "below", {})
     expect(calls).toEqual(["7:1:below"])
   })
 })

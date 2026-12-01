@@ -1,27 +1,25 @@
 /** About: the build, the update waiting (with Reload to Update), and the legal links. */
 
 import type { Platform } from "@inline/platform"
-import { useSignal } from "@inline/reactive/react"
-import { Button } from "@inline/ui/react"
+import { Button } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
-import type { MouseEvent } from "react"
+import { Show } from "solid-js"
 import { updateCopy } from "../format"
 import { Note, Row, Section } from "../Rows"
 import type { SettingsModel } from "../settings-model"
 import { PRIVACY_URL, TERMS_URL } from "../types"
 
 export function AboutPage(props: { model: SettingsModel; platform: Platform; buildId: string }) {
-  const { platform } = props
-  const update = updateCopy(useSignal(platform.updater.state))
+  const update = () => updateCopy(props.platform.updater.state.get())
   // Links keep their address (copy, middle click) but open through the platform's checked capability.
-  const openExternal = (event: MouseEvent<HTMLAnchorElement>) => {
+  const openExternal = (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => {
     event.preventDefault()
-    platform.links.openExternal(event.currentTarget.href)
+    props.platform.links.openExternal(event.currentTarget.href)
   }
   return (
     <>
@@ -30,7 +28,7 @@ export function AboutPage(props: { model: SettingsModel; platform: Platform; bui
           model={props.model}
           item="version"
           control={() => (
-            <span dir="ltr" {...stylex.props(styles.build)}>
+            <span dir="ltr" {...stylex.attrs(styles.build)}>
               {props.buildId}
             </span>
           )}
@@ -41,14 +39,14 @@ export function AboutPage(props: { model: SettingsModel; platform: Platform; bui
         <Row
           model={props.model}
           item="softwareUpdate"
-          control={({ titleId }) => (
+          control={(ids) => (
             <>
-              <Note live>{update.status}</Note>
-              {update.canApply ? (
-                <Button variant="primary" aria-describedby={titleId} onClick={() => platform.updater.apply()}>
+              <Note live>{update().status}</Note>
+              <Show when={update().canApply}>
+                <Button variant="primary" aria-describedby={ids.titleId} onClick={() => props.platform.updater.apply()}>
                   Reload to Update
                 </Button>
-              ) : null}
+              </Show>
             </>
           )}
         />
@@ -59,11 +57,11 @@ export function AboutPage(props: { model: SettingsModel; platform: Platform; bui
           model={props.model}
           item="legal"
           control={() => (
-            <span {...stylex.props(styles.links)}>
-              <a href={TERMS_URL} target="_blank" rel="noopener noreferrer" onClick={openExternal} {...stylex.props(styles.link)}>
+            <span {...stylex.attrs(styles.links)}>
+              <a href={TERMS_URL} target="_blank" rel="noopener noreferrer" onClick={openExternal} {...stylex.attrs(styles.link)}>
                 Terms of Service
               </a>
-              <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer" onClick={openExternal} {...stylex.props(styles.link)}>
+              <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer" onClick={openExternal} {...stylex.attrs(styles.link)}>
                 Privacy Policy
               </a>
             </span>

@@ -2,7 +2,8 @@
  * The chat info pane's body, part of its chunk (`chat-info-chunk.ts`): the
  * model for the destination's chat (`chat-info-pane.ts` wires it to the
  * session, the pane and the app's services) and `ChatInfoPane`. Keyed by chat
- * by its host (`ChatInfoPaneView.tsx`), so another chat makes another model.
+ * by its host (`ChatInfoPaneView` in `PaneArea.tsx`), so another chat makes
+ * another model: the model reads its props once.
  *
  * The media tabs use the session's media layer (`ShellModel.mediaSources`,
  * the same one the message lists use, so a thumbnail held by both is
@@ -12,11 +13,12 @@
  */
 
 import type { ChatID } from "@inline/ids"
-import { useModel, useSignal } from "@inline/reactive/react"
+import { createModel } from "@inline/reactive/solid"
 import type { ChatInfoTab, PaneId } from "@inline/view"
 import { ChatInfoPane, createChatInfoModel, type ChatInfoModel } from "../features/chat-info"
 import { ThreadSettings } from "../features/account-panes"
 import type { ChatRow } from "@inline/core-protocol"
+import { createMemo, Show } from "solid-js"
 import { downloadMessageFile } from "../features/chat/download"
 import { createCoreMediaSources } from "../features/media/sources"
 import { chatInfoOptions } from "./chat-info-pane"
@@ -30,8 +32,8 @@ export function ChatInfoBody(props: {
   chatId: ChatID
   tab: ChatInfoTab | undefined
 }) {
-  const { services, shell } = props
-  const model = useModel(() => {
+  const model = createModel(() => {
+    const { services, shell } = props
     const session = shell.session
     const toast = (input: { id?: string; title: string; description?: string; tone?: "neutral" | "success" | "warning" | "error" }) =>
       void shell.toasts.show({ duration: 4000, ...input })
@@ -71,15 +73,21 @@ export function ChatInfoBody(props: {
       }),
     )
     return made
-  }, [shell, props.paneId, props.chatId])
-  const session = shell.session
-  const chat = useSignal(session.client.store.row("chat", props.chatId)) as ChatRow | undefined
-  const isThread = chat !== undefined && chat.peerUserId === undefined
+  })
+  const session = () => props.shell.session
+  const chat = () => session().client.store.row("chat", props.chatId).get() as ChatRow | undefined
+  // A memo: the slot changes only when the chat becomes or stops being a thread, not on every chat row change.
+  const isThread = createMemo(() => {
+    const row = chat()
+    return row !== undefined && row.peerUserId === undefined
+  })
   return (
     <ChatInfoPane
       model={model}
       settingsExtra={
-        isThread ? <ThreadSettings session={session} chatId={props.chatId} title={chat.title ?? ""} emoji={chat.emoji} /> : null
+        <Show when={isThread()}>
+          <ThreadSettings session={session()} chatId={props.chatId} title={chat()?.title ?? ""} emoji={chat()?.emoji} />
+        </Show>
       }
     />
   )

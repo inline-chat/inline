@@ -16,13 +16,14 @@
 import * as stylex from "@stylexjs/stylex"
 import type { MediaContent, MessageRow } from "@inline/core-protocol"
 import type { MediaModel } from "@inline/chat-ui"
-import { useModel, useSignal } from "@inline/reactive/react"
+import { createDerivedModel } from "@inline/reactive/solid"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { memo, type ReactNode } from "react"
+import type { JSX } from "@solidjs/web"
+import { createMemo, For, Match, Show, Switch } from "solid-js"
 import { Attachments } from "./AttachmentViews"
 import { RichBlocks } from "./BlockViews"
 import { ButtonRows } from "./ButtonViews"
-import { type ContentModels, hasContent, messageHasContent } from "./content-memo"
+import { hasContent, messageHasContent } from "./content-memo"
 import type { ContentEnv } from "./env"
 import { DocumentRow, VisualMedia, VoiceRow } from "./MediaViews"
 import { contentText } from "./RichText"
@@ -48,47 +49,72 @@ export type MessageContentProps = {
   readonly highlightRanges?: readonly (readonly [start: number, end: number])[]
 }
 
-/** A message's content. Memoized; renders again when the row, env or sections change identity. */
-export const MessageContent = memo(function MessageContent(props: MessageContentProps): ReactNode {
-  const { message, env } = props
-  const tone = message.out ? "outgoing" : "incoming"
-  const row = useModel(() => new RowContent(env, message.id, tone), [env, message.id, tone])
-  const disclosures = useSignal(row.disclosures.open)
-  const models = row.memo.read(message, env, disclosures, props.highlightRanges)
-  if (!hasContent(models)) return null
-  const sections = props.sections ?? allSections
-  const owner = models.media ? row.mediaOwner(message) : undefined
-  return (
-    <div data-message-content={message.id} {...stylex.props(styles.root, contentText.body)}>
-      {sections.map((section) => (
-        <Section key={section} section={section} models={models} ctx={row} owner={owner} />
-      ))}
-    </div>
+/**
+ * A message's content. A fresh row copy rebuilds the models (`ContentMemo`
+ * keeps every unchanged part's identity), and each section updates only when
+ * its own model changes. A new environment, row ID or tone starts over with a
+ * new `RowContent`.
+ */
+export function MessageContent(props: MessageContentProps) {
+  const rowId = createMemo(() => props.message.id)
+  const tone = createMemo(() => (props.message.out ? "outgoing" : "incoming"))
+  const row = createDerivedModel(() => new RowContent(props.env, rowId(), tone()))
+  const models = createMemo(() =>
+    row().memo.read(props.message, props.env, row().disclosures.open.get(), props.highlightRanges),
   )
-})
+  // One memo per part: a part whose model kept its identity does not update.
+  const forward = createMemo(() => models().forward)
+  const media = createMemo(() => models().media)
+  const rawMedia = createMemo(() => models().rawMedia)
+  const blocks = createMemo(() => models().blocks?.blocks)
+  const attachments = createMemo(() => models().attachments)
+  const via = createMemo(() => models().via)
+  const buttons = createMemo(() => models().buttons)
+  const replies = createMemo(() => models().replies)
+  const owner = createMemo(() => (media() ? row().mediaOwner(props.message) : undefined))
 
-function Section(props: { section: ContentSection; models: ContentModels; ctx: RowContent; owner: MediaOwner | undefined }): ReactNode {
-  const { models, ctx } = props
-  switch (props.section) {
-    case "forward":
-      return models.forward ? <ForwardLine model={models.forward} ctx={ctx} /> : null
-    case "media":
-      return models.media ? <MessageMedia media={models.media} raw={models.rawMedia} ctx={ctx} owner={props.owner} /> : null
-    case "blocks":
-      return models.blocks ? (
-        <div data-blocks="" {...stylex.props(styles.blocks)}>
-          <RichBlocks blocks={models.blocks.blocks} ctx={ctx} />
-        </div>
-      ) : null
-    case "attachments":
-      return <Attachments models={models.attachments} ctx={ctx} />
-    case "via":
-      return models.via ? <ViaLine model={models.via} ctx={ctx} /> : null
-    case "buttons":
-      return <ButtonRows model={models.buttons} ctx={ctx} />
-    case "replies":
-      return models.replies ? <RepliesSummary model={models.replies} ctx={ctx} /> : null
+  // `section` is constant for its item, so the switch runs once per section.
+  const section = (section: ContentSection, ctx: RowContent): JSX.Element => {
+    switch (section) {
+      case "forward":
+        return <Show when={forward()}>{(model) => <ForwardLine model={model()} ctx={ctx} />}</Show>
+      case "media":
+        return (
+          <Show when={media()}>{(model) => <MessageMedia media={model()} raw={rawMedia()} ctx={ctx} owner={owner()} />}</Show>
+        )
+      case "blocks":
+        return (
+          <Show when={blocks()}>
+            {(blocks) => (
+              <div data-blocks="" {...stylex.attrs(styles.blocks)}>
+                <RichBlocks blocks={blocks()} ctx={ctx} />
+              </div>
+            )}
+          </Show>
+        )
+      case "attachments":
+        return <Attachments models={attachments()} ctx={ctx} />
+      case "via":
+        return <Show when={via()}>{(model) => <ViaLine model={model()} ctx={ctx} />}</Show>
+      case "buttons":
+        return <ButtonRows model={buttons()} ctx={ctx} />
+      case "replies":
+        return <Show when={replies()}>{(model) => <RepliesSummary model={model()} ctx={ctx} />}</Show>
+    }
   }
+
+  return (
+    <Show when={hasContent(models())}>
+      {/* Keyed on the row content: every view below may treat `ctx` as fixed. */}
+      <Show when={row()} keyed>
+        {(ctx) => (
+          <div data-message-content={rowId()} {...stylex.attrs(styles.root, contentText.body)}>
+            <For each={props.sections ?? allSections}>{(name) => section(name, ctx)}</For>
+          </div>
+        )}
+      </Show>
+    </Show>
+  )
 }
 
 /**
@@ -101,21 +127,27 @@ export function MessageMedia(props: {
   raw: MediaContent | undefined
   ctx: RowContent
   owner?: MediaOwner | undefined
-}): ReactNode {
-  const { media, raw, ctx, owner } = props
-  switch (media.kind) {
-    case "photo":
-    case "video":
-    case "gif":
-      return <VisualMedia media={media} ctx={ctx} owner={owner} />
-    case "document":
-      return raw ? <DocumentRow model={media} raw={raw} ctx={ctx} owner={owner} /> : null
-    case "voice":
-      return raw ? <VoiceRow model={media} raw={raw} ctx={ctx} owner={owner} /> : null
-    case "nudge":
-      return null
-  }
+}) {
+  return (
+    <Switch>
+      <Match when={visualOf(props.media)}>
+        {(media) => <VisualMedia media={media()} ctx={props.ctx} owner={props.owner} />}
+      </Match>
+      <Match when={props.raw ? documentOf(props.media) : undefined}>
+        {(model) => <DocumentRow model={model()} raw={props.raw!} ctx={props.ctx} owner={props.owner} />}
+      </Match>
+      <Match when={props.raw ? voiceOf(props.media) : undefined}>
+        {(model) => <VoiceRow model={model()} raw={props.raw!} ctx={props.ctx} owner={props.owner} />}
+      </Match>
+    </Switch>
+  )
 }
+
+type MediaOf<K extends MediaModel["kind"]> = Extract<MediaModel, { kind: K }>
+const visualOf = (media: MediaModel) =>
+  media.kind === "photo" || media.kind === "video" || media.kind === "gif" ? (media as MediaOf<"photo" | "video" | "gif">) : undefined
+const documentOf = (media: MediaModel) => (media.kind === "document" ? media : undefined)
+const voiceOf = (media: MediaModel) => (media.kind === "voice" ? media : undefined)
 
 /**
  * A `renderContent` for `MessageRowContext`: the content, or null when the
@@ -124,10 +156,8 @@ export function MessageMedia(props: {
  */
 export const contentRenderer =
   (env: ContentEnv, sections?: readonly ContentSection[]) =>
-  (message: MessageRow): ReactNode =>
-    messageHasContent(message) ? (
-      <MessageContent message={message} env={env} {...(sections ? { sections } : {})} />
-    ) : null
+  (message: MessageRow): JSX.Element =>
+    messageHasContent(message) ? <MessageContent message={message} env={env} sections={sections} /> : null
 
 const styles = stylex.create({
   root: { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: space.sm, minInlineSize: 0, maxInlineSize: "100%" },

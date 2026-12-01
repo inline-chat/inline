@@ -12,15 +12,16 @@
  * page); `globalThis.__emojiLabControl` drives it.
  */
 
+import { attach } from "@inline/reactive/solid"
 import { signal } from "@inline/reactive"
-import { useElement, useSignal } from "@inline/reactive/react"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
-import type { ReactNode } from "react"
-import { createRoot } from "react-dom/client"
+import { sx } from "@inline/ui/solid"
+import { render, type JSX } from "@solidjs/web"
+import { For, Show } from "solid-js"
 import { ComposerEmojiButton } from "../../features/emoji/ComposerEmojiButton"
 import { emojiTokens } from "../../features/emoji/emoji.stylex"
 import { EmojiPicker, EmojiPickerPlaceholder } from "../../features/emoji/EmojiPicker"
@@ -62,16 +63,15 @@ if (isSkinTone(initialTone)) lab.services.usage.setSkinTone(initialTone)
 // Views
 
 function App() {
-  const current = useSignal(settings)
   return (
-    <div {...stylex.props(styles.page)}>
+    <div {...stylex.attrs(styles.page)}>
       <Controls />
-      <div {...stylex.props(styles.columns, current.width === "narrow" && styles.narrow)}>
+      <div {...sx(styles.columns, settings.get().width === "narrow" && styles.narrow)}>
         <Section title="Reaction picker" note="Add Reaction anchors at the button; a click on the bubble anchors at the pointer.">
           <MessageBubble />
         </Section>
         <Section title="Quick row (inline)" note="The row a message opens with: its own emoji, learned picks, the default set; pressed = yours.">
-          <div {...stylex.props(styles.surface)} data-lab="quick-static">
+          <div {...stylex.attrs(styles.surface)} data-lab="quick-static">
             <ReactionPickerView controller={lab.quickStatic} />
           </div>
         </Section>
@@ -93,24 +93,22 @@ function App() {
   )
 }
 
-function Section(props: { title: string; note?: string; children: ReactNode }) {
+function Section(props: { title: string; note?: string; children: JSX.Element }) {
   return (
-    <section {...stylex.props(styles.section)}>
-      <h2 {...stylex.props(styles.heading)}>{props.title}</h2>
-      {props.note ? <p {...stylex.props(styles.note)}>{props.note}</p> : null}
+    <section {...stylex.attrs(styles.section)}>
+      <h2 {...stylex.attrs(styles.heading)}>{props.title}</h2>
+      {props.note ? <p {...stylex.attrs(styles.note)}>{props.note}</p> : null}
       {props.children}
     </section>
   )
 }
 
 function Controls() {
-  const current = useSignal(settings)
-  const tone = useSignal(lab.services.usage.skinTone)
   return (
-    <div role="toolbar" aria-label="Lab settings" {...stylex.props(styles.controls)}>
+    <div role="toolbar" aria-label="Lab settings" {...stylex.attrs(styles.controls)}>
       <label>
         Theme{" "}
-        <select value={current.theme} onChange={(event) => update({ theme: event.currentTarget.value as Theme })}>
+        <select value={settings.get().theme} onChange={(event) => update({ theme: event.currentTarget.value as Theme })}>
           <option value="system">System</option>
           <option value="light">Light</option>
           <option value="dark">Dark</option>
@@ -118,26 +116,22 @@ function Controls() {
       </label>
       <label>
         Direction{" "}
-        <select value={current.dir} onChange={(event) => update({ dir: event.currentTarget.value as Dir })}>
+        <select value={settings.get().dir} onChange={(event) => update({ dir: event.currentTarget.value as Dir })}>
           <option value="ltr">Left to right</option>
           <option value="rtl">Right to left</option>
         </select>
       </label>
       <label>
         Width{" "}
-        <select value={current.width} onChange={(event) => update({ width: event.currentTarget.value as Width })}>
+        <select value={settings.get().width} onChange={(event) => update({ width: event.currentTarget.value as Width })}>
           <option value="normal">Normal</option>
           <option value="narrow">Narrow (240 px)</option>
         </select>
       </label>
       <label>
         Skin tone{" "}
-        <select value={tone} onChange={(event) => lab.services.usage.setSkinTone(event.currentTarget.value as SkinTone)}>
-          {SKIN_TONES.map((choice) => (
-            <option key={choice} value={choice}>
-              {choice}
-            </option>
-          ))}
+        <select value={lab.services.usage.skinTone.get()} onChange={(event) => lab.services.usage.setSkinTone(event.currentTarget.value as SkinTone)}>
+          <For each={SKIN_TONES}>{(choice) => <option value={choice}>{choice}</option>}</For>
         </select>
       </label>
       <button type="button" onClick={() => control.openReaction()}>
@@ -172,24 +166,21 @@ function Controls() {
 }
 
 function MessageBubble() {
-  const mine = useSignal(lab.mine)
   return (
-    <div {...stylex.props(styles.message)}>
+    <div {...stylex.attrs(styles.message)}>
       <div
         data-lab="message"
-        {...stylex.props(styles.bubble)}
+        {...stylex.attrs(styles.bubble)}
         onClick={(event) => lab.openReaction({ x: event.clientX, y: event.clientY, width: 0, height: 0 })}
       >
         {LAB_MESSAGE}
-        <div {...stylex.props(styles.chips)}>
-          {[...mine].map((emoji) => (
-            <span key={emoji} {...stylex.props(styles.chip, styles.emoji)}>
-              {emoji} 1
-            </span>
-          ))}
+        <div {...stylex.attrs(styles.chips)}>
+          <For each={[...lab.mine.get()]}>
+            {(emoji) => <span {...stylex.attrs(styles.chip, styles.emoji)}>{emoji} 1</span>}
+          </For>
         </div>
       </div>
-      <button type="button" data-lab="add-reaction" onClick={(event) => lab.openReaction(event.currentTarget)} {...stylex.props(styles.action)}>
+      <button type="button" data-lab="add-reaction" onClick={(event) => lab.openReaction(event.currentTarget)} {...stylex.attrs(styles.action)}>
         Add Reaction
       </button>
     </div>
@@ -197,10 +188,11 @@ function MessageBubble() {
 }
 
 function InlinePicker() {
-  const picker = useSignal(lab.inline)
   return (
-    <div data-lab="inline-picker" {...stylex.props(styles.surface, styles.pickerFrame)}>
-      {picker ? <EmojiPicker controller={picker} /> : <EmojiPickerPlaceholder />}
+    <div data-lab="inline-picker" {...stylex.attrs(styles.surface, styles.pickerFrame)}>
+      <Show when={lab.inline.get()} keyed fallback={<EmojiPickerPlaceholder />}>
+        {(picker) => <EmojiPicker controller={picker} />}
+      </Show>
     </div>
   )
 }
@@ -235,25 +227,34 @@ const composerField = {
 const composerActive = signal(0)
 
 function Composer() {
-  const text = useSignal(lab.composerText)
-  const rows = useSignal(lab.suggestions)
-  const active = useSignal(composerActive)
-  const ref = useElement(composerField)
   return (
-    <div {...stylex.props(styles.composer)}>
-      {rows.length > 0 ? (
-        <ul role="listbox" aria-label="Emoji" data-lab="suggestions" {...stylex.props(styles.suggestions)}>
-          {rows.map((row, index) => (
-            <li key={row.id} role="option" aria-selected={index === active} {...stylex.props(styles.suggestion, index === active && styles.suggestionActive)}>
-              <span {...stylex.props(styles.emoji)}>{row.glyph}</span>
-              <span>{row.title}</span>
-              <span {...stylex.props(styles.note)}>{row.subtitle}</span>
-            </li>
-          ))}
+    <div {...stylex.attrs(styles.composer)}>
+      <Show when={lab.suggestions.get().length > 0}>
+        <ul role="listbox" aria-label="Emoji" data-lab="suggestions" {...stylex.attrs(styles.suggestions)}>
+          <For each={lab.suggestions.get()} keyed={(row) => row.id}>
+            {(row, index) => (
+              <li
+                role="option"
+                aria-selected={index() === composerActive.get() ? "true" : "false"}
+                {...sx(styles.suggestion, index() === composerActive.get() && styles.suggestionActive)}
+              >
+                <span {...stylex.attrs(styles.emoji)}>{row().glyph}</span>
+                <span>{row().title}</span>
+                <span {...stylex.attrs(styles.note)}>{row().subtitle}</span>
+              </li>
+            )}
+          </For>
         </ul>
-      ) : null}
-      <div {...stylex.props(styles.composerRow)}>
-        <input ref={ref} data-lab="composer" value={text} onChange={() => undefined} placeholder="Message" aria-label="Message" {...stylex.props(styles.field)} />
+      </Show>
+      <div {...stylex.attrs(styles.composerRow)}>
+        <input
+          ref={attach(composerField)}
+          data-lab="composer"
+          value={lab.composerText.get()}
+          placeholder="Message"
+          aria-label="Message"
+          {...stylex.attrs(styles.field)}
+        />
         <ComposerEmojiButton controller={lab.composer} />
       </div>
     </div>
@@ -263,30 +264,38 @@ function Composer() {
 const searchQuery = signal(params.get("q") ?? "heart")
 
 function SearchTable() {
-  const query = useSignal(searchQuery)
-  const engine = useSignal(lab.engine)
-  const results = engine ? engine.search(query, { limit: 12, usage: lab.services.usage.scores() }) : []
+  const results = () => {
+    const engine = lab.engine.get()
+    return engine ? engine.search(searchQuery.get(), { limit: 12, usage: lab.services.usage.scores() }) : []
+  }
   return (
     <div>
-      <input value={query} aria-label="Search query" onChange={(event) => searchQuery.set(event.currentTarget.value)} {...stylex.props(styles.field)} />
-      <ol data-lab="search-results" {...stylex.props(styles.results)}>
-        {results.map((info) => (
-          <li key={info.index}>
-            <span {...stylex.props(styles.emoji)}>{info.emoji}</span> :{info.shortcode}: <span {...stylex.props(styles.note)}>{info.label}</span>
-          </li>
-        ))}
+      <input
+        value={searchQuery.get()}
+        aria-label="Search query"
+        onInput={(event) => searchQuery.set(event.currentTarget.value)}
+        {...stylex.attrs(styles.field)}
+      />
+      <ol data-lab="search-results" {...stylex.attrs(styles.results)}>
+        <For each={results()} keyed={(info) => info.index}>
+          {(info) => (
+            <li>
+              <span {...stylex.attrs(styles.emoji)}>{info().emoji}</span> :{info().shortcode}:{" "}
+              <span {...stylex.attrs(styles.note)}>{info().label}</span>
+            </li>
+          )}
+        </For>
       </ol>
     </div>
   )
 }
 
 function Log() {
-  const lines = useSignal(lab.log)
   return (
-    <ol data-lab="log" {...stylex.props(styles.results)}>
-      {lines.map((line, index) => (
-        <li key={`${index}:${line}`}>{line}</li>
-      ))}
+    <ol data-lab="log" {...stylex.attrs(styles.results)}>
+      <For each={lab.log.get()} keyed={false}>
+        {(line) => <li>{line()}</li>}
+      </For>
     </ol>
   )
 }
@@ -430,19 +439,6 @@ const control = {
 Object.defineProperty(globalThis, "__emojiLab", { get: snapshot, configurable: true })
 ;(globalThis as { __emojiLabControl?: typeof control }).__emojiLabControl = control
 
-const root = document.getElementById("root")
-if (root) createRoot(root).render(<App />)
-
-const open = params.get("open")
-if (open === "reaction" || open === "reactionFull") {
-  queueMicrotask(() => {
-    control.openReaction()
-    if (open === "reactionFull") control.expandReaction(params.get("q") ?? "")
-  })
-} else if (open === "composer") {
-  queueMicrotask(() => control.openComposerPicker())
-}
-
 // ---------------------------------------------------------------------------
 
 const styles = stylex.create({
@@ -582,3 +578,17 @@ const styles = stylex.create({
     paddingInlineStart: space.xl,
   },
 })
+
+// Rendered last: Solid renders synchronously, and the views read `styles` above.
+const root = document.getElementById("root")
+if (root) render(() => <App />, root)
+
+const open = params.get("open")
+if (open === "reaction" || open === "reactionFull") {
+  queueMicrotask(() => {
+    control.openReaction()
+    if (open === "reactionFull") control.expandReaction(params.get("q") ?? "")
+  })
+} else if (open === "composer") {
+  queueMicrotask(() => control.openComposerPicker())
+}

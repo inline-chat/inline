@@ -8,10 +8,11 @@
  * With `?renderCounts=1` (the perf lab), a render counter is installed in
  * the app's own module instance and exposed as `__inlineApp.renderCounts`
  * (`counts()`, `reset()`): components that call `countRender` (timeline
- * rows and list, sidebar rows and list, the palette) are counted.
+ * rows and list, sidebar rows and list, the palette) are counted when they
+ * are created (a Solid component runs once).
  */
 
-import { createRenderCounter, type RenderCounter } from "@inline/reactive/react/testing"
+import { createRenderCounter, type RenderCounter } from "@inline/reactive/solid/testing"
 import { encodeDestination } from "@inline/view"
 import { destinationChatId } from "@inline/view/features"
 import type { AppRuntime } from "./runtime"

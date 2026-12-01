@@ -8,7 +8,7 @@
 import { SignInScreen } from "~/features/signin"
 
 // The app shell creates the model (wiring in the flows README) and owns its lifetime,
-// e.g. `const model = useModel(() => createSignInModel({ api, authStore, clock: systemClock, signOut, provider }))`.
+// e.g. `const model = createModel(() => createSignInModel({ api, authStore, clock: systemClock, signOut, provider }))`.
 <SignInScreen model={model} />
 ```
 

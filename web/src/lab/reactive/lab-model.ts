@@ -4,10 +4,12 @@
  * and the measurements. Framework-free; main.tsx renders it.
  *
  * Measured per update: from the start of the frame-lane flush that applied
- * the patches to the end of React's commit (React flushes useSyncExternalStore
- * updates in a microtask queued during the flush, so a microtask queued after
- * the flush runs after it). Each one is recorded as a `reactive-lab:update`
- * performance measure.
+ * the patches to the end of Solid's update (our signals reach Solid through a
+ * Solid signal write, and Solid flushes in a microtask queued during the
+ * flush, so a microtask queued after the flush runs after it). Each one is
+ * recorded as a `reactive-lab:update` performance measure, with the row
+ * components created (a component runs once in Solid: a row that only
+ * changed creates none) and the DOM changes in the list.
  */
 
 import type { Command, CoreEndpoint, CoreMessage, MessageRow, Patch, RowKey } from "@inline/core-protocol"
@@ -25,7 +27,7 @@ import {
   type StoreClient,
   type SubscriptionHandle,
 } from "@inline/reactive"
-import type { RenderCounter } from "@inline/reactive/react/testing"
+import type { RenderCounter } from "@inline/reactive/solid/testing"
 
 export const ROW_COUNT = 10_000
 export const ROW_HEIGHT = 28
@@ -34,7 +36,7 @@ const CHAT = "1" as ChatID
 
 export type LoadKind = "none" | "stream" | "spread"
 
-export type UpdateSample = { ms: number; rows: number; lists: number }
+export type UpdateSample = { ms: number; rows: number; lists: number; mutations: number }
 
 export type LabStats = {
   updates: number
@@ -42,8 +44,13 @@ export type LabStats = {
   meanMs: number
   p95Ms: number
   maxMs: number
+  /** Row components created by the last update (Solid runs a component once). */
   lastRows: number
   maxRows: number
+  /** DOM changes in the list by the last update: nodes added or removed, attributes, text. */
+  lastMutations: number
+  maxMutations: number
+  /** List components created by the last update. */
   lastLists: number
   /** Longest gap between two animation frames in the last second. */
   longestFrameMs: number
@@ -57,6 +64,8 @@ const EMPTY_STATS: LabStats = {
   maxMs: 0,
   lastRows: 0,
   maxRows: 0,
+  lastMutations: 0,
+  maxMutations: 0,
   lastLists: 0,
   longestFrameMs: 0,
 }
@@ -107,8 +116,34 @@ const labCore = () => {
   return { endpoint, update, current: (index: number) => rows[index]! }
 }
 
+/** Counts DOM changes under the attached element, the way `mount(...).mutations()` does in tests. */
+const mutationCounter = () => {
+  let observer: MutationObserver | undefined
+  let seen = 0
+  const tally = (records: MutationRecord[]) => {
+    for (const record of records) seen += record.type === "childList" ? record.addedNodes.length + record.removedNodes.length : 1
+  }
+  return {
+    attach: (element: HTMLElement) => {
+      observer = new MutationObserver(tally)
+      observer.observe(element, { subtree: true, childList: true, attributes: true, characterData: true })
+      return () => {
+        observer?.disconnect()
+        observer = undefined
+      }
+    },
+    /** Changes since the last call. */
+    take: () => {
+      if (observer) tally(observer.takeRecords())
+      const total = seen
+      seen = 0
+      return total
+    },
+  }
+}
+
 /** Visible range of a fixed-height list, driven by the scroll container. */
-const windowController = (list: ReadSignal<readonly RowKey[]>) => {
+const windowController = (list: ReadSignal<readonly RowKey[]>, mutations: ReturnType<typeof mutationCounter>) => {
   const scrollTop = signal(0)
   const height = signal(600)
   const range = computed(
@@ -133,9 +168,11 @@ const windowController = (list: ReadSignal<readonly RowKey[]>) => {
     element.addEventListener("scroll", onScroll, { passive: true })
     const observer = new ResizeObserver(() => height.set(element.clientHeight))
     observer.observe(element)
+    const stopCounting = mutations.attach(element)
     return () => {
       element.removeEventListener("scroll", onScroll)
       observer.disconnect()
+      stopCounting()
     }
   }
   return { visible, offset, range, attach }
@@ -150,18 +187,27 @@ export const createLab = (counter: RenderCounter) => {
   const load = signal<LoadKind>("none")
   let frameGaps: { at: number; gap: number }[] = []
 
-  // Measure every frame-lane flush, through to React's commit.
+  const mutations = mutationCounter()
+
+  // Measure every frame-lane flush, through to Solid's update.
   const frames: FrameSource = {
     request: (fn) =>
       requestAnimationFrame(() => {
         const rows = counter.count("row")
         const lists = counter.count("list")
+        // Drop changes made outside the measured update (scrolling).
+        mutations.take()
         const start = performance.now()
         fn()
         queueMicrotask(() => {
           const end = performance.now()
           performance.measure("reactive-lab:update", { start, end })
-          samples.push({ ms: end - start, rows: counter.count("row") - rows, lists: counter.count("list") - lists })
+          samples.push({
+            ms: end - start,
+            rows: counter.count("row") - rows,
+            lists: counter.count("list") - lists,
+            mutations: mutations.take(),
+          })
           if (samples.length > 600) samples.splice(0, samples.length - 600)
         })
       }),
@@ -170,7 +216,7 @@ export const createLab = (counter: RenderCounter) => {
   const scheduler = browserScheduler({ frames })
   const client: StoreClient = createStoreClient({ endpoint: core.endpoint, scheduler })
   const subscription: SubscriptionHandle = client.subscribe({ kind: "chatWindow", chatId: CHAT, anchor: "latest" })
-  const viewport = windowController(subscription.list)
+  const viewport = windowController(subscription.list, mutations)
 
   // Loads -----------------------------------------------------------------
 
@@ -233,6 +279,8 @@ export const createLab = (counter: RenderCounter) => {
       maxMs: sorted[sorted.length - 1]!,
       lastRows: last.rows,
       maxRows: Math.max(...samples.map((sample) => sample.rows)),
+      lastMutations: last.mutations,
+      maxMutations: Math.max(...samples.map((sample) => sample.mutations)),
       lastLists: last.lists,
       longestFrameMs: Math.max(0, ...frameGaps.map((entry) => entry.gap)),
     })

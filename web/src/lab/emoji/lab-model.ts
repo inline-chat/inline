@@ -34,7 +34,7 @@ export class EmojiLab {
   readonly composerCaret = signal(0)
   readonly trigger: ReadSignal<Trigger | null>
   readonly suggestions: ReadSignal<readonly EmojiSuggestion[]>
-  /** An element or point, or a lookup run when the picker opens (an element React has not rendered yet). */
+  /** An element or point, or a lookup run when the picker opens (an element Solid has not rendered yet). */
   #anchor: Element | Rect | (() => Element | Rect | null) | null = null
   readonly #store = memoryKeyValueStore()
 

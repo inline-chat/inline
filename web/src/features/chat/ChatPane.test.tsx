@@ -1,0 +1,145 @@
+// @vitest-environment happy-dom
+/**
+ * The chat pane mounted over the real session, store client and pane model
+ * (a scripted core): it follows the pane's destination, and a switch to
+ * another chat in the same pane builds the new chat's view and disposes the
+ * old one's (its subscriptions end).
+ */
+import type { ChatRow, QueryDescriptor, UserRow } from "@inline/core-protocol"
+import { chatId as toChatId, userId as toUserId, type ChatID } from "@inline/ids"
+import { signal, type ReadSignal } from "@inline/reactive"
+import { mount, type Mounted } from "@inline/reactive/solid/testing"
+import { createManualClock, ToastQueue } from "@inline/ui"
+import { AccountSession } from "@inline/view/features"
+import { flush } from "solid-js"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { AppServices } from "../../app/services"
+import { ShellModel } from "../../app/shell-model"
+import { memoryStorage } from "../../app/test-fixtures"
+import { UnsavedWork } from "../../app/unsaved-work"
+import { testHarness, type TestHarness } from "../chat-info/testing"
+import { ChatPane } from "./ChatPane"
+
+// StyleX is compiled by the app's build, not by Vitest: a stand-in whose classes name the styles applied.
+
+const me = toUserId("1")
+const uid = (n: number) => toUserId(String(n))
+const cid = (n: number) => toChatId(String(n))
+
+const users: UserRow[] = [{ kind: "user", id: uid(2), firstName: "Ada", lastName: "Lovelace", username: "ada" }]
+const thread: ChatRow = { kind: "chat", id: cid(100), title: "Launch" }
+const direct: ChatRow = { kind: "chat", id: cid(200), peerUserId: uid(2) }
+
+/** A chunk that never loads (the pane works without its lazy parts). */
+const idle = () => ({ value: signal(undefined) as ReadSignal<undefined>, error: signal(undefined), load: async () => undefined })
+
+const flushAll = async (h: TestHarness) => {
+  for (let i = 0; i < 4; i++) {
+    await h.flush()
+    for (let j = 0; j < 10; j++) await Promise.resolve()
+  }
+  flush()
+}
+
+/** The live subscriptions of a kind (subscribed and not unsubscribed). */
+const live = (h: TestHarness, kind: QueryDescriptor["kind"]): QueryDescriptor[] => {
+  const subs = new Map<unknown, QueryDescriptor>()
+  for (const command of h.core.scripted.posted) {
+    if (command.kind === "subscribe") subs.set(command.sub, command.query)
+    if (command.kind === "unsubscribe") subs.delete(command.sub)
+  }
+  return [...subs.values()].filter((query) => query.kind === kind)
+}
+
+let h: TestHarness | undefined
+let mounted: Mounted | undefined
+let reports: string[] = []
+
+beforeEach(() => {
+  reports = []
+  const record = (...args: unknown[]) => void reports.push(args.map(String).join(" "))
+  vi.spyOn(console, "warn").mockImplementation(record)
+  vi.spyOn(console, "error").mockImplementation(record)
+})
+
+afterEach(() => {
+  mounted?.unmount()
+  mounted = undefined
+  h?.dispose()
+  h = undefined
+  vi.restoreAllMocks()
+  // No untracked-read or other reports from Solid.
+  expect(reports).toEqual([])
+})
+
+const setup = async () => {
+  h = testHarness({ me })
+  const t = h
+  t.core.setUsers(users)
+  for (const chat of [thread, direct]) {
+    t.core.setChat(chat)
+    t.client.subscribe({ kind: "chat", chatId: chat.id })
+  }
+  const session = new AccountSession({
+    userId: me,
+    token: "t",
+    connect: () => ({ core: t.core.endpoint, client: t.client, close: () => {} }),
+    clock: t.time,
+  })
+  const paneId = session.workspace.focusedPaneId.peek()
+  const shell = new ShellModel({
+    runtime: { storage: memoryStorage(), attachShell: () => () => {} },
+    session,
+    toasts: new ToastQueue({ clock: createManualClock() }),
+    nextFrame: (fn) => void fn(),
+  })
+  const openChats = new Map<string, unknown>()
+  const services = {
+    runtime: {
+      metrics: { chatSwitchStarted: () => {}, markAfterPaint: () => {}, chatSwitchPainted: () => {}, stage: () => {} },
+      unsavedWork: new UnsavedWork(),
+      openChats,
+      app: { keyboard: { platform: "mac" } },
+    },
+    views: { content: idle(), find: idle(), mentions: idle(), attachments: idle(), mediaViewer: idle() },
+    preferences: {
+      spellCheck: signal(true),
+      sendKey: signal("enter"),
+      replyThreadsInSidePane: signal(false),
+    },
+    timeZone: "UTC",
+    timelineClock: { now: () => t.time.now(), setTimeout: () => () => {} },
+    frames: { request: () => () => {} },
+    parseAppLink: () => undefined,
+    openExternal: () => {},
+    copyText: async () => true,
+    safeUrl: (url: string) => url,
+  } as unknown as AppServices
+  await flushAll(t)
+  mounted = mount(() => <ChatPane services={services} shell={shell} paneId={paneId} />)
+  const open = async (chatId: ChatID) => {
+    session.workspace.open({ kind: "chat", chatId })
+    await flushAll(t)
+  }
+  return { h: t, open, openChats, container: mounted.container }
+}
+
+const title = (container: HTMLElement) => container.querySelector("h1")?.textContent?.trim()
+
+describe("ChatPane", () => {
+  it("shows the pane's chat and swaps the chat's view in the same pane", async () => {
+    const s = await setup()
+    expect(title(s.container)).toBeUndefined()
+    await s.open(thread.id)
+    expect(title(s.container)).toBe("Launch")
+    expect(s.container.querySelectorAll("[data-timeline-scroller]").length).toBe(1)
+    // The thread's toolbar asked for its roster.
+    expect(live(s.h, "chatParticipants")).toEqual([{ kind: "chatParticipants", chatId: thread.id }])
+    await s.open(direct.id)
+    expect(title(s.container)).toBe("Ada Lovelace")
+    expect(s.container.querySelectorAll("[data-timeline-scroller]").length).toBe(1)
+    // The thread's view went with it: its roster subscription ended.
+    expect(live(s.h, "chatParticipants")).toEqual([])
+    expect([...s.openChats.values()].length).toBe(1)
+  })
+})

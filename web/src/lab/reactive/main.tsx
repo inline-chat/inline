@@ -4,51 +4,52 @@
  *
  * Measure a production build with 4x CPU throttling. Budgets
  * (web/docs/performance.md): streaming under 4 ms scripting per update with
- * one row rendered; 60 rows a second with no frame over 32 ms.
+ * no component run and one DOM change; 60 rows a second with no frame over
+ * 32 ms.
  */
 
+import { attach, createModel } from "@inline/reactive/solid"
 import type { RowKey } from "@inline/core-protocol"
-import { useElement, useModel, useSignal } from "@inline/reactive/react"
-import { countRender, createRenderCounter } from "@inline/reactive/react/testing"
-import { memo, type CSSProperties } from "react"
-import { createRoot } from "react-dom/client"
+import { countRender, createRenderCounter } from "@inline/reactive/solid/testing"
+import { render } from "@solidjs/web"
+import { For } from "solid-js"
 import { createLab, ROW_COUNT, ROW_HEIGHT, type Lab } from "./lab-model"
 import "./lab.css"
 
 const counter = createRenderCounter()
 
-const Row = memo(function Row(props: { lab: Lab; rowKey: RowKey }) {
+function Row(props: { lab: Lab; rowKey: RowKey }) {
   countRender("row")
-  const row = useSignal(props.lab.store.rowByKey(props.rowKey))
-  if (row?.kind !== "message") return <div className="lab-row" />
+  const row = () => props.lab.store.rowByKey(props.rowKey).get()
+  const message = () => {
+    const value = row()
+    return value?.kind === "message" ? value : undefined
+  }
   return (
-    <div className={row.out ? "lab-row lab-row-out" : "lab-row"}>
-      <span className="lab-row-id">{row.messageId}</span>
-      <span className="lab-row-text">{row.text}</span>
+    <div class={["lab-row", { "lab-row-out": !!message()?.out }]}>
+      <span class="lab-row-id">{message()?.messageId}</span>
+      <span class="lab-row-text">{message()?.text}</span>
     </div>
   )
-})
+}
 
 function Rows(props: { lab: Lab }) {
   countRender("list")
-  const keys = useSignal(props.lab.viewport.visible)
-  const offset = useSignal(props.lab.viewport.offset)
-  const style = { "--lab-offset": `${offset}px` } as CSSProperties
   return (
-    <div className="lab-rows" style={style}>
-      {keys.map((key) => (
-        <Row key={key} lab={props.lab} rowKey={key} />
-      ))}
+    <div class="lab-rows" style={{ "--lab-offset": `${props.lab.viewport.offset.get()}px` }}>
+      <For each={props.lab.viewport.visible.get()}>{(key) => <Row lab={props.lab} rowKey={key} />}</For>
     </div>
   )
 }
 
 function Viewport(props: { lab: Lab }) {
-  const ref = useElement(props.lab.viewport.attach)
-  const style = { "--lab-total": `${ROW_COUNT * ROW_HEIGHT}px`, "--lab-row-height": `${ROW_HEIGHT}px` } as CSSProperties
   return (
-    <div className="lab-viewport" ref={ref} style={style}>
-      <div className="lab-spacer">
+    <div
+      class="lab-viewport"
+      ref={attach(props.lab.viewport.attach)}
+      style={{ "--lab-total": `${ROW_COUNT * ROW_HEIGHT}px`, "--lab-row-height": `${ROW_HEIGHT}px` }}
+    >
+      <div class="lab-spacer">
         <Rows lab={props.lab} />
       </div>
     </div>
@@ -56,41 +57,42 @@ function Viewport(props: { lab: Lab }) {
 }
 
 function Stats(props: { lab: Lab }) {
-  const stats = useSignal(props.lab.stats)
-  const load = useSignal(props.lab.load)
+  const stats = () => props.lab.stats.get()
   const ms = (value: number) => `${value.toFixed(2)} ms`
   return (
-    <dl className="lab-stats">
+    <dl class="lab-stats">
       <dt>Load</dt>
-      <dd>{load}</dd>
+      <dd>{props.lab.load.get()}</dd>
       <dt>Updates measured</dt>
-      <dd>{stats.updates}</dd>
+      <dd>{stats().updates}</dd>
       <dt>Scripting per update (last / mean / p95 / max)</dt>
       <dd>
-        {ms(stats.lastMs)} / {ms(stats.meanMs)} / {ms(stats.p95Ms)} / {ms(stats.maxMs)}
+        {ms(stats().lastMs)} / {ms(stats().meanMs)} / {ms(stats().p95Ms)} / {ms(stats().maxMs)}
       </dd>
-      <dt>Rows rendered (last update / max)</dt>
+      <dt>Rows created (last update / max)</dt>
       <dd>
-        {stats.lastRows} / {stats.maxRows}
+        {stats().lastRows} / {stats().maxRows}
       </dd>
-      <dt>List renders (last update)</dt>
-      <dd>{stats.lastLists}</dd>
+      <dt>DOM changes in the list (last update / max)</dt>
+      <dd>
+        {stats().lastMutations} / {stats().maxMutations}
+      </dd>
+      <dt>List components created (last update)</dt>
+      <dd>{stats().lastLists}</dd>
       <dt>Longest frame, last second</dt>
-      <dd>{ms(stats.longestFrameMs)}</dd>
+      <dd>{ms(stats().longestFrameMs)}</dd>
     </dl>
   )
 }
 
 function LabPage() {
-  const lab = useModel(() => createLab(counter))
+  const lab = createModel(() => createLab(counter))
   return (
-    <main className="lab">
-      <header className="lab-header">
+    <main class="lab">
+      <header class="lab-header">
         <h1>Reactive lab</h1>
-        <p>
-          {ROW_COUNT.toLocaleString()} rows on the view store. Measure a production build with 4x CPU throttling.
-        </p>
-        <div className="lab-actions">
+        <p>{ROW_COUNT.toLocaleString()} rows on the view store. Measure a production build with 4x CPU throttling.</p>
+        <div class="lab-actions">
           <button type="button" onClick={() => lab.start("stream")}>
             One row, 60 updates a second
           </button>
@@ -112,4 +114,4 @@ function LabPage() {
 }
 
 const container = document.getElementById("root")
-if (container) createRoot(container).render(<LabPage />)
+if (container) render(() => <LabPage />, container)

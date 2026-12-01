@@ -10,7 +10,7 @@
  *   counts even when a later frame corrects it;
  * - the controller's mode before and after;
  * - renders of the timeline's list and row components and of the lab's rows
- *   (the render-count harness of `@inline/reactive/react/testing`).
+ *   (the render-count harness of `@inline/reactive/solid/testing`).
  *
  * The lab measures; the view never does. The lab's only scroll writes stand
  * in for the user: each follows a synthetic wheel event on the container, so
@@ -610,9 +610,10 @@ export const createOperations = (lab: TimelineLab) => {
         reps: measures,
         checks: [
           { ok: mode() === "reading", message: `mode ${mode()} after prepending` },
+          // A row component runs once, when it mounts; a changed item (group edge, day separator) updates in place.
           {
-            ok: r.rows === added + changed,
-            message: `${r.rows} row renders for ${added} rows mounted and ${changed} changed items`,
+            ok: r.rows === added,
+            message: `${r.rows} rows created for ${added} rows mounted (${changed} changed items update in place)`,
           },
         ],
         notes: [

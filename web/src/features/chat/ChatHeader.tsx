@@ -10,12 +10,13 @@
 import { peerLocalTime } from "@inline/chat-ui"
 import type { UserRow } from "@inline/core-protocol"
 import { computed, signal, type ReadSignal } from "@inline/reactive"
-import { useSignal } from "@inline/reactive/react"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import type { ChatSubtitle } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
+import { sx } from "@inline/ui/solid"
+import { Show } from "solid-js"
 import { connectionText } from "../../app/status"
 import { TypingLine } from "../typing/TypingLine"
 import type { OpenChat } from "./chat-pane-model"
@@ -38,35 +39,34 @@ export const subtitleText = (subtitle: ChatSubtitle): string | undefined => {
  * in the toolbar). Without it the title is plain text.
  */
 export function ChatHeader(props: { chat: OpenChat; onOpenInfo?: () => void; localTime?: ReadSignal<string | undefined> }) {
-  const header = useSignal(props.chat.header)
-  const subtitle = useSignal(props.chat.subtitle)
-  const localTime = useSignal(props.localTime ?? noTime)
+  const header = () => props.chat.header.get()
+  const subtitle = () => props.chat.subtitle.get()
   // A direct chat's quiet line: the peer's local time when it differs (Mac toolbar title).
-  const text = subtitleText(subtitle) ?? (header.isDirect && !header.peerIsBot ? localTime : undefined)
-  const typing = subtitle.kind === "typing"
+  const text = () =>
+    subtitleText(subtitle()) ?? (header().isDirect && !header().peerIsBot ? (props.localTime ?? noTime).get() : undefined)
+  const title = () => (
+    <span dir="auto">
+      {header().emoji ? `${header().emoji} ` : ""}
+      {header().title}
+    </span>
+  )
   return (
-    <div {...stylex.props(styles.header)}>
+    <div {...stylex.attrs(styles.header)}>
       {/* The lines follow the interface's direction (start-aligned); only the title's own text picks its direction. */}
-      <h1 {...stylex.props(styles.title)}>
-        {props.onOpenInfo ? (
-          <button type="button" aria-label={`${header.title}, Chat Info`} onClick={props.onOpenInfo} {...stylex.props(styles.titleButton)}>
-            <span dir="auto">
-              {header.emoji ? `${header.emoji} ` : ""}
-              {header.title}
-            </span>
+      <h1 {...stylex.attrs(styles.title)}>
+        <Show when={props.onOpenInfo} fallback={title()}>
+          <button type="button" aria-label={`${header().title}, Chat Info`} onClick={() => props.onOpenInfo?.()} {...stylex.attrs(styles.titleButton)}>
+            {title()}
           </button>
-        ) : (
-          <span dir="auto">
-            {header.emoji ? `${header.emoji} ` : ""}
-            {header.title}
-          </span>
-        )}
+        </Show>
       </h1>
-      {text && (
-        <p role="status" {...stylex.props(styles.subtitle, subtitle.kind === "connection" && styles.connection)}>
-          {typing ? <ActivityLine chat={props.chat} /> : <span dir="auto">{text}</span>}
+      <Show when={text()}>
+        <p role="status" {...sx(styles.subtitle, subtitle().kind === "connection" && styles.connection)}>
+          <Show when={subtitle().kind === "typing"} fallback={<span dir="auto">{text()}</span>}>
+            <ActivityLine chat={props.chat} />
+          </Show>
         </p>
-      )}
+      </Show>
     </div>
   )
 }
@@ -93,10 +93,9 @@ export class PeerLocalTime {
   }
 }
 
-/** The activity line reads its own signal, so a change of who is typing renders only this. */
+/** The activity line reads its own signal, so a change of who is typing updates only this line. */
 function ActivityLine(props: { chat: OpenChat }) {
-  const status = useSignal(props.chat.activity)
-  return <TypingLine status={status} />
+  return <TypingLine status={props.chat.activity.get()} />
 }
 
 const styles = stylex.create({

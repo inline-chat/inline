@@ -138,7 +138,7 @@ export const createMediaGrid = (options: MediaGridOptions) => {
     },
   })
 
-  /** Whether a cell is the tab stop (`tabIndex` 0); one cached computed per index. */
+  /** Whether a cell is the tab stop (`tabindex` 0); one cached computed per index. */
   const isTabStop = (index: number): ReadSignal<boolean> => {
     let cached = tabStops.get(index)
     if (!cached) {

@@ -1,6 +1,6 @@
 /**
  * Files dragged over a chat: the chat pane hands its root element to this
- * controller (`useElement`), mounts `DropOverlay` inside it, and files
+ * controller (`ref={attach(target)}`, or `useDropTarget`), mounts `DropOverlay` inside it, and files
  * dropped anywhere on the pane go to the chat's attachments. Framework-free.
  *
  * - Only drags that carry files activate it; text and in-app drags are left

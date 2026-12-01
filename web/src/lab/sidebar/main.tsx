@@ -3,24 +3,26 @@
  * scheduler, fed by a stand-in core (lab-core.ts) through the scripted
  * endpoint. The strip changes one chat, reorders, pins, switches mode,
  * scales to 5,000 chats and sets density, appearance and direction; the
- * panel shows how many rows the last operation rendered.
+ * panel shows what the last operation cost: components created (a Solid
+ * component runs once, so an update that only changes a row creates none)
+ * and DOM changes in the sidebar.
  *
  * Driving it: `globalThis.__sidebarLab` is the state as plain data and
  * `globalThis.__sidebarLabControl` the operations (each returns a promise of
- * `{ name, rows, lists, total, ms }`). No StrictMode: it doubles render counts.
+ * `{ name, rows, lists, total, mutations, ms }`).
  *
  * Query parameters: lab-sidebar.html?count=5000&theme=dark&dir=rtl&density=compact
  */
 
-import { useSignal } from "@inline/reactive/react"
-import { createRenderCounter } from "@inline/reactive/react/testing"
+import "@inline/reactive/solid"
+import { createRenderCounter } from "@inline/reactive/solid/testing"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { render, type JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import type { ReactNode } from "react"
-import { createRoot } from "react-dom/client"
+import { For } from "solid-js"
 import { SidebarView, type SidebarDensity, type UnreadStyle } from "../../features/sidebar"
 import type { Latency } from "./lab-core"
 import { applyDir, applyTheme, SidebarLab, type LabDir, type LabTheme } from "./lab-model"
@@ -44,26 +46,22 @@ applyDir(initialDir)
 ;(globalThis as { __sidebarLabControl?: unknown }).__sidebarLabControl = lab.control()
 
 function Lab() {
-  const session = useSignal(lab.session)
-  const density = useSignal(lab.density)
-  const unreadStyle = useSignal(lab.unreadStyle)
-  const chrome = useSignal(lab.chrome)
   return (
-    <div {...stylex.props(styles.page)}>
+    <div {...stylex.attrs(styles.page)}>
       <ControlStrip />
-      <div {...stylex.props(styles.main)}>
-        <div data-lab-stage="" {...stylex.props(styles.stage)}>
+      <div {...stylex.attrs(styles.main)}>
+        <div data-lab-stage="" {...stylex.attrs(styles.stage)}>
           <SidebarView
-            model={session.model}
-            density={density}
-            unreadStyle={unreadStyle}
+            model={lab.session.get().model}
+            density={lab.density.get()}
+            unreadStyle={lab.unreadStyle.get()}
             ready={lab.ready}
             actions={lab.actions}
             typingFor={lab.typingFor}
             onOpened={lab.onOpened}
             handle={lab.handle}
-            header={chrome ? <StageHeader /> : undefined}
-            footer={chrome ? <StageFooter /> : undefined}
+            header={lab.chrome.get() ? <StageHeader /> : undefined}
+            footer={lab.chrome.get() ? <StageFooter /> : undefined}
           />
         </div>
         <Panel />
@@ -74,38 +72,29 @@ function Lab() {
 
 function StageHeader() {
   return (
-    <div {...stylex.props(styles.stageHeader)}>
+    <div {...stylex.attrs(styles.stageHeader)}>
       <strong>Inline</strong>
-      <span {...stylex.props(styles.muted)}>header slot</span>
+      <span {...stylex.attrs(styles.muted)}>header slot</span>
     </div>
   )
 }
 
 function StageFooter() {
-  return <div {...stylex.props(styles.stageFooter, styles.muted)}>footer slot</div>
+  return <div {...stylex.attrs(styles.stageFooter, styles.muted)}>footer slot</div>
 }
 
 function ControlStrip() {
-  const density = useSignal(lab.density)
-  const unreadStyle = useSignal(lab.unreadStyle)
-  const theme = useSignal(lab.theme)
-  const dir = useSignal(lab.dir)
-  const latency = useSignal(lab.latency)
-  const position = useSignal(lab.position)
-  const chrome = useSignal(lab.chrome)
-  const session = useSignal(lab.session)
-  const mode = useSignal(session.model.mode)
   return (
-    <header {...stylex.props(styles.strip)}>
-      <h1 {...stylex.props(styles.title)}>Sidebar lab</h1>
+    <header {...stylex.attrs(styles.strip)}>
+      <h1 {...stylex.attrs(styles.title)}>Sidebar lab</h1>
       <Group label="Row">
         <input
           type="number"
           min={1}
-          value={position}
+          value={lab.position.get()}
           aria-label="List position the row operations act on"
-          onChange={(event) => lab.position.set(Math.max(1, Number(event.currentTarget.value) || 1))}
-          {...stylex.props(styles.number)}
+          onInput={(event) => lab.position.set(Math.max(1, Number(event.currentTarget.value) || 1))}
+          {...stylex.attrs(styles.number)}
         />
         <Action onClick={() => lab.newMessage()}>New message</Action>
         <Action onClick={() => lab.outgoingMessage()}>Sent message</Action>
@@ -136,22 +125,32 @@ function ControlStrip() {
       </Group>
       <Choice<"inbox" | "all">
         label="Mode"
-        value={mode === "all" ? "all" : "inbox"}
+        value={lab.session.get().model.mode.get() === "all" ? "all" : "inbox"}
         options={["inbox", "all"]}
         onChange={(value) => void lab.setMode(value)}
       />
       <Choice<string>
         label="Core latency"
-        value={String(latency)}
+        value={String(lab.latency.get())}
         options={["0", "400", "2000", "never"]}
         onChange={(value) => lab.setLatency((value === "never" ? "never" : Number(value)) as Latency)}
       />
-      <Choice<SidebarDensity> label="Density" value={density} options={["standard", "compact"]} onChange={(v) => void lab.setDensity(v)} />
-      <Choice<UnreadStyle> label="Unread" value={unreadStyle} options={["count", "dot"]} onChange={(v) => void lab.setUnreadStyle(v)} />
-      <Choice<LabTheme> label="Appearance" value={theme} options={["system", "light", "dark"]} onChange={(v) => lab.setTheme(v)} />
-      <Choice<LabDir> label="Direction" value={dir} options={["ltr", "rtl"]} onChange={(v) => lab.setDir(v)} />
-      <label {...stylex.props(styles.check)}>
-        <input type="checkbox" checked={chrome} onChange={(event) => lab.chrome.set(event.currentTarget.checked)} />
+      <Choice<SidebarDensity>
+        label="Density"
+        value={lab.density.get()}
+        options={["standard", "compact"]}
+        onChange={(v) => void lab.setDensity(v)}
+      />
+      <Choice<UnreadStyle>
+        label="Unread"
+        value={lab.unreadStyle.get()}
+        options={["count", "dot"]}
+        onChange={(v) => void lab.setUnreadStyle(v)}
+      />
+      <Choice<LabTheme> label="Appearance" value={lab.theme.get()} options={["system", "light", "dark"]} onChange={(v) => lab.setTheme(v)} />
+      <Choice<LabDir> label="Direction" value={lab.dir.get()} options={["ltr", "rtl"]} onChange={(v) => lab.setDir(v)} />
+      <label {...stylex.attrs(styles.check)}>
+        <input type="checkbox" checked={lab.chrome.get()} onChange={(event) => lab.chrome.set(event.currentTarget.checked)} />
         Header and footer
       </label>
     </header>
@@ -159,71 +158,71 @@ function ControlStrip() {
 }
 
 function Panel() {
-  const last = useSignal(lab.lastOp)
-  const scroll = useSignal(lab.lastScroll)
-  const session = useSignal(lab.session)
-  const count = useSignal(session.core.count)
-  const listed = useSignal(session.model.items).length
-  const ready = useSignal(session.core.ready)
-  const destination = useSignal(session.workspace.focusedDestination)
-  const panes = useSignal(session.workspace.panes).length
-  const log = useSignal(lab.log)
+  const last = () => lab.lastOp.get()
+  const scroll = () => lab.lastScroll.get()
+  const session = () => lab.session.get()
   return (
-    <aside {...stylex.props(styles.panel)}>
-      <h2 {...stylex.props(styles.panelTitle)}>Last operation</h2>
-      <dl {...stylex.props(styles.stats)}>
+    <aside {...stylex.attrs(styles.panel)}>
+      <h2 {...stylex.attrs(styles.panelTitle)}>Last operation</h2>
+      <dl {...stylex.attrs(styles.stats)}>
         <dt>Operation</dt>
-        <dd>{last?.name ?? "none"}</dd>
-        <dt>Rows rendered</dt>
-        <dd data-lab-rows="">{last?.rows ?? 0}</dd>
-        <dt>List renders</dt>
-        <dd>{last?.lists ?? 0}</dd>
-        <dt>Components rendered</dt>
-        <dd>{last?.total ?? 0}</dd>
-        <dt>Time to commit</dt>
-        <dd>{last ? `${last.ms} ms` : "none"}</dd>
+        <dd>{last()?.name ?? "none"}</dd>
+        <dt>Rows created</dt>
+        <dd data-lab-rows="">{last()?.rows ?? 0}</dd>
+        <dt>Lists created</dt>
+        <dd>{last()?.lists ?? 0}</dd>
+        <dt>Components created</dt>
+        <dd>{last()?.total ?? 0}</dd>
+        <dt>DOM changes in the sidebar</dt>
+        <dd data-lab-mutations="">{last()?.mutations ?? 0}</dd>
+        <dt>Time to update</dt>
+        <dd>{last() ? `${last()!.ms} ms` : "none"}</dd>
       </dl>
-      <h2 {...stylex.props(styles.panelTitle)}>Scroll test</h2>
-      <dl {...stylex.props(styles.stats)}>
+      <h2 {...stylex.attrs(styles.panelTitle)}>Scroll test</h2>
+      <dl {...stylex.attrs(styles.stats)}>
         <dt>Frames, step</dt>
-        <dd>{scroll ? `${scroll.frames} frames, ${scroll.step} px a frame` : "not run"}</dd>
+        <dd>{scroll() ? `${scroll()!.frames} frames, ${scroll()!.step} px a frame` : "not run"}</dd>
         <dt>Frame (median / p95 / max)</dt>
-        <dd>{scroll ? `${scroll.frameMs.median} / ${scroll.frameMs.p95} / ${scroll.frameMs.max} ms` : "not run"}</dd>
+        <dd>{scroll() ? `${scroll()!.frameMs.median} / ${scroll()!.frameMs.p95} / ${scroll()!.frameMs.max} ms` : "not run"}</dd>
         <dt>Script per frame (median / p95 / max)</dt>
-        <dd>{scroll ? `${scroll.scriptMs.median} / ${scroll.scriptMs.p95} / ${scroll.scriptMs.max} ms` : "not run"}</dd>
+        <dd>{scroll() ? `${scroll()!.scriptMs.median} / ${scroll()!.scriptMs.p95} / ${scroll()!.scriptMs.max} ms` : "not run"}</dd>
         <dt>Long animation frames</dt>
         <dd>
-          {scroll
-            ? scroll.longFrames.supported
-              ? `${scroll.longFrames.count} (max ${scroll.longFrames.maxMs} ms, ${scroll.longFrames.scriptMs} ms script)`
+          {scroll()
+            ? scroll()!.longFrames.supported
+              ? `${scroll()!.longFrames.count} (max ${scroll()!.longFrames.maxMs} ms, ${scroll()!.longFrames.scriptMs} ms script)`
               : "not reported by this browser"
             : "not run"}
         </dd>
-        <dt>Rows rendered (scroll / max per frame / fill-in)</dt>
-        <dd>{scroll ? `${scroll.rowsRendered} / ${scroll.maxRowsInOneFrame} / ${scroll.fillRows}` : "not run"}</dd>
+        <dt>Rows created (scroll / max per frame / fill-in)</dt>
+        <dd>{scroll() ? `${scroll()!.rowsRendered} / ${scroll()!.maxRowsInOneFrame} / ${scroll()!.fillRows}` : "not run"}</dd>
+        <dt>DOM changes (scroll / max per frame / fill-in)</dt>
+        <dd>
+          {scroll() ? `${scroll()!.mutations} / ${scroll()!.maxMutationsInOneFrame} / ${scroll()!.fillMutations}` : "not run"}
+        </dd>
         <dt>Options visible in the DOM (max)</dt>
-        <dd>{scroll ? scroll.maxRenderedAtOnce : "not run"}</dd>
+        <dd>{scroll() ? scroll()!.maxRenderedAtOnce : "not run"}</dd>
       </dl>
-      <h2 {...stylex.props(styles.panelTitle)}>State</h2>
-      <dl {...stylex.props(styles.stats)}>
+      <h2 {...stylex.attrs(styles.panelTitle)}>State</h2>
+      <dl {...stylex.attrs(styles.stats)}>
         <dt>Chats / listed</dt>
         <dd>
-          {count} / {listed}
+          {session().core.count.get()} / {session().model.items.get().length}
         </dd>
         <dt>Core answered</dt>
-        <dd>{ready ? "yes" : "no"}</dd>
+        <dd>{session().core.ready.get() ? "yes" : "no"}</dd>
         <dt>Focused pane shows</dt>
-        <dd>{describe(destination)}</dd>
+        <dd>{describe(session().workspace.focusedDestination.get())}</dd>
         <dt>Panes</dt>
-        <dd>{panes}</dd>
+        <dd>{session().workspace.panes.get().length}</dd>
       </dl>
-      <h2 {...stylex.props(styles.panelTitle)}>Events</h2>
-      <ul {...stylex.props(styles.log)}>
-        {log.map((line, index) => (
-          <li key={`${index}-${line}`}>{line}</li>
-        ))}
+      <h2 {...stylex.attrs(styles.panelTitle)}>Events</h2>
+      <ul {...stylex.attrs(styles.log)}>
+        <For each={lab.log.get()} keyed={false}>
+          {(line) => <li>{line()}</li>}
+        </For>
       </ul>
-      <p {...stylex.props(styles.hint)}>
+      <p {...stylex.attrs(styles.hint)}>
         Keyboard: Tab into the list, arrows, Home, End, Page keys, type a title, Enter or Space to open (with ⌘ or Ctrl
         for a new tab, Option or Alt for the other pane), Shift+F10 or the context menu key for actions.
       </p>
@@ -234,18 +233,18 @@ function Panel() {
 const describe = (destination: { kind: string; chatId?: string }): string =>
   destination.chatId ? `${destination.kind} ${destination.chatId}` : destination.kind
 
-function Group(props: { label: string; children: ReactNode }) {
+function Group(props: { label: string; children: JSX.Element }) {
   return (
-    <fieldset {...stylex.props(styles.group)}>
-      <legend {...stylex.props(styles.legend)}>{props.label}</legend>
+    <fieldset {...stylex.attrs(styles.group)}>
+      <legend {...stylex.attrs(styles.legend)}>{props.label}</legend>
       {props.children}
     </fieldset>
   )
 }
 
-function Action(props: { onClick: () => unknown; children: ReactNode }) {
+function Action(props: { onClick: () => unknown; children: JSX.Element }) {
   return (
-    <button type="button" onClick={() => void props.onClick()} {...stylex.props(styles.button)}>
+    <button type="button" onClick={() => void props.onClick()} {...stylex.attrs(styles.button)}>
       {props.children}
     </button>
   )
@@ -254,20 +253,22 @@ function Action(props: { onClick: () => unknown; children: ReactNode }) {
 /** The lab's own switcher: plain radio buttons, independent of the kit. */
 function Choice<T extends string>(props: { label: string; value: T; options: readonly T[]; onChange: (value: T) => void }) {
   return (
-    <fieldset {...stylex.props(styles.group)}>
-      <legend {...stylex.props(styles.legend)}>{props.label}</legend>
-      {props.options.map((option) => (
-        <label key={option} {...stylex.props(styles.check)}>
-          <input
-            type="radio"
-            name={props.label}
-            value={option}
-            checked={props.value === option}
-            onChange={() => props.onChange(option)}
-          />
-          {option}
-        </label>
-      ))}
+    <fieldset {...stylex.attrs(styles.group)}>
+      <legend {...stylex.attrs(styles.legend)}>{props.label}</legend>
+      <For each={props.options}>
+        {(option) => (
+          <label {...stylex.attrs(styles.check)}>
+            <input
+              type="radio"
+              name={props.label}
+              value={option}
+              checked={props.value === option}
+              onChange={() => props.onChange(option)}
+            />
+            {option}
+          </label>
+        )}
+      </For>
     </fieldset>
   )
 }
@@ -350,4 +351,4 @@ const styles = stylex.create({
 
 const root = document.getElementById("root")
 if (!root) throw new Error("Missing #root")
-createRoot(root).render(<Lab />)
+render(() => <Lab />, root)

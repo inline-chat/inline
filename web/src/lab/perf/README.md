@@ -76,7 +76,7 @@ Journeys leave the demo usable: the composer empty, the list back at latest, the
 
 Each would turn an adjacent measurement into an exact one. Until then the rows above say what they measure instead.
 
-1. **Render counts** in the labs build: `web/src/app/dev-snapshot.ts` installs `createRenderCounter()` (`@inline/reactive/react/testing`) when the page has `?renderCounts=1` and exposes `__inlineApp.renderCounts` (`counts()` and `reset()`). Typing, streaming and the sidebar update would then count `timeline:row`, `timeline:list` and `sidebar:row` renders instead of DOM mutations.
+1. **Render counts** in the labs build: `web/src/app/dev-snapshot.ts` installs `createRenderCounter()` (`@inline/reactive/solid/testing`) when the page has `?renderCounts=1` and exposes `__inlineApp.renderCounts` (`counts()` and `reset()`). Typing, streaming and the sidebar update would then count `timeline:row`, `timeline:list` and `sidebar:row` renders instead of DOM mutations.
 2. **Patch applied**: a `performance.mark("inline.patch.apply", { detail: { rows } })` where the store client applies a frame-lane batch (`web/packages/reactive/src/store/client.ts`), or `__inlineApp.lastPatchAt`. Incoming and streaming would start the clock at the patch, not the demo's result.
 3. **Scripting per update**: a `performance.measure("inline.patch.apply", start)` around that batch and the commit it causes, so streaming measures scripting per update instead of bounding it with the busy probe.
 4. **How a chat opened**: `__inlineApp.openChat.source` (`"memory" | "sqlite" | "network"`), set by `OpenChat` (`web/src/features/chat/chat-pane-model.ts`), so the two switch rows know which path ran.

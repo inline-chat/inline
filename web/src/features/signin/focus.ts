@@ -4,14 +4,14 @@
  */
 
 /**
- * A ref callback that focuses its element when it mounts. Defined once at
- * module level so its identity never changes and React calls it only on
- * mount and unmount, not on every render. Each step mounts fresh (the screen
- * keys the step), so this is "focus the step's first field when the step
+ * Focuses its element once it is in the document: the views pass it to
+ * `attach` (`ref={attach(focusOnMount)}`), which hands the element over after
+ * insertion. Each step mounts fresh (the screen makes a new step when the
+ * step changes), so this is "focus the step's first field when the step
  * changes".
  */
-export const focusOnMount = (element: HTMLElement | null): void => {
-  if (element && element.ownerDocument.activeElement !== element) {
+export const focusOnMount = (element: HTMLElement): void => {
+  if (element.ownerDocument.activeElement !== element) {
     element.focus()
   }
 }

@@ -1,30 +1,27 @@
 /** General: how messages are sent, spelling, and where reply threads open. */
 
 import type { Platform } from "@inline/platform"
-import { useSignal } from "@inline/reactive/react"
-import { SegmentedControl } from "@inline/ui/react"
+import { SegmentedControl } from "@inline/ui/solid"
 import { sendKeyDescription, sendKeyOptions } from "../format"
 import type { PreferencesStore } from "../preferences"
 import { Row, Section, SettingSwitch } from "../Rows"
 import type { SettingsModel } from "../settings-model"
 
 export function GeneralPage(props: { model: SettingsModel; preferences: PreferencesStore; platform: Platform }) {
-  const { preferences } = props
-  const os = props.platform.info.os
-  const sendKey = useSignal(preferences.sendKey)
+  const sendKey = () => props.preferences.sendKey.get()
   return (
     <>
       <Section title="Writing">
         <Row
           model={props.model}
           item="sendMessages"
-          description={sendKeyDescription(sendKey, os)}
+          description={sendKeyDescription(sendKey(), props.platform.info.os)}
           control={() => (
             <SegmentedControl
               label="Send Messages"
-              options={sendKeyOptions(os)}
-              value={sendKey}
-              onChange={(value) => preferences.setSendKey(value)}
+              options={sendKeyOptions(props.platform.info.os)}
+              value={sendKey()}
+              onChange={(value) => props.preferences.setSendKey(value)}
             />
           )}
         />
@@ -33,7 +30,7 @@ export function GeneralPage(props: { model: SettingsModel; preferences: Preferen
           item="checkSpelling"
           description="Underline misspelled words while composing messages."
           control={(ids) => (
-            <SettingSwitch value={preferences.spellCheck} onChange={(on) => preferences.setSpellCheck(on)} ids={ids} />
+            <SettingSwitch value={props.preferences.spellCheck} onChange={(on) => props.preferences.setSpellCheck(on)} ids={ids} />
           )}
         />
       </Section>
@@ -45,8 +42,8 @@ export function GeneralPage(props: { model: SettingsModel; preferences: Preferen
           description="Keep the current chat visible when opening a reply thread."
           control={(ids) => (
             <SettingSwitch
-              value={preferences.replyThreadsInSidePane}
-              onChange={(on) => preferences.setReplyThreadsInSidePane(on)}
+              value={props.preferences.replyThreadsInSidePane}
+              onChange={(on) => props.preferences.setReplyThreadsInSidePane(on)}
               ids={ids}
             />
           )}

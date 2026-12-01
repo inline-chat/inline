@@ -2,7 +2,7 @@
  * One message in the timeline, in the Mac app's default (bubble) style.
  * Pure: everything it shows comes in through props; it reads no store. A row
  * may instead be given its row signal (`MessageRowSignalView`), so a change
- * to one message re-renders that one row.
+ * to one message updates that one row.
  *
  * Rules a caller keeps (README.md): stable `context` (create it once above
  * the list), presentation objects from the cached helpers in
@@ -13,15 +13,15 @@ import * as stylex from "@stylexjs/stylex"
 import type { MessageRow, MessageRowId, ReactionSummary } from "@inline/core-protocol"
 import type { MessageID, UserID } from "@inline/ids"
 import { type ReadSignal, signal } from "@inline/reactive"
-import { useSignal } from "@inline/reactive/react"
-import { type MessageTextClassNames, type MessageTextHandlers, MessageText } from "@inline/chat-ui/react"
-import { Avatar } from "@inline/ui/react"
+import { type MessageTextClassNames, type MessageTextHandlers, MessageText } from "@inline/chat-ui/solid"
+import { Avatar, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { memo, type ReactNode, useState } from "react"
+import type { JSX } from "@solidjs/web"
+import { createMemo, For, Show } from "solid-js"
 import type { MessageActionsController } from "./actions"
 import type { ContentRenderOptions, MessageRowContentSource } from "./content-slots"
 import type { FindRanges } from "./find"
@@ -49,7 +49,7 @@ export type MessageRowHandlers = MessageTextHandlers & {
 
 /**
  * What every row of one list shares. Create it once above the list and keep
- * its identity: a new context re-renders every row.
+ * its identity: a new context updates every row.
  */
 export type MessageRowContext = {
   readonly times: MessageTimes
@@ -72,20 +72,24 @@ export type MessageRowContext = {
    * row's text (rich blocks) and drop the bubble (stickers). Content must have
    * its final size in the first frame (`timeline-and-composer.md`, "Media in
    * the timeline").
+   *
+   * A slot's content is built once while the plan keeps the slot; `render`
+   * gets a function that reads the current message, so a new copy of the
+   * message updates the content in place. A slot the plan drops is disposed.
    */
-  readonly content?: MessageRowContentSource<ReactNode>
+  readonly content?: MessageRowContentSource<JSX.Element>
   /**
    * Find in chat: a per-row signal of UTF-16 `[start, end)` ranges into the
    * message text to mark persistently, or undefined for rows that can never
    * have one. Use `FindHighlights.rangesFor`: rows without a match read
-   * undefined and do not re-render when the active match moves.
+   * undefined and do not update when the active match moves.
    */
   readonly highlightRangesFor?: (rowId: MessageRowId) => ReadSignal<FindRanges | undefined> | undefined
   /**
    * Emoji names for the reaction chips' accessible names ("thumbs up, 3,
    * including you"): the emoji feature's `services.loader.engine`. Until it
    * has loaded, or without it, a chip is named by its emoji. Shared by all
-   * rows: its one change (the data arriving) re-renders the rows with reactions.
+   * rows: its one change (the data arriving) updates the rows with reactions.
    */
   readonly emojiEngine?: ReadSignal<EmojiEngine | undefined>
   /**
@@ -100,7 +104,7 @@ export type MessageRowContext = {
    * @deprecated The first, single slot (inside the bubble above the text).
    * Use `content`; kept so existing callers compile. Ignored when `content` is set.
    */
-  readonly renderContent?: (message: MessageRow) => ReactNode
+  readonly renderContent?: (message: MessageRow) => JSX.Element
 }
 
 export type MessageRowViewProps = {
@@ -126,195 +130,242 @@ export type MessageRowViewProps = {
   readonly tabIndex?: number
 }
 
-const inactive: ReadSignal<boolean> = signal(false)
-const noRanges: ReadSignal<FindRanges | undefined> = signal<FindRanges | undefined>(undefined)
 const noOptions: ContentRenderOptions = {}
 
+/** A slot's content, or null when there is none: undefined and false count as none too. */
+const present = (node: JSX.Element | null | undefined | false): JSX.Element | null =>
+  node === undefined || node === false || node === null ? null : node
 
 // ---------------------------------------------------------------------------
 // Row
 
-/** A message row. Memoized: it renders again only when one of its props changes identity. */
-export const MessageRowView = memo(function MessageRowView(props: MessageRowViewProps) {
-  const { message, context } = props
-  const [textMemo] = useState(createMessageTextMemo)
-  const active = useSignal(context.actions ? context.actions.isActive(message.id) : inactive)
-  const findRanges = useSignal(context.highlightRangesFor?.(message.id) ?? noRanges)
+/**
+ * A message row. Runs once; a new `message` object updates only the parts
+ * whose values changed (the text keeps its document while the text and
+ * entities are the same, see `text-memo.ts`).
+ */
+export function MessageRowView(props: MessageRowViewProps) {
+  const textMemo = createMessageTextMemo()
+  const active = () => {
+    const actions = props.context.actions
+    return actions ? actions.isActive(props.message.id).get() : false
+  }
+  const findRanges = () => props.context.highlightRangesFor?.(props.message.id)?.get()
 
-  const source = context.content
-  const plan = source ? source.plan(message) : null
-  const legacyNode = !source && context.renderContent ? context.renderContent(message) : null
-  const legacy = legacyNode === undefined || legacyNode === false ? null : legacyNode
+  // Interned: the same object while the row's content shape is the same.
+  const plan = createMemo(() => props.context.content?.plan(props.message) ?? null)
   // Rich blocks are the text: the content draws it, the row does not.
-  const text = plan?.replacesText ? null : textMemo.read(message)
-  const hasReply = message.replyToMessageId !== undefined
-  const unsupported = message.hasUnsupportedContent === true
-  const hasText = text !== null && text.document.blocks.length > 0
-  const layout = rowLayout({
-    out: message.out,
-    isDM: context.isDM,
-    firstInGroup: props.firstInGroup,
-    lastInGroup: props.lastInGroup,
-    emoji: text?.emoji ?? "none",
-    hasExtras: hasReply || plan !== null || legacy !== null || unsupported,
-    noBubble: plan?.noBubble === true,
-    textDir: text?.document.dir,
-    interfaceDir: context.interfaceDir,
+  const text = createMemo(() => (plan()?.replacesText ? null : textMemo.read(props.message)))
+  const hasReply = () => props.message.replyToMessageId !== undefined
+  const unsupported = () => props.message.hasUnsupportedContent === true
+  const hasText = () => {
+    const content = text()
+    return content !== null && content.document.blocks.length > 0
+  }
+  const legacy = createMemo(() => {
+    const context = props.context
+    return !context.content && context.renderContent ? present(context.renderContent(props.message)) : null
   })
-  // Rich blocks draw the text, so they get the find ranges; otherwise the row's text does.
-  const aboveOptions = plan?.replacesText && findRanges ? { highlightRanges: findRanges } : noOptions
-  const above = source && plan?.above ? source.render(message, "above", aboveOptions) : legacy
-  const below = source && plan?.below ? source.render(message, "below", noOptions) : null
-  const outside = source && plan?.outside ? source.render(message, "outside", noOptions) : null
-  const bubble = layout.bubble
-  const reactions = orderReactions(message.reactions)
-  const sender = props.sender
-  const flash = props.highlight === undefined ? null : props.highlight % 2 === 0 ? styles.flashEven : styles.flashOdd
+  const layout = createMemo(() => {
+    const content = text()
+    const shape = plan()
+    return rowLayout({
+      out: props.message.out,
+      isDM: props.context.isDM,
+      firstInGroup: props.firstInGroup,
+      lastInGroup: props.lastInGroup,
+      emoji: content?.emoji ?? "none",
+      hasExtras: hasReply() || shape !== null || legacy() !== null || unsupported(),
+      noBubble: shape?.noBubble === true,
+      textDir: content?.document.dir,
+      interfaceDir: props.context.interfaceDir,
+    })
+  })
+  const bubble = (): BubbleKind => layout().bubble
+
+  // Slots, each built in its own memo so a change to one (find ranges move)
+  // rebuilds that slot alone. A slot reads the message through `current`, so
+  // a new copy of the message updates the slot's content in place.
+  const current = () => props.message
+  const above = createMemo(() => {
+    const source = props.context.content
+    const shape = plan()
+    if (!source || !shape?.above) return legacy()
+    // Rich blocks draw the text, so they get the find ranges; otherwise the row's text does.
+    const ranges = shape.replacesText ? findRanges() : undefined
+    return present(source.render(current, "above", ranges ? { highlightRanges: ranges } : noOptions))
+  })
+  const below = createMemo(() => {
+    const source = props.context.content
+    return source && plan()?.below ? present(source.render(current, "below", noOptions)) : null
+  })
+  const outside = createMemo(() => {
+    const source = props.context.content
+    return source && plan()?.outside ? present(source.render(current, "outside", noOptions)) : null
+  })
+  const reactions = createMemo(() => orderReactions(props.message.reactions))
+  const flash = () => (props.highlight === undefined ? null : props.highlight % 2 === 0 ? styles.flashEven : styles.flashOdd)
 
   return (
     <div
-      data-message-row={message.id}
-      data-message-id={message.messageId}
+      data-message-row={props.message.id}
+      data-message-id={props.message.messageId}
       data-timeline-key={props.itemKey}
-      dir={layout.rowDir}
-      data-state={message.state}
-      tabIndex={props.tabIndex}
-      {...stylex.props(styles.row, props.firstInGroup && styles.rowFirst, flash)}
+      dir={layout().rowDir}
+      data-state={props.message.state}
+      tabindex={props.tabIndex}
+      {...sx(styles.row, props.firstInGroup && styles.rowFirst, flash())}
     >
-      {layout.reserveAvatar && (
-        <div {...stylex.props(styles.avatarColumn)}>
-          {layout.showAvatar && sender && (
-            <Avatar name={sender.fullName} seed={sender.seed} src={sender.photoUrl} size="regular" />
-          )}
+      <Show when={layout().reserveAvatar}>
+        <div {...stylex.attrs(styles.avatarColumn)}>
+          <Show when={layout().showAvatar ? props.sender : undefined}>
+            {(sender) => <Avatar name={sender().fullName} seed={sender().seed} src={sender().photoUrl} size="regular" />}
+          </Show>
         </div>
-      )}
-      <div {...stylex.props(styles.column, layout.side === "end" && styles.columnEnd)}>
-        {layout.showName && sender && (
-          <SenderName sender={sender} onClick={context.handlers.onSenderClick} />
-        )}
+      </Show>
+      <div {...sx(styles.column, layout().side === "end" && styles.columnEnd)}>
+        <Show when={layout().showName ? props.sender : undefined}>
+          {(sender) => <SenderName sender={sender()} onClick={props.context.handlers.onSenderClick} />}
+        </Show>
         <div
           data-message-bubble=""
-          {...stylex.props(
+          {...sx(
             styles.bubble,
-            bubbleStyles[bubble],
-            layout.tail && (layout.side === "end" ? styles.tailCornerEnd : styles.tailCornerStart),
+            bubbleStyles[bubble()],
+            layout().tail && (layout().side === "end" ? styles.tailCornerEnd : styles.tailCornerStart),
           )}
         >
-          {hasReply && (
+          <Show when={hasReply()}>
             <ReplyLine
-              rowId={message.id}
+              rowId={props.message.id}
               reply={props.reply}
-              fallbackId={message.replyToMessageId}
-              bubble={bubble}
-              onClick={context.handlers.onReplyClick}
+              fallbackId={props.message.replyToMessageId}
+              bubble={bubble()}
+              onClick={props.context.handlers.onReplyClick}
             />
-          )}
-          {above !== null && <div {...stylex.props(styles.slotAbove)}>{above}</div>}
-          {unsupported && (
-            <p {...stylex.props(styles.unsupported, bubble === "outgoing" && styles.unsupportedOutgoing)}>
+          </Show>
+          <Show when={above() !== null}>
+            <div {...stylex.attrs(styles.slotAbove)}>{above()}</div>
+          </Show>
+          <Show when={unsupported()}>
+            <p {...sx(styles.unsupported, bubble() === "outgoing" && styles.unsupportedOutgoing)}>
               This message has content this version of Inline can’t show.
             </p>
-          )}
-          <div {...stylex.props(styles.body, bubble === "none" && styles.bodyPlain)}>
-            {text !== null && hasText && (
-              // The message's direction applies here and nowhere above: the row,
-              // avatar, name, bubble, time and reactions follow the interface.
-              <div dir={layout.textDir} {...stylex.props(styles.text, emojiStyles[layout.emoji])}>
-                <MessageText
-                  document={text.document}
-                  highlightRanges={findRanges}
-                  classNames={bubble === "outgoing" ? outgoingTextClasses : textClasses}
-                  onMention={context.handlers.onMention}
-                  onThreadRef={context.handlers.onThreadRef}
-                  canActivate={context.handlers.canActivate}
-                  onBotCommand={context.handlers.onBotCommand}
-                  onAppLink={context.handlers.onAppLink}
-                  onExternalLink={context.handlers.onExternalLink}
-                />
-              </div>
-            )}
+          </Show>
+          <div {...sx(styles.body, bubble() === "none" && styles.bodyPlain)}>
+            <Show when={hasText() ? text() : null}>
+              {(content) => (
+                // The message's direction applies here and nowhere above: the row,
+                // avatar, name, bubble, time and reactions follow the interface.
+                <div dir={layout().textDir} {...sx(styles.text, emojiStyles[layout().emoji])}>
+                  <MessageText
+                    document={content().document}
+                    highlightRanges={findRanges()}
+                    classNames={bubble() === "outgoing" ? outgoingTextClasses : textClasses}
+                    onMention={props.context.handlers.onMention}
+                    onThreadRef={props.context.handlers.onThreadRef}
+                    canActivate={props.context.handlers.canActivate}
+                    onBotCommand={props.context.handlers.onBotCommand}
+                    onAppLink={props.context.handlers.onAppLink}
+                    onExternalLink={props.context.handlers.onExternalLink}
+                  />
+                </div>
+              )}
+            </Show>
             {/* Link previews and "Sent via": their own line, then the time at the end. */}
-            {below !== null && <div {...stylex.props(styles.slotBelow, hasText && styles.slotBelowAfterText)}>{below}</div>}
-            <Meta message={message} times={context.times} bubble={bubble} />
+            <Show when={below() !== null}>
+              <div {...sx(styles.slotBelow, hasText() && styles.slotBelowAfterText)}>{below()}</div>
+            </Show>
+            <Meta message={props.message} times={props.context.times} bubble={bubble()} />
           </div>
-          {reactions.length > 0 && (
-            <Reactions rowId={message.id} reactions={reactions} bubble={bubble} context={context} />
-          )}
-          {layout.tail && <Tail side={layout.side} bubble={bubble} />}
+          <Show when={reactions().length > 0}>
+            <Reactions rowId={props.message.id} reactions={reactions()} bubble={bubble()} context={props.context} />
+          </Show>
+          <Show when={layout().tail}>
+            <Tail side={layout().side} bubble={bubble()} />
+          </Show>
         </div>
         {/* Bot buttons and the reply thread summary, under the bubble. */}
-        {outside !== null && <div {...stylex.props(styles.slotOutside)}>{outside}</div>}
+        <Show when={outside() !== null}>
+          <div {...stylex.attrs(styles.slotOutside)}>{outside()}</div>
+        </Show>
       </div>
-      {active && context.actions && <QuickActions rowId={message.id} controller={context.actions} />}
+      <Show when={active() ? props.context.actions : undefined}>
+        {(actions) => <QuickActions rowId={props.message.id} controller={actions()} />}
+      </Show>
     </div>
   )
-})
+}
 
 /**
- * A row bound to its row signal: a change to this message re-renders this
- * row only, and a change to the list re-renders no rows. Renders nothing
- * while the row is missing.
+ * A row bound to its row signal: a change to this message updates this row
+ * only, and a change to the list touches no rows. Renders nothing while the
+ * row is missing.
  */
-export const MessageRowSignalView = memo(function MessageRowSignalView(
+export function MessageRowSignalView(
   props: Omit<MessageRowViewProps, "message"> & { readonly row: ReadSignal<MessageRow | undefined> },
 ) {
-  const message = useSignal(props.row)
-  if (!message) return null
   return (
-    <MessageRowView
-      message={message}
-      firstInGroup={props.firstInGroup}
-      lastInGroup={props.lastInGroup}
-      context={props.context}
-      sender={props.sender}
-      reply={props.reply}
-      highlight={props.highlight}
-      itemKey={props.itemKey}
-      tabIndex={props.tabIndex}
-    />
+    <Show when={props.row.get()}>
+      {(message) => (
+        <MessageRowView
+          message={message()}
+          firstInGroup={props.firstInGroup}
+          lastInGroup={props.lastInGroup}
+          context={props.context}
+          sender={props.sender}
+          reply={props.reply}
+          highlight={props.highlight}
+          itemKey={props.itemKey}
+          tabIndex={props.tabIndex}
+        />
+      )}
+    </Show>
   )
-})
+}
 
 // ---------------------------------------------------------------------------
 // Parts
 
 function SenderName(props: { sender: SenderPresentation; onClick: ((userId: UserID) => void) | undefined }) {
-  const { sender, onClick } = props
   return (
     <span
-      {...stylex.props(styles.name, dynamic.nameColor(sender.color), onClick && styles.nameClickable)}
-      onClick={onClick ? () => onClick(sender.userId) : undefined}
+      {...sx(styles.name, dynamic.nameColor(props.sender.color), !!props.onClick && styles.nameClickable)}
+      onClick={() => props.onClick?.(props.sender.userId)}
     >
       {/* The name keeps its own glyph order; its place follows the interface. */}
-      <bdi>{sender.name}</bdi>
+      <bdi>{props.sender.name}</bdi>
     </span>
   )
 }
 
 function Meta(props: { message: MessageRow; times: MessageTimes; bubble: BubbleKind }) {
-  const { message, times, bubble } = props
-  const state = statePresentation(message.state, message.out)
+  const state = () => statePresentation(props.message.state, props.message.out)
   return (
     <span
-      {...stylex.props(styles.meta, metaTones[bubble])}
+      {...stylex.attrs(styles.meta, metaTones[props.bubble])}
       onPointerEnter={(event) => {
         // The tooltip is formatted on first hover, not while rendering.
-        if (!event.currentTarget.title) event.currentTarget.title = times.tooltip(message.date)
+        if (!event.currentTarget.title) event.currentTarget.title = props.times.tooltip(props.message.date)
       }}
     >
-      {message.editDate !== undefined && <span {...stylex.props(styles.edited)}>edited</span>}
-      <span>{times.time(message.date)}</span>
-      {state && (
-        <span
-          role="img"
-          aria-label={state.label}
-          title={state.label}
-          data-glyph={state.glyph}
-          {...stylex.props(styles.glyph, state.tone === "danger" && styles.glyphDanger)}
-        >
-          <StateIcon glyph={state.glyph} />
-        </span>
-      )}
+      <Show when={props.message.editDate !== undefined}>
+        <span {...stylex.attrs(styles.edited)}>edited</span>
+      </Show>
+      <span>{props.times.time(props.message.date)}</span>
+      <Show when={state()}>
+        {(state) => (
+          <span
+            role="img"
+            aria-label={state().label}
+            title={state().label}
+            data-glyph={state().glyph}
+            {...sx(styles.glyph, state().tone === "danger" && styles.glyphDanger)}
+          >
+            <StateIcon glyph={state().glyph} />
+          </span>
+        )}
+      </Show>
     </span>
   )
 }
@@ -326,25 +377,27 @@ function ReplyLine(props: {
   bubble: BubbleKind
   onClick: MessageRowHandlers["onReplyClick"]
 }) {
-  const { reply, onClick, rowId } = props
-  const target = reply?.messageId ?? props.fallbackId
-  const outgoing = props.bubble === "outgoing"
-  const accent = outgoing ? "#ffffff" : (reply?.color ?? color.accent)
+  const target = () => props.reply?.messageId ?? props.fallbackId
+  const outgoing = () => props.bubble === "outgoing"
+  const accent = () => (outgoing() ? "#ffffff" : (props.reply?.color ?? color.accent))
   return (
     <button
       type="button"
-      disabled={!onClick || target === undefined}
-      onClick={onClick && target !== undefined ? () => onClick(rowId, target) : undefined}
-      {...stylex.props(styles.reply, outgoing ? styles.replyOutgoing : dynamic.replyTint(accent))}
+      disabled={!props.onClick || target() === undefined}
+      onClick={() => {
+        const id = target()
+        if (id !== undefined) props.onClick?.(props.rowId, id)
+      }}
+      {...sx(styles.reply, outgoing() ? styles.replyOutgoing : dynamic.replyTint(accent()))}
     >
-      <span aria-hidden="true" {...stylex.props(styles.replyBar, dynamic.background(accent))} />
-      <span {...stylex.props(styles.replyLines)}>
-        <span {...stylex.props(styles.replyName, dynamic.color(accent))}>
-          <bdi>{reply?.senderName ?? "Reply"}</bdi>
+      <span aria-hidden="true" {...sx(styles.replyBar, dynamic.background(accent()))} />
+      <span {...stylex.attrs(styles.replyLines)}>
+        <span {...sx(styles.replyName, dynamic.color(accent()))}>
+          <bdi>{props.reply?.senderName ?? "Reply"}</bdi>
         </span>
         {/* Isolated, not `dir`: the quoted text keeps its glyph order but aligns with the interface. */}
-        <span {...stylex.props(styles.replyText, reply?.missing !== false && styles.replyMissing)}>
-          <bdi>{reply?.text ?? "Original message"}</bdi>
+        <span {...stylex.attrs(styles.replyText, props.reply?.missing !== false && styles.replyMissing)}>
+          <bdi>{props.reply?.text ?? "Original message"}</bdi>
         </span>
       </span>
     </button>
@@ -357,41 +410,40 @@ function Reactions(props: {
   bubble: BubbleKind
   context: MessageRowContext
 }) {
-  const { rowId, context } = props
-  const onClick = context.handlers.onReactionClick
-  const engine = useSignal(context.emojiEngine ?? noEngine)
-  const outgoing = props.bubble === "outgoing"
+  const engine = () => (props.context.emojiEngine ?? noEngine).get()
+  const outgoing = () => props.bubble === "outgoing"
   return (
-    <div role="group" aria-label="Reactions" {...stylex.props(styles.reactions, props.bubble === "none" && styles.reactionsPlain)}>
-      {props.reactions.map((reaction) => (
-        <button
-          key={reaction.emoji}
-          type="button"
-          // "You reacted": pressed, and drawn in the accent (or the outgoing bubble's contrast) fill.
-          aria-pressed={reaction.mine}
-          aria-label={reactionChipLabel(reaction, engine)}
-          title={reactionChipTooltip(reaction, context.reactorsFor?.(rowId, reaction.emoji), context.viewerId)}
-          data-mine={reaction.mine || undefined}
-          onClick={onClick ? () => onClick(rowId, reaction) : undefined}
-          {...stylex.props(
-            styles.chip,
-            outgoing
-              ? reaction.mine
-                ? styles.chipOutgoingMine
-                : styles.chipOutgoing
-              : reaction.mine
-                ? styles.chipMine
-                : styles.chipIncoming,
-          )}
-        >
-          <span aria-hidden="true" {...stylex.props(styles.chipEmoji)}>
-            {reaction.emoji}
-          </span>
-          <span aria-hidden="true" {...stylex.props(styles.chipCount)}>
-            {reaction.count}
-          </span>
-        </button>
-      ))}
+    <div role="group" aria-label="Reactions" {...stylex.attrs(styles.reactions, props.bubble === "none" && styles.reactionsPlain)}>
+      <For each={props.reactions} keyed={(reaction) => reaction.emoji}>
+        {(reaction) => (
+          <button
+            type="button"
+            // "You reacted": pressed, and drawn in the accent (or the outgoing bubble's contrast) fill.
+            aria-pressed={reaction().mine ? "true" : "false"}
+            aria-label={reactionChipLabel(reaction(), engine())}
+            title={reactionChipTooltip(reaction(), props.context.reactorsFor?.(props.rowId, reaction().emoji), props.context.viewerId)}
+            data-mine={reaction().mine || undefined}
+            onClick={() => props.context.handlers.onReactionClick?.(props.rowId, reaction())}
+            {...sx(
+              styles.chip,
+              outgoing()
+                ? reaction().mine
+                  ? styles.chipOutgoingMine
+                  : styles.chipOutgoing
+                : reaction().mine
+                  ? styles.chipMine
+                  : styles.chipIncoming,
+            )}
+          >
+            <span aria-hidden="true" {...stylex.attrs(styles.chipEmoji)}>
+              {reaction().emoji}
+            </span>
+            <span aria-hidden="true" {...stylex.attrs(styles.chipCount)}>
+              {reaction().count}
+            </span>
+          </button>
+        )}
+      </For>
     </div>
   )
 }
@@ -406,8 +458,8 @@ function Tail(props: { side: "start" | "end"; bubble: BubbleKind }) {
       height="15"
       viewBox="0 0 20 15"
       aria-hidden="true"
-      focusable="false"
-      {...stylex.props(
+     
+      {...stylex.attrs(
         styles.tail,
         props.side === "end" ? styles.tailEnd : styles.tailStart,
         props.bubble === "outgoing" ? styles.tailOutgoing : styles.tailIncoming,
@@ -834,7 +886,7 @@ const outgoingText = stylex.create({
   highlight: { backgroundColor: "rgb(255 255 255 / 0.3)" },
 })
 
-const className = (...parts: stylex.StyleXStyles[]): string | undefined => stylex.props(...parts).className
+const className = (...parts: stylex.StyleXStyles[]): string | undefined => stylex.attrs(...parts).class
 
 const textClasses: MessageTextClassNames = {
   root: className(text.root),

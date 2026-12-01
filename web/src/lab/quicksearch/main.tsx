@@ -3,8 +3,9 @@
  * generated rows (mixed scripts, long titles, archived chats), the real
  * keyboard dispatcher (Cmd/Ctrl+K opens it), and message and server sources
  * whose delay and failure change live. A render counter shows how many
- * times each part rendered: typing should render only rows whose item
- * changed, and moving the highlight two rows.
+ * components of each part were created (a Solid component runs once):
+ * typing should create only rows for items that were not listed before, and
+ * moving the highlight none (it changes two rows' attributes).
  *
  * Query parameters: `?theme=dark|light&dir=rtl&open=1&q=<text>`.
  *
@@ -15,17 +16,18 @@
  * `messageColumns` measures the first message hit's title and snippet.
  */
 
+import { attach } from "@inline/reactive/solid"
 import * as stylex from "@stylexjs/stylex"
 import { signal } from "@inline/reactive"
-import { useSignal } from "@inline/reactive/react"
-import { createRenderCounter } from "@inline/reactive/react/testing"
-import { Kbd } from "@inline/ui/react"
+import { createRenderCounter } from "@inline/reactive/solid/testing"
+import { Kbd } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { SpaceID } from "@inline/ids"
-import { createRoot } from "react-dom/client"
+import { render } from "@solidjs/web"
+import { For } from "solid-js"
 import { messageTitleMaxWidth, QuickSearchPalette, shortcutKeys } from "../../features/quick-search"
 import { parseCombo } from "@inline/view"
 import { QuickSearchLab, type LabSettings } from "./lab-model"
@@ -52,7 +54,7 @@ const applyDir = (next: Dir) => {
 applyTheme(theme)
 applyDir(dir)
 
-// Count renders from the first one. Not under StrictMode, which renders twice.
+// Count component creations from the first one.
 const counter = createRenderCounter()
 
 /** What the switches show; written from event handlers only. */
@@ -251,63 +253,53 @@ Object.defineProperty(globalThis, "__quickSearchLabControl", { configurable: tru
 // View
 
 function Lab() {
-  const shown = useSignal(appearance)
-  const settings = useSignal(lab.settings)
-  const outcomes = useSignal(lab.outcomes)
-  const open = useSignal(lab.quickSearch.isOpen)
-  const query = useSignal(lab.quickSearch.model.query)
-  const destination = useSignal(lab.session.workspace.focusedDestination)
-  const width = useSignal(viewportWidth)
-  const remote = useSignal(lab.remote.state)
+  const settings = () => lab.settings.get()
+  const remote = () => lab.remote.state.get()
   const shortcut = shortcutKeys(parseCombo("Mod+K", lab.platform.os), lab.platform.os)
   return (
-    <div {...stylex.props(styles.page)}>
-      <header {...stylex.props(styles.header)}>
-        <h1 {...stylex.props(styles.title)}>Quick Search lab</h1>
-        <button type="button" onClick={openPalette} {...stylex.props(styles.button)}>
+    <div {...stylex.attrs(styles.page)}>
+      <header {...stylex.attrs(styles.header)}>
+        <h1 {...stylex.attrs(styles.title)}>Quick Search lab</h1>
+        <button type="button" onClick={openPalette} {...stylex.attrs(styles.button)}>
           Open Quick Search{" "}
           <span dir="ltr">
             <Kbd keys={shortcut} />
           </span>
         </button>
-        <Segmented label="Appearance" value={shown.theme} options={["system", "light", "dark"]} onChange={setTheme} />
-        <Segmented label="Direction" value={shown.dir} options={["ltr", "rtl"]} onChange={setDir} />
-        <label {...stylex.props(styles.field)}>
+        <Segmented label="Appearance" value={appearance.get().theme} options={["system", "light", "dark"]} onChange={setTheme} />
+        <Segmented label="Direction" value={appearance.get().dir} options={["ltr", "rtl"]} onChange={setDir} />
+        <label {...stylex.attrs(styles.field)}>
           Space
           <select
             onChange={(event) => control.setContextSpace(event.currentTarget.value || null)}
-            {...stylex.props(styles.select)}
+            {...stylex.attrs(styles.select)}
           >
             <option value="">None</option>
-            {lab.data.spaces.map((spaceRow) => (
-              <option key={spaceRow.id} value={spaceRow.id}>
-                {spaceRow.name}
-              </option>
-            ))}
+            <For each={lab.data.spaces}>{(spaceRow) => <option value={spaceRow.id}>{spaceRow.name}</option>}</For>
           </select>
         </label>
       </header>
-      <div {...stylex.props(styles.controls)}>
+      <div {...stylex.attrs(styles.controls)}>
         <SourceControls
           label="Messages"
-          delay={settings.messageDelayMs}
-          fail={settings.messageFail}
+          delay={settings().messageDelayMs}
+          fail={settings().messageFail}
           onDelay={(ms) => lab.setSettings({ messageDelayMs: ms })}
           onFail={(fail) => lab.setSettings({ messageFail: fail })}
         />
         <SourceControls
           label="Server"
-          delay={settings.remoteDelayMs}
-          fail={settings.remoteFail}
+          delay={settings().remoteDelayMs}
+          fail={settings().remoteFail}
           onDelay={(ms) => lab.setSettings({ remoteDelayMs: ms })}
           onFail={(fail) => lab.setSettings({ remoteFail: fail })}
         />
-        <label {...stylex.props(styles.field)}>
+        <label {...stylex.attrs(styles.field)}>
           Server failure
           <select
-            value={settings.remoteFailReason}
+            value={settings().remoteFailReason}
             onChange={(event) => lab.setSettings({ remoteFailReason: event.currentTarget.value as LabSettings["remoteFailReason"] })}
-            {...stylex.props(styles.select)}
+            {...stylex.attrs(styles.select)}
           >
             <option value="offline">offline</option>
             <option value="server">server</option>
@@ -316,56 +308,67 @@ function Lab() {
         </label>
         <Segmented
           label="Window width"
-          value={width === null ? "window" : String(width)}
+          value={viewportWidth.get() === null ? "window" : String(viewportWidth.get())}
           options={["window", "480", "750", "1280"]}
           onChange={(value) => setViewportWidth(value === "window" ? null : Number(value))}
         />
-        <label {...stylex.props(styles.field)}>
-          <input type="checkbox" checked={settings.remoteEnabled} onChange={(event) => lab.setSettings({ remoteEnabled: event.currentTarget.checked })} />
+        <label {...stylex.attrs(styles.field)}>
+          <input
+            type="checkbox"
+            checked={settings().remoteEnabled}
+            onChange={(event) => lab.setSettings({ remoteEnabled: event.currentTarget.checked })}
+          />
           Server returns people
         </label>
-        <button type="button" onClick={() => lab.clearUsage()} {...stylex.props(styles.button)}>
+        <button type="button" onClick={() => lab.clearUsage()} {...stylex.attrs(styles.button)}>
           Clear usage
         </button>
       </div>
-      <main {...stylex.props(styles.main)}>
-        <section {...stylex.props(styles.card)}>
-          <h2 {...stylex.props(styles.cardTitle)}>State</h2>
-          <dl {...stylex.props(styles.facts)}>
+      <main {...stylex.attrs(styles.main)}>
+        <section {...stylex.attrs(styles.card)}>
+          <h2 {...stylex.attrs(styles.cardTitle)}>State</h2>
+          <dl {...stylex.attrs(styles.facts)}>
             <dt>Open</dt>
-            <dd>{open ? "yes" : "no"}</dd>
+            <dd>{lab.quickSearch.isOpen.get() ? "yes" : "no"}</dd>
             <dt>Query</dt>
-            <dd dir="auto">{query || "(empty)"}</dd>
+            <dd dir="auto">{lab.quickSearch.model.query.get() || "(empty)"}</dd>
             <dt>Focused</dt>
-            <dd>{JSON.stringify(destination)}</dd>
+            <dd>{JSON.stringify(lab.session.workspace.focusedDestination.get())}</dd>
             <dt>Server people</dt>
-            <dd>{remote.status === "failed" ? `failed (${remote.reason}), quiet` : remote.status === "done" ? `${remote.count} found` : remote.status}</dd>
+            <dd>
+              {(() => {
+                const state = remote()
+                return state.status === "failed"
+                  ? `failed (${state.reason}), quiet`
+                  : state.status === "done"
+                    ? `${state.count} found`
+                    : state.status
+              })()}
+            </dd>
             <dt>Data</dt>
             <dd>
               {lab.data.counts.chats} chats, {lab.data.counts.people} people, {lab.data.counts.spaces} spaces, {lab.data.counts.messages} messages
             </dd>
           </dl>
         </section>
-        <section {...stylex.props(styles.card)}>
-          <h2 {...stylex.props(styles.cardTitle)}>Render counts</h2>
-          <pre ref={countsRef} {...stylex.props(styles.pre)} />
-          <button type="button" onClick={() => counter.reset()} {...stylex.props(styles.button)}>
+        <section {...stylex.attrs(styles.card)}>
+          <h2 {...stylex.attrs(styles.cardTitle)}>Components created</h2>
+          <pre ref={attach(writeCounts)} {...stylex.attrs(styles.pre)} />
+          <button type="button" onClick={() => counter.reset()} {...stylex.attrs(styles.button)}>
             Reset counts
           </button>
         </section>
-        <section {...stylex.props(styles.card)}>
-          <h2 {...stylex.props(styles.cardTitle)}>Performed</h2>
-          <ol {...stylex.props(styles.log)}>
-            {outcomes.map((text, index) => (
-              <li key={`${index}-${text}`} dir="auto">
-                {text}
-              </li>
-            ))}
+        <section {...stylex.attrs(styles.card)}>
+          <h2 {...stylex.attrs(styles.cardTitle)}>Performed</h2>
+          <ol {...stylex.attrs(styles.log)}>
+            <For each={lab.outcomes.get()} keyed={false}>
+              {(text) => <li dir="auto">{text()}</li>}
+            </For>
           </ol>
         </section>
-        <section {...stylex.props(styles.card)}>
-          <h2 {...stylex.props(styles.cardTitle)}>Try</h2>
-          <ul {...stylex.props(styles.log)}>
+        <section {...stylex.attrs(styles.card)}>
+          <h2 {...stylex.attrs(styles.cardTitle)}>Try</h2>
+          <ul {...stylex.attrs(styles.log)}>
             <li>Type “de”, “pm”, “ali”, “علی”, “설계”, “rollout”, “zz” (with a space chosen: the Create row).</li>
             <li>Arrows, Home and End on an empty field, Tab and Shift+Tab, Enter, Mod+Enter, Escape, Mod+K.</li>
             <li>Hover rows, then hold the pointer still while typing: the highlight must not jump.</li>
@@ -379,9 +382,8 @@ function Lab() {
   )
 }
 
-/** The counts are written straight into the element, so showing them renders nothing. */
-const countsRef = (element: HTMLPreElement | null) => {
-  if (!element) return
+/** The counts are written straight into the element, so showing them changes nothing else. */
+const writeCounts = (element: HTMLPreElement) => {
   const write = () => {
     const counts = counter.counts()
     element.textContent = Object.keys(counts).length
@@ -389,7 +391,7 @@ const countsRef = (element: HTMLPreElement | null) => {
           .sort(([a], [b]) => a.localeCompare(b))
           .map(([name, count]) => `${name.padEnd(24)} ${count}`)
           .join("\n")
-      : "(no renders yet)"
+      : "(no components created yet)"
   }
   write()
   const id = setInterval(write, 250)
@@ -398,21 +400,21 @@ const countsRef = (element: HTMLPreElement | null) => {
 
 function SourceControls(props: { label: string; delay: number; fail: boolean; onDelay: (ms: number) => void; onFail: (fail: boolean) => void }) {
   return (
-    <fieldset {...stylex.props(styles.segmented)}>
-      <legend {...stylex.props(styles.legend)}>{props.label}</legend>
-      <label {...stylex.props(styles.field)}>
+    <fieldset {...stylex.attrs(styles.segmented)}>
+      <legend {...stylex.attrs(styles.legend)}>{props.label}</legend>
+      <label {...stylex.attrs(styles.field)}>
         delay
         <input
           type="number"
           min={0}
           step={50}
           value={props.delay}
-          onChange={(event) => props.onDelay(Math.max(0, Number(event.currentTarget.value) || 0))}
-          {...stylex.props(styles.number)}
+          onInput={(event) => props.onDelay(Math.max(0, Number(event.currentTarget.value) || 0))}
+          {...stylex.attrs(styles.number)}
         />
         ms
       </label>
-      <label {...stylex.props(styles.field)}>
+      <label {...stylex.attrs(styles.field)}>
         <input type="checkbox" checked={props.fail} onChange={(event) => props.onFail(event.currentTarget.checked)} />
         fail
       </label>
@@ -423,14 +425,16 @@ function SourceControls(props: { label: string; delay: number; fail: boolean; on
 /** The lab's own switcher: plain radio buttons. */
 function Segmented<T extends string>(props: { label: string; value: T; options: readonly T[]; onChange: (value: T) => void }) {
   return (
-    <fieldset {...stylex.props(styles.segmented)}>
-      <legend {...stylex.props(styles.legend)}>{props.label}</legend>
-      {props.options.map((option) => (
-        <label key={option} {...stylex.props(styles.field)}>
-          <input type="radio" name={props.label} value={option} checked={props.value === option} onChange={() => props.onChange(option)} />
-          {option}
-        </label>
-      ))}
+    <fieldset {...stylex.attrs(styles.segmented)}>
+      <legend {...stylex.attrs(styles.legend)}>{props.label}</legend>
+      <For each={props.options}>
+        {(option) => (
+          <label {...stylex.attrs(styles.field)}>
+            <input type="radio" name={props.label} value={option} checked={props.value === option} onChange={() => props.onChange(option)} />
+            {option}
+          </label>
+        )}
+      </For>
     </fieldset>
   )
 }
@@ -531,7 +535,7 @@ const styles = stylex.create({
 
 const root = document.getElementById("root")
 if (root) {
-  createRoot(root).render(<Lab />)
+  render(() => <Lab />, root)
   const initialQuery = params.get("q")
   if (params.get("open") === "1" || initialQuery) {
     afterPaint(() => {

@@ -7,9 +7,10 @@
  *   lab-ui.html?theme=dark&dir=rtl
  */
 
+import "@inline/reactive/solid"
+import { render } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { StrictMode, useState } from "react"
-import { createRoot } from "react-dom/client"
+import { createSignal, For } from "solid-js"
 import { color } from "../../../packages/ui/src/tokens/color.stylex"
 import { font } from "../../../packages/ui/src/tokens/font.stylex"
 import { radius } from "../../../packages/ui/src/tokens/radius.stylex"
@@ -62,15 +63,15 @@ const sections = [
 ]
 
 function Lab() {
-  const [theme, setTheme] = useState<Theme>(initialTheme)
-  const [dir, setDir] = useState<Dir>(initialDir)
+  const [theme, setTheme] = createSignal<Theme>(initialTheme)
+  const [dir, setDir] = createSignal<Dir>(initialDir)
   return (
-    <div {...stylex.props(styles.page)}>
-      <header {...stylex.props(styles.header)}>
-        <h1 {...stylex.props(styles.title)}>UI lab</h1>
+    <div {...stylex.attrs(styles.page)}>
+      <header {...stylex.attrs(styles.header)}>
+        <h1 {...stylex.attrs(styles.title)}>UI lab</h1>
         <Segmented
           label="Appearance"
-          value={theme}
+          value={theme()}
           options={["system", "light", "dark"]}
           onChange={(next) => {
             applyTheme(next)
@@ -79,30 +80,34 @@ function Lab() {
         />
         <Segmented
           label="Direction"
-          value={dir}
+          value={dir()}
           options={["ltr", "rtl"]}
           onChange={(next) => {
             applyDir(next)
             setDir(next)
           }}
         />
-        <nav aria-label="Sections" {...stylex.props(styles.nav)}>
-          {sections.map((section) => (
-            <a key={section.id} href={`#${section.id}`} {...stylex.props(styles.navLink)}>
-              {section.title}
-            </a>
-          ))}
+        <nav aria-label="Sections" {...stylex.attrs(styles.nav)}>
+          <For each={sections}>
+            {(section) => (
+              <a href={`#${section.id}`} {...stylex.attrs(styles.navLink)}>
+                {section.title}
+              </a>
+            )}
+          </For>
         </nav>
       </header>
-      <main {...stylex.props(styles.main)}>
-        {sections.map(({ id, title, Component }) => (
-          <section key={id} id={id} aria-labelledby={`${id}-title`} {...stylex.props(styles.section)}>
-            <h2 id={`${id}-title`} {...stylex.props(styles.sectionTitle)}>
-              {title}
-            </h2>
-            <Component />
-          </section>
-        ))}
+      <main {...stylex.attrs(styles.main)}>
+        <For each={sections}>
+          {(section) => (
+            <section id={section.id} aria-labelledby={`${section.id}-title`} {...stylex.attrs(styles.section)}>
+              <h2 id={`${section.id}-title`} {...stylex.attrs(styles.sectionTitle)}>
+                {section.title}
+              </h2>
+              <section.Component />
+            </section>
+          )}
+        </For>
       </main>
     </div>
   )
@@ -111,20 +116,22 @@ function Lab() {
 /** The lab's own switcher: plain radio buttons, so it does not depend on the kit it tests. */
 function Segmented<T extends string>(props: { label: string; value: T; options: readonly T[]; onChange: (value: T) => void }) {
   return (
-    <fieldset {...stylex.props(styles.segmented)}>
-      <legend {...stylex.props(styles.legend)}>{props.label}</legend>
-      {props.options.map((option) => (
-        <label key={option} {...stylex.props(styles.segment)}>
-          <input
-            type="radio"
-            name={props.label}
-            value={option}
-            checked={props.value === option}
-            onChange={() => props.onChange(option)}
-          />
-          {option}
-        </label>
-      ))}
+    <fieldset {...stylex.attrs(styles.segmented)}>
+      <legend {...stylex.attrs(styles.legend)}>{props.label}</legend>
+      <For each={props.options}>
+        {(option) => (
+          <label {...stylex.attrs(styles.segment)}>
+            <input
+              type="radio"
+              name={props.label}
+              value={option}
+              checked={props.value === option}
+              onChange={() => props.onChange(option)}
+            />
+            {option}
+          </label>
+        )}
+      </For>
     </fieldset>
   )
 }
@@ -201,8 +208,4 @@ const styles = stylex.create({
 const root = document.getElementById("root")
 if (!root) throw new Error("Missing #root")
 
-createRoot(root).render(
-  <StrictMode>
-    <Lab />
-  </StrictMode>,
-)
+render(() => <Lab />, root)

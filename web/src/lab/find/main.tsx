@@ -12,19 +12,19 @@
  * it again after each step); `globalThis.__findLabControl` drives it.
  */
 
+import { attach } from "@inline/reactive/solid"
 import type { MessageID } from "@inline/ids"
 import { signal } from "@inline/reactive"
-import { useElement, useSignal } from "@inline/reactive/react"
-import { countRender, createRenderCounter } from "@inline/reactive/react/testing"
-import { Kbd } from "@inline/ui/react"
+import { countRender, createRenderCounter } from "@inline/reactive/solid/testing"
+import { Kbd, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { parseCombo } from "@inline/view"
 import * as stylex from "@stylexjs/stylex"
-import { memo } from "react"
-import { createRoot } from "react-dom/client"
+import { render } from "@solidjs/web"
+import { For } from "solid-js"
 import { FindBar, findCommandIds } from "../../features/find"
 import { highlightSegments, shortcutKeys } from "../../features/quick-search/present"
 import type { LabCoreMode, LabMessage, LabServerMode } from "./lab-core"
@@ -51,7 +51,7 @@ const applyDir = (next: Dir) => {
 applyTheme(theme)
 applyDir(dir)
 
-// Count renders from the first one. Not under StrictMode, which renders twice.
+// Count component creations from the first one (a Solid component runs once).
 const counter = createRenderCounter()
 
 const modes: readonly LabCoreMode[] = ["ready", "indexing", "error", "failPaging"]
@@ -275,41 +275,41 @@ Object.defineProperty(globalThis, "__findLabControl", { configurable: true, valu
 // View
 
 function Lab() {
-  const shown = useSignal(settings)
+  const shown = () => settings.get()
   const findKeys = shortcutKeys(parseCombo("Mod+F", lab.platform.os), lab.platform.os)
   const nextKeys = shortcutKeys(parseCombo("Mod+G", lab.platform.os), lab.platform.os)
   return (
-    <div {...stylex.props(styles.page)}>
-      <header {...stylex.props(styles.header)}>
-        <h1 {...stylex.props(styles.title)}>Find lab</h1>
-        <button type="button" data-lab="open" onClick={() => lab.model.open()} {...stylex.props(styles.button)}>
+    <div {...stylex.attrs(styles.page)}>
+      <header {...stylex.attrs(styles.header)}>
+        <h1 {...stylex.attrs(styles.title)}>Find lab</h1>
+        <button type="button" data-lab="open" onClick={() => lab.model.open()} {...stylex.attrs(styles.button)}>
           Find in Chat{" "}
           <span dir="ltr">
             <Kbd keys={findKeys} />
           </span>
         </button>
-        <span {...stylex.props(styles.hint)}>
+        <span {...stylex.attrs(styles.hint)}>
           Next <Kbd keys={nextKeys} />
         </span>
-        <Segmented label="Appearance" value={shown.theme} options={["system", "light", "dark"]} onChange={control.setTheme} />
-        <Segmented label="Direction" value={shown.dir} options={["ltr", "rtl"]} onChange={control.setDir} />
-        <Segmented label="Core" value={shown.mode} options={modes} onChange={control.setMode} />
-        <Segmented label="Server" value={shown.server} options={serverModes} onChange={control.setServer} />
-        <label {...stylex.props(styles.label)}>
+        <Segmented label="Appearance" value={shown().theme} options={["system", "light", "dark"]} onChange={control.setTheme} />
+        <Segmented label="Direction" value={shown().dir} options={["ltr", "rtl"]} onChange={control.setDir} />
+        <Segmented label="Core" value={shown().mode} options={modes} onChange={control.setMode} />
+        <Segmented label="Server" value={shown().server} options={serverModes} onChange={control.setServer} />
+        <label {...stylex.attrs(styles.label)}>
           Delay
           <input
             type="number"
             min={0}
             step={50}
-            value={shown.delayMs}
-            onChange={(event) => control.setDelay(Number(event.currentTarget.value))}
-            {...stylex.props(styles.number)}
+            value={shown().delayMs}
+            onInput={(event) => control.setDelay(Number(event.currentTarget.value))}
+            {...stylex.attrs(styles.number)}
           />
           ms
         </label>
-        <span {...stylex.props(styles.hint)}>{lab.core.messages.length.toLocaleString("en-US")} messages; try “deploy” (about 2,600 matches), “deploy bu”, “the”, “سلام”.</span>
+        <span {...stylex.attrs(styles.hint)}>{lab.core.messages.length.toLocaleString("en-US")} messages; try “deploy” (about 2,600 matches), “deploy bu”, “the”, “سلام”.</span>
       </header>
-      <div {...stylex.props(styles.chat)}>
+      <div {...stylex.attrs(styles.chat)}>
         <MessageList />
         <FindBar model={lab.model} platform={lab.platform} sender={lab.sender} />
       </div>
@@ -319,56 +319,53 @@ function Lab() {
 
 function MessageList() {
   countRender("lab:list")
-  const ref = useElement(lab.listPart)
   return (
-    <div ref={ref} tabIndex={0} role="log" aria-label="Messages" data-focus-region="timeline" data-lab="messages" {...stylex.props(styles.list)}>
-      {lab.core.messages.map((message) => (
-        <MessageRow key={message.messageId} message={message} />
-      ))}
+    <div
+      ref={attach(lab.listPart)}
+      tabindex={0}
+      role="log"
+      aria-label="Messages"
+      data-focus-region="timeline"
+      data-lab="messages"
+      {...stylex.attrs(styles.list)}
+    >
+      <For each={lab.core.messages}>{(message) => <MessageRow message={message} />}</For>
     </div>
   )
 }
 
-const MessageRow = memo(function MessageRow(props: { message: LabMessage }) {
+function MessageRow(props: { message: LabMessage }) {
   countRender("lab:row")
-  const { message } = props
-  const highlight = useSignal(lab.rowHighlight(message.messageId as MessageID))
-  const segments = highlightSegments(message.text, highlight?.ranges ?? [])
-  const sender = lab.sender(message.fromId, message.out)
+  const highlight = () => lab.rowHighlight(props.message.messageId as MessageID).get()
   return (
-    <div data-message-id={message.messageId} {...stylex.props(styles.row, highlight && styles.rowHighlighted)}>
-      <span {...stylex.props(styles.rowMeta)}>
-        <span dir="auto">{sender.name}</span> · #{message.messageId}
+    <div data-message-id={props.message.messageId} {...sx(styles.row, !!highlight() && styles.rowHighlighted)}>
+      <span {...stylex.attrs(styles.rowMeta)}>
+        <span dir="auto">{lab.sender(props.message.fromId, props.message.out).name}</span> · #{props.message.messageId}
       </span>
-      <span dir="auto" data-text="" {...stylex.props(styles.rowText)}>
-        {segments.map((segment, index) =>
-          segment.highlighted ? (
-            <mark key={index} {...stylex.props(styles.mark)}>
-              {segment.text}
-            </mark>
-          ) : (
-            segment.text
-          ),
-        )}
+      <span dir="auto" data-text="" {...stylex.attrs(styles.rowText)}>
+        <For each={highlightSegments(props.message.text, highlight()?.ranges ?? [])}>
+          {(segment) => (segment.highlighted ? <mark {...stylex.attrs(styles.mark)}>{segment.text}</mark> : segment.text)}
+        </For>
       </span>
     </div>
   )
-})
+}
 
 function Segmented<T extends string>(props: { label: string; value: T; options: readonly T[]; onChange: (value: T) => void }) {
   return (
-    <span role="group" aria-label={props.label} {...stylex.props(styles.segmented)}>
-      {props.options.map((option) => (
-        <button
-          key={option}
-          type="button"
-          aria-pressed={props.value === option}
-          onClick={() => props.onChange(option)}
-          {...stylex.props(styles.segment, props.value === option && styles.segmentOn)}
-        >
-          {option}
-        </button>
-      ))}
+    <span role="group" aria-label={props.label} {...stylex.attrs(styles.segmented)}>
+      <For each={props.options}>
+        {(option) => (
+          <button
+            type="button"
+            aria-pressed={props.value === option ? "true" : "false"}
+            onClick={() => props.onChange(option)}
+            {...stylex.attrs(styles.segment, props.value === option && styles.segmentOn)}
+          >
+            {option}
+          </button>
+        )}
+      </For>
     </span>
   )
 }
@@ -497,7 +494,7 @@ const styles = stylex.create({
 
 const root = document.getElementById("root")
 if (root) {
-  createRoot(root).render(<Lab />)
+  render(() => <Lab />, root)
   if (params.get("open") === "1") {
     lab.model.open()
     const q = params.get("q")

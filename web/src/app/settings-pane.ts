@@ -11,7 +11,7 @@
  *   chunk cannot load the name falls back to "This browser".
  * - `shortcuts`: the registry's reference for this platform, built once.
  *
- * Framework-free; `SettingsPane.tsx` creates it with `useModel`.
+ * Framework-free; `SettingsBody.tsx` creates it with `createModel`.
  */
 
 import type { UserRow } from "@inline/core-protocol"

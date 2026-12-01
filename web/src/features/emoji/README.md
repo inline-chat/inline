@@ -12,7 +12,7 @@ Lab: `web/lab-emoji.html` (`src/lab/emoji/`). `?theme=dark&dir=rtl&width=narrow&
 | Pickers | `import("features/emoji/chunk")` | picker, reaction picker and composer button controllers and views | 10.3 KB before StyleX extraction |
 | Data | loaded by `services.loader.load()` (`import("./engine")`) | the table (1,898 base emoji) and the search engine | 44.8 KB |
 
-Measured with `bun build --splitting --minify` on these files with `@inline/*`, React and StyleX external (no `vite build` in this run). The data chunk never reaches the initial bundle: only `services.ts` names it, inside `import()`. The light half is small, but the wiring below keeps even it out of the initial bundle.
+Measured with `bun build --splitting --minify` on these files with `@inline/*`, the view framework (React at the time) and StyleX external (no `vite build` in this run). The data chunk never reaches the initial bundle: only `services.ts` names it, inside `import()`. The light half is small, but the wiring below keeps even it out of the initial bundle.
 
 ## Data (`data/`, generated)
 
@@ -41,7 +41,7 @@ A line-by-line port of `EmojiAutocomplete.suggestions` (`EmojiAutocomplete.swift
 
 ## Pickers
 
-- **Full picker** (`picker.ts`, `EmojiPicker.tsx`): Frequently Used (16) then the nine categories, captured on open; search (160 results) highlights the first so Return picks it; focus stays in the search field with `aria-activedescendant` into the grid; Down enters the grid, Left and Right edit the text until there is a highlight; the grid is its own tab stop (APG grid with `aria-activedescendant`: arrows flow across sections keeping the column, Home, End, Ctrl+Home, Ctrl+End, Page Up, Page Down; typing there searches); Escape clears the search, then closes; arrows mirror in right-to-left. A virtualized grid: rows of 36 px and 28 px headers laid out once, only rows in view plus two each side are rendered (about 13 rows and 95 cells of the 250 rows), positioned by transform; a highlight move re-renders two rows. Category bar (a toolbar with roving focus, active tab follows the scroll), skin tone choices (a radio group: arrows, Return, Escape), a preview line (emoji, name, `:shortcode:`). Width `min(320 px, available)`; columns adapt (8 at 320 px).
+- **Full picker** (`picker.ts`, `EmojiPicker.tsx`): Frequently Used (16) then the nine categories, captured on open; search (160 results) highlights the first so Return picks it; focus stays in the search field with `aria-activedescendant` into the grid; Down enters the grid, Left and Right edit the text until there is a highlight; the grid is its own tab stop (APG grid with `aria-activedescendant`: arrows flow across sections keeping the column, Home, End, Ctrl+Home, Ctrl+End, Page Up, Page Down; typing there searches); Escape clears the search, then closes; arrows mirror in right-to-left. A virtualized grid: rows of 36 px and 28 px headers laid out once, only rows in view plus two each side are rendered (about 13 rows and 95 cells of the 250 rows), positioned by transform; a highlight move updates two rows. Category bar (a toolbar with roving focus, active tab follows the scroll), skin tone choices (a radio group: arrows, Return, Escape), a preview line (emoji, name, `:shortcode:`). Width `min(320 px, available)`; columns adapt (8 at 320 px).
 - **Reaction picker** (`reaction-picker.ts`, `ReactionPicker.tsx`): the Mac's row (the message's own emoji first, then learned picks by count, then the default set; 15; preferred tone; pressed for yours; only what draws) and a plus button that expands to the full picker in the same popover. Keys: Left, Right (mirrored), Home, End, Return or Space, Down or the plus to expand, a letter to expand searching for it, Delete (or the context menu's "Remove from Suggestions") for a learned pick. Adding records the pick; removing does not. Data loads on open, so the full picker is ready by the time it is asked for. Focus: the kit's popover focuses the first tab stop on open (the row's active button, one roving tab stop); on the first frame after any open, the caller's popover too, the controller focuses the active button again if focus is not in the row (lost to the body, on the opener, or elsewhere in the popover), so a row drawn after the open still ends focused; the row's buttons are keyed by place, so a new row updates them in place and never moves the focused one. With its own popover and an `anchor`, `open()` waits for the anchor to be in the document with a layout box (a frame at a time, up to 30, then opens anyway), so a picker opened in code at start-up is placed at its anchor; on close it returns focus to the anchor when focus was left on the body or in the closed popover (an opener a click did not focus, a call from code). `frame` injects the frame scheduler.
 - **Composer button** (`composer-picker.ts`, `ComposerEmojiButton.tsx`): the full picker in a popover above the button; a choice records the use, closes, and calls `onInsert`. Focus goes to the popover while the placeholder shows, to the search field when the picker attaches, back to the button on close. `open()` from code waits for the button's layout as the reaction picker does (`frame.ts`).
 
@@ -76,36 +76,37 @@ If even the light half must stay out of the initial bundle, load `features/emoji
 The chat feature's `MessageActions` already opens a popover (`actions.picker`) at the Add Reaction button's rectangle (hover capsule, `run` with `anchor`) or at the row (menu), and sets `actions.pickerTarget`. Replace the body of `ReactionPicker` in `web/src/features/chat/MessageActionLayers.tsx`:
 
 ```tsx
-import { useModel, useSignal } from "@inline/reactive/react"
+import { createModel } from "@inline/reactive/solid"
+import { Show } from "solid-js"
 import type { MessageTarget } from "@inline/view/features"
 import { emoji, emojiChunk } from "../../app/services"
 
 function ReactionPicker(props: { actions: MessageActions }) {
-  const { actions } = props
-  const chunk = useSignal(emojiChunk)
-  if (!chunk) return <QuickFallback actions={actions} /> // today's row, until the chunk arrives
-  return <EmojiReactionPicker actions={actions} chunk={chunk} />
+  // Keyed: the picker is built for one chunk (and one `actions`, fixed for the pane).
+  return (
+    <Show when={emojiChunk.get()} keyed fallback={<QuickFallback actions={props.actions} />}>
+      {(chunk) => <EmojiReactionPicker actions={props.actions} chunk={chunk} />}
+    </Show>
+  )
 }
 
 function EmojiReactionPicker(props: { actions: MessageActions; chunk: EmojiChunk }) {
-  const { actions, chunk } = props
-  const picker = useModel(
+  const picker = createModel(
     () =>
-      new chunk.ReactionPickerController({
+      new props.chunk.ReactionPickerController({
         services: emoji,
-        popover: actions.picker,
-        target: actions.pickerTarget,
+        popover: props.actions.picker,
+        target: props.actions.pickerTarget,
         describe: (value) => {
           const row = (value as MessageTarget).row
           return { messageText: row.text, mine: row.reactions?.filter((r) => r.mine).map((r) => r.emoji) }
         },
-        onChoose: (value) => actions.choose(value), // toggles; MessageActions closes the popover
+        onChoose: (value) => props.actions.choose(value), // toggles; MessageActions closes the popover
       }),
-    [actions, chunk],
   )
   return (
-    <PopoverContent controller={actions.picker} style={chunk.reactionPickerPopoverStyle}>
-      <chunk.ReactionPickerView controller={picker} />
+    <PopoverContent controller={props.actions.picker} style={props.chunk.reactionPickerPopoverStyle}>
+      <props.chunk.ReactionPickerView controller={picker} />
     </PopoverContent>
   )
 }
@@ -133,12 +134,17 @@ The first `:` starts loading the data and shows nothing; the list fills in when 
 The emoji button, in `ComposerView.tsx` (trailing slot, next to send, as the Mac's glass composer shows it when there is nothing to send):
 
 ```tsx
-const chunk = useSignal(emojiChunk)
-const button = useModel(
-  () => chunk && new chunk.ComposerEmojiPicker({ services: emoji, onInsert: (value) => { model.composer.insertText(value); model.focus() } }),
-  [chunk, model],
-)
-{button && chunk ? <chunk.ComposerEmojiButton controller={button} /> : null}
+// Inside a component keyed on the model; the button is built once the chunk is here.
+<Show when={emojiChunk.get()} keyed>
+  {(chunk) => <EmojiButton chunk={chunk} model={model} />}
+</Show>
+
+function EmojiButton(props: { chunk: EmojiChunk; model: ComposerModel }) {
+  const button = createModel(
+    () => new props.chunk.ComposerEmojiPicker({ services: emoji, onInsert: (value) => { props.model.composer.insertText(value); props.model.focus() } }),
+  )
+  return <props.chunk.ComposerEmojiButton controller={button} />
+}
 ```
 
 ### (c) Recents and preferences
@@ -165,4 +171,4 @@ const button = useModel(
 
 ## Not verified in a browser
 
-No dev server or browser was run for this README's last changes. Browser findings in a production labs build (Chromium, macOS) that the fixes target: focus stayed on the body after Add Reaction; `?open=reactionFull` drew the popover at the window's corner (the lab resolved the button before React rendered it; the lookup is now lazy and the open waits); 🫡 drew clipped in the quick row. Unchecked in a browser: that those three are fixed; whether 🫡 fails the new canvas checks there or draws whole and was cut by layout (the strip, which scrolls sideways and so clips top and bottom, now has 2 px of block padding for the 1.1 hover scale); the canvas thresholds against real fonts (false positives on unusual glyphs); the popover's placement and size change when the row expands; focus moving into the search field on expand; Escape clearing the search before the popover's dismiss stack sees it (window-capture listener); 60 fps scrolling and the rendered row count in a real scroller; the canvas probe's results on macOS, Windows (flags) and Linux; `font-variant-emoji` and the font stack; StyleX compiling `fontVariantEmoji` and the dynamic row styles; the context menu inside the popover; light, dark, right to left and narrow widths in the lab.
+No dev server or browser was run for this README's last changes. Browser findings in a production labs build (Chromium, macOS) that the fixes target: focus stayed on the body after Add Reaction; `?open=reactionFull` drew the popover at the window's corner (the lab resolved the button before the view rendered it; the lookup is now lazy and the open waits); 🫡 drew clipped in the quick row. Unchecked in a browser: that those three are fixed; whether 🫡 fails the new canvas checks there or draws whole and was cut by layout (the strip, which scrolls sideways and so clips top and bottom, now has 2 px of block padding for the 1.1 hover scale); the canvas thresholds against real fonts (false positives on unusual glyphs); the popover's placement and size change when the row expands; focus moving into the search field on expand; Escape clearing the search before the popover's dismiss stack sees it (window-capture listener); 60 fps scrolling and the rendered row count in a real scroller; the canvas probe's results on macOS, Windows (flags) and Linux; `font-variant-emoji` and the font stack; StyleX compiling `fontVariantEmoji` and the dynamic row styles; the context menu inside the popover; light, dark, right to left and narrow widths in the lab.

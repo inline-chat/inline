@@ -1,7 +1,7 @@
 /** UI lab sections: one per primitive, each state labelled. */
 
+import { attach, createModel } from "@inline/reactive/solid"
 import { signal } from "@inline/reactive"
-import { useElement, useModel, useSignal } from "@inline/reactive/react"
 import {
   ComboboxController,
   ContextMenuController,
@@ -14,34 +14,10 @@ import {
   TabsController,
   ToggleController,
 } from "@inline/ui"
-import {
-  Avatar,
-  Badge,
-  Button,
-  CheckIcon,
-  ChevronIcon,
-  CloseIcon,
-  Combobox,
-  ContextMenuArea,
-  Dialog,
-  IconButton,
-  Kbd,
-  LazyMenuContent,
-  Listbox,
-  MenuButton,
-  PopoverContent,
-  Progress,
-  ScrollArea,
-  Separator,
-  SplitView,
-  Switch,
-  Tabs,
-  TextField,
-  ToastRegion,
-  ToggleButton,
-} from "@inline/ui/react"
+import { Avatar, Badge, Button, CheckIcon, ChevronIcon, CloseIcon, Combobox, ContextMenuArea, Dialog, IconButton, Kbd, LazyMenuContent, Listbox, MenuButton, PopoverContent, Progress, ScrollArea, Separator, SplitView, Switch, sx, Tabs, TextField, ToastRegion, ToggleButton } from "@inline/ui/solid"
 import * as stylex from "@stylexjs/stylex"
-import type { ReactNode } from "react"
+import type { JSX } from "@solidjs/web"
+import { For, Repeat, Show } from "solid-js"
 import { color } from "../../../packages/ui/src/tokens/color.stylex"
 import { font } from "../../../packages/ui/src/tokens/font.stylex"
 import { radius } from "../../../packages/ui/src/tokens/radius.stylex"
@@ -50,22 +26,22 @@ import { labDialogs, labLazyMenu, labToastAnchor, labToasts, setLabToastAnchor }
 
 // MARK: Layout helpers
 
-function Row(props: { children: ReactNode }) {
-  return <div {...stylex.props(styles.row)}>{props.children}</div>
+function Row(props: { children: JSX.Element }) {
+  return <div {...stylex.attrs(styles.row)}>{props.children}</div>
 }
 
 /** A labelled specimen: the state name above the thing in that state. */
-function State(props: { label: string; children: ReactNode; wide?: boolean }) {
+function State(props: { label: string; children: JSX.Element; wide?: boolean }) {
   return (
-    <figure {...stylex.props(styles.state, props.wide && styles.wide)}>
-      <figcaption {...stylex.props(styles.stateLabel)}>{props.label}</figcaption>
-      <div {...stylex.props(styles.stateBody)}>{props.children}</div>
+    <figure {...stylex.attrs(styles.state, props.wide && styles.wide)}>
+      <figcaption {...stylex.attrs(styles.stateLabel)}>{props.label}</figcaption>
+      <div {...stylex.attrs(styles.stateBody)}>{props.children}</div>
     </figure>
   )
 }
 
-function Note(props: { children: ReactNode }) {
-  return <p {...stylex.props(styles.note)}>{props.children}</p>
+function Note(props: { children: JSX.Element }) {
+  return <p {...stylex.attrs(styles.note)}>{props.children}</p>
 }
 
 // MARK: Tokens
@@ -91,24 +67,26 @@ export function TokensSection() {
   return (
     <>
       <Note>Colors follow the page appearance through light-dark(). Names match the macOS semantic colors.</Note>
-      <div {...stylex.props(styles.swatches)}>
-        {swatches.map(([name, value]) => (
-          <div key={name} {...stylex.props(styles.swatch)}>
-            <span {...stylex.props(styles.swatchColor, dynamic.background(value))} />
-            <span {...stylex.props(styles.swatchName)}>{name}</span>
-          </div>
-        ))}
+      <div {...stylex.attrs(styles.swatches)}>
+        <For each={swatches}>
+          {([name, value]) => (
+            <div {...stylex.attrs(styles.swatch)}>
+              <span {...sx(styles.swatchColor, dynamic.background(value))} />
+              <span {...stylex.attrs(styles.swatchName)}>{name}</span>
+            </div>
+          )}
+        </For>
       </div>
-      <div {...stylex.props(styles.typeScale)}>
-        <span {...stylex.props(typeStyles.largeTitle)}>Large title 26</span>
-        <span {...stylex.props(typeStyles.title1)}>Title 1 22</span>
-        <span {...stylex.props(typeStyles.title2)}>Title 2 17</span>
-        <span {...stylex.props(typeStyles.title3)}>Title 3 15</span>
-        <span {...stylex.props(typeStyles.headline)}>Headline 13</span>
+      <div {...stylex.attrs(styles.typeScale)}>
+        <span {...stylex.attrs(typeStyles.largeTitle)}>Large title 26</span>
+        <span {...stylex.attrs(typeStyles.title1)}>Title 1 22</span>
+        <span {...stylex.attrs(typeStyles.title2)}>Title 2 17</span>
+        <span {...stylex.attrs(typeStyles.title3)}>Title 3 15</span>
+        <span {...stylex.attrs(typeStyles.headline)}>Headline 13</span>
         <span>Body 13: The quick brown fox jumps over the lazy dog. שלום عربى</span>
-        <span {...stylex.props(typeStyles.callout)}>Callout 12</span>
-        <span {...stylex.props(typeStyles.subheadline)}>Subheadline 11</span>
-        <span {...stylex.props(typeStyles.mono)}>Monospace 13: const x = 42</span>
+        <span {...stylex.attrs(typeStyles.callout)}>Callout 12</span>
+        <span {...stylex.attrs(typeStyles.subheadline)}>Subheadline 11</span>
+        <span {...stylex.attrs(typeStyles.mono)}>Monospace 13: const x = 42</span>
       </div>
     </>
   )
@@ -117,12 +95,12 @@ export function TokensSection() {
 // MARK: Buttons
 
 export function ButtonsSection() {
-  const [count, setCount] = useCounter()
+  const clicks = createModel(() => signal(0))
   return (
     <>
       <Row>
         <State label="Primary">
-          <Button variant="primary" onClick={setCount}>
+          <Button variant="primary" onClick={() => clicks.update((current) => current + 1)}>
             Send
           </Button>
         </State>
@@ -156,7 +134,7 @@ export function ButtonsSection() {
             Large
           </Button>
         </State>
-        <State label={`Clicks on primary: ${count}`}>
+        <State label={`Clicks on primary: ${clicks.get()}`}>
           <span />
         </State>
       </Row>
@@ -180,13 +158,6 @@ export function ButtonsSection() {
       </Row>
     </>
   )
-}
-
-/** Lab-only local counter; a tuple keeps call sites short. */
-function useCounter(): [number, () => void] {
-  const model = useModel(() => signal(0))
-  const value = useSignal(model)
-  return [value, () => model.update((current) => current + 1)]
 }
 
 // MARK: Fields
@@ -241,9 +212,7 @@ export function DisplaySection() {
           <Avatar name="Ada Lovelace" size="large" />
         </State>
         <State label="Avatar colors (same palette and hash as the Apple apps)">
-          {names.map((name) => (
-            <Avatar key={name} name={name} />
-          ))}
+          <For each={names}>{(name) => <Avatar name={name} />}</For>
         </State>
       </Row>
       <Row>
@@ -265,7 +234,7 @@ export function DisplaySection() {
       </Row>
       <Row>
         <State label="Separators">
-          <div {...stylex.props(styles.separatorDemo)}>
+          <div {...stylex.attrs(styles.separatorDemo)}>
             <span>One</span>
             <Separator orientation="vertical" />
             <span>Two</span>
@@ -273,11 +242,7 @@ export function DisplaySection() {
         </State>
         <State label="ScrollArea (focusable, thin scrollbars)" wide>
           <ScrollArea label="Scrollable list" style={styles.scrollDemo}>
-            {Array.from({ length: 30 }, (_, index) => (
-              <div key={index} {...stylex.props(styles.scrollItem)}>
-                Row {index + 1}
-              </div>
-            ))}
+            <Repeat count={30}>{(index) => <div {...stylex.attrs(styles.scrollItem)}>Row {index + 1}</div>}</Repeat>
           </ScrollArea>
         </State>
       </Row>
@@ -287,15 +252,15 @@ export function DisplaySection() {
 
 // MARK: Menus
 
-const useMenuState = () =>
-  useModel(() => ({
+const createMenuState = () =>
+  createModel(() => ({
     bold: signal(true),
     wrap: signal(false),
     size: signal("medium"),
     last: signal("nothing yet"),
   }))
 
-const editMenuEntries = (state: ReturnType<typeof useMenuState>): MenuEntry[] => [
+const editMenuEntries = (state: ReturnType<typeof createMenuState>): MenuEntry[] => [
   { type: "item", id: "undo", label: "Undo", shortcut: "⌘Z", onSelect: () => state.last.set("Undo") },
   { type: "item", id: "redo", label: "Redo", shortcut: "⇧⌘Z", disabled: true },
   { type: "separator", id: "s1" },
@@ -354,9 +319,9 @@ const editMenuEntries = (state: ReturnType<typeof useMenuState>): MenuEntry[] =>
 ]
 
 export function MenusSection() {
-  const state = useMenuState()
-  const menu = useModel(() => new MenuController({ items: () => editMenuEntries(state) }))
-  const context = useModel(
+  const state = createMenuState()
+  const menu = createModel(() => new MenuController({ items: () => editMenuEntries(state) }))
+  const context = createModel(
     () =>
       new ContextMenuController({
         label: "Message actions",
@@ -369,7 +334,6 @@ export function MenusSection() {
         ],
       }),
   )
-  const last = useSignal(state.last)
   return (
     <>
       <Note>
@@ -382,12 +346,12 @@ export function MenusSection() {
           <MenuButton menu={menu}>Edit</MenuButton>
         </State>
         <State label="Last action">
-          <span>{last}</span>
+          <span>{state.last.get()}</span>
         </State>
       </Row>
       <State label="Context menu: right-click, long-press, or focus the area and press Shift+F10 or the menu key" wide>
         <ContextMenuArea controller={context} style={styles.contextArea}>
-          <div tabIndex={0} {...stylex.props(styles.contextTarget)}>
+          <div tabindex={0} {...stylex.attrs(styles.contextTarget)}>
             Right-click this message
           </div>
         </ContextMenuArea>
@@ -403,12 +367,15 @@ export function MenusSection() {
 }
 
 function LazyMenuArea() {
-  const target = useElement(labLazyMenu.target)
-  const waiting = useSignal(labLazyMenu.waiting)
   return (
-    <div ref={target} {...stylex.props(styles.contextArea)}>
-      <div tabIndex={0} data-lab-lazy-target="" aria-busy={waiting || undefined} {...stylex.props(styles.contextTarget)}>
-        {waiting ? "Loading the menu…" : "Right-click this row (lazy menu)"}
+    <div ref={attach(labLazyMenu.target)} {...stylex.attrs(styles.contextArea)}>
+      <div
+        tabindex={0}
+        data-lab-lazy-target=""
+        aria-busy={labLazyMenu.waiting.get() ? "true" : undefined}
+        {...stylex.attrs(styles.contextTarget)}
+      >
+        {labLazyMenu.waiting.get() ? "Loading the menu…" : "Right-click this row (lazy menu)"}
       </div>
       <LazyMenuContent menu={labLazyMenu} />
     </div>
@@ -418,13 +385,11 @@ function LazyMenuArea() {
 // MARK: Overlays
 
 export function OverlaysSection() {
-  const popover = useModel(() => new PopoverController({ label: "Chat info", placement: "bottom", arrowSize: 10 }))
-  const plainPopover = useModel(() => new PopoverController({ label: "Filters", placement: "bottom-start" }))
+  const popover = createModel(() => new PopoverController({ label: "Chat info", placement: "bottom", arrowSize: 10 }))
+  const plainPopover = createModel(() => new PopoverController({ label: "Filters", placement: "bottom-start" }))
   const { dialog, alert, sheet, long } = labDialogs
-  const unreadOnly = useModel(() => new ToggleController({ kind: "switch", pressed: true }))
-  const mentions = useModel(() => new ToggleController({ kind: "switch" }))
-  const popoverTrigger = useElement(popover.trigger)
-  const plainTrigger = useElement(plainPopover.trigger)
+  const unreadOnly = createModel(() => new ToggleController({ kind: "switch", pressed: true }))
+  const mentions = createModel(() => new ToggleController({ kind: "switch" }))
   return (
     <>
       <Note>
@@ -433,11 +398,11 @@ export function OverlaysSection() {
       </Note>
       <Row>
         <State label="Popover with arrow">
-          <Button ref={popoverTrigger}>Chat info</Button>
+          <Button ref={attach(popover.trigger)}>Chat info</Button>
           <PopoverContent controller={popover} arrow>
-            <div {...stylex.props(styles.popoverBody)}>
+            <div {...stylex.attrs(styles.popoverBody)}>
               <strong>Design review</strong>
-              <span {...stylex.props(styles.muted)}>12 members · created by Ada</span>
+              <span {...stylex.attrs(styles.muted)}>12 members · created by Ada</span>
               <TextField label="Topic" defaultValue="Weekly sync" />
               <Button variant="primary" onClick={() => popover.close()}>
                 Save
@@ -446,9 +411,9 @@ export function OverlaysSection() {
           </PopoverContent>
         </State>
         <State label="Popover without arrow">
-          <Button ref={plainTrigger}>Filters</Button>
+          <Button ref={attach(plainPopover.trigger)}>Filters</Button>
           <PopoverContent controller={plainPopover}>
-            <div {...stylex.props(styles.popoverBody)}>
+            <div {...stylex.attrs(styles.popoverBody)}>
               <Switch controller={unreadOnly} label="Unread only" />
               <Switch controller={mentions} label="Mentions" />
             </div>
@@ -525,11 +490,13 @@ export function OverlaysSection() {
           </>
         }
       >
-        {Array.from({ length: 40 }, (_, index) => (
-          <p key={index} {...stylex.props(styles.paragraph)}>
-            {index + 1}. Messages, files and reactions in this workspace are visible to its members. Admins can export them.
-          </p>
-        ))}
+        <Repeat count={40}>
+          {(index) => (
+            <p {...stylex.attrs(styles.paragraph)}>
+              {index + 1}. Messages, files and reactions in this workspace are visible to its members. Admins can export them.
+            </p>
+          )}
+        </Repeat>
       </Dialog>
     </>
   )
@@ -569,16 +536,14 @@ const searchPeople = (query: string, abort: AbortSignal): Promise<readonly Listb
   })
 
 export function CollectionsSection() {
-  const single = useModel(() => new ListboxController({ items: () => folders, label: "Folder", selected: ["inbox"] }))
-  const multiple = useModel(
+  const single = createModel(() => new ListboxController({ items: () => folders, label: "Folder", selected: ["inbox"] }))
+  const multiple = createModel(
     () => new ListboxController({ items: () => folders, label: "Folders to sync", selectionMode: "multiple", selected: ["inbox", "saved"] }),
   )
-  const local = useModel(() => new ComboboxController({ items: () => people, label: "People", openOnFocus: true }))
-  const remote = useModel(() => new ComboboxController({ load: searchPeople, debounce: 150, label: "Search people", selectionMode: "multiple" }))
-  const tabs = useModel(() => new TabsController({ tabs: () => [{ id: "general" }, { id: "notifications" }, { id: "privacy", disabled: true }, { id: "advanced" }], label: "Settings" }))
-  const manualTabs = useModel(() => new TabsController({ tabs: () => [{ id: "one" }, { id: "two" }, { id: "three" }], activation: "manual", label: "Manual" }))
-  const singleSelected = useSignal(single.selected)
-  const multipleSelected = useSignal(multiple.selected)
+  const local = createModel(() => new ComboboxController({ items: () => people, label: "People", openOnFocus: true }))
+  const remote = createModel(() => new ComboboxController({ load: searchPeople, debounce: 150, label: "Search people", selectionMode: "multiple" }))
+  const tabs = createModel(() => new TabsController({ tabs: () => [{ id: "general" }, { id: "notifications" }, { id: "privacy", disabled: true }, { id: "advanced" }], label: "Settings" }))
+  const manualTabs = createModel(() => new TabsController({ tabs: () => [{ id: "one" }, { id: "two" }, { id: "three" }], activation: "manual", label: "Manual" }))
   return (
     <>
       <Note>
@@ -587,10 +552,10 @@ export function CollectionsSection() {
         in the async one to see the failure state.
       </Note>
       <Row>
-        <State label={`Single: ${[...singleSelected].join(", ")}`}>
+        <State label={`Single: ${[...single.selected.get()].join(", ")}`}>
           <Listbox controller={single} style={styles.listbox} />
         </State>
-        <State label={`Multiple: ${[...multipleSelected].join(", ")}`}>
+        <State label={`Multiple: ${[...multiple.selected.get()].join(", ")}`}>
           <Listbox controller={multiple} style={styles.listbox} />
         </State>
         <State label="Combobox, local filter" wide>
@@ -610,7 +575,7 @@ export function CollectionsSection() {
               { id: "privacy", label: "Privacy" },
               { id: "advanced", label: "Advanced" },
             ]}
-            renderPanel={(id) => <p {...stylex.props(styles.panelText)}>Panel: {id}</p>}
+            renderPanel={(id) => <p {...stylex.attrs(styles.panelText)}>Panel: {id}</p>}
           />
         </State>
         <State label="Tabs, manual activation (arrows move, Enter selects)" wide>
@@ -621,7 +586,7 @@ export function CollectionsSection() {
               { id: "two", label: "Two" },
               { id: "three", label: "Three" },
             ]}
-            renderPanel={(id) => <p {...stylex.props(styles.panelText)}>Panel: {id}</p>}
+            renderPanel={(id) => <p {...stylex.attrs(styles.panelText)}>Panel: {id}</p>}
           />
         </State>
       </Row>
@@ -632,11 +597,11 @@ export function CollectionsSection() {
 // MARK: Controls
 
 export function ControlsSection() {
-  const bold = useModel(() => new ToggleController())
-  const italic = useModel(() => new ToggleController({ pressed: true }))
-  const on = useModel(() => new ToggleController({ kind: "switch", pressed: true }))
-  const off = useModel(() => new ToggleController({ kind: "switch" }))
-  const disabled = useModel(() => new ToggleController({ kind: "switch", disabled: true }))
+  const bold = createModel(() => new ToggleController())
+  const italic = createModel(() => new ToggleController({ pressed: true }))
+  const on = createModel(() => new ToggleController({ kind: "switch", pressed: true }))
+  const off = createModel(() => new ToggleController({ kind: "switch" }))
+  const disabled = createModel(() => new ToggleController({ kind: "switch", disabled: true }))
   return (
     <Row>
       <State label="Toggle off">
@@ -661,8 +626,8 @@ export function ControlsSection() {
 // MARK: Split view
 
 export function SplitSection() {
-  const state = useModel(() => signal("{}"))
-  const split = useModel(
+  const state = createModel(() => signal("{}"))
+  const split = createModel(
     () =>
       new SplitViewController({
         panes: [
@@ -673,25 +638,24 @@ export function SplitSection() {
         onChange: (next) => state.set(JSON.stringify(next)),
       }),
   )
-  const persisted = useSignal(state)
   return (
     <>
       <Note>
         Drag a divider, or Tab to it and use ← → (Shift for bigger steps), Home, End, and Enter to collapse. Drag the
         sidebar below half its minimum to collapse it; double-click a divider to toggle.
       </Note>
-      <div {...stylex.props(styles.splitFrame)}>
+      <div {...stylex.attrs(styles.splitFrame)}>
         <SplitView
           controller={split}
           panes={[
-            { id: "sidebar", content: <div {...stylex.props(styles.pane, styles.sidebarPane)}>Sidebar</div> },
-            { id: "main", content: <div {...stylex.props(styles.pane)}>Main (flexible)</div> },
-            { id: "inspector", content: <div {...stylex.props(styles.pane, styles.sidebarPane)}>Inspector</div> },
+            { id: "sidebar", content: <div {...stylex.attrs(styles.pane, styles.sidebarPane)}>Sidebar</div> },
+            { id: "main", content: <div {...stylex.attrs(styles.pane)}>Main (flexible)</div> },
+            { id: "inspector", content: <div {...stylex.attrs(styles.pane, styles.sidebarPane)}>Inspector</div> },
           ]}
         />
       </div>
       <State label="Persisted state (plain data, written on release)" wide>
-        <code {...stylex.props(styles.code)}>{persisted}</code>
+        <code {...stylex.attrs(styles.code)}>{state.get()}</code>
       </State>
     </>
   )
@@ -701,7 +665,6 @@ export function SplitSection() {
 
 export function ToastSection() {
   const queue = labToasts
-  const anchor = useSignal(labToastAnchor)
   return (
     <>
       <Note>
@@ -753,14 +716,16 @@ export function ToastSection() {
         </Button>
       </Row>
       <Row>
-        <Button aria-pressed={anchor === "window"} onClick={() => setLabToastAnchor("window")}>
+        <Button aria-pressed={labToastAnchor.get() === "window" ? "true" : "false"} onClick={() => setLabToastAnchor("window")}>
           Window corner
         </Button>
-        <Button aria-pressed={anchor === "container"} onClick={() => setLabToastAnchor("container")}>
+        <Button aria-pressed={labToastAnchor.get() === "container" ? "true" : "false"} onClick={() => setLabToastAnchor("container")}>
           Container corner
         </Button>
       </Row>
-      {anchor === "container" ? <AnchoredToastBox /> : <div data-lab-toast-container="" {...stylex.props(styles.toastBox)} />}
+      <Show when={labToastAnchor.get() === "container"} fallback={<div data-lab-toast-container="" {...stylex.attrs(styles.toastBox)} />}>
+        <AnchoredToastBox />
+      </Show>
       <ToastRegion queue={queue} />
     </>
   )
@@ -768,9 +733,8 @@ export function ToastSection() {
 
 /** A message list stand-in: the toasts sit in its inline-end, block-end corner while it is the queue's container. */
 function AnchoredToastBox() {
-  const ref = useElement(labToasts.container)
   return (
-    <div ref={ref} data-lab-toast-container="" {...stylex.props(styles.toastBox, styles.toastBoxAnchored)}>
+    <div ref={attach(labToasts.container)} data-lab-toast-container="" {...stylex.attrs(styles.toastBox, styles.toastBoxAnchored)}>
       Toasts sit in this box's inline-end, block-end corner, 12 px in.
     </div>
   )

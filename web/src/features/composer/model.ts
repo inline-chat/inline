@@ -6,7 +6,7 @@
  * keeps it, because the chat pane drives it too: `setReply`, `startEdit`,
  * `setDraft` and `focus` are the pane's commands.
  *
- *     const model = useModel(() => createComposerModel({ send, saveDraft, safeUrl, ... }), [chatId])
+ *     const model = createModel(() => createComposerModel({ send, saveDraft, safeUrl, ... })) // keyed on the chat
  *     <ComposerView model={model} placeholder="Message" />
  */
 

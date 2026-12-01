@@ -5,51 +5,52 @@
  * once through the core and comes back from the server to every device.
  */
 
-import { useModel, useSignal } from "@inline/reactive/react"
+import { createModel } from "@inline/reactive/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { ACCOUNT_NOTIFICATION_CHOICES, AccountSettings, type AccountSession, type ActionHandle } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
-import { useId, useState } from "react"
+import { createSignal, createUniqueId, For, Show } from "solid-js"
 
 export function NotificationModePicker(props: { session: AccountSession }) {
-  const settings = useModel(() => new AccountSettings(props.session), [props.session])
-  const mode = useSignal(settings.notificationMode)
+  // The session is fixed for the signed-in shell's life.
+  const settings = createModel(() => new AccountSettings(props.session))
   // View-local: a refusal's words until the next choice.
-  const [error, setError] = useState<string | undefined>(undefined)
-  const name = useId()
+  const [error, setError] = createSignal<string | undefined>(undefined)
+  const name = createUniqueId()
   return (
-    <fieldset {...stylex.props(styles.group)}>
-      <legend {...stylex.props(styles.legend)}>Notify me about</legend>
-      {ACCOUNT_NOTIFICATION_CHOICES.map((choice) => (
-        <Choice
-          key={choice.mode}
-          name={name}
-          choice={choice}
-          checked={mode === choice.mode}
-          onChoose={() => {
-            setError(undefined)
-            void settings.setNotificationMode(choice.mode).outcome.then((outcome) => {
-              if (outcome.status === "rejected") setError(outcome.notice.text)
-            })
-          }}
-        />
-      ))}
-      {error ? (
-        <p role="alert" {...stylex.props(styles.error)}>
-          {error}
+    <fieldset {...stylex.attrs(styles.group)}>
+      <legend {...stylex.attrs(styles.legend)}>Notify me about</legend>
+      <For each={ACCOUNT_NOTIFICATION_CHOICES}>
+        {(choice) => (
+          <Choice
+            name={name}
+            choice={choice}
+            checked={settings.notificationMode.get() === choice.mode}
+            onChoose={() => {
+              setError(undefined)
+              void settings.setNotificationMode(choice.mode).outcome.then((outcome) => {
+                if (outcome.status === "rejected") setError(outcome.notice.text)
+              })
+            }}
+          />
+        )}
+      </For>
+      <Show when={error()}>
+        <p role="alert" {...stylex.attrs(styles.error)}>
+          {error()}
         </p>
-      ) : null}
+      </Show>
     </fieldset>
   )
 }
 
 function Choice(props: { name: string; choice: (typeof ACCOUNT_NOTIFICATION_CHOICES)[number]; checked: boolean; onChoose: () => void }) {
-  const id = useId()
+  const id = createUniqueId()
   return (
-    <label {...stylex.props(styles.option, props.checked && styles.selected)}>
+    <label {...stylex.attrs(styles.option, props.checked && styles.selected)}>
       <input
         type="radio"
         name={props.name}
@@ -57,14 +58,15 @@ function Choice(props: { name: string; choice: (typeof ACCOUNT_NOTIFICATION_CHOI
         checked={props.checked}
         aria-labelledby={`${id}-title`}
         aria-describedby={`${id}-description`}
-        onChange={props.onChoose}
-        {...stylex.props(styles.radio)}
+        // A radio's change fires when it becomes checked.
+        onChange={() => props.onChoose()}
+        {...stylex.attrs(styles.radio)}
       />
-      <span {...stylex.props(styles.text)}>
-        <span id={`${id}-title`} {...stylex.props(styles.title)}>
+      <span {...stylex.attrs(styles.text)}>
+        <span id={`${id}-title`} {...stylex.attrs(styles.title)}>
           {props.choice.title}
         </span>
-        <span id={`${id}-description`} {...stylex.props(styles.description)}>
+        <span id={`${id}-description`} {...stylex.attrs(styles.description)}>
           {props.choice.description}
         </span>
       </span>
@@ -105,10 +107,9 @@ const styles = stylex.create({
 
 /** Settings > Account > Privacy: whether others find you in global search (the Mac's Discovery toggle). */
 export function PrivacyControls(props: { session: AccountSession }) {
-  const settings = useModel(() => new AccountSettings(props.session), [props.session])
-  const discoverable = useSignal(settings.appearInGlobalSearch)
-  const transcribes = useSignal(settings.transcribeVoiceMessages)
-  const [error, setError] = useState<string | undefined>(undefined)
+  // The session is fixed for the signed-in shell's life.
+  const settings = createModel(() => new AccountSettings(props.session))
+  const [error, setError] = createSignal<string | undefined>(undefined)
   const change = (handle: ActionHandle) => {
     setError(undefined)
     void handle.outcome.then((outcome) => {
@@ -116,42 +117,42 @@ export function PrivacyControls(props: { session: AccountSession }) {
     })
   }
   return (
-    <div {...stylex.props(styles.group)}>
+    <div {...stylex.attrs(styles.group)}>
       <PrivacyToggle
         title="Appear in Global Search"
         description="Allow other people to find you by username in global search."
-        checked={discoverable}
+        checked={settings.appearInGlobalSearch.get()}
         onChange={(on) => change(settings.setAppearInGlobalSearch(on))}
       />
       <PrivacyToggle
         title="Transcribe Voice Messages"
         description="Voice messages you send are transcribed by an AI service so people can read them. Turn this off to keep your recordings from being sent for transcription."
-        checked={transcribes}
+        checked={settings.transcribeVoiceMessages.get()}
         onChange={(on) => change(settings.setTranscribeVoiceMessages(on))}
       />
-      {error ? (
-        <p role="alert" {...stylex.props(styles.error)}>
-          {error}
+      <Show when={error()}>
+        <p role="alert" {...stylex.attrs(styles.error)}>
+          {error()}
         </p>
-      ) : null}
+      </Show>
     </div>
   )
 }
 
 function PrivacyToggle(props: { title: string; description: string; checked: boolean; onChange: (on: boolean) => void }) {
-  const id = useId()
+  const id = createUniqueId()
   return (
-    <label {...stylex.props(styles.option)}>
+    <label {...stylex.attrs(styles.option)}>
       <input
         type="checkbox"
         checked={props.checked}
         aria-describedby={`${id}-description`}
         onChange={(event) => props.onChange(event.currentTarget.checked)}
-        {...stylex.props(styles.radio)}
+        {...stylex.attrs(styles.radio)}
       />
-      <span {...stylex.props(styles.text)}>
-        <span {...stylex.props(styles.title)}>{props.title}</span>
-        <span id={`${id}-description`} {...stylex.props(styles.description)}>
+      <span {...stylex.attrs(styles.text)}>
+        <span {...stylex.attrs(styles.title)}>{props.title}</span>
+        <span id={`${id}-description`} {...stylex.attrs(styles.description)}>
           {props.description}
         </span>
       </span>

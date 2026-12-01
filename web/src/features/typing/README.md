@@ -31,7 +31,7 @@ Rule 15's order: the connection state first, then typing and other activity (thi
 
 ```ts
 const activity = createComposeActivityIndex({ client: session.client }) // one per session
-// each row: useSignal(activity.forChat(chatId)) → { typing: boolean, status?: ComposeStatus } (short wording)
+// each row: activity.forChat(chatId).get() in its JSX → { typing: boolean, status?: ComposeStatus } (short wording)
 ```
 
 One `composeActions()` subscription for every chat; each row reads its own cached computed, which keeps its identity until that chat's line changes, so typing in one chat renders one row.

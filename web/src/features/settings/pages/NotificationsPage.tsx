@@ -1,9 +1,9 @@
 /** Notifications: the browser permission in plain words, a way to turn it on, sounds and the badge. */
 
 import { userGesture, type Platform } from "@inline/platform"
-import { useSignal } from "@inline/reactive/react"
-import { Button } from "@inline/ui/react"
-import type { ReactNode } from "react"
+import { Button } from "@inline/ui/solid"
+import type { JSX } from "@solidjs/web"
+import { Show } from "solid-js"
 import type { PermissionPrompt } from "../../notifications"
 import { permissionCopy } from "../format"
 import type { PreferencesStore } from "../preferences"
@@ -16,39 +16,40 @@ export function NotificationsPage(props: {
   platform: Platform
   prompt: PermissionPrompt
   /** Which messages notify, for the whole account (needs a session). */
-  accountMode?: ReactNode
+  accountMode?: JSX.Element | undefined
 }) {
-  const { preferences, prompt } = props
-  const permission = useSignal(prompt.permission)
-  const copy = permissionCopy(permission, props.platform.info.kind)
+  const permission = () => props.prompt.permission.get()
+  const copy = () => permissionCopy(permission(), props.platform.info.kind)
   return (
     <>
       <Section title="Notifications">
         <Row
           model={props.model}
           item="notificationPermission"
-          description={copy.detail}
-          control={({ titleId }) => (
+          description={copy().detail}
+          control={(ids) => (
             <>
-              <Note tone={permission === "denied" ? "warning" : "strong"} live>
-                {copy.status}
+              <Note tone={permission() === "denied" ? "warning" : "strong"} live>
+                {copy().status}
               </Note>
-              {copy.canAsk ? (
+              <Show when={copy().canAsk}>
                 <Button
                   variant="primary"
-                  aria-describedby={titleId}
+                  aria-describedby={ids.titleId}
                   // A real click or key press: browsers refuse prompts without one.
-                  onClick={(event) => void prompt.requestPermission(userGesture(event.nativeEvent))}
+                  onClick={(event) => void props.prompt.requestPermission(userGesture(event))}
                 >
                   Turn On Notifications
                 </Button>
-              ) : null}
+              </Show>
             </>
           )}
         />
       </Section>
 
-      {props.accountMode ? <Section title="Messages">{props.accountMode}</Section> : null}
+      <Show when={props.accountMode}>
+        <Section title="Messages">{props.accountMode}</Section>
+      </Show>
 
       <Section title="Sound">
         <Row
@@ -57,8 +58,8 @@ export function NotificationsPage(props: {
           description="Play the system sound with each notification."
           control={(ids) => (
             <SettingSwitch
-              value={preferences.notificationSounds}
-              onChange={(on) => preferences.setNotificationSounds(on)}
+              value={props.preferences.notificationSounds}
+              onChange={(on) => props.preferences.setNotificationSounds(on)}
               ids={ids}
             />
           )}
@@ -71,7 +72,7 @@ export function NotificationsPage(props: {
           item="appBadge"
           description="Show the number of important unread chats in the tab title and icon, and on the app icon when Inline is installed."
           control={(ids) => (
-            <SettingSwitch value={preferences.appBadge} onChange={(on) => preferences.setAppBadge(on)} ids={ids} />
+            <SettingSwitch value={props.preferences.appBadge} onChange={(on) => props.preferences.setAppBadge(on)} ids={ids} />
           )}
         />
       </Section>

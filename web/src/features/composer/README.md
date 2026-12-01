@@ -9,7 +9,8 @@ The caller creates the model, because the chat pane drives it as well as the vie
 ```tsx
 import { ComposerView, createComposerModel } from "~/features/composer"
 
-const model = useModel(
+// Keyed on the chat (`<Show when={chatId()} keyed>`), so a new chat builds a new model.
+const model = createModel(
   () =>
     createComposerModel({
       initial: draftRow, // { text, entities, revision }, restored synchronously
@@ -22,7 +23,6 @@ const model = useModel(
       onEditLast: () => { model.composer.startEdit({ messageId }, { text, entities }); return true },
       onEscapeEmpty: () => timeline.focus(),
     }),
-  [chatId],
 )
 
 <ComposerView model={model} placeholder="Message Ada" />
@@ -54,7 +54,7 @@ const model = useModel(
 
 ## Behavior
 
-- **Surface.** One `div` handed to `attachComposer` through the model's `surface` part (`useElement`); React renders no children into it. Lines and atoms get StyleX class names through `ComposerClassNames`. It grows with its content from 34 px to 300 px and then scrolls; growth is plain CSS (min and max block size), with no measurement in the view.
+- **Surface.** One `div` handed to `attachComposer` through the model's `surface` part (`ref={attach(surface)}`); the view renders no children into it. Lines and atoms get StyleX class names through `ComposerClassNames`. It grows with its content from 34 px to 300 px and then scrolls; growth is plain CSS (min and max block size), with no measurement in the view.
 - **Placeholder.** An absolutely positioned sibling with `pointer-events: none` and `aria-hidden`, shown while the model is empty and no IME composition is running (a composition does not reach the model until it ends). The editor carries `aria-placeholder`.
 - **Send button.** Always rendered at a fixed size, so nothing shifts. `aria-disabled` (not `disabled`, which would drop keyboard focus mid-send) when nothing can be sent; a turning arc and `aria-busy` while the intent is being accepted; "Save" while editing. Pointer presses keep focus in the editor. `aria-keyshortcuts` follows the send key.
 - **Banners.** "Reply to {name}" or "Edit Message" (the Mac app's words) with a one-line preview and a dismiss button; dismissing an edit restores the stashed draft. Escape clears them first (the controller's rule).

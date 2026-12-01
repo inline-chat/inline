@@ -5,16 +5,15 @@
  * elements rendered here. This file only renders. See README.md.
  *
  * - The list reads keys; each row reads its own item, so a change to one
- *   row's content renders that row only, and appending or prepending renders
- *   only the new rows (rows are `memo`, which the React Compiler alone does
- *   not give list rows).
+ *   row's content updates that row in place (no component runs), and
+ *   appending or prepending creates only the new rows.
  * - Nothing here writes the scroll offset or measures layout.
  */
 
-import { useElement, useSignal } from "@inline/reactive/react"
-import { countRender } from "@inline/reactive/react/testing"
+import { attach } from "@inline/reactive/solid"
+import { countRender } from "@inline/reactive/solid/testing"
 import type { ItemKey, TimelineItem } from "@inline/timeline"
-import { Badge, ChevronDownIcon, IconButton, Progress } from "@inline/ui/react"
+import { Badge, ChevronDownIcon, IconButton, Progress, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
@@ -22,40 +21,50 @@ import { radius } from "@inline/ui/tokens/radius.stylex"
 import { shadow } from "@inline/ui/tokens/shadow.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { memo, type MouseEvent, type ReactNode } from "react"
+import { children, For, Match, Show, Switch, type Accessor } from "solid-js"
 import { formatLatestCount, latestButtonLabel } from "./format"
 import type { TimelineSurface } from "./surface"
 
-export type RenderTimelineItem = (item: TimelineItem) => ReactNode
+/**
+ * Renders one row, once, when the row is created. `item` is the row's
+ * current item: read it inside JSX (or pass `item()` down as a prop there),
+ * so a new item for the same key (an edit, a reaction, a group edge) updates
+ * the row in place. An item's kind never changes for its key.
+ */
+export type RenderTimelineItem = (item: Accessor<TimelineItem>) => JSX.Element
 
 export type TimelineViewProps = {
   surface: TimelineSurface
   /**
-   * Renders one item (message, day separator, unread line). Must be a stable
-   * function (module level, or memoized by its owner): every row is
-   * re-rendered when it changes. A message row should read its own data by ID
-   * and must have no vertical margins (spacing goes inside the row).
+   * Renders one item (message, day separator, unread line). Keep its
+   * identity (module level, or one per chat): a new function creates every
+   * row's content again. A message row should read its own data by ID and must have no
+   * vertical margins (spacing goes inside the row).
    */
   renderItem: RenderTimelineItem
   /** Accessible name of the list. */
   label?: string
   /** Shown when the chat has no messages. */
-  empty?: ReactNode
+  empty?: JSX.Element
   /** Floating buttons stacked above jump-to-latest (the chat's unread mentions and reactions). */
-  floating?: ReactNode
+  floating?: JSX.Element
   style?: stylex.StyleXStyles
 }
 
 export function TimelineView(props: TimelineViewProps) {
   countRender("timeline:view")
-  const rootRef = useElement(props.surface.root)
+  // Resolved once: reading `props.floating` again would create its elements again.
+  const floating = children(() => props.floating)
   return (
-    <div ref={rootRef} {...stylex.props(styles.root, props.style)}>
+    <div ref={attach(props.surface.root)} {...stylex.attrs(styles.root, props.style)}>
       <TimelineScroller surface={props.surface} renderItem={props.renderItem} label={props.label ?? "Messages"} />
       <TimelineStatus surface={props.surface} empty={props.empty} />
       <LatestButton surface={props.surface} />
-      {props.floating ? <div {...stylex.props(styles.floating)}>{props.floating}</div> : null}
+      <Show when={floating()}>
+        <div {...stylex.attrs(styles.floating)}>{floating()}</div>
+      </Show>
     </div>
   )
 }
@@ -65,22 +74,21 @@ export function TimelineView(props: TimelineViewProps) {
 
 function TimelineScroller(props: { surface: TimelineSurface; renderItem: RenderTimelineItem; label: string }) {
   countRender("timeline:scroller")
-  const hidden = useSignal(props.surface.controller.hidden)
-  const ref = useElement(props.surface.container)
+  const hidden = () => props.surface.controller.hidden.get()
   return (
     <div
-      ref={ref}
+      ref={attach(props.surface.container)}
       // Focusable, so the browser's own keyboard scrolling (Page Up/Down, Home/End, arrows, Space)
       // applies to it and its keydown reaches the DOM host, which reports it to the controller as user input.
-      tabIndex={0}
+      tabindex={0}
       role="region"
       aria-label={props.label}
-      aria-busy={hidden || undefined}
+      aria-busy={hidden() ? "true" : undefined}
       data-timeline-scroller=""
-      {...stylex.props(styles.scroller, hidden ? styles.hidden : styles.revealed)}
+      {...sx(styles.scroller, hidden() ? styles.hidden : styles.revealed)}
     >
       {/* data-timeline-content is CONTENT_ATTRIBUTE: the DOM host's rows are this element's keyed children. */}
-      <div data-timeline-content="" {...stylex.props(styles.content)}>
+      <div data-timeline-content="" {...stylex.attrs(styles.content)}>
         <OlderEdge surface={props.surface} />
         <TimelineRows surface={props.surface} renderItem={props.renderItem} />
         <NewerEdge surface={props.surface} />
@@ -89,47 +97,52 @@ function TimelineScroller(props: { surface: TimelineSurface; renderItem: RenderT
   )
 }
 
-const TimelineRows = memo(function TimelineRows(props: { surface: TimelineSurface; renderItem: RenderTimelineItem }) {
+function TimelineRows(props: { surface: TimelineSurface; renderItem: RenderTimelineItem }) {
   countRender("timeline:list")
-  const keys = useSignal(props.surface.keys)
-  return keys.map((key) => <TimelineRow key={key} surface={props.surface} itemKey={key} renderItem={props.renderItem} />)
-})
+  return <For each={props.surface.keys.get()}>{(key) => <TimelineRow surface={props.surface} itemKey={key} renderItem={props.renderItem} />}</For>
+}
 
-const TimelineRow = memo(function TimelineRow(props: {
-  surface: TimelineSurface
-  itemKey: ItemKey
-  renderItem: RenderTimelineItem
-}) {
+function TimelineRow(props: { surface: TimelineSurface; itemKey: ItemKey; renderItem: RenderTimelineItem }) {
   countRender("timeline:row")
-  const item = useSignal(props.surface.item(props.itemKey))
-  const flash = useSignal(props.surface.flash(props.itemKey))
+  const item = () => props.surface.item(props.itemKey).get()
+  const flash = () => props.surface.flash(props.itemKey).get()
   return (
-    <div data-timeline-key={props.itemKey} {...stylex.props(styles.row)}>
+    <div data-timeline-key={props.itemKey} {...stylex.attrs(styles.row)}>
       {/* Keyed by the flash number, so each flash restarts the animation. Behind the content, outside layout. */}
-      {flash > 0 ? <span key={flash} aria-hidden="true" data-timeline-flash="" {...stylex.props(styles.flash)} /> : null}
-      {item ? props.renderItem(item) : null}
+      <Show when={flash() || undefined} keyed>
+        {(_flash) => <span aria-hidden="true" data-timeline-flash="" {...stylex.attrs(styles.flash)} />}
+      </Show>
+      {/* Keyed by the function: a new `renderItem` creates the row's content again (the row's element stays). */}
+      <Show when={props.renderItem} keyed>
+        {(renderItem) => <Show when={item()}>{(current) => renderItem(current)}</Show>}
+      </Show>
     </div>
   )
-})
+}
 
 /** Fixed-height reserve above the first row; its height never changes (see chrome.ts). */
 function OlderEdge(props: { surface: TimelineSurface }) {
-  const state = useSignal(props.surface.olderEdge)
+  const loading = () => props.surface.olderEdge.get() === "loading"
   return (
-    <div aria-hidden={state !== "loading"} {...stylex.props(styles.edge)}>
-      {state === "loading" ? <Progress variant="spinner" label="Loading older messages" /> : null}
+    <div aria-hidden={loading() ? "false" : "true"} {...stylex.attrs(styles.edge)}>
+      <Show when={loading()}>
+        <Progress variant="spinner" label="Loading older messages" />
+      </Show>
     </div>
   )
 }
 
 /** Fixed-height placeholder below the last row while the rendered rows stop short of the live end. */
 function NewerEdge(props: { surface: TimelineSurface }) {
-  const state = useSignal(props.surface.newerEdge)
-  if (state === "none") return null
+  const state = () => props.surface.newerEdge.get()
   return (
-    <div aria-hidden={state !== "loading"} {...stylex.props(styles.edge)}>
-      {state === "loading" ? <Progress variant="spinner" label="Loading newer messages" /> : null}
-    </div>
+    <Show when={state() !== "none"}>
+      <div aria-hidden={state() === "loading" ? "false" : "true"} {...stylex.attrs(styles.edge)}>
+        <Show when={state() === "loading"}>
+          <Progress variant="spinner" label="Loading newer messages" />
+        </Show>
+      </div>
+    </Show>
   )
 }
 
@@ -137,21 +150,18 @@ function NewerEdge(props: { surface: TimelineSurface }) {
 // Chrome
 
 /** The spinner over a hidden list (after the controller's delay), or the empty state. Overlays: no layout. */
-function TimelineStatus(props: { surface: TimelineSurface; empty: ReactNode }) {
-  const spinner = useSignal(props.surface.controller.spinner)
-  const empty = useSignal(props.surface.empty)
-  if (spinner) {
-    return (
-      <div {...stylex.props(styles.overlay)}>
-        <Progress variant="spinner" label="Loading messages" />
-      </div>
-    )
-  }
-  if (!empty) return null
+function TimelineStatus(props: { surface: TimelineSurface; empty: JSX.Element | undefined }) {
   return (
-    <div {...stylex.props(styles.overlay)}>
-      {props.empty ?? <p {...stylex.props(styles.emptyText)}>No messages yet</p>}
-    </div>
+    <Switch>
+      <Match when={props.surface.controller.spinner.get()}>
+        <div {...stylex.attrs(styles.overlay)}>
+          <Progress variant="spinner" label="Loading messages" />
+        </div>
+      </Match>
+      <Match when={props.surface.empty.get()}>
+        <div {...stylex.attrs(styles.overlay)}>{props.empty ?? <p {...stylex.attrs(styles.emptyText)}>No messages yet</p>}</div>
+      </Match>
+    </Switch>
   )
 }
 
@@ -164,24 +174,23 @@ const keepFocus = (event: MouseEvent) => event.preventDefault()
  * absolutely positioned, so showing it shifts nothing.
  */
 function LatestButton(props: { surface: TimelineSurface }) {
-  const state = useSignal(props.surface.controller.latestButton)
-  const { visible, count } = state
+  const state = () => props.surface.controller.latestButton.get()
   return (
-    <div inert={!visible} {...stylex.props(styles.latest, visible ? styles.latestShown : styles.latestHidden)}>
+    <div inert={!state().visible} {...sx(styles.latest, state().visible ? styles.latestShown : styles.latestHidden)}>
       <IconButton
-        label={latestButtonLabel(count)}
+        label={latestButtonLabel(state().count)}
         icon={<ChevronDownIcon size={15} />}
         size="large"
-        tabIndex={-1}
+        tabindex={-1}
         onMouseDown={keepFocus}
         onClick={() => props.surface.controller.jumpToLatest()}
         style={styles.latestButton}
       />
-      {count > 0 ? (
-        <span aria-hidden="true" {...stylex.props(styles.latestBadge)}>
-          <Badge tone="accent">{formatLatestCount(count)}</Badge>
+      <Show when={state().count > 0}>
+        <span aria-hidden="true" {...stylex.attrs(styles.latestBadge)}>
+          <Badge tone="accent">{formatLatestCount(state().count)}</Badge>
         </span>
-      ) : null}
+      </Show>
     </div>
   )
 }

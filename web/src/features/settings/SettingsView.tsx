@@ -7,14 +7,15 @@
  * control applies at once; there is no Save. See README.md.
  */
 
-import { useElement, useModel, useSignal } from "@inline/reactive/react"
-import { Button, Listbox, TextField } from "@inline/ui/react"
+import { attach, createDerivedModel } from "@inline/reactive/solid"
+import { Button, Listbox, sx, TextField } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import type { SettingsPage } from "@inline/view"
 import * as stylex from "@stylexjs/stylex"
-import { useId } from "react"
+import { createMemo, createUniqueId, For, Match, Show, Switch, untrack } from "solid-js"
 import type { PermissionPrompt } from "../notifications"
 import { createPermissionPrompt } from "../notifications/permission"
 import { pageSpec, resolvePage, type SettingsPageId } from "./catalog"
@@ -32,91 +33,105 @@ import { SettingsModel } from "./settings-model"
 import type { SettingsViewProps } from "./types"
 
 export function SettingsView(props: SettingsViewProps) {
-  const hasAccount = props.account !== undefined
-  const model = useModel(
+  // Rebuilt when the account comes or goes or `onNavigate` changes (memos, so
+  // a new account object or an equal value rebuilds nothing). The page only
+  // seeds it: later pages reach it through `model.destination(page)`.
+  const hasAccount = createMemo(() => props.account !== undefined)
+  const onNavigate = createMemo(() => props.onNavigate)
+  const model = createDerivedModel(
     () =>
       new SettingsModel({
-        page: props.page,
-        hasAccount,
-        onNavigate: props.onNavigate,
-        platform: props.platform.info.shortcutModifier === "meta" ? "mac" : "other",
-        ...(props.clock ? { clock: props.clock } : {}),
+        page: untrack(() => props.page),
+        hasAccount: hasAccount(),
+        onNavigate: onNavigate(),
+        platform: untrack(() => props.platform.info.shortcutModifier) === "meta" ? "mac" : "other",
+        ...untrack(() => (props.clock ? { clock: props.clock } : {})),
       }),
-    [hasAccount, props.onNavigate],
   )
-  const prompt = useModel(
+  const prompt = createDerivedModel(
     () => props.notificationPrompt ?? createPermissionPrompt({ notifications: props.platform.notifications }),
-    [props.notificationPrompt, props.platform],
   )
+  // A new model is a new view: rows and parts attach to the model they were made with.
+  return (
+    <Show when={model()} keyed>
+      {(model) => <SettingsLayout model={model} view={props} prompt={prompt()} />}
+    </Show>
+  )
+}
+
+function SettingsLayout(props: { model: SettingsModel; view: SettingsViewProps; prompt: PermissionPrompt }) {
   // Rendered from the prop, so the first frame after Back is already the right page.
-  const resolved = resolvePage(props.page, model.pages)
-  const title = resolved.kind === "page" ? pageSpec(resolved.id).title : resolved.title
-  const narrowView = useSignal(model.narrowView)
-  const searching = useSignal(model.searching)
-  const titleId = useId()
-  const rootRef = useElement(model.destination(props.page))
-  const searchRef = useElement(model.searchField)
-  const listFrameRef = useElement(model.pageListFrame)
+  const resolved = () => resolvePage(props.view.page, props.model.pages)
+  const title = () => {
+    const page = resolved()
+    return page.kind === "page" ? pageSpec(page.id).title : page.title
+  }
+  const titleId = createUniqueId()
 
   return (
-    <div ref={rootRef} data-settings-view="" {...stylex.props(styles.root)}>
-      <div {...stylex.props(styles.layout)}>
-        <nav aria-label="Settings" {...stylex.props(styles.nav, narrowView === "page" && styles.hideWhenNarrow)}>
+    <div data-settings-view="" {...stylex.attrs(styles.root)}>
+      <div {...stylex.attrs(styles.layout)}>
+        <nav aria-label="Settings" {...sx(styles.nav, props.model.narrowView.get() === "page" && styles.hideWhenNarrow)}>
           <TextField
-            ref={searchRef}
+            ref={attach(props.model.searchField)}
             label="Search settings"
             hideLabel
             type="search"
             placeholder="Search"
-            autoComplete="off"
-            spellCheck={false}
-            onInput={(event) => model.setQuery(event.currentTarget.value)}
+            autocomplete="off"
+            spellcheck="false"
+            onInput={(event) => props.model.setQuery(event.currentTarget.value)}
           />
-          {searching ? (
-            <SearchResults model={model} />
-          ) : (
-            <div ref={listFrameRef} {...stylex.props(styles.listFrame)}>
+          <Show
+            when={!props.model.searching.get()}
+            fallback={<SearchResults model={props.model} />}
+          >
+            <div ref={attach(props.model.pageListFrame)} {...stylex.attrs(styles.listFrame)}>
               <Listbox
-                controller={model.pageList}
+                controller={props.model.pageList}
                 style={styles.list}
                 renderOption={(option) => (
-                  <span {...stylex.props(styles.option)}>
+                  <span {...stylex.attrs(styles.option)}>
                     <PageIcon icon={pageSpec(option.id as SettingsPageId).icon} />
-                    <span {...stylex.props(styles.optionLabel)}>{option.label}</span>
+                    <span {...stylex.attrs(styles.optionLabel)}>{option.label}</span>
                   </span>
                 )}
               />
             </div>
-          )}
+          </Show>
         </nav>
 
-        <section aria-labelledby={titleId} {...stylex.props(styles.content, narrowView === "list" && styles.hideWhenNarrow)}>
-          <header {...stylex.props(styles.header)}>
+        <section aria-labelledby={titleId} {...sx(styles.content, props.model.narrowView.get() === "list" && styles.hideWhenNarrow)}>
+          <header {...stylex.attrs(styles.header)}>
             <Button
               variant="plain"
               size="small"
               icon={
-                <span {...stylex.props(styles.backIcon)}>
+                <span {...stylex.attrs(styles.backIcon)}>
                   <BackIcon />
                 </span>
               }
               style={styles.back}
-              onClick={() => model.showList()}
+              onClick={() => props.model.showList()}
             >
               Settings
             </Button>
-            <h1 id={titleId} {...stylex.props(styles.title)}>
-              {title}
+            <h1 id={titleId} {...stylex.attrs(styles.title)}>
+              {title()}
             </h1>
           </header>
-          <div {...stylex.props(styles.scroll)}>
-            <div {...stylex.props(styles.body)}>
-              {resolved.kind === "page" ? (
-                <PageContent model={model} page={resolved.id} view={props} prompt={prompt} />
-              ) : (
-                <UnavailablePage title={resolved.title} />
+          <div {...stylex.attrs(styles.scroll)}>
+            {/*
+              One body per destination page: its part syncs the page list with
+              the page once the body is in the document, never during render.
+            */}
+            <For each={[props.view.page]}>
+              {(page) => (
+                <div ref={attach(props.model.destination(page))} {...stylex.attrs(styles.body)}>
+                  <PageBody model={props.model} page={page} view={props.view} prompt={props.prompt} />
+                </div>
               )}
-            </div>
+            </For>
           </div>
         </section>
       </div>
@@ -124,59 +139,70 @@ export function SettingsView(props: SettingsViewProps) {
   )
 }
 
-function PageContent(props: { model: SettingsModel; page: SettingsPageId; view: SettingsViewProps; prompt: PermissionPrompt }) {
-  const { model, view } = props
-  switch (props.page) {
-    case "account":
-      return view.account ? <AccountPage model={model} account={view.account} pendingCount={view.pendingCount ?? 0} /> : null
-    case "general":
-      return <GeneralPage model={model} preferences={view.preferences} platform={view.platform} />
-    case "appearance":
-      return <AppearancePage model={model} appearance={view.appearance} />
-    case "notifications":
-      return (
-        <NotificationsPage
-          model={model}
-          preferences={view.preferences}
-          platform={view.platform}
-          prompt={props.prompt}
-          {...(view.account?.notificationMode ? { accountMode: view.account.notificationMode } : {})}
-        />
-      )
-    case "data":
-      return <DataPage model={model} platform={view.platform} {...(view.onClearCachedMedia ? { onClearCachedMedia: view.onClearCachedMedia } : {})} />
-    case "hotkeys":
-      return <ShortcutsPage model={model} shortcuts={view.shortcuts} />
-    case "updates":
-      return <AboutPage model={model} platform={view.platform} buildId={view.buildId} />
+function PageBody(props: { model: SettingsModel; page: SettingsPage | undefined; view: SettingsViewProps; prompt: PermissionPrompt }) {
+  const resolved = () => resolvePage(props.page, props.model.pages)
+  const pageId = () => {
+    const page = resolved()
+    return page.kind === "page" ? page.id : undefined
   }
+  const unavailableTitle = () => {
+    const page = resolved()
+    return page.kind === "unavailable" ? page.title : undefined
+  }
+  return (
+    <Switch fallback={<Show when={unavailableTitle()}>{(title) => <UnavailablePage title={title()} />}</Show>}>
+      <Match when={pageId() === "account" && props.view.account}>
+        {(account) => <AccountPage model={props.model} account={account()} pendingCount={props.view.pendingCount ?? 0} />}
+      </Match>
+      <Match when={pageId() === "general"}>
+        <GeneralPage model={props.model} preferences={props.view.preferences} platform={props.view.platform} />
+      </Match>
+      <Match when={pageId() === "appearance"}>
+        <AppearancePage model={props.model} appearance={props.view.appearance} />
+      </Match>
+      <Match when={pageId() === "notifications"}>
+        <NotificationsPage
+          model={props.model}
+          preferences={props.view.preferences}
+          platform={props.view.platform}
+          prompt={props.prompt}
+          accountMode={props.view.account?.notificationMode}
+        />
+      </Match>
+      <Match when={pageId() === "data"}>
+        <DataPage model={props.model} platform={props.view.platform} onClearCachedMedia={props.view.onClearCachedMedia} />
+      </Match>
+      <Match when={pageId() === "hotkeys"}>
+        <ShortcutsPage model={props.model} shortcuts={props.view.shortcuts} />
+      </Match>
+      <Match when={pageId() === "updates"}>
+        <AboutPage model={props.model} platform={props.view.platform} buildId={props.view.buildId} />
+      </Match>
+    </Switch>
+  )
 }
 
 function SearchResults(props: { model: SettingsModel }) {
-  const results = useSignal(props.model.results)
-  const ref = useElement(props.model.resultList.passiveRoot)
+  const results = () => props.model.results.get()
   return (
-    <div {...stylex.props(styles.listFrame)}>
-      <div ref={ref} {...stylex.props(styles.results)}>
-        {results.map((result) => (
-          <ResultRow key={result.id} model={props.model} result={result} />
-        ))}
+    <div {...stylex.attrs(styles.listFrame)}>
+      <div ref={attach(props.model.resultList.passiveRoot)} {...stylex.attrs(styles.results)}>
+        <For each={results()}>{(result) => <ResultRow model={props.model} result={result} />}</For>
       </div>
-      <p role="status" {...stylex.props(results.length === 0 ? styles.empty : styles.visuallyHidden)}>
-        {results.length === 0 ? "No settings match." : results.length === 1 ? "1 setting" : `${results.length} settings`}
+      <p role="status" {...sx(results().length === 0 ? styles.empty : styles.visuallyHidden)}>
+        {results().length === 0 ? "No settings match." : results().length === 1 ? "1 setting" : `${results().length} settings`}
       </p>
     </div>
   )
 }
 
 function ResultRow(props: { model: SettingsModel; result: SettingsSearchEntry }) {
-  const { resultList } = props.model
-  const ref = useElement(resultList.option(props.result.id))
-  const active = useSignal(resultList.isActive(props.result.id))
+  // Rows are keyed by entry (the search index's own objects), so the ID is fixed for the row's life.
+  const active = () => props.model.resultList.isActive(props.result.id).get()
   return (
-    <div ref={ref} {...stylex.props(styles.result, active && styles.resultActive)}>
-      <span {...stylex.props(styles.resultTitle)}>{props.result.title}</span>
-      <span {...stylex.props(styles.resultContext, active && styles.resultContextActive)}>
+    <div ref={attach(props.model.resultList.option(props.result.id))} {...sx(styles.result, active() && styles.resultActive)}>
+      <span {...stylex.attrs(styles.resultTitle)}>{props.result.title}</span>
+      <span {...sx(styles.resultContext, active() && styles.resultContextActive)}>
         {props.result.pageTitle} · {props.result.section}
       </span>
     </div>

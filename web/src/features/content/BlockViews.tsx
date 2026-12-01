@@ -1,9 +1,10 @@
 /**
  * Rich blocks: one small component per kind in the block tree
  * (`@inline/chat-ui` `buildBlockTree`), after the Mac's `RichContent/` views.
- * Every block is memoized by identity with keys from the model, so a
- * streaming update (`updateBlockTree`) re-renders the one block that changed.
- * Text ranges render through `MessageText`; code, math and diffs are literal.
+ * Blocks are listed by their model keys and each view reads its node, so a
+ * streaming update (`updateBlockTree`) updates the one block whose node
+ * changed. Text ranges render through `MessageText`; code, math and diffs are
+ * literal.
  */
 
 import * as stylex from "@stylexjs/stylex"
@@ -16,19 +17,21 @@ import type {
   ListBlock,
   MeterBlock,
   RichBlock,
+  RichBlockKind,
   StepsBlock,
   TableBlock,
   WidgetBlock,
 } from "@inline/chat-ui"
 import type { BlockStatus } from "@inline/core-protocol"
-import { useModel, useSignal } from "@inline/reactive/react"
-import { IconButton } from "@inline/ui/react"
+import { createDerivedModel, createModel } from "@inline/reactive/solid"
+import { IconButton, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { memo, type ReactNode } from "react"
+import { Dynamic } from "@solidjs/web"
+import { createMemo, For, Match, Show, Switch } from "solid-js"
 import { AgentCard } from "./AgentCards"
 import { FormView } from "./FormView"
 import { CheckIcon, ChevronIcon, CircleIcon, ClockIcon, CopyIcon, StopIcon, WarningIcon } from "./icons"
@@ -37,96 +40,96 @@ import { contentText, RichTextView } from "./RichText"
 import type { RowContent } from "./row-content"
 import { ElapsedTimer, TransientFlag } from "./timers"
 
-/** A list of blocks, each memoized. */
+/** A list of blocks, by key. */
 export function RichBlocks(props: { blocks: readonly RichBlock[]; ctx: RowContent }) {
   return (
-    <>
-      {props.blocks.map((block) => (
-        <BlockView key={block.key} block={block} ctx={props.ctx} />
-      ))}
-    </>
+    <For each={props.blocks} keyed={(block) => block.key}>
+      {(block) => <BlockView block={block()} ctx={props.ctx} />}
+    </For>
   )
 }
 
-/** One block. Renders again only when its node or the row context changes identity. */
-export const BlockView = memo(function BlockView(props: { block: RichBlock; ctx: RowContent }): ReactNode {
-  const { block, ctx } = props
-  ctx.env.debug?.onBlockRender?.(ctx.rowId, block.key)
+/** One block. Its view stays while its key does; a new node for the key updates what changed in it. */
+export function BlockView(props: { block: RichBlock; ctx: RowContent }) {
+  // Once per node: the debug hook counts the nodes this view was given.
+  const block = createMemo(() => {
+    const block = props.block
+    props.ctx.env.debug?.onBlockRender?.(props.ctx.rowId, block.key)
+    return block
+  })
   return (
-    <div data-block={block.kind} data-block-key={block.key} {...stylex.props(styles.block)}>
-      <BlockBody block={block} ctx={ctx} />
+    <div data-block={block().kind} data-block-key={block().key} {...stylex.attrs(styles.block)}>
+      <BlockBody block={block()} ctx={props.ctx} />
     </div>
   )
-})
+}
 
-function BlockBody(props: { block: RichBlock; ctx: RowContent }): ReactNode {
-  const { block, ctx } = props
-  switch (block.kind) {
-    case "paragraph":
-    case "fallback":
-      return <RichTextView text={block.text} ctx={ctx} />
-    case "heading":
-      return (
-        <div role="heading" aria-level={block.level} {...stylex.props(styles.heading, headingSizes[`h${block.level}`])}>
-          <RichTextView text={block.text} ctx={ctx} />
-        </div>
-      )
-    case "footer":
-      return (
-        <div {...stylex.props(contentText.caption, secondaryTone(ctx))}>
-          <RichTextView text={block.text} ctx={ctx} />
-        </div>
-      )
-    case "math":
-      return (
-        <code dir="ltr" {...stylex.props(styles.math)}>
-          {block.source}
-        </code>
-      )
-    case "code":
-      return <CodeView block={block} ctx={ctx} />
-    case "separator":
-      return <hr {...stylex.props(styles.separator)} />
-    case "list":
-      return <ListView block={block} ctx={ctx} />
-    case "image":
-      return <BlockImage image={block.image} ctx={ctx} />
-    case "album":
-      return <Album images={block.images} layout={block.layout} ctx={ctx} />
-    case "disclosure":
-      return <DisclosureView block={block} ctx={ctx} />
-    case "quote":
-      return (
-        <blockquote dir={block.dir ?? "auto"} {...stylex.props(styles.quote, ctx.tone === "outgoing" && styles.quoteOutgoing)}>
-          <RichBlocks blocks={block.children} ctx={ctx} />
-        </blockquote>
-      )
-    case "table":
-      return <TableView block={block} ctx={ctx} />
-    case "diff":
-      return <DiffView block={block} ctx={ctx} />
-    case "fields":
-      return <FieldsView block={block} ctx={ctx} />
-    case "steps":
-      return <StepsView block={block} ctx={ctx} />
-    case "callout":
-      return <CalloutView block={block} ctx={ctx} />
-    case "meter":
-      return <MeterView block={block} ctx={ctx} />
-    case "form":
-      return <FormView block={block} ctx={ctx} />
-    case "widget":
-      return <WidgetPlaceholder block={block} ctx={ctx} />
-    case "planProposal":
-    case "approval":
-    case "review":
-    case "taskSuggestion":
-    case "nextStep":
-    case "promptSuggestions":
-      return <AgentCard block={block} ctx={ctx} />
-    default:
-      return null
-  }
+type BlockOf<K extends RichBlockKind> = Extract<RichBlock, { kind: K }>
+
+/** The block when it is one of `kinds`, for `<Match>`. */
+const of = <K extends RichBlockKind>(block: RichBlock, ...kinds: K[]): BlockOf<K> | undefined =>
+  (kinds as readonly RichBlockKind[]).includes(block.kind) ? (block as BlockOf<K>) : undefined
+
+function BlockBody(props: { block: RichBlock; ctx: RowContent }) {
+  return (
+    <Switch>
+      <Match when={of(props.block, "paragraph", "fallback")}>{(block) => <RichTextView text={block().text} ctx={props.ctx} />}</Match>
+      <Match when={of(props.block, "heading")}>
+        {(block) => (
+          <div role="heading" aria-level={block().level} {...sx(styles.heading, headingSizes[`h${block().level}`])}>
+            <RichTextView text={block().text} ctx={props.ctx} />
+          </div>
+        )}
+      </Match>
+      <Match when={of(props.block, "footer")}>
+        {(block) => (
+          <div {...sx(contentText.caption, secondaryTone(props.ctx))}>
+            <RichTextView text={block().text} ctx={props.ctx} />
+          </div>
+        )}
+      </Match>
+      <Match when={of(props.block, "math")}>
+        {(block) => (
+          <code dir="ltr" {...stylex.attrs(styles.math)}>
+            {block().source}
+          </code>
+        )}
+      </Match>
+      <Match when={of(props.block, "code")}>{(block) => <CodeView block={block()} ctx={props.ctx} />}</Match>
+      <Match when={of(props.block, "separator")}>
+        <hr {...stylex.attrs(styles.separator)} />
+      </Match>
+      <Match when={of(props.block, "list")}>{(block) => <ListView block={block()} ctx={props.ctx} />}</Match>
+      <Match when={of(props.block, "image")}>{(block) => <BlockImage image={block().image} ctx={props.ctx} />}</Match>
+      <Match when={of(props.block, "album")}>
+        {(block) => <Album images={block().images} layout={block().layout} ctx={props.ctx} />}
+      </Match>
+      <Match when={of(props.block, "disclosure")}>{(block) => <DisclosureView block={block()} ctx={props.ctx} />}</Match>
+      <Match when={of(props.block, "quote")}>
+        {(block) => (
+          <blockquote
+            dir={block().dir ?? "auto"}
+            {...stylex.attrs(styles.quote, props.ctx.tone === "outgoing" && styles.quoteOutgoing)}
+          >
+            <RichBlocks blocks={block().children} ctx={props.ctx} />
+          </blockquote>
+        )}
+      </Match>
+      <Match when={of(props.block, "table")}>{(block) => <TableView block={block()} ctx={props.ctx} />}</Match>
+      <Match when={of(props.block, "diff")}>{(block) => <DiffView block={block()} ctx={props.ctx} />}</Match>
+      <Match when={of(props.block, "fields")}>{(block) => <FieldsView block={block()} ctx={props.ctx} />}</Match>
+      <Match when={of(props.block, "steps")}>{(block) => <StepsView block={block()} ctx={props.ctx} />}</Match>
+      <Match when={of(props.block, "callout")}>{(block) => <CalloutView block={block()} ctx={props.ctx} />}</Match>
+      <Match when={of(props.block, "meter")}>{(block) => <MeterView block={block()} ctx={props.ctx} />}</Match>
+      <Match when={of(props.block, "form")}>{(block) => <FormView block={block()} ctx={props.ctx} />}</Match>
+      <Match when={of(props.block, "widget")}>{(block) => <WidgetPlaceholder block={block()} ctx={props.ctx} />}</Match>
+      <Match
+        when={of(props.block, "planProposal", "approval", "review", "taskSuggestion", "nextStep", "promptSuggestions")}
+      >
+        {(block) => <AgentCard block={block()} ctx={props.ctx} />}
+      </Match>
+    </Switch>
+  )
 }
 
 const secondaryTone = (ctx: RowContent) => (ctx.tone === "outgoing" ? contentText.secondaryOutgoing : contentText.secondary)
@@ -135,28 +138,25 @@ const secondaryTone = (ctx: RowContent) => (ctx.tone === "outgoing" ? contentTex
 // Code
 
 function CodeView(props: { block: CodeBlock; ctx: RowContent }) {
-  const { block, ctx } = props
-  const copied = useModel(() => new TransientFlag())
-  const isCopied = useSignal(copied.on)
-  const copy = ctx.env.handlers.onCopyText
+  const copied = createModel(() => new TransientFlag())
   return (
-    <figure {...stylex.props(styles.code, ctx.tone === "outgoing" && styles.codeOutgoing)}>
-      <figcaption {...stylex.props(styles.codeHeader)}>
-        <span {...stylex.props(styles.codeLanguage)}>{block.language ?? "Code"}</span>
-        {copy && (
+    <figure {...stylex.attrs(styles.code, props.ctx.tone === "outgoing" && styles.codeOutgoing)}>
+      <figcaption {...stylex.attrs(styles.codeHeader)}>
+        <span {...stylex.attrs(styles.codeLanguage)}>{props.block.language ?? "Code"}</span>
+        {props.ctx.env.handlers.onCopyText && (
           <IconButton
-            label={isCopied ? "Copied" : "Copy code"}
-            icon={isCopied ? <CheckIcon /> : <CopyIcon />}
+            label={copied.on.get() ? "Copied" : "Copy code"}
+            icon={copied.on.get() ? <CheckIcon /> : <CopyIcon />}
             size="small"
             onClick={() => {
-              copy(block.code)
+              props.ctx.env.handlers.onCopyText?.(props.block.code)
               copied.trigger()
             }}
           />
         )}
       </figcaption>
-      <pre dir="ltr" tabIndex={0} {...stylex.props(styles.codeBody)}>
-        <code>{block.code}</code>
+      <pre dir="ltr" tabindex={0} {...stylex.attrs(styles.codeBody)}>
+        <code>{props.block.code}</code>
       </pre>
     </figure>
   )
@@ -166,78 +166,85 @@ function CodeView(props: { block: CodeBlock; ctx: RowContent }) {
 // Lists
 
 function ListView(props: { block: ListBlock; ctx: RowContent }) {
-  const { block, ctx } = props
-  const Tag = block.ordered ? "ol" : "ul"
   return (
-    <Tag dir={block.dir ?? "auto"} {...stylex.props(styles.list)}>
-      {block.items.map((item) => (
-        <li key={item.key} {...stylex.props(styles.listItem)}>
-          <span
-            aria-hidden={item.marker.kind !== "task" || undefined}
-            role={item.marker.kind === "task" ? "img" : undefined}
-            aria-label={item.marker.kind === "task" ? (item.marker.checked ? "Done" : "Not done") : undefined}
-            {...stylex.props(styles.marker, item.marker.kind === "number" && styles.markerNumber)}
-          >
-            {item.markerText}
-          </span>
-          <div {...stylex.props(styles.listBody)}>
-            <RichBlocks blocks={item.children} ctx={ctx} />
-          </div>
-        </li>
-      ))}
-    </Tag>
+    <Dynamic component={props.block.ordered ? "ol" : "ul"} dir={props.block.dir ?? "auto"} {...stylex.attrs(styles.list)}>
+      <For each={props.block.items} keyed={(item) => item.key}>
+        {(item) => (
+          <li {...stylex.attrs(styles.listItem)}>
+            <span
+              aria-hidden={item().marker.kind !== "task" ? "true" : undefined}
+              role={item().marker.kind === "task" ? "img" : undefined}
+              aria-label={item().marker.kind === "task" ? (taskChecked(item().marker) ? "Done" : "Not done") : undefined}
+              {...sx(styles.marker, item().marker.kind === "number" && styles.markerNumber)}
+            >
+              {item().markerText}
+            </span>
+            <div {...stylex.attrs(styles.listBody)}>
+              <RichBlocks blocks={item().children} ctx={props.ctx} />
+            </div>
+          </li>
+        )}
+      </For>
+    </Dynamic>
   )
 }
+
+const taskChecked = (marker: ListBlock["items"][number]["marker"]): boolean => marker.kind === "task" && marker.checked
 
 // ---------------------------------------------------------------------------
 // Disclosure
 
 function DisclosureView(props: { block: DisclosureBlock; ctx: RowContent }) {
-  const { block, ctx } = props
-  const openMap = useSignal(ctx.disclosures.open)
-  const open = openMap.get(block.key) ?? block.initiallyOpen
+  const open = () => props.ctx.disclosures.open.get().get(props.block.key) ?? props.block.initiallyOpen
   return (
     <details
-      open={open}
-      dir={block.dir ?? "auto"}
+      open={open()}
+      dir={props.block.dir ?? "auto"}
       onToggle={(event) => {
-        // The browser also fires toggle for the initial `open`; only a change is the user's.
-        if (event.currentTarget.open !== open) ctx.disclosures.set(block.key, event.currentTarget.open)
+        // The browser also fires toggle for the `open` we set; only a change is the user's.
+        if (event.currentTarget.open !== open()) props.ctx.disclosures.set(props.block.key, event.currentTarget.open)
       }}
-      {...stylex.props(styles.details, block.style === "progress" && styles.detailsProgress)}
+      {...stylex.attrs(styles.details, props.block.style === "progress" && styles.detailsProgress)}
     >
-      <summary data-activity={block.activity} {...stylex.props(styles.summary, secondaryTone(ctx))}>
-        <span aria-hidden="true" {...stylex.props(styles.chevron, open && styles.chevronOpen)}>
+      <summary data-activity={props.block.activity} {...sx(styles.summary, secondaryTone(props.ctx))}>
+        <span aria-hidden="true" {...sx(styles.chevron, open() && styles.chevronOpen)}>
           <ChevronIcon />
         </span>
-        <span {...stylex.props(styles.summaryText, block.shimmer && styles.shimmer)}>
-          <RichTextView text={block.summary} ctx={ctx} />
+        <span {...stylex.attrs(styles.summaryText, !!props.block.shimmer && styles.shimmer)}>
+          <RichTextView text={props.block.summary} ctx={props.ctx} />
         </span>
-        {block.statusBadge && <StatusBadge status={block.statusBadge} />}
-        {block.timer ? (
-          <Elapsed startedAt={block.timer.startedAt} />
-        ) : (
-          block.meta && (
-            <span {...stylex.props(styles.summaryMeta)}>
-              <RichTextView text={block.meta} ctx={ctx} />
-            </span>
-          )
-        )}
+        <Show when={props.block.statusBadge}>{(status) => <StatusBadge status={status()} />}</Show>
+        <Show
+          when={props.block.timer}
+          fallback={
+            <Show when={props.block.meta}>
+              {(meta) => (
+                <span {...stylex.attrs(styles.summaryMeta)}>
+                  <RichTextView text={meta()} ctx={props.ctx} />
+                </span>
+              )}
+            </Show>
+          }
+        >
+          {(timer) => <Elapsed startedAt={timer().startedAt} />}
+        </Show>
       </summary>
-      {open && (
-        <div {...stylex.props(styles.detailsBody)}>
-          <RichBlocks blocks={block.children} ctx={ctx} />
+      <Show when={open()}>
+        <div {...stylex.attrs(styles.detailsBody)}>
+          <RichBlocks blocks={props.block.children} ctx={props.ctx} />
         </div>
-      )}
+      </Show>
     </details>
   )
 }
 
 function Elapsed(props: { startedAt: number }) {
-  const timer = useModel(() => new ElapsedTimer(props.startedAt), [props.startedAt])
-  const text = useSignal(timer.text)
-  if (!text) return null
-  return <span {...stylex.props(styles.summaryMeta, styles.tabular)}>{text}</span>
+  const timer = createDerivedModel(() => new ElapsedTimer(props.startedAt))
+  return (
+    <Show when={timer().text.get()}>
+      {(text) => <span {...stylex.attrs(styles.summaryMeta, styles.tabular)}>{text()}</span>}
+    </Show>
+  )
 }
 
 const statusLabels: Record<BlockStatus, string> = {
@@ -250,20 +257,27 @@ const statusLabels: Record<BlockStatus, string> = {
 }
 
 export function StatusBadge(props: { status: BlockStatus }) {
-  const { status } = props
   return (
-    <span role="img" aria-label={statusLabels[status]} title={statusLabels[status]} {...stylex.props(styles.status, statusTones[status])}>
-      {status === "failed" ? (
-        <WarningIcon />
-      ) : status === "cancelled" ? (
-        <StopIcon />
-      ) : status === "waiting" ? (
-        <ClockIcon />
-      ) : status === "done" ? (
-        <CheckIcon size={12} />
-      ) : (
-        <CircleIcon filled={status === "running"} />
-      )}
+    <span
+      role="img"
+      aria-label={statusLabels[props.status]}
+      title={statusLabels[props.status]}
+      {...stylex.attrs(styles.status, statusTones[props.status])}
+    >
+      <Switch fallback={<CircleIcon filled={props.status === "running"} />}>
+        <Match when={props.status === "failed"}>
+          <WarningIcon />
+        </Match>
+        <Match when={props.status === "cancelled"}>
+          <StopIcon />
+        </Match>
+        <Match when={props.status === "waiting"}>
+          <ClockIcon />
+        </Match>
+        <Match when={props.status === "done"}>
+          <CheckIcon size={12} />
+        </Match>
+      </Switch>
     </span>
   )
 }
@@ -272,31 +286,37 @@ export function StatusBadge(props: { status: BlockStatus }) {
 // Table
 
 function TableView(props: { block: TableBlock; ctx: RowContent }) {
-  const { block, ctx } = props
+  const align = (index: number) => alignStyles[props.block.alignments[index] ?? "start"]
   return (
-    <div role="region" aria-label="Table" tabIndex={0} {...stylex.props(styles.tableScroller)}>
-      <table dir={block.dir ?? "auto"} {...stylex.props(styles.table)}>
-        {block.header.length > 0 && (
+    <div role="region" aria-label="Table" tabindex={0} {...stylex.attrs(styles.tableScroller)}>
+      <table dir={props.block.dir ?? "auto"} {...stylex.attrs(styles.table)}>
+        <Show when={props.block.header.length > 0}>
           <thead>
             <tr>
-              {block.header.map((cell, index) => (
-                <th key={cell.key} scope="col" {...stylex.props(styles.cell, styles.headerCell, alignStyles[block.alignments[index] ?? "start"])}>
-                  <RichTextView text={cell.text} ctx={ctx} />
-                </th>
-              ))}
+              <For each={props.block.header} keyed={(cell) => cell.key}>
+                {(cell, index) => (
+                  <th scope="col" {...sx(styles.cell, styles.headerCell, align(index()))}>
+                    <RichTextView text={cell().text} ctx={props.ctx} />
+                  </th>
+                )}
+              </For>
             </tr>
           </thead>
-        )}
+        </Show>
         <tbody>
-          {block.rows.map((row) => (
-            <tr key={row.map((cell) => cell.key).join("|")}>
-              {row.map((cell, index) => (
-                <td key={cell.key} {...stylex.props(styles.cell, alignStyles[block.alignments[index] ?? "start"])}>
-                  <RichTextView text={cell.text} ctx={ctx} />
-                </td>
-              ))}
-            </tr>
-          ))}
+          <For each={props.block.rows} keyed={(row) => row.map((cell) => cell.key).join("|")}>
+            {(row) => (
+              <tr>
+                <For each={row()} keyed={(cell) => cell.key}>
+                  {(cell, index) => (
+                    <td {...sx(styles.cell, align(index()))}>
+                      <RichTextView text={cell().text} ctx={props.ctx} />
+                    </td>
+                  )}
+                </For>
+              </tr>
+            )}
+          </For>
         </tbody>
       </table>
     </div>
@@ -314,29 +334,31 @@ const changeLabels: Record<DiffBlock["change"], string> = {
 }
 
 function DiffView(props: { block: DiffBlock; ctx: RowContent }) {
-  const { block } = props
+  const path = () => (props.block.previousPath ? `${props.block.previousPath} → ${props.block.path}` : props.block.path)
   return (
-    <figure {...stylex.props(styles.code)}>
-      <figcaption {...stylex.props(styles.codeHeader)}>
-        <span dir="ltr" title={block.previousPath ? `${block.previousPath} → ${block.path}` : block.path} {...stylex.props(styles.diffPath)}>
-          {block.previousPath ? `${block.previousPath} → ${block.path}` : block.path}
+    <figure {...stylex.attrs(styles.code)}>
+      <figcaption {...stylex.attrs(styles.codeHeader)}>
+        <span dir="ltr" title={path()} {...stylex.attrs(styles.diffPath)}>
+          {path()}
         </span>
-        <span {...stylex.props(styles.diffStats)}>
-          <span {...stylex.props(styles.diffChange)}>{changeLabels[block.change]}</span>
-          {block.additions !== undefined && <span {...stylex.props(styles.diffAdd)}>+{block.additions}</span>}
-          {block.deletions !== undefined && <span {...stylex.props(styles.diffDelete)}>−{block.deletions}</span>}
+        <span {...stylex.attrs(styles.diffStats)}>
+          <span {...stylex.attrs(styles.diffChange)}>{changeLabels[props.block.change]}</span>
+          {props.block.additions !== undefined && <span {...stylex.attrs(styles.diffAdd)}>+{props.block.additions}</span>}
+          {props.block.deletions !== undefined && <span {...stylex.attrs(styles.diffDelete)}>−{props.block.deletions}</span>}
         </span>
       </figcaption>
-      {block.lines.length > 0 && (
-        <pre dir="ltr" tabIndex={0} {...stylex.props(styles.codeBody, styles.diffBody)}>
-          {block.lines.map((line) => (
-            <span key={line.key} {...stylex.props(styles.diffLine, diffLineStyles[line.kind])}>
-              {line.text.length > 0 ? line.text : " "}
-            </span>
-          ))}
+      <Show when={props.block.lines.length > 0}>
+        <pre dir="ltr" tabindex={0} {...stylex.attrs(styles.codeBody, styles.diffBody)}>
+          <For each={props.block.lines} keyed={(line) => line.key}>
+            {(line) => (
+              <span {...sx(styles.diffLine, diffLineStyles[line().kind])}>
+                {line().text.length > 0 ? line().text : " "}
+              </span>
+            )}
+          </For>
         </pre>
-      )}
-      {block.footer && <div {...stylex.props(styles.diffFooter)}>{block.footer}</div>}
+      </Show>
+      {props.block.footer && <div {...stylex.attrs(styles.diffFooter)}>{props.block.footer}</div>}
     </figure>
   )
 }
@@ -345,87 +367,96 @@ function DiffView(props: { block: DiffBlock; ctx: RowContent }) {
 // Fields, steps, callout, meter
 
 function FieldsView(props: { block: FieldsBlock; ctx: RowContent }) {
-  const { block, ctx } = props
   return (
-    <dl dir={block.dir ?? "auto"} {...stylex.props(styles.fields)}>
-      {block.fields.map((field) => (
-        <div key={field.key} {...stylex.props(styles.field)}>
-          <dt {...stylex.props(styles.fieldLabel, secondaryTone(ctx))}>
-            <RichTextView text={field.label} ctx={ctx} />
-          </dt>
-          <dd {...stylex.props(styles.fieldValue)}>
-            {field.code !== undefined ? (
-              <code dir="ltr" {...stylex.props(contentText.mono, styles.fieldCode)}>
-                {field.code}
-              </code>
-            ) : (
-              field.value && <RichTextView text={field.value} ctx={ctx} />
-            )}
-          </dd>
-        </div>
-      ))}
+    <dl dir={props.block.dir ?? "auto"} {...stylex.attrs(styles.fields)}>
+      <For each={props.block.fields} keyed={(field) => field.key}>
+        {(field) => (
+          <div {...stylex.attrs(styles.field)}>
+            <dt {...sx(styles.fieldLabel, secondaryTone(props.ctx))}>
+              <RichTextView text={field().label} ctx={props.ctx} />
+            </dt>
+            <dd {...stylex.attrs(styles.fieldValue)}>
+              <Show
+                when={field().code === undefined}
+                fallback={
+                  <code dir="ltr" {...stylex.attrs(contentText.mono, styles.fieldCode)}>
+                    {field().code}
+                  </code>
+                }
+              >
+                <Show when={field().value}>{(value) => <RichTextView text={value()} ctx={props.ctx} />}</Show>
+              </Show>
+            </dd>
+          </div>
+        )}
+      </For>
     </dl>
   )
 }
 
 function StepsView(props: { block: StepsBlock; ctx: RowContent }) {
-  const { block, ctx } = props
   return (
-    <ol dir={block.dir ?? "auto"} {...stylex.props(styles.steps, block.card && styles.card)}>
-      {block.steps.map((step) => (
-        <li key={step.key} {...stylex.props(styles.step)}>
-          <span {...stylex.props(styles.stepIcon)}>
-            <StatusBadge status={step.status ?? "pending"} />
-          </span>
-          <div {...stylex.props(styles.stepText, step.status === "done" && styles.stepDone)}>
-            <RichTextView text={step.text} ctx={ctx} />
-            {step.detail && (
-              <div {...stylex.props(contentText.caption, secondaryTone(ctx))}>
-                <RichTextView text={step.detail} ctx={ctx} />
-              </div>
-            )}
-          </div>
-        </li>
-      ))}
+    <ol dir={props.block.dir ?? "auto"} {...stylex.attrs(styles.steps, !!props.block.card && styles.card)}>
+      <For each={props.block.steps} keyed={(step) => step.key}>
+        {(step) => (
+          <li {...stylex.attrs(styles.step)}>
+            <span {...stylex.attrs(styles.stepIcon)}>
+              <StatusBadge status={step().status ?? "pending"} />
+            </span>
+            <div {...sx(styles.stepText, step().status === "done" && styles.stepDone)}>
+              <RichTextView text={step().text} ctx={props.ctx} />
+              <Show when={step().detail}>
+                {(detail) => (
+                  <div {...sx(contentText.caption, secondaryTone(props.ctx))}>
+                    <RichTextView text={detail()} ctx={props.ctx} />
+                  </div>
+                )}
+              </Show>
+            </div>
+          </li>
+        )}
+      </For>
     </ol>
   )
 }
 
 function CalloutView(props: { block: CalloutBlock; ctx: RowContent }) {
-  const { block, ctx } = props
   return (
-    <aside role="note" dir={block.dir ?? "auto"} {...stylex.props(styles.callout, calloutTones[block.tone])}>
-      {block.title && (
-        <div {...stylex.props(styles.calloutTitle)}>
-          <RichTextView text={block.title} ctx={ctx} />
-        </div>
-      )}
-      <RichBlocks blocks={block.children} ctx={ctx} />
+    <aside role="note" dir={props.block.dir ?? "auto"} {...stylex.attrs(styles.callout, calloutTones[props.block.tone])}>
+      <Show when={props.block.title}>
+        {(title) => (
+          <div {...stylex.attrs(styles.calloutTitle)}>
+            <RichTextView text={title()} ctx={props.ctx} />
+          </div>
+        )}
+      </Show>
+      <RichBlocks blocks={props.block.children} ctx={props.ctx} />
     </aside>
   )
 }
 
 function MeterView(props: { block: MeterBlock; ctx: RowContent }) {
-  const { block, ctx } = props
   return (
-    <div {...stylex.props(styles.meter)}>
-      <div {...stylex.props(styles.meterHead)}>
-        <RichTextView text={block.label} ctx={ctx} />
-        {block.meta && (
-          <span {...stylex.props(contentText.caption, secondaryTone(ctx))}>
-            <RichTextView text={block.meta} ctx={ctx} />
-          </span>
-        )}
+    <div {...stylex.attrs(styles.meter)}>
+      <div {...stylex.attrs(styles.meterHead)}>
+        <RichTextView text={props.block.label} ctx={props.ctx} />
+        <Show when={props.block.meta}>
+          {(meta) => (
+            <span {...sx(contentText.caption, secondaryTone(props.ctx))}>
+              <RichTextView text={meta()} ctx={props.ctx} />
+            </span>
+          )}
+        </Show>
       </div>
       <div
         role="meter"
         aria-valuemin={0}
-        aria-valuemax={block.max}
-        aria-valuenow={block.value}
-        aria-label={block.label.document.text}
-        {...stylex.props(styles.meterTrack)}
+        aria-valuemax={props.block.max}
+        aria-valuenow={props.block.value}
+        aria-label={props.block.label.document.text}
+        {...stylex.attrs(styles.meterTrack)}
       >
-        <span {...stylex.props(styles.meterFill, meterTones[block.tone], dynamic.fraction(block.fraction))} />
+        <span {...sx(styles.meterFill, meterTones[props.block.tone], dynamic.fraction(props.block.fraction))} />
       </div>
     </div>
   )
@@ -435,19 +466,17 @@ function MeterView(props: { block: MeterBlock; ctx: RowContent }) {
 // Widget: a placeholder of the reserved size. Never an iframe here.
 
 function WidgetPlaceholder(props: { block: WidgetBlock; ctx: RowContent }) {
-  const { block, ctx } = props
-  const height = Math.min(block.height, block.maxInlineHeight)
   return (
     <div
       role="img"
-      aria-label={`${block.title.document.text || "Widget"}: not shown here yet`}
-      data-widget-id={block.widgetId}
-      {...stylex.props(styles.widget, dynamic.height(height))}
+      aria-label={`${props.block.title.document.text || "Widget"}: not shown here yet`}
+      data-widget-id={props.block.widgetId}
+      {...sx(styles.widget, dynamic.height(Math.min(props.block.height, props.block.maxInlineHeight)))}
     >
-      <div {...stylex.props(styles.widgetTitle)}>
-        <RichTextView text={block.title} ctx={ctx} />
+      <div {...stylex.attrs(styles.widgetTitle)}>
+        <RichTextView text={props.block.title} ctx={props.ctx} />
       </div>
-      <p {...stylex.props(styles.widgetNote)}>This widget’s content isn’t shown here yet.</p>
+      <p {...stylex.attrs(styles.widgetNote)}>This widget’s content isn’t shown here yet.</p>
     </div>
   )
 }

@@ -6,15 +6,16 @@
  * what the address bar and Back follow.
  */
 
-import { useSignal } from "@inline/reactive/react"
-import { Button } from "@inline/ui/react"
+import { Button, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { emptyDestination, type Destination, type PaneId, type PaneState } from "@inline/view"
+import { Dynamic, type JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { memo, type ComponentType, type ReactNode } from "react"
+import { For, Match, Show, Switch, type Component } from "solid-js"
 import { ChatPane } from "../features/chat"
+import type { AccountPanesChunk } from "./account-panes-chunk"
 import { ChunkPane } from "./ChunkPane"
 import { destinationDescription, destinationTitle, paneViewKind, type PaneViewKind } from "./pane-registry"
 import type { AppServices } from "./services"
@@ -27,31 +28,36 @@ export type PaneViewProps = {
   readonly services: AppServices
   readonly shell: ShellModel
   readonly paneId: PaneId
+  /** The pane's current destination; changes while the view stays when the new one maps to the same view. */
   readonly destination: Destination
   /** Controls for the leading edge of the pane's title strip (the sidebar toggle while it is hidden). */
-  readonly leading: ReactNode
+  readonly leading: JSX.Element
 }
+
+/** The destination as kind `kind`, or undefined: narrows in `<Show>` and `<Match>`. */
+const destinationOf = <K extends Destination["kind"]>(destination: Destination, kind: K) =>
+  destination.kind === kind ? (destination as Extract<Destination, { kind: K }>) : undefined
 
 function ChatPaneView(props: PaneViewProps) {
   return <ChatPane services={props.services} shell={props.shell} paneId={props.paneId} leading={props.leading} />
 }
 
 function EmptyPane(props: PaneViewProps) {
-  const workspace = props.shell.session.workspace
-  const items = useSignal(props.shell.session.sidebar.items)
-  const ready = useSignal(props.shell.sidebarReady)
+  const workspace = () => props.shell.session.workspace
   // A new account has nothing yet: say what to do first.
-  const fresh = ready && items.length === 0
+  const fresh = () => props.shell.sidebarReady.get() && props.shell.session.sidebar.items.get().length === 0
   return (
-    <div {...stylex.props(styles.pane)}>
+    <div {...stylex.attrs(styles.pane)}>
       <TitleStrip leading={props.leading} />
-      <div {...stylex.props(styles.centered, styles.column)}>
-        <p {...stylex.props(styles.text, fresh && styles.welcome)}>{fresh ? "Welcome to Inline" : "No chat selected"}</p>
-        {fresh ? <p {...stylex.props(styles.text)}>Start a thread, message someone, or bring your team into a space.</p> : null}
-        <div {...stylex.props(styles.quickActions)}>
-          <Button onClick={() => void workspace.open({ kind: "newThread" })}>New Thread</Button>
+      <div {...stylex.attrs(styles.centered, styles.column)}>
+        <p {...sx(styles.text, fresh() && styles.welcome)}>{fresh() ? "Welcome to Inline" : "No chat selected"}</p>
+        <Show when={fresh()}>
+          <p {...stylex.attrs(styles.text)}>Start a thread, message someone, or bring your team into a space.</p>
+        </Show>
+        <div {...stylex.attrs(styles.quickActions)}>
+          <Button onClick={() => void workspace().open({ kind: "newThread" })}>New Thread</Button>
           <Button onClick={() => props.shell.openQuickSearch()}>New Message</Button>
-          <Button onClick={() => void workspace.open({ kind: "createSpace" })}>Create or Join a Space</Button>
+          <Button onClick={() => void workspace().open({ kind: "createSpace" })}>Create or Join a Space</Button>
         </div>
       </div>
     </div>
@@ -60,15 +66,15 @@ function EmptyPane(props: PaneViewProps) {
 
 /** A destination whose view is not built yet: says where the pane is, and navigation keeps working. */
 function UnbuiltPane(props: PaneViewProps) {
-  const title = destinationTitle(props.destination)
+  const title = () => destinationTitle(props.destination)
   return (
-    <div {...stylex.props(styles.pane)}>
+    <div {...stylex.attrs(styles.pane)}>
       <TitleStrip leading={props.leading}>
-        <StripTitle>{title}</StripTitle>
+        <StripTitle>{title()}</StripTitle>
       </TitleStrip>
-      <div {...stylex.props(styles.centered, styles.column)}>
-        <p {...stylex.props(styles.text)}>{title} isn't available in this version yet.</p>
-        <code dir="ltr" {...stylex.props(styles.path)}>
+      <div {...stylex.attrs(styles.centered, styles.column)}>
+        <p {...stylex.attrs(styles.text)}>{title()} isn't available in this version yet.</p>
+        <code dir="ltr" {...stylex.attrs(styles.path)}>
           {destinationDescription(props.destination)}
         </code>
       </div>
@@ -76,23 +82,24 @@ function UnbuiltPane(props: PaneViewProps) {
   )
 }
 
-/** Chat info (`/c/<id>/info`): its body, model included, is the chat info chunk. */
+/** Chat info (`/c/<id>/info`): its body, model included, is the chat info chunk. Keyed by chat: another chat is another model. */
 function ChatInfoPaneView(props: PaneViewProps) {
-  const destination = props.destination.kind === "chatInfo" ? props.destination : undefined
+  const destination = () => destinationOf(props.destination, "chatInfo")
   return (
     <ChunkPane title="Chat Info" leading={props.leading} chunk={props.services.views.chatInfo} failedText="Chat info couldn't load." scrolls>
-      {(chunk) =>
-        destination ? (
-          <chunk.ChatInfoBody
-            key={destination.chatId}
-            services={props.services}
-            shell={props.shell}
-            paneId={props.paneId}
-            chatId={destination.chatId}
-            tab={destination.tab}
-          />
-        ) : null
-      }
+      {(chunk) => (
+        <Show when={destination()?.chatId} keyed>
+          {(chatId) => (
+            <chunk.ChatInfoBody
+              services={props.services}
+              shell={props.shell}
+              paneId={props.paneId}
+              chatId={chatId}
+              tab={destination()?.tab}
+            />
+          )}
+        </Show>
+      )}
     </ChunkPane>
   )
 }
@@ -108,41 +115,82 @@ function SettingsPaneView(props: PaneViewProps) {
   )
 }
 
+/**
+ * Which account pane shows, and for what: a new key is a new pane (the panes read their ID props
+ * once, into their models). Create a Space has one instance whatever the destination says.
+ */
+const accountPaneKey = (destination: Destination): string | undefined => {
+  switch (destination.kind) {
+    case "newThread":
+      return `newThread:${destination.spaceId ?? "home"}`
+    case "createSpace":
+      return "createSpace"
+    case "invite":
+      return `invite:${destination.token}`
+    case "joinSpace":
+      return `joinSpace:${destination.handle}`
+    case "space":
+      return `space:${destination.spaceId}`
+    case "user":
+      return `user:${destination.userId}`
+    default:
+      return undefined
+  }
+}
+
 /** New Thread, Create a Space, an invitation, a space, a profile: the account panes chunk. */
 function AccountPaneView(props: PaneViewProps) {
-  const { destination, shell, services } = props
-  const session = shell.session
-  const copyText = (text: string) => {
-    void Promise.resolve(services.copyText(text)).then((copied) => {
-      if (copied !== false) shell.toasts.show({ title: "Copied" })
-    })
-  }
   return (
-    <ChunkPane title={destinationTitle(destination)} leading={props.leading} chunk={services.views.accountPanes} failedText="This page couldn't load.">
-      {(chunk) => {
-        switch (destination.kind) {
-          case "newThread":
-            return <chunk.NewThreadPane key={String(destination.spaceId ?? "home")} session={session} spaceId={destination.spaceId} />
-          case "createSpace":
-            return <chunk.CreateSpacePane session={session} />
-          case "invite":
-            return <chunk.InvitePane key={destination.token} session={session} token={destination.token} />
-          case "joinSpace":
-            return <chunk.JoinPublicSpacePane key={destination.handle} session={session} handle={destination.handle} />
-          case "space":
-            return <chunk.SpacePane key={destination.spaceId} session={session} spaceId={destination.spaceId} copyText={copyText} />
-          case "user":
-            return <chunk.UserPane key={destination.userId} session={session} userId={destination.userId} />
-          default:
-            return null
-        }
-      }}
+    <ChunkPane
+      title={destinationTitle(props.destination)}
+      leading={props.leading}
+      chunk={props.services.views.accountPanes}
+      failedText="This page couldn't load."
+    >
+      {(chunk) => (
+        <Show when={accountPaneKey(props.destination)} keyed>
+          {(_key) => (
+            <AccountPaneBody chunk={chunk} services={props.services} shell={props.shell} destination={props.destination} />
+          )}
+        </Show>
+      )}
     </ChunkPane>
   )
 }
 
+function AccountPaneBody(props: { chunk: AccountPanesChunk; services: AppServices; shell: ShellModel; destination: Destination }) {
+  const session = () => props.shell.session
+  const copyText = (text: string) => {
+    void Promise.resolve(props.services.copyText(text)).then((copied) => {
+      if (copied !== false) props.shell.toasts.show({ title: "Copied" })
+    })
+  }
+  return (
+    <Switch>
+      <Match when={destinationOf(props.destination, "newThread")}>
+        {(destination) => <props.chunk.NewThreadPane session={session()} spaceId={destination().spaceId} />}
+      </Match>
+      <Match when={destinationOf(props.destination, "createSpace")}>
+        <props.chunk.CreateSpacePane session={session()} />
+      </Match>
+      <Match when={destinationOf(props.destination, "invite")}>
+        {(destination) => <props.chunk.InvitePane session={session()} token={destination().token} />}
+      </Match>
+      <Match when={destinationOf(props.destination, "joinSpace")}>
+        {(destination) => <props.chunk.JoinPublicSpacePane session={session()} handle={destination().handle} />}
+      </Match>
+      <Match when={destinationOf(props.destination, "space")}>
+        {(destination) => <props.chunk.SpacePane session={session()} spaceId={destination().spaceId} copyText={copyText} />}
+      </Match>
+      <Match when={destinationOf(props.destination, "user")}>
+        {(destination) => <props.chunk.UserPane session={session()} userId={destination().userId} />}
+      </Match>
+    </Switch>
+  )
+}
+
 /** The registry: destination kind to view. */
-export const paneViews: Record<PaneViewKind, ComponentType<PaneViewProps>> = {
+export const paneViews: Record<PaneViewKind, Component<PaneViewProps>> = {
   chat: ChatPaneView,
   chatInfo: ChatInfoPaneView,
   settings: SettingsPaneView,
@@ -152,54 +200,54 @@ export const paneViews: Record<PaneViewKind, ComponentType<PaneViewProps>> = {
 }
 
 export function PaneArea(props: { services: AppServices; shell: ShellModel }) {
-  const panes = useSignal(props.shell.session.workspace.panes)
-  const collapsed = useSignal(props.shell.sidebarCollapsed)
   return (
-    <div {...stylex.props(styles.area)}>
-      {panes.map((pane, index) => (
-        <PaneFrame
-          key={pane.id}
-          services={props.services}
-          shell={props.shell}
-          pane={pane}
-          separated={index > 0}
-          showToggle={collapsed && index === 0}
-        />
-      ))}
+    <div {...stylex.attrs(styles.area)}>
+      {/* Panes are replaced on every change; keyed by ID, a pane's frame (and its view) stays. */}
+      <For each={props.shell.session.workspace.panes.get()} keyed={(pane) => pane.id}>
+        {(pane, index) => (
+          <PaneFrame
+            services={props.services}
+            shell={props.shell}
+            pane={pane()}
+            separated={index() > 0}
+            showToggle={props.shell.sidebarCollapsed.get() && index() === 0}
+          />
+        )}
+      </For>
     </div>
   )
 }
 
-const PaneFrame = memo(function PaneFrame(props: {
-  services: AppServices
-  shell: ShellModel
-  pane: PaneState
-  separated: boolean
-  showToggle: boolean
-}) {
-  const { pane, shell } = props
-  const destination = pane.entries[pane.index]?.destination ?? emptyDestination
-  const View = paneViews[paneViewKind(destination)]
+/** Capture-phase listeners (Solid's `onX` props listen in the bubble phase). */
+const onCapture =
+  (type: string, listener: () => void) =>
+  (element: HTMLElement): void =>
+    element.addEventListener(type, listener, true)
+
+function PaneFrame(props: { services: AppServices; shell: ShellModel; pane: PaneState; separated: boolean; showToggle: boolean }) {
+  const destination = () => props.pane.entries[props.pane.index]?.destination ?? emptyDestination
   const focus = () => {
-    if (shell.session.workspace.focusedPaneId.peek() !== pane.id) shell.session.workspace.focus(pane.id)
+    const workspace = props.shell.session.workspace
+    if (workspace.focusedPaneId.peek() !== props.pane.id) workspace.focus(props.pane.id)
   }
   return (
     <section
-      aria-label={destinationTitle(destination)}
-      onFocusCapture={focus}
-      onPointerDownCapture={focus}
-      {...stylex.props(styles.frame, props.separated && styles.separated)}
+      ref={[onCapture("focusin", focus), onCapture("pointerdown", focus)]}
+      aria-label={destinationTitle(destination())}
+      {...stylex.attrs(styles.frame, props.separated && styles.separated)}
     >
-      <View
+      {/* Another kind of destination is another view; the same kind keeps the view and passes the new destination. */}
+      <Dynamic
+        component={paneViews[paneViewKind(destination())]}
         services={props.services}
-        shell={shell}
-        paneId={pane.id}
-        destination={destination}
-        leading={props.showToggle ? <SidebarToggle shell={shell} /> : null}
+        shell={props.shell}
+        paneId={props.pane.id}
+        destination={destination()}
+        leading={props.showToggle ? <SidebarToggle shell={props.shell} /> : null}
       />
     </section>
   )
-})
+}
 
 const styles = stylex.create({
   area: {

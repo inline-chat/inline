@@ -1,6 +1,7 @@
+// First: Solid tracking for our signals (a `get()` in a view subscribes it), before any view module runs.
+import "@inline/reactive/solid"
 import { startDocumentAppearance } from "@inline/ui/theme/stylex"
-import { StrictMode } from "react"
-import { createRoot } from "react-dom/client"
+import { render } from "@solidjs/web"
 import "./app/global.css"
 import { App } from "./app/App"
 import { boot } from "./app/boot"
@@ -20,8 +21,4 @@ const root = document.getElementById("root")
 if (!root) throw new Error("Missing #root")
 
 const services = await boot({ appearance, metrics })
-createRoot(root).render(
-  <StrictMode>
-    <App services={services} />
-  </StrictMode>,
-)
+render(() => <App services={services} />, root)

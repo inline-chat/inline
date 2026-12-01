@@ -6,9 +6,9 @@
  */
 
 import type { ReadSignal } from "@inline/reactive"
-import { useElement, useModel, useSignal } from "@inline/reactive/react"
-import { countRender } from "@inline/reactive/react/testing"
-import { LazyMenuContent } from "@inline/ui/react"
+import { attach, createDerivedModel } from "@inline/reactive/solid"
+import { countRender } from "@inline/reactive/solid/testing"
+import { LazyMenuContent, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
@@ -16,8 +16,9 @@ import { radius } from "@inline/ui/tokens/radius.stylex"
 import { shadow } from "@inline/ui/tokens/shadow.stylex"
 import type { OS } from "@inline/view"
 import type { SidebarModel } from "@inline/view/features"
+import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { memo, type ReactNode } from "react"
+import { children, For, Repeat, Show, untrack } from "solid-js"
 import type { SidebarActions } from "./actions"
 import type { SidebarTypingSource } from "./activity"
 import type { SidebarDensity } from "./geometry"
@@ -25,7 +26,7 @@ import type { SidebarHandle } from "./handle"
 import { ArrowDownIcon } from "./icons"
 import type { OpenIntentMap } from "./keyboard"
 import { badgeText, emptyText, LOADING_LABEL, modeLabels, switchModes, unreadBelowLabel, unreadBelowValue } from "./labels"
-import { SidebarController, type SidebarOpenEvent } from "./sidebar-controller"
+import { SidebarController, type SidebarCallbacks, type SidebarOpenEvent } from "./sidebar-controller"
 import { SidebarRow, type UnreadStyle } from "./SidebarRow"
 
 export type SidebarViewProps = {
@@ -45,7 +46,7 @@ export type SidebarViewProps = {
   /**
    * Who is composing in each row's chat: a signal per item, or undefined.
    * `(item) => activityIndex.forChat(item.chatId)` with the typing feature's
-   * `createComposeActivityIndex`. A change renders that row alone.
+   * `createComposeActivityIndex`. A change updates that row alone.
    */
   typingFor?: SidebarTypingSource
   /** After a row opened its chat. Focus stays in the list unless this moves it. */
@@ -56,8 +57,8 @@ export type SidebarViewProps = {
   handle?: SidebarHandle
   /** Defaults to the detected OS. */
   os?: OS
-  header?: ReactNode
-  footer?: ReactNode
+  header?: JSX.Element
+  footer?: JSX.Element
   /** Show the Inbox / All chats switch. Default true. */
   showModeSwitch?: boolean
   /** The list's accessible name. Default "Chats". */
@@ -65,65 +66,94 @@ export type SidebarViewProps = {
 }
 
 export function SidebarView(props: SidebarViewProps) {
-  const density = props.density ?? "standard"
-  const controller = useModel(
-    () =>
-      new SidebarController({
-        model: props.model,
-        density,
-        ...(props.ready ? { ready: props.ready } : {}),
-        ...(props.handle ? { handle: props.handle } : {}),
-        ...(props.os ? { os: props.os } : {}),
-        ...(props.label ? { label: props.label } : {}),
-      }),
-    [props.model, density, props.ready, props.handle, props.os, props.label],
-  )
-  // Latest callbacks; read when they fire, so inline functions are fine.
-  controller.setCallbacks({
-    ...(props.actions ? { actions: props.actions } : {}),
-    ...(props.typingFor ? { typingFor: props.typingFor } : {}),
-    ...(props.onOpened ? { onOpened: props.onOpened } : {}),
-    ...(props.openIntent ? { openIntent: props.openIntent } : {}),
+  // The latest callbacks, read from props when they fire, so inline functions are fine. Untracked: the
+  // controller may read one inside a computation (`typingFor` in a row's activity), which must not
+  // subscribe to these props.
+  const callbacks: SidebarCallbacks = {
+    get actions() {
+      return untrack(() => props.actions)
+    },
+    get typingFor() {
+      return untrack(() => props.typingFor)
+    },
+    get onOpened() {
+      return untrack(() => props.onOpened)
+    },
+    get openIntent() {
+      return untrack(() => props.openIntent)
+    },
+  }
+  // Rebuilt when the model, density, ready, handle, os or label change (read here, tracked).
+  const controller = createDerivedModel(() => {
+    const built = new SidebarController({
+      model: props.model,
+      density: props.density ?? "standard",
+      ...(props.ready ? { ready: props.ready } : {}),
+      ...(props.handle ? { handle: props.handle } : {}),
+      ...(props.os ? { os: props.os } : {}),
+      ...(props.label ? { label: props.label } : {}),
+    })
+    built.setCallbacks(callbacks)
+    return built
   })
+  const header = children(() => props.header)
+  const footer = children(() => props.footer)
   return (
-    <div {...stylex.props(styles.root)}>
-      {props.header !== undefined && <div {...stylex.props(styles.slot)}>{props.header}</div>}
-      {props.showModeSwitch !== false && <ModeSwitch controller={controller} />}
-      <SidebarBody controller={controller} unreadStyle={props.unreadStyle ?? "count"} />
-      {props.footer !== undefined && <div {...stylex.props(styles.slot, styles.footer)}>{props.footer}</div>}
+    <div {...stylex.attrs(styles.root)}>
+      <Show when={header()}>
+        <div {...stylex.attrs(styles.slot)}>{header()}</div>
+      </Show>
+      {/* Keyed: a new controller is a new list (its parts hold the old one's elements). */}
+      <Show when={controller()} keyed>
+        {(current) => (
+          <>
+            <Show when={props.showModeSwitch !== false}>
+              <ModeSwitch controller={current} />
+            </Show>
+            <SidebarBody controller={current} unreadStyle={props.unreadStyle ?? "count"} />
+          </>
+        )}
+      </Show>
+      <Show when={footer()}>
+        <div {...stylex.attrs(styles.slot, styles.footer)}>{footer()}</div>
+      </Show>
     </div>
   )
 }
 
 /** Inbox or All chats, bound to the model's mode. */
 function ModeSwitch(props: { controller: SidebarController }) {
-  const mode = useSignal(props.controller.mode)
+  const mode = () => props.controller.mode.get()
   return (
-    <div role="group" aria-label="Show" {...stylex.props(styles.modeSwitch)}>
-      {switchModes.map((option) => (
-        <button
-          key={option}
-          type="button"
-          aria-pressed={mode === option}
-          onClick={() => props.controller.setMode(option)}
-          {...stylex.props(styles.modeButton, mode === option && styles.modeButtonOn)}
-        >
-          {modeLabels[option]}
-        </button>
-      ))}
+    <div role="group" aria-label="Show" {...stylex.attrs(styles.modeSwitch)}>
+      <For each={switchModes}>
+        {(option) => (
+          <button
+            type="button"
+            aria-pressed={mode() === option ? "true" : "false"}
+            onClick={() => props.controller.setMode(option)}
+            {...sx(styles.modeButton, mode() === option && styles.modeButtonOn)}
+          >
+            {modeLabels[option]}
+          </button>
+        )}
+      </For>
     </div>
   )
 }
 
 function SidebarBody(props: { controller: SidebarController; unreadStyle: UnreadStyle }) {
-  const status = useSignal(props.controller.status)
-  const scroller = useElement(props.controller.scroller)
+  const status = () => props.controller.status.get()
   return (
-    <div {...stylex.props(styles.body)}>
-      <div ref={scroller} {...stylex.props(styles.scroller)}>
+    <div {...stylex.attrs(styles.body)}>
+      <div ref={attach(props.controller.scroller)} {...stylex.attrs(styles.scroller)}>
         <SidebarList controller={props.controller} unreadStyle={props.unreadStyle} />
-        {status === "loading" && <FirstLoad controller={props.controller} />}
-        {status === "empty" && <EmptyState controller={props.controller} />}
+        <Show when={status() === "loading"}>
+          <FirstLoad controller={props.controller} />
+        </Show>
+        <Show when={status() === "empty"}>
+          <EmptyState controller={props.controller} />
+        </Show>
       </div>
       <UnreadBelowButton controller={props.controller} />
       <LazyMenuContent menu={props.controller.contextMenu} />
@@ -131,78 +161,86 @@ function SidebarBody(props: { controller: SidebarController; unreadStyle: Unread
   )
 }
 
-const SidebarList = memo(function SidebarList(props: { controller: SidebarController; unreadStyle: UnreadStyle }) {
+/**
+ * The listbox and its recycled rows, one per slot (`Repeat`: a slot's row is
+ * created when the slot count grows past it and kept until it shrinks below
+ * it). Scrolling changes what a slot shows, never which slots exist; neither
+ * this component nor a row runs again after it is created.
+ */
+function SidebarList(props: { controller: SidebarController; unreadStyle: UnreadStyle }) {
   countRender("sidebar:list")
-  const slots = useSignal(props.controller.slotCount)
-  const height = useSignal(props.controller.contentHeight)
-  const busy = useSignal(props.controller.busy)
-  const listbox = useElement(props.controller.listbox)
-  // Recycled rows, keyed by slot: scrolling changes what a slot shows, never which slots exist.
-  const rows = []
-  for (let slot = 0; slot < slots; slot++) {
-    rows.push(<SidebarRow key={slot} controller={props.controller} slot={slot} unreadStyle={props.unreadStyle} />)
-  }
   return (
-    <div ref={listbox} aria-busy={busy || undefined} {...stylex.props(styles.listbox, dynamic.height(height))}>
-      {rows}
+    <div
+      ref={attach(props.controller.listbox)}
+      aria-busy={props.controller.busy.get() ? "true" : undefined}
+      {...sx(styles.listbox, dynamic.height(props.controller.contentHeight.get()))}
+    >
+      <Repeat count={props.controller.slotCount.get()}>
+        {(slot) => <SidebarRow controller={props.controller} slot={slot} unreadStyle={props.unreadStyle} />}
+      </Repeat>
     </div>
   )
-})
+}
+
+const GHOST_ROWS = Array.from({ length: 10 }, (_, index) => index)
 
 /** Shown only while the core has not answered and nothing local is on screen. Static: no shimmer. */
 function FirstLoad(props: { controller: SidebarController }) {
-  const compact = !props.controller.metrics.showsPreview
-  const rows = Array.from({ length: 10 }, (_, index) => index)
+  const compact = () => !props.controller.metrics.showsPreview
   return (
-    <div {...stylex.props(styles.placeholder)}>
-      <span {...stylex.props(styles.visuallyHidden)} role="status">
+    <div {...stylex.attrs(styles.placeholder)}>
+      <span {...stylex.attrs(styles.visuallyHidden)} role="status">
         {LOADING_LABEL}
       </span>
-      {rows.map((index) => (
-        <div key={index} aria-hidden="true" {...stylex.props(styles.ghostRow, compact ? styles.ghostCompact : styles.ghostStandard)}>
-          <span {...stylex.props(styles.ghostAvatar, compact ? styles.ghostAvatarCompact : styles.ghostAvatarStandard)} />
-          <span {...stylex.props(styles.ghostLines)}>
-            <span {...stylex.props(styles.ghostBar, dynamic.width(`${55 + ((index * 37) % 35)}%`))} />
-            {!compact && <span {...stylex.props(styles.ghostBar, styles.ghostBarThin, dynamic.width(`${35 + ((index * 53) % 45)}%`))} />}
-          </span>
-        </div>
-      ))}
+      <For each={GHOST_ROWS}>
+        {(index) => (
+          <div aria-hidden="true" {...sx(styles.ghostRow, compact() ? styles.ghostCompact : styles.ghostStandard)}>
+            <span {...sx(styles.ghostAvatar, compact() ? styles.ghostAvatarCompact : styles.ghostAvatarStandard)} />
+            <span {...stylex.attrs(styles.ghostLines)}>
+              <span {...sx(styles.ghostBar, dynamic.width(`${55 + ((index * 37) % 35)}%`))} />
+              <Show when={!compact()}>
+                <span {...sx(styles.ghostBar, styles.ghostBarThin, dynamic.width(`${35 + ((index * 53) % 45)}%`))} />
+              </Show>
+            </span>
+          </div>
+        )}
+      </For>
     </div>
   )
 }
 
 function EmptyState(props: { controller: SidebarController }) {
-  const mode = useSignal(props.controller.mode)
-  const text = emptyText(mode)
+  const text = () => emptyText(props.controller.mode.get())
   return (
-    <div role="status" {...stylex.props(styles.empty)}>
-      <p {...stylex.props(styles.emptyTitle)}>{text.title}</p>
-      <p {...stylex.props(styles.emptyBody)}>{text.body}</p>
+    <div role="status" {...stylex.attrs(styles.empty)}>
+      <p {...stylex.attrs(styles.emptyTitle)}>{text().title}</p>
+      <p {...stylex.attrs(styles.emptyBody)}>{text().body}</p>
     </div>
   )
 }
 
 /** Mac `SidebarUnreadBelowButton`: shown while prominent unread chats are below the viewport. */
 function UnreadBelowButton(props: { controller: SidebarController }) {
-  const below = useSignal(props.controller.unreadBelow)
-  if (below.count === 0) return null
+  const count = () => props.controller.unreadBelow.get().count
   return (
-    <div {...stylex.props(styles.unreadBelowLane)}>
-      <button
-        type="button"
-        tabIndex={-1}
-        title={unreadBelowLabel}
-        aria-label={unreadBelowLabel}
-        aria-description={unreadBelowValue(below.count)}
-        onClick={() => props.controller.revealUnreadBelow()}
-        {...stylex.props(styles.unreadBelow)}
-      >
-        <ArrowDownIcon />
-        <span aria-hidden="true" {...stylex.props(styles.unreadBelowBadge)}>
-          {badgeText(below.count)}
-        </span>
-      </button>
-    </div>
+    <Show when={count() > 0}>
+      <div {...stylex.attrs(styles.unreadBelowLane)}>
+        <button
+          type="button"
+          tabindex={-1}
+          title={unreadBelowLabel}
+          aria-label={unreadBelowLabel}
+          aria-description={unreadBelowValue(count())}
+          onClick={() => props.controller.revealUnreadBelow()}
+          {...stylex.attrs(styles.unreadBelow)}
+        >
+          <ArrowDownIcon />
+          <span aria-hidden="true" {...stylex.attrs(styles.unreadBelowBadge)}>
+            {badgeText(count())}
+          </span>
+        </button>
+      </div>
+    </Show>
   )
 }
 
