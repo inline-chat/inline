@@ -1,54 +1,40 @@
 //! Inline Protocol secure transport for the Realtime V3 application contract.
+//!
+//! The protocol itself lives in [`inline_session::Session`], a sans-IO state
+//! machine. This module is the tokio runtime around it: it owns the WebSocket
+//! and the clock, feeds the session frames and deadlines, and sends what the
+//! session asks it to send.
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{SinkExt, StreamExt};
 use inline_protocol::proto;
-use inline_protocol::secure::binding::{
-    create_temporary_key_binding_proof, encode_bind_temporary_auth_key,
-};
-use inline_protocol::secure::carrier::{
-    ObfuscatedClientHeader, create_obfuscated_client_header, is_valid_obfuscated_header,
-};
-use inline_protocol::secure::handshake::client::{
-    ClientHandshakeResult, EstablishedAuthorizationKey, InlineHandshakeClient,
-};
+use inline_protocol::secure::handshake::client::EstablishedAuthorizationKey;
 use inline_protocol::secure::handshake::{RsaPublicKey, rsa_public_key_fingerprint};
 use inline_protocol::secure::{
-    AbridgedFrame, ContainerMessage, Direction, INLINE_INVOKE_CONSTRUCTOR, INLINE_REALTIME_LAYER,
-    InlineApplicationObject, MAX_GZIP_OUTPUT_BYTES, RecordFields, decode_abridged_frame,
-    decode_inline_application_object, decode_rpc_error_code, decrypt_record,
-    encode_abridged_packet_with_quick_ack, encode_inline_invoke, encode_message_container,
-    encode_msgs_ack, encrypt_record, gzip_packed_data,
+    InlineApplicationObject, decode_inline_application_object, decode_rpc_error_code,
+};
+use inline_session::{
+    Authorization, CloseReason, Event, Heartbeat, Input, Now, OsRng, Output, RequestId, SendError,
+    Session, SessionConfig, Start,
 };
 use prost::Message;
-use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::io::Read as _;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
-const BOOL_TRUE: u32 = 0x9972_75b5;
-const RPC_RESULT: u32 = 0xf35c_6d01;
-const NEW_SESSION_CREATED: u32 = 0x9ec2_0908;
-const MSGS_ACK: u32 = 0x62d6_b459;
-const BAD_MSG_NOTIFICATION: u32 = 0xa7ef_f811;
-const BAD_SERVER_SALT: u32 = 0xedab_447b;
-const PING: u32 = 0x7abe_77ec;
-const PONG: u32 = 0x3477_73c5;
 const SESSION_REVOKED_CLOSE_CODE: u16 = 4401;
 /// The only 4401 reason that proves the account session itself is gone. The
 /// server also closes with 4401 `authorization_unavailable` when a temporary
 /// key is missing, which a fresh temporary key recovers.
 const SESSION_REVOKED_CONFIRMED_REASON: &str = "session_revoked_confirmed";
 const PENDING_UPDATE_CAPACITY: usize = 256;
-// Acknowledgements ride along with the next invoke; a quiet session sends them
-// alone after this delay or once this many are pending.
-const ACK_FLUSH_DELAY: Duration = Duration::from_secs(30);
-const ACK_FLUSH_PENDING: usize = 16;
-const MAX_TRACKED_CONTAINERS: usize = 128;
 const PENDING_UPDATE_BYTE_CAPACITY: usize = 8 * 1024 * 1024;
+#[cfg(test)]
 const TEMPORARY_KEY_LIFETIME_SECONDS: i64 = 86_400;
+#[cfg(test)]
 const TEMPORARY_KEY_ROTATION_LEAD_SECONDS: i64 = TEMPORARY_KEY_LIFETIME_SECONDS / 5;
 
 /// Serialized public key entry used by Inline's published RSA key ring.
@@ -204,6 +190,24 @@ impl std::fmt::Debug for InlineProtocolAuthorization {
 
 impl From<EstablishedAuthorizationKey> for InlineProtocolAuthorization {
     fn from(value: EstablishedAuthorizationKey) -> Self {
+        Authorization::from(value).into()
+    }
+}
+
+impl From<Authorization> for InlineProtocolAuthorization {
+    fn from(value: Authorization) -> Self {
+        Self {
+            key: value.key,
+            key_id: value.key_id,
+            server_salt: value.server_salt,
+            temporary: value.temporary,
+            expires_at: value.expires_at,
+        }
+    }
+}
+
+impl From<InlineProtocolAuthorization> for Authorization {
+    fn from(value: InlineProtocolAuthorization) -> Self {
         Self {
             key: value.key,
             key_id: value.key_id,
@@ -404,54 +408,54 @@ pub fn set_inline_protocol_server_time_offset_millis(value: Option<i64>) {
 /// The estimated server time in Unix seconds: this host's clock plus the learned offset. Use it
 /// for any local decision about server-issued times, such as temporary-key expiry.
 pub fn inline_protocol_estimated_server_unix_seconds() -> i64 {
-    estimated_server_unix_millis().unwrap_or_default() / 1_000
+    unix_millis().saturating_add(inline_protocol_server_time_offset_millis().unwrap_or(0)) / 1_000
 }
 
-fn estimated_server_unix_millis() -> Result<i64, InlineProtocolV3Error> {
-    Ok(unix_millis()?.saturating_add(inline_protocol_server_time_offset_millis().unwrap_or(0)))
+/// Host clock for one connection: monotonic milliseconds from its own origin
+/// plus the wall clock, in the form the session takes.
+struct HostClock {
+    origin: Instant,
 }
 
-fn record_server_time(server_unix_millis: i64) -> Result<(), InlineProtocolV3Error> {
-    set_inline_protocol_server_time_offset_millis(Some(server_unix_millis - unix_millis()?));
-    Ok(())
+impl HostClock {
+    fn new() -> Self {
+        Self {
+            origin: Instant::now(),
+        }
+    }
+
+    fn now(&self) -> Now {
+        Now::new(
+            inline_session::Instant::from_millis(self.origin.elapsed().as_millis() as u64),
+            unix_millis(),
+        )
+    }
+
+    fn deadline(&self, at: inline_session::Instant) -> tokio::time::Instant {
+        tokio::time::Instant::from_std(self.origin + Duration::from_millis(at.as_millis()))
+    }
 }
 
 /// Stateful, serialized Realtime V3 connection.
 pub struct InlineProtocolV3Connection {
     url: String,
     socket: WebSocket,
-    carrier: ObfuscatedClientHeader,
-    authorization: InlineProtocolAuthorization,
-    session_id: i64,
-    last_message_id: i64,
-    content_count: i32,
-    server_unix_millis: i64,
-    monotonic_anchor: Instant,
+    session: Session,
+    clock: HostClock,
     request_timeout: Duration,
+    /// Session events drained but not yet consumed by a waiting call.
+    events: VecDeque<Event>,
+    /// Requests whose bytes were handed to the socket.
+    attempted: HashSet<RequestId>,
     pending_update_payloads: VecDeque<Vec<u8>>,
     pending_update_bytes: usize,
-    pending_acks: Vec<i64>,
-    ack_deadline: Option<tokio::time::Instant>,
-    /// Containers sent, by container ID, with the request each carried and the
-    /// container's seqno, so a rejection of the whole container recovers it.
-    sent_containers: HashMap<i64, (i64, i32)>,
 }
 
 /// Returns `body` unchanged unless it is `gzip_packed`, which is inflated with
 /// a bounded decoder that also checks the trailer CRC and size.
+#[cfg(test)]
 fn unpack_gzip(body: Vec<u8>) -> Result<Vec<u8>, InlineProtocolV3Error> {
-    let Some(stream) = gzip_packed_data(&body).map_err(|_| InlineProtocolV3Error::Protocol)? else {
-        return Ok(body);
-    };
-    let mut inflated = Vec::new();
-    flate2::read::GzDecoder::new(stream)
-        .take(MAX_GZIP_OUTPUT_BYTES as u64 + 1)
-        .read_to_end(&mut inflated)
-        .map_err(|_| InlineProtocolV3Error::Protocol)?;
-    if inflated.len() > MAX_GZIP_OUTPUT_BYTES {
-        return Err(InlineProtocolV3Error::Protocol);
-    }
-    Ok(inflated)
+    inline_session::unpack_gzip(body).map_err(|_| InlineProtocolV3Error::Protocol)
 }
 
 impl InlineProtocolV3Connection {
@@ -467,89 +471,52 @@ impl InlineProtocolV3Connection {
         {
             return Err(InlineProtocolV3Error::InvalidKey);
         }
-        let url = options.url.clone();
         crate::tls::ensure_crypto_provider();
-        let (mut socket, _) = tokio::time::timeout(
+        let (socket, _) = tokio::time::timeout(
             options.request_timeout,
-            tokio_tungstenite::connect_async(&url),
+            tokio_tungstenite::connect_async(&options.url),
         )
         .await
         .map_err(|_| InlineProtocolV3Error::Timeout)??;
-        let mut random_header = [0; 64];
-        loop {
-            random(&mut random_header)?;
-            if is_valid_obfuscated_header(&random_header) {
-                break;
-            }
-        }
-        let carrier = create_obfuscated_client_header(&random_header, 1)
-            .map_err(|_| InlineProtocolV3Error::Protocol)?;
-        tokio::time::timeout(
-            options.request_timeout,
-            socket.send(WsMessage::Binary(carrier.wire_header.to_vec().into())),
-        )
-        .await
-        .map_err(|_| InlineProtocolV3Error::Timeout)??;
-        let session_id = random_i64()?;
-        // A seed, not a sample: the first authenticated server message replaces it.
-        let now_seconds = estimated_server_unix_millis()? / 1_000;
-        let placeholder = InlineProtocolAuthorization {
-            key: [0; 256],
-            key_id: [0; 8],
-            server_salt: 0,
-            temporary: false,
-            expires_at: None,
+        let clock = HostClock::new();
+        let handshake = options.authorization.is_none();
+        let start = match options.authorization {
+            Some(authorization) => Start::Resume(Box::new(authorization.into())),
+            None => Start::Handshake {
+                rsa_public_keys: options.rsa_public_keys,
+                temporary: options.temporary,
+            },
         };
+        let config = SessionConfig {
+            // A seed, not a sample: the first authenticated server message replaces it.
+            server_time_offset_ms: inline_protocol_server_time_offset_millis(),
+            ..SessionConfig::default()
+        };
+        let session = Session::new(config, start, clock.now(), Box::new(OsRng))
+            .map_err(|_| InlineProtocolV3Error::Protocol)?;
         let mut connection = Self {
-            url,
+            url: options.url,
             socket,
-            carrier,
-            authorization: options.authorization.clone().unwrap_or(placeholder),
-            session_id,
-            last_message_id: 0,
-            content_count: 0,
-            server_unix_millis: now_seconds * 1_000,
-            monotonic_anchor: Instant::now(),
+            session,
+            clock,
             request_timeout: options.request_timeout,
+            events: VecDeque::new(),
+            attempted: HashSet::new(),
             pending_update_payloads: VecDeque::new(),
             pending_update_bytes: 0,
-            pending_acks: Vec::new(),
-            ack_deadline: None,
-            sent_containers: HashMap::new(),
         };
-        if options.authorization.is_none() {
-            let mut handshake = InlineHandshakeClient::new(options.rsa_public_keys, 1, |bytes| {
-                getrandom::fill(bytes).map_err(|_| inline_protocol::secure::InvalidEncryptedRecord)
-            });
-            let mut request = handshake
-                .begin(options.temporary)
-                .map_err(|_| InlineProtocolV3Error::Protocol)?;
+        connection.flush().await?;
+        if handshake {
             loop {
-                let message_id = connection.next_system_message_id()?;
-                connection
-                    .send_packet(&encode_unencrypted(message_id, &request)?, false, None)
-                    .await?;
-                let response = decode_unencrypted(&connection.receive_packet().await?)?;
-                match handshake
-                    .receive(&response)
-                    .map_err(|_| InlineProtocolV3Error::Protocol)?
-                {
-                    ClientHandshakeResult::Request(next) => request = next,
-                    ClientHandshakeResult::Established {
-                        authorization,
-                        server_time,
-                    } => {
-                        connection.authorization = authorization.into();
-                        connection.server_unix_millis = i64::from(server_time) * 1_000;
-                        connection.monotonic_anchor = Instant::now();
-                        record_server_time(connection.server_unix_millis)?;
-                        // Encrypted IDs start fresh: the handshake IDs came from the device's
-                        // estimate, and carrying them over would hold every session ID ahead
-                        // of a fast clock.
-                        connection.last_message_id = 0;
-                        break;
+                if let Some(event) = connection.events.pop_front() {
+                    match event {
+                        Event::Established(_) => break,
+                        Event::Closed(reason) => return Err(close_error(reason)),
+                        other => connection.keep_unclaimed(other)?,
                     }
+                    continue;
                 }
+                connection.receive().await?;
             }
         }
         Ok(connection)
@@ -557,7 +524,11 @@ impl InlineProtocolV3Connection {
 
     /// Returns a clone suitable for secure host-owned persistence.
     pub fn authorization(&self) -> InlineProtocolAuthorization {
-        self.authorization.clone()
+        self.session
+            .authorization()
+            .cloned()
+            .map(Into::into)
+            .expect("a connected session has an authorization")
     }
 
     /// Opens a replacement carrier with the same endpoint, authorization, and
@@ -579,30 +550,12 @@ impl InlineProtocolV3Connection {
     /// reconnect owner remains responsible for replacing and persisting the
     /// key.
     pub fn temporary_key_rotation_due(&self) -> bool {
-        temporary_key_rotation_due_at(
-            self.server_now_millis() / 1_000,
-            self.authorization.temporary,
-            self.authorization.expires_at,
-        )
-    }
-
-    fn temporary_key_rotation_deadline(&self) -> Option<tokio::time::Instant> {
-        if !self.authorization.temporary {
-            return None;
-        }
-        let now = self.server_now_millis();
-        let deadline = self
-            .authorization
-            .expires_at
-            .map(|expires_at| (i64::from(expires_at) - TEMPORARY_KEY_ROTATION_LEAD_SECONDS) * 1_000)
-            .unwrap_or(now);
-        let delay = deadline.saturating_sub(now);
-        Some(tokio::time::Instant::now() + Duration::from_millis(delay as u64))
+        self.session.temporary_key_rotation_due(self.clock.now())
     }
 
     /// Returns the active logical session ID.
     pub fn session_id(&self) -> i64 {
-        self.session_id
+        self.session.session_id()
     }
 
     /// Opens a second connection on this authorization for bulk transfers and
@@ -649,12 +602,16 @@ impl InlineProtocolV3Connection {
             request.body.as_ref(),
             Some(proto::realtime_v3_request::Body::Rpc(_))
         );
-        // Layer 3 until servers advertise layer 4: a layer-3-only server (an
-        // older deploy or the fallback host) closes the connection on any
-        // other layer. gzip_packed results are still decoded if sent.
-        let body = encode_inline_invoke(&request.encode_to_vec(), INLINE_REALTIME_LAYER)
-            .map_err(|_| InlineProtocolV3Error::Protocol)?;
-        let result = self.send_content(body, read_only).await?;
+        let result = self
+            .request(read_only, |session, now| {
+                session.invoke(&request.encode_to_vec(), now)
+            })
+            .await?;
+        if let Some(code) =
+            decode_rpc_error_code(&result).map_err(|_| InlineProtocolV3Error::Protocol)?
+        {
+            return Err(carrier_rpc_error(code));
+        }
         let InlineApplicationObject::Result(payload) = decode_inline_application_object(&result)
             .map_err(|_| {
                 let error = InlineProtocolV3Error::Protocol;
@@ -821,541 +778,269 @@ impl InlineProtocolV3Connection {
         &mut self,
         permanent: &InlineProtocolAuthorization,
     ) -> Result<(), InlineProtocolV3Error> {
-        let expires_at = self
-            .authorization
-            .expires_at
-            .ok_or(InlineProtocolV3Error::Protocol)?;
-        if !self.authorization.temporary || permanent.temporary {
-            return Err(InlineProtocolV3Error::Protocol);
-        }
-        let message_id = self.next_message_id()?;
-        let sequence_number = self.next_sequence(true);
-        let nonce = random_i64()?;
-        let mut prefix = [0; 16];
-        let mut padding = [0; 8];
-        random(&mut prefix)?;
-        random(&mut padding)?;
-        let proof = create_temporary_key_binding_proof(
-            &permanent.key,
-            &self.authorization.key,
-            self.session_id,
-            message_id,
-            nonce,
-            expires_at,
-            &prefix,
-            &padding,
-        )
-        .map_err(|_| InlineProtocolV3Error::Protocol)?;
-        let body = encode_bind_temporary_auth_key(
-            i64::from_le_bytes(permanent.key_id),
-            nonce,
-            expires_at,
-            &proof,
-        )
-        .map_err(|_| InlineProtocolV3Error::Protocol)?;
-        let (_, result) = self
-            .send_prepared_content(message_id, sequence_number, body, false)
+        let permanent: Authorization = permanent.clone().into();
+        let result = self
+            .request(false, |session, now| {
+                session.bind_temporary(&permanent, now)
+            })
             .await?;
-        if result.as_slice() != BOOL_TRUE.to_le_bytes() {
-            return Err(InlineProtocolV3Error::Protocol);
-        }
-        Ok(())
-    }
-
-    async fn send_content(
-        &mut self,
-        body: Vec<u8>,
-        read_only: bool,
-    ) -> Result<Vec<u8>, InlineProtocolV3Error> {
-        let message_id = self.next_message_id()?;
-        let sequence_number = self.next_sequence(true);
-        Ok(self
-            .send_prepared_content(message_id, sequence_number, body, read_only)
-            .await?
-            .1)
-    }
-
-    async fn send_prepared_content(
-        &mut self,
-        mut message_id: i64,
-        mut sequence_number: i32,
-        body: Vec<u8>,
-        read_only: bool,
-    ) -> Result<(i64, Vec<u8>), InlineProtocolV3Error> {
-        let write_admitted = AtomicBool::new(false);
-        self.send_content_record(message_id, sequence_number, &body, Some(&write_admitted))
-            .await
-            .map_err(|error| {
-                classify_application_send_error(
-                    error,
-                    read_only,
-                    write_admitted.load(Ordering::Acquire),
-                )
-            })?;
-        loop {
-            let mut fields = self
-                .receive_encrypted()
-                .await
-                .map_err(|error| classify_application_send_error(error, read_only, true))?;
-            if fields.sequence_number % 2 == 1 && self.queue_ack(fields.message_id) {
-                self.flush_acks()
-                    .await
-                    .map_err(|error| classify_application_send_error(error, read_only, true))?;
-            }
-            fields.body = unpack_gzip(std::mem::take(&mut fields.body))?;
-            let constructor = read_u32(&fields.body, 0)?;
-            if constructor == NEW_SESSION_CREATED {
-                self.authorization.server_salt = read_i64(&fields.body, 20)?;
-            } else if constructor == MSGS_ACK {
-                continue;
-            } else if constructor == BAD_MSG_NOTIFICATION || constructor == BAD_SERVER_SALT {
-                let (bad_message_id, bad_sequence_number) = self.resolve_rejected(
-                    read_i64(&fields.body, 4)?,
-                    read_i32(&fields.body, 12)?,
-                    |request| (request == message_id).then_some(sequence_number),
-                );
-                if bad_message_id != message_id || bad_sequence_number != sequence_number {
-                    return Err(InlineProtocolV3Error::Protocol);
-                }
-                let code = read_i32(&fields.body, 16)?;
-                if code == 16 || code == 17 {
-                    self.sample_message_id(fields.message_id)?;
-                    self.recover_time_rejection(code, fields.message_id);
-                } else if code == 48 && constructor == BAD_SERVER_SALT {
-                    self.authorization.server_salt = read_i64(&fields.body, 20)?;
-                } else {
-                    return Err(InlineProtocolV3Error::Protocol);
-                }
-                message_id = self.next_message_id()?;
-                // A fresh sequence number keeps the resend in order with anything accepted since.
-                sequence_number = self.next_sequence(true);
-                self.send_encrypted(
-                    message_id,
-                    sequence_number,
-                    &body,
-                    true,
-                    Some(&write_admitted),
-                )
-                .await
-                .map_err(|error| classify_application_send_error(error, read_only, true))?;
-            } else if constructor == RPC_RESULT {
-                if read_i64(&fields.body, 4)? == message_id {
-                    self.forget_containers_for(message_id);
-                    let result = unpack_gzip(fields.body[12..].to_vec())?;
-                    if let Some(code) = decode_rpc_error_code(&result)
-                        .map_err(|_| InlineProtocolV3Error::Protocol)?
-                    {
-                        return Err(carrier_rpc_error(code));
-                    }
-                    return Ok((message_id, result));
-                }
-            } else if let Ok(InlineApplicationObject::Update(payload)) =
-                decode_inline_application_object(&fields.body)
-            {
-                if self.pending_update_payloads.len() >= PENDING_UPDATE_CAPACITY
-                    || self.pending_update_bytes.saturating_add(payload.len())
-                        > PENDING_UPDATE_BYTE_CAPACITY
-                {
-                    return Err(InlineProtocolV3Error::UpdateBufferOverflow);
-                }
-                self.pending_update_bytes += payload.len();
-                self.pending_update_payloads.push_back(payload);
-                continue;
-            }
-        }
-    }
-
-    async fn receive_encrypted(&mut self) -> Result<RecordFields, InlineProtocolV3Error> {
-        let packet = self.receive_packet().await?;
-        self.decrypt_received_packet(&packet)
-    }
-
-    async fn receive_encrypted_unbounded(&mut self) -> Result<RecordFields, InlineProtocolV3Error> {
-        let packet = self.receive_packet_unbounded().await?;
-        self.decrypt_received_packet(&packet)
-    }
-
-    fn decrypt_received_packet(
-        &mut self,
-        packet: &[u8],
-    ) -> Result<RecordFields, InlineProtocolV3Error> {
-        let mut salts = BTreeSet::new();
-        salts.insert(self.authorization.server_salt);
-        let fields = decrypt_record(
-            packet,
-            &self.authorization.key,
-            Direction::ServerToClient,
-            self.session_id,
-            &salts,
-            self.server_now_millis() / 1_000,
-        )
-        .map_err(|_| InlineProtocolV3Error::Protocol)?;
-        self.sample_message_id(fields.message_id)?;
-        Ok(fields)
-    }
-
-    /// Queues an acknowledgement; returns whether enough are pending to send now.
-    fn queue_ack(&mut self, message_id: i64) -> bool {
-        if !self.pending_acks.contains(&message_id) {
-            self.pending_acks.push(message_id);
-        }
-        self.ack_deadline
-            .get_or_insert_with(|| tokio::time::Instant::now() + ACK_FLUSH_DELAY);
-        self.pending_acks.len() >= ACK_FLUSH_PENDING
-    }
-
-    fn take_acks(&mut self) -> Vec<i64> {
-        self.ack_deadline = None;
-        std::mem::take(&mut self.pending_acks)
-    }
-
-    async fn flush_acks(&mut self) -> Result<(), InlineProtocolV3Error> {
-        let message_ids = self.take_acks();
-        if message_ids.is_empty() {
-            return Ok(());
-        }
-        let outgoing_id = self.next_message_id()?;
-        let sequence = self.next_sequence(false);
-        self.send_encrypted(
-            outgoing_id,
-            sequence,
-            &encode_msgs_ack(&message_ids),
-            false,
-            None,
-        )
-        .await
-    }
-
-    /// Sends a content request; an invoke carries pending acknowledgements in one
-    /// container `[request, msgs_ack]`. Child IDs precede the container's and the
-    /// non-content seqnos follow the request's, as the server's window requires.
-    async fn send_content_record(
-        &mut self,
-        message_id: i64,
-        sequence_number: i32,
-        body: &[u8],
-        attempted: Option<&AtomicBool>,
-    ) -> Result<(), InlineProtocolV3Error> {
-        let is_invoke = body.len() >= 4 && body[..4] == INLINE_INVOKE_CONSTRUCTOR.to_le_bytes();
-        if !is_invoke || self.pending_acks.is_empty() {
-            return self
-                .send_encrypted(message_id, sequence_number, body, true, attempted)
-                .await;
-        }
-        let acks = self.take_acks();
-        let ack_message_id = self.next_message_id()?;
-        let non_content_sequence = self.next_sequence(false);
-        let container = encode_message_container(&[
-            ContainerMessage {
-                message_id,
-                sequence_number,
-                body: body.to_vec(),
-            },
-            ContainerMessage {
-                message_id: ack_message_id,
-                sequence_number: non_content_sequence,
-                body: encode_msgs_ack(&acks),
-            },
-        ])
-        .map_err(|_| InlineProtocolV3Error::Protocol)?;
-        let container_id = self.next_message_id()?;
-        if self.sent_containers.len() >= MAX_TRACKED_CONTAINERS
-            && let Some(oldest) = self.sent_containers.keys().min().copied()
+        if let Some(code) =
+            decode_rpc_error_code(&result).map_err(|_| InlineProtocolV3Error::Protocol)?
         {
-            self.sent_containers.remove(&oldest);
+            return Err(carrier_rpc_error(code));
         }
-        self.sent_containers
-            .insert(container_id, (message_id, non_content_sequence));
-        self.send_encrypted(
-            container_id,
-            non_content_sequence,
-            &container,
-            true,
-            attempted,
-        )
-        .await
-    }
-
-    /// Maps a rejected container to the request it carried. `sequence_for` returns
-    /// the carried request's seqno when that request is still pending.
-    fn resolve_rejected(
-        &mut self,
-        message_id: i64,
-        sequence_number: i32,
-        sequence_for: impl FnOnce(i64) -> Option<i32>,
-    ) -> (i64, i32) {
-        match self.sent_containers.remove(&message_id) {
-            Some((request, container_sequence)) if container_sequence == sequence_number => {
-                sequence_for(request)
-                    .map(|request_sequence| (request, request_sequence))
-                    .unwrap_or((message_id, sequence_number))
-            }
-            _ => (message_id, sequence_number),
+        if !inline_session::is_bool_true(&result) {
+            return Err(InlineProtocolV3Error::Protocol);
         }
-    }
-
-    fn forget_containers_for(&mut self, request_message_id: i64) {
-        self.sent_containers
-            .retain(|_, (request, _)| *request != request_message_id);
-    }
-
-    async fn send_encrypted(
-        &mut self,
-        message_id: i64,
-        sequence_number: i32,
-        body: &[u8],
-        quick_ack: bool,
-        attempted: Option<&AtomicBool>,
-    ) -> Result<(), InlineProtocolV3Error> {
-        let padding_length = 12 + ((16 - ((32 + body.len() + 12) % 16)) % 16);
-        let mut padding = vec![0; padding_length];
-        random(&mut padding)?;
-        let record = encrypt_record(
-            &self.authorization.key,
-            Direction::ClientToServer,
-            &RecordFields {
-                server_salt: self.authorization.server_salt,
-                session_id: self.session_id,
-                message_id,
-                sequence_number,
-                body: body.to_vec(),
-            },
-            &padding,
-        )
-        .map_err(|_| InlineProtocolV3Error::Protocol)?;
-        self.send_packet(&record, quick_ack, attempted).await
-    }
-
-    async fn send_packet(
-        &mut self,
-        packet: &[u8],
-        quick_ack: bool,
-        attempted: Option<&AtomicBool>,
-    ) -> Result<(), InlineProtocolV3Error> {
-        let frame = encode_abridged_packet_with_quick_ack(packet, quick_ack)
-            .map_err(|_| InlineProtocolV3Error::Protocol)?;
-        let wire = self.carrier.outbound.process(&frame);
-        if let Some(attempted) = attempted {
-            // A cancelled or failed sink future can still have handed bytes to
-            // the kernel. Mark the request before awaiting it, not after.
-            attempted.store(true, Ordering::Release);
-        }
-        tokio::time::timeout(
-            self.request_timeout,
-            self.socket.send(WsMessage::Binary(wire.into())),
-        )
-        .await
-        .map_err(|_| InlineProtocolV3Error::Timeout)??;
         Ok(())
     }
 
-    async fn receive_packet(&mut self) -> Result<Vec<u8>, InlineProtocolV3Error> {
-        tokio::time::timeout(self.request_timeout, self.receive_packet_unbounded())
-            .await
-            .map_err(|_| InlineProtocolV3Error::Timeout)?
+    /// Queues one request in the session, sends it, and waits for its result
+    /// body. Errors after the bytes left are commit-unknown for writes.
+    async fn request(
+        &mut self,
+        read_only: bool,
+        queue: impl FnOnce(&mut Session, Now) -> Result<RequestId, SendError>,
+    ) -> Result<Vec<u8>, InlineProtocolV3Error> {
+        let id = queue(&mut self.session, self.clock.now()).map_err(send_error)?;
+        let outcome = self.await_result(id).await;
+        let attempted = self.attempted.remove(&id);
+        outcome.map_err(|error| classify_application_send_error(error, read_only, attempted))
     }
 
-    async fn receive_packet_unbounded(&mut self) -> Result<Vec<u8>, InlineProtocolV3Error> {
+    async fn await_result(&mut self, id: RequestId) -> Result<Vec<u8>, InlineProtocolV3Error> {
+        self.flush().await?;
         loop {
-            let message = self
-                .socket
-                .next()
-                .await
-                .ok_or(InlineProtocolV3Error::Closed)??;
-            let wire = match message {
-                WsMessage::Binary(wire) => wire,
-                WsMessage::Close(Some(frame))
-                    if u16::from(frame.code) == SESSION_REVOKED_CLOSE_CODE =>
-                {
-                    return Err(authorization_close_error(frame.reason.as_ref()));
+            while let Some(event) = self.events.pop_front() {
+                match event {
+                    Event::Result { id: result, body } if result == id => return Ok(body),
+                    Event::MalformedResult { id: result } if result == id => {
+                        return Err(InlineProtocolV3Error::Protocol);
+                    }
+                    Event::Released { id: released, .. } if released == id => {
+                        // The session's own close reason follows its releases.
+                        let reason = self.events.iter().find_map(|event| match event {
+                            Event::Closed(reason) => Some(*reason),
+                            _ => None,
+                        });
+                        return Err(reason.map_or(InlineProtocolV3Error::Closed, close_error));
+                    }
+                    Event::Closed(reason) => return Err(close_error(reason)),
+                    other => self.keep_unclaimed(other)?,
                 }
-                WsMessage::Close(_) => return Err(InlineProtocolV3Error::Closed),
-                _ => continue,
-            };
-            let clear = self.carrier.inbound.process(&wire);
-            match decode_abridged_frame(&clear).map_err(|_| InlineProtocolV3Error::Protocol)? {
-                AbridgedFrame::Packet { payload, .. } => return Ok(payload),
-                AbridgedFrame::QuickAck(_) => continue,
+            }
+            self.receive().await?;
+        }
+    }
+
+    /// Keeps what the serialized path cannot use yet: pushed updates wait for
+    /// the multiplexed session owner.
+    fn keep_unclaimed(&mut self, event: Event) -> Result<(), InlineProtocolV3Error> {
+        if let Event::Update(payload) = event {
+            if self.pending_update_payloads.len() >= PENDING_UPDATE_CAPACITY
+                || self.pending_update_bytes.saturating_add(payload.len())
+                    > PENDING_UPDATE_BYTE_CAPACITY
+            {
+                return Err(InlineProtocolV3Error::UpdateBufferOverflow);
+            }
+            self.pending_update_bytes += payload.len();
+            self.pending_update_payloads.push_back(payload);
+        }
+        Ok(())
+    }
+
+    /// Reads one server frame within the request timeout and feeds it in.
+    async fn receive(&mut self) -> Result<(), InlineProtocolV3Error> {
+        let frame = tokio::time::timeout(self.request_timeout, read_frame(&mut self.socket))
+            .await
+            .map_err(|_| InlineProtocolV3Error::Timeout)?;
+        match frame {
+            Ok(frame) => {
+                self.session
+                    .handle_input(Input::Frame(self.clock.now(), &frame));
+                self.flush().await
+            }
+            Err(error) => {
+                self.session
+                    .handle_input(Input::LinkClosed(self.clock.now()));
+                Err(error)
             }
         }
     }
 
-    fn next_sequence(&mut self, content: bool) -> i32 {
-        let value = self.content_count * 2 + i32::from(content);
-        if content {
-            self.content_count += 1;
-        }
-        value
-    }
-
-    fn next_message_id(&mut self) -> Result<i64, InlineProtocolV3Error> {
-        let millis = self.server_now_millis();
-        self.next_message_id_at(millis)
-    }
-
-    /// Handshake IDs use the raw device clock: the server does not judge them by time, and an
-    /// older server that does must not see a stale learned offset.
-    fn next_system_message_id(&mut self) -> Result<i64, InlineProtocolV3Error> {
-        self.next_message_id_at(unix_millis()?)
-    }
-
-    /// After a 17 this clock ran ahead, and the server stored none of the IDs it rejected. If the
-    /// last ID is past the server window (server time + 30 s), fall back to the start of the
-    /// window's last second: new IDs then stay inside it and above anything it could have
-    /// accepted. IDs already inside it, such as earlier resends, are kept. Without this a clock
-    /// that ran ahead would loop on 17 forever. A 16 needs no fallback: the corrected clock is
-    /// later than every ID already sent.
-    fn recover_time_rejection(&mut self, code: i32, server_message_id: i64) {
-        if code == 17 {
-            let edge = ((server_message_id >> 32) + 30) << 32;
-            if self.last_message_id >= edge + (1 << 32) {
-                self.last_message_id = edge;
+    /// Sends everything the session queued and collects its events.
+    async fn flush(&mut self) -> Result<(), InlineProtocolV3Error> {
+        loop {
+            match self.session.poll_output() {
+                Output::Transmit(transmit) => {
+                    // A cancelled or failed sink future can still have handed
+                    // bytes to the kernel. Mark the request before awaiting.
+                    self.attempted.extend(transmit.carries.iter().copied());
+                    let sent = tokio::time::timeout(
+                        self.request_timeout,
+                        self.socket.send(WsMessage::Binary(transmit.bytes.into())),
+                    )
+                    .await
+                    .map_err(|_| InlineProtocolV3Error::Timeout)
+                    .and_then(|sent| sent.map_err(InlineProtocolV3Error::from));
+                    if let Err(error) = sent {
+                        self.session
+                            .handle_input(Input::LinkClosed(self.clock.now()));
+                        return Err(error);
+                    }
+                }
+                Output::Event(event) => self.events.push_back(event),
+                Output::Timeout(_) => break,
             }
         }
+        record_server_time(&self.session);
+        Ok(())
     }
+}
 
-    fn next_message_id_at(&mut self, millis: i64) -> Result<i64, InlineProtocolV3Error> {
-        let low = i64::from(random_u32()? & 0x3fff_ffff) << 2;
-        let mut candidate = ((millis / 1_000) << 32) | (((millis % 1_000) << 32) / 1_000) | low;
-        candidate &= !3;
-        if candidate <= self.last_message_id {
-            candidate = (self.last_message_id + 4) & !3;
-        }
-        if candidate as u32 == 0 {
-            candidate += 4;
-        }
-        self.last_message_id = candidate;
-        Ok(candidate)
+fn send_error(error: SendError) -> InlineProtocolV3Error {
+    match error {
+        SendError::NotOpen => InlineProtocolV3Error::Closed,
+        SendError::Encode | SendError::InvalidBinding => InlineProtocolV3Error::Protocol,
     }
+}
 
-    fn sample_message_id(&mut self, message_id: i64) -> Result<(), InlineProtocolV3Error> {
-        if message_id & 1 != 1 {
-            return Err(InlineProtocolV3Error::Protocol);
-        }
-        self.server_unix_millis = (message_id >> 32) * 1_000;
-        self.monotonic_anchor = Instant::now();
-        record_server_time(self.server_unix_millis)
+fn close_error(reason: CloseReason) -> InlineProtocolV3Error {
+    match reason {
+        CloseReason::Protocol => InlineProtocolV3Error::Protocol,
+        CloseReason::PingTimeout => InlineProtocolV3Error::Timeout,
+        CloseReason::LinkClosed | CloseReason::Requested => InlineProtocolV3Error::Closed,
     }
+}
 
-    fn server_now_millis(&self) -> i64 {
-        self.server_unix_millis + self.monotonic_anchor.elapsed().as_millis() as i64
+fn record_server_time(session: &Session) {
+    if let Some(offset) = session.server_time_offset_ms() {
+        set_inline_protocol_server_time_offset_millis(Some(offset));
+    }
+}
+
+/// Sends one binary WebSocket message within `timeout`.
+async fn send_frame(socket: &mut WebSocket, bytes: Vec<u8>, timeout: Duration) -> bool {
+    matches!(
+        tokio::time::timeout(timeout, socket.send(WsMessage::Binary(bytes.into()))).await,
+        Ok(Ok(()))
+    )
+}
+
+/// Reads the next binary WebSocket message, mapping a close to its error.
+async fn read_frame(socket: &mut WebSocket) -> Result<Vec<u8>, InlineProtocolV3Error> {
+    loop {
+        let message = socket.next().await.ok_or(InlineProtocolV3Error::Closed)??;
+        match message {
+            WsMessage::Binary(frame) => return Ok(frame.to_vec()),
+            WsMessage::Close(Some(frame))
+                if u16::from(frame.code) == SESSION_REVOKED_CLOSE_CODE =>
+            {
+                return Err(authorization_close_error(frame.reason.as_ref()));
+            }
+            WsMessage::Close(_) => return Err(InlineProtocolV3Error::Closed),
+            _ => continue,
+        }
     }
 }
 
 struct PendingSessionRpc {
     method: proto::Method,
     read_only: bool,
-    sequence_number: i32,
-    body: Vec<u8>,
+    attempted: Arc<AtomicBool>,
     response: oneshot::Sender<Result<proto::rpc_result::Result, crate::realtime::RealtimeError>>,
 }
 
-struct PendingSessionPing {
-    message_id: i64,
-    ping_id: i64,
-    sequence_number: i32,
-    body: Vec<u8>,
-    deadline: tokio::time::Instant,
-}
-
+/// Owns a promoted connection: multiplexes RPCs from the session facade,
+/// delivers pushed updates, and keeps the link alive with pings.
 pub(crate) async fn run_inline_protocol_v3_session(
-    mut connection: InlineProtocolV3Connection,
+    connection: InlineProtocolV3Connection,
     mut commands: mpsc::Receiver<crate::realtime::SessionCommand>,
     events: broadcast::Sender<crate::realtime::RealtimeEvent>,
     closed: watch::Sender<bool>,
 ) {
     use crate::realtime::{
-        DEFAULT_HEARTBEAT_INTERVAL, DEFAULT_HEARTBEAT_TIMEOUT, RealtimeError, RealtimeEvent,
-        SessionCommand,
+        DEFAULT_HEARTBEAT_INTERVAL, DEFAULT_HEARTBEAT_TIMEOUT, RealtimeError, SessionCommand,
     };
 
-    let mut pending = HashMap::<i64, PendingSessionRpc>::new();
-    let mut heartbeat = tokio::time::interval(DEFAULT_HEARTBEAT_INTERVAL);
-    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    heartbeat.tick().await;
-    let mut pending_ping: Option<PendingSessionPing> = None;
-    let mut authentication_invalidated = false;
-    let mut rotation_requested = false;
+    let InlineProtocolV3Connection {
+        mut socket,
+        mut session,
+        clock,
+        request_timeout,
+        events: unclaimed,
+        mut pending_update_payloads,
+        ..
+    } = connection;
+    let mut owner = SessionOwner {
+        pending: HashMap::new(),
+        events: &events,
+        authentication_invalidated: false,
+        // The session signals the boundary once; a serialized call before the
+        // handoff may already have consumed it.
+        rotation_requested: session.temporary_key_rotation_due(clock.now()),
+    };
 
-    while let Some(payload) = connection.pending_update_payloads.pop_front() {
-        connection.pending_update_bytes = connection
-            .pending_update_bytes
-            .saturating_sub(payload.len());
-        let event = match realtime_event_from_update_payload(&payload) {
-            Ok(event) => event,
-            Err(_) => {
-                let _ = closed.send(true);
-                return;
-            }
-        };
-        if let Some(event) = event {
-            let _ = events.send(event);
+    while let Some(payload) = pending_update_payloads.pop_front() {
+        if !owner.deliver_update(&payload) {
+            let _ = closed.send(true);
+            return;
         }
     }
+    for event in unclaimed {
+        owner.handle(&mut session, event);
+    }
+    session.start_heartbeat(
+        Heartbeat {
+            interval: DEFAULT_HEARTBEAT_INTERVAL,
+            timeout: DEFAULT_HEARTBEAT_TIMEOUT,
+        },
+        clock.now(),
+    );
 
     loop {
-        pending.retain(|_, rpc| !rpc.response.is_closed());
-        if rotation_requested && pending.is_empty() {
+        // Drain the session after every input.
+        let deadline = loop {
+            match session.poll_output() {
+                Output::Transmit(transmit) => {
+                    for id in &transmit.carries {
+                        if let Some(rpc) = owner.pending.get(id) {
+                            rpc.attempted.store(true, Ordering::Release);
+                        }
+                    }
+                    // A black-holed link must not freeze pings, commands, and
+                    // rotation behind one write.
+                    if !send_frame(&mut socket, transmit.bytes, request_timeout).await {
+                        session.handle_input(Input::LinkClosed(clock.now()));
+                    }
+                }
+                Output::Event(event) => owner.handle(&mut session, event),
+                Output::Timeout(deadline) => break deadline,
+            }
+        };
+        record_server_time(&session);
+        if session.is_closed() {
             break;
         }
-        let heartbeat_deadline = pending_ping
-            .as_ref()
-            .map(|ping| ping.deadline)
-            .unwrap_or_else(tokio::time::Instant::now);
-        let rotation_deadline = (!rotation_requested)
-            .then(|| connection.temporary_key_rotation_deadline())
-            .flatten();
-        let ack_deadline = connection.ack_deadline;
+        owner.pending.retain(|id, rpc| {
+            let keep = !rpc.response.is_closed();
+            if !keep {
+                session.cancel(*id);
+            }
+            keep
+        });
+        if owner.rotation_requested && owner.pending.is_empty() {
+            break;
+        }
+        let rotation_requested = owner.rotation_requested;
         tokio::select! {
             _ = async {
-                if let Some(deadline) = ack_deadline {
-                    tokio::time::sleep_until(deadline).await;
+                match deadline {
+                    Some(at) => tokio::time::sleep_until(clock.deadline(at)).await,
+                    None => std::future::pending().await,
                 }
-            }, if ack_deadline.is_some() => {
-                if connection.flush_acks().await.is_err() {
-                    break;
-                }
-            }
-            _ = async {
-                if let Some(deadline) = rotation_deadline {
-                    tokio::time::sleep_until(deadline).await;
-                }
-            }, if rotation_deadline.is_some() => {
-                // Stop admitting new work at the authenticated 80% boundary.
-                // Existing RPCs are allowed to settle; their callers retain
-                // the normal commit-unknown behavior if the transport closes.
-                rotation_requested = true;
-            }
-            _ = heartbeat.tick() => {
-                if pending_ping.is_none() {
-                    let ping_id = match random_i64() {
-                        Ok(value) => value,
-                        Err(_) => break,
-                    };
-                    let message_id = match connection.next_message_id() {
-                        Ok(value) => value,
-                        Err(_) => break,
-                    };
-                    let sequence_number = connection.next_sequence(false);
-                    let body = [PING.to_le_bytes().as_slice(), ping_id.to_le_bytes().as_slice()].concat();
-                    if connection
-                        .send_encrypted(message_id, sequence_number, &body, false, None)
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                    pending_ping = Some(PendingSessionPing {
-                        message_id,
-                        ping_id,
-                        sequence_number,
-                        body,
-                        deadline: tokio::time::Instant::now() + DEFAULT_HEARTBEAT_TIMEOUT,
-                    });
-                }
-            }
-            _ = tokio::time::sleep_until(heartbeat_deadline), if pending_ping.is_some() => {
-                break;
+            } => {
+                session.handle_input(Input::Timeout(clock.now()));
             }
             command = commands.recv(), if !rotation_requested => {
                 let Some(SessionCommand::Invoke { method, input, admission, attempted, response }) = command else {
@@ -1365,8 +1050,8 @@ pub(crate) async fn run_inline_protocol_v3_session(
                 // turn. Recheck the authenticated clock at the application
                 // admission boundary so an exact-boundary command is rejected
                 // as known-not-sent instead of leaking onto the old key.
-                if connection.temporary_key_rotation_due() {
-                    rotation_requested = true;
+                if session.temporary_key_rotation_due(clock.now()) {
+                    owner.rotation_requested = true;
                     let _ = response.send(Err(RealtimeError::ConnectionClosed));
                     continue;
                 }
@@ -1379,51 +1064,23 @@ pub(crate) async fn run_inline_protocol_v3_session(
                         input: Some(input),
                     })),
                 };
-                let body = match encode_inline_invoke(&request.encode_to_vec(), INLINE_REALTIME_LAYER) {
-                    Ok(body) => body,
-                    Err(_) => {
-                        let _ = response.send(Err(RealtimeError::InlineProtocol {
-                            message: "failed to encode application request".into(),
-                        }));
-                        continue;
+                match session.invoke(&request.encode_to_vec(), clock.now()) {
+                    Ok(id) => {
+                        owner.pending.insert(id, PendingSessionRpc {
+                            method,
+                            read_only: crate::realtime::rpc_method_is_read_only(method),
+                            attempted,
+                            response,
+                        });
                     }
-                };
-                let message_id = match connection.next_message_id() {
-                    Ok(value) => value,
                     Err(error) => {
-                        let _ = response.send(Err(realtime_error_from_v3(error)));
-                        break;
+                        let _ = response.send(Err(realtime_error_from_v3(send_error(error))));
                     }
-                };
-                let sequence_number = connection.next_sequence(true);
-                // Admission happens immediately before the bounded sink
-                // future. A timeout or socket error after this point is
-                // conservatively treated as may-have-executed by the
-                // session-level retry classifier.
-                if let Err(error) = connection
-                    .send_content_record(message_id, sequence_number, &body, Some(&attempted))
-                    .await
-                {
-                    let read_only = crate::realtime::rpc_method_is_read_only(method);
-                    let error = realtime_send_error_after_admission(
-                        realtime_error_from_v3(error),
-                        read_only,
-                        attempted.load(Ordering::Acquire),
-                    );
-                    let _ = response.send(Err(error));
-                    break;
                 }
-                pending.insert(message_id, PendingSessionRpc {
-                    method,
-                    read_only: crate::realtime::rpc_method_is_read_only(method),
-                    sequence_number,
-                    body,
-                    response,
-                });
             }
-            received = connection.receive_encrypted_unbounded() => {
-                let mut fields = match received {
-                    Ok(fields) => fields,
+            frame = read_frame(&mut socket) => {
+                match frame {
+                    Ok(frame) => session.handle_input(Input::Frame(clock.now(), &frame)),
                     Err(error) => {
                         // Any other 4401 (`authorization_unavailable`: the
                         // server no longer holds this temporary key, e.g. after
@@ -1431,166 +1088,10 @@ pub(crate) async fn run_inline_protocol_v3_session(
                         // reconnect then exchanges a fresh temporary key with
                         // the permanent one instead of logging the account out.
                         if live_close_invalidates_account(&error) {
-                            authentication_invalidated = true;
-                            let _ = events.send(RealtimeEvent::AuthenticationInvalidated);
+                            owner.authentication_invalidated = true;
+                            let _ = events.send(crate::realtime::RealtimeEvent::AuthenticationInvalidated);
                         }
-                        break;
-                    },
-                };
-                if fields.sequence_number % 2 == 1
-                    && connection.queue_ack(fields.message_id)
-                    && connection.flush_acks().await.is_err()
-                {
-                    break;
-                }
-                match unpack_gzip(std::mem::take(&mut fields.body)) {
-                    Ok(body) => fields.body = body,
-                    Err(_) => break,
-                }
-                let constructor = match read_u32(&fields.body, 0) {
-                    Ok(value) => value,
-                    Err(_) => break,
-                };
-                if constructor == NEW_SESSION_CREATED {
-                    if let Ok(salt) = read_i64(&fields.body, 20) {
-                        connection.authorization.server_salt = salt;
-                    } else {
-                        break;
-                    }
-                    continue;
-                }
-                if constructor == MSGS_ACK {
-                    continue;
-                }
-                if constructor == PONG {
-                    if fields.body.len() != 20 {
-                        break;
-                    }
-                    let Ok(request_message_id) = read_i64(&fields.body, 4) else { break };
-                    let Ok(ping_id) = read_i64(&fields.body, 12) else { break };
-                    if pending_ping.as_ref().is_some_and(|pending| {
-                        pending.message_id == request_message_id && pending.ping_id == ping_id
-                    }) {
-                        pending_ping = None;
-                        let _ = events.send(RealtimeEvent::Pong { nonce: ping_id as u64 });
-                    }
-                    continue;
-                }
-                if constructor == BAD_MSG_NOTIFICATION || constructor == BAD_SERVER_SALT {
-                    let (Ok(request_message_id), Ok(sequence_number), Ok(code)) = (
-                        read_i64(&fields.body, 4),
-                        read_i32(&fields.body, 12),
-                        read_i32(&fields.body, 16),
-                    ) else { break };
-                    if pending_ping.as_ref().is_some_and(|ping| ping.message_id == request_message_id) {
-                        let Some(mut ping) = pending_ping.take() else { break };
-                        if ping.sequence_number != sequence_number {
-                            break;
-                        }
-                        if code == 48 && constructor == BAD_SERVER_SALT {
-                            let Ok(salt) = read_i64(&fields.body, 20) else { break };
-                            connection.authorization.server_salt = salt;
-                        } else if code != 16 && code != 17 {
-                            break;
-                        } else {
-                            connection.recover_time_rejection(code, fields.message_id);
-                        }
-                        let Ok(message_id) = connection.next_message_id() else { break };
-                        ping.sequence_number = connection.next_sequence(false);
-                        if connection
-                            .send_encrypted(message_id, ping.sequence_number, &ping.body, false, None)
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
-                        ping.message_id = message_id;
-                        pending_ping = Some(ping);
-                        continue;
-                    }
-                    let (request_message_id, sequence_number) = connection.resolve_rejected(
-                        request_message_id,
-                        sequence_number,
-                        |request| pending.get(&request).map(|rpc| rpc.sequence_number),
-                    );
-                    let Some(rpc) = pending.remove(&request_message_id) else { continue };
-                    if rpc.sequence_number != sequence_number {
-                        break;
-                    }
-                    if code == 48 && constructor == BAD_SERVER_SALT {
-                        let Ok(salt) = read_i64(&fields.body, 20) else { break };
-                        connection.authorization.server_salt = salt;
-                    } else if code != 16 && code != 17 {
-                        break;
-                    } else {
-                        connection.recover_time_rejection(code, fields.message_id);
-                    }
-                    let mut rpc = rpc;
-                    let Ok(message_id) = connection.next_message_id() else { break };
-                    // A fresh sequence number keeps the resend in order with anything accepted since.
-                    rpc.sequence_number = connection.next_sequence(true);
-                    if connection
-                        .send_encrypted(message_id, rpc.sequence_number, &rpc.body, true, None)
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                    pending.insert(message_id, rpc);
-                    continue;
-                }
-                if constructor == RPC_RESULT {
-                    let Ok(request_message_id) = read_i64(&fields.body, 4) else { break };
-                    let Some(rpc) = pending.remove(&request_message_id) else { continue };
-                    connection.forget_containers_for(request_message_id);
-                    let Ok(result_body) = unpack_gzip(fields.body[12..].to_vec()) else {
-                        let error = authenticated_result_failure(
-                            rpc.read_only,
-                            RealtimeError::InlineProtocol {
-                                message: "invalid gzip_packed result".into(),
-                            },
-                        );
-                        let _ = rpc.response.send(Err(error));
-                        break;
-                    };
-                    match decode_session_rpc_response(&result_body) {
-                        Ok(Ok(result)) => {
-                            if let Err(error) =
-                                crate::realtime::validate_rpc_result_for_method(rpc.method, &result)
-                            {
-                                let error = authenticated_result_failure(rpc.read_only, error);
-                                let _ = rpc.response.send(Err(error));
-                                break;
-                            }
-                            let _ = rpc.response.send(Ok(result));
-                            continue;
-                        }
-                        Ok(Err(error)) => {
-                            // A valid application error is request-local and does not
-                            // compromise request/result correlation for the session.
-                            let _ = rpc.response.send(Err(error));
-                            continue;
-                        }
-                        Err(error) => {
-                            // An authenticated rpc_result that cannot be decoded is a session-level
-                            // protocol failure. Keeping the socket alive would strand transaction
-                            // ownership on a connection whose request/result correlation is no
-                            // longer trustworthy.
-                            let error = authenticated_result_failure(rpc.read_only, error);
-                            let _ = rpc.response.send(Err(error));
-                            break;
-                        }
-                    }
-                }
-                if let Ok(InlineApplicationObject::Update(payload)) =
-                    decode_inline_application_object(&fields.body)
-                {
-                    let event = match realtime_event_from_update_payload(&payload) {
-                        Ok(event) => event,
-                        Err(_) => break,
-                    };
-                    if let Some(event) = event {
-                        let _ = events.send(event);
+                        session.handle_input(Input::LinkClosed(clock.now()));
                     }
                 }
             }
@@ -1598,16 +1099,118 @@ pub(crate) async fn run_inline_protocol_v3_session(
     }
 
     // Best effort: the server retains unacknowledged results for resend.
-    let _ = connection.flush_acks().await;
-    for (_, rpc) in pending {
-        let error = if authentication_invalidated {
-            authentication_invalidated_realtime_error()
-        } else {
-            RealtimeError::ConnectionClosed
-        };
-        let _ = rpc.response.send(Err(error));
+    if !session.is_closed() {
+        session.flush_acks(clock.now());
+        session.close(CloseReason::Requested);
+    }
+    loop {
+        match session.poll_output() {
+            Output::Transmit(transmit) => {
+                let _ = send_frame(&mut socket, transmit.bytes, request_timeout).await;
+            }
+            Output::Event(event) => owner.handle(&mut session, event),
+            Output::Timeout(_) => break,
+        }
     }
     let _ = closed.send(true);
+}
+
+/// The multiplexed owner's view of session events.
+struct SessionOwner<'a> {
+    pending: HashMap<RequestId, PendingSessionRpc>,
+    events: &'a broadcast::Sender<crate::realtime::RealtimeEvent>,
+    authentication_invalidated: bool,
+    rotation_requested: bool,
+}
+
+impl SessionOwner<'_> {
+    fn handle(&mut self, session: &mut Session, event: Event) {
+        use crate::realtime::{RealtimeError, RealtimeEvent};
+        match event {
+            Event::Result { id, body } => {
+                let Some(rpc) = self.pending.remove(&id) else {
+                    return;
+                };
+                match decode_session_rpc_response(&body) {
+                    Ok(Ok(result)) => {
+                        if let Err(error) =
+                            crate::realtime::validate_rpc_result_for_method(rpc.method, &result)
+                        {
+                            let error = authenticated_result_failure(rpc.read_only, error);
+                            let _ = rpc.response.send(Err(error));
+                            session.close(CloseReason::Protocol);
+                            return;
+                        }
+                        let _ = rpc.response.send(Ok(result));
+                    }
+                    // A valid application error is request-local and does not
+                    // compromise request/result correlation for the session.
+                    Ok(Err(error)) => {
+                        let _ = rpc.response.send(Err(error));
+                    }
+                    // An authenticated rpc_result that cannot be decoded is a
+                    // session-level protocol failure. Keeping the socket alive
+                    // would strand transaction ownership on a connection whose
+                    // request/result correlation is no longer trustworthy.
+                    Err(error) => {
+                        let error = authenticated_result_failure(rpc.read_only, error);
+                        let _ = rpc.response.send(Err(error));
+                        session.close(CloseReason::Protocol);
+                    }
+                }
+            }
+            Event::MalformedResult { id } => {
+                if let Some(rpc) = self.pending.remove(&id) {
+                    let error = authenticated_result_failure(
+                        rpc.read_only,
+                        RealtimeError::InlineProtocol {
+                            message: "invalid gzip_packed result".into(),
+                        },
+                    );
+                    let _ = rpc.response.send(Err(error));
+                }
+            }
+            Event::Update(payload) => {
+                if !self.deliver_update(&payload) {
+                    session.close(CloseReason::Protocol);
+                }
+            }
+            Event::Pong { ping_id } => {
+                let _ = self.events.send(RealtimeEvent::Pong {
+                    nonce: ping_id as u64,
+                });
+            }
+            Event::RotationDue => {
+                // Stop admitting new work at the authenticated 80% boundary.
+                // Existing RPCs are allowed to settle; their callers retain
+                // the normal commit-unknown behavior if the transport closes.
+                self.rotation_requested = true;
+            }
+            Event::Released { id, .. } => {
+                if let Some(rpc) = self.pending.remove(&id) {
+                    let error = if self.authentication_invalidated {
+                        authentication_invalidated_realtime_error()
+                    } else {
+                        RealtimeError::ConnectionClosed
+                    };
+                    let _ = rpc.response.send(Err(error));
+                }
+            }
+            Event::Established(_) | Event::Closed(_) => {}
+        }
+    }
+
+    /// Returns false when the payload is undecodable, which ends the session.
+    fn deliver_update(&self, payload: &[u8]) -> bool {
+        match realtime_event_from_update_payload(payload) {
+            Ok(Some(event)) => {
+                let _ = self.events.send(event);
+                true
+            }
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    }
 }
 
 fn authenticated_result_failure(
@@ -1621,6 +1224,7 @@ fn authenticated_result_failure(
     }
 }
 
+#[cfg(test)]
 fn realtime_send_error_after_admission(
     error: crate::realtime::RealtimeError,
     read_only: bool,
@@ -1695,6 +1299,7 @@ fn realtime_event_from_update_payload(
     }))
 }
 
+#[cfg(test)]
 fn temporary_key_rotation_due_at(
     server_now_seconds: i64,
     temporary: bool,
@@ -1796,6 +1401,7 @@ fn authentication_invalidated_realtime_error() -> crate::realtime::RealtimeError
 #[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
+    use inline_protocol::secure::MAX_GZIP_OUTPUT_BYTES;
     use inline_protocol::secure::auth_key_id;
 
     fn gzip_stream(object: &[u8]) -> Vec<u8> {
@@ -2214,77 +1820,9 @@ fn response_body(
         .ok_or(InlineProtocolV3Error::UnexpectedResponse)
 }
 
-fn random(output: &mut [u8]) -> Result<(), InlineProtocolV3Error> {
-    getrandom::fill(output).map_err(|_| InlineProtocolV3Error::Protocol)
-}
-
-fn random_i64() -> Result<i64, InlineProtocolV3Error> {
-    let mut bytes = [0; 8];
-    random(&mut bytes)?;
-    Ok(i64::from_le_bytes(bytes))
-}
-
-fn random_u32() -> Result<u32, InlineProtocolV3Error> {
-    let mut bytes = [0; 4];
-    random(&mut bytes)?;
-    Ok(u32::from_le_bytes(bytes))
-}
-
-fn unix_millis() -> Result<i64, InlineProtocolV3Error> {
-    Ok(SystemTime::now()
+fn unix_millis() -> i64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|_| InlineProtocolV3Error::Protocol)?
-        .as_millis() as i64)
-}
-
-fn encode_unencrypted(message_id: i64, body: &[u8]) -> Result<Vec<u8>, InlineProtocolV3Error> {
-    if body.is_empty() || !body.len().is_multiple_of(4) {
-        return Err(InlineProtocolV3Error::Protocol);
-    }
-    Ok([
-        0_i64.to_le_bytes().as_slice(),
-        message_id.to_le_bytes().as_slice(),
-        (body.len() as i32).to_le_bytes().as_slice(),
-        body,
-    ]
-    .concat())
-}
-
-fn decode_unencrypted(packet: &[u8]) -> Result<Vec<u8>, InlineProtocolV3Error> {
-    if packet.len() < 24 || read_i64(packet, 0)? != 0 {
-        return Err(InlineProtocolV3Error::Protocol);
-    }
-    let length = read_i32(packet, 16)?;
-    if length <= 0 || length % 4 != 0 || packet.len() != 20 + length as usize {
-        return Err(InlineProtocolV3Error::Protocol);
-    }
-    Ok(packet[20..].to_vec())
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, InlineProtocolV3Error> {
-    Ok(u32::from_le_bytes(
-        bytes
-            .get(offset..offset + 4)
-            .ok_or(InlineProtocolV3Error::Protocol)?
-            .try_into()
-            .map_err(|_| InlineProtocolV3Error::Protocol)?,
-    ))
-}
-fn read_i32(bytes: &[u8], offset: usize) -> Result<i32, InlineProtocolV3Error> {
-    Ok(i32::from_le_bytes(
-        bytes
-            .get(offset..offset + 4)
-            .ok_or(InlineProtocolV3Error::Protocol)?
-            .try_into()
-            .map_err(|_| InlineProtocolV3Error::Protocol)?,
-    ))
-}
-fn read_i64(bytes: &[u8], offset: usize) -> Result<i64, InlineProtocolV3Error> {
-    Ok(i64::from_le_bytes(
-        bytes
-            .get(offset..offset + 8)
-            .ok_or(InlineProtocolV3Error::Protocol)?
-            .try_into()
-            .map_err(|_| InlineProtocolV3Error::Protocol)?,
-    ))
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or_default()
 }
