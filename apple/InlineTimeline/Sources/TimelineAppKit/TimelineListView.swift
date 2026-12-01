@@ -33,6 +33,9 @@ public struct TimelineRows<ID: Hashable & Sendable> {
   public var passage: ((_ row: ID, _ offsetInRow: CGFloat, _ from: CGFloat, _ to: CGFloat) -> CGFloat)?
   /// Where a deleted row shrinks to, in its own coordinates. Nil fades it without shrinking.
   public var removalFocus: ((ID, NSView) -> CGPoint?)?
+  /// A row that stays after the newest content (a footer, such as a notice under the newest message): rows inserted
+  /// just above it still arrive at the newest end (they rise, and a host's arrival start applies to them).
+  public var trailing: ((ID) -> Bool)?
 
   public init(
     height: @escaping (ID, CGFloat) -> CGFloat,
@@ -44,7 +47,8 @@ public struct TimelineRows<ID: Hashable & Sendable> {
     spanEnd: ((ID) -> ID?)? = nil,
     spanStart: ((ID) -> ID?)? = nil,
     passage: ((_ row: ID, _ offsetInRow: CGFloat, _ from: CGFloat, _ to: CGFloat) -> CGFloat)? = nil,
-    removalFocus: ((ID, NSView) -> CGPoint?)? = nil
+    removalFocus: ((ID, NSView) -> CGPoint?)? = nil,
+    trailing: ((ID) -> Bool)? = nil
   ) {
     self.height = height
     self.make = make
@@ -56,6 +60,7 @@ public struct TimelineRows<ID: Hashable & Sendable> {
     self.spanStart = spanStart
     self.passage = passage
     self.removalFocus = removalFocus
+    self.trailing = trailing
   }
 }
 
@@ -1083,7 +1088,11 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
     var rise: CGFloat = 0
     if arrives, animates, carousel == nil, !reducesMotion {
       for placement in layout.placements.reversed() {
-        guard change.inserted.contains(placement.id) else { break }
+        guard change.inserted.contains(placement.id) else {
+          // Footer rows after the newest content stay where they are; what arrives above them still rises.
+          if rising.isEmpty, rows.trailing?(placement.id) == true { continue }
+          break
+        }
         rising.insert(placement.id)
         rise += placement.height * Self.insertionRise
       }
