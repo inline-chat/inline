@@ -281,6 +281,41 @@ export class Db {
   }
 
   /**
+   * A chat's history older than `beforeDate` (seconds) was deleted for
+   * everyone (`clearChatHistory` keeping the last days). Resident rows older
+   * than it go now, so an open window keeps what is left; stored rows up to
+   * the newest of those go too (message IDs grow with dates). Rows on disk
+   * the device cannot date are left to the server: coverage is forgotten, so
+   * the next page the window fetches proves its range and drops them
+   * (`admitHistoryPage`).
+   */
+  clearMessagesBefore(chatId: ChatID, beforeDate: number) {
+    this.assertWritable()
+    this.batch(() => {
+      const messages = this.collection<
+        DbObjectKind.Message,
+        DbModels[DbObjectKind.Message]
+      >(DbObjectKind.Message)
+      let newestDeleted: bigint | undefined
+      for (const message of messages.getAll(
+        (candidate) => candidate.chatId === chatId,
+      )) {
+        if (message.date == null || message.date >= beforeDate) continue
+        // Server IDs only: local sends have negative temporary IDs.
+        if (parseInlineId<"message">(message.messageId, { positive: true }) != null) {
+          const id = BigInt(message.messageId)
+          if (newestDeleted === undefined || id > newestDeleted) newestDeleted = id
+        }
+        this.delete(this.ref(DbObjectKind.Message, message.id))
+      }
+      if (newestDeleted !== undefined) {
+        messages.deleteStoredInRange(chatId, 0n, newestDeleted, new Set())
+      }
+      this.resetHistoryCoverage(chatId)
+    })
+  }
+
+  /**
    * Invariant 5. The chat's certified history ranges (resident; hydrated
    * with the default kinds). Empty when nothing is certified.
    */

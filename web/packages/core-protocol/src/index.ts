@@ -678,6 +678,13 @@ export type Intent =
   | { kind: "updateChatInfo"; chatId: ChatID; title?: string; emoji?: string }
   /** Delete a thread for everyone (space admins and creators). */
   | { kind: "deleteChat"; chatId: ChatID }
+  /**
+   * Delete a chat's history for everyone (a direct chat's people, a thread's
+   * creator, space admins): all of it (`keepLastDays` 0) or what is older than
+   * the last N days; `deleteReplyThreads` takes the reply threads of deleted
+   * messages too. Online.
+   */
+  | { kind: "clearChatHistory"; chatId: ChatID; keepLastDays: number; deleteReplyThreads?: boolean }
   /** Forward messages to another chat, with the forward header. */
   | { kind: "forwardMessages"; chatId: ChatID; messageIds: MessageID[]; toChatId: ChatID }
   /** Pin or unpin a message for everyone in the chat. */

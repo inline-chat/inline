@@ -71,6 +71,7 @@ export type AccountActionIntent = Extract<
       | "leaveSpace"
       | "updateChatInfo"
       | "deleteChat"
+      | "clearChatHistory"
       | "forwardMessages"
       | "pinMessage"
       | "unreadActivity"
@@ -108,6 +109,7 @@ export const ACCOUNT_ACTION_INTENTS = new Set<Intent["kind"]>([
   "leaveSpace",
   "updateChatInfo",
   "deleteChat",
+  "clearChatHistory",
   "forwardMessages",
   "pinMessage",
   "unreadActivity",
@@ -310,6 +312,14 @@ const valid = (intent: AccountActionIntent): boolean => {
       )
     case "deleteChat":
       return isPositiveId(intent.chatId)
+    case "clearChatHistory":
+      return (
+        isPositiveId(intent.chatId) &&
+        Number.isInteger(intent.keepLastDays) &&
+        intent.keepLastDays >= 0 &&
+        intent.keepLastDays <= 36_500 &&
+        (intent.deleteReplyThreads === undefined || typeof intent.deleteReplyThreads === "boolean")
+      )
     case "forwardMessages":
       return (
         isPositiveId(intent.chatId) &&
@@ -965,6 +975,28 @@ const perform = async (
             const dialog = dialogForChat(writer, intent.chatId)
             if (dialog) writer.delete(writer.ref(DbObjectKind.Dialog, dialog.id))
             if (chatOf(writer, intent.chatId)) writer.delete(writer.ref(DbObjectKind.Chat, intent.chatId))
+          },
+        ),
+      )
+      return confirmed()
+    }
+
+    case "clearChatHistory": {
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.CLEAR_CHAT_HISTORY,
+          {
+            oneofKind: "clearChatHistory",
+            clearChatHistory: {
+              target: { oneofKind: "peerId", peerId: inputPeerForChat(db, intent.chatId) },
+              keepLastDays: intent.keepLastDays,
+              deleteReplyThreads: intent.deleteReplyThreads === true,
+            },
+          },
+          (result, writer) => {
+            // The server's updates say what went: this chat's messages, and reply threads with them.
+            if (result?.oneofKind !== "clearChatHistory") throw new Error("invalid")
+            applyUpdates(writer, result.clearChatHistory.updates)
           },
         ),
       )

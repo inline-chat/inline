@@ -6,20 +6,23 @@
  */
 
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
-import type { DialogRow, Intent, MemberRow, RowKey, UserRow } from "@inline/core-protocol"
-import type { ChatID } from "@inline/ids"
+import type { ChatRow, DialogRow, Intent, MemberRow, RowKey, UserRow } from "@inline/core-protocol"
+import { memberRowId } from "@inline/core-protocol"
+import type { ChatID, SpaceID } from "@inline/ids"
 import { computed, type ReadSignal } from "@inline/reactive"
 import { useModel, useSignal } from "@inline/reactive/react"
-import { LazyContextMenu } from "@inline/ui"
+import { DialogController, LazyContextMenu } from "@inline/ui"
 import { Avatar, IconButton, LazyMenuContent } from "@inline/ui/react"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { toAppUrl } from "@inline/view"
-import { actionHandle, type AccountSession } from "@inline/view/features"
+import { actionHandle, chatTitle, type AccountSession } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { useRef } from "react"
+import { canClearHistory, ClearHistoryForm } from "./clear-history"
+import { ClearHistoryDialog } from "./ClearHistoryDialog"
 
 type Mode = "default" | "all" | "mentions" | "none"
 
@@ -34,15 +37,37 @@ const MODES: readonly { mode: Mode; label: string }[] = [
 class ToolbarModel {
   readonly people: ReadSignal<{ readonly users: readonly UserRow[]; readonly count: number }>
   readonly dialog: ReadSignal<DialogRow | undefined>
+  readonly chat: ReadSignal<ChatRow | undefined>
+  readonly title: ReadSignal<string>
+  /** Whether "Delete History…" is offered (`canClearHistory`); a space thread knows once `ensureRole` has the viewer's role. */
+  readonly clearable: ReadSignal<boolean>
+  readonly #session: AccountSession
   readonly #stopChat: () => void
   readonly #stop: () => void
+  #stopSpace: (() => void) | undefined
 
   constructor(session: AccountSession, chatId: ChatID, roster: boolean) {
+    this.#session = session
     // The `chat` query brings the chat's dialog row and keeps it current, whatever the sidebar shows.
     const chatSub = session.client.subscribe({ kind: "chat", chatId })
     this.#stopChat = () => chatSub.unsubscribe()
     this.dialog = session.dialogFor(chatId)
     const store = session.client.store
+    this.chat = computed(() => {
+      const row = store.row("chat", chatId).get()
+      return row?.kind === "chat" ? (row as ChatRow) : undefined
+    })
+    this.title = computed(() => {
+      const chat = this.chat.get()
+      const peer = chat?.peerUserId === undefined ? undefined : store.row("user", chat.peerUserId).get()
+      return chatTitle(chat, peer?.kind === "user" ? (peer as UserRow) : undefined, chat?.peerUserId)
+    })
+    this.clearable = computed(() => {
+      const chat = this.chat.get()
+      const space = chat?.spaceId
+      const member = space === undefined ? undefined : store.row("member", memberRowId({ spaceId: space }, session.userId)).get()
+      return canClearHistory(chat, session.userId, member?.kind === "member" ? (member as MemberRow) : undefined)
+    })
     if (!roster) {
       this.people = computed(() => ({ users: [], count: 0 }))
       this.#stop = () => {}
@@ -65,9 +90,19 @@ class ToolbarModel {
     })
   }
 
+  /** The viewer's role in the thread's space, for the menu (asked for when the menu opens, kept while the pane is). */
+  ensureRole(): void {
+    const chat = this.chat.peek()
+    if (this.#stopSpace || !chat?.spaceId || chat.peerUserId !== undefined || chat.createdBy === this.#session.userId) return
+    const space: SpaceID = chat.spaceId
+    const handle = this.#session.client.subscribe({ kind: "spaceMembers", spaceId: space })
+    this.#stopSpace = () => handle.unsubscribe()
+  }
+
   dispose(): void {
     this.#stop()
     this.#stopChat()
+    this.#stopSpace?.()
   }
 }
 
@@ -78,6 +113,8 @@ export function ChatToolbar(props: {
   onOpenPeople: () => void
   /** Copy to the clipboard, with its toast. Without it the copy items are left out. */
   copy?: (text: string, what: string) => void
+  /** A short confirmation ("History deleted"). */
+  toast?: (title: string) => void
 }) {
   const { session, chatId } = props
   const model = useModel(() => new ToolbarModel(session, chatId, !props.isDirect), [session, chatId, props.isDirect])
@@ -109,6 +146,9 @@ export function ChatToolbar(props: {
   // "…": the Mac toolbar menu's everyday items. The callbacks are read when it opens.
   const latest = useRef({ props })
   latest.current = { props }
+  const clearDialog = useModel(() => new DialogController({ role: "alertdialog" }))
+  const clearForm = useModel(() => new ClearHistoryForm(session, chatId), [session, chatId])
+  const title = useSignal(model.title)
   const more = useModel(
     () =>
       new LazyContextMenu({
@@ -146,10 +186,25 @@ export function ChatToolbar(props: {
               onSelect: () =>
                 run({ kind: "setDialogArchived", chatId, archived: !archived }, archived ? "unarchive the chat" : "archive the chat"),
             },
+            ...(model.clearable.get()
+              ? [
+                  { type: "separator" as const, id: "danger" },
+                  {
+                    type: "item" as const,
+                    id: "clearHistory",
+                    label: "Delete History…",
+                    destructive: true,
+                    onSelect: () => {
+                      clearForm.reset()
+                      clearDialog.open()
+                    },
+                  },
+                ]
+              : []),
           ]
         },
       }),
-    [model, session, chatId],
+    [model, session, chatId, clearForm, clearDialog],
   )
   return (
     <div {...stylex.props(styles.toolbar)}>
@@ -191,11 +246,18 @@ export function ChatToolbar(props: {
         size="small"
         aria-haspopup="menu"
         onClick={(event) => {
+          model.ensureRole()
           const rect = event.currentTarget.getBoundingClientRect()
           more.openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0, returnFocus: event.currentTarget })
         }}
       />
       <LazyMenuContent menu={more} />
+      <ClearHistoryDialog
+        controller={clearDialog}
+        form={clearForm}
+        chatTitle={title}
+        onDone={() => latest.current.props.toast?.("History deleted")}
+      />
     </div>
   )
 }

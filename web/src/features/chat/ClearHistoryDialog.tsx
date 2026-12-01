@@ -1,0 +1,107 @@
+/** The "Delete History for Everyone" dialog (`clear-history.ts`). */
+
+import type { DialogController } from "@inline/ui"
+import { useSignal } from "@inline/reactive/react"
+import { Button, Dialog } from "@inline/ui/react"
+import { color } from "@inline/ui/tokens/color.stylex"
+import { font } from "@inline/ui/tokens/font.stylex"
+import { space } from "@inline/ui/tokens/space.stylex"
+import * as stylex from "@stylexjs/stylex"
+import { useId } from "react"
+import { HISTORY_RANGES, MAX_KEEP_DAYS, type ClearHistoryForm } from "./clear-history"
+
+export function ClearHistoryDialog(props: { controller: DialogController; form: ClearHistoryForm; chatTitle: string; onDone: () => void }) {
+  const { form, controller } = props
+  const range = useSignal(form.range)
+  const customDays = useSignal(form.customDays)
+  const replies = useSignal(form.deleteReplyThreads)
+  const confirming = useSignal(form.confirming)
+  const confirmation = useSignal(form.confirmation)
+  const busy = useSignal(form.busy)
+  const error = useSignal(form.error)
+  const name = useId()
+  return (
+    <Dialog
+      controller={controller}
+      title="Delete History for Everyone"
+      description={props.chatTitle}
+      footer={
+        <>
+          <Button onClick={() => controller.close("button")} disabled={busy}>
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={busy}
+            onClick={() =>
+              void form.submit().then((done) => {
+                if (!done) return
+                controller.close("action")
+                props.onDone()
+              })
+            }
+          >
+            {busy ? "Deleting…" : confirming ? "Delete History" : "Delete…"}
+          </Button>
+        </>
+      }
+    >
+      <fieldset {...stylex.props(styles.group)}>
+        <legend {...stylex.props(styles.legend)}>Range</legend>
+        {HISTORY_RANGES.map((choice) => (
+          <label key={choice.range} {...stylex.props(styles.option)}>
+            <input type="radio" name={name} checked={range === choice.range} disabled={busy} onChange={() => form.setRange(choice.range)} />
+            {choice.label}
+          </label>
+        ))}
+      </fieldset>
+      {range === "custom" ? (
+        <label {...stylex.props(styles.option)}>
+          Keep last
+          <input
+            type="number"
+            min={1}
+            max={MAX_KEEP_DAYS}
+            value={customDays}
+            disabled={busy}
+            onChange={(event) => form.setCustomDays(event.currentTarget.valueAsNumber)}
+            {...stylex.props(styles.days)}
+          />
+          days
+        </label>
+      ) : null}
+      <label {...stylex.props(styles.option)}>
+        <input type="checkbox" checked={replies} disabled={busy} onChange={(event) => form.setDeleteReplyThreads(event.currentTarget.checked)} />
+        Delete reply threads
+      </label>
+      {confirming && !error ? (
+        <p role="alert" {...stylex.props(styles.warning)}>
+          {confirmation}
+        </p>
+      ) : null}
+      {error ? (
+        <p role="alert" {...stylex.props(styles.error)}>
+          {error}
+        </p>
+      ) : null}
+    </Dialog>
+  )
+}
+
+const styles = stylex.create({
+  group: { borderWidth: 0, borderStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: space.xs },
+  legend: {
+    position: "absolute",
+    inlineSize: "1px",
+    blockSize: "1px",
+    padding: 0,
+    margin: "-1px",
+    overflow: "hidden",
+    clipPath: "inset(50%)",
+    whiteSpace: "nowrap",
+  },
+  option: { display: "flex", alignItems: "center", gap: space.sm, marginBlockStart: space.xs, fontSize: font.sizeBody, color: color.label },
+  days: { inlineSize: "80px", fontSize: font.sizeBody },
+  warning: { marginBlock: `${space.sm} 0`, fontSize: font.sizeCallout, color: color.secondaryLabel },
+  error: { marginBlock: `${space.sm} 0`, fontSize: font.sizeCallout, color: color.red },
+})

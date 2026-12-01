@@ -371,6 +371,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
                 if (copied) void shell.toasts.show({ duration: 3000, title: what })
               })
             }
+            toast={(title) => void shell.toasts.show({ duration: 3000, title })}
           />
         }
       >

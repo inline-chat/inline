@@ -992,6 +992,12 @@ const applyUpdate = (
         deferUpdate(db, update)
         return "deferred"
       }
+      const beforeDate = update.update.clearChatHistory.beforeDate
+      if (beforeDate != null && beforeDate > 0n) {
+        // The last days were kept: the newest messages, and the chat's last message, stay.
+        db.clearMessagesBefore(chatId, Number(beforeDate))
+        return "applied"
+      }
       db.clearMessagesForChat(chatId)
       const chatRef = db.ref(DbObjectKind.Chat, chatId)
       const chat = db.get(chatRef)

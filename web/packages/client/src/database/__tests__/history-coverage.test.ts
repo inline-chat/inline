@@ -181,6 +181,39 @@ describe("invariant 5: certified history is stored apart from cached rows", () =
     expect((await reload(store)).historyCoverage(chat)).toEqual([])
   })
 
+  it("invariant 5: clearing history older than a date keeps the newer rows and forgets coverage", async () => {
+    const { store } = createFaultableSqliteStore()
+    const db = await setup(store)
+    await admitPage(db, { mode: GetChatHistoryMode.HISTORY_MODE_LATEST, limit: 20 }, page(range(281, 300)))
+
+    // Dates are 1000 + id: everything before 1290 goes.
+    await db.commit(() => {
+      applyUpdates(db, [
+        Update.create({
+          update: {
+            oneofKind: "clearChatHistory",
+            clearChatHistory: {
+              target: { oneofKind: "peerId", peerId: { type: { oneofKind: "chat", chat: { chatId: 10n } } } },
+              beforeDate: 1290n,
+              deleteReplyThreads: false,
+            },
+          },
+        }),
+      ], "realtime")
+    })
+    const resident = (id: number) => db.get(db.ref(DbObjectKind.Message, messageKey(chat, messageId(id))))
+    expect(resident(289)).toBeUndefined()
+    expect(resident(290)).toBeDefined()
+    expect(resident(300)).toBeDefined()
+    expect(db.historyCoverage(chat)).toEqual([])
+
+    const reloaded = await reload(store)
+    const stored = async (id: number) =>
+      (await reloaded.hydrateMessageWindow(chat, { limit: 50 }), reloaded.get(reloaded.ref(DbObjectKind.Message, messageKey(chat, messageId(id)))))
+    expect(await stored(285)).toBeUndefined()
+    expect(await stored(295)).toBeDefined()
+  })
+
   it("invariant 5: proves only what a page can prove", () => {
     // A full latest page proves from its oldest row up; a short one from 1.
     expect(provenRanges({ mode: "latest", limit: 3 }, [8n, 9n, 10n])).toEqual([[8n, HISTORY_TOP]])

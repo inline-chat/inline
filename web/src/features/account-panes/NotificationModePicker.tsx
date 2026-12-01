@@ -73,7 +73,7 @@ function Choice(props: { name: string; choice: (typeof ACCOUNT_NOTIFICATION_CHOI
 }
 
 const styles = stylex.create({
-  group: { border: "none", margin: 0, padding: space.xs, minInlineSize: 0, display: "flex", flexDirection: "column", gap: "2px" },
+  group: { borderWidth: 0, borderStyle: "none", margin: 0, padding: space.xs, minInlineSize: 0, display: "flex", flexDirection: "column", gap: "2px" },
   // The section title says it on screen; the legend names the group for assistive technology.
   legend: {
     position: "absolute",
