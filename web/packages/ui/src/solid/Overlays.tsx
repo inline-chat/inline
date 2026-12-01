@@ -1,8 +1,9 @@
 /** Views for Popover and Dialog (and Sheet). */
 
 import * as stylex from "@stylexjs/stylex"
-import { useElement } from "@inline/reactive/react"
-import type { ReactNode } from "react"
+import { attach } from "@inline/reactive/solid"
+import type { JSX } from "@solidjs/web"
+import { children, Show } from "solid-js"
 import type { DialogController } from "../dialog/controller"
 import type { PopoverController } from "../popover/controller"
 import { color } from "../tokens/color.stylex"
@@ -13,18 +14,19 @@ import { shadow } from "../tokens/shadow.stylex"
 import { space } from "../tokens/space.stylex"
 import { IconButton } from "./Button"
 import { CloseIcon } from "./icons"
-import { shared } from "./styles"
+import { shared, sx } from "./styles"
 
 /**
  * Popover content. Rendered always (hidden as a popover until open) so focus
  * can move into it the moment it opens. Attach `controller.trigger` to the
  * button that opens it. Pass `arrow` to draw an arrow toward the anchor.
  */
-export function PopoverContent(props: { controller: PopoverController; children: ReactNode; arrow?: boolean; style?: stylex.StyleXStyles }) {
-  const ref = useElement(props.controller.content)
+export function PopoverContent(props: { controller: PopoverController; children: JSX.Element; arrow?: boolean; style?: stylex.StyleXStyles }) {
   return (
-    <div ref={ref} popover="manual" {...stylex.props(shared.layerReset, styles.popover, props.style)}>
-      {props.arrow && <span aria-hidden="true" {...stylex.props(styles.arrow)} />}
+    <div ref={attach(props.controller.content)} popover="manual" {...stylex.attrs(shared.layerReset, styles.popover, props.style)}>
+      <Show when={props.arrow}>
+        <span aria-hidden="true" {...stylex.attrs(styles.arrow)} />
+      </Show>
       {props.children}
     </div>
   )
@@ -34,9 +36,9 @@ export type DialogProps = {
   controller: DialogController
   title: string
   description?: string
-  children?: ReactNode
+  children?: JSX.Element
   /** Buttons, end aligned. */
-  footer?: ReactNode
+  footer?: JSX.Element
   /** Show a close button in the header. Default true for dialogs, false for sheets. */
   closeButton?: boolean
 }
@@ -46,39 +48,40 @@ export type DialogProps = {
  * not displayed); mount it conditionally if its content is expensive.
  */
 export function Dialog(props: DialogProps) {
-  const { controller } = props
-  const dialogRef = useElement(controller.content)
-  const surfaceRef = useElement(controller.surface)
-  const titleRef = useElement(controller.title)
-  const descriptionRef = useElement(controller.description)
-  const sheet = controller.presentation === "sheet"
+  const sheet = () => props.controller.presentation === "sheet"
+  // Resolved once each, so testing for content does not create it twice.
+  const body = children(() => props.children)
+  const footer = children(() => props.footer)
   return (
-    <dialog ref={dialogRef} {...stylex.props(shared.layerReset, styles.dialog, sheet && styles.sheetPlacement)}>
-      <div ref={surfaceRef} {...stylex.props(styles.surface, sheet && styles.sheetSurface)}>
-        <header {...stylex.props(styles.header)}>
-          <h2 ref={titleRef} {...stylex.props(styles.title)}>
+    <dialog ref={attach(props.controller.content)} {...sx(shared.layerReset, styles.dialog, sheet() && styles.sheetPlacement)}>
+      <div ref={attach(props.controller.surface)} {...sx(styles.surface, sheet() && styles.sheetSurface)}>
+        <header {...stylex.attrs(styles.header)}>
+          <h2 ref={attach(props.controller.title)} {...stylex.attrs(styles.title)}>
             {props.title}
           </h2>
-          {(props.closeButton ?? !sheet) && (
-            <IconButton
-              label="Close"
-              size="small"
-              icon={<CloseIcon size={14} />}
-              onClick={() => controller.close("button")}
-            />
-          )}
+          <Show when={props.closeButton ?? !sheet()}>
+            <IconButton label="Close" size="small" icon={<CloseIcon size={14} />} onClick={() => props.controller.close("button")} />
+          </Show>
         </header>
-        {props.description && (
-          <p ref={descriptionRef} {...stylex.props(styles.description)}>
+        <Show when={props.description}>
+          <p ref={attach(props.controller.description)} {...stylex.attrs(styles.description)}>
             {props.description}
           </p>
-        )}
-        {props.children && <div {...stylex.props(styles.body)}>{props.children}</div>}
-        {props.footer && <footer {...stylex.props(styles.footer)}>{props.footer}</footer>}
+        </Show>
+        <Show when={hasContent(body())}>
+          <div {...stylex.attrs(styles.body)}>{body()}</div>
+        </Show>
+        <Show when={hasContent(footer())}>
+          <footer {...stylex.attrs(styles.footer)}>{footer()}</footer>
+        </Show>
       </div>
     </dialog>
   )
 }
+
+/** Whether resolved children render anything: nothing, false and empty strings get no wrapper. */
+const hasContent = (value: unknown): boolean =>
+  Array.isArray(value) ? value.some(hasContent) : value !== undefined && value !== null && value !== false && value !== ""
 
 const sheetIn = stylex.keyframes({
   from: { transform: "translateY(-12px)", opacity: 0 },

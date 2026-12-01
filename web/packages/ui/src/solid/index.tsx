@@ -1,5 +1,5 @@
 /**
- * @inline/ui/react: thin React views over the controllers in `@inline/ui`.
+ * @inline/ui/solid: thin Solid views over the controllers in `@inline/ui`.
  * Styled with StyleX and the kit's tokens. See README.md.
  */
 
@@ -25,3 +25,4 @@ export { ContextMenuArea, MenuButton, type MenuButtonProps, MenuContent } from "
 export { Dialog, type DialogProps, PopoverContent } from "./Overlays"
 export { TextField, type TextFieldProps } from "./TextField"
 export { TooltipContent } from "./Tooltip"
+export { shared, sx } from "./styles"

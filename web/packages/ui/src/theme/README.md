@@ -13,7 +13,7 @@ Appearance (light, dark, follow the system), the Mac app's eight themes, and the
   - CSS variables, only when not at the default: message font size, line height, and the three emoji-only sizes.
 - **Binding** (`stylex-binding.ts`, exported as `@inline/ui/theme/stylex`): the real class names and variable names. It needs the StyleX compiler, so tests use `fakeBinding` from `testing.ts`. `startDocumentAppearance()` creates the document controller (local storage, `window.matchMedia`), attaches it to `<html>`, and reloads on `storage` events from other tabs.
 - **Commands** (`commands.ts`): `appearanceCommands(controller)` returns specs shaped like `@inline/view`'s `CommandSpec`: Make Text Normal Size, Bigger, Smaller (`Mod+0`, `Mod+=` and `Mod+Shift+=`, `Mod+-`, as in AppMenu.swift) and the three appearances. In a browser tab those keys are the browser's zoom, so they are unbound there (`browser: { default: [] }`) and the desktop app binds them.
-- **Views** (`../react/Appearance.tsx`): `AppearanceScope` (a subtree bound to a controller), `ThemeScope` (a subtree with a fixed theme and appearance), `SegmentedControl` (native radios), `AppearanceSwitch`, `ThemeSwatchGrid` (each swatch drawn with its own theme's tokens), `TextSizeStepper`, `LineSpacingControl`, `MessageFontControl`, `SidebarItemSizeControl`. No effects.
+- **Views** (`../solid/Appearance.tsx`): `AppearanceScope` (a subtree bound to a controller), `ThemeScope` (a subtree with a fixed theme and appearance), `SegmentedControl` (native radios), `AppearanceSwitch`, `ThemeSwatchGrid` (each swatch drawn with its own theme's tokens), `TextSizeStepper`, `LineSpacingControl`, `MessageFontControl`, `SidebarItemSizeControl`. No effects.
 
 ## Tokens
 
@@ -66,7 +66,7 @@ The "native" window and sidebar colors are the kit's `windowBackground` (#ffffff
 
 ## Before first paint
 
-The page must paint the chosen appearance from the first frame, under a policy that forbids inline scripts. Before the app's module runs, the page is only its canvas, so the canvas color and `color-scheme` are all that must be right; the module applies everything else before React renders.
+The page must paint the chosen appearance from the first frame, under a policy that forbids inline scripts. Before the app's module runs, the page is only its canvas, so the canvas color and `color-scheme` are all that must be right; the module applies everything else before Solid renders.
 
 1. `boot.js` is a classic script (no imports, under 2 KB) loaded with a plain `<script src>` in `<head>`. Classic scripts block parsing, so it runs before the first paint. It reads `inline.appearance.boot`, resolves "system" with `matchMedia`, and sets `color-scheme` and `background-color` on `<html>` through the CSSOM, which the policy allows, plus `data-appearance-boot`.
 2. The controller writes that record (`{ v: 1, a, l, d }`: the appearance and the theme's opaque window color in light and dark) whenever the appearance or theme changes, so the script needs no theme table.

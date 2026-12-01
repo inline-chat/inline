@@ -209,7 +209,7 @@ export class AppearanceController {
   /**
    * Apply the settings to `element` and keep them applied until the returned
    * function runs, which removes everything this controller added. Works as a
-   * part (`useElement(controller)`). Several elements can be attached.
+   * part (`ref={attach(controller)}`). Several elements can be attached.
    */
   attach(element: AppearanceRootElement): Dispose {
     if (this.disposed) return () => {}

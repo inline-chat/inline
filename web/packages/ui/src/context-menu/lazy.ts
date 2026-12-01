@@ -11,7 +11,7 @@
  * the focus return it would have had. A later request replaces an earlier
  * one still waiting; `close()` and `dispose()` drop it.
  *
- * Framework-free. The view half is `LazyMenuContent` in `@inline/ui/react`.
+ * Framework-free. The view half is `LazyMenuContent` in `@inline/ui/solid`.
  */
 
 import { computed, type ReadSignal, signal } from "@inline/reactive"

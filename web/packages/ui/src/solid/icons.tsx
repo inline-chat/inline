@@ -4,23 +4,22 @@
  */
 
 import * as stylex from "@stylexjs/stylex"
-import type { ReactNode } from "react"
+import type { JSX } from "@solidjs/web"
 
 type IconProps = { size?: number; style?: stylex.StyleXStyles }
 
-const Svg = (props: IconProps & { children: ReactNode }) => (
+const Svg = (props: IconProps & { children: JSX.Element }) => (
   <svg
     width={props.size ?? 16}
     height={props.size ?? 16}
     viewBox="0 0 16 16"
     fill="none"
     stroke="currentColor"
-    strokeWidth={1.6}
-    strokeLinecap="round"
-    strokeLinejoin="round"
+    stroke-width={1.6}
+    stroke-linecap="round"
+    stroke-linejoin="round"
     aria-hidden="true"
-    focusable="false"
-    {...stylex.props(styles.icon, props.style)}
+    {...stylex.attrs(styles.icon, props.style)}
   >
     {props.children}
   </svg>

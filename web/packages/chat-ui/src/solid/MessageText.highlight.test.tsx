@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-import { act } from "react"
-import { createRoot, type Root } from "react-dom/client"
-import { renderToStaticMarkup } from "react-dom/server"
-import { afterEach, beforeAll, describe, expect, it } from "vitest"
+import { mount, type Mounted } from "@inline/reactive/solid/testing"
+import type { JSX } from "@solidjs/web"
+import { createSignal, flush } from "solid-js"
+import { afterEach, describe, expect, it } from "vitest"
 import { buildTextDocument } from "../text/build"
 import type { EntityInput, HighlightRange } from "../text/types"
 import { MessageText, type MessageTextClassNames } from "./MessageText"
@@ -10,10 +10,16 @@ import { MessageText, type MessageTextClassNames } from "./MessageText"
 const e = (type: EntityInput["type"], offset: number, length: number, extra: Partial<EntityInput> = {}): EntityInput =>
   ({ type, offset, length, ...extra }) as EntityInput
 
+/** Mount, copy the rendered DOM, unmount. */
+const rendered = (view: () => JSX.Element): HTMLElement => {
+  const mounted = mount(view)
+  const copy = mounted.container.cloneNode(true) as HTMLElement
+  mounted.unmount()
+  return copy
+}
+
 const text = "see https://example.com now\nnext line\n\nnpm test\n\nlast **bold** words"
 const doc = buildTextDocument(text, [e("url", 4, 19), e("pre", 39, 8), e("bold", 54, 8)])
-
-const parse = (html: string): HTMLElement => new DOMParser().parseFromString(`<body>${html}</body>`, "text/html").body
 
 const finds = (root: HTMLElement): string[] =>
   Array.from(root.querySelectorAll('mark[data-kind="find"]'), (node) => node.textContent ?? "")
@@ -27,8 +33,7 @@ describe("MessageText highlightRanges", () => {
   ]
 
   it("marks matches in the default variant", () => {
-    const html = renderToStaticMarkup(<MessageText document={doc} highlightRanges={ranges} classNames={{ find: "f" }} />)
-    const root = parse(html)
+    const root = rendered(() => <MessageText document={doc} highlightRanges={ranges} classNames={{ find: "f" }} />)
     expect(finds(root)).toEqual(["example", "now\nnext", "test", "d**", " wo"])
     const inLink = root.querySelector('a[data-kind="link"] mark[data-kind="find"]')
     expect(inLink?.textContent).toBe("example")
@@ -41,8 +46,7 @@ describe("MessageText highlightRanges", () => {
   })
 
   it("marks matches in the inline variant, with line breaks as br", () => {
-    const html = renderToStaticMarkup(<MessageText document={doc} highlightRanges={ranges} inline />)
-    const root = parse(html)
+    const root = rendered(() => <MessageText document={doc} highlightRanges={ranges} inline />)
     expect(finds(root)).toEqual(["example", "nownext", "test", "d**", " wo"])
     const acrossLines = root.querySelectorAll('mark[data-kind="find"]')[1]
     expect(acrossLines?.querySelectorAll("br")).toHaveLength(1)
@@ -51,30 +55,23 @@ describe("MessageText highlightRanges", () => {
   })
 
   it("renders the same markup as before without ranges", () => {
-    const plain = renderToStaticMarkup(<MessageText document={doc} />)
-    expect(renderToStaticMarkup(<MessageText document={doc} highlightRanges={[]} />)).toBe(plain)
-    expect(renderToStaticMarkup(<MessageText document={doc} highlightRanges={[[-1, 2], [5, 999]]} />)).toBe(plain)
+    const plain = rendered(() => <MessageText document={doc} />).innerHTML
+    expect(rendered(() => <MessageText document={doc} highlightRanges={[]} />).innerHTML).toBe(plain)
+    expect(rendered(() => <MessageText document={doc} highlightRanges={[[-1, 2], [5, 999]]} />).innerHTML).toBe(plain)
     expect(plain).not.toContain("find")
   })
 })
 
-describe("MessageText highlight re-renders", () => {
-  beforeAll(() => {
-    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-  })
-
-  let root: Root | undefined
-  let host: HTMLElement | undefined
+describe("MessageText highlight updates", () => {
+  let mounted: Mounted | undefined
   afterEach(() => {
-    act(() => root?.unmount())
-    host?.remove()
-    root = undefined
-    host = undefined
+    mounted?.unmount()
+    mounted = undefined
   })
 
-  it("re-renders only the paragraphs whose highlights changed", () => {
+  it("updates only the paragraphs whose highlights changed", () => {
     const paragraphs = buildTextDocument("First para\n\nSecond para\n\nThird para")
-    // Count paragraph renders: each paragraph render reads `classNames.paragraph` once.
+    // Count paragraph updates: each paragraph's attributes read `classNames.paragraph` once per update.
     let reads = 0
     const classNames: MessageTextClassNames = {}
     Object.defineProperty(classNames, "paragraph", {
@@ -84,13 +81,14 @@ describe("MessageText highlight re-renders", () => {
       },
       enumerable: true,
     })
-    host = document.createElement("div")
-    document.body.append(host)
-    root = createRoot(host)
-    const render = (highlightRanges: HighlightRange[]) =>
-      act(() => root?.render(<MessageText document={paragraphs} classNames={classNames} highlightRanges={highlightRanges} />))
+    const [ranges, setRanges] = createSignal<HighlightRange[]>([[0, 5]])
+    mounted = mount(() => <MessageText document={paragraphs} classNames={classNames} highlightRanges={ranges()} />)
+    const host = mounted.container
+    const render = (next: HighlightRange[]) => {
+      setRanges(next)
+      flush()
+    }
 
-    render([[0, 5]])
     expect(reads).toBe(3)
     const third = host.querySelectorAll("p")[2]
 

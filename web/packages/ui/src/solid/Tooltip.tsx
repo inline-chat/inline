@@ -1,6 +1,6 @@
 import * as stylex from "@stylexjs/stylex"
-import { useElement } from "@inline/reactive/react"
-import type { ReactNode } from "react"
+import { attach } from "@inline/reactive/solid"
+import type { JSX } from "@solidjs/web"
 import type { TooltipController } from "../tooltip/controller"
 import { color } from "../tokens/color.stylex"
 import { font } from "../tokens/font.stylex"
@@ -15,10 +15,9 @@ import { shared } from "./styles"
  * `aria-describedby` points at real text. Attach `controller.trigger` to the
  * element it describes.
  */
-export function TooltipContent(props: { controller: TooltipController; children: ReactNode }) {
-  const ref = useElement(props.controller.content)
+export function TooltipContent(props: { controller: TooltipController; children: JSX.Element }) {
   return (
-    <div ref={ref} popover="manual" {...stylex.props(shared.layerReset, styles.tooltip)}>
+    <div ref={attach(props.controller.content)} popover="manual" {...stylex.attrs(shared.layerReset, styles.tooltip)}>
       {props.children}
     </div>
   )

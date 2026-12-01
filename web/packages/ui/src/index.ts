@@ -1,6 +1,6 @@
 /**
  * @inline/ui: our UI kit's framework-free half. Headless controllers and the
- * foundations they share. Views live in `@inline/ui/react`; tokens in
+ * foundations they share. Views live in `@inline/ui/solid`; tokens in
  * `src/tokens/*.stylex.ts`. See README.md.
  */
 

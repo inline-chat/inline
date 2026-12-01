@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import { act } from "react"
-import { createRoot, type Root } from "react-dom/client"
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
+import { signal, type Signal } from "@inline/reactive"
+import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { buildTextDocument } from "../text/build"
 import { updateTextDocument } from "../text/reuse"
 import type { EntityInput, TextDocument } from "../text/types"
@@ -10,28 +10,26 @@ import { MessageText, type MessageTextProps } from "./MessageText"
 const e = (type: EntityInput["type"], offset: number, length: number, extra: Partial<EntityInput> = {}): EntityInput =>
   ({ type, offset, length, ...extra }) as EntityInput
 
-beforeAll(() => {
-  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-})
+let mounted: Mounted | undefined
+let current: Signal<MessageTextProps> | undefined
 
-let root: Root | undefined
-let host: HTMLElement | undefined
-
+/** Mount on the first call; later calls in a test update the same view's props. */
 const render = (props: MessageTextProps): HTMLElement => {
-  if (!host) {
-    host = document.createElement("div")
-    document.body.append(host)
-    root = createRoot(host)
+  if (mounted && current) {
+    const next = current
+    update(() => next.set(props))
+    return mounted.container
   }
-  act(() => root?.render(<MessageText {...props} />))
-  return host
+  const state = signal(props)
+  current = state
+  mounted = mount(() => <MessageText {...state.get()} />)
+  return mounted.container
 }
 
 afterEach(() => {
-  act(() => root?.unmount())
-  host?.remove()
-  root = undefined
-  host = undefined
+  mounted?.unmount()
+  mounted = undefined
+  current = undefined
 })
 
 const one = (container: HTMLElement, selector: string): HTMLElement => {
@@ -175,15 +173,13 @@ describe("MessageText handlers", () => {
     const mention = one(view, "[data-kind=mention]")
     expect(mention.getAttribute("role")).toBe("link")
     expect(mention.tabIndex).toBe(0)
-    act(() => mention.click())
+    mention.click()
     expect(onMention).toHaveBeenCalledWith({ kind: "user", userId: "9" }, expect.anything())
 
-    act(() => {
-      one(view, "[data-kind=threadRef]").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
-    })
+    one(view, "[data-kind=threadRef]").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
     expect(onThreadRef).toHaveBeenCalledWith({ kind: "chat", chatId: "4" }, expect.anything())
 
-    act(() => one(view, "[data-kind=botCommand]").click())
+    one(view, "[data-kind=botCommand]").click()
     expect(onBotCommand).toHaveBeenCalledWith(expect.objectContaining({ command: "/help" }), expect.anything())
   })
 
@@ -192,9 +188,7 @@ describe("MessageText handlers", () => {
     const onAppLink = vi.fn()
     const view = render({ document: doc, onAppLink })
     const event = new MouseEvent("click", { bubbles: true, cancelable: true })
-    act(() => {
-      one(view, "a").dispatchEvent(event)
-    })
+    one(view, "a").dispatchEvent(event)
     expect(event.defaultPrevented).toBe(true)
     expect(onAppLink).toHaveBeenCalledWith(expect.objectContaining({ kind: "app", host: "chat", path: ["5", "message", "2"] }), expect.anything())
   })
@@ -204,9 +198,7 @@ describe("MessageText handlers", () => {
     const onExternalLink = vi.fn((_link, event: { preventDefault: () => void }) => event.preventDefault())
     const view = render({ document: doc, onExternalLink })
     const event = new MouseEvent("click", { bubbles: true, cancelable: true })
-    act(() => {
-      one(view, "a").dispatchEvent(event)
-    })
+    one(view, "a").dispatchEvent(event)
     expect(onExternalLink).toHaveBeenCalledWith(expect.objectContaining({ kind: "web", href: "https://example.com/" }), expect.anything())
     expect(event.defaultPrevented).toBe(true)
   })
@@ -219,9 +211,12 @@ describe("MessageText under streaming", () => {
     const [firstP, secondP] = [...view.querySelectorAll("p")]
     const firstStrong = one(view, "strong")
     const firstText = firstP?.lastChild
+    mounted?.mutations()
 
     doc = updateTextDocument(doc, "First paragraph, done.\n\nSecond one is streaming in", [e("bold", 0, 5)])
     render({ document: doc })
+    // The growing run's text node takes the new text; nothing else changes.
+    expect(mounted?.mutations()).toBe(1)
     const after = [...view.querySelectorAll("p")]
     expect(after[0]).toBe(firstP)
     expect(after[1]).toBe(secondP)

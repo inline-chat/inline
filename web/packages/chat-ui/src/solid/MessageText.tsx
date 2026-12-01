@@ -1,5 +1,5 @@
 /**
- * Thin React view over the text render model. Renders semantic elements, text
+ * Thin Solid view over the text render model. Renders semantic elements, text
  * as text nodes, and links only from `safeLink` output. No HTML strings, no
  * effects, no StyleX: styling comes in through `classNames` and the
  * `data-kind` attributes, so this file stays portable and testable in a DOM
@@ -17,17 +17,22 @@
  * `highlightRanges` marks find-in-chat matches (UTF-16 `[start, end)` into the
  * document's text) as `<mark data-kind="find">`, inside links and mentions,
  * across marks and lines, and inside code blocks. Unchanged ranges keep node
- * identity; changing them re-renders only the paragraphs they touch.
+ * identity; changing them updates only the paragraphs they touch.
+ *
+ * Lists are keyed by node key and read each node through an accessor, so a
+ * node replaced under the same key (streaming, highlights) updates its
+ * element in place, and a node returned as the same object touches nothing.
  */
 
-import { memo, useMemo, type KeyboardEvent, type MouseEvent, type ReactNode } from "react"
+import type { JSX } from "@solidjs/web"
+import { createMemo, For, Match, Show, Switch } from "solid-js"
 import type { AppLink, MailLink, PhoneLink, WebLink } from "../links"
 import { highlightTextDocument } from "../text/highlight"
 import type {
   BlockNode,
+  BotCommandNode,
   CodeBlockNode,
   HighlightRange,
-  BotCommandNode,
   InlineNode,
   LinkNode,
   Mark,
@@ -38,7 +43,11 @@ import type {
   ThreadTarget,
 } from "../text/types"
 
-export type MessageTextEvent = MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>
+/** The DOM event that activated a mention, thread reference or bot command. */
+export type MessageTextEvent = (MouseEvent | KeyboardEvent) & { readonly currentTarget: HTMLElement }
+
+/** A click on a link. */
+export type MessageTextLinkEvent = MouseEvent & { readonly currentTarget: HTMLAnchorElement }
 
 export type MessageTextHandlers = {
   /** A mention was activated. Without it, mentions render as styled text. */
@@ -57,12 +66,12 @@ export type MessageTextHandlers = {
    * An in-app link was clicked. The default navigation is prevented when this
    * is set; map `link.href` to a destination with the view package's `parseLink`.
    */
-  readonly onAppLink?: (link: AppLink, event: MouseEvent<HTMLAnchorElement>) => void
+  readonly onAppLink?: (link: AppLink, event: MessageTextLinkEvent) => void
   /**
    * An external link was clicked. Called before the browser follows it; call
    * `event.preventDefault()` to handle it yourself (Electron opens the system browser).
    */
-  readonly onExternalLink?: (link: WebLink | MailLink | PhoneLink, event: MouseEvent<HTMLAnchorElement>) => void
+  readonly onExternalLink?: (link: WebLink | MailLink | PhoneLink, event: MessageTextLinkEvent) => void
 }
 
 export type MessageTextClassKey =
@@ -89,59 +98,104 @@ export type MessageTextProps = MessageTextHandlers & {
   readonly highlightRanges?: readonly HighlightRange[]
 }
 
-type Context = MessageTextHandlers & { readonly classNames: MessageTextClassNames; readonly inline?: boolean }
+/**
+ * What every node reads: the handlers and class names, as getters over the
+ * props, so a node reads the current value where it renders or handles an event.
+ */
+type Context = MessageTextHandlers & { readonly classNames: MessageTextClassNames; readonly inline: boolean }
 
 /** Text with each line break as `<br>`, for the inline variant. */
-const withBreaks = (text: string): ReactNode => {
+const withBreaks = (text: string): JSX.Element => {
   if (!text.includes("\n")) return text
   const parts = text.split(/\r\n|\n/)
-  return parts.map((part, index) => (index === 0 ? part : [<br key={`b${index}`} />, part]))
+  return parts.map((part, index) => (index === 0 ? part : [<br />, part]))
 }
 
-const markElements: Record<Mark, "strong" | "em" | "u" | "s" | "mark" | "code"> = {
-  find: "mark",
-  bold: "strong",
-  italic: "em",
-  underline: "u",
-  strikethrough: "s",
-  highlight: "mark",
-  code: "code",
-}
+const plainText = (text: string): JSX.Element => text
 
-const Run = ({ run, ctx }: { run: TextRun; ctx: Context }): ReactNode => {
-  let content: ReactNode = ctx.inline ? withBreaks(run.text) : run.text
-  // Marks are in canonical order; wrap from the innermost (code) out.
-  for (let i = run.marks.length - 1; i >= 0; i -= 1) {
-    const mark = run.marks[i]
-    if (!mark) continue
-    if (mark === "find") {
-      content = (
-        <mark className={ctx.classNames.find} data-kind="find">
+const sameMarks = (a: readonly Mark[], b: readonly Mark[]): boolean =>
+  a === b || (a.length === b.length && a.every((mark, index) => mark === b[index]))
+
+/** One mark's element around `content`. */
+const markElement = (mark: Mark, ctx: Context, content: JSX.Element): JSX.Element => {
+  switch (mark) {
+    case "find":
+      return (
+        <mark class={ctx.classNames.find} data-kind="find">
           {content}
         </mark>
       )
-      continue
-    }
-    const Tag = markElements[mark]
-    content = (
-      <Tag className={ctx.classNames[mark]} data-mark={mark}>
-        {content}
-      </Tag>
-    )
+    case "bold":
+      return (
+        <strong class={ctx.classNames.bold} data-mark="bold">
+          {content}
+        </strong>
+      )
+    case "italic":
+      return (
+        <em class={ctx.classNames.italic} data-mark="italic">
+          {content}
+        </em>
+      )
+    case "underline":
+      return (
+        <u class={ctx.classNames.underline} data-mark="underline">
+          {content}
+        </u>
+      )
+    case "strikethrough":
+      return (
+        <s class={ctx.classNames.strikethrough} data-mark="strikethrough">
+          {content}
+        </s>
+      )
+    case "highlight":
+      return (
+        <mark class={ctx.classNames.highlight} data-mark="highlight">
+          {content}
+        </mark>
+      )
+    case "code":
+      return (
+        <code class={ctx.classNames.code} data-mark="code">
+          {content}
+        </code>
+      )
   }
-  return content
+}
+
+/** Marks are in canonical order: the first is the outermost element. */
+const wrapMarks = (marks: readonly Mark[], index: number, ctx: Context, text: () => JSX.Element): JSX.Element => {
+  const mark = marks[index]
+  if (mark === undefined) return <>{text()}</>
+  return markElement(mark, ctx, wrapMarks(marks, index + 1, ctx, text))
+}
+
+/** A text run. Appended text updates its text node; the mark elements change only with the marks. */
+function Run(props: { run: TextRun; ctx: Context }) {
+  const marks = createMemo(() => props.run.marks, { equals: sameMarks })
+  const text = () => (props.ctx.inline ? withBreaks(props.run.text) : props.run.text)
+  return <>{wrapMarks(marks(), 0, props.ctx, text)}</>
+}
+
+function Runs(props: { runs: readonly TextRun[]; ctx: Context }) {
+  return (
+    <For each={props.runs} keyed={(run) => run.key}>
+      {(run) => <Run run={run()} ctx={props.ctx} />}
+    </For>
+  )
 }
 
 /** Code text with its find matches as `<mark data-kind="find">`; plain text without any. */
-const codeText = (node: CodeBlockNode, ctx: Context, render: (text: string) => ReactNode): ReactNode => {
+const codeText = (node: CodeBlockNode, ctx: Context, render: (text: string) => JSX.Element): JSX.Element => {
   const find = node.find
   if (!find || find.length === 0) return render(node.text)
-  const parts: ReactNode[] = []
+  const parts: JSX.Element[] = []
   let cursor = 0
   for (const span of find) {
     if (span.start > cursor) parts.push(render(node.text.slice(cursor, span.start)))
     parts.push(
-      <mark key={`f${span.start}`} className={ctx.classNames.find} data-kind="find">
+      <mark class={ctx.classNames.find} data-kind="find">
         {render(node.text.slice(span.start, span.end))}
       </mark>,
     )
@@ -151,85 +205,57 @@ const codeText = (node: CodeBlockNode, ctx: Context, render: (text: string) => R
   return parts
 }
 
-const runs = (children: readonly TextRun[], ctx: Context): ReactNode =>
-  children.map((run) => <Run key={run.key} run={run} ctx={ctx} />)
-
-const activateOnEnter =
-  (activate: (event: MessageTextEvent) => void) =>
-  (event: KeyboardEvent<HTMLElement>): void => {
-    if (event.key !== "Enter") return
-    event.preventDefault()
-    activate(event)
-  }
-
 /** Mentions, thread references and bot commands: a span, made a keyboard-reachable link when it has a handler. */
-const Interactive = ({
-  kind,
-  className,
-  data,
-  onActivate,
-  children,
-}: {
+function Interactive(props: {
   kind: "mention" | "threadRef" | "botCommand"
-  className: string | undefined
+  class: string | undefined
   data: Record<`data-${string}`, string | undefined>
   onActivate: ((event: MessageTextEvent) => void) | undefined
-  children: ReactNode
-}): ReactNode =>
-  onActivate ? (
+  children: JSX.Element
+}) {
+  return (
     <span
-      className={className}
-      data-kind={kind}
-      {...data}
-      role="link"
-      tabIndex={0}
-      onClick={onActivate}
-      onKeyDown={activateOnEnter(onActivate)}
+      class={props.class}
+      data-kind={props.kind}
+      {...props.data}
+      role={props.onActivate ? "link" : undefined}
+      tabindex={props.onActivate ? 0 : undefined}
+      onClick={(event) => props.onActivate?.(event)}
+      onKeyDown={(event) => {
+        const activate = props.onActivate
+        if (!activate || event.key !== "Enter") return
+        event.preventDefault()
+        activate(event)
+      }}
     >
-      {children}
-    </span>
-  ) : (
-    <span className={className} data-kind={kind} {...data}>
-      {children}
+      {props.children}
     </span>
   )
+}
 
-const LinkView = ({ node, ctx }: { node: LinkNode; ctx: Context }): ReactNode => {
-  const link = node.link
-  if (link.kind === "app") {
-    const onAppLink = ctx.onAppLink
-    return (
-      <a
-        className={ctx.classNames.link}
-        data-kind="link"
-        data-link-kind="app"
-        href={link.href}
-        rel="noopener noreferrer"
-        onClick={
-          onAppLink
-            ? (event) => {
-                event.preventDefault()
-                onAppLink(link, event)
-              }
-            : undefined
-        }
-      >
-        {runs(node.children, ctx)}
-      </a>
-    )
-  }
-  const onExternalLink = ctx.onExternalLink
+function LinkView(props: { node: LinkNode; ctx: Context }) {
+  const link = () => props.node.link
   return (
     <a
-      className={ctx.classNames.link}
+      class={props.ctx.classNames.link}
       data-kind="link"
-      data-link-kind={link.kind}
-      href={link.href}
+      data-link-kind={link().kind}
+      href={link().href}
       rel="noopener noreferrer"
-      target={link.kind === "web" ? "_blank" : undefined}
-      onClick={onExternalLink ? (event) => onExternalLink(link, event) : undefined}
+      target={link().kind === "web" ? "_blank" : undefined}
+      onClick={(event) => {
+        const current = link()
+        if (current.kind === "app") {
+          const onAppLink = props.ctx.onAppLink
+          if (!onAppLink) return
+          event.preventDefault()
+          onAppLink(current, event)
+          return
+        }
+        props.ctx.onExternalLink?.(current, event)
+      }}
     >
-      {runs(node.children, ctx)}
+      <Runs runs={props.node.children} ctx={props.ctx} />
     </a>
   )
 }
@@ -248,166 +274,224 @@ const mentionData = (target: MentionTarget): Record<`data-${string}`, string | u
 const threadData = (target: ThreadTarget): Record<`data-${string}`, string | undefined> =>
   target.kind === "chat" ? { "data-chat-id": target.chatId } : { "data-space-id": target.spaceId, "data-title": target.title }
 
-const Inline = memo(function Inline({ node, ctx }: { node: InlineNode; ctx: Context }): ReactNode {
-  switch (node.kind) {
-    case "text":
-      return <Run run={node} ctx={ctx} />
-    case "link":
-      return <LinkView node={node} ctx={ctx} />
-    case "mention": {
-      const { onMention } = ctx
-      return (
-        <Interactive
-          kind="mention"
-          className={ctx.classNames.mention}
-          data={mentionData(node.target)}
-          onActivate={onMention && (ctx.canActivate?.(node.target) ?? true) ? (event) => onMention(node.target, event) : undefined}
-        >
-          {runs(node.children, ctx)}
-        </Interactive>
-      )
-    }
-    case "threadRef": {
-      const { onThreadRef } = ctx
-      return (
-        <Interactive
-          kind="threadRef"
-          className={ctx.classNames.threadRef}
-          data={threadData(node.target)}
-          onActivate={onThreadRef && (ctx.canActivate?.(node.target) ?? true) ? (event) => onThreadRef(node.target, event) : undefined}
-        >
-          {runs(node.children, ctx)}
-        </Interactive>
-      )
-    }
-    case "botCommand": {
-      const { onBotCommand } = ctx
-      return (
-        <Interactive
-          kind="botCommand"
-          className={ctx.classNames.botCommand}
-          data={{ "data-command": node.command }}
-          onActivate={onBotCommand ? (event) => onBotCommand(node, event) : undefined}
-        >
-          {runs(node.children, ctx)}
-        </Interactive>
-      )
-    }
-    case "math":
-      return (
-        <code className={ctx.classNames.math} data-kind="math">
-          {node.source}
-        </code>
-      )
-    default:
-      return null
-  }
-})
+const activatable = (ctx: Context, target: MentionTarget | ThreadTarget): boolean => ctx.canActivate?.(target) ?? true
 
-const Paragraph = ({ node, ctx }: { node: ParagraphNode; ctx: Context }): ReactNode => (
-  <p className={ctx.classNames.paragraph} data-kind="paragraph" dir={node.dir ?? "auto"}>
-    {node.children.map((child) => (
-      <Inline key={child.key} node={child} ctx={ctx} />
-    ))}
-  </p>
-)
+function Inline(props: { node: InlineNode; ctx: Context }) {
+  return (
+    <Switch>
+      <Match when={props.node.kind === "text" ? props.node : undefined}>{(node) => <Run run={node()} ctx={props.ctx} />}</Match>
+      <Match when={props.node.kind === "link" ? props.node : undefined}>{(node) => <LinkView node={node()} ctx={props.ctx} />}</Match>
+      <Match when={props.node.kind === "mention" ? props.node : undefined}>
+        {(node) => (
+          <Interactive
+            kind="mention"
+            class={props.ctx.classNames.mention}
+            data={mentionData(node().target)}
+            onActivate={
+              props.ctx.onMention && activatable(props.ctx, node().target)
+                ? (event) => props.ctx.onMention?.(node().target, event)
+                : undefined
+            }
+          >
+            <Runs runs={node().children} ctx={props.ctx} />
+          </Interactive>
+        )}
+      </Match>
+      <Match when={props.node.kind === "threadRef" ? props.node : undefined}>
+        {(node) => (
+          <Interactive
+            kind="threadRef"
+            class={props.ctx.classNames.threadRef}
+            data={threadData(node().target)}
+            onActivate={
+              props.ctx.onThreadRef && activatable(props.ctx, node().target)
+                ? (event) => props.ctx.onThreadRef?.(node().target, event)
+                : undefined
+            }
+          >
+            <Runs runs={node().children} ctx={props.ctx} />
+          </Interactive>
+        )}
+      </Match>
+      <Match when={props.node.kind === "botCommand" ? props.node : undefined}>
+        {(node) => (
+          <Interactive
+            kind="botCommand"
+            class={props.ctx.classNames.botCommand}
+            data={{ "data-command": node().command }}
+            onActivate={props.ctx.onBotCommand ? (event) => props.ctx.onBotCommand?.(node(), event) : undefined}
+          >
+            <Runs runs={node().children} ctx={props.ctx} />
+          </Interactive>
+        )}
+      </Match>
+      <Match when={props.node.kind === "math" ? props.node : undefined}>
+        {(node) => (
+          <code class={props.ctx.classNames.math} data-kind="math">
+            {node().source}
+          </code>
+        )}
+      </Match>
+    </Switch>
+  )
+}
 
-const InlineParagraph = ({ node, ctx }: { node: ParagraphNode; ctx: Context }): ReactNode => (
-  <span className={ctx.classNames.paragraph} data-kind="paragraph" dir={node.dir ?? "auto"}>
-    {node.children.map((child) => (
-      <Inline key={child.key} node={child} ctx={ctx} />
-    ))}
-  </span>
-)
+function Inlines(props: { nodes: readonly InlineNode[]; ctx: Context }) {
+  return (
+    <For each={props.nodes} keyed={(node) => node.key}>
+      {(node) => <Inline node={node()} ctx={props.ctx} />}
+    </For>
+  )
+}
+
+function Paragraph(props: { node: ParagraphNode; ctx: Context }) {
+  return (
+    <p class={props.ctx.classNames.paragraph} data-kind="paragraph" dir={props.node.dir ?? "auto"}>
+      <Inlines nodes={props.node.children} ctx={props.ctx} />
+    </p>
+  )
+}
+
+function InlineParagraph(props: { node: ParagraphNode; ctx: Context }) {
+  return (
+    <span class={props.ctx.classNames.paragraph} data-kind="paragraph" dir={props.node.dir ?? "auto"}>
+      <Inlines nodes={props.node.children} ctx={props.ctx} />
+    </span>
+  )
+}
 
 /** The inline variant's blocks: phrasing content only. */
-const InlineBlock = memo(function InlineBlock({ node, ctx }: { node: BlockNode; ctx: Context }): ReactNode {
-  switch (node.kind) {
-    case "paragraph":
-      return <InlineParagraph node={node} ctx={ctx} />
-    case "codeBlock":
-      return (
-        <code className={ctx.classNames.codeBlock} data-kind="codeBlock" data-language={node.language} dir="ltr">
-          {codeText(node, ctx, withBreaks)}
-        </code>
-      )
-    case "quote":
-      return (
-        <span className={ctx.classNames.quote} data-kind="quote" dir={node.dir ?? "auto"}>
-          {node.children.map((child, index) => [
-            index > 0 ? <br key={`b${child.key}`} /> : null,
-            <InlineParagraph key={child.key} node={child} ctx={ctx} />,
-          ])}
-        </span>
-      )
-    case "mathBlock":
-      return (
-        <code className={ctx.classNames.mathBlock} data-kind="mathBlock" dir="ltr">
-          {node.source}
-        </code>
-      )
-    default:
-      return null
-  }
-})
+function InlineBlock(props: { node: BlockNode; ctx: Context }) {
+  return (
+    <Switch>
+      <Match when={props.node.kind === "paragraph" ? props.node : undefined}>
+        {(node) => <InlineParagraph node={node()} ctx={props.ctx} />}
+      </Match>
+      <Match when={props.node.kind === "codeBlock" ? props.node : undefined}>
+        {(node) => (
+          <code class={props.ctx.classNames.codeBlock} data-kind="codeBlock" data-language={node().language} dir="ltr">
+            {codeText(node(), props.ctx, withBreaks)}
+          </code>
+        )}
+      </Match>
+      <Match when={props.node.kind === "quote" ? props.node : undefined}>
+        {(node) => (
+          <span class={props.ctx.classNames.quote} data-kind="quote" dir={node().dir ?? "auto"}>
+            <For each={node().children} keyed={(child) => child.key}>
+              {(child, index) => (
+                <>
+                  <Show when={index() > 0}>
+                    <br />
+                  </Show>
+                  <InlineParagraph node={child()} ctx={props.ctx} />
+                </>
+              )}
+            </For>
+          </span>
+        )}
+      </Match>
+      <Match when={props.node.kind === "mathBlock" ? props.node : undefined}>
+        {(node) => (
+          <code class={props.ctx.classNames.mathBlock} data-kind="mathBlock" dir="ltr">
+            {node().source}
+          </code>
+        )}
+      </Match>
+    </Switch>
+  )
+}
 
-const Block = memo(function Block({ node, ctx }: { node: BlockNode; ctx: Context }): ReactNode {
-  switch (node.kind) {
-    case "paragraph":
-      return <Paragraph node={node} ctx={ctx} />
-    case "codeBlock":
-      return (
-        <pre className={ctx.classNames.codeBlock} data-kind="codeBlock" data-language={node.language} dir="ltr">
-          <code>{codeText(node, ctx, (text) => text)}</code>
-        </pre>
-      )
-    case "quote":
-      return (
-        <blockquote className={ctx.classNames.quote} data-kind="quote" dir={node.dir ?? "auto"}>
-          {node.children.map((child) => (
-            <Paragraph key={child.key} node={child} ctx={ctx} />
-          ))}
-        </blockquote>
-      )
-    case "mathBlock":
-      return (
-        <code className={ctx.classNames.mathBlock} data-kind="mathBlock" dir="ltr">
-          {node.source}
-        </code>
-      )
-    default:
-      // A block kind this view does not know yet renders as nothing.
-      return null
-  }
-})
+/** A block kind this view does not know yet renders as nothing. */
+function Block(props: { node: BlockNode; ctx: Context }) {
+  return (
+    <Switch>
+      <Match when={props.node.kind === "paragraph" ? props.node : undefined}>
+        {(node) => <Paragraph node={node()} ctx={props.ctx} />}
+      </Match>
+      <Match when={props.node.kind === "codeBlock" ? props.node : undefined}>
+        {(node) => (
+          <pre class={props.ctx.classNames.codeBlock} data-kind="codeBlock" data-language={node().language} dir="ltr">
+            <code>{codeText(node(), props.ctx, plainText)}</code>
+          </pre>
+        )}
+      </Match>
+      <Match when={props.node.kind === "quote" ? props.node : undefined}>
+        {(node) => (
+          <blockquote class={props.ctx.classNames.quote} data-kind="quote" dir={node().dir ?? "auto"}>
+            <For each={node().children} keyed={(child) => child.key}>
+              {(child) => <Paragraph node={child()} ctx={props.ctx} />}
+            </For>
+          </blockquote>
+        )}
+      </Match>
+      <Match when={props.node.kind === "mathBlock" ? props.node : undefined}>
+        {(node) => (
+          <code class={props.ctx.classNames.mathBlock} data-kind="mathBlock" dir="ltr">
+            {node().source}
+          </code>
+        )}
+      </Match>
+    </Switch>
+  )
+}
 
 const emptyClassNames: MessageTextClassNames = {}
 
 /** Renders a message's text document. */
-export const MessageText = (props: MessageTextProps): ReactNode => {
-  const { classNames, onMention, onThreadRef, onBotCommand, onAppLink, onExternalLink, canActivate } = props
-  // Stable while the handlers are, so memoized blocks bail out when their node is unchanged.
-  const ctx = useMemo<Context>(
-    () => ({ classNames: classNames ?? emptyClassNames, onMention, onThreadRef, onBotCommand, onAppLink, onExternalLink, canActivate }),
-    [classNames, onMention, onThreadRef, onBotCommand, onAppLink, onExternalLink, canActivate],
-  )
-  const inlineCtx = useMemo<Context>(() => ({ ...ctx, inline: true }), [ctx])
-  const doc = props.highlightRanges && props.highlightRanges.length > 0 ? highlightTextDocument(props.document, props.highlightRanges) : props.document
-  if (props.inline) {
-    return (
-      <span className={ctx.classNames.root} data-kind="messageText" dir={doc.dir ?? "auto"}>
-        {doc.blocks.map((block, index) => [
-          index > 0 ? <br key={`b${block.key}`} data-kind="blockBreak" /> : null,
-          <InlineBlock key={block.key} node={block} ctx={inlineCtx} />,
-        ])}
-      </span>
-    )
+export function MessageText(props: MessageTextProps) {
+  const ctx: Context = {
+    get classNames() {
+      return props.classNames ?? emptyClassNames
+    },
+    get inline() {
+      return !!props.inline
+    },
+    get onMention() {
+      return props.onMention
+    },
+    get onThreadRef() {
+      return props.onThreadRef
+    },
+    get canActivate() {
+      return props.canActivate
+    },
+    get onBotCommand() {
+      return props.onBotCommand
+    },
+    get onAppLink() {
+      return props.onAppLink
+    },
+    get onExternalLink() {
+      return props.onExternalLink
+    },
   }
+  const doc = createMemo(() => {
+    const ranges = props.highlightRanges
+    return ranges && ranges.length > 0 ? highlightTextDocument(props.document, ranges) : props.document
+  })
   return (
-    <div className={ctx.classNames.root} data-kind="messageText" dir={doc.dir ?? "auto"}>
-      {doc.blocks.map((block) => (
-        <Block key={block.key} node={block} ctx={ctx} />
-      ))}
-    </div>
+    <Show
+      when={props.inline}
+      fallback={
+        <div class={ctx.classNames.root} data-kind="messageText" dir={doc().dir ?? "auto"}>
+          <For each={doc().blocks} keyed={(block) => block.key}>
+            {(block) => <Block node={block()} ctx={ctx} />}
+          </For>
+        </div>
+      }
+    >
+      <span class={ctx.classNames.root} data-kind="messageText" dir={doc().dir ?? "auto"}>
+        <For each={doc().blocks} keyed={(block) => block.key}>
+          {(block, index) => (
+            <>
+              <Show when={index() > 0}>
+                <br data-kind="blockBreak" />
+              </Show>
+              <InlineBlock node={block()} ctx={ctx} />
+            </>
+          )}
+        </For>
+      </span>
+    </Show>
   )
 }

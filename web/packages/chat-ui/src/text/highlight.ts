@@ -14,7 +14,7 @@
  * match. Inline and display math stay inert and are not highlighted.
  *
  * Blocks and inline nodes that no range touches are returned as the same
- * objects, so a view that compares by identity re-renders only the touched
+ * objects, so a view that compares by identity updates only the touched
  * paragraphs. `highlightTextDocument` also keeps identity across calls with
  * the same document and ranges.
  */

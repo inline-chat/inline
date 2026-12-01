@@ -1,8 +1,9 @@
 /** Views for Toggle (button and switch), SplitView and the toast region. */
 
 import * as stylex from "@stylexjs/stylex"
-import { useElement, useSignal } from "@inline/reactive/react"
-import type { ReactNode } from "react"
+import { attach, createModel } from "@inline/reactive/solid"
+import type { JSX } from "@solidjs/web"
+import { createMemo, For, Show } from "solid-js"
 import type { PaneSpec, SplitViewController } from "../split-view/controller"
 import type { Toast, ToastQueue } from "../toast/controller"
 import type { ToggleController } from "../toggle/controller"
@@ -16,18 +17,16 @@ import { size } from "../tokens/size.stylex"
 import { space } from "../tokens/space.stylex"
 import { Button } from "./Button"
 import { CloseIcon } from "./icons"
-import { shared } from "./styles"
+import { shared, sx } from "./styles"
 
 /** A two-state toolbar or segmented button (`aria-pressed`). */
-export function ToggleButton(props: { controller: ToggleController; children: ReactNode; label?: string }) {
-  const ref = useElement(props.controller.root)
-  const pressed = useSignal(props.controller.pressed)
+export function ToggleButton(props: { controller: ToggleController; children: JSX.Element; label?: string }) {
   return (
     <button
       type="button"
       aria-label={props.label}
-      ref={ref}
-      {...stylex.props(styles.toggle, shared.focusRing, pressed && styles.togglePressed)}
+      ref={attach(props.controller.root)}
+      {...sx(styles.toggle, shared.focusRing, props.controller.pressed.get() && styles.togglePressed)}
     >
       {props.children}
     </button>
@@ -36,112 +35,121 @@ export function ToggleButton(props: { controller: ToggleController; children: Re
 
 /** An on/off switch (`role="switch"`) with a visible label. */
 export function Switch(props: { controller: ToggleController; label: string }) {
-  const ref = useElement(props.controller.root)
-  const on = useSignal(props.controller.pressed)
-  const disabled = useSignal(props.controller.disabled)
+  const on = () => props.controller.pressed.get()
   return (
-    <label {...stylex.props(styles.switchRow, disabled && styles.disabled)}>
-      <button type="button" ref={ref} {...stylex.props(styles.switchTrack, shared.focusRing, on && styles.switchOn)}>
-        <span {...stylex.props(styles.switchThumb, on && styles.switchThumbOn)} />
+    <label {...sx(styles.switchRow, props.controller.disabled.get() && styles.disabled)}>
+      <button type="button" ref={attach(props.controller.root)} {...sx(styles.switchTrack, shared.focusRing, on() && styles.switchOn)}>
+        <span {...sx(styles.switchThumb, on() && styles.switchThumbOn)} />
       </button>
       <span>{props.label}</span>
     </label>
   )
 }
 
-/** Panes side by side (or stacked) with draggable, keyboard-resizable separators. */
+/**
+ * Panes side by side (or stacked) with draggable, keyboard-resizable
+ * separators. `panes` is read once per change: its `content` elements are
+ * created where the array is written, so keep signal reads out of that
+ * expression (read them inside the pane's own components).
+ */
 export function SplitView(props: {
   controller: SplitViewController
-  panes: ReadonlyArray<{ id: string; content: ReactNode }>
+  panes: ReadonlyArray<{ id: string; content: JSX.Element }>
   style?: stylex.StyleXStyles
 }) {
-  const ref = useElement(props.controller.root)
-  const vertical = props.controller.orientation === "vertical"
+  const panes = createMemo(() => props.panes)
   return (
-    <div ref={ref} {...stylex.props(styles.split, vertical && styles.splitVertical, props.style)}>
-      {props.panes.map((pane, index) => (
-        <SplitPaneAndSeparator
-          key={pane.id}
-          controller={props.controller}
-          id={pane.id}
-          index={index}
-          last={index === props.panes.length - 1}
-        >
-          {pane.content}
-        </SplitPaneAndSeparator>
-      ))}
+    <div
+      ref={attach(props.controller.root)}
+      {...stylex.attrs(styles.split, props.controller.orientation === "vertical" && styles.splitVertical, props.style)}
+    >
+      <For each={panes()}>
+        {(pane, index) => (
+          <SplitPaneAndSeparator
+            controller={props.controller}
+            id={pane.id}
+            index={index()}
+            last={index() === panes().length - 1}
+          >
+            {pane.content}
+          </SplitPaneAndSeparator>
+        )}
+      </For>
     </div>
   )
 }
 
-function SplitPaneAndSeparator(props: { controller: SplitViewController; id: string; index: number; last: boolean; children: ReactNode }) {
-  const paneRef = useElement(props.controller.pane(props.id))
-  const separatorRef = useElement(props.controller.separator(props.index))
-  const paneSize = useSignal(props.controller.size(props.id))
-  const collapsed = useSignal(props.controller.isCollapsed(props.id))
-  const flex = props.controller.isFlexible(props.id)
-  const vertical = props.controller.orientation === "vertical"
+function SplitPaneAndSeparator(props: { controller: SplitViewController; id: string; index: number; last: boolean; children: JSX.Element }) {
+  // Panes keep their place for the view's life, so the pane's id and its separator's index are read once.
+  const pane = createModel(() => props.controller.pane(props.id))
+  const separator = createModel(() => props.controller.separator(props.index))
+  const flex = () => props.controller.isFlexible(props.id)
+  const vertical = () => props.controller.orientation === "vertical"
+  const paneSize = () => props.controller.size(props.id).get()
   return (
     <>
       <div
-        ref={paneRef}
-        {...stylex.props(
+        ref={attach(pane)}
+        {...sx(
           styles.pane,
-          flex ? styles.flexPane : vertical ? dynamic.height(paneSize) : dynamic.width(paneSize),
-          collapsed && styles.collapsed,
+          flex() ? styles.flexPane : vertical() ? dynamic.height(paneSize()) : dynamic.width(paneSize()),
+          props.controller.isCollapsed(props.id).get() && styles.collapsed,
         )}
       >
         {props.children}
       </div>
-      {!props.last && (
-        <div ref={separatorRef} {...stylex.props(styles.separator, vertical && styles.separatorVertical, shared.focusRing)} />
-      )}
+      <Show when={!props.last}>
+        <div ref={attach(separator)} {...sx(styles.separator, vertical() && styles.separatorVertical, shared.focusRing)} />
+      </Show>
     </>
   )
 }
 
 /** The toast landmark. Mount one per window. */
 export function ToastRegion(props: { queue: ToastQueue }) {
-  const ref = useElement(props.queue.region)
-  const toasts = useSignal(props.queue.visible)
+  const byId = createMemo(() => new Map(props.queue.visible.get().map((toast) => [toast.id, toast])))
   return (
-    <section ref={ref} popover="manual" {...stylex.props(shared.layerReset, styles.region)}>
-      <ol {...stylex.props(styles.toastList)}>
-        {toasts.map((toast) => (
-          <ToastView key={toast.id} toast={toast} queue={props.queue} />
-        ))}
+    <section ref={attach(props.queue.region)} popover="manual" {...stylex.attrs(shared.layerReset, styles.region)}>
+      <ol {...stylex.attrs(styles.toastList)}>
+        {/* Keyed by id: a toast shown again under its id updates in place. */}
+        <For each={props.queue.visible.get().map((toast) => toast.id)}>
+          {(id) => <Show when={byId().get(id)}>{(toast) => <ToastView toast={toast()} queue={props.queue} />}</Show>}
+        </For>
       </ol>
     </section>
   )
 }
 
 function ToastView(props: { toast: Toast; queue: ToastQueue }) {
-  const { toast } = props
   // The live element holds the text only, so a screen reader reads the title
   // and description once, without the buttons' names.
   return (
-    <li {...stylex.props(styles.toast, toneStyles[toast.tone])}>
-      <div role={toast.tone === "error" ? "alert" : "status"} aria-atomic="true" {...stylex.props(styles.toastText)}>
-        <span {...stylex.props(styles.toastTitle)}>{toast.title}</span>
-        {toast.description && <span {...stylex.props(styles.toastDescription)}>{toast.description}</span>}
+    <li {...stylex.attrs(styles.toast, toneStyles[props.toast.tone])}>
+      <div role={props.toast.tone === "error" ? "alert" : "status"} aria-atomic="true" {...stylex.attrs(styles.toastText)}>
+        <span {...stylex.attrs(styles.toastTitle)}>{props.toast.title}</span>
+        <Show when={props.toast.description}>
+          <span {...stylex.attrs(styles.toastDescription)}>{props.toast.description}</span>
+        </Show>
       </div>
-      {toast.action && (
-        <Button
-          size="small"
-          style={styles.toastAction}
-          onClick={() => {
-            toast.action?.onAction()
-            props.queue.dismiss(toast.id)
-          }}
-        >
-          {toast.action.label}
-        </Button>
-      )}
+      <Show when={props.toast.action}>
+        {(action) => (
+          <Button
+            size="small"
+            style={styles.toastAction}
+            onClick={() => {
+              action().onAction()
+              props.queue.dismiss(props.toast.id)
+            }}
+          >
+            {action().label}
+          </Button>
+        )}
+      </Show>
       <button
         type="button"
         aria-label="Dismiss"
-        onClick={() => props.queue.dismiss(toast.id)}
-        {...stylex.props(styles.toastClose, shared.focusRing)}
+        onClick={() => props.queue.dismiss(props.toast.id)}
+        {...stylex.attrs(styles.toastClose, shared.focusRing)}
       >
         <CloseIcon size={12} />
       </button>

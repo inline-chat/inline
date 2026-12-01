@@ -1,8 +1,9 @@
 /** Views for Listbox, Combobox and Tabs. */
 
 import * as stylex from "@stylexjs/stylex"
-import { useElement, useSignal } from "@inline/reactive/react"
-import type { ReactNode } from "react"
+import { attach } from "@inline/reactive/solid"
+import type { JSX } from "@solidjs/web"
+import { createMemo, For, Show } from "solid-js"
 import type { ComboboxController } from "../combobox/controller"
 import type { ListboxController, ListboxOption } from "../listbox/controller"
 import type { TabsController } from "../tabs/controller"
@@ -12,80 +13,104 @@ import { radius } from "../tokens/radius.stylex"
 import { size } from "../tokens/size.stylex"
 import { space } from "../tokens/space.stylex"
 import { CheckIcon } from "./icons"
-import { shared } from "./styles"
+import { shared, sx } from "./styles"
 
-/** A focusable listbox. Rows read their own state, so a selection change re-renders only the rows it touches. */
-export function Listbox(props: { controller: ListboxController; style?: stylex.StyleXStyles; renderOption?: (option: ListboxOption) => ReactNode }) {
-  const items = useSignal(props.controller.items)
-  const ref = useElement(props.controller.root)
+/**
+ * Option rows keyed by id: each row is created once per id and reads its
+ * option (which may be replaced by an equal-id object) from the map.
+ */
+const OptionRows = (props: {
+  controller: ListboxController
+  options: readonly ListboxOption[]
+  render?: (option: ListboxOption) => JSX.Element
+  inPopup?: boolean
+}) => {
+  const byId = createMemo(() => new Map(props.options.map((option) => [option.id, option])))
   return (
-    <div ref={ref} {...stylex.props(styles.listbox, shared.focusRing, props.style)}>
-      {items.map((option) => (
-        <OptionRow key={option.id} controller={props.controller} option={option} render={props.renderOption} />
-      ))}
+    <For each={props.options.map((option) => option.id)}>
+      {(id) => (
+        <Show when={byId().get(id)}>
+          {(option) => <OptionRow controller={props.controller} id={id} option={option()} render={props.render} inPopup={props.inPopup} />}
+        </Show>
+      )}
+    </For>
+  )
+}
+
+/** A focusable listbox. Rows read their own state, so a selection change updates only the rows it touches. */
+export function Listbox(props: { controller: ListboxController; style?: stylex.StyleXStyles; renderOption?: (option: ListboxOption) => JSX.Element }) {
+  return (
+    <div ref={attach(props.controller.root)} {...stylex.attrs(styles.listbox, shared.focusRing, props.style)}>
+      <OptionRows controller={props.controller} options={props.controller.items.get()} render={props.renderOption} />
     </div>
   )
 }
 
-function OptionRow(props: { controller: ListboxController; option: ListboxOption; render?: (option: ListboxOption) => ReactNode; inPopup?: boolean }) {
-  const ref = useElement(props.controller.option(props.option.id))
-  const active = useSignal(props.controller.isActive(props.option.id))
-  const selected = useSignal(props.controller.isSelected(props.option.id))
-  const multiple = props.controller.selection.mode === "multiple"
+function OptionRow(props: {
+  controller: ListboxController
+  /** Fixed for the row's life (rows are keyed by it). */
+  id: string
+  option: ListboxOption
+  render?: (option: ListboxOption) => JSX.Element
+  inPopup?: boolean
+}) {
+  const active = () => props.controller.isActive(props.id).get()
+  const selected = () => props.controller.isSelected(props.id).get()
   return (
     <div
-      ref={ref}
-      {...stylex.props(
+      ref={attach(props.controller.option(props.id))}
+      {...sx(
         styles.option,
-        selected && !props.inPopup && styles.selected,
-        active && (props.inPopup ? styles.popupActive : styles.active),
-        props.option.disabled && styles.disabled,
+        selected() && !props.inPopup && styles.selected,
+        active() && (props.inPopup ? styles.popupActive : styles.active),
+        !!props.option.disabled && styles.disabled,
       )}
     >
-      {(multiple || props.inPopup) && (
-        <span aria-hidden="true" {...stylex.props(styles.check)}>
-          {selected ? <CheckIcon size={14} /> : null}
+      <Show when={props.controller.selection.mode === "multiple" || props.inPopup}>
+        <span aria-hidden="true" {...stylex.attrs(styles.check)}>
+          <Show when={selected()}>
+            <CheckIcon size={14} />
+          </Show>
         </span>
-      )}
-      <span {...stylex.props(styles.optionText)}>{props.render ? props.render(props.option) : props.option.label}</span>
+      </Show>
+      <span {...stylex.attrs(styles.optionText)}>{props.render ? props.render(props.option) : props.option.label}</span>
     </div>
   )
 }
 
 /** A text field with a filtered listbox popup. */
 export function Combobox(props: { controller: ComboboxController; label: string; placeholder?: string; emptyText?: string }) {
-  const { controller } = props
-  const inputRef = useElement(controller.input)
   return (
-    <div {...stylex.props(styles.combobox)}>
+    <div {...stylex.attrs(styles.combobox)}>
       <input
-        ref={inputRef}
+        ref={attach(props.controller.input)}
         aria-label={props.label}
         placeholder={props.placeholder}
         dir="auto"
-        {...stylex.props(styles.input)}
+        {...stylex.attrs(styles.input)}
       />
-      <ComboboxPopup controller={controller} emptyText={props.emptyText ?? "No results"} />
+      <ComboboxPopup controller={props.controller} emptyText={props.emptyText ?? "No results"} />
     </div>
   )
 }
 
 function ComboboxPopup(props: { controller: ComboboxController; emptyText: string }) {
-  const { controller } = props
-  const popupRef = useElement(controller.popup)
-  const listRef = useElement(controller.listbox.passiveRoot)
-  const results = useSignal(controller.results)
-  const status = useSignal(controller.status)
+  const results = () => props.controller.results.get()
+  const status = () => props.controller.status.get()
   return (
-    <div ref={popupRef} popover="manual" {...stylex.props(shared.layerReset, shared.menuSurface, styles.popup)}>
-      <div ref={listRef}>
-        {results.map((option) => (
-          <OptionRow key={option.id} controller={controller.listbox} option={option} inPopup />
-        ))}
+    <div ref={attach(props.controller.popup)} popover="manual" {...stylex.attrs(shared.layerReset, shared.menuSurface, styles.popup)}>
+      <div ref={attach(props.controller.listbox.passiveRoot)}>
+        <OptionRows controller={props.controller.listbox} options={results()} inPopup />
       </div>
-      {results.length === 0 && status !== "loading" && <div {...stylex.props(styles.status)}>{props.emptyText}</div>}
-      {status === "loading" && <div {...stylex.props(styles.status)}>Searching…</div>}
-      {status === "error" && <div {...stylex.props(styles.status, styles.error)}>Could not load results</div>}
+      <Show when={results().length === 0 && status() !== "loading"}>
+        <div {...stylex.attrs(styles.status)}>{props.emptyText}</div>
+      </Show>
+      <Show when={status() === "loading"}>
+        <div {...stylex.attrs(styles.status)}>Searching…</div>
+      </Show>
+      <Show when={status() === "error"}>
+        <div {...stylex.attrs(styles.status, styles.error)}>Could not load results</div>
+      </Show>
     </div>
   )
 }
@@ -94,40 +119,42 @@ function ComboboxPopup(props: { controller: ComboboxController; emptyText: strin
 export function Tabs(props: {
   controller: TabsController
   tabs: ReadonlyArray<{ id: string; label: string }>
-  renderPanel: (id: string) => ReactNode
+  renderPanel: (id: string) => JSX.Element
 }) {
-  const listRef = useElement(props.controller.list)
-  const selected = useSignal(props.controller.selectedId)
+  const ids = () => props.tabs.map((tab) => tab.id)
+  const label = (id: string) => props.tabs.find((tab) => tab.id === id)?.label ?? ""
   return (
-    <div {...stylex.props(styles.tabs)}>
-      <div ref={listRef} {...stylex.props(styles.tabList)}>
-        {props.tabs.map((tab) => (
-          <Tab key={tab.id} controller={props.controller} id={tab.id} label={tab.label} />
-        ))}
+    <div {...stylex.attrs(styles.tabs)}>
+      <div ref={attach(props.controller.list)} {...stylex.attrs(styles.tabList)}>
+        <For each={ids()}>{(id) => <Tab controller={props.controller} id={id} label={label(id)} />}</For>
       </div>
-      {props.tabs.map((tab) => (
-        <Panel key={tab.id} controller={props.controller} id={tab.id}>
-          {selected === tab.id ? props.renderPanel(tab.id) : null}
-        </Panel>
-      ))}
+      <For each={ids()}>
+        {(id) => (
+          <Panel controller={props.controller} id={id}>
+            <Show when={props.controller.selectedId.get() === id}>{props.renderPanel(id)}</Show>
+          </Panel>
+        )}
+      </For>
     </div>
   )
 }
 
+/** `id` is fixed for the tab's life (tabs are keyed by it). */
 function Tab(props: { controller: TabsController; id: string; label: string }) {
-  const ref = useElement(props.controller.tab(props.id))
-  const selected = useSignal(props.controller.isSelected(props.id))
   return (
-    <button type="button" ref={ref} {...stylex.props(styles.tab, shared.focusRing, selected && styles.tabSelected)}>
+    <button
+      type="button"
+      ref={attach(props.controller.tab(props.id))}
+      {...sx(styles.tab, shared.focusRing, props.controller.isSelected(props.id).get() && styles.tabSelected)}
+    >
       {props.label}
     </button>
   )
 }
 
-function Panel(props: { controller: TabsController; id: string; children: ReactNode }) {
-  const ref = useElement(props.controller.panel(props.id))
+function Panel(props: { controller: TabsController; id: string; children: JSX.Element }) {
   return (
-    <div ref={ref} {...stylex.props(styles.panel, shared.focusRing)}>
+    <div ref={attach(props.controller.panel(props.id))} {...stylex.attrs(styles.panel, shared.focusRing)}>
       {props.children}
     </div>
   )

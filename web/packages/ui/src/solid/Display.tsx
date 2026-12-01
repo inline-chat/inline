@@ -1,7 +1,9 @@
 /** Small display primitives: Kbd, Badge, Avatar, Progress, Separator, ScrollArea. */
 
 import * as stylex from "@stylexjs/stylex"
-import type { ReactNode } from "react"
+import { sx } from "./styles"
+import type { JSX } from "@solidjs/web"
+import { For, Show } from "solid-js"
 import { avatarStyle, initials } from "../avatar/avatar"
 import { color } from "../tokens/color.stylex"
 import { font } from "../tokens/font.stylex"
@@ -13,12 +15,10 @@ import { space } from "../tokens/space.stylex"
 /** A key or chord, e.g. <Kbd keys={["⌘", "K"]} />. */
 export function Kbd(props: { keys: readonly string[]; label?: string }) {
   return (
-    <kbd aria-label={props.label} {...stylex.props(styles.kbdGroup)}>
-      {props.keys.map((key, index) => (
-        <kbd key={`${key}-${index}`} {...stylex.props(styles.kbd)}>
-          {key}
-        </kbd>
-      ))}
+    <kbd aria-label={props.label} {...stylex.attrs(styles.kbdGroup)}>
+      <For each={props.keys} keyed={false}>
+        {(key) => <kbd {...stylex.attrs(styles.kbd)}>{key()}</kbd>}
+      </For>
     </kbd>
   )
 }
@@ -26,12 +26,10 @@ export function Kbd(props: { keys: readonly string[]; label?: string }) {
 export type BadgeTone = "neutral" | "accent" | "success" | "warning" | "danger"
 
 /** A count or short status. Counts above `max` show as "max+". */
-export function Badge(props: { children?: ReactNode; count?: number; max?: number; tone?: BadgeTone; label?: string }) {
-  const content =
-    props.count === undefined ? props.children : props.count > (props.max ?? 99) ? `${props.max ?? 99}+` : props.count
+export function Badge(props: { children?: JSX.Element; count?: number; max?: number; tone?: BadgeTone; label?: string }) {
   return (
-    <span aria-label={props.label} {...stylex.props(styles.badge, badgeTones[props.tone ?? "neutral"])}>
-      {content}
+    <span aria-label={props.label} {...stylex.attrs(styles.badge, badgeTones[props.tone ?? "neutral"])}>
+      {props.count === undefined ? props.children : props.count > (props.max ?? 99) ? `${props.max ?? 99}+` : props.count}
     </span>
   )
 }
@@ -43,66 +41,64 @@ export type AvatarSize = "small" | "regular" | "large"
  * color for `seed` (see avatarSeed). The image reserves its box before it loads.
  */
 export function Avatar(props: { name: string; seed?: string; src?: string; size?: AvatarSize; label?: string }) {
-  const palette = avatarStyle(props.seed ?? props.name)
-  const avatarSize = props.size ?? "regular"
+  const palette = () => avatarStyle(props.seed ?? props.name)
   return (
     <span
       role="img"
       aria-label={props.label ?? props.name}
-      {...stylex.props(
+      {...sx(
         styles.avatar,
-        avatarSizes[avatarSize],
-        !props.src && dynamic.avatarColors(palette.gradientTop, palette.background, palette.border),
+        avatarSizes[props.size ?? "regular"],
+        !props.src && dynamic.avatarColors(palette().gradientTop, palette().background, palette().border),
       )}
     >
-      {props.src ? (
-        <img src={props.src} alt="" draggable={false} {...stylex.props(styles.avatarImage)} />
-      ) : (
-        <span aria-hidden="true">{initials(props.name)}</span>
-      )}
+      <Show when={props.src} fallback={<span aria-hidden="true">{initials(props.name)}</span>}>
+        {(src) => <img src={src()} alt="" draggable="false" {...stylex.attrs(styles.avatarImage)} />}
+      </Show>
     </span>
   )
 }
 
 /** Determinate when `value` is given (0..1), indeterminate otherwise. */
 export function Progress(props: { value?: number; label: string; variant?: "bar" | "spinner" }) {
-  const determinate = props.value !== undefined
-  const value = Math.min(1, Math.max(0, props.value ?? 0))
-  if (props.variant === "spinner") {
-    return (
+  const determinate = () => props.value !== undefined
+  const value = () => Math.min(1, Math.max(0, props.value ?? 0))
+  const percent = () => (determinate() ? Math.round(value() * 100) : undefined)
+  return (
+    <Show
+      when={props.variant === "spinner"}
+      fallback={
+        <span
+          role="progressbar"
+          aria-label={props.label}
+          aria-valuemin={determinate() ? 0 : undefined}
+          aria-valuemax={determinate() ? 100 : undefined}
+          aria-valuenow={percent()}
+          {...stylex.attrs(styles.track)}
+        >
+          <span {...sx(styles.fill, determinate() ? dynamic.fillScale(value()) : styles.indeterminate)} />
+        </span>
+      }
+    >
       <span
         role="progressbar"
         aria-label={props.label}
-        aria-valuemin={determinate ? 0 : undefined}
-        aria-valuemax={determinate ? 100 : undefined}
-        aria-valuenow={determinate ? Math.round(value * 100) : undefined}
-        {...stylex.props(styles.spinner)}
+        aria-valuemin={determinate() ? 0 : undefined}
+        aria-valuemax={determinate() ? 100 : undefined}
+        aria-valuenow={percent()}
+        {...stylex.attrs(styles.spinner)}
       />
-    )
-  }
-  return (
-    <span
-      role="progressbar"
-      aria-label={props.label}
-      aria-valuemin={determinate ? 0 : undefined}
-      aria-valuemax={determinate ? 100 : undefined}
-      aria-valuenow={determinate ? Math.round(value * 100) : undefined}
-      {...stylex.props(styles.track)}
-    >
-      <span
-        {...stylex.props(styles.fill, determinate ? dynamic.fillScale(value) : styles.indeterminate)}
-      />
-    </span>
+    </Show>
   )
 }
 
 export function Separator(props: { orientation?: "horizontal" | "vertical" }) {
-  const vertical = props.orientation === "vertical"
+  const vertical = () => props.orientation === "vertical"
   return (
     <div
       role="separator"
-      aria-orientation={vertical ? "vertical" : undefined}
-      {...stylex.props(vertical ? styles.separatorVertical : styles.separatorHorizontal)}
+      aria-orientation={vertical() ? "vertical" : undefined}
+      {...sx(vertical() ? styles.separatorVertical : styles.separatorHorizontal)}
     />
   )
 }
@@ -111,13 +107,13 @@ export function Separator(props: { orientation?: "horizontal" | "vertical" }) {
  * A scrolling region with native scrolling and thin, theme-colored
  * scrollbars. Native scrolling keeps momentum, keyboard and accessibility.
  */
-export function ScrollArea(props: { children: ReactNode; label?: string; style?: stylex.StyleXStyles }) {
+export function ScrollArea(props: { children: JSX.Element; label?: string; style?: stylex.StyleXStyles }) {
   return (
     <div
-      tabIndex={0}
+      tabindex={0}
       role={props.label ? "region" : undefined}
       aria-label={props.label}
-      {...stylex.props(styles.scrollArea, props.style)}
+      {...stylex.attrs(styles.scrollArea, props.style)}
     >
       {props.children}
     </div>

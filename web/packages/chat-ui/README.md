@@ -1,6 +1,6 @@
 # @inline/chat-ui
 
-Message content rendering for the web app and, later, server-rendered public pages. The core is framework-free TypeScript; a thin React view lives in `@inline/chat-ui/react`.
+Message content rendering for the web app and, later, server-rendered public pages. The core is framework-free TypeScript; a thin Solid view lives in `@inline/chat-ui/solid`.
 
 ## Invariants
 
@@ -29,7 +29,7 @@ From `@inline/chat-ui`:
 | `userDisplayName`, `userShortName`, `userAvatarSeed`, `userInitials`, `avatarPaletteIndex` | Names, initials and avatar color for a user row |
 | Types | `TextDocument`, `BlockNode`, `InlineNode`, `TextRun`, `Mark`, `SafeLink`, `AppLink`, `EntityInput`, ... |
 
-From `@inline/chat-ui/react`: `MessageText` with props `document`, `classNames`, `inline`, `highlightRanges`, `onMention`, `onThreadRef`, `onBotCommand`, `onAppLink`, `onExternalLink`. With `inline`, it renders phrasing content only (for `summary`, `label`, table cells): a `span` root and `span` paragraphs, line breaks as `<br>`, one `<br data-kind="blockBreak">` between blocks, code blocks and display math as `code`, quotes as a `span` of paragraphs. The default output is unchanged (a test pins it byte for byte).
+From `@inline/chat-ui/solid`: `MessageText` with props `document`, `classNames`, `inline`, `highlightRanges`, `onMention`, `onThreadRef`, `onBotCommand`, `onAppLink`, `onExternalLink`. With `inline`, it renders phrasing content only (for `summary`, `label`, table cells): a `span` root and `span` paragraphs, line breaks as `<br>`, one `<br data-kind="blockBreak">` between blocks, code blocks and display math as `code`, quotes as a `span` of paragraphs. The default output is unchanged (a test pins it byte for byte).
 
 ## The render model
 
@@ -67,7 +67,7 @@ Direction: the Mac rule. A text is right to left when it has more right-to-left 
 
 ## Streaming
 
-Keys are the node kind plus its start offset (`p0`, `t12`, `l40`). Appending text never changes an earlier node's start, so earlier keys are stable. `updateTextDocument` also returns the previous object for every structurally equal node, so only the growing paragraph (and its last run) changes identity. The React view memoizes blocks and inline nodes by identity (the bail-out holds when the handler props are stable, which the React Compiler gives the app); React reuses the DOM for unchanged keys either way. Measured: a 63K-character message with 800 entities builds in about 3 ms in Node; a streaming update averages about 1 ms.
+Keys are the node kind plus its start offset (`p0`, `t12`, `l40`). Appending text never changes an earlier node's start, so earlier keys are stable. `updateTextDocument` also returns the previous object for every structurally equal node, so only the growing paragraph (and its last run) changes identity. The Solid view lists blocks and inline nodes by key: a node that keeps its key keeps its DOM, and one replaced under the same key updates its bindings in place. Measured: a 63K-character message with 800 entities builds in about 3 ms in Node; a streaming update averages about 1 ms.
 
 ## Link safety (`links.ts`)
 
@@ -110,9 +110,9 @@ The view renders web links with `target="_blank" rel="noopener noreferrer"`, mai
 
 1. Add the node type in `src/text/types.ts`: a new member of `BlockNode` (media, a rich block, a link preview) or `InlineNode`. Give it `kind`, `key` (kind prefix plus start offset or a stable ID), `start`, `end`, and for blocks `blankLinesBefore`.
 2. Produce it in a builder. Entity-backed nodes go in `src/text/build.ts` (`containerSpec` for inline containers, the section pass for blocks). Content that is not text (media, blocks, reactions, widgets) gets its own builder, for example `buildMessageContent(message)`, that returns blocks and concatenates them with `buildTextDocument`'s blocks; keys must stay unique and stable across updates.
-3. Render it in `src/react/MessageText.tsx` (`Block` or `Inline`). Views already render an unknown kind as nothing, so older views degrade safely; "unknown block kinds fall back to the message text" is the builder's job (emit the text paragraphs).
+3. Render it in `src/solid/MessageText.tsx` (`Block` or `Inline`). Views already render an unknown kind as nothing, so older views degrade safely; "unknown block kinds fall back to the message text" is the builder's job (emit the text paragraphs).
 4. Add it to `documentText` and `previewText` callers if it has a text form.
-5. Tests: the model in `src/text/*.test.ts`, a render test in `src/react/MessageText.test.tsx`, and a streaming identity test when it updates often.
+5. Tests: the model in `src/text/*.test.ts`, a render test in `src/solid/MessageText.test.tsx`, and a streaming identity test when it updates often.
 
 Media, rich blocks, attachments and service rows have their own models (below), built beside the text document rather than as new `BlockNode` kinds, so the text model is unchanged. Widgets render only in a sandboxed frame owned by the app, never through this view.
 

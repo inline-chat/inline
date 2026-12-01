@@ -180,7 +180,7 @@ export class ToastQueue {
 
   /**
    * The element whose inline-end, block-end corner holds the toasts. Attach
-   * it to a container the app lays out (`useElement(queue.container)`); the
+   * it to a container the app lays out (`ref={attach(queue.container)}`); the
    * newest attached container wins, and detaching falls back to the one
    * before, then to the window.
    */

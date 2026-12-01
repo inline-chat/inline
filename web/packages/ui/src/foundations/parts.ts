@@ -1,7 +1,8 @@
 /**
  * A part is anything a view hands an element to: `attach(element)` wires it
- * and returns the cleanup. Views pass parts to `useElement` (React) or `ref`
- * (Solid). Parts are cached by their controllers so their identity is stable.
+ * and returns the cleanup. Views pass parts to `attach` from
+ * `@inline/reactive/solid` (`ref={attach(part)}`). Parts are cached by their
+ * controllers so their identity is stable.
  */
 
 import type { Dispose } from "./dom"

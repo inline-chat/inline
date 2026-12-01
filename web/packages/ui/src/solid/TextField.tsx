@@ -1,5 +1,7 @@
 import * as stylex from "@stylexjs/stylex"
-import { type InputHTMLAttributes, type Ref, useId } from "react"
+import { sx } from "./styles"
+import type { JSX } from "@solidjs/web"
+import { createUniqueId, omit, Show } from "solid-js"
 import { color } from "../tokens/color.stylex"
 import { font } from "../tokens/font.stylex"
 import { motion } from "../tokens/motion.stylex"
@@ -7,7 +9,7 @@ import { radius } from "../tokens/radius.stylex"
 import { size } from "../tokens/size.stylex"
 import { space } from "../tokens/space.stylex"
 
-export type TextFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, "style" | "className" | "size"> & {
+export type TextFieldProps = Omit<JSX.InputHTMLAttributes<HTMLInputElement>, "style" | "class" | "size" | "ref"> & {
   label: string
   /** Hide the label visually; it stays the accessible name. */
   hideLabel?: boolean
@@ -21,7 +23,7 @@ export type TextFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, "style"
   /** IDs of elements outside the field that describe it, appended to `aria-describedby`. */
   describedBy?: string
   size?: "small" | "regular" | "large"
-  ref?: Ref<HTMLInputElement>
+  ref?: JSX.Ref<HTMLInputElement>
   style?: stylex.StyleXStyles
 }
 
@@ -29,49 +31,39 @@ export type TextFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, "style"
  * A labelled single-line text input. `dir="auto"` so user-written text
  * picks its own direction. Use `onInput` for typing and `onChange` for commits.
  */
-export function TextField({
-  label,
-  hideLabel,
-  description,
-  error,
-  invalid,
-  describedBy: externalDescribedBy,
-  size: fieldSize = "regular",
-  ref,
-  style,
-  ...rest
-}: TextFieldProps) {
-  const id = useId()
+export function TextField(props: TextFieldProps) {
+  const rest = omit(props, "label", "hideLabel", "description", "error", "invalid", "describedBy", "size", "ref", "style")
+  const id = createUniqueId()
   const descriptionId = `${id}-description`
   const errorId = `${id}-error`
-  const describedBy =
-    [description ? descriptionId : null, error ? errorId : null, externalDescribedBy || null].filter(Boolean).join(" ") ||
+  const describedBy = () =>
+    [props.description ? descriptionId : null, props.error ? errorId : null, props.describedBy || null].filter(Boolean).join(" ") ||
     undefined
-  const isInvalid = !!error || !!invalid
+  const isInvalid = () => !!props.error || !!props.invalid
   return (
-    <div {...stylex.props(styles.field, style)}>
-      <label htmlFor={id} {...stylex.props(styles.label, hideLabel && styles.hidden)}>
-        {label}
+    <div {...stylex.attrs(styles.field, props.style)}>
+      <label for={id} {...stylex.attrs(styles.label, !!props.hideLabel && styles.hidden)}>
+        {props.label}
       </label>
       <input
         id={id}
         dir="auto"
-        aria-invalid={isInvalid ? true : undefined}
-        aria-describedby={describedBy}
+        aria-invalid={isInvalid() ? "true" : undefined}
+        aria-describedby={describedBy()}
         {...rest}
-        ref={ref}
-        {...stylex.props(styles.input, sizes[fieldSize], isInvalid && styles.invalid, !!rest.disabled && styles.disabled)}
+        ref={props.ref}
+        {...sx(styles.input, sizes[props.size ?? "regular"], isInvalid() && styles.invalid, !!props.disabled && styles.disabled)}
       />
-      {description && (
-        <span id={descriptionId} {...stylex.props(styles.description)}>
-          {description}
+      <Show when={props.description}>
+        <span id={descriptionId} {...stylex.attrs(styles.description)}>
+          {props.description}
         </span>
-      )}
-      {error && (
-        <span id={errorId} {...stylex.props(styles.error)}>
-          {error}
+      </Show>
+      <Show when={props.error}>
+        <span id={errorId} {...stylex.attrs(styles.error)}>
+          {props.error}
         </span>
-      )}
+      </Show>
     </div>
   )
 }

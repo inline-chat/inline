@@ -1,7 +1,7 @@
 /**
  * IDs for ARIA wiring (aria-controls, aria-labelledby, aria-activedescendant).
  * Unique per document, stable for a controller's lifetime, and distinct from
- * React's useId format so the two never collide.
+ * Solid's `createUniqueId` format so the two never collide.
  */
 
 let counter = 0

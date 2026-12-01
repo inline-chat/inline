@@ -1,6 +1,7 @@
 import * as stylex from "@stylexjs/stylex"
-import { useElement, useModel } from "@inline/reactive/react"
-import type { ButtonHTMLAttributes, ReactNode, Ref } from "react"
+import { attach, createModel } from "@inline/reactive/solid"
+import type { JSX } from "@solidjs/web"
+import { omit, Show } from "solid-js"
 import { combineParts, type Part } from "../foundations/parts"
 import { TooltipController } from "../tooltip/controller"
 import { color } from "../tokens/color.stylex"
@@ -16,33 +17,34 @@ import { TooltipContent } from "./Tooltip"
 export type ButtonVariant = "primary" | "secondary" | "plain" | "destructive"
 export type ButtonSize = "small" | "regular" | "large"
 
-export type ButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "style" | "className"> & {
+export type ButtonProps = Omit<JSX.ButtonHTMLAttributes<HTMLButtonElement>, "style" | "class" | "ref"> & {
   variant?: ButtonVariant
   size?: ButtonSize
   /** Shown before the label. */
-  icon?: ReactNode
-  ref?: Ref<HTMLButtonElement>
+  icon?: JSX.Element
+  ref?: (element: HTMLButtonElement) => void
   style?: stylex.StyleXStyles
 }
 
 /** A push button. Defaults to `type="button"` so it never submits a form by accident. */
-export function Button({ variant = "secondary", size: buttonSize = "regular", icon, children, style, ref, ...rest }: ButtonProps) {
+export function Button(props: ButtonProps) {
+  const rest = omit(props, "variant", "size", "icon", "children", "style", "ref")
   return (
     <button
       type="button"
       {...rest}
-      ref={ref}
-      {...stylex.props(
+      ref={props.ref}
+      {...stylex.attrs(
         styles.base,
         shared.focusRing,
-        sizes[buttonSize],
-        variants[variant],
-        rest.disabled && styles.disabled,
-        style,
+        sizes[props.size ?? "regular"],
+        variants[props.variant ?? "secondary"],
+        !!props.disabled && styles.disabled,
+        props.style,
       )}
     >
-      {icon}
-      {children}
+      {props.icon}
+      {props.children}
     </button>
   )
 }
@@ -50,8 +52,8 @@ export function Button({ variant = "secondary", size: buttonSize = "regular", ic
 export type IconButtonProps = Omit<ButtonProps, "children" | "icon" | "variant" | "part"> & {
   /** The accessible name, also shown as the tooltip. */
   label: string
-  icon: ReactNode
-  /** Another controller part for the same button, e.g. a menu trigger. */
+  icon: JSX.Element
+  /** Another controller part for the same button, e.g. a menu trigger. Read once. */
   part?: Part
   /** Pressed state for toolbar toggles. */
   pressed?: boolean
@@ -65,38 +67,38 @@ export type IconButtonProps = Omit<ButtonProps, "children" | "icon" | "variant" 
 }
 
 /** A square icon-only button with a tooltip that is its accessible name. */
-export function IconButton({ label, icon, part, pressed, shortcut, keyshortcuts, size: buttonSize = "regular", style, ...rest }: IconButtonProps) {
-  const tooltip = useModel(() => new TooltipController())
-  const combined = useModel(() => (part ? combineParts(tooltip.trigger, part) : tooltip.trigger), [part])
-  const ref = useElement(combined)
+export function IconButton(props: IconButtonProps) {
+  const rest = omit(props, "label", "icon", "part", "pressed", "shortcut", "keyshortcuts", "size", "style", "ref")
+  const tooltip = createModel(() => new TooltipController())
+  const trigger = createModel(() => (props.part ? combineParts(tooltip.trigger, props.part) : tooltip.trigger))
   return (
     <>
       <button
         type="button"
-        aria-label={label}
-        aria-pressed={pressed}
-        aria-keyshortcuts={keyshortcuts}
+        aria-label={props.label}
+        aria-pressed={props.pressed === undefined ? undefined : props.pressed ? "true" : "false"}
+        aria-keyshortcuts={props.keyshortcuts}
         {...rest}
-        ref={ref}
-        {...stylex.props(
+        ref={[attach(trigger), props.ref]}
+        {...stylex.attrs(
           styles.base,
           shared.focusRing,
-          iconSizes[buttonSize],
+          iconSizes[props.size ?? "regular"],
           variants.plain,
-          pressed && styles.pressed,
-          rest.disabled && styles.disabled,
-          style,
+          props.pressed && styles.pressed,
+          !!props.disabled && styles.disabled,
+          props.style,
         )}
       >
-        {icon}
+        {props.icon}
       </button>
       <TooltipContent controller={tooltip}>
-        {label}
-        {shortcut && (
-          <span aria-hidden="true" {...stylex.props(styles.tooltipShortcut)}>
-            {shortcut}
+        {props.label}
+        <Show when={props.shortcut}>
+          <span aria-hidden="true" {...stylex.attrs(styles.tooltipShortcut)}>
+            {props.shortcut}
           </span>
-        )}
+        </Show>
       </TooltipContent>
     </>
   )

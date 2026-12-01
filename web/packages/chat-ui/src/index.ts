@@ -1,6 +1,6 @@
 /**
- * @inline/chat-ui: message content rendering. Framework-free core; the React
- * view is in `@inline/chat-ui/react`. Never reads a store or the network, so
+ * @inline/chat-ui: message content rendering. Framework-free core; the Solid
+ * view is in `@inline/chat-ui/solid`. Never reads a store or the network, so
  * public pages can render with it too. See README.md.
  */
 

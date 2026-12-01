@@ -115,7 +115,7 @@ export class DialogController {
         }),
         // A form with method="dialog" closes the element directly. The event is
         // queued: one from our own hide (a detach and attach of the same element,
-        // as React's StrictMode does with refs) arrives after the dialog opened again.
+        // as a view does when it remounts the element) arrives after the dialog opened again.
         listen(dialog, "close", () => {
           if (!dialog.open) this.close("native")
         }),

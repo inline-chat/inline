@@ -18,6 +18,26 @@ const layerIn = stylex.keyframes({
   to: { opacity: 1, transform: "scale(1)" },
 })
 
+/**
+ * StyleX for a Solid element at runtime: `{...sx(styles.row, active() && styles.on)}`.
+ * Use it when an argument calls a function (an accessor, a memo, a dynamic
+ * style); calls with static arguments keep `stylex.attrs`, which StyleX
+ * merges at build time.
+ *
+ * Why not `stylex.attrs`: StyleX compiles every `stylex.attrs(...)` call
+ * ahead of time and throws on some calls in its arguments instead of leaving
+ * them to runtime; and its runtime `attrs` writes a dynamic style's variables
+ * in kebab case (`--x-background-image`) while the CSS reads them in camel
+ * case (`--x-backgroundImage`), so dynamic styles were lost. `stylex.props`
+ * keeps the names; Solid takes the style as an object.
+ */
+export const sx = (
+  ...styles: ReadonlyArray<object | boolean | null | undefined>
+): { class?: string; style?: Record<string, string | number>; "data-style-src"?: string } => {
+  const props = stylex.props(...(styles as Parameters<typeof stylex.props>[number][]))
+  return { class: props.className, style: props.style as Record<string, string | number> | undefined, "data-style-src": props["data-style-src"] }
+}
+
 export const shared = stylex.create({
   /** A keyboard focus ring; pointer focus shows none. */
   focusRing: {

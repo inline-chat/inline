@@ -5,7 +5,7 @@
  * Node keys come from a node's kind and start offset, so appending text never
  * changes the key of an earlier node. `reuseUnchanged` goes further and gives
  * back the previous object for every node that is structurally equal, so a
- * view that compares by identity (React `memo`, a keyed list) touches only the
+ * view that compares by identity (a list keyed by node key) touches only the
  * node that changed: usually the last run of the last paragraph.
  */
 

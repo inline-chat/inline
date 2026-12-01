@@ -201,7 +201,7 @@ export class MenuController {
     return this.#entries.peek().filter(isFocusableEntry)
   }
 
-  /** A per-item signal, so each item view re-renders only when its own highlight changes. */
+  /** A per-item signal, so each item view updates only when its own highlight changes. */
   isHighlighted(id: string): ReadSignal<boolean> {
     let cached = this.#highlightSignals.get(id)
     if (!cached) {
@@ -627,7 +627,7 @@ export class MenuController {
     },
   }
 
-  /** The part for entry `id`. Cached, so a view can pass it to `useElement` every render. */
+  /** The part for entry `id`. Cached, so every view of the entry attaches the same part. */
   item(id: string): Part {
     let part = this.#itemParts.get(id)
     if (!part) {

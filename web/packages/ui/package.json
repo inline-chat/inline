@@ -9,13 +9,13 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
-    "./react": {
-      "types": "./src/react/index.tsx",
-      "default": "./src/react/index.tsx"
+    "./solid": {
+      "types": "./src/solid/index.tsx",
+      "default": "./src/solid/index.tsx"
     },
     "./menu-kit": {
-      "types": "./src/react/menu-kit.tsx",
-      "default": "./src/react/menu-kit.tsx"
+      "types": "./src/solid/menu-kit.tsx",
+      "default": "./src/solid/menu-kit.tsx"
     },
     "./theme": {
       "types": "./src/theme/index.ts",
@@ -37,15 +37,14 @@
   },
   "dependencies": {
     "@inline/reactive": "workspace:*",
+    "@solidjs/web": "2.0.4",
     "@stylexjs/stylex": "0.19.1",
-    "react": "^19.3.1"
+    "solid-js": "2.0.4"
   },
   "devDependencies": {
-    "@types/react": "catalog:",
-    "@types/react-dom": "catalog:",
+    "@solidjs/vite-plugin": "3.0.1",
     "happy-dom": "20.14.5",
     "oxlint": "catalog:",
-    "react-dom": "^19.3.1",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },

@@ -4,5 +4,6 @@ export {
   type MessageTextClassNames,
   type MessageTextEvent,
   type MessageTextHandlers,
+  type MessageTextLinkEvent,
   type MessageTextProps,
 } from "./MessageText"

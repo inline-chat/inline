@@ -2,13 +2,14 @@
  * Appearance views: scopes that apply a theme to a subtree, and the settings
  * controls (appearance switch, theme swatches, text size stepper, and a
  * segmented control for the other choices). They render controller state and
- * call its setters; no effects. The document root is bound outside React by
- * `startDocumentAppearance()` (see src/theme/README.md).
+ * call its setters; no effects. The document root is bound outside the view
+ * layer by `startDocumentAppearance()` (see src/theme/README.md).
  */
 
 import * as stylex from "@stylexjs/stylex"
-import { useElement, useSignal } from "@inline/reactive/react"
-import { type ReactNode, useId } from "react"
+import { attach } from "@inline/reactive/solid"
+import type { JSX } from "@solidjs/web"
+import { createUniqueId, For } from "solid-js"
 import { THEME_IDS, THEME_TITLES, type ThemeId } from "../theme/catalog"
 import type { AppearanceController } from "../theme/controller"
 import {
@@ -28,23 +29,23 @@ import { space } from "../tokens/space.stylex"
 import { Button } from "./Button"
 
 /** A subtree with the controller's live settings applied (a settings preview). */
-export function AppearanceScope(props: { controller: AppearanceController; children: ReactNode }) {
+export function AppearanceScope(props: { controller: AppearanceController; children: JSX.Element }) {
   return (
-    <div ref={useElement<HTMLDivElement>(props.controller)} {...stylex.props(styles.scope)}>
+    <div ref={attach<HTMLDivElement>(props.controller)} {...stylex.attrs(styles.scope)}>
       {props.children}
     </div>
   )
 }
 
 /** A subtree with a fixed theme and appearance, whatever the document uses. */
-export function ThemeScope(props: { theme: ThemeId; appearance: Appearance; children: ReactNode; style?: stylex.StyleXStyles }) {
-  const scoped = stylex.props(styles.scope, props.style)
+export function ThemeScope(props: { theme: ThemeId; appearance: Appearance; children: JSX.Element; style?: stylex.StyleXStyles }) {
+  const scoped = () => stylex.attrs(styles.scope, props.style)
   return (
     <div
       data-theme={props.theme}
       data-appearance={props.appearance}
-      className={[scoped.className, themeScopeClassName(props.theme, props.appearance)].filter(Boolean).join(" ")}
-      style={scoped.style}
+      class={[scoped().class, themeScopeClassName(props.theme, props.appearance)]}
+      style={scoped().style}
     >
       {props.children}
     </div>
@@ -63,24 +64,23 @@ export function SegmentedControl<T extends string | number>(props: {
   value: T
   onChange: (value: T) => void
 }) {
-  const name = useId()
+  const name = createUniqueId()
   return (
-    <div role="radiogroup" aria-label={props.label} {...stylex.props(styles.segmented)}>
-      {props.options.map((option) => {
-        const checked = option.value === props.value
-        return (
-          <label key={String(option.value)} {...stylex.props(styles.segment, checked && styles.segmentChecked)}>
+    <div role="radiogroup" aria-label={props.label} {...stylex.attrs(styles.segmented)}>
+      <For each={props.options}>
+        {(option) => (
+          <label {...stylex.attrs(styles.segment, option.value === props.value && styles.segmentChecked)}>
             <input
               type="radio"
               name={name}
-              checked={checked}
+              checked={option.value === props.value}
               onChange={() => props.onChange(option.value)}
-              {...stylex.props(styles.radio)}
+              {...stylex.attrs(styles.radio)}
             />
             {option.label}
           </label>
-        )
-      })}
+        )}
+      </For>
     </div>
   )
 }
@@ -97,7 +97,7 @@ export function AppearanceSwitch(props: { controller: AppearanceController }) {
     <SegmentedControl
       label="Appearance"
       options={APPEARANCE_OPTIONS}
-      value={useSignal(props.controller.appearance)}
+      value={props.controller.appearance.get()}
       onChange={(value) => props.controller.setAppearance(value)}
     />
   )
@@ -105,68 +105,71 @@ export function AppearanceSwitch(props: { controller: AppearanceController }) {
 
 /** Every theme as a swatch drawn with its own tokens, in the appearance in effect. */
 export function ThemeSwatchGrid(props: { controller: AppearanceController }) {
-  const selected = useSignal(props.controller.theme)
-  const appearance = useSignal(props.controller.resolvedAppearance)
-  const name = useId()
+  const selected = () => props.controller.theme.get()
+  const name = createUniqueId()
   return (
-    <div role="radiogroup" aria-label="Theme" {...stylex.props(styles.swatchGrid)}>
-      {THEME_IDS.map((theme) => (
-        <label key={theme} {...stylex.props(styles.swatchItem)}>
-          <input
-            type="radio"
-            name={name}
-            checked={theme === selected}
-            onChange={() => props.controller.setTheme(theme)}
-            {...stylex.props(styles.radio)}
-          />
-          <ThemeScope theme={theme} appearance={appearance} style={[styles.swatch, theme === selected && styles.swatchSelected]}>
-            <span {...stylex.props(styles.swatchSidebar)} />
-            <span {...stylex.props(styles.swatchBubbles)}>
-              <span {...stylex.props(styles.swatchOther)} />
-              <span {...stylex.props(styles.swatchOwn)} />
-            </span>
-          </ThemeScope>
-          <span {...stylex.props(styles.swatchTitle)}>{THEME_TITLES[theme]}</span>
-        </label>
-      ))}
+    <div role="radiogroup" aria-label="Theme" {...stylex.attrs(styles.swatchGrid)}>
+      <For each={THEME_IDS}>
+        {(theme) => (
+          <label {...stylex.attrs(styles.swatchItem)}>
+            <input
+              type="radio"
+              name={name}
+              checked={theme === selected()}
+              onChange={() => props.controller.setTheme(theme)}
+              {...stylex.attrs(styles.radio)}
+            />
+            <ThemeScope
+              theme={theme}
+              appearance={props.controller.resolvedAppearance.get()}
+              style={[styles.swatch, theme === selected() && styles.swatchSelected]}
+            >
+              <span {...stylex.attrs(styles.swatchSidebar)} />
+              <span {...stylex.attrs(styles.swatchBubbles)}>
+                <span {...stylex.attrs(styles.swatchOther)} />
+                <span {...stylex.attrs(styles.swatchOwn)} />
+              </span>
+            </ThemeScope>
+            <span {...stylex.attrs(styles.swatchTitle)}>{THEME_TITLES[theme]}</span>
+          </label>
+        )}
+      </For>
     </div>
   )
 }
 
 /** Smaller, the size, bigger, and reset: the View menu's text size commands. */
 export function TextSizeStepper(props: { controller: AppearanceController }) {
-  const { controller } = props
-  const textSize = useSignal(controller.textSize)
   return (
-    <div role="group" aria-label="Message text size" {...stylex.props(styles.stepper)}>
+    <div role="group" aria-label="Message text size" {...stylex.attrs(styles.stepper)}>
       <Button
         size="small"
         aria-label="Make Text Smaller"
-        disabled={!useSignal(controller.canDecreaseTextSize)}
-        onClick={() => controller.decreaseTextSize()}
+        disabled={!props.controller.canDecreaseTextSize.get()}
+        onClick={() => props.controller.decreaseTextSize()}
       >
-        <span aria-hidden="true" {...stylex.props(styles.smallA)}>
+        <span aria-hidden="true" {...stylex.attrs(styles.smallA)}>
           A
         </span>
       </Button>
-      <output aria-live="polite" {...stylex.props(styles.stepperValue)}>
-        {textSize} pt
+      <output aria-live="polite" {...stylex.attrs(styles.stepperValue)}>
+        {props.controller.textSize.get()} pt
       </output>
       <Button
         size="small"
         aria-label="Make Text Bigger"
-        disabled={!useSignal(controller.canIncreaseTextSize)}
-        onClick={() => controller.increaseTextSize()}
+        disabled={!props.controller.canIncreaseTextSize.get()}
+        onClick={() => props.controller.increaseTextSize()}
       >
-        <span aria-hidden="true" {...stylex.props(styles.largeA)}>
+        <span aria-hidden="true" {...stylex.attrs(styles.largeA)}>
           A
         </span>
       </Button>
       <Button
         size="small"
         variant="plain"
-        disabled={useSignal(controller.isDefaultTextSize)}
-        onClick={() => controller.resetTextSize()}
+        disabled={props.controller.isDefaultTextSize.get()}
+        onClick={() => props.controller.resetTextSize()}
       >
         Normal Size
       </Button>
@@ -184,16 +187,18 @@ const FONT_OPTIONS: readonly SegmentOption<MessageFont>[] = [
   { value: "monospace", label: "Monospace" },
 ]
 
-export function LineSpacingControl(props: { controller: AppearanceController }) {
-  const value = useSignal(props.controller.lineSpacing)
-  const options = LINE_SPACING_OPTIONS.some((o) => o.value === value)
+/** The steps, plus a stored value that is not one of them (from an older version or another client). */
+const lineSpacingOptions = (value: number): readonly SegmentOption<number>[] =>
+  LINE_SPACING_OPTIONS.some((o) => o.value === value)
     ? LINE_SPACING_OPTIONS
     : [...LINE_SPACING_OPTIONS, { value, label: lineSpacingTitle(value) }].sort((a, b) => a.value - b.value)
+
+export function LineSpacingControl(props: { controller: AppearanceController }) {
   return (
     <SegmentedControl
       label="Line spacing"
-      options={options}
-      value={value}
+      options={lineSpacingOptions(props.controller.lineSpacing.get())}
+      value={props.controller.lineSpacing.get()}
       onChange={(next) => props.controller.setLineSpacing(next)}
     />
   )
@@ -204,7 +209,7 @@ export function SidebarItemSizeControl(props: { controller: AppearanceController
     <SegmentedControl
       label="Sidebar item size"
       options={SIDEBAR_OPTIONS}
-      value={useSignal(props.controller.sidebarItemSize)}
+      value={props.controller.sidebarItemSize.get()}
       onChange={(value) => props.controller.setSidebarItemSize(value)}
     />
   )
@@ -215,7 +220,7 @@ export function MessageFontControl(props: { controller: AppearanceController }) 
     <SegmentedControl
       label="Message font"
       options={FONT_OPTIONS}
-      value={useSignal(props.controller.messageFont)}
+      value={props.controller.messageFont.get()}
       onChange={(value) => props.controller.setMessageFont(value)}
     />
   )
