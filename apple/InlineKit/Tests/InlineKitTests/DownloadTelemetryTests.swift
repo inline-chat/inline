@@ -120,6 +120,9 @@ struct DownloadTelemetryTests {
     for end in ["expired", "superseded", "published", "redacted"] {
       #expect(PerformanceTrace.isAllowedEnumValue(end, for: "delivery_end"))
     }
+    for reason in ["completed", "superseded", "expired"] {
+      #expect(PerformanceTrace.isAllowedEnumValue(reason, for: "finish_reason"))
+    }
     #expect(PerformanceTrace.isAllowedEnumValue("received", for: "delivery_stage"))
   }
 

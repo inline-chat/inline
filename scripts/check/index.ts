@@ -1,0 +1,293 @@
+#!/usr/bin/env bun
+// bun run check — validate this worktree's Apple changes without wasting builds.
+//
+// - Plans only the checks the changed files can affect (package closure, app inputs).
+// - Reuses a pass for identical inputs: local receipts, or the CI lane marker.
+// - Runs heavy checks one at a time per machine (a shared lock). A run snapshots the
+//   worktree when it starts, so agents editing the same worktree share one build.
+// - When this Mac is busy and a remote Mac is configured and idle, ships the snapshot
+//   there and builds it in a warm workspace.
+//
+// Usage: bun run check [--only package:InlineKit,app:macos] [--where auto|local|remote]
+//                      [--filter <swift test filter>] [--dry-run] [--force]
+import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync, appendFileSync, copyFileSync } from "node:fs"
+import { homedir, cpus, loadavg, tmpdir } from "node:os"
+import path from "node:path"
+import { createHash } from "node:crypto"
+import { digestTreeLines } from "../ci/validation-gates.mjs"
+import { planChecks, hostAvailable, type Check, type HostLoad } from "./plan"
+
+const args = process.argv.slice(2)
+const flag = (name: string) => args.includes(`--${name}`)
+const option = (name: string) => {
+  const index = args.indexOf(`--${name}`)
+  return index >= 0 ? args[index + 1] : undefined
+}
+const where = (option("where") ?? "auto") as "auto" | "local" | "remote"
+const filter = option("filter")
+const only = option("only")?.split(",").filter(Boolean)
+const dryRun = flag("dry-run")
+const force = flag("force")
+
+const state = path.join(homedir(), ".cache", "inline-check")
+const receipts = path.join(state, "receipts")
+const lockDir = path.join(state, "heavy.lock")
+const logs = path.join(state, "logs")
+mkdirSync(receipts, { recursive: true })
+mkdirSync(logs, { recursive: true })
+
+interface Config { remote?: string; remoteRoot?: string }
+const config: Config = (() => {
+  const file = path.join(homedir(), ".config", "inline-check", "config.json")
+  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {}
+})()
+const remoteHost = process.env.INLINE_CHECK_REMOTE ?? config.remote
+const remoteRoot = config.remoteRoot ?? "inline-check"
+
+function sh(cmd: string[], opts: { cwd?: string; env?: Record<string, string>; allowFail?: boolean } = {}) {
+  const result = Bun.spawnSync(cmd, { cwd: opts.cwd, env: { ...process.env, ...opts.env }, stdout: "pipe", stderr: "pipe" })
+  if (result.exitCode !== 0 && !opts.allowFail) throw new Error(`${cmd.join(" ")} failed: ${result.stderr.toString().trim()}`)
+  return result.exitCode === 0 ? result.stdout.toString() : ""
+}
+
+const root = sh(["git", "rev-parse", "--show-toplevel"]).trim()
+const git = (...cmd: string[]) => sh(["git", ...cmd], { cwd: root })
+
+/** Exact tree of the worktree right now (tracked + untracked, honoring .gitignore), without touching the real index. */
+function snapshot() {
+  const index = path.join(tmpdir(), `inline-check-index-${process.pid}`)
+  const realIndex = git("rev-parse", "--path-format=absolute", "--git-path", "index").trim()
+  if (existsSync(realIndex)) copyFileSync(realIndex, index)
+  const env = { GIT_INDEX_FILE: index }
+  sh(["git", "add", "-A"], { cwd: root, env })
+  const tree = sh(["git", "write-tree"], { cwd: root, env }).trim()
+  rmSync(index, { force: true })
+  const entries = git("ls-tree", "-r", "--full-tree", tree).split("\n").filter(Boolean)
+  const base = git("merge-base", "HEAD", "origin/main").trim()
+  const changed = git("diff", "--name-only", "--no-renames", base, tree).split("\n").filter(Boolean)
+  return { tree, entries, changed }
+}
+
+const readManifest = (snapshotEntries: string[]) => (name: string) => {
+  const line = snapshotEntries.find((entry) => entry.endsWith(`\tapple/${name}/Package.swift`))
+  return line ? git("cat-file", "blob", line.split(/\s+/)[2]) : undefined
+}
+
+function plan(snap: ReturnType<typeof snapshot>) {
+  return planChecks({ entries: snap.entries, changed: snap.changed, readManifest: readManifest(snap.entries), hashFiles: digestTreeLines, only })
+}
+
+const receiptFile = (check: Check) => path.join(receipts, `${check.id.replace(":", "-")}${filter ? `-filter-${createHash("sha1").update(filter).digest("hex").slice(0, 8)}` : ""}@${check.hash}.json`)
+
+function passedBefore(check: Check): string | undefined {
+  if (force) return undefined
+  const file = receiptFile(check)
+  if (existsSync(file)) {
+    const receipt = JSON.parse(readFileSync(file, "utf8"))
+    if (receipt.ok) return `passed ${receipt.finishedAt} on ${receipt.host}`
+  }
+  // An app check's inputs equal its CI lane's inputs, so a CI marker proves it too.
+  if (check.ciLane && !filter) {
+    const keys = sh(["gh", "api", `repos/inline-chat/inline/actions/caches?key=apple-lane-${check.ciLane}-${check.hash}-`, "--jq", ".actions_caches[].key"], { allowFail: true }).trim()
+    if (keys) return `CI marker ${keys.split("\n")[0]}`
+  }
+  return undefined
+}
+
+function localLoad(): HostLoad {
+  const busyBuild = sh(["pgrep", "-x", "xcodebuild"], { allowFail: true }).trim() !== ""
+  return { load1: loadavg()[0], cores: cpus().length, busyBuild }
+}
+
+function remoteLoad(): HostLoad | undefined {
+  if (!remoteHost) return undefined
+  const out = sh(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", remoteHost,
+    `sysctl -n hw.ncpu; sysctl -n vm.loadavg; (pgrep -x xcodebuild >/dev/null || test -d ${remoteRoot}/heavy.lock) && echo busy || echo idle`], { allowFail: true }).trim().split("\n")
+  if (out.length < 3) return undefined
+  return { cores: Number(out[0]), load1: Number(out[1].replace(/[{}]/g, "").trim().split(/\s+/)[0]), busyBuild: out[2] === "busy" }
+}
+
+// --- local heavy lock (one heavy check per machine; stale when its owner died) ---
+function tryLock(ids: string[]) {
+  try {
+    mkdirSync(lockDir)
+  } catch {
+    const ownerFile = path.join(lockDir, "owner.json")
+    const owner = existsSync(ownerFile) ? JSON.parse(readFileSync(ownerFile, "utf8")) : undefined
+    const alive = owner && Bun.spawnSync(["kill", "-0", String(owner.pid)]).exitCode === 0
+    if (alive) return owner
+    rmSync(lockDir, { recursive: true, force: true })
+    return tryLock(ids)
+  }
+  writeFileSync(path.join(lockDir, "owner.json"), JSON.stringify({ pid: process.pid, worktree: root, ids, startedAt: new Date().toISOString() }))
+  return undefined
+}
+const unlock = () => rmSync(lockDir, { recursive: true, force: true })
+
+// --- .running bookkeeping (AGENTS.md) ---
+const runningFile = path.join(root, ".running")
+function running(line: string) {
+  appendFileSync(runningFile, `${line}\n`)
+  return () => {
+    if (!existsSync(runningFile)) return
+    writeFileSync(runningFile, readFileSync(runningFile, "utf8").split("\n").filter((entry) => entry !== line).join("\n"))
+  }
+}
+
+function commandFor(check: Check, place: { derivedData: string; reports: string }) {
+  if (check.kind === "lint") return { cmd: "bash scripts/apple/run-ci-checks.sh --lint-only", env: {} }
+  if (check.kind === "package") {
+    const test = `xcrun swift test --skip-build --no-parallel${filter ? ` --filter '${filter.replaceAll("'", "")}'` : ""}`
+    return { cmd: `cd apple/${check.target} && xcrun swift build --build-tests && ${test}`, env: {} }
+  }
+  return {
+    cmd: `bash scripts/apple/build-ci-app.sh ${check.target}`,
+    env: { APPLE_CI_CONFIGURATIONS: "Debug", APPLE_CI_DERIVED_DATA: place.derivedData, APPLE_CI_REPORT_DIR: place.reports, RUNNER_TEMP: place.reports },
+  }
+}
+
+async function stream(cmd: string[], logFile: string, env: Record<string, string> = {}, cwd = root) {
+  const proc = Bun.spawn(cmd, { cwd, env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" })
+  const out = Bun.file(logFile).writer()
+  const pump = async (stream: ReadableStream<Uint8Array>) => { for await (const chunk of stream) out.write(chunk) }
+  await Promise.all([pump(proc.stdout), pump(proc.stderr)])
+  const code = await proc.exited
+  await out.end()
+  return code
+}
+
+function tail(file: string, lines = 25) {
+  return readFileSync(file, "utf8").split("\n").filter((line) => /error|failed|✘|FAIL/i.test(line)).slice(-lines).join("\n")
+}
+
+async function runLocal(check: Check, tree: string) {
+  const worktreeKey = createHash("sha1").update(root).digest("hex").slice(0, 8)
+  const place = { derivedData: path.join(state, "derived-data", `${worktreeKey}-${check.target}`), reports: path.join(logs, `${check.id.replace(":", "-")}-${check.hash}`) }
+  mkdirSync(place.reports, { recursive: true })
+  const { cmd, env } = commandFor(check, place)
+  const logFile = path.join(place.reports, "check.log")
+  const code = await stream(["bash", "-lc", cmd], logFile, env)
+  return { ok: code === 0, host: "local", logFile, tree }
+}
+
+async function runRemote(check: Check, tree: string) {
+  const host = remoteHost!
+  const ssh = (cmd: string, allowFail = false) => sh(["ssh", "-o", "BatchMode=yes", host, cmd], { allowFail })
+  // One-time setup: a bare mirror (seeded from GitHub) and a warm workspace.
+  ssh(`mkdir -p ${remoteRoot} && (test -d ${remoteRoot}/repo.git || git clone -q --bare https://github.com/inline-chat/inline.git ${remoteRoot}/repo.git) && (test -d ${remoteRoot}/ws || git clone -q ${remoteRoot}/repo.git ${remoteRoot}/ws) && git -C ${remoteRoot}/repo.git fetch -q https://github.com/inline-chat/inline.git main:refs/heads/github-main`)
+  const commit = sh(["git", "commit-tree", tree, "-p", "HEAD", "-m", "inline-check snapshot"], { cwd: root }).trim()
+  const ref = `refs/heads/check/${commit.slice(0, 12)}`
+  sh(["git", "push", "-q", "--no-verify", `${host}:${remoteRoot}/repo.git`, `${commit}:${ref}`], { cwd: root })
+  const place = { derivedData: `$HOME/${remoteRoot}/derived-data-${check.target}`, reports: `$HOME/${remoteRoot}/reports/${check.id.replace(":", "-")}` }
+  const { cmd, env } = commandFor(check, place)
+  const exports = Object.entries(env).map(([key, value]) => `export ${key}="${value}";`).join(" ")
+  const logFile = path.join(logs, `${check.id.replace(":", "-")}-${check.hash}-remote.log`)
+  if (ssh(`mkdir ${remoteRoot}/heavy.lock 2>/dev/null && echo ok`, true).trim() !== "ok") return { ok: false, host, logFile, tree, busy: true }
+  try {
+    const script = `set -e; cd ${remoteRoot}/ws && git fetch -q origin ${ref} && git checkout -qf FETCH_HEAD && git clean -fdq && mkdir -p ${place.reports} && ${exports} ${cmd}`
+    const code = await stream(["ssh", "-o", "BatchMode=yes", host, `bash -lc '${script.replaceAll("'", "'\\''")}'`], logFile)
+    return { ok: code === 0, host, logFile, tree }
+  } finally {
+    ssh(`rmdir ${remoteRoot}/heavy.lock; git -C ${remoteRoot}/repo.git update-ref -d ${ref}`, true)
+  }
+}
+
+function record(check: Check, result: { ok: boolean; host: string; logFile: string; tree: string }, startedAt: Date) {
+  const receipt = { id: check.id, hash: check.hash, ok: result.ok, host: result.host, tree: result.tree, worktree: root, filter, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), seconds: Math.round((Date.now() - startedAt.getTime()) / 1000), log: result.logFile }
+  writeFileSync(receiptFile(check), JSON.stringify(receipt, null, 2))
+  appendFileSync(path.join(state, "history.jsonl"), `${JSON.stringify(receipt)}\n`)
+  return receipt
+}
+
+async function main() {
+  let snap = snapshot()
+  let checks = plan(snap)
+  if (checks.length === 0) {
+    console.log(only ? `No Apple check matches ${only.join(",")}.` : "No Apple inputs changed against origin/main; nothing to check.")
+    return
+  }
+  const todo = checks.filter((check) => {
+    const prior = passedBefore(check)
+    if (prior) console.log(`✓ ${check.id} already validated (${prior})`)
+    return !prior
+  })
+  if (dryRun) {
+    for (const check of todo) console.log(`• ${check.id} would run (${check.hash})`)
+    return
+  }
+  let failed = false
+
+  for (const check of todo.filter((check) => !check.heavy)) {
+    const started = new Date()
+    const result = await runLocal(check, snap.tree)
+    const receipt = record(check, result, started)
+    console.log(`${receipt.ok ? "✓" : "✘"} ${check.id} ${receipt.seconds}s${receipt.ok ? "" : `\n${tail(result.logFile)}\n  log: ${result.logFile}`}`)
+    failed ||= !receipt.ok
+  }
+
+  const heavy = todo.filter((check) => check.heavy)
+  if (heavy.length === 0) process.exit(failed ? 1 : 0)
+
+  // Pick a machine: this one when free, else an idle remote, else wait our turn here.
+  let place: "local" | "remote" = "local"
+  const local = localLoad()
+  const owner = where === "remote" ? "remote-only" : tryLock(heavy.map((check) => check.id))
+  if (owner && where !== "local") {
+    const remote = remoteLoad()
+    if (remote && hostAvailable(remote, 0.4)) place = "remote"
+  }
+  if (where === "remote") {
+    if (!remoteHost) throw new Error("no remote configured: set INLINE_CHECK_REMOTE or ~/.config/inline-check/config.json {\"remote\": \"user@host\"}")
+    place = "remote"
+  }
+  if (place === "local") {
+    if (owner && owner !== "remote-only") {
+      console.log(`… waiting: ${owner.ids?.join(", ")} running for ${owner.worktree} since ${owner.startedAt}`)
+      let next = tryLock(heavy.map((check) => check.id))
+      while (next) {
+        await Bun.sleep(10_000)
+        next = tryLock(heavy.map((check) => check.id))
+      }
+    } else if (!owner && local.busyBuild) {
+      console.log("… another xcodebuild is running on this Mac; starting anyway under the check lock")
+    }
+    // The worktree may have moved while we waited, and another agent may already have
+    // validated it: re-snapshot and re-plan before building.
+    snap = snapshot()
+    const ids = new Set(heavy.map((check) => check.id))
+    checks = plan(snap).filter((check) => ids.has(check.id))
+  } else {
+    checks = heavy
+  }
+
+  const release = place === "local" ? unlock : () => {}
+  const stamp = new Date().toISOString().slice(0, 16).replace("T", " ")
+  const clearRunning = running(`${stamp} inline-check(${process.pid}): ${checks.map((check) => check.id).join(" ")} for ${path.basename(root)} on ${place === "local" ? "this Mac" : remoteHost}`)
+  const cleanup = () => { clearRunning(); release() }
+  process.on("SIGINT", () => { cleanup(); process.exit(130) })
+  try {
+    for (const check of checks) {
+      const prior = passedBefore(check)
+      if (prior) {
+        console.log(`✓ ${check.id} already validated (${prior})`)
+        continue
+      }
+      const started = new Date()
+      console.log(`▶ ${check.id} on ${place === "local" ? "this Mac" : remoteHost}`)
+      const result = place === "local" ? await runLocal(check, snap.tree) : await runRemote(check, snap.tree)
+      if ("busy" in result && result.busy) {
+        console.log(`… ${remoteHost} became busy; run again with --where local`)
+        failed = true
+        break
+      }
+      const receipt = record(check, result, started)
+      console.log(`${receipt.ok ? "✓" : "✘"} ${check.id} ${receipt.seconds}s${receipt.ok ? "" : `\n${tail(result.logFile)}\n  log: ${result.logFile}`}`)
+      failed ||= !receipt.ok
+    }
+  } finally {
+    cleanup()
+  }
+  process.exit(failed ? 1 : 0)
+}
+
+await main()

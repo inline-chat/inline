@@ -3,6 +3,8 @@ name: Apple Validation
 on:
   pull_request:
     branches: [main]
+    # `labeled` lets the apple-ci label start Apple lanes on an agent PR.
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
   workflow_dispatch:
@@ -24,16 +26,75 @@ jobs:
     outputs:
       selected: ${{ steps.plan.outputs.selected }}
       run: ${{ steps.plan.outputs.run }}
+      key_contracts: ${{ steps.keys.outputs.key_contracts }}
+      key_swift_main: ${{ steps.keys.outputs.key_swift_main }}
+      key_swift_utilities: ${{ steps.keys.outputs.key_swift_utilities }}
+      key_macos_app: ${{ steps.keys.outputs.key_macos_app }}
+      key_ios_app: ${{ steps.keys.outputs.key_ios_app }}
     steps:
       - uses: actions/checkout@v6
+      # Each lane hashes its own inputs (dependency closure from Package.swift and
+      # the app targets). A lane whose inputs already passed is skipped: main
+      # needs a full (Debug + Release) marker, a pull request accepts either.
+      - id: keys
+        run: node scripts/ci/validation-gates.mjs apple-keys
+      - name: Look up contracts marker
+        id: marker_contracts
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/cache/restore@v4
         with:
-          fetch-depth: 0
+          lookup-only: true
+          path: .apple-validated
+          key: ${{ steps.keys.outputs.key_contracts }}
+          restore-keys: ${{ github.event_name == 'pull_request' && steps.keys.outputs.prefix_contracts || '' }}
+      - name: Look up swift-main marker
+        id: marker_swift_main
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/cache/restore@v4
+        with:
+          lookup-only: true
+          path: .apple-validated
+          key: ${{ steps.keys.outputs.key_swift_main }}
+          restore-keys: ${{ github.event_name == 'pull_request' && steps.keys.outputs.prefix_swift_main || '' }}
+      - name: Look up swift-utilities marker
+        id: marker_swift_utilities
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/cache/restore@v4
+        with:
+          lookup-only: true
+          path: .apple-validated
+          key: ${{ steps.keys.outputs.key_swift_utilities }}
+          restore-keys: ${{ github.event_name == 'pull_request' && steps.keys.outputs.prefix_swift_utilities || '' }}
+      - name: Look up macos-app marker
+        id: marker_macos_app
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/cache/restore@v4
+        with:
+          lookup-only: true
+          path: .apple-validated
+          key: ${{ steps.keys.outputs.key_macos_app }}
+          restore-keys: ${{ github.event_name == 'pull_request' && steps.keys.outputs.prefix_macos_app || '' }}
+      - name: Look up ios-app marker
+        id: marker_ios_app
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/cache/restore@v4
+        with:
+          lookup-only: true
+          path: .apple-validated
+          key: ${{ steps.keys.outputs.key_ios_app }}
+          restore-keys: ${{ github.event_name == 'pull_request' && steps.keys.outputs.prefix_ios_app || '' }}
       - id: plan
+        env:
+          MARKER_CONTRACTS: ${{ steps.marker_contracts.outputs.cache-matched-key }}
+          MARKER_SWIFT_MAIN: ${{ steps.marker_swift_main.outputs.cache-matched-key }}
+          MARKER_SWIFT_UTILITIES: ${{ steps.marker_swift_utilities.outputs.cache-matched-key }}
+          MARKER_MACOS_APP: ${{ steps.marker_macos_app.outputs.cache-matched-key }}
+          MARKER_IOS_APP: ${{ steps.marker_ios_app.outputs.cache-matched-key }}
         run: node scripts/ci/validation-gates.mjs select-apple
 
   contracts:
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: needs.changes.outputs.run == 'true' && contains(fromJSON(needs.changes.outputs.selected), 'contracts')
     name: Apple source, scripts, and Swift protocol
     runs-on: xcode-27
     timeout-minutes: 30
@@ -61,7 +122,7 @@ jobs:
 
   swift-main:
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: needs.changes.outputs.run == 'true' && contains(fromJSON(needs.changes.outputs.selected), 'swift-main')
     name: Swift packages (main)
     runs-on: xcode-27
     timeout-minutes: 75
@@ -86,7 +147,7 @@ jobs:
 
   swift-utilities:
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: needs.changes.outputs.run == 'true' && contains(fromJSON(needs.changes.outputs.selected), 'swift-utilities')
     name: Swift packages (utilities)
     runs-on: xcode-27
     timeout-minutes: 75
@@ -98,11 +159,11 @@ jobs:
           key: swiftpm-xcode27-${{ hashFiles('apple/**/Package.resolved') }}
       - name: Verify macOS 27 host
         run: test "$(sw_vers -productVersion | cut -d. -f1)" -ge 27
-      - name: Build and test nine utility packages
+      - name: Build and test twelve utility packages
         env:
           APPLE_CI_SKIP_SOURCE_CHECKS: '1'
           APPLE_CI_REPORT_DIR: ${{ runner.temp }}/swift-utility-reports
-        run: bash scripts/apple/run-ci-checks.sh InlineRealtimeCore InlineMacSidebarModel InlineThumbnailing InlineSyntaxHighlighting InlineMacScripting InlineMath MemojiKit InlineDevCompanion InlineMessageLayout
+        run: bash scripts/apple/run-ci-checks.sh InlineRealtimeCore InlineMacSidebarModel InlineThumbnailing InlineSyntaxHighlighting InlineMacScripting InlineMath MemojiKit InlineDevCompanion InlineMessageLayout InlineTimeline InlineWebWidget InlineContextMenu
       - uses: actions/upload-artifact@v4
         if: always()
         continue-on-error: true
@@ -113,8 +174,8 @@ jobs:
 
   macos-app:
     needs: changes
-    if: needs.changes.outputs.run == 'true'
-    name: macOS app Debug and Release
+    if: needs.changes.outputs.run == 'true' && contains(fromJSON(needs.changes.outputs.selected), 'macos-app')
+    name: macOS app (Debug; Release on main)
     runs-on: xcode-27
     timeout-minutes: 75
     steps:
@@ -122,6 +183,7 @@ jobs:
       - name: Build unsigned macOS app
         env:
           APPLE_CI_REPORT_DIR: ${{ runner.temp }}/macos-app-reports
+          APPLE_CI_CONFIGURATIONS: ${{ github.event_name == 'pull_request' && 'Debug' || 'Debug Release' }}
         run: bash scripts/apple/build-ci-app.sh macos
       - uses: actions/upload-artifact@v4
         if: always()
@@ -133,8 +195,8 @@ jobs:
 
   ios-app:
     needs: changes
-    if: needs.changes.outputs.run == 'true'
-    name: iOS device app Debug and Release
+    if: needs.changes.outputs.run == 'true' && contains(fromJSON(needs.changes.outputs.selected), 'ios-app')
+    name: iOS device app (Debug; Release on main)
     runs-on: xcode-27
     timeout-minutes: 75
     steps:
@@ -142,6 +204,7 @@ jobs:
       - name: Build unsigned generic iOS device app
         env:
           APPLE_CI_REPORT_DIR: ${{ runner.temp }}/ios-app-reports
+          APPLE_CI_CONFIGURATIONS: ${{ github.event_name == 'pull_request' && 'Debug' || 'Debug Release' }}
         run: bash scripts/apple/build-ci-app.sh ios
       - uses: actions/upload-artifact@v4
         if: always()
@@ -159,6 +222,58 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
+      # Save a marker for every lane that passed, before the gate can fail the job.
+      # Markers are written from this one runner OS so lookups and saves share a cache version.
+      - name: Record contracts marker
+        if: needs.contracts.result == 'success'
+        run: mkdir -p .apple-validated && echo "${{ github.sha }}" > .apple-validated/contracts
+      - name: Save contracts marker
+        if: needs.contracts.result == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .apple-validated
+          key: ${{ needs.changes.outputs.key_contracts }}
+      - name: Record swift-main marker
+        if: needs.swift-main.result == 'success'
+        run: mkdir -p .apple-validated && echo "${{ github.sha }}" > .apple-validated/swift-main
+      - name: Save swift-main marker
+        if: needs.swift-main.result == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .apple-validated
+          key: ${{ needs.changes.outputs.key_swift_main }}
+      - name: Record swift-utilities marker
+        if: needs.swift-utilities.result == 'success'
+        run: mkdir -p .apple-validated && echo "${{ github.sha }}" > .apple-validated/swift-utilities
+      - name: Save swift-utilities marker
+        if: needs.swift-utilities.result == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .apple-validated
+          key: ${{ needs.changes.outputs.key_swift_utilities }}
+      - name: Record macos-app marker
+        if: needs.macos-app.result == 'success'
+        run: mkdir -p .apple-validated && echo "${{ github.sha }}" > .apple-validated/macos-app
+      - name: Save macos-app marker
+        if: needs.macos-app.result == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .apple-validated
+          key: ${{ needs.changes.outputs.key_macos_app }}
+      - name: Record ios-app marker
+        if: needs.ios-app.result == 'success'
+        run: mkdir -p .apple-validated && echo "${{ github.sha }}" > .apple-validated/ios-app
+      - name: Save ios-app marker
+        if: needs.ios-app.result == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .apple-validated
+          key: ${{ needs.changes.outputs.key_ios_app }}
       - name: Require every selected job to pass
         env:
           RESULTS_JSON: ${{ toJSON(needs) }}

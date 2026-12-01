@@ -57,6 +57,10 @@ final class MessageAlbumGridView: NSView {
 
   private var tiles: [Int64: Tile] = [:]
   private var frames: [Int64: CGRect] = [:]
+  /// The media items, in order, as last configured.
+  private var items: [FullMessage] = []
+  /// The flash over one tile (`highlightItem`).
+  private var highlightLayer: CALayer?
   /// Tiles round themselves (islands) instead of the grid rounding its outer corners.
   private var tileCornerRadius: CGFloat = 0
 
@@ -89,6 +93,9 @@ final class MessageAlbumGridView: NSView {
   ) {
     let mosaic = Self.mosaic(for: album, availableWidth: availableWidth, style: style)
     let items = album.mediaItems
+    // A view reused for another album drops a flash meant for the last one.
+    if self.items.first?.message.groupedId != album.groupedId { highlightLayer?.removeAllAnimations() }
+    self.items = items
     let ids = Set(items.map(\.id))
     let rebuildsTiles = mosaic.tileCornerRadius != tileCornerRadius
     tileCornerRadius = mosaic.tileCornerRadius
@@ -127,6 +134,41 @@ final class MessageAlbumGridView: NSView {
     for (id, tile) in tiles {
       if let frame = frames[id] { tile.view.frame = frame }
     }
+  }
+
+  /// The photo or video under `point` (in this view), for menus and replies aimed at one item.
+  func item(at point: CGPoint) -> FullMessage? {
+    items.first { frames[$0.id]?.contains(point) == true }
+  }
+
+  /// Flashes a white veil over the tile showing `messageId`, as Telegram marks the item of an
+  /// album that a reply or link leads to. False when no tile shows it.
+  @discardableResult
+  func highlightItem(messageId: Int64, fadeIn: TimeInterval, hold: TimeInterval, fadeOut: TimeInterval) -> Bool {
+    guard let item = items.first(where: { $0.message.messageId == messageId }), let frame = frames[item.id],
+          let layer
+    else { return false }
+    let veil = highlightLayer ?? {
+      let veil = CALayer()
+      veil.zPosition = 10
+      highlightLayer = veil
+      return veil
+    }()
+    if veil.superlayer !== layer { layer.addSublayer(veil) }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    veil.frame = frame
+    veil.cornerRadius = tileCornerRadius
+    veil.backgroundColor = NSColor.white.withAlphaComponent(0.5).cgColor
+    veil.opacity = 0
+    CATransaction.commit()
+    let duration = fadeIn + hold + fadeOut
+    let pulse = CAKeyframeAnimation(keyPath: "opacity")
+    pulse.values = [0, 1, 1, 0]
+    pulse.keyTimes = [0, fadeIn / duration, (fadeIn + hold) / duration, 1].map { NSNumber(value: $0) }
+    pulse.duration = duration
+    veil.add(pulse, forKey: "albumItemHighlight")
+    return true
   }
 
   func setIsScrolling(_ isScrolling: Bool) {

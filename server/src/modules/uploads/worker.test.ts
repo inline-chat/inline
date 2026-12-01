@@ -1896,7 +1896,7 @@ describe("native upload blocks_v1 storage", () => {
 
   test("a photo keeps its bytes for validation, so publication reads nothing back", async () => {
     const body = patterned(INLINE_TRANSFER_PART_SIZE * 2 + 50, 8)
-    const { operations, requestContext, multipart, seen } = await setup("photo", body)
+    const { operations, requestContext, owner, repository, multipart, seen } = await setup("photo", body)
     const created = await operations.create({
       clientUploadId: new Uint8Array(16).fill(8),
       fileName: "photo.jpg",
@@ -1907,8 +1907,11 @@ describe("native upload blocks_v1 storage", () => {
       metadata: { oneofKind: undefined },
     }, requestContext)
     await sendParts(operations, requestContext, created.uploadId, body, range(3))
+    // On a slow machine finish can answer while the photo is still being checked; it completes
+    // from the bytes it kept either way.
     const finished = await operations.finish({ uploadId: created.uploadId }, requestContext)
-    expect(finished.state.oneofKind).toBe("complete")
+    expect(["complete", "processing"]).toContain(finished.state.oneofKind!)
+    await waitFor(async () => (await repository.get(created.uploadId, owner))?.status === "complete")
     expect(seen).toEqual({ stored: 0, buffered: 1 })
     expect(multipart.streams).toBe(0)
   })

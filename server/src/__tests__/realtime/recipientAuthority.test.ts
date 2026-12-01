@@ -536,13 +536,14 @@ test("member removal during real push-session lookup prevents APN submission", a
     const formerSocket = await wire.connect(former.id)
     const preparing = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
-    const original = SessionsModel.getValidPushSessionsByUserId.bind(SessionsModel)
-    const sessions = spyOn(SessionsModel, "getValidPushSessionsByUserId").mockImplementation(async (userId) => {
-      if (userId === former.id) {
+    // Recipients' devices are loaded in one query during preparation; hold it there.
+    const original = SessionsModel.getValidPushSessionsByUserIds.bind(SessionsModel)
+    const sessions = spyOn(SessionsModel, "getValidPushSessionsByUserIds").mockImplementation(async (userIds) => {
+      if (userIds.includes(former.id)) {
         preparing.resolve()
         await release.promise
       }
-      return original(userId)
+      return original(userIds)
     })
     try {
       await sendMessage({ peerId: peer(root.id), message: "Provider session lookup race" }, context(owner.id))

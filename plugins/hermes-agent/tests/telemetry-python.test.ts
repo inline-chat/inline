@@ -85,4 +85,55 @@ print(json.dumps({
     expect(received[0]).not.toContain("request\"")
     expect(received[0]).not.toContain("user\"")
   })
+
+  it("tracks at most 256 distinct errors per window", () => {
+    const script = String.raw`
+import importlib.util
+import json
+import os
+
+telemetry_path = ${JSON.stringify(path.join(packageRoot, "plugin", "inline", "telemetry.py"))}
+spec = importlib.util.spec_from_file_location("inline_telemetry_cap_test", telemetry_path)
+telemetry = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(telemetry)
+
+sent = []
+telemetry._send_envelope = lambda target, dsn, event: sent.append(event["event_id"])
+# Ten seconds after boot, like a fresh CI machine: new errors must still be reported.
+telemetry.time.monotonic = lambda: 10.0
+os.environ["INLINE_HERMES_SENTRY_DSN"] = "http://fixture@127.0.0.1:1/123"
+os.environ.pop("INLINE_PLUGIN_TELEMETRY", None)
+os.environ.pop("DO_NOT_TRACK", None)
+
+def report(message):
+    thread = telemetry.capture_plugin_error("adapter.inbound", RuntimeError(message))
+    if thread is not None:
+        thread.join()
+    return thread is not None
+
+accepted = [report(f"failure {index}") for index in range(256)]
+over_cap = report("failure 256")
+repeat = report("failure 0")
+print(json.dumps({
+    "accepted": all(accepted),
+    "over_cap": over_cap,
+    "repeat": repeat,
+    "entries": len(telemetry._last_reports),
+    "sent": len(sent),
+}))
+`
+    const result = spawnSync(python, ["-c", script], {
+      cwd: packageRoot,
+      encoding: "utf8",
+      env: { ...process.env, NODE_ENV: "test" },
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout)).toEqual({
+      accepted: true,
+      over_cap: false,
+      repeat: false,
+      entries: 256,
+      sent: 256,
+    })
+  })
 })

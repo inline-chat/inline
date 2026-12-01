@@ -1856,8 +1856,8 @@ class LegacyComposeAppKit: NSView {
           _ = await Api.realtime.sendQueued(
             .sendMessage(
               text: text,
-              peerId: self.peerId,
-              chatId: self.chatId ?? 0, // FIXME: chatId fallback
+              peerId: destinationPeerId,
+              chatId: destinationChatId,
               replyToMsgId: nil,
               isSticker: nil,
               entities: entities,
@@ -1869,12 +1869,12 @@ class LegacyComposeAppKit: NSView {
         do {
           let result = try await Api.realtime.send(.forwardMessages(
             fromPeerId: forwardContext.fromPeerId,
-            toPeerId: self.peerId,
+            toPeerId: destinationPeerId,
             messageIds: forwardContext.messageIds
           ))
 
           if case let .forwardMessages(response) = result, response.updates.isEmpty {
-            _ = await Api.realtime.sendQueued(.getChatHistory(peer: self.peerId))
+            _ = await Api.realtime.sendQueued(.getChatHistory(peer: destinationPeerId))
           }
         } catch {
           self.log.error("Forward failed", error: error)
@@ -1894,7 +1894,7 @@ class LegacyComposeAppKit: NSView {
             .sendMessage(
               text: text,
               peerId: destinationPeerId,
-              chatId: destinationChatId, // FIXME: chatId fallback
+              chatId: destinationChatId,
               replyToMsgId: replyToMsgId,
               isSticker: nil,
               entities: entities,
@@ -1903,20 +1903,6 @@ class LegacyComposeAppKit: NSView {
           )
         }
       }
-      // let _ = Transactions.shared.mutate(
-      //   transaction:
-      //   .sendMessage(
-      //     TransactionSendMessage(
-      //       text: text,
-      //       peerId: self.peerId,
-      //       chatId: self.chatId ?? 0, // FIXME: chatId fallback
-      //       mediaItems: [],
-      //       replyToMsgId: replyToMsgId,
-      //       isSticker: nil,
-      //       entities: entities
-      //     )
-      //   )
-      // )
     }
 
     // With image/file/video
@@ -3426,17 +3412,25 @@ extension LegacyComposeAppKit: ComposeImplementation, ComposeAttachmentOwner {
   private func syncAttachmentEscHandler() {
     let wantsHandler = window != nil && attachments.hasAttachments
     if wantsHandler, attachmentEscUnsubscribe == nil {
-      attachmentEscUnsubscribe = dependencies.keyMonitor?.addHandler(
-        for: .escape,
+      attachmentEscUnsubscribe = dependencies.keyMonitor?.addEscapeHandler(
         key: "compose_attachments_\(peerId)",
         handler: { [weak self] _ in
-          self?.attachments.removeLastAttachment()
+          guard let self, !textInputOutsideHasFocus() else { return false }
+          attachments.removeLastAttachment()
+          return true
         }
       )
     } else if !wantsHandler, let unsubscribe = attachmentEscUnsubscribe {
       unsubscribe()
       attachmentEscUnsubscribe = nil
     }
+  }
+
+  /// Another composer or text field in this window is being typed in, so its Escape isn't ours.
+  private func textInputOutsideHasFocus() -> Bool {
+    guard let responder = window?.firstResponder as? NSView else { return false }
+    let isTextInput = responder is NSText || responder is NSTextField
+    return isTextInput && !responder.isDescendant(of: self)
   }
 
   func hostWillMove(toSuperview newSuperview: NSView?) {

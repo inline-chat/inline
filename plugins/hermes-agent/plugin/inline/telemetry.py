@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 
 _TELEMETRY_TIMEOUT_SECONDS = 2.0
 _TELEMETRY_DEDUP_SECONDS = 5 * 60
+_MAX_DEDUP_ENTRIES = 256
 _MAX_ERROR_MESSAGE_LENGTH = 8_000
 _MAX_STACK_FRAMES = 80
 _SENSITIVE_ENV_NAME = re.compile(r"(?:token|secret|password|api[_-]?key|authorization)", re.IGNORECASE)
@@ -209,8 +210,18 @@ def capture_plugin_error(
     key = f"{event['tags']['operation']}\0{value['type']}\0{value['value']}"
     now = time.monotonic()
     with _report_lock:
-        if now - _last_reports.get(key, 0.0) < _TELEMETRY_DEDUP_SECONDS:
+        # Only a key seen before is a repeat: monotonic time starts near zero at boot, so a
+        # default of 0.0 made every new error look recent on a freshly started machine.
+        last = _last_reports.get(key)
+        if last is not None and now - last < _TELEMETRY_DEDUP_SECONDS:
             return None
+        if len(_last_reports) >= _MAX_DEDUP_ENTRIES:
+            for reported_key, reported_at in list(_last_reports.items()):
+                if now - reported_at >= _TELEMETRY_DEDUP_SECONDS:
+                    del _last_reports[reported_key]
+            # Past the cap within one window, drop new errors until entries expire.
+            if len(_last_reports) >= _MAX_DEDUP_ENTRIES:
+                return None
         _last_reports[key] = now
     thread = threading.Thread(
         target=_send_envelope,

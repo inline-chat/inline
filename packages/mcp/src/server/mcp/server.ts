@@ -2233,7 +2233,7 @@ export function createInlineMcpServer(params: {
       const onlyUnread = unreadOnly === true
       const completeCatalog = includeSubthreads === true
       const safeSort = parseConversationSort(sort ?? (completeCatalog || afterChatId ? "id" : undefined), !!safeQuery)
-      const parsedAfterChatId = afterChatId ? parseChatId(afterChatId) : undefined
+      const parsedAfterChatId = afterChatId ? parseInlineId(afterChatId, "afterChatId") : undefined
       if ((completeCatalog || parsedAfterChatId != null || safeSort === "id") && (safeQuery || safeSort !== "id")) {
         throw new Error("archive discovery and afterChatId require id sort and no query")
       }
@@ -2418,7 +2418,7 @@ export function createInlineMcpServer(params: {
 
       const created = await params.inline.createChat({
         title: args.title,
-        ...(args.spaceId ? { spaceId: parseChatId(args.spaceId) } : {}),
+        ...(args.spaceId ? { spaceId: parseInlineId(args.spaceId, "spaceId") } : {}),
         ...(args.description ? { description: args.description } : {}),
         ...(args.emoji ? { emoji: args.emoji } : {}),
         ...(args.isPublic != null ? { isPublic: args.isPublic } : {}),
@@ -3122,7 +3122,7 @@ export function createInlineMcpServer(params: {
       const target = submissionV2
         ? { chatId: parseChatId(chatId!) }
         : parseTarget({ chatId, userId }, "messages.list")
-      const parsedOffsetId = offsetId ? parseChatId(offsetId) : undefined
+      const parsedOffsetId = offsetId ? parseInlineId(offsetId, "offsetId") : undefined
       const { parsedSince, parsedUntil } = parseTimeRange(since, until)
       const safeContent = parseContentFilter(content)
       const recent = await params.inline.recentMessages({
@@ -3486,7 +3486,7 @@ export function createInlineMcpServer(params: {
         const res = await params.inline.sendMessage({
           ...target,
           text,
-          ...(replyToMsgId ? { replyToMsgId: parseChatId(replyToMsgId) } : {}),
+          ...(replyToMsgId ? { replyToMsgId: parseInlineId(replyToMsgId, "replyToMsgId") } : {}),
           sendMode: safeSendMode,
           parseMarkdown: true,
           ...(sign === false ? { unsigned: true } : {}),

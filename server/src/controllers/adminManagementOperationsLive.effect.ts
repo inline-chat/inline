@@ -2119,37 +2119,36 @@ export const makeAdminManagementOperations = (
           return yield* reject(400, "no_updates")
         }
 
-        // TODO(effect-cutover): update the product user and linked superadmin
-        // identity in one transaction when the email changes.
+        // The product user and its linked superadmin identity share one
+        // email, so both rows change together or not at all.
+        const updatedEmail = updates.email
         const updated = yield* attempt(
           "admin.users.update",
-          async () =>
-            (
-              await db
-                .update(users)
-                .set(updates)
-                .where(eq(users.id, userId))
-                .returning()
-            )[0],
+          () =>
+            db.transaction(async (tx) => {
+              const row = (
+                await tx
+                  .update(users)
+                  .set(updates)
+                  .where(eq(users.id, userId))
+                  .returning()
+              )[0]
+              if (row && typeof updatedEmail === "string") {
+                await tx
+                  .update(superadminUsers)
+                  .set({ email: updatedEmail })
+                  .where(
+                    eq(
+                      superadminUsers.userId,
+                      userId,
+                    ),
+                  )
+              }
+              return row
+            }),
         )
         if (!updated) {
           return yield* reject(404, "not_found")
-        }
-        const updatedEmail = updates.email
-        if (typeof updatedEmail === "string") {
-          yield* attempt(
-            "admin.users.update-admin-email",
-            () =>
-              db
-                .update(superadminUsers)
-                .set({ email: updatedEmail })
-                .where(
-                  eq(
-                    superadminUsers.userId,
-                    userId,
-                  ),
-                ),
-          )
         }
         yield* attempt(
           "admin.users.update.notify",

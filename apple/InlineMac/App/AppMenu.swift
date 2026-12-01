@@ -1117,13 +1117,8 @@ final class AppMenu: NSObject {
   @objc private func toggleAlwaysOnTop(_ sender: NSMenuItem) {
     guard let window = NSApp.keyWindow else { return }
 
-    if window.level == .floating {
-      window.level = .normal
-      sender.state = .off
-    } else {
-      window.level = .floating
-      sender.state = .on
-    }
+    window.level = window.level == .floating ? .normal : .floating
+    sender.state = window.level == .floating ? .on : .off
   }
 
   @objc private func openCallDiagnostics(_ sender: Any?) {
@@ -1531,6 +1526,12 @@ extension AppMenu: NSMenuDelegate {
 
 extension AppMenu: NSMenuItemValidation {
   func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+    // The checkmark follows the front window, not the last window toggled.
+    if menuItem.action == #selector(toggleAlwaysOnTop(_:)) {
+      menuItem.state = NSApp.keyWindow?.level == .floating ? .on : .off
+      return NSApp.keyWindow != nil
+    }
+
     guard let dependencies else { return false }
 
     if menuItem === filesMenuItem {

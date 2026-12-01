@@ -28,8 +28,7 @@ SPARKLE_NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 MIN_TIP_INTERVAL = timedelta(hours=1)
 MAIN_COMMIT_WINDOW = 50
 COMPARE_FILE_LIMIT = 300
-# Mirrors selectAppleJobs in validation-gates.mjs: only known non-Apple paths
-# can skip a tip build, and unknown inputs fail open to building.
+# Only known non-Apple paths can skip a tip build; unknown inputs fail open to building.
 NON_MAC_PATHS = re.compile(r"^(server/|landing/|web/|packages/|plugins/|cli/|crates/|vendor/|skills/|docs/|admin/|\.cargo/|\.codex/|\.agents/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|[^/]+\.md$)")
 
 

@@ -125,9 +125,11 @@ final class MentionedParticipantsAutoAddManager {
             break
 
           case let .autoAdd(userIds):
+            // People who were added stay reserved, so an Undo on the toast sticks for this
+            // composer. Anyone whose add failed is released, and the next mention tries again.
             let users = Self.userInfos(for: userIds, from: snapshot.users)
-            await self?.autoAdd(Self.userItems(for: users), chatId: snapshot.chat.id)
-            releasedUserIds.subtract(userIds)
+            let added = await self?.autoAdd(Self.userItems(for: users), chatId: snapshot.chat.id)
+            releasedUserIds.subtract(added?.userIds ?? [])
 
           case let .prompt(userIds):
             let users = Self.userInfos(for: userIds, from: snapshot.users)
@@ -139,8 +141,8 @@ final class MentionedParticipantsAutoAddManager {
           case .none:
             break
           case let .autoAdd(items):
-            await self?.autoAdd(items, chatId: snapshot.chat.id)
-            releasedGroupIds.subtract(items.compactMap(\.group?.id))
+            let added = await self?.autoAdd(items, chatId: snapshot.chat.id)
+            releasedGroupIds.subtract(added?.groupIds ?? [])
           case let .prompt(items):
             promptItems.append(contentsOf: items)
             releasedGroupIds.subtract(items.compactMap(\.group?.id))
@@ -246,12 +248,15 @@ final class MentionedParticipantsAutoAddManager {
     log.error("Failed to handle mentioned participants", error: error)
   }
 
+  /// Adds each item and returns the users and groups that were added.
   @MainActor
   private func autoAdd(
     _ items: [MentionCompletionItem],
     chatId: Int64
-  ) async {
+  ) async -> (userIds: Set<Int64>, groupIds: Set<Int64>) {
     var addedItems: [MentionCompletionItem] = []
+    var addedUserIds: Set<Int64> = []
+    var addedGroupIds: Set<Int64> = []
 
     for item in items {
       do {
@@ -263,6 +268,7 @@ final class MentionedParticipantsAutoAddManager {
                 userID: user.userInfo.user.id
               )
             )
+            addedUserIds.insert(user.userInfo.user.id)
           case let .group(group):
             try await Api.realtime.send(
               .addChatParticipant(
@@ -270,6 +276,7 @@ final class MentionedParticipantsAutoAddManager {
                 groupID: group.id
               )
             )
+            addedGroupIds.insert(group.id)
           case .agent:
             continue
         }
@@ -279,7 +286,7 @@ final class MentionedParticipantsAutoAddManager {
       }
     }
 
-    guard !addedItems.isEmpty else { return }
+    guard !addedItems.isEmpty else { return ([], []) }
 
     ToastCenter.shared.showSuccess(
       Self.addedToastMessage(for: addedItems),
@@ -287,6 +294,7 @@ final class MentionedParticipantsAutoAddManager {
     ) { [weak self] in
       self?.remove(addedItems, chatId: chatId)
     }
+    return (addedUserIds, addedGroupIds)
   }
 
   @MainActor

@@ -190,4 +190,22 @@ struct DialogTranslationMigrationTests {
     #expect(!UpdateDialogTranslationTransaction.isUnsupportedSync(.rpcError(internalError)))
     #expect(!UpdateDialogTranslationTransaction.isUnsupportedSync(.timeout))
   }
+
+  @Test("a missing chat or person ends the import; transient and unsupported errors keep it")
+  func permanentErrors() {
+    func rpc(_ code: InlineProtocol.RpcError.Code, _ message: String = "") -> TransactionError2 {
+      .rpcError(.with {
+        $0.errorCode = code
+        $0.message = message
+      })
+    }
+    #expect(DialogTranslationMigration.isPermanent(rpc(.peerIDInvalid)))
+    #expect(DialogTranslationMigration.isPermanent(rpc(.chatIDInvalid)))
+    #expect(DialogTranslationMigration.isPermanent(rpc(.userIDInvalid)))
+    #expect(!DialogTranslationMigration.isPermanent(rpc(.badRequest, "Unsupported RPC method")))
+    #expect(!DialogTranslationMigration.isPermanent(rpc(.internalError)))
+    #expect(!DialogTranslationMigration.isPermanent(rpc(.rateLimit)))
+    #expect(!DialogTranslationMigration.isPermanent(TransactionError2.timeout))
+    #expect(!DialogTranslationMigration.isPermanent(CancellationError()))
+  }
 }

@@ -44,6 +44,7 @@ enum TimelineJourneyRunner {
 
   static let scenarios: [Scenario] = [
     Scenario(name: "open", run: runOpen),
+    Scenario(name: "switch-spike", run: ChatSwitchSpike.run),
     Scenario(name: "fling", run: runFling),
     Scenario(name: "drag", run: runDrag),
     Scenario(name: "stream", run: runStream),
@@ -1224,6 +1225,15 @@ enum TimelineJourneyRunner {
     guard let list = j.list() else { return j.fail("no timeline list") }
     await j.untilRest(list)
     j.result["style"] = AppSettings.shared.messageRenderStyle.rawValue
+    // `--send-anim-notice`: the DM notice under the newest message (a peer silencing notifications), so sends arrive
+    // above a footer row.
+    let notice = CommandLine.arguments.contains("--send-anim-notice")
+    if notice {
+      TimelineMessageListAppKit.journeyCurrent?.journeySetStatusNotice("Ben has notifications silenced")
+      await Journey.sleep(ms: 500)
+      await j.untilRest(list)
+    }
+    j.result["notice"] = notice
     // Variants: arrival/timing/ghost/composer ("before" is the shipped behaviour: a rise and an unanimated composer).
     let variants = (TimelineJourneyRunner.argument("--send-anim-variants")
       ?? "before,rise/standard/0/1,text/standard/0/1,text/standard/1/1,text/quick/1/1,text/soft/1/1,text/bouncy/1/1")
@@ -1253,6 +1263,7 @@ enum TimelineJourneyRunner {
     for key in ["TimelineSendArrival", "TimelineSendTiming", "TimelineSendGhost", "ComposeHeightUnanimated"] {
       UserDefaults.standard.removeObject(forKey: key)
     }
+    if notice { TimelineMessageListAppKit.journeyCurrent?.journeySetStatusNotice(nil) }
     j.result["runs"] = runs
   }
 
@@ -1350,18 +1361,29 @@ enum TimelineJourneyRunner {
       var arrivedMs: Double = -1
       var newRow: Row?
       var textGoneMs: Double = -1
+      // The placeholder coming back: its first frame showing at all, and fully.
+      var dbMs: Double = -1
+      var placeholderMs: Double = -1
+      var placeholderFullMs: Double = -1
+      let textEditor = Journey.largestVisible(ComposeTextEditor.self, in: j.window.contentView)
       let t0 = Journey.now()
       let probe = FrameProbe()
       probe.perFrame = {
         CATransaction.flush()
         let t = Journey.now() - t0
-        // The sent message: the chat's newest, once it is not the one before the send.
+        // The sent message: the chat's newest, once it is not the one before the send (in the database: `dbMs`; then
+        // placed in the list).
         if newRow == nil, let newest = try? PerfHarnessFixture.newestMessage(peer: sendChat),
-           !before.contains("\(Row.message(id: newest.globalId))"), list.view(for: .message(id: newest.globalId)) != nil
+           !before.contains("\(Row.message(id: newest.globalId))")
         {
-          newRow = .message(id: newest.globalId)
+          if dbMs < 0 { dbMs = t }
+          if list.view(for: .message(id: newest.globalId)) != nil { newRow = .message(id: newest.globalId) }
         }
         if textGoneMs < 0, editor.string.isEmpty { textGoneMs = t }
+        if let opacity = textEditor?.journeyPlaceholderOpacity {
+          if placeholderMs < 0, opacity > 0.02 { placeholderMs = t }
+          if placeholderFullMs < 0, opacity > 0.98 { placeholderFullMs = t }
+        }
         var textBottom: Double = -1
         var textLeft: Double = -1
         var opacity: Double = -1
@@ -1405,6 +1427,11 @@ enum TimelineJourneyRunner {
       stats["insetAfter"] = Journey.round(Double(list.bottomInset))
       stats["arrivedMs"] = Journey.round(arrivedMs)
       stats["textGoneMs"] = Journey.round(textGoneMs)
+      stats["dbMs"] = Journey.round(dbMs)
+      stats["placeholderMs"] = Journey.round(placeholderMs)
+      stats["placeholderFullMs"] = Journey.round(placeholderFullMs)
+      // Pictures of sent text still in the composer once the send has settled (should be 0).
+      stats["ghostsLeft"] = Journey.all(TimelineMessageListAppKit.SendGhostClip.self, in: glass).count
       if let sourceInList {
         stats["sourceText"] = [Journey.round(Double(sourceInList.x)), Journey.round(Double(sourceInList.y))]
       }
@@ -2851,6 +2878,17 @@ final class Journey {
   }
 
   // MARK: Helpers
+
+  /// Every view of this type under `root`.
+  static func all<T: NSView>(_ type: T.Type, in root: NSView) -> [T] {
+    var found: [T] = []
+    var stack = [root]
+    while let view = stack.popLast() {
+      if let match = view as? T { found.append(match) }
+      stack.append(contentsOf: view.subviews)
+    }
+    return found
+  }
 
   static func largestVisible<T: NSView>(_ type: T.Type, in root: NSView?) -> T? {
     guard let root else { return nil }

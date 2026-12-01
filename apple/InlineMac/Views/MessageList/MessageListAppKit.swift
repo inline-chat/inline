@@ -3438,11 +3438,12 @@ class MessageListAppKit: NSViewController {
         return
       }
 
+      // Page by message ID, not display order: a backdated or pending message can sit at the edge.
       let boundaryMessageIdBeforeLoad = switch direction {
         case .older:
-          messages.first?.message.messageId
+          chatRows.oldestLoadedMessageId
         case .newer:
-          messages.last?.message.messageId
+          chatRows.newestLoadedMessageId
       }
 
       log.trace("Loading \(loadDirectionLabel(direction)) batch")
@@ -5128,7 +5129,7 @@ extension MessageListAppKit {
        let quoteRect = cell.quoteRect(quote, in: tableView)
     {
       if quoteViewport.contains(quoteRect) {
-        cell.highlight(quote: quote, flashesRow: flashesRow)
+        cell.highlight(quote: quote, flashesRow: flashesRow, messageId: msgId)
         return
       }
       targetY = centeredScrollY(for: quoteRect)
@@ -5170,7 +5171,7 @@ extension MessageListAppKit {
           if shouldHighlight,
              let currentRow = chatRows.rowIndex(forMessageStableId: stableId)
           {
-            highlightMessage(at: currentRow, quote: quote, flashesRow: flashesRow)
+            highlightMessage(at: currentRow, quote: quote, flashesRow: flashesRow, messageId: msgId)
           }
         }
       }
@@ -5189,13 +5190,13 @@ extension MessageListAppKit {
         if shouldHighlight,
            let currentRow = chatRows.rowIndex(forMessageStableId: stableId)
         {
-          highlightMessage(at: currentRow, quote: quote, flashesRow: flashesRow)
+          highlightMessage(at: currentRow, quote: quote, flashesRow: flashesRow, messageId: msgId)
         }
       }
     }
   }
 
-  private func highlightMessage(at row: Int, quote: String? = nil, flashesRow: Bool = false) {
+  private func highlightMessage(at row: Int, quote: String? = nil, flashesRow: Bool = false, messageId: Int64? = nil) {
     // Verify row is still valid (tableView state may have changed during animation)
     guard row >= 0, row < tableView.numberOfRows else {
       log.trace("Cannot highlight message at row \(row) - tableView has \(tableView.numberOfRows) rows")
@@ -5219,11 +5220,11 @@ extension MessageListAppKit {
         guard let self, !isDisposed, targetScrollRevision == revision else { return }
         endProgrammaticScroll()
         updateUnreadIfNeeded()
-        cell.highlight(quote: quote, flashesRow: flashesRow)
+        cell.highlight(quote: quote, flashesRow: flashesRow, messageId: messageId)
       }
       return
     }
-    cell.highlight(quote: quote, flashesRow: flashesRow)
+    cell.highlight(quote: quote, flashesRow: flashesRow, messageId: messageId)
   }
 
   /// The part of the list not covered by the header and compose bar, in table coordinates.

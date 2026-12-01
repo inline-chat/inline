@@ -4,7 +4,6 @@ import Foundation
 import InlineConfig
 import InlineProtocol
 import Logger
-import MultipartFormDataKit
 
 #if canImport(UIKit)
 import UIKit
@@ -789,7 +788,7 @@ public struct LinearSpace: Codable, Sendable {
   public let spaceName: String
 }
 
-public struct NotionSimplifiedDatabase: Codable, Sendable {
+public struct NotionSimplifiedDatabase: Codable, Sendable, Equatable {
   public let id: String
   public let title: String
   public let icon: String?

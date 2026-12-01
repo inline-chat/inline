@@ -332,6 +332,26 @@ describe("billing credit plans", () => {
     }
   })
 
+  test("MRR counts every live plan, not just the ones the financials page lists", async () => {
+    const { adminFinancialsOverview, currentMrrUsd } = await import("../../modules/billing/admin")
+    const { listMonthlyUsdCents } = await import("../../modules/billing/catalog")
+    const before = await adminFinancialsOverview()
+    const created = await db.insert(spaces).values(Array.from({ length: 501 }, (_, i) => ({ name: `MRR Space ${i}` })))
+      .returning({ id: spaces.id })
+    const paidThrough = new Date(Date.now() + 20 * 86_400_000)
+    await db.insert(billingSubscriptions).values(created.map(({ id }) => ({
+      spaceId: id, plan: "team", interval: "month", funding: "stripe", status: "active", seats: 1, livemode: true, paidThrough,
+    })))
+    const perPlan = listMonthlyUsdCents("team", "month", 1)!
+
+    const after = await adminFinancialsOverview()
+    expect(after.live).toHaveLength(500)
+    expect(after.mrr.payingPlans - before.mrr.payingPlans).toBe(501)
+    expect(after.mrr.mrrUsdCents - before.mrr.mrrUsdCents).toBe(501 * perPlan)
+    expect(after.mrr.arrUsdCents).toBe(after.mrr.mrrUsdCents * 12)
+    expect(await currentMrrUsd()).toBe(Math.round(after.mrr.mrrUsdCents / 100))
+  })
+
   test("a top-up lets a live credit plan keep renewing, and MRR counts Stripe and credit plans", async () => {
     const { adminAddWalletEntry, adminFinancialsOverview, adminRecordPayment, adminStartCreditPlan } = await import("../../modules/billing/admin")
     const { sweepBilling } = await import("../../modules/billing/service")

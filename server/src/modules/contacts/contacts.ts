@@ -157,6 +157,19 @@ function likePattern(query: string): string {
   return `%${query.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
 }
 
+/**
+ * Orders capped candidate queries so the closest matches survive the cap: the exact username,
+ * then a username or name that starts with the query, then everything else.
+ */
+function closestMatchFirst(query: string) {
+  const prefix = `${query.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
+  return sql`case
+    when lower(${users.username}) = ${query} then 0
+    when lower(${users.username}) like ${prefix} or lower(concat_ws(' ', ${users.firstName}, ${users.lastName})) like ${prefix} then 1
+    else 2
+  end`
+}
+
 function matches(user: DbUser, query: string): boolean {
   const name = [user.firstName, user.lastName].filter(Boolean).join(" ").toLowerCase()
   return name.includes(query) || (user.username ?? "").toLowerCase().includes(query)
@@ -309,6 +322,7 @@ async function addSpaceMembers(candidates: Candidates, principals: number[], que
         sql`lower(concat_ws(' ', ${users.firstName}, ${users.lastName})) like ${pattern}`,
       ),
     ))
+    .orderBy(closestMatchFirst(query), members.userId)
     .limit(MAX_LIMIT * 4)
   for (const row of rows) candidates.add(row.userId, ContactRelation.SHARED_SPACE, row.principal)
 }
@@ -330,7 +344,7 @@ async function addDmPartners(candidates: Candidates, principals: number[], query
         sql`lower(concat_ws(' ', ${users.firstName}, ${users.lastName})) like ${pattern}`,
       ),
     ))
-    .orderBy(desc(chats.lastUpdateDate))
+    .orderBy(closestMatchFirst(query), desc(chats.lastUpdateDate))
     .limit(MAX_LIMIT * 4)
   for (const dm of rows) {
     if (dm.minUserId == null || dm.maxUserId == null) continue

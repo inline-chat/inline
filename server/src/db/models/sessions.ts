@@ -626,6 +626,30 @@ export class SessionsModel {
     }
   }
 
+  /** Push sessions for many users in one query, keyed by user; users without any are left out. */
+  static async getValidPushSessionsByUserIds(userIds: readonly number[]): Promise<Map<number, PushSession[]>> {
+    const ids = [...new Set(userIds)].filter((id) => Number.isSafeInteger(id) && id > 0)
+    const byUser = new Map<number, PushSession[]>()
+    if (ids.length === 0) return byUser
+    try {
+      const rows = await db
+        .select({ session: sessions })
+        .from(sessions)
+        .innerJoin(users, eq(sessions.userId, users.id))
+        .where(and(inArray(sessions.userId, ids), isNull(sessions.revoked), userNotDeleted()))
+      for (const row of rows) {
+        const session = this.toPushSession(this.decryptSessionData(row.session))
+        if (!session) continue
+        const list = byUser.get(row.session.userId) ?? []
+        list.push(session)
+        byUser.set(row.session.userId, list)
+      }
+      return byUser
+    } catch (error) {
+      throw new Error(`Failed to get active push sessions: ${error instanceof Error ? error.message : "Unknown error"}`)
+    }
+  }
+
   static async getValidIOSPushSessionsByUserId(userId: number): Promise<IOSPushSession[]> {
     const pushSessions = await this.getValidPushSessionsByUserId(userId)
     return pushSessions.filter(this.isIOSPushSession)

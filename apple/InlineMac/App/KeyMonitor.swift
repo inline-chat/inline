@@ -15,7 +15,8 @@ public class KeyMonitor: Sendable {
     "KeyMonitor",
     enableTracing: UserDefaults.standard.bool(forKey: traceDefaultsKey)
   )
-  private var escapeHandlers: OrderedDictionary<String, (NSEvent) -> Void> = [:]
+  /// Escape handlers return whether they took the key; the newest one that does wins.
+  private var escapeHandlers: OrderedDictionary<String, (NSEvent) -> Bool> = [:]
   private var spaceHandlers: OrderedDictionary<String, (NSEvent) -> Void> = [:]
   private var textInputCatchAllHandlers: OrderedDictionary<String, (NSEvent) -> Void> = [:]
   private var pasteHandlers: OrderedDictionary<String, (NSEvent) -> Void> = [:]
@@ -67,7 +68,10 @@ public class KeyMonitor: Sendable {
     log.trace("Adding handler for \(type) with key \(key)")
     switch type {
       case .escape:
-        escapeHandlers[key] = handler
+        escapeHandlers[key] = { event in
+          handler(event)
+          return true
+        }
         log.trace("Escape handlers after add: \(handlerKeys(escapeHandlers))")
       case .spaceKey:
         spaceHandlers[key] = handler
@@ -129,6 +133,17 @@ public class KeyMonitor: Sendable {
         returnKeyHandlers.removeValue(forKey: key)
       case .vimNavigation:
         vimNavHandlers.removeValue(forKey: key)
+    }
+  }
+
+  /// An Escape handler that can let the key go to older handlers by returning false, for a
+  /// handler that only applies while part of the window has focus.
+  func addEscapeHandler(key: String, handler: @escaping (NSEvent) -> Bool) -> (() -> Void) {
+    log.trace("Adding declinable escape handler with key \(key)")
+    escapeHandlers[key] = handler
+    return { [weak self] in
+      self?.log.trace("Removing declinable escape handler with key \(key)")
+      self?.escapeHandlers.removeValue(forKey: key)
     }
   }
 
@@ -297,15 +312,13 @@ public class KeyMonitor: Sendable {
   private func callHandler(for type: HandlerType, event: NSEvent) -> Bool {
     switch type {
       case .escape:
-        // Last one is most specific.
-        if let key = escapeHandlers.keys.last, let last = escapeHandlers[key] {
+        // Last one is most specific; one that declines passes the key to the one before it.
+        for (key, handler) in escapeHandlers.reversed() {
           log.trace("Calling escape handler key=\(key)")
-          last(event)
-          return true
-        } else {
-          log.trace("No escape handler registered")
-          return false
+          if handler(event) { return true }
         }
+        log.trace("No escape handler took the key")
+        return false
       case .spaceKey:
         if let last = spaceHandlers.values.last {
           last(event)

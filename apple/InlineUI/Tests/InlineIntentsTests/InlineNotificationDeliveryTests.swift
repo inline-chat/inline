@@ -60,6 +60,26 @@ struct InlineNotificationDeliveryTests {
     }
   }
 
+  @Test func onlyTheWinningFinishReportsItsReason() {
+    let reasons = ReasonLog()
+    let superseded = InlineNotificationDelivery(content: UNMutableNotificationContent()) { _, reason in
+      reasons.append(reason)
+    }
+    superseded.finish(reason: .superseded)
+    superseded.finish(reason: .expired)
+    superseded.finish()
+    #expect(reasons.values == [.superseded])
+
+    let racing = ReasonLog()
+    let delivery = InlineNotificationDelivery(content: UNMutableNotificationContent()) { _, reason in
+      racing.append(reason)
+    }
+    DispatchQueue.concurrentPerform(iterations: 100) { index in
+      delivery.finish(reason: index.isMultiple(of: 2) ? .expired : .completed)
+    }
+    #expect(racing.values.count == 1)
+  }
+
   @Test func completionIsReentrantAndRequestsAreIndependent() {
     let firstCount = Counter()
     let secondCount = Counter()
@@ -80,4 +100,11 @@ private final class Counter: @unchecked Sendable {
   private var count = 0
   var value: Int { lock.withLock { count } }
   func increment() { lock.withLock { count += 1 } }
+}
+
+private final class ReasonLog: @unchecked Sendable {
+  private let lock = NSLock()
+  private var reasons: [InlineNotificationDelivery.FinishReason] = []
+  var values: [InlineNotificationDelivery.FinishReason] { lock.withLock { reasons } }
+  func append(_ reason: InlineNotificationDelivery.FinishReason) { lock.withLock { reasons.append(reason) } }
 }

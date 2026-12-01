@@ -2848,8 +2848,8 @@ class GlassComposeAppKit: NSView {
           _ = await Api.realtime.sendQueued(
             .sendMessage(
               text: text,
-              peerId: self.peerId,
-              chatId: self.chatId ?? 0, // FIXME: chatId fallback
+              peerId: destinationPeerId,
+              chatId: destinationChatId,
               replyToMsgId: nil,
               isSticker: nil,
               entities: entities,
@@ -2861,12 +2861,12 @@ class GlassComposeAppKit: NSView {
         do {
           let result = try await Api.realtime.send(.forwardMessages(
             fromPeerId: forwardContext.fromPeerId,
-            toPeerId: self.peerId,
+            toPeerId: destinationPeerId,
             messageIds: forwardContext.messageIds
           ))
 
           if case let .forwardMessages(response) = result, response.updates.isEmpty {
-            _ = await Api.realtime.sendQueued(.getChatHistory(peer: self.peerId))
+            _ = await Api.realtime.sendQueued(.getChatHistory(peer: destinationPeerId))
           }
         } catch {
           self.log.error("Forward failed", error: error)
@@ -2886,7 +2886,7 @@ class GlassComposeAppKit: NSView {
             .sendMessage(
               text: text,
               peerId: destinationPeerId,
-              chatId: destinationChatId, // FIXME: chatId fallback
+              chatId: destinationChatId,
               replyToMsgId: replyToMsgId,
               isSticker: nil,
               entities: entities,
@@ -2895,20 +2895,6 @@ class GlassComposeAppKit: NSView {
           )
         }
       }
-      // let _ = Transactions.shared.mutate(
-      //   transaction:
-      //   .sendMessage(
-      //     TransactionSendMessage(
-      //       text: text,
-      //       peerId: self.peerId,
-      //       chatId: self.chatId ?? 0, // FIXME: chatId fallback
-      //       mediaItems: [],
-      //       replyToMsgId: replyToMsgId,
-      //       isSticker: nil,
-      //       entities: entities
-      //     )
-      //   )
-      // )
     }
 
     // With image/file/video
@@ -2929,17 +2915,16 @@ class GlassComposeAppKit: NSView {
     {
       landsWithArrival = messageList.prepareOutgoingArrival(
         text: text, ghost: textEditor.textSnapshot(at: text.frame), over: self,
-        land: { [weak self] in self?.updateHeight(animate: true, motion: .send) }
+        land: { [weak self] in
+          self?.updateHeight(animate: true, motion: .send)
+          self?.textEditor.releaseAfterSend()
+        }
       )
     }
 
-    // Clear immediately (the placeholder comes back once the sent text has left)
-    if landsWithArrival {
-      textEditor.nextPlaceholderDelay = Double(SendMotion.duration) * 0.75
-      textEditor.hideCaret(for: Double(SendMotion.duration) * 0.75)
-    }
+    // Clear immediately; the caret and the placeholder come back as the sent text starts leaving.
+    if landsWithArrival { textEditor.holdForSend() }
     clear(animateHeight: animatesEditHeightChanges, updatesHeight: !landsWithArrival)
-    textEditor.nextPlaceholderDelay = 0
 
     // Cancel typing
     Task {
@@ -4631,17 +4616,25 @@ extension GlassComposeAppKit: ComposeImplementation, ComposeAttachmentOwner {
   private func syncAttachmentEscHandler() {
     let wantsHandler = window != nil && attachments.hasAttachments
     if wantsHandler, attachmentEscUnsubscribe == nil {
-      attachmentEscUnsubscribe = dependencies.keyMonitor?.addHandler(
-        for: .escape,
+      attachmentEscUnsubscribe = dependencies.keyMonitor?.addEscapeHandler(
         key: "compose_attachments_\(composeSessionKey)",
         handler: { [weak self] _ in
-          self?.attachments.removeLastAttachment()
+          guard let self, !textInputOutsideHasFocus() else { return false }
+          attachments.removeLastAttachment()
+          return true
         }
       )
     } else if !wantsHandler, let unsubscribe = attachmentEscUnsubscribe {
       unsubscribe()
       attachmentEscUnsubscribe = nil
     }
+  }
+
+  /// Another composer or text field in this window is being typed in, so its Escape isn't ours.
+  private func textInputOutsideHasFocus() -> Bool {
+    guard let responder = window?.firstResponder as? NSView else { return false }
+    let isTextInput = responder is NSText || responder is NSTextField
+    return isTextInput && !responder.isDescendant(of: self)
   }
 
   func hostWillMove(toSuperview newSuperview: NSView?) {

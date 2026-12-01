@@ -4,8 +4,8 @@ import type { Transaction } from "@in/server/db/types"
 import { and, desc, eq, isNull, sql } from "drizzle-orm"
 import { listMonthlyUsdCents, listPeriodUsdCents, plansBySubject, type BillingPlan } from "./catalog"
 import { btcUsdSpot } from "./btcPrice"
-import { creditBalance, creditRunsOutAt, prefetchRates, renewCreditPlan, satsForUsdCents, type RateFor } from "./credit"
-import { grantsAccess, liveSubscription, refreshProFlag, subjectOf, type Subject } from "./entitlements"
+import { creditRunsOutAt, prefetchRates, renewCreditPlan, satsForUsdCents, type RateFor } from "./credit"
+import { grantsAccess, liveSubscription, refreshProFlag, subjectKey, subjectOf, type Subject } from "./entitlements"
 import { runProPushes, type ProPush } from "./notify"
 import { walletBalances } from "./service"
 
@@ -323,13 +323,15 @@ export const adminFinancialsOverview = async () => {
     username: userTable.username,
     spaceName: spaceTable.name,
   })
+  // The page lists the 500 most recently changed plans; the totals below count every live plan.
   const live = await db.select({ subscription: billingSubscriptions, ...subjectName(users, spaces) })
     .from(billingSubscriptions)
     .leftJoin(users, eq(users.id, billingSubscriptions.userId))
     .leftJoin(spaces, eq(spaces.id, billingSubscriptions.spaceId))
     .where(isNull(billingSubscriptions.endedAt))
     .orderBy(desc(billingSubscriptions.updatedAt))
-    .limit(500)
+    .limit(LIVE_PLANS_SHOWN)
+  const allLive = await liveSubscriptions()
   const balances = await db.select({
     userId: billingWalletEntries.userId,
     spaceId: billingWalletEntries.spaceId,
@@ -360,12 +362,20 @@ export const adminFinancialsOverview = async () => {
     .where(sql`${billingWalletEntries.amount} > 0 and ${billingWalletEntries.kind} in ('btc_topup', 'admin_topup', 'legacy_import')`)
     .groupBy(billingWalletEntries.currency)
   const now = Date.now()
-  const btcUsd = live.some((row) => row.subscription.chargeCurrency === "btc") || balances.some((row) => row.currency === "btc")
+  const btcUsd = allLive.some((sub) => sub.chargeCurrency === "btc") || balances.some((row) => row.currency === "btc")
     ? await btcUsdSpot(now)
     : null
-  const liveRows = await Promise.all(live.map(async (row) => {
+  // Credit balances from the grouped sums above (zero balances are left out, so missing is 0),
+  // keyed the way `creditBalance` matches a subject: by user, else by space.
+  const creditBalances = new Map<string, number>()
+  for (const row of balances) {
+    for (const key of [row.userId !== null ? `user:${row.userId}` : null, row.spaceId !== null ? `space:${row.spaceId}` : null]) {
+      if (key) creditBalances.set(`${key}:${row.currency}`, (creditBalances.get(`${key}:${row.currency}`) ?? 0) + Number(row.balance))
+    }
+  }
+  const liveRows = live.map((row) => {
     const sub = row.subscription
-    const balance = sub.chargeCurrency ? await creditBalance(db, subjectOf(sub), sub.chargeCurrency) : null
+    const balance = sub.chargeCurrency ? creditBalances.get(`${subjectKey(subjectOf(sub))}:${sub.chargeCurrency}`) ?? 0 : null
     return {
       ...sub,
       isPro: grantsAccess(sub, now),
@@ -376,7 +386,30 @@ export const adminFinancialsOverview = async () => {
       username: row.username,
       spaceName: row.spaceName,
     }
-  }))
+  })
+  return {
+    mrr: mrrTotals(allLive, now, btcUsd),
+    /** Current BTC price used for run-out estimates (null when unavailable or not needed). */
+    btcUsd,
+    live: liveRows,
+    balances: balances.map((row) => ({ ...row, balance: Number(row.balance) })),
+    entries: entries.map((row) => ({ ...row.entry, userName: row.userName, username: row.username, spaceName: row.spaceName })),
+    orders: orders.map((row) => ({ ...row.order, userName: row.userName, username: row.username, spaceName: row.spaceName })),
+    receivedOffStripe: Object.fromEntries(received.map((row) => [row.currency, Number(row.total)])),
+  }
+}
+
+const LIVE_PLANS_SHOWN = 500
+
+const liveSubscriptions = () => db.select().from(billingSubscriptions).where(isNull(billingSubscriptions.endedAt))
+
+/** Current MRR in whole USD for the admin overview, from every live paying plan. */
+export const currentMrrUsd = async (now = Date.now()): Promise<number> =>
+  Math.round(mrrTotals(await liveSubscriptions(), now, null).mrrUsdCents / 100)
+
+/** Revenue totals over live plans. `btcUsd` only feeds the estimated credit draw per currency. */
+const mrrTotals = (subscriptions: DbBillingSubscription[], now: number, btcUsd: number | null) => {
+  const liveRows = subscriptions.map((sub) => ({ ...sub, isPro: grantsAccess(sub, now), monthlyUsdCents: monthlyRevenueUsdCents(sub) }))
   // Stripe test-mode subscriptions are sandbox purchases, not revenue. Credit plans are real
   // off-Stripe payments whatever their livemode flag.
   const isTestStripe = (row: { funding: string; livemode: boolean }) => row.funding === "stripe" && !row.livemode
@@ -385,7 +418,7 @@ export const adminFinancialsOverview = async () => {
   const testMode = billable.filter(isTestStripe)
   const sum = (rows: typeof paying) => rows.reduce((total, row) => total + (row.monthlyUsdCents ?? 0), 0)
   const mrrUsdCents = sum(paying)
-  const mrr = {
+  return {
     mrrUsdCents,
     arrUsdCents: mrrUsdCents * 12,
     stripeUsdCents: sum(paying.filter((row) => row.funding === "stripe")),
@@ -397,7 +430,6 @@ export const adminFinancialsOverview = async () => {
     testModePlans: testMode.length,
     /** Live paid plans with no known USD value (custom enterprise without a set value). */
     unpricedPlans: liveRows.filter((row) => row.isPro && row.funding !== "comp" && row.monthlyUsdCents === null).length,
-    /** Monthly draw from credit in each currency, as charged (not converted). */
     /** Monthly draw from credit per currency; USD-priced BTC plans are estimated at today's rate. */
     creditMonthlyByCurrency: liveRows.filter((row) => row.isPro && row.chargeCurrency !== null)
       .reduce<Record<string, number>>((acc, row) => {
@@ -409,16 +441,6 @@ export const adminFinancialsOverview = async () => {
         acc[currency] = Math.round((acc[currency] ?? 0) + perMonth)
         return acc
       }, {}),
-  }
-  return {
-    mrr,
-    /** Current BTC price used for run-out estimates (null when unavailable or not needed). */
-    btcUsd,
-    live: liveRows,
-    balances: balances.map((row) => ({ ...row, balance: Number(row.balance) })),
-    entries: entries.map((row) => ({ ...row.entry, userName: row.userName, username: row.username, spaceName: row.spaceName })),
-    orders: orders.map((row) => ({ ...row.order, userName: row.userName, username: row.username, spaceName: row.spaceName })),
-    receivedOffStripe: Object.fromEntries(received.map((row) => [row.currency, Number(row.total)])),
   }
 }
 

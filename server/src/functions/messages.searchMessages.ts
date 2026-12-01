@@ -8,6 +8,7 @@ import { getMessageThreadProjectionsMap } from "@in/server/modules/subthreads"
 import { MessageSearchModule } from "@in/server/modules/search/messagesSearch"
 import { CloudChatSearch } from "@in/server/modules/search/cloudChatSearch"
 import { dialogs } from "@in/server/db/schema"
+import type { Transaction } from "@in/server/db/types"
 import { and, eq } from "drizzle-orm"
 
 import { historyLimit, validateHistoryId, withHistorySnapshot } from "@in/server/modules/message/historySnapshot"
@@ -49,13 +50,7 @@ export const searchMessages = async (input: Input, context: FunctionContext): Pr
 
   if (input.countOnly) {
     return withHistorySnapshot(input.peerId, context.currentUserId, async (tx, chat) => {
-      // History the viewer cleared for themselves is hidden in the app, so it is not counted.
-      const [dialog] = await tx
-        .select({ collapsedMaxId: dialogs.collapsedMaxId })
-        .from(dialogs)
-        .where(and(eq(dialogs.chatId, chat.id), eq(dialogs.userId, context.currentUserId)))
-        .limit(1)
-      const afterMessageId = dialog?.collapsedMaxId ?? undefined
+      const afterMessageId = await clearedHistoryMaxId(tx, chat.id, context.currentUserId)
       // Text counts come from the word index when the whole chat is indexed; otherwise they scan.
       const totalCount =
         mediaCountFilter !== undefined
@@ -77,6 +72,7 @@ export const searchMessages = async (input: Input, context: FunctionContext): Pr
   validateHistoryId(input.offsetId)
 
   return withHistorySnapshot(input.peerId, context.currentUserId, async (tx, chat) => {
+    const afterMessageId = await clearedHistoryMaxId(tx, chat.id, context.currentUserId)
     const canonicalPeer = Encoders.peerFromChat(chat, { currentUserId: context.currentUserId })
     log.debug("searchMessages start", {
       chatId: chat.id,
@@ -91,6 +87,7 @@ export const searchMessages = async (input: Input, context: FunctionContext): Pr
       const fullMessages = await MessageModel.getMessagesWithMediaFilter({
         chatId: chat.id,
         offsetId: input.offsetId,
+        afterMessageId,
         limit: maxResults,
         filter: mediaFilter,
         tx,
@@ -124,6 +121,7 @@ export const searchMessages = async (input: Input, context: FunctionContext): Pr
       keywordGroups,
       maxResults,
       beforeMessageId: input.offsetId ? Number(input.offsetId) : undefined,
+      afterMessageId,
       mediaFilter,
       tx,
     }
@@ -161,6 +159,19 @@ export const searchMessages = async (input: Input, context: FunctionContext): Pr
       messages: encodedMessages,
     }
   })
+}
+
+/**
+ * History the viewer cleared for themselves is hidden in the app, so neither counts nor pages
+ * return it: messages at or below this id are skipped.
+ */
+async function clearedHistoryMaxId(tx: Transaction, chatId: number, userId: number): Promise<number | undefined> {
+  const [dialog] = await tx
+    .select({ collapsedMaxId: dialogs.collapsedMaxId })
+    .from(dialogs)
+    .where(and(eq(dialogs.chatId, chatId), eq(dialogs.userId, userId)))
+    .limit(1)
+  return dialog?.collapsedMaxId ?? undefined
 }
 
 function normalizeQueries(queries: string[] | undefined): string[][] {

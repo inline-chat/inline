@@ -3,12 +3,29 @@ import UserNotifications
 
 /// A request-local completion gate. Expiry must not wait for the main queue.
 public final class InlineNotificationDelivery: @unchecked Sendable {
+  /// Why the request finished. Only the call that wins reports it, so each request ends once.
+  public enum FinishReason: String, Sendable {
+    /// Enrichment finished, or the request was published before any.
+    case completed
+    /// A newer request reused this extension instance.
+    case superseded
+    /// The system's time for the extension ran out.
+    case expired
+  }
+
   private let lock = NSLock()
   private var fallback: UNNotificationContent
-  private var handler: ((UNNotificationContent) -> Void)?
+  private var handler: ((UNNotificationContent, FinishReason) -> Void)?
   private var cancellations: [@Sendable () -> Void] = []
 
-  public init(content: UNNotificationContent, handler: @escaping (UNNotificationContent) -> Void) {
+  public convenience init(content: UNNotificationContent, handler: @escaping (UNNotificationContent) -> Void) {
+    self.init(content: content) { content, _ in handler(content) }
+  }
+
+  public init(
+    content: UNNotificationContent,
+    handler: @escaping (UNNotificationContent, FinishReason) -> Void
+  ) {
     fallback = content.copy() as! UNNotificationContent
     self.handler = handler
   }
@@ -34,7 +51,7 @@ public final class InlineNotificationDelivery: @unchecked Sendable {
     if alreadyFinished { cancel() }
   }
 
-  public func finish(with content: UNNotificationContent? = nil) {
+  public func finish(with content: UNNotificationContent? = nil, reason: FinishReason = .completed) {
     let completion = lock.withLock { () -> (() -> Void)? in
       guard let handler else { return nil }
       self.handler = nil
@@ -43,7 +60,7 @@ public final class InlineNotificationDelivery: @unchecked Sendable {
       self.cancellations = []
       return {
         cancellations.forEach { $0() }
-        handler(result)
+        handler(result, reason)
       }
     }
     // Neither client callbacks nor task cancellation may run while holding the lock.

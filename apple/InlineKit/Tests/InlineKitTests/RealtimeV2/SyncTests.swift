@@ -624,6 +624,52 @@ final class SyncTests {
     await sync.prepareForTermination()
   }
 
+  @Test("a live hint waits out a rate-limited retry instead of fetching at once")
+  func liveHintWaitsForRateLimitedRetry() async {
+    let storage = InMemorySyncStorage()
+    let client = FakeProtocolClient(
+      responses: [],
+      methodResponses: [
+        .getUpdates: [makeGetUpdatesResult(
+          seq: 2, date: 120, updates: [], final: true, resultType: .slice,
+          skippedSequences: makeIrrelevantSkippedSequences(after: 0, through: 2)
+        )],
+      ],
+      methodErrors: [.getUpdates: [ProtocolSessionError.rpcError(
+        errorCode: .rateLimit,
+        message: "rate limit",
+        code: 429
+      )]]
+    )
+    let sync = Sync(applyUpdates: RecordingApplyUpdates(), syncStorage: storage, client: client, config: .default)
+    let retryGate = AsyncStream<Void>.makeStream()
+    defer { retryGate.continuation.finish() }
+    let actor = BucketActor(
+      key: .user, seq: 0, date: 0, client: client, sync: sync,
+      fetchLimiter: FetchLimiter(limit: 1), accountMutationToken: nil,
+      sleepBeforeRetry: { _ in
+        // The rate-limit delay lasts until the test releases it.
+        for await _ in retryGate.stream { return }
+        try Task.checkCancellation()
+      }
+    )
+
+    _ = await actor.noteHasNewUpdates(upToSeq: 1)
+    await actor.fetchNewUpdates()
+    #expect(await client.getCalledMethods().filter { $0 == .getUpdates }.count == 1)
+
+    // More updates arrive while the retry waits: no request until the delay ends.
+    _ = await actor.noteHasNewUpdates(upToSeq: 2)
+    await actor.fetchNewUpdates()
+    #expect(await client.getCalledMethods().filter { $0 == .getUpdates }.count == 1)
+
+    retryGate.continuation.yield()
+    #expect(await waitForCondition {
+      await client.getCalledMethods().filter { $0 == .getUpdates }.count == 2
+    })
+    await sync.prepareForTermination()
+  }
+
   @Test("latest demand captures one fixed target across pages")
   func latestDemandCapturesFixedTarget() async {
     let storage = InMemorySyncStorage()
@@ -1062,17 +1108,9 @@ final class SyncTests {
     await sync.prepareForTermination()
   }
 
-  // Quarantined on CI (timing flake): asserts wall-clock elapsed time (< 1.6 s
-  // around a 900 ms sleep and a 1 s grace), which a loaded runner exceeds.
-  // Failed in Apple Validation runs 42525605338 (attempt 1) and 42839226561.
-  // Runs locally and with INLINE_RUN_QUARANTINED_TESTS=1.
-  @Test(
-    "later out-of-order arrivals do not extend the grace deadline",
-    .disabled(
-      if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" && ProcessInfo.processInfo.environment["INLINE_RUN_QUARANTINED_TESTS"] == nil,
-      "Quarantined on CI: wall-clock grace deadline (see comment)"
-    )
-  )
+  // Drives the grace through BucketActor's sleep seam instead of the wall clock, so it runs on
+  // CI too (it was quarantined there: it timed a 900 ms sleep against a 1 s grace).
+  @Test("later out-of-order arrivals do not extend the grace deadline")
   func liveGapGraceDeadlineIsFixed() async {
     let storage = InMemorySyncStorage()
     let peer = makeChatPeer(chatId: 1)
@@ -1090,18 +1128,25 @@ final class SyncTests {
         resultType: .slice
       )],
     ])
-    let config = SyncConfig(lastSyncSafetyGapSeconds: 15, liveGapGraceMilliseconds: 1_000)
-    let sync = Sync(applyUpdates: RecordingApplyUpdates(), syncStorage: storage, client: client, config: config)
-    let clock = ContinuousClock()
-    let openedAt = clock.now
+    let sync = Sync(applyUpdates: RecordingApplyUpdates(), syncStorage: storage, client: client, config: .default)
+    let graces = GraceSleeps()
+    let actor = BucketActor(
+      key: .chat(peer: peer), seq: 5, date: 20, client: client, sync: sync,
+      fetchLimiter: FetchLimiter(limit: 1), accountMutationToken: nil,
+      liveGapGrace: .seconds(1),
+      sleepForLiveGapGrace: { _ in try await graces.sleep() }
+    )
 
-    await sync.process(updates: [makeChatInfoUpdate(seq: 7, date: 22)])
-    try? await Task.sleep(for: .milliseconds(900))
-    // Still missing seq 6; this arrival must not restart the one-second wait.
-    await sync.process(updates: [makeChatInfoUpdate(seq: 8, date: 23)])
+    await actor.processRealtimeUpdates([makeChatInfoUpdate(seq: 7, date: 22)])
+    #expect(await waitForCondition { await graces.started == 1 })
+    // Still missing seq 6; this arrival must not start another wait.
+    await actor.processRealtimeUpdates([makeChatInfoUpdate(seq: 8, date: 23)])
+    #expect(await graces.started == 1)
+    #expect(await client.getCallCount() == 0)
 
-    #expect(await waitForCondition(timeout: .seconds(3)) { await client.getCallCount() == 1 })
-    #expect(clock.now - openedAt < .milliseconds(1_600))
+    // The one grace ends: one catch-up fetch fills the gap.
+    await graces.release()
+    #expect(await waitForCondition { await client.getCallCount() == 1 })
     #expect(await waitForCondition { await storage.getBucketState(for: .chat(peer: peer)).seq == 8 })
     await sync.prepareForTermination()
   }
@@ -7240,5 +7285,25 @@ private final class SyncDiagnosticsLogSink: LogSink, @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     categories.append(error.privacySafeErrorCategory)
+  }
+}
+
+/// A live-gap grace sleep the test ends by hand, counting how many graces started.
+private actor GraceSleeps {
+  private(set) var started = 0
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+  private var released = false
+
+  func sleep() async throws {
+    started += 1
+    if released { return }
+    await withCheckedContinuation { waiters.append($0) }
+  }
+
+  func release() {
+    released = true
+    let pending = waiters
+    waiters = []
+    pending.forEach { $0.resume() }
   }
 }

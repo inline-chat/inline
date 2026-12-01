@@ -403,33 +403,52 @@ class ComposeTextEditor: NSView {
 
   var isPlaceholderVisible: Bool = false
 
-  /// Hides the caret for `seconds`: after a send, while the sent text leaves the composer it would ride down through it.
-  func hideCaret(for seconds: Double) {
-    guard caretHiddenUntil == nil else {
-      caretHiddenUntil = CACurrentMediaTime() + seconds
-      return
+  #if DEBUG
+  /// The placeholder's opacity as it shows now (journeys).
+  var journeyPlaceholderOpacity: Float {
+    guard placeholder.superview != nil, let layer = placeholder.layer else { return 0 }
+    return layer.presentation()?.opacity ?? layer.opacity
+  }
+  #endif
+
+  /// After a send, the caret and the placeholder wait for the sent text to start leaving (`releaseAfterSend`, in the
+  /// frame it moves): until then the text's picture stands where they would show.
+  private var heldForSend = false
+  private var heldGeneration = 0
+  private var placeholderWaitsForSend = false
+  private var heldCaretColor: NSColor?
+
+  func holdForSend() {
+    if !heldForSend {
+      heldCaretColor = textView.insertionPointColor
+      textView.insertionPointColor = .clear
     }
-    let color = textView.insertionPointColor
-    textView.insertionPointColor = .clear
-    caretHiddenUntil = CACurrentMediaTime() + seconds
-    func restoreWhenDue() {
-      DispatchQueue.main.asyncAfter(deadline: .now() + max(0.01, (caretHiddenUntil ?? 0) - CACurrentMediaTime())) {
-        [weak self] in
-        guard let self, let until = caretHiddenUntil else { return }
-        if CACurrentMediaTime() < until { return restoreWhenDue() }
-        caretHiddenUntil = nil
-        textView.insertionPointColor = color
-      }
+    heldForSend = true
+    heldGeneration &+= 1
+    // Never longer than a send takes to leave (its row comes in 2 to 4 frames, or the list gives up at 0.3 s).
+    let generation = heldGeneration
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+      guard let self, heldGeneration == generation else { return }
+      releaseAfterSend()
     }
-    restoreWhenDue()
   }
 
-  private var caretHiddenUntil: CFTimeInterval?
-  /// How long the next showing of the placeholder waits (once): after a send, until the sent text has left the
-  /// composer, instead of sliding in under it.
-  var nextPlaceholderDelay: CFTimeInterval = 0
+  func releaseAfterSend() {
+    guard heldForSend else { return }
+    heldForSend = false
+    if let heldCaretColor { textView.insertionPointColor = heldCaretColor }
+    heldCaretColor = nil
+    if placeholderWaitsForSend {
+      placeholderWaitsForSend = false
+      showPlaceholder(true)
+    }
+  }
 
   func showPlaceholder(_ show: Bool) {
+    if heldForSend {
+      placeholderWaitsForSend = show
+      if show { return }
+    }
     if isPlaceholderVisible == show, !(show && placeholder.superview == nil) { return }
     isPlaceholderVisible = show
 
@@ -470,11 +489,6 @@ class ComposeTextEditor: NSView {
     animation.animations = [fade, move]
     animation.duration = show ? 0.2 : 0.1
     animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-    if show, nextPlaceholderDelay > 0 {
-      animation.beginTime = CACurrentMediaTime() + nextPlaceholderDelay
-      animation.fillMode = .backwards
-    }
-    nextPlaceholderDelay = 0
 
     CATransaction.begin()
     CATransaction.setDisableActions(true)

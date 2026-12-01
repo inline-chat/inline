@@ -332,7 +332,7 @@ jobs:
           # GitHub supports queue:max; actionlint has not added that key yet.
           # Release contracts below check its value and non-cancelling behavior.
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.10 -color -ignore 'unexpected key "queue" for "concurrency" section'
-          (cd scripts && bun --no-env-file test ci)
+          (cd scripts && bun --no-env-file test ci check)
           python3 -m unittest discover -s scripts/ci -p 'test_nightly_tip_gate.py'
       - name: Check CI shell scripts
         run: |

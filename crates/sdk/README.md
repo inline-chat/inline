@@ -4,13 +4,13 @@ Rust SDK for Inline API calls, uploads, client metadata, and realtime RPC.
 
 This is the low-level SDK. It does not own a durable cache or sync engine; that
 lives in the higher-level `inline-client` crate. Use this crate when you
-want typed protocol access, HTTP auth/upload helpers, or a realtime RPC
+want typed protocol access, HTTP auth helpers, native uploads, or a realtime RPC
 transport.
 
 ```rust
 use inline_sdk::{
-    ApiClient, ClientIdentity, PeerId, ReadMessagesInput, RealtimeClient,
-    UploadFileInput, proto,
+    ApiClient, ClientIdentity, NativeUploadInput, PeerId, ReadMessagesInput, RealtimeClient,
+    proto, upload_file_v2,
 };
 use std::time::Duration;
 
@@ -35,9 +35,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let read = ReadMessagesInput::new(PeerId::thread(123)).with_max_id(456);
     api.read_messages(&token, read).await?;
 
-    let upload =
-        UploadFileInput::document("./report.pdf", "report.pdf").with_mime_type("application/pdf");
-    api.upload_file(&token, upload).await?;
+    let upload = NativeUploadInput::new(
+        "./report.pdf",
+        "report.pdf",
+        "application/pdf",
+        proto::UploadKind::Document,
+    );
+    let _uploaded = upload_file_v2(&mut realtime, upload, |_progress| {}).await?;
 
     let _me = result.user;
     Ok(())

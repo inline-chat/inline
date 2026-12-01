@@ -1,7 +1,7 @@
-import type { InlineUploadOwner } from "@in/server/db/models/inlineUploads"
+import { INLINE_UPLOAD_PARTS_PER_BLOCK, type InlineUploadOwner } from "@in/server/db/models/inlineUploads"
 
-/** STORAGE_FRAMES_PER_PART in worker.ts; duplicated to keep this module dependency-free. */
-const FRAMES_PER_STORAGE_GROUP = 10
+/** One storage group is one block of the final object (STORAGE_FRAMES_PER_PART in worker.ts). */
+const FRAMES_PER_STORAGE_GROUP = INLINE_UPLOAD_PARTS_PER_BLOCK
 const DEFAULT_MAX_ENTRIES = 4_096
 
 /**

@@ -40,10 +40,17 @@ describe("public CI contracts", () => {
     const source = read(".github/workflows/apple-validation.yml")
     for (const pkg of ["InlineKit", "InlineUI", "InlineIOSUI", "InlineMacUI", "InlineRealtimeCore",
       "InlineMacSidebarModel", "InlineThumbnailing", "InlineSyntaxHighlighting", "InlineMacScripting",
-      "InlineMath", "MemojiKit", "InlineDevCompanion", "InlineMessageLayout"]) {
+      "InlineMath", "MemojiKit", "InlineDevCompanion", "InlineMessageLayout", "InlineTimeline", "InlineWebWidget",
+      "InlineContextMenu"]) {
       expect(source, pkg).toContain(pkg)
     }
     expect(source).not.toContain("platform=iOS Simulator")
+    // Each lane runs only when selected, and its validated marker is saved by the required job.
+    for (const lane of ["contracts", "swift-main", "swift-utilities", "macos-app", "ios-app"]) {
+      expect(String((apple.jobs[lane] as { if?: string }).if), lane).toContain(`'${lane}')`)
+      expect(source, lane).toContain(`if: needs.${lane}.result == 'success'`)
+    }
+    expect(source).toContain("APPLE_CI_CONFIGURATIONS: ${{ github.event_name == 'pull_request' && 'Debug' || 'Debug Release' }}")
     const integrations = workflow("integrations.yml")
     for (const job of ["rust-workspace", "shared-packages", "candidate-packages", "packed-consumers", "workflow-and-release-contracts"]) {
       expect(integrations.jobs[job], job).toBeDefined()

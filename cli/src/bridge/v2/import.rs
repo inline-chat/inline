@@ -195,6 +195,44 @@ pub(crate) fn steps_line(steps: &HistorySteps) -> Option<String> {
     Some(line)
 }
 
+/// The parts a long row is cut into, and the one being filled.
+#[derive(Default)]
+struct Cut {
+    parts: Vec<String>,
+    current: String,
+    units: usize,
+    /// UTF-16 units of the reopened fence or fold that starts `current`.
+    prefix_units: usize,
+}
+
+impl Cut {
+    /// Ends the current part, closing the fence and fold it is inside, and
+    /// starts the next by reopening them. Does nothing while the current part
+    /// holds only that reopening.
+    fn flush(&mut self, fence: Option<&str>, folded: bool) {
+        if self.units <= self.prefix_units {
+            return;
+        }
+        if fence.is_some() {
+            self.current.push_str("\n```\n");
+        }
+        if folded {
+            self.current.push_str("\n</details>\n");
+        }
+        self.parts.push(std::mem::take(&mut self.current));
+        if folded {
+            self.current
+                .push_str("<details>\n<summary>Working notes, continued</summary>\n\n");
+        }
+        if let Some(open) = fence {
+            self.current.push_str(open);
+            self.current.push('\n');
+        }
+        self.units = self.current.encode_utf16().count();
+        self.prefix_units = self.units;
+    }
+}
+
 /// Splits a row too long for one Inline message at line breaks, closing and
 /// reopening a code fence or a fold it cuts through. Later parts get their own
 /// item identities.
@@ -203,42 +241,25 @@ fn split(row: Row) -> Vec<Row> {
     {
         return vec![row];
     }
-    let mut parts: Vec<String> = Vec::new();
-    let mut current = String::new();
-    let mut units = 0;
+    let mut cut = Cut::default();
     let mut fence: Option<String> = None;
     // Inside the working-notes fold.
     let mut folded = false;
     for line in row.text.split_inclusive('\n') {
         let line_units = line.encode_utf16().count();
-        if units + line_units > PART_UTF16 && !current.is_empty() {
-            if fence.is_some() {
-                current.push_str("\n```\n");
-            }
-            if folded {
-                current.push_str("\n</details>\n");
-            }
-            parts.push(std::mem::take(&mut current));
-            if folded {
-                current.push_str("<details>\n<summary>Working notes, continued</summary>\n\n");
-            }
-            if let Some(open) = &fence {
-                current.push_str(open);
-                current.push('\n');
-            }
-            units = current.encode_utf16().count();
+        if cut.units + line_units > PART_UTF16 {
+            cut.flush(fence.as_deref(), folded);
         }
-        // A single line longer than a part is cut by characters.
+        // A single line longer than a part is cut by characters, each piece a
+        // part of its own inside the same fence or fold.
         if line_units > PART_UTF16 {
-            let mut chunk = String::new();
             for character in line.chars() {
-                if chunk.encode_utf16().count() + character.len_utf16() > PART_UTF16 {
-                    parts.push(std::mem::take(&mut chunk));
+                if cut.units + character.len_utf16() > PART_UTF16 {
+                    cut.flush(fence.as_deref(), folded);
                 }
-                chunk.push(character);
+                cut.current.push(character);
+                cut.units += character.len_utf16();
             }
-            current.push_str(&chunk);
-            units = current.encode_utf16().count();
             continue;
         }
         let trimmed = line.trim_start();
@@ -254,9 +275,12 @@ fn split(row: Row) -> Vec<Row> {
                 _ => {}
             }
         }
-        current.push_str(line);
-        units += line_units;
+        cut.current.push_str(line);
+        cut.units += line_units;
     }
+    let Cut {
+        mut parts, current, ..
+    } = cut;
     if !current.is_empty() {
         parts.push(current);
     }
@@ -810,6 +834,41 @@ mod tests {
                 .starts_with("<details>\n<summary>Working notes, continued</summary>")
         );
         assert!(parts[1].text.ends_with("The answer."));
+    }
+
+    #[test]
+    fn a_line_longer_than_a_part_stays_inside_its_fence_in_order() {
+        let long = "y".repeat(PART_UTF16 * 2 + 500);
+        let text = format!("intro\n```text\n{long}\n```\nafter");
+        let parts = split(Row {
+            role: HistoryRole::Assistant,
+            item_ref: "a".to_owned(),
+            text,
+            at: 1,
+            complete: true,
+        });
+        assert!(parts.len() >= 3, "{}", parts.len());
+        for part in &parts {
+            assert!(part.text.encode_utf16().count() <= PART_UTF16 + 16);
+            assert_eq!(
+                part.text.matches("```").count() % 2,
+                0,
+                "{}",
+                &part.text[..20]
+            );
+        }
+        // Each piece of the long line is shown as code, inside its own fence.
+        for part in parts.iter().filter(|part| part.text.contains('y')) {
+            assert!(part.text.contains("```text\n"), "{}", &part.text[..20]);
+        }
+        assert!(parts[0].text.starts_with("intro"));
+        assert!(parts.last().unwrap().text.ends_with("after"));
+        // Every y comes back, in order, once the fences are taken out.
+        let ys: usize = parts
+            .iter()
+            .map(|part| part.text.matches('y').count())
+            .sum();
+        assert_eq!(ys, PART_UTF16 * 2 + 500);
     }
 
     #[test]

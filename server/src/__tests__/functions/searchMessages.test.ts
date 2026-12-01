@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { searchMessages } from "../../functions/messages.searchMessages"
+import { collapseHistory } from "../../functions/messages.collapseHistory"
 import { testUtils, setupTestLifecycle } from "../setup"
 import { db } from "../../db"
 import * as schema from "../../db/schema"
@@ -7,6 +8,8 @@ import { encrypt } from "../../modules/encryption/encryption"
 import { SearchMessagesFilter } from "@inline-chat/protocol/core"
 import { and, eq } from "drizzle-orm"
 import { bootstrapSearchDocuments, runCloudSearchIndexBatch } from "../../modules/search/cloudIndex"
+
+type SearchInput = Omit<Parameters<typeof searchMessages>[0], "peerId">
 
 const makeFunctionContext = (userId: number): any => ({
   currentUserId: userId,
@@ -636,6 +639,48 @@ describe("searchMessages", () => {
     )
     expect(videos.totalCount).toBe(1)
   })
+
+  test("pages skip history the viewer cleared, matching the count", async () => {
+    const userA = (await testUtils.createUser("search-cleared-a@example.com"))!
+    const userB = (await testUtils.createUser("search-cleared-b@example.com"))!
+    const chat = (await testUtils.createPrivateChat(userA, userB))!
+
+    // Photos with captions, so text search, media pages and media counts all see every message.
+    for (let messageId = 1; messageId <= 6; messageId++) {
+      const [photo] = await db.insert(schema.photos).values({ format: "jpeg" }).returning()
+      const caption = encrypt(`deploy ${messageId}`)
+      await db.insert(schema.messages).values({
+        messageId,
+        chatId: chat.id,
+        fromId: userA.id,
+        mediaType: "photo",
+        photoId: photo!.id,
+        textEncrypted: caption.encrypted,
+        textIv: caption.iv,
+        textTag: caption.authTag,
+      })
+    }
+    await db.update(schema.chats).set({ lastMsgId: 6 }).where(eq(schema.chats.id, chat.id))
+    const peerFromA = { type: { oneofKind: "user" as const, user: { userId: BigInt(userB.id) } } }
+    const peerFromB = { type: { oneofKind: "user" as const, user: { userId: BigInt(userA.id) } } }
+    await collapseHistory({ peerId: peerFromA, maxId: 4n }, testUtils.functionContext({ userId: userA.id }))
+
+    const view = async (userId: number, peerId: typeof peerFromA, input: SearchInput) => {
+      const page = await searchMessages({ peerId, ...input }, makeFunctionContext(userId))
+      const count = await searchMessages({ peerId, ...input, countOnly: true }, makeFunctionContext(userId))
+      return { ids: page.messages.map((message) => Number(message.id)), count: count.totalCount }
+    }
+    const text: SearchInput = { queries: ["deploy"] }
+    const media: SearchInput = { queries: [], filter: SearchMessagesFilter.FILTER_PHOTOS }
+    const textInMedia: SearchInput = { queries: ["deploy"], filter: SearchMessagesFilter.FILTER_PHOTOS }
+
+    for (const input of [text, media, textInMedia]) {
+      expect(await view(userA.id, peerFromA, input)).toEqual({ ids: [6, 5], count: 2 })
+      expect(await view(userA.id, peerFromA, { ...input, offsetId: 6n })).toEqual({ ids: [5], count: 2 })
+      expect(await view(userA.id, peerFromA, { ...input, offsetId: 5n })).toEqual({ ids: [], count: 2 })
+      expect(await view(userB.id, peerFromB, input)).toEqual({ ids: [6, 5, 4, 3, 2, 1], count: 6 })
+    }
+  })
 })
 
 /** Index the whole history, as the worker does once the backfill completes. */
@@ -662,7 +707,7 @@ describe("searchMessages from the word index", () => {
     const peerId = { type: { oneofKind: "user" as const, user: { userId: BigInt(userB.id) } } }
     const search = async (queries: string[], extra: { offsetId?: bigint; countOnly?: boolean } = {}) =>
       searchMessages({ peerId, queries, ...extra }, makeFunctionContext(userA.id))
-    return { chat, userA, search }
+    return { chat, userA, userB, peerId, search }
   }
 
   test("an indexed chat matches whole words, newest first, with paging and counts", async () => {
@@ -717,5 +762,23 @@ describe("searchMessages from the word index", () => {
     expect((await search(["alpha"])).messages.map((message) => Number(message.id))).toEqual([2, 1])
     await indexHistory()
     expect((await search(["alpha"])).messages).toHaveLength(0)
+  })
+
+  test("an indexed chat skips history the viewer cleared in pages and counts", async () => {
+    const { chat, userA, userB, peerId, search } = await chatWith(["alpha one", "alpha two", "alpha three", "alphabet four"])
+    await indexHistory()
+    await db.update(schema.chats).set({ lastMsgId: 4 }).where(eq(schema.chats.id, chat.id))
+    await collapseHistory({ peerId, maxId: 2n }, testUtils.functionContext({ userId: userA.id }))
+
+    // Whole words only, so leaving out "alphabet four" shows the index answered.
+    expect((await search(["alpha"])).messages.map((message) => Number(message.id))).toEqual([3])
+    expect((await search(["alpha"], { offsetId: 3n })).messages).toHaveLength(0)
+    expect((await search(["alpha"], { countOnly: true })).totalCount).toBe(1)
+
+    const peerFromB = { type: { oneofKind: "user" as const, user: { userId: BigInt(userA.id) } } }
+    const forB = await searchMessages({ peerId: peerFromB, queries: ["alpha"] }, makeFunctionContext(userB.id))
+    expect(forB.messages.map((message) => Number(message.id))).toEqual([3, 2, 1])
+    const countForB = await searchMessages({ peerId: peerFromB, queries: ["alpha"], countOnly: true }, makeFunctionContext(userB.id))
+    expect(countForB.totalCount).toBe(3)
   })
 })

@@ -3,7 +3,6 @@ import { registerPostCommitHook } from "@in/server/db/commitHooks"
 import { UpdatesModel } from "@in/server/db/models/updates"
 import { chats, chatParticipants, dialogs, gridRooms, members, messages, users, userNotDeleted, UpdateBucket, type DbChat } from "@in/server/db/schema"
 import type { Transaction } from "@in/server/db/types"
-import { AccessGuardsCache } from "@in/server/modules/authorization/accessGuardsCache"
 import { getEffectiveChatAccessUserIds, getRootChatIdsForAccessEvents } from "@in/server/modules/authorization/chatAccessProjection"
 import { publishAccessChanged } from "@in/server/modules/cache/cluster"
 import { chatTitleFields } from "@in/server/modules/encryption/chatTitleStorage"
@@ -186,7 +185,6 @@ export async function grantGridTranscriptUsers(tx: Transaction, input: { chatIds
     if (inserted.length > 0) {
       registerPostCommitHook(tx, Symbol("grid-thread-access"), { run: async () => {
         publishAccessChanged({ kind: "chat", chatId: chat.id })
-        for (const participant of inserted) AccessGuardsCache.setChatParticipant(chat.id, participant.userId)
         publishDurableReference({ bucket: { kind: "chat", chatId: chat.id }, frontier })
         await pushChatCatchupHintsBestEffort({ chatId: chat.id, currentUserId: inserted[0]!.userId, updateSeq: frontier })
       } })

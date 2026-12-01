@@ -20,7 +20,7 @@ export async function resolveDownloadFile(
     // The location names the file; a file ID, when sent, must be the one it names.
     const peerUserId = peerPhotoUserId(peerPhoto.peerId, userId)
     if (peerUserId === undefined) return undefined
-    const file = await resolvePeerPhotoFile(peerUserId, peerPhoto.photoId, peerPhoto.size)
+    const file = await resolvePeerPhotoFile(peerUserId, peerPhoto.photoId, peerPhoto.size, userId)
     return file && (!fileUniqueId || file.fileUniqueId === fileUniqueId) ? file : undefined
   }
   if (message && (message.chatId <= 0n || message.messageId <= 0n ||

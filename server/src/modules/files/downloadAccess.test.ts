@@ -4,7 +4,6 @@ import { GetFilePartInput, RpcError_Code } from "@inline-chat/protocol/core"
 import { setupTestLifecycle, testUtils } from "@in/server/__tests__/setup"
 import { db } from "@in/server/db"
 import { blockContentImageJobs, blockContents, chatParticipants, documents, files, members, messages, messageAttachments, photos, photoSizes, spaces, urlPreview } from "@in/server/db/schema"
-import { AccessGuardsCache } from "@in/server/modules/authorization/accessGuardsCache"
 import { resolveDownloadFile } from "./downloadAccess"
 import { NativeDownloadOperations } from "./downloads"
 import { encrypt } from "@in/server/modules/encryption/encryption"
@@ -59,7 +58,6 @@ describe("native download authorization", () => {
     }
     expect(reads).toBe(2)
     await db.delete(chatParticipants).where(eq(chatParticipants.chatId, chat!.id))
-    AccessGuardsCache.resetChatParticipant(chat!.id, recipient.id)
     now = 59_999
     expect((await operations.getPart(request, contextFor(recipient.id))).data.length).toBe(4)
     now = 60_000
@@ -140,10 +138,8 @@ describe("native download authorization", () => {
     expect(await resolveDownloadFile(file!.fileUniqueId, recipient.id, { ...locator, messageId: 2n })).toBeUndefined()
 
     await db.delete(chatParticipants).where(eq(chatParticipants.chatId, chat!.id))
-    AccessGuardsCache.resetChatParticipant(chat!.id, recipient.id)
     expect(await resolveDownloadFile(file!.fileUniqueId, recipient.id, locator)).toBeUndefined()
     await testUtils.addParticipant(chat!.id, recipient.id)
-    AccessGuardsCache.resetChatParticipant(chat!.id, recipient.id)
     await db.delete(messages).where(eq(messages.globalId, message!.globalId))
     expect(await resolveDownloadFile(file!.fileUniqueId, recipient.id, locator)).toBeUndefined()
   })

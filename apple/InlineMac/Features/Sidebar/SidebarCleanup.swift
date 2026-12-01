@@ -110,7 +110,9 @@ final class SidebarCleanup {
     }
   }
 
-  private func flushPendingOpenedDatesBeforeExit() {
+  /// Writes opened dates still waiting on the debounce. The app calls this while it terminates,
+  /// before the database drains: the forced `_exit` can come before `willTerminate`.
+  func flushPendingOpenedDatesBeforeExit() {
     openedDateFlushTask?.cancel()
     openedDateFlushTask = nil
     let pending = pendingOpenedDates

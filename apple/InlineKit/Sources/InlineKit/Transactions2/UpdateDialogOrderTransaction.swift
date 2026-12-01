@@ -115,7 +115,7 @@ public struct UpdateDialogOrderTransaction: Transaction2 {
         }
 
         var chat = Chat(from: response.chat)
-        try chat.saveWithValidLastMsg(db)
+        try chat.saveWithValidLastMsg(db, keepingLocalLastMessage: true)
         _ = try response.dialog.saveFull(db)
       }
       await DialogMutationRollbackTracker.shared.complete(

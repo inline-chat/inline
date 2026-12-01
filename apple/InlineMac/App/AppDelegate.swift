@@ -141,6 +141,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       // The main window normally opens on first activation, which an unattended run never gets.
       Task { @MainActor in
         if MainWindowController.all.isEmpty { MainWindowOpenCoordinator.shared.openDefaultWindow() }
+        // A background launch (`open -g`) has no SwiftUI window opener yet: make the window directly,
+        // without activating the app.
+        try? await Task.sleep(for: .seconds(2))
+        if MainWindowController.all.isEmpty { MainWindowController.showDefault(dependencies: self.dependencies) }
+        // A background launch can come up with the window minimized; bring it back without activating.
+        for window in NSApp.windows where window.windowController is MainWindowController && window.isMiniaturized {
+          window.deminiaturize(nil)
+        }
         // `--perf-harness-bridge`: open the agent's chat, its messages as the bridge rendered them.
         if PerfHarnessFixture.bridgeRequested {
           try? await Task.sleep(for: .seconds(1))
@@ -253,6 +261,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       AgentSetupWindowController.prepareForApplicationTermination()
       dependencies.session.reset()
       Drafts2.shared.flushBlocking()
+      SidebarCleanup.shared.flushPendingOpenedDatesBeforeExit()
 
       let realtime = dependencies.realtimeV2
       let database = dependencies.database

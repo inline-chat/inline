@@ -259,7 +259,10 @@ final class SidebarViewModel {
   func setTemporaryPeer(_ peer: Peer?) {
     guard temporaryPeer != peer else { return }
     temporaryPeer = peer
-    refreshItems()
+    // A selection change moves no chat: reuse the sorted projection and recompute only the
+    // temporary rows (an inbox lookup; the chat list has none). Re-sorting every chat here cost
+    // ~4 ms of each chat switch.
+    refreshTemporaryItems()
     os_log(
       .info,
       log: Self.diagnostics,
@@ -285,6 +288,7 @@ final class SidebarViewModel {
     hasReceivedChatValue = false
     sourceBindStartedAt = ProcessInfo.processInfo.systemUptime
     snapshots = []
+    projectedItems = []
     activeItems = []
     archivedItems = []
     temporaryItems = []
@@ -604,12 +608,24 @@ final class SidebarViewModel {
     }
   }
 
+  /// The sorted projection of `snapshots`, kept so a selection change doesn't sort again.
+  @ObservationIgnored private var projectedItems: [Item] = []
+
+  private func refreshTemporaryItems() {
+    guard isInboxMode else { return }
+    let temporary = makeTemporaryItems(from: projectedItems, excluding: activeItems)
+    if temporaryItems != temporary {
+      temporaryItems = temporary
+    }
+  }
+
   private func refreshItems() {
     let items = sortItems(snapshots)
     let kind: ChatListItem.Kind = isHomeSource ? .thread : .contact
     let projectedItems = items.map {
       Item(snapshot: $0, kind: isUserPeer($0.peer) ? kind : .thread)
     }
+    self.projectedItems = projectedItems
 
     if isInboxMode {
       let active = projectedItems.filter { $0.archived == false && ($0.open || $0.pinned) }

@@ -124,7 +124,7 @@ public struct UpdateDialogOpenTransaction: Transaction2 {
         }
 
         var chat = Chat(from: response.chat)
-        try chat.saveWithValidLastMsg(db)
+        try chat.saveWithValidLastMsg(db, keepingLocalLastMessage: true)
 
         guard isCurrentIntent else {
           log.trace("Skipping stale dialog open result for \(context.peerId)")

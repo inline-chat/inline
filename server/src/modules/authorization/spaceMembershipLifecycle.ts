@@ -2,7 +2,6 @@ import { and, eq, isNull } from "drizzle-orm"
 import { db } from "@in/server/db"
 import { preparedShape } from "@in/server/db/preparedQueries"
 import { members, spaces, users } from "@in/server/db/schema"
-import { AccessGuardsCache } from "@in/server/modules/authorization/accessGuardsCache"
 import { connectionManager } from "@in/server/ws/connections"
 import type { Transaction } from "@in/server/db/types"
 
@@ -45,13 +44,10 @@ export async function activateCommittedSpaceMembership(
   return withLockedMembership(input, (current) => {
     if (!current) {
       connectionManager.unsubscribeUserFromSpace(input.userId, input.spaceId)
-      resetMembershipCache(input)
       return false
     }
 
     connectionManager.activateSpaceMembership(input.userId, input.spaceId)
-    resetMembershipCache(input)
-    AccessGuardsCache.setSpaceMember(input.spaceId, input.userId)
     const isCurrent = current.id === input.memberId
     if (isCurrent) publishAdd?.()
     return isCurrent
@@ -69,13 +65,10 @@ export async function deactivateCommittedSpaceMembership(
   return withLockedMembership(input, (current) => {
     if (current) {
       connectionManager.activateSpaceMembership(input.userId, input.spaceId)
-      resetMembershipCache(input)
-      AccessGuardsCache.setSpaceMember(input.spaceId, input.userId)
       return false
     }
 
     connectionManager.unsubscribeUserFromSpace(input.userId, input.spaceId)
-    resetMembershipCache(input)
     publishRemoval?.()
     return true
   })
@@ -102,12 +95,7 @@ async function withLockedMembership(
     // checked, stop that fanout without inventing a possibly stale UI eviction.
     // A legitimate concurrent re-add can hydrate again on its next connection.
     connectionManager.unsubscribeUserFromSpace(input.userId, input.spaceId)
-    resetMembershipCache(input)
     throw error
   })
 }
 
-function resetMembershipCache(input: SpaceMembershipGenerationInput): void {
-  AccessGuardsCache.resetForUser(input.userId)
-  AccessGuardsCache.resetSpaceMember(input.spaceId, input.userId)
-}

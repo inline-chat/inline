@@ -22,6 +22,7 @@ The cron metadata gap below was rechecked against main `9ffa7dff` on 2026-11-07.
 | `hermes_cli.__version__` | `importlib.metadata.version("hermes-agent")` |
 | `hermes_cli.gateway` env/config helpers | `hermes_cli.config` (`get_env_value`, `save_env_value`, `read_raw_config`, `write_platform_config_field`) |
 | `hermes_cli.setup.print_*` | `hermes_cli.cli_output` |
+| settings sheet model read: `GatewayRunner._session_model_overrides` + `list_picker_providers` | `get_session_model_settings` / `list_session_model_picker_providers` on `BasePlatformAdapter` (Hermes 0.23.2+; feature-detected, private path kept for older hosts) |
 | own `send_exec_approval` (bypassed the button probe and newer hosts' Deny-only gate) | `_send_exec_approval_prompt` hook; taps resolve through `resolve_gateway_approval_card` and, where present, `gateway.approval_actor.approval_refusal` |
 
 ## Legacy-host fallbacks (no upstream ask)
@@ -33,6 +34,9 @@ these when the plugin's minimum host includes the public API.
   (needs `PlatformEntry.display_overrides`). Missing: Inline uses Hermes' generic display defaults.
 - `adapter.py` `_inline_skill_catalog`: `tools.skills_tool._find_all_skills` / `_sort_skills`
   (needs Hermes 0.22.5). Missing: skill catalog sync fails with a warning.
+- `adapter.py` `_bot_settings_context`: `GatewayRunner._session_model_overrides` and
+  `hermes_cli.model_switch_providers.list_picker_providers` (needs Hermes 0.23.2). Missing: the
+  sheet shows the configured default instead of the conversation's model.
 
 ## Upstream seams to request
 
@@ -78,10 +82,10 @@ Each draft is ready to file on NousResearch/hermes-agent.
 
 ### 4. Session model and reasoning settings
 
-- Uses: `GatewayRunner._session_key_for_source`, `_session_model_overrides`,
-  `_resolve_session_reasoning_config`, `_handle_model_command`, `_apply_reasoning_selection`,
-  `_resident_agent_for` (its `context_compressor` token counts, as `/usage` reads them);
-  `hermes_cli.model_switch_providers.list_picker_providers`.
+- Uses: `GatewayRunner._session_key_for_source`, `_resolve_session_reasoning_config`,
+  `_handle_model_command`, `_apply_reasoning_selection`, `_resident_agent_for` (its
+  `context_compressor` token counts, as `/usage` reads them). The model read moved to
+  Hermes' public accessors (see the legacy-host fallbacks above).
 - Why: Inline's agent settings sheet shows and changes the session/default model and
   reasoning effort, like `/model` and `/reasoning`.
 - Without it: the sheet hides the model and reasoning rows and the context window;

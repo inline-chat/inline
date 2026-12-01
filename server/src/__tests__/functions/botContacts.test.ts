@@ -172,6 +172,20 @@ describe("contacts", () => {
     ])
   })
 
+  test("an exact username is found even when many members match the query", async () => {
+    const { space, users } = await testUtils.createSpaceWithMembers("Big Space", ["mo@big.com"] as const)
+    const [mo] = users
+    // More name matches than the space-member query keeps, all created before the exact one.
+    const crowd = await db.insert(schema.users)
+      .values(Array.from({ length: 220 }, (_, i) => ({ email: `al-${i}@big.com`, firstName: "Al", lastName: `Member ${i}` })))
+      .returning({ id: schema.users.id })
+    const [exact] = await db.insert(schema.users).values({ email: "al@big.com", username: "al", firstName: "Exact" }).returning()
+    await db.insert(schema.members).values([...crowd, exact!].map(({ id }) => ({ spaceId: space!.id, userId: id, role: "member" as const })))
+
+    const found = await getContacts({ query: "@al", limit: 5 }, mo)
+    expect(Number(found.contacts[0]!.userId)).toBe(exact!.id)
+  })
+
   test("bots reach only contacts; an empty DM they opened doesn't count", async () => {
     const mo = await person("Mo")
     const dena = await person("Dena")

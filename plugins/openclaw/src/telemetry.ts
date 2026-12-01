@@ -221,25 +221,33 @@ export async function sendOpenClawPluginError(
   }
 }
 
+// Returns whether a report was queued. Nothing is recorded while telemetry is
+// off, and at most MAX_DEDUP_ENTRIES distinct errors are tracked per window;
+// new errors past that cap are dropped until older entries expire.
 export function reportOpenClawPluginError(
   operation: string,
   error: unknown,
-  options: { handled?: boolean } = {},
-): void {
+  options: { handled?: boolean; env?: NodeJS.ProcessEnv } = {},
+): boolean {
   try {
+    const env = options.env ?? process.env
+    if (!parseSentryDsn(resolveDsn(env))) return false
     const exception = error instanceof Error ? error : new Error(String(error ?? "Unknown error"))
-    const key = `${safeTag(operation)}\0${exception.name}\0${redactOpenClawTelemetryText(exception.message)}`
+    const key = `${safeTag(operation)}\0${exception.name}\0${redactOpenClawTelemetryText(exception.message, env)}`
     const now = Date.now()
-    if (now - (lastReports.get(key) ?? 0) < TELEMETRY_DEDUP_MS) return
+    if (now - (lastReports.get(key) ?? 0) < TELEMETRY_DEDUP_MS) return false
     if (lastReports.size >= MAX_DEDUP_ENTRIES) {
       for (const [reportedKey, reportedAt] of lastReports) {
         if (now - reportedAt >= TELEMETRY_DEDUP_MS) lastReports.delete(reportedKey)
       }
+      if (lastReports.size >= MAX_DEDUP_ENTRIES) return false
     }
     lastReports.set(key, now)
     void sendOpenClawPluginError(operation, exception, options).catch(() => {})
+    return true
   } catch {
     // Observability must never alter host plugin behavior.
+    return false
   }
 }
 

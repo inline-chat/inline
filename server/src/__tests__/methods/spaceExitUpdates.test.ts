@@ -9,7 +9,6 @@ import { RealtimeUpdates } from "@in/server/realtime/message"
 import { connectionManager, ConnVersion } from "@in/server/ws/connections"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
-import { AccessGuardsCache } from "@in/server/modules/authorization/accessGuardsCache"
 import {
   activateCommittedSpaceMembership,
   deactivateCommittedSpaceMembership,
@@ -32,7 +31,6 @@ describe("space exit updates", () => {
     const space = await testUtils.createSpace("Space Recheck Failure")
     if (!space) throw new Error("Expected Space")
     connectionManager.subscribeToSpace(user.id, space.id)
-    AccessGuardsCache.setSpaceMember(space.id, user.id)
     const transaction = spyOn(db, "transaction").mockRejectedValueOnce(new Error("injected authority outage"))
     let evictionPublished = false
     try {
@@ -45,7 +43,6 @@ describe("space exit updates", () => {
         return undefined
       })).rejects.toThrow("injected authority outage")
       expect(connectionManager.getSpaceUserIds(space.id)).not.toContain(user.id)
-      expect(AccessGuardsCache.getSpaceMember(space.id, user.id)).toBeUndefined()
       expect(evictionPublished).toBe(false)
     } finally {
       transaction.mockRestore()
@@ -149,7 +146,6 @@ describe("space exit updates", () => {
         eq(schema.chatParticipants.userId, leaver.id),
       ))).toEqual([])
       // A stale positive cache is not authority.
-      AccessGuardsCache.setSpaceMember(space.id, leaver.id)
       await expect(AccessGuards.ensureChatAccess(privateChat, leaver.id)).rejects.toMatchObject({
         code: RealtimeRpcError.Code.SPACE_ID_INVALID,
       })
@@ -234,7 +230,6 @@ describe("space exit updates", () => {
       // Even a malformed late writer recreating a retained membership row
       // cannot turn a soft-deleted Space back into chat authority.
       await db.insert(schema.members).values({ spaceId: space.id, userId: member.id, role: "member" })
-      AccessGuardsCache.setSpaceMember(space.id, member.id)
       await expect(AccessGuards.ensureChatAccess(chat, member.id)).rejects.toMatchObject({
         code: RealtimeRpcError.Code.SPACE_ID_INVALID,
       })

@@ -361,11 +361,14 @@ public extension Chat {
     return chat
   }
 
-  mutating func saveWithValidLastMsg(_ db: Database) throws {
+  /// - Parameter keepingLocalLastMessage: for replies that carry dialog state, not the chat's
+  ///   messages (open, order): an existing row keeps its last message, which message updates own.
+  ///   A late reply built before a newer message arrived would otherwise move the preview back.
+  mutating func saveWithValidLastMsg(_ db: Database, keepingLocalLastMessage: Bool = false) throws {
     try ensurePeerUserExists(db)
     try mergeLocalFieldsForFullSave(db)
 
-    if let existing = try Chat.fetchOne(db, key: id), lastMsgId == nil {
+    if let existing = try Chat.fetchOne(db, key: id), lastMsgId == nil || keepingLocalLastMessage {
       lastMsgId = existing.lastMsgId
     }
 

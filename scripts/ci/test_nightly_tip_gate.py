@@ -216,10 +216,16 @@ class TipCadenceTests(unittest.TestCase):
         self.assertTrue(gate.mac_relevant(None))
         self.assertFalse(gate.mac_relevant([]))
 
-    def test_non_mac_paths_match_apple_validation_policy(self):
+    def test_non_mac_paths_never_skip_an_apple_validation_input(self):
+        # Apple validation selects lanes by input prefixes (appleCommonInputs plus
+        # apple/ and packages/protocol/ for the app lanes); none may be skippable here.
         source = (Path(__file__).with_name("validation-gates.mjs")).read_text()
-        pattern = re.search(r"const unrelated = /(.+)/\n", source).group(1)
-        self.assertEqual(gate.NON_MAC_PATHS.pattern, pattern.replace("\\/", "/"))
+        common = re.search(r"const appleCommonInputs = \[([^\]]+)\]", source).group(1)
+        inputs = re.findall(r'"([^"]+)"', common) + ["apple/", "packages/protocol/"]
+        self.assertIn("scripts/apple/", inputs)
+        for prefix in inputs:
+            path = f"{prefix}x" if prefix.endswith("/") else prefix
+            self.assertTrue(gate.mac_relevant([path]), path)
 
     def test_changed_paths_include_renames_and_fail_open_when_truncated(self):
         comparison = {"files": [{"filename": "server/a.ts", "previous_filename": "apple/a.swift"}]}

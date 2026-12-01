@@ -178,13 +178,8 @@ struct AudioNowPlayingPill: View {
   }
 
   private static func copyAudio(from sourceURL: URL, to destinationURL: URL) {
-    let fileManager = FileManager.default
     do {
-      if fileManager.fileExists(atPath: destinationURL.path) {
-        try fileManager.removeItem(at: destinationURL)
-      }
-
-      try fileManager.copyItem(at: sourceURL, to: destinationURL)
+      try SavedFileCopy.copyReplacing(sourceURL, to: destinationURL)
       Task { @MainActor in
         ToastCenter.shared.showSuccess("Audio saved")
         NSWorkspace.shared.activateFileViewerSelecting([destinationURL])

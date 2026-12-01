@@ -19,13 +19,15 @@ public enum ChatDayStart {
     database: AppDatabase = .shared
   ) async throws -> Int64? {
     var known: Int64?
-    for _ in 0 ... maximumPages {
+    for page in 0 ... maximumPages {
       let found = try await database.reader.read { db in
         try earliestCached(db, peer: peer, dayStart: dayStart, dayEnd: dayEnd)
       }
       guard let found else { return known }
       known = found.messageId
       guard found.holeBefore else { return found.messageId }
+      // The budget is spent: the last page fetched was just read.
+      guard page < maximumPages else { return found.messageId }
       do {
         let outcome = try await MessageHistoryRepairCoordinator.shared.loadOlder(peer: peer, beforeID: found.messageId)
         if outcome != .loaded { return found.messageId }

@@ -12,6 +12,7 @@ import {
 import type { FunctionContext } from "@in/server/functions/_types"
 import { ChatModel } from "@in/server/db/models/chats"
 import { decryptMessage } from "@in/server/modules/encryption/encryptMessage"
+import { displayMessageText } from "@in/server/modules/message/displayText"
 import { Encoders } from "@in/server/realtime/encoders/encoders"
 import { TranslationModule } from "@in/server/modules/translation2/translation"
 import { TranslationModel } from "@in/server/db/models/translations"
@@ -202,9 +203,11 @@ export async function translateMessages(
     // Insert translations
     let persistedTranslations: typeof messageTranslations = []
     let skippedTranslations: typeof messageTranslations = []
+    let staleTranslations: typeof messageTranslations = []
 
     try {
-      ;({ persistedTranslations, skippedTranslations } = await TranslationModel.insertTranslations(messageTranslations))
+      ;({ persistedTranslations, skippedTranslations, staleTranslations } =
+        await TranslationModel.insertTranslations(messageTranslations))
     } catch (error) {
       log.error("Failed to insert translations", {
         error,
@@ -219,6 +222,11 @@ export async function translateMessages(
         skippedMessageIds: skippedTranslations.map((translation) => translation.messageId),
         persistedCount: persistedTranslations.length,
       })
+    }
+
+    if (staleTranslations.length > 0) {
+      // A newer revision's translation is stored; this job's output is left out of the response.
+      log.info("Dropped translations of older message revisions", { staleCount: staleTranslations.length })
     }
 
     // Combine new and existing translations
@@ -274,8 +282,9 @@ async function getContextMessages(input: {
 
     return result.map((msg) => ({
       ...msg,
-      // Decrypt text
-      text:
+      // Decrypt text. NUL becomes U+FFFD (one UTF-16 unit, so entity offsets
+      // hold) before the text goes to the translation provider.
+      text: displayMessageText(
         msg.textEncrypted && msg.textIv && msg.textTag
           ? decryptMessage({
               encrypted: msg.textEncrypted,
@@ -283,6 +292,7 @@ async function getContextMessages(input: {
               authTag: msg.textTag,
             })
           : msg.text,
+      ),
 
       entities:
         msg.entitiesEncrypted && msg.entitiesIv && msg.entitiesTag
@@ -331,8 +341,9 @@ async function getMessagesAndTranslations(input: {
       return {
         ...msg,
 
-        // Decrypt text
-        text:
+        // Decrypt text. NUL becomes U+FFFD (one UTF-16 unit, so entity
+        // offsets hold) before the text goes to the translation provider.
+        text: displayMessageText(
           msg.textEncrypted && msg.textIv && msg.textTag
             ? decryptMessage({
                 encrypted: msg.textEncrypted,
@@ -341,6 +352,7 @@ async function getMessagesAndTranslations(input: {
               })
             : // legacy fallback
               msg.text,
+        ),
 
         entities:
           msg.entitiesEncrypted && msg.entitiesIv && msg.entitiesTag

@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test"
 import { useLiveHttpApp } from "../liveHttpApp"
 import { db } from "@in/server/db"
 import { authDeliveryBudgets, loginCodes, sessions, superadminSessions, superadminUsers, users } from "@in/server/db/schema"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { setupTestLifecycle, testUtils } from "../setup"
 import { generateTotpCode } from "@in/server/utils/totp"
 import { hashLoginCode } from "@in/server/utils/auth"
@@ -62,6 +62,40 @@ const createSuperadmin = async (email: string, password?: string) => {
   const [adminUser] = await db.insert(superadminUsers).values(values).returning()
   return adminUser
 }
+
+const loginWithTotp = async (email: string, password: string) => {
+  await createSuperadmin(email, password)
+  const loginResponse = await app.handle(
+    buildRequest("/admin/auth/login", {
+      method: "POST",
+      body: { email, password },
+    }),
+  )
+  expect(loginResponse.status).toBe(200)
+  const cookie = extractAdminCookie(loginResponse) ?? undefined
+  expect(cookie).toBeDefined()
+
+  const setupResponse = await app.handle(buildRequest("/admin/auth/totp/setup", { cookie }))
+  const setupJson = await setupResponse.json()
+  const verifyResponse = await app.handle(
+    buildRequest("/admin/auth/totp/verify", {
+      method: "POST",
+      cookie,
+      body: { code: generateTotpCode(setupJson.secret) },
+    }),
+  )
+  expect(verifyResponse.status).toBe(200)
+  return { cookie, secret: setupJson.secret as string }
+}
+
+const stepUp = (cookie: string | undefined, password: string, secret: string) =>
+  app.handle(
+    buildRequest("/admin/auth/step-up", {
+      method: "POST",
+      cookie,
+      body: { password, totpCode: generateTotpCode(secret) },
+    }),
+  )
 
 describe("Admin auth", () => {
   setupTestLifecycle()
@@ -463,5 +497,106 @@ describe("Admin auth", () => {
     const revoked = (await db.select().from(sessions).where(eq(sessions.id, targetSession.session.id)))[0]
     expect(revoked?.revoked).not.toBeNull()
     expect(revoked?.active).toBe(false)
+  })
+
+  it("does not step up the session when advancing TOTP replay protection fails", async () => {
+    const email = "stepup-atomic-admin@example.com"
+    const password = "supersecurepassword"
+    const { cookie, secret } = await loginWithTotp(email, password)
+    const adminBefore = (await db.select().from(superadminUsers).where(eq(superadminUsers.email, email)))[0]!
+
+    await db.execute(sql`
+      CREATE FUNCTION test_reject_totp_last_used() RETURNS trigger AS $$
+      BEGIN
+        RAISE EXCEPTION 'test: totp_last_used_at write rejected';
+      END;
+      $$ LANGUAGE plpgsql
+    `)
+    await db.execute(sql`
+      CREATE TRIGGER test_reject_totp_last_used
+      BEFORE UPDATE ON superadmin_users
+      FOR EACH ROW
+      WHEN (NEW.email = 'stepup-atomic-admin@example.com'
+        AND NEW.totp_last_used_at IS DISTINCT FROM OLD.totp_last_used_at)
+      EXECUTE FUNCTION test_reject_totp_last_used()
+    `)
+    try {
+      const response = await stepUp(cookie, password, secret)
+      expect(response.status).toBe(500)
+    } finally {
+      await db.execute(sql`DROP TRIGGER test_reject_totp_last_used ON superadmin_users`)
+      await db.execute(sql`DROP FUNCTION test_reject_totp_last_used()`)
+    }
+
+    expect(adminBefore.userId).not.toBeNull()
+    const adminSessions = await db
+      .select()
+      .from(superadminSessions)
+      .where(eq(superadminSessions.userId, adminBefore.userId!))
+    expect(adminSessions).toHaveLength(1)
+    expect(adminSessions[0]?.stepUpAt).toBeNull()
+    const adminAfter = (await db.select().from(superadminUsers).where(eq(superadminUsers.id, adminBefore.id)))[0]
+    expect(adminAfter?.totpLastUsedAt).toEqual(adminBefore.totpLastUsedAt)
+
+    const targetUser = await testUtils.createUser("stepup-atomic-target@example.com")
+    const updateResponse = await app.handle(
+      buildRequest(`/admin/users/${targetUser!.id}/update`, {
+        method: "POST",
+        cookie,
+        body: { firstName: "ShouldNotApply" },
+      }),
+    )
+    expect(updateResponse.status).toBe(403)
+    expect(await updateResponse.json()).toMatchObject({ ok: false, error: "step_up_required" })
+  })
+
+  it("changes a user's email and linked superadmin email together", async () => {
+    const password = "supersecurepassword"
+    const { cookie, secret } = await loginWithTotp("email-change-admin@example.com", password)
+    expect((await stepUp(cookie, password, secret)).status).toBe(200)
+
+    const targetUser = await testUtils.createUser("linked-target@example.com")
+    await db.insert(superadminUsers).values({ email: "linked-target@example.com", userId: targetUser!.id })
+
+    const response = await app.handle(
+      buildRequest(`/admin/users/${targetUser!.id}/update`, {
+        method: "POST",
+        cookie,
+        body: { email: "Linked-Renamed@example.com" },
+      }),
+    )
+    expect(response.status).toBe(200)
+
+    const user = (await db.select().from(users).where(eq(users.id, targetUser!.id)))[0]
+    expect(user?.email).toBe("linked-renamed@example.com")
+    const linkedAdmin = (await db.select().from(superadminUsers).where(eq(superadminUsers.userId, targetUser!.id)))[0]
+    expect(linkedAdmin?.email).toBe("linked-renamed@example.com")
+  })
+
+  it("leaves the user email unchanged when the linked superadmin email conflicts", async () => {
+    const password = "supersecurepassword"
+    const { cookie, secret } = await loginWithTotp("email-conflict-admin@example.com", password)
+    expect((await stepUp(cookie, password, secret)).status).toBe(200)
+
+    const targetUser = await testUtils.createUser("conflict-target@example.com")
+    await db.insert(superadminUsers).values({ email: "conflict-target@example.com", userId: targetUser!.id })
+    // Only a superadmin holds this email, so the product user write succeeds
+    // and the superadmin write hits the unique constraint.
+    await db.insert(superadminUsers).values({ email: "taken-by-admin@example.com" })
+
+    const response = await app.handle(
+      buildRequest(`/admin/users/${targetUser!.id}/update`, {
+        method: "POST",
+        cookie,
+        body: { email: "taken-by-admin@example.com", firstName: "ShouldNotApply" },
+      }),
+    )
+    expect(response.status).toBe(500)
+
+    const user = (await db.select().from(users).where(eq(users.id, targetUser!.id)))[0]
+    expect(user?.email).toBe("conflict-target@example.com")
+    expect(user?.firstName).not.toBe("ShouldNotApply")
+    const linkedAdmin = (await db.select().from(superadminUsers).where(eq(superadminUsers.userId, targetUser!.id)))[0]
+    expect(linkedAdmin?.email).toBe("conflict-target@example.com")
   })
 })

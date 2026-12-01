@@ -107,6 +107,9 @@ _COLD_BOOT_GATED_KINDS = frozenset({
 # unrelated mutations off that slow path while always injecting the live
 # current/default model into the document below.
 _BOT_SETTINGS_MODEL_CATALOG_CACHE_SECONDS = 5 * 60
+_BOT_SETTINGS_MODEL_READ_TIMEOUT_SECONDS = 5.0
+# Hermes' public picker is conversation/profile-scoped, so its rows are cached per session.
+_BOT_SETTINGS_SESSION_CATALOG_CACHE_LIMIT = 256
 _DEFAULT_CONTEXT_BACKFILL = "selective"
 _CONTEXT_BACKFILL_MODES = {"off", "selective", "always"}
 _DEFAULT_THREAD_CONTEXT_LIMIT = 30
@@ -757,15 +760,26 @@ def _normalize_inline_plugin_command_text(text: str) -> str:
 def _normalize_inline_command_description(raw: str) -> str:
     description = strip_markdown(str(raw or "")).strip()
     description = re.sub(r"\s+", " ", description)
-    if len(description) > _INLINE_COMMAND_DESCRIPTION_LIMIT:
-        description = description[:_INLINE_COMMAND_DESCRIPTION_LIMIT].rstrip()
+    # The server counts UTF-16 units (JS `.length`): cut there, never inside an emoji.
+    if _utf16_units(description) > _INLINE_COMMAND_DESCRIPTION_LIMIT:
+        units = 0
+        for index, character in enumerate(description):
+            units += 2 if ord(character) > 0xFFFF else 1
+            if units > _INLINE_COMMAND_DESCRIPTION_LIMIT:
+                description = description[:index].rstrip()
+                break
     return description
+
+
+def _utf16_units(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
 
 
 def _normalize_inline_command_args_hint(raw: Any) -> str:
     """Inline shows this after the command; `<…>` makes apps insert it instead of sending bare."""
     hint = re.sub(r"\s+", " ", str(raw or "")).strip()
-    if len(hint) <= _INLINE_COMMAND_ARGS_HINT_LIMIT:
+    # The server counts UTF-16 units (JS `.length`), so an emoji is two.
+    if _utf16_units(hint) <= _INLINE_COMMAND_ARGS_HINT_LIMIT:
         return hint
     # Hermes' longest hints list every subcommand; keep only whether an argument is required.
     return "<arguments>" if hint.startswith("<") else "[options]"
@@ -1916,6 +1930,7 @@ class InlineAdapter(BasePlatformAdapter):
         self._bot_settings_locks: Dict[str, asyncio.Lock] = {}
         self._bot_settings_lock_users: Dict[str, int] = {}
         self._bot_settings_model_catalog_cache: Optional[tuple[float, List[Dict[str, Any]]]] = None
+        self._bot_settings_session_catalog_cache: Dict[tuple[str, str], tuple[float, List[Dict[str, Any]]]] = {}
         self._inbound_running = False
         self._http_client: Optional[httpx.AsyncClient] = None
         self._me_id: Optional[str] = None
@@ -2250,6 +2265,50 @@ class InlineAdapter(BasePlatformAdapter):
         # every supported host sets it before the adapter connects.
         return getattr(self, "gateway_runner", None)
 
+    def _bot_settings_public_model_api(self) -> Optional[tuple[Callable[..., Any], Callable[..., Any]]]:
+        """Hermes' public session model read API (BasePlatformAdapter, Hermes >= 0.23.2):
+        ``get_session_model_settings(source)`` and
+        ``list_session_model_picker_providers(source, *, max_models, include_moa)``.
+        Both or neither: older hosts keep the private runner path."""
+        get_settings = getattr(self, "get_session_model_settings", None)
+        list_providers = getattr(self, "list_session_model_picker_providers", None)
+        if callable(get_settings) and callable(list_providers):
+            return get_settings, list_providers
+        return None
+
+    async def _bot_settings_session_catalog(
+        self, list_providers: Callable[..., Any], source: Any, cache_key: tuple[str, str],
+    ) -> Optional[List[Dict[str, Any]]]:
+        """Picker rows from Hermes' public API, cached per conversation for five minutes.
+        None means Hermes rejected the route; it is never cached."""
+        now = time.monotonic()
+        cached = self._bot_settings_session_catalog_cache.get(cache_key)
+        if cached and now - cached[0] < _BOT_SETTINGS_MODEL_CATALOG_CACHE_SECONDS:
+            logger.info("[inline] AGENT_SETTINGS_TRACE phase=model_catalog api=public cache=hit")
+            return cached[1]
+        started = time.monotonic()
+        providers = await asyncio.wait_for(
+            asyncio.to_thread(list_providers, source, max_models=100, include_moa=True),
+            timeout=_BOT_SETTINGS_MODEL_READ_TIMEOUT_SECONDS,
+        )
+        logger.info(
+            "[inline] AGENT_SETTINGS_TRACE phase=model_catalog api=public cache=miss elapsed_ms=%d",
+            int((time.monotonic() - started) * 1000),
+        )
+        if providers is None:
+            return None
+        providers = list(providers)
+        cache = self._bot_settings_session_catalog_cache
+        now = time.monotonic()
+        for key in [key for key, (stamp, _) in cache.items()
+                    if now - stamp >= _BOT_SETTINGS_MODEL_CATALOG_CACHE_SECONDS]:
+            del cache[key]
+        cache.pop(cache_key, None)
+        while len(cache) >= _BOT_SETTINGS_SESSION_CATALOG_CACHE_LIMIT:
+            del cache[next(iter(cache))]
+        cache[cache_key] = (now, providers)
+        return providers
+
     async def _bot_settings_context(
         self,
         event: Dict[str, Any],
@@ -2331,47 +2390,74 @@ class InlineAdapter(BasePlatformAdapter):
 
         try:
             from hermes_cli.config import load_config_readonly
-            from hermes_cli.model_switch_providers import list_picker_providers
 
-            # Read-only: the returned dict is Hermes' shared config cache.
+            # Read-only: the returned dict is Hermes' shared config cache. The install-wide
+            # default backs "Use as default"; the session snapshot below is the effective model.
             cfg = load_config_readonly() or {}
             model_cfg = cfg.get("model") if isinstance(cfg, dict) else {}
             if not isinstance(model_cfg, dict):
                 model_cfg = {"default": str(model_cfg or "")}
             default_model = str(model_cfg.get("default") or model_cfg.get("model") or "").strip()
             default_provider = str(model_cfg.get("provider") or "openrouter").strip()
-            session_key = runner._session_key_for_source(source)
-            override = (getattr(runner, "_session_model_overrides", {}) or {}).get(session_key) or {}
-            current_model = str(override.get("model") or default_model).strip()
-            current_provider = str(override.get("provider") or default_provider).strip()
             providers = None
-            if model_catalog is None:
-                cached_catalog = self._bot_settings_model_catalog_cache
-                if cached_catalog and time.monotonic() - cached_catalog[0] < _BOT_SETTINGS_MODEL_CATALOG_CACHE_SECONDS:
-                    providers = cached_catalog[1]
-                    logger.info("[inline] AGENT_SETTINGS_TRACE phase=model_catalog cache=hit")
-                else:
-                    catalog_started = time.monotonic()
-                    providers = await asyncio.wait_for(
-                        asyncio.to_thread(
-                            list_picker_providers,
-                            current_provider=current_provider,
-                            current_base_url=str(override.get("base_url") or model_cfg.get("base_url") or ""),
-                            current_model=current_model,
-                            user_providers=cfg.get("providers") if isinstance(cfg, dict) else None,
-                            custom_providers=cfg.get("custom_providers") if isinstance(cfg, dict) else None,
-                            max_models=100,
-                            include_moa=True,
-                            excluded_providers=(cfg.get("model_catalog") or {}).get("excluded_providers")
-                            if isinstance(cfg.get("model_catalog"), dict) else None,
-                        ),
-                        timeout=5.0,
+            public_api = self._bot_settings_public_model_api()
+            if public_api is not None:
+                get_settings, list_providers = public_api
+                # Reads the conversation's profile config from disk: keep it off the loop.
+                settings = await asyncio.wait_for(
+                    asyncio.to_thread(get_settings, source),
+                    timeout=_BOT_SETTINGS_MODEL_READ_TIMEOUT_SECONDS,
+                )
+                if settings is None:
+                    # No runner or a rejected profile route: no model to show, and the
+                    # private runner state would describe the wrong conversation.
+                    logger.info("[inline] AGENT_SETTINGS_TRACE phase=model_settings api=public unavailable")
+                    return context
+                session_key = str(settings.get("session_key") or "")
+                current_model = str(settings.get("model") or "").strip()
+                current_provider = str(settings.get("provider") or "").strip()
+                if model_catalog is None:
+                    providers = await self._bot_settings_session_catalog(
+                        list_providers, source, (session_key, current_provider),
                     )
-                    self._bot_settings_model_catalog_cache = (time.monotonic(), providers)
-                    logger.info(
-                        "[inline] AGENT_SETTINGS_TRACE phase=model_catalog cache=miss elapsed_ms=%d",
-                        int((time.monotonic() - catalog_started) * 1000),
-                    )
+                    if providers is None:
+                        logger.info("[inline] AGENT_SETTINGS_TRACE phase=model_catalog api=public unavailable")
+                        return context
+            else:
+                # Hosts before Hermes 0.23.2: private runner state and picker, one adapter-wide cache.
+                from hermes_cli.model_switch_providers import list_picker_providers
+
+                session_key = runner._session_key_for_source(source)
+                override = (getattr(runner, "_session_model_overrides", {}) or {}).get(session_key) or {}
+                current_model = str(override.get("model") or default_model).strip()
+                current_provider = str(override.get("provider") or default_provider).strip()
+                if model_catalog is None:
+                    cached_catalog = self._bot_settings_model_catalog_cache
+                    if cached_catalog and time.monotonic() - cached_catalog[0] < _BOT_SETTINGS_MODEL_CATALOG_CACHE_SECONDS:
+                        providers = cached_catalog[1]
+                        logger.info("[inline] AGENT_SETTINGS_TRACE phase=model_catalog cache=hit")
+                    else:
+                        catalog_started = time.monotonic()
+                        providers = await asyncio.wait_for(
+                            asyncio.to_thread(
+                                list_picker_providers,
+                                current_provider=current_provider,
+                                current_base_url=str(override.get("base_url") or model_cfg.get("base_url") or ""),
+                                current_model=current_model,
+                                user_providers=cfg.get("providers") if isinstance(cfg, dict) else None,
+                                custom_providers=cfg.get("custom_providers") if isinstance(cfg, dict) else None,
+                                max_models=100,
+                                include_moa=True,
+                                excluded_providers=(cfg.get("model_catalog") or {}).get("excluded_providers")
+                                if isinstance(cfg.get("model_catalog"), dict) else None,
+                            ),
+                            timeout=_BOT_SETTINGS_MODEL_READ_TIMEOUT_SECONDS,
+                        )
+                        self._bot_settings_model_catalog_cache = (time.monotonic(), providers)
+                        logger.info(
+                            "[inline] AGENT_SETTINGS_TRACE phase=model_catalog cache=miss elapsed_ms=%d",
+                            int((time.monotonic() - catalog_started) * 1000),
+                        )
             model_options: List[Dict[str, str]] = []
             model_map: Dict[str, tuple[str, str]] = {}
 
@@ -7328,6 +7414,13 @@ class InlineAdapter(BasePlatformAdapter):
                 retry_after=float(retry_after) if retry_after and retry_after > 0 else None,
             )
         except Exception as exc:
+            if httpx is not None and isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout)):
+                # The request never reached the sidecar, so nothing was sent: a retry is safe.
+                return _send_result(
+                    success=False,
+                    error=f"Inline sidecar was not reached: {type(exc).__name__}",
+                    retryable=True,
+                )
             if httpx is not None and isinstance(exc, httpx.TimeoutException):
                 # The write may still land after this call gives up (often with an empty message).
                 # Report it as an unknown outcome so Hermes neither retries nor sends the plain fallback.

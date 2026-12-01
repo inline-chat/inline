@@ -14,6 +14,14 @@ import Logger
 /// reactions and entities, so runs compare.
 public enum PerfHarnessFixture {
   public static var isRequested: Bool { CommandLine.arguments.contains("--perf-harness") }
+  /// `--perf-harness-db <name>` keeps a second harness instance off another one's throwaway database.
+  static var databaseDirectoryName: String {
+    let args = CommandLine.arguments
+    if let index = args.firstIndex(of: "--perf-harness-db"), index + 1 < args.count {
+      return "inline-perf-harness-\(args[index + 1])"
+    }
+    return "inline-perf-harness"
+  }
 
   public static let me: Int64 = 1
   static let spaceId: Int64 = 950

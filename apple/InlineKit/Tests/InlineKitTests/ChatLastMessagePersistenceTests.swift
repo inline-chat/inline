@@ -113,6 +113,48 @@ struct ChatLastMessagePersistenceTests {
     }
   }
 
+  @Test("a late dialog-only reply keeps the newer local last message")
+  func dialogReplyKeepsNewerLastMessage() throws {
+    let dbQueue = try makeInMemoryDB()
+
+    try dbQueue.write { db in
+      try seedUser(db)
+      try seedChat(db)
+      try seedMessage(db, id: 41)
+      try seedMessage(db, id: 42)
+
+      // Message 42 arrived after the reply was built with tail 41.
+      var current = try #require(try Chat.fetchOne(db, id: chatId))
+      current.lastMsgId = 42
+      try current.save(db)
+
+      var held = Chat(
+        id: chatId,
+        date: Date(timeIntervalSince1970: 1),
+        type: .thread,
+        title: "Thread",
+        spaceId: nil,
+        lastMsgId: 41
+      )
+      try held.saveWithValidLastMsg(db, keepingLocalLastMessage: true)
+      let kept = try Chat.fetchOne(db, id: chatId)?.lastMsgId
+      #expect(kept == 42)
+
+      // Replies that do carry the chat's messages still set it, so a tail delete can move it back.
+      var tail = Chat(
+        id: chatId,
+        date: Date(timeIntervalSince1970: 1),
+        type: .thread,
+        title: "Thread",
+        spaceId: nil,
+        lastMsgId: 41
+      )
+      try tail.saveWithValidLastMsg(db)
+      let replaced = try Chat.fetchOne(db, id: chatId)?.lastMsgId
+      #expect(replaced == 41)
+    }
+  }
+
   @Test("preserves existing last message when incoming chat omits it")
   func preservesExistingLastMessage() throws {
     let dbQueue = try makeInMemoryDB()

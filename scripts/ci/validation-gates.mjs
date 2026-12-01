@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process"
-import { appendFileSync, readFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { appendFileSync, existsSync, readFileSync, readdirSync } from "node:fs"
+import path from "node:path"
 import { pathToFileURL } from "node:url"
 
 export const validationJobs = {
@@ -8,14 +10,109 @@ export const validationJobs = {
   server: ["container", "container-arm", "test"],
 }
 
-// Only known unrelated paths may skip Apple validation. Unknown inputs fail open
-// to the full suite; main and manual runs always qualify every Apple lane.
-export function selectAppleJobs(eventName, paths) {
-  if (eventName !== "pull_request" || !paths?.length) return validationJobs.apple
-  // Swift secure-transport tests consume canonical trust roots from this package.
-  if (paths.some((file) => file.startsWith("packages/protocol/"))) return validationJobs.apple
-  const unrelated = /^(server\/|landing\/|web\/|packages\/|plugins\/|cli\/|crates\/|vendor\/|skills\/|docs\/|admin\/|\.cargo\/|\.codex\/|\.agents\/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|[^/]+\.md$)/
-  return paths.every((file) => unrelated.test(file)) ? [] : validationJobs.apple
+export const appleSwiftPackages = {
+  "swift-main": ["InlineKit", "InlineUI", "InlineIOSUI", "InlineMacUI"],
+  "swift-utilities": ["InlineRealtimeCore", "InlineMacSidebarModel", "InlineThumbnailing", "InlineSyntaxHighlighting", "InlineMacScripting", "InlineMath", "MemojiKit", "InlineDevCompanion", "InlineMessageLayout", "InlineTimeline", "InlineWebWidget", "InlineContextMenu"],
+}
+
+// Every lane re-runs when the workflow, the gate or the Apple CI scripts change.
+const appleCommonInputs = [".github/workflows/apple-validation.yml", "scripts/ci/validation-gates.mjs", "scripts/apple/", ".swift-version"]
+
+// Apple directories that neither app scheme compiles. Anything not listed here,
+// including new top-level apple/ directories, counts as an input to both apps.
+const appleNonAppDirs = ["InlineMessageTests", "InlineRealtimeCore", "InlineDevCompanion", "InlineOnboardingGallery", "TimelineLab", "TimelineMacLab", "TimelineScrollLab", "ContextMenuLab", "ci_scripts", "Icons"]
+const appleIOSOnlyDirs = ["InlineIOS", "InlineIOSUI", "InlineShareExtension", "InlineNotificationExtension", "InlineWidgetExtension", "InlineFocusExtension", "Vendor"]
+const appleMacOnlyDirs = ["InlineMac", "InlineMacUI", "InlineMacSidebarModel", "InlineMacScripting", "MemojiKit", "InlineWebWidget", "InlineContextMenu"]
+// Local packages each app target links (Xcode package products). Their closure is
+// never excluded from that app's inputs, even when a directory above says otherwise.
+export const appleAppPackages = {
+  "macos-app": ["InlineKit", "InlineUI", "InlineMacUI", "MemojiKit", "InlineSyntaxHighlighting", "InlineMacScripting", "InlineWebWidget", "InlineMessageLayout"],
+  "ios-app": ["InlineKit", "InlineUI", "InlineIOSUI", "InlineMessageLayout", "InlineSyntaxHighlighting"],
+}
+
+/** Local SwiftPM dependencies (`path: "../X"`) of a package, transitively, including itself. */
+export function localPackageClosure(packages, readManifest) {
+  const seen = new Set()
+  const visit = (name) => {
+    if (seen.has(name)) return
+    seen.add(name)
+    const manifest = readManifest(name)
+    if (manifest === undefined) throw new Error(`missing manifest for ${name}`)
+    for (const match of manifest.matchAll(/path:\s*"\.\.\/([A-Za-z0-9_-]+)"/g)) visit(match[1])
+  }
+  packages.forEach(visit)
+  return [...seen].sort()
+}
+
+/**
+ * Input path rules per Apple lane: `include` prefixes and `exclude` prefixes.
+ * A file is an input when it starts with an include prefix and no exclude prefix.
+ */
+export function appleLaneInputs(readManifest) {
+  const packageDirs = (lane) => localPackageClosure(appleSwiftPackages[lane], readManifest).map((name) => `apple/${name}/`)
+  const docs = (file) => /^apple\/(.*\/)?[^/]+\.md$/.test(file)
+  const appExcludes = (lane, dirs) => {
+    const linked = new Set(localPackageClosure(appleAppPackages[lane], readManifest))
+    return dirs.filter((dir) => !linked.has(dir)).map((dir) => `apple/${dir}/`)
+  }
+  return {
+    contracts: { include: [...appleCommonInputs, "apple/", "proto/", "scripts/", "package.json", "bun.lock"], exclude: [], ignore: () => false },
+    // Swift secure-transport tests consume canonical trust roots from packages/protocol.
+    "swift-main": { include: [...appleCommonInputs, ...packageDirs("swift-main"), "packages/protocol/"], exclude: [], ignore: docs },
+    "swift-utilities": { include: [...appleCommonInputs, ...packageDirs("swift-utilities")], exclude: [], ignore: docs },
+    "macos-app": { include: [...appleCommonInputs, "apple/", "packages/protocol/"], exclude: appExcludes("macos-app", [...appleNonAppDirs, ...appleIOSOnlyDirs]), ignore: docs },
+    "ios-app": { include: [...appleCommonInputs, "apple/", "packages/protocol/"], exclude: appExcludes("ios-app", [...appleNonAppDirs, ...appleMacOnlyDirs]), ignore: docs },
+  }
+}
+
+export function laneFiles(rules, files) {
+  return files.filter((file) => rules.include.some((prefix) => file === prefix || (prefix.endsWith("/") && file.startsWith(prefix)))
+    && !rules.exclude.some((prefix) => file.startsWith(prefix))
+    && !rules.ignore(file))
+}
+
+/** `entries` are `git ls-tree -r` lines ("mode type sha\tpath"); returns a stable digest of the lane's inputs. */
+export function appleLaneHashes(entries, readManifest) {
+  const byPath = new Map(entries.map((line) => [line.slice(line.indexOf("\t") + 1), line]))
+  const files = [...byPath.keys()].sort()
+  return Object.fromEntries(Object.entries(appleLaneInputs(readManifest)).map(([lane, rules]) => [lane, digestTreeLines(laneFiles(rules, files).map((file) => byPath.get(file)))]))
+}
+
+/** Digest of `git ls-tree -r` lines, in the given (sorted path) order. Shared with `bun run check`. */
+export function digestTreeLines(lines) {
+  const hash = createHash("sha256")
+  for (const line of lines) hash.update(`${line}\n`)
+  return hash.digest("hex").slice(0, 32)
+}
+
+// App lanes build Debug only on pull requests; main and manual runs also build the
+// shipping Release configuration. Package and contract lanes are the same everywhere.
+export const appleAppLanes = ["macos-app", "ios-app"]
+export function appleBuildMode(eventName, lane) {
+  return appleAppLanes.includes(lane) && eventName === "pull_request" ? "debug" : "full"
+}
+
+// Agent branches validate locally with `bun run check` and land on main, where Apple
+// Validation runs before any Tip. Their PRs run Apple lanes only with this label.
+export const appleAgentBranchPrefixes = ["claude/", "codex/"]
+export const appleOptInLabel = "apple-ci"
+export function isUnlabelledAgentPullRequest({ headRef = "", labels = [] } = {}) {
+  return appleAgentBranchPrefixes.some((prefix) => headRef.startsWith(prefix)) && !labels.includes(appleOptInLabel)
+}
+
+/**
+ * Lanes still to run. A lane is skipped when a previous run already validated the
+ * same inputs: on main that needs a full marker, on a pull request either kind.
+ * Manual runs always qualify every lane.
+ */
+export function selectAppleLanes(eventName, markers, pullRequest = {}) {
+  if (eventName === "workflow_dispatch") return validationJobs.apple
+  if (eventName === "pull_request" && isUnlabelledAgentPullRequest(pullRequest)) return []
+  return validationJobs.apple.filter((lane) => {
+    const marker = markers?.[lane] ?? ""
+    if (!marker) return true
+    return appleBuildMode(eventName, lane) === "full" ? !marker.endsWith("-full") : false
+  })
 }
 
 export function checkResults(kind, needs, selected = validationJobs[kind]) {
@@ -33,27 +130,69 @@ export function checkResults(kind, needs, selected = validationJobs[kind]) {
   }
 }
 
+const outputName = (lane) => lane.replaceAll("-", "_")
+
+function writeOutputs(lines) {
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join("\n")}\n`)
+  else console.log(lines.join("\n"))
+}
+
+function summarize(text) {
+  console.log(text)
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`)
+}
+
+function readRepoManifest(name) {
+  const file = path.join("apple", name, "Package.swift")
+  return existsSync(file) ? readFileSync(file, "utf8") : undefined
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  if (process.argv[2] === "select-apple") {
-    let paths
-    try {
-      const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"))
-      const { base, head } = event.pull_request ?? {}
-      if (/^[a-f0-9]{40}$/.test(base?.sha) && /^[a-f0-9]{40}$/.test(head?.sha)) {
-        paths = execFileSync("git", ["diff", "--name-only", "-z", "--no-renames", `${base.sha}...${head.sha}`], { encoding: "utf8" }).split("\0").filter(Boolean)
-      }
-    } catch {
-      console.log("Diff unavailable; selecting all Apple jobs")
+  const command = process.argv[2]
+  if (command === "apple-keys") {
+    // Marker cache keys per lane: apple-lane-<lane>-<inputs>-<mode>. The restore
+    // prefix lets a pull request accept a marker of either mode.
+    const eventName = process.env.GITHUB_EVENT_NAME ?? "push"
+    const entries = execFileSync("git", ["ls-tree", "-r", "--full-tree", "HEAD"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }).split("\n").filter(Boolean)
+    const hashes = appleLaneHashes(entries, readRepoManifest)
+    const lines = []
+    for (const lane of validationJobs.apple) {
+      const prefix = `apple-lane-${lane}-${hashes[lane]}-`
+      lines.push(`prefix_${outputName(lane)}=${prefix}`, `key_${outputName(lane)}=${prefix}${appleBuildMode(eventName, lane)}`)
     }
-    const selected = selectAppleJobs(process.env.GITHUB_EVENT_NAME, paths)
-    appendFileSync(process.env.GITHUB_OUTPUT, `selected=${JSON.stringify(selected)}\nrun=${selected.length > 0}\n`)
-    const summary = `Apple validation: ${selected.length ? "all five lanes selected" : "known unrelated PR paths; five lanes skipped"}. Changed paths: ${paths?.length ?? "unavailable"}.\n`
-    console.log(summary)
-    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary)
+    writeOutputs(lines)
+  } else if (command === "select-apple") {
+    const eventName = process.env.GITHUB_EVENT_NAME ?? "push"
+    const markers = Object.fromEntries(validationJobs.apple.map((lane) => [lane, process.env[`MARKER_${outputName(lane).toUpperCase()}`] ?? ""]))
+    let pullRequest = {}
+    try {
+      const pr = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH ?? "", "utf8")).pull_request
+      if (pr) pullRequest = { headRef: pr.head?.ref ?? "", labels: (pr.labels ?? []).map((label) => label.name) }
+    } catch {}
+    const selected = selectAppleLanes(eventName, markers, pullRequest)
+    writeOutputs([`selected=${JSON.stringify(selected)}`, `run=${selected.length > 0}`])
+    if (eventName === "pull_request" && isUnlabelledAgentPullRequest(pullRequest)) {
+      summarize(`Apple validation skipped for agent branch ${pullRequest.headRef}: it validates with \`bun run check\` and on main after landing. Add the \`${appleOptInLabel}\` label to run it here.\n`)
+      process.exit(0)
+    }
+    const rows = validationJobs.apple.map((lane) => `| ${lane} | ${selected.includes(lane) ? `runs (${appleBuildMode(eventName, lane)})` : "already validated"} | ${markers[lane] || "—"} |`)
+    summarize([`Apple validation (${eventName}): ${selected.length} of ${validationJobs.apple.length} lanes run.`, "", "| Lane | Plan | Reused marker |", "|---|---|---|", ...rows, ""].join("\n"))
+  } else if (command === "apple-lane-files") {
+    // Local debugging: which tracked files feed a lane.
+    const lane = process.argv[3]
+    const rules = appleLaneInputs(readRepoManifest)[lane]
+    if (!rules) throw new Error(`unknown lane ${lane}`)
+    const files = execFileSync("git", ["ls-files"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }).split("\n").filter(Boolean)
+    console.log(laneFiles(rules, files).join("\n"))
   } else {
-    const kind = process.argv[2]
+    const kind = command
     const selected = process.env.SELECTED_JOBS === undefined ? validationJobs[kind] : JSON.parse(process.env.SELECTED_JOBS)
     checkResults(kind, JSON.parse(process.env.RESULTS_JSON ?? "{}"), selected)
     console.log(`${kind}: every selected validation job passed`)
   }
+}
+
+/** Apple directories that hold a SwiftPM package (used by tests to keep the lane map complete). */
+export function applePackageDirs(root = "apple") {
+  return readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory() && existsSync(path.join(root, entry.name, "Package.swift"))).map((entry) => entry.name).sort()
 }

@@ -2,7 +2,6 @@ import AppKit
 import InlineKit
 import InlineProtocol
 import Logger
-import MultipartFormDataKit
 import RealtimeV2
 import SwiftUI
 import UniformTypeIdentifiers
