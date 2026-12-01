@@ -529,8 +529,12 @@ class MessageTableCell: NSView {
     let currentMsgId = currentContent?.message.message.messageId
     let holdDuration: TimeInterval = flashesRow ? 1.2 : 0.4
     // An album item a reply leads to is marked on its own tile, as Telegram does.
-    if let messageId, let messageView = messageView as? MessageViewAppKit {
-      messageView.highlightAlbumItem(messageId: messageId, fadeIn: 0.2, hold: holdDuration + 0.2, fadeOut: 0.35)
+    if let messageId {
+      if let messageView = messageView as? MessageViewAppKit {
+        messageView.highlightAlbumItem(messageId: messageId, fadeIn: 0.2, hold: holdDuration + 0.2, fadeOut: 0.35)
+      } else if let messageView = messageView as? MinimalMessageViewAppKit {
+        messageView.highlightAlbumItem(messageId: messageId, fadeIn: 0.2, hold: holdDuration + 0.2, fadeOut: 0.35)
+      }
     }
     // A newer flash on this row (stepping through matches quickly) owns the fade-out.
     highlightGeneration &+= 1

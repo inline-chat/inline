@@ -459,6 +459,38 @@ class MinimalMessageViewAppKit: NSView {
     return albumFilesView.row(at: point)
   }
 
+  /// The album item (an island or a file row) at `point` in this view, for replies aimed at one
+  /// photo, video or file as Telegram does. Nil outside an album or between its items.
+  func albumItem(at point: NSPoint) -> FullMessage? {
+    guard let album = props.album else { return nil }
+    if let albumGridView, albumGridView.superview != nil,
+       let item = albumGridView.item(at: albumGridView.convert(point, from: self))
+    {
+      return item
+    }
+    if let albumFilesView, albumFilesView.superview != nil,
+       let row = albumFilesView.row(at: albumFilesView.convert(point, from: self)),
+       let messageId = row.fullMessage?.message.messageId
+    {
+      return album.item(messageId: messageId)
+    }
+    return nil
+  }
+
+  /// The album item under the mouse, for the menu's reply.
+  private var albumItemUnderMouse: FullMessage? {
+    guard props.album != nil, let window else { return nil }
+    return albumItem(at: convert(window.mouseLocationOutsideOfEventStream, from: nil))
+  }
+
+  /// Flashes the island of the album item `messageId`, for a reply or link that leads to it. False
+  /// when the message is not one of this album's photos or videos.
+  @discardableResult
+  func highlightAlbumItem(messageId: Int64, fadeIn: TimeInterval, hold: TimeInterval, fadeOut: TimeInterval) -> Bool {
+    guard props.album != nil, let albumGridView, albumGridView.superview != nil else { return false }
+    return albumGridView.highlightItem(messageId: messageId, fadeIn: fadeIn, hold: hold, fadeOut: fadeOut)
+  }
+
   /// Set once `videoView` is built. Reads that must not build the video view use this.
   private var videoViewIfLoaded: NewVideoView?
 
@@ -2145,7 +2177,7 @@ class MinimalMessageViewAppKit: NSView {
     case .none:
       return
     case .reply:
-      reply()
+      reply(to: albumItem(at: location))
     case .reactionsMenu:
       resetGestureStateForReactionOverlay(source: source)
       showReactionOverlay()
@@ -3136,15 +3168,21 @@ class MinimalMessageViewAppKit: NSView {
     return message.peerId
   }
 
-  @objc private func reply() {
+  /// Replies to this message, or on an album to `item` (the photo, video or file the menu or
+  /// gesture was aimed at), else to the album's caption item.
+  private func reply(to item: FullMessage? = nil) {
     guard !isAnchorMessage else { return }
-    let state = ChatsManager
-      .get(
-        for: fullMessage.peerId,
-        chatId: fullMessage.chatId
-      )
+    let target = item ?? fullMessage
+    guard target.canReply else { return }
+    ChatsManager
+      .get(for: target.peerId, chatId: target.chatId)
+      .setReplyingToMsgId(target.message.messageId)
+  }
 
-    state.setReplyingToMsgId(fullMessage.message.messageId)
+  /// The menu's Reply: its item carries the album item the menu opened on.
+  @objc private func replyFromMenu(_ sender: NSMenuItem) {
+    let messageId = sender.representedObject as? Int64
+    reply(to: messageId.flatMap { props.album?.item(messageId: $0) })
   }
 
   /// Selected text in this message, captured when the menu opens. A selection that spans
@@ -4664,7 +4702,9 @@ extension MinimalMessageViewAppKit: NSMenuDelegate {
     // Answer: reply, quote, thread, forward.
     var answerItems: [NSMenuItem] = []
     if regularMessage, !isAnchorMessage {
-      let replyItem = NSMenuItem(title: "Reply", action: #selector(reply), keyEquivalent: "r")
+      let replyItem = NSMenuItem(title: "Reply", action: #selector(replyFromMenu(_:)), keyEquivalent: "r")
+      // On an album, the reply goes to the photo, video or file the menu opened on.
+      replyItem.representedObject = albumItemUnderMouse?.message.messageId
       replyItem.image = NSImage(systemSymbolName: "arrowshape.turn.up.left", accessibilityDescription: "Reply")
       answerItems.append(replyItem)
 
