@@ -536,10 +536,16 @@ describe("emoji in the pane", () => {
     }),
     pickers: async () => ({}) as EmojiChunk,
   })
-  const settle = async (s: { h: TestHarness }) => {
-    for (let i = 0; i < 30; i++) {
+  /**
+   * Flush the core and let dynamic imports land. With `ready`, keep going until it holds (up to
+   * 5 s): the emoji data and chunks load through dynamic imports, which a cold CI runner can take
+   * longer than a fixed number of turns to resolve.
+   */
+  const settle = async (s: { h: TestHarness }, ready?: () => boolean) => {
+    const deadline = Date.now() + 5_000
+    for (let i = 0; i < 30 || (ready !== undefined && !ready() && Date.now() < deadline); i++) {
       await flushAll(s.h)
-      await new Promise((resolve) => setTimeout(resolve, 0))
+      await new Promise((resolve) => setTimeout(resolve, i < 30 ? 0 : 10))
     }
   }
 
@@ -571,11 +577,11 @@ describe("emoji in the pane", () => {
 
     composer.model.composer.insertText(":thumbsup")
     expect(titles.get()).toEqual([])
-    await settle(s)
+    await settle(s, () => titles.get().length > 0)
     expect(titles.get()[0]).toBe(":thumbsup:")
 
     composer.model.composer.insertText(" @")
-    await settle(s)
+    await settle(s, () => titles.get().includes("Alan Turing"))
     expect(titles.get()).toEqual(expect.arrayContaining(["Ada Lovelace", "Alan Turing"]))
 
     composer.dispose()
@@ -585,7 +591,7 @@ describe("emoji in the pane", () => {
     const fresh = new ShellModel({ runtime: { storage: memoryStorage(), attachShell: () => () => {} }, session: s.session, emoji: emojiModules() })
     const target = { chatId: thread.id, rowId: `${thread.id}:1`, messageId: toMessageId("1"), row: { text: "hi" } } as never
     fresh.messageActions.openPicker(target)
-    await settle(s)
+    await settle(s, () => fresh.emoji?.services.peek() !== undefined)
     expect(fresh.emoji?.services.peek()).toBeDefined()
     expect(fresh.emoji?.pickers.peek()).toBeDefined()
     fresh.dispose()
@@ -597,7 +603,7 @@ describe("emoji in the pane", () => {
     const shell = new ShellModel({ runtime: { storage: memoryStorage(), attachShell: () => () => {} }, session: s.session, emoji: emojiModules() })
     expect(shell.emojiEngine.peek()).toBeUndefined()
     await shell.emoji?.warmData()
-    await settle(s)
+    await settle(s, () => shell.emojiEngine.peek() !== undefined)
     expect(shell.emojiEngine.peek()?.lookup("👍")?.label).toBe("thumbs up")
     shell.dispose()
   })
@@ -636,7 +642,7 @@ describe("emoji in the pane", () => {
     })
     expect(slot.picker.peek()).toBeUndefined()
     slot.request()
-    await settle(s)
+    await settle(s, () => slot.picker.peek() !== undefined)
     expect(slot.picker.peek()).toBeInstanceOf(FakeComposerPicker)
     expect(opened).toEqual(["open"])
     onInsert?.("🎉")
