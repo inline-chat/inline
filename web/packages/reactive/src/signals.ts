@@ -48,6 +48,16 @@ export type SignalOptions<T> = {
 
 export type ErrorHandler = (error: unknown) => void
 
+/**
+ * A misuse of the graph that would otherwise go unnoticed: a computed that
+ * writes a signal, a computed that reads itself, an effect that writes a
+ * signal it already read in the same run (it would not re-run and would show
+ * a stale value).
+ */
+export class ReactiveRuleError extends Error {
+  override readonly name = "ReactiveRuleError"
+}
+
 const defaultErrorHandler: ErrorHandler = (error) => {
   const report = (globalThis as { reportError?: (error: unknown) => void }).reportError
   if (typeof report === "function") {
@@ -72,6 +82,9 @@ export const setErrorHandler = (handler: ErrorHandler | undefined): ErrorHandler
   errorHandler = handler ?? defaultErrorHandler
   return previous
 }
+
+/** How many computed getters are running (a write inside one is an error). */
+let computing = 0
 
 const reportEffectError = (error: unknown) => {
   try {
@@ -117,6 +130,7 @@ export const signal = <T>(initial: T, options?: SignalOptions<T>): Signal<T> => 
   const equals = options?.equals ?? Object.is
   const peek = () => untracked(read)
   const set = (value: T) => {
+    if (computing > 0) throw writeInComputed()
     if (equals(peek(), value)) return
     write(value)
   }
@@ -128,6 +142,9 @@ export const signal = <T>(initial: T, options?: SignalOptions<T>): Signal<T> => 
   }
 }
 
+const writeInComputed = () =>
+  new ReactiveRuleError("A computed wrote a signal. Computeds must be pure: derive the value instead, or write from an effect or an event handler.")
+
 /** Holds a thrown error as a computed's value, so every read rethrows it. */
 class Thrown {
   constructor(readonly error: unknown) {}
@@ -138,17 +155,25 @@ class Thrown {
  * read. With `equals`, a recomputation that is equal to the previous value
  * keeps the previous value (and its identity) and notifies nobody.
  *
- * If `fn` throws, every read rethrows that error until a source changes.
+ * If `fn` throws, every read rethrows that error until a source changes. A
+ * computed that reads itself (directly or through others) throws a
+ * `ReactiveRuleError`, and so does one that writes a signal.
  */
 export const computed = <T>(fn: () => T, options?: SignalOptions<T>): ReadSignal<T> => {
   const equals = options?.equals
   let hasValue = false
+  let running = false
   const inner = alienComputed<T | Thrown>((previous) => {
     let next: T | Thrown
+    running = true
+    computing++
     try {
       next = fn()
     } catch (error) {
       return new Thrown(error)
+    } finally {
+      running = false
+      computing--
     }
     if (equals && hasValue && !(previous instanceof Thrown) && equals(previous as T, next)) {
       return previous as T
@@ -160,26 +185,52 @@ export const computed = <T>(fn: () => T, options?: SignalOptions<T>): ReadSignal
     if (value instanceof Thrown) throw value.error
     return value
   }
+  // The library hands a re-entrant read the unfinished value: refuse it instead.
+  const cycle = () => new ReactiveRuleError("A computed read itself: its value depends on its own value.")
   return {
-    get: () => unwrap(inner()),
-    peek: () => unwrap(untracked(inner)),
+    get: () => {
+      if (running) throw cycle()
+      return unwrap(inner())
+    },
+    peek: () => {
+      if (running) throw cycle()
+      return unwrap(untracked(inner))
+    },
   }
 }
+
+/** alien-signals' "pending" flag: a source of the node changed after the node read it. */
+const PENDING = 32
 
 /**
  * Run `fn` now and again whenever a signal it read changes. `fn` may return
  * a cleanup, which runs before the next run and on dispose. An error thrown
  * by `fn` or its cleanup goes to the error handler; the effect stays alive
  * with the dependencies it read before throwing.
+ *
+ * An effect that writes a signal it already read in the same run does not
+ * re-run for that write (it would loop); it reports a `ReactiveRuleError`
+ * so the stale read is not silent. Read with `peek` what you write, or
+ * derive the value with `computed`.
  */
 export const effect = (fn: () => void | Dispose): Dispose =>
   alienEffect(() => {
+    // The effect's own node is the active subscriber while its function runs.
+    const node = getActiveSub()
+    // An effect created inside a computed's getter runs outside it.
+    const outer = computing
+    computing = 0
     let cleanup: void | Dispose
     try {
       cleanup = fn()
     } catch (error) {
       reportEffectError(error)
       return
+    } finally {
+      computing = outer
+    }
+    if (node !== undefined && (node.flags & PENDING) !== 0) {
+      reportEffectError(new ReactiveRuleError("An effect wrote a signal it read in the same run, so it will not re-run for that change. Read it with peek(), or derive the value with computed()."))
     }
     if (typeof cleanup !== "function") return
     const run = cleanup
@@ -210,9 +261,11 @@ export const scoped = <T>(fn: () => T): [value: T, dispose: Dispose] => {
 
 /**
  * Run `fn` when the current scope or effect is disposed (or, inside an
- * effect, before it re-runs). Outside any owner it never runs.
+ * effect, before it re-runs). Outside any owner it never runs and nothing is
+ * kept.
  */
 export const onDispose = (fn: () => void): void => {
+  if (getActiveSub() === undefined) return
   effect(() => fn)
 }
 

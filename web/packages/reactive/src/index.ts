@@ -1,5 +1,6 @@
 export {
   batch,
+  ReactiveRuleError,
   computed,
   effect,
   isTracking,

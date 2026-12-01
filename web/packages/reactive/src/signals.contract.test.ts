@@ -10,6 +10,7 @@ import {
   effect,
   observedSignal,
   onDispose,
+  ReactiveRuleError,
   scope,
   scoped,
   setErrorHandler,
@@ -483,5 +484,117 @@ describe("observed signals", () => {
     const derived = computed(() => cell.get())
     derived.peek()
     expect(cell.observed()).toBe(true)
+  })
+})
+
+describe("ownership", () => {
+  it("keeps an effect created under untracked inside an effect alive across the parent's re-runs", () => {
+    const parent = signal(0)
+    const child = signal(0)
+    const seen: number[] = []
+    let disposeRoot: (() => void) | undefined
+    effect(() => {
+      parent.get()
+      disposeRoot ??= untracked(() => effect(() => void seen.push(child.get())))
+    })
+    parent.set(1)
+    child.set(1)
+    expect(seen).toEqual([0, 1])
+    disposeRoot?.()
+    child.set(2)
+    expect(seen).toEqual([0, 1])
+  })
+
+  it("does not run an effect that an earlier effect of the same flush disposed", () => {
+    const a = signal(0)
+    const log: string[] = []
+    let disposeSecond = () => {}
+    effect(() => {
+      if (a.get() === 1) disposeSecond()
+    })
+    disposeSecond = effect(() => void log.push(`second ${a.get()}`))
+    a.set(1)
+    expect(log).toEqual(["second 0"])
+  })
+
+  it("propagates a write made by a cleanup", () => {
+    const a = signal(0)
+    const b = signal(0)
+    const seen: number[] = []
+    effect(() => {
+      const value = a.get()
+      return () => b.set(value + 10)
+    })
+    effect(() => void seen.push(b.get()))
+    a.set(1)
+    expect(seen).toEqual([0, 10])
+  })
+
+  it("ignores onDispose outside any owner", () => {
+    let ran = false
+    expect(() => onDispose(() => (ran = true))).not.toThrow()
+    expect(ran).toBe(false)
+  })
+})
+
+describe("rules", () => {
+  it("rejects a write inside a computed: the read throws and the target is untouched", () => {
+    const source = signal(1)
+    const target = signal(0)
+    const impure = computed(() => {
+      target.set(source.get())
+      return source.get()
+    })
+    expect(() => impure.get()).toThrow(ReactiveRuleError)
+    expect(target.peek()).toBe(0)
+  })
+
+  it("lets an effect created inside a computed write", () => {
+    const target = signal(0)
+    const owner = computed(() => {
+      untracked(() => effect(() => target.set(5)))()
+      return 1
+    })
+    expect(owner.get()).toBe(1)
+    expect(target.peek()).toBe(5)
+  })
+
+  it("reports a computed that reads itself instead of returning a half-built value", () => {
+    const holder: { self?: { get(): number } } = {}
+    const loop = computed((): number => (holder.self?.get() ?? 0) + 1)
+    holder.self = loop
+    expect(() => loop.get()).toThrow(ReactiveRuleError)
+  })
+
+  it("reports a cycle through another computed", () => {
+    const holder: { b?: { get(): number } } = {}
+    const a = computed((): number => (holder.b?.get() ?? 0) + 1)
+    const b = computed((): number => a.get() + 1)
+    holder.b = b
+    expect(() => b.get()).toThrow(ReactiveRuleError)
+  })
+
+  it("reports an effect that writes a signal it already read in the same run", () => {
+    const count = signal(0)
+    effect(() => {
+      if (count.get() < 3) count.set(count.peek() + 1)
+    })
+    expect(reported).toHaveLength(1)
+    expect(reported[0]).toBeInstanceOf(ReactiveRuleError)
+  })
+
+  it("allows an effect to write what it reads with peek, or before reading it", () => {
+    const source = signal(1)
+    const total = signal(0)
+    const echo = signal(0)
+    effect(() => {
+      total.set(total.peek() + source.get())
+      echo.set(source.get())
+      echo.get()
+    })
+    source.set(2)
+    expect(total.peek()).toBe(3)
+    expect(echo.peek()).toBe(2)
+    expect(reported).toEqual([])
   })
 })
