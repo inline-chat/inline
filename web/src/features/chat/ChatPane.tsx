@@ -49,7 +49,7 @@ import { ChatContent } from "./chat-content"
 import { ChatFind } from "./chat-find"
 import { ChatMentions } from "./chat-mentions"
 import { ChatCommands } from "./chat-commands"
-import { ThreadLinks } from "./thread-links"
+import { LazyThreadLinks } from "./thread-links-lazy"
 import { ChatTranslation } from "./chat-translation"
 import { pageLanguageCheck, targetLanguage } from "./translation-language"
 import { MessageSelection } from "./message-selection"
@@ -203,7 +203,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
   )
   const attachments = useModel(() => shell.attachments?.forChat(chat.chatId), [chat])
   const commands = useModel(() => new ChatCommands(session, chat.chatId), [chat])
-  const threadLinks = useModel(() => new ThreadLinks({ client: session.client, chatId: chat.chatId }), [chat])
+  const threadLinks = useModel(() => new LazyThreadLinks({ client: session.client, chatId: chat.chatId }), [chat])
   const translation = useModel(
     () =>
       new ChatTranslation({
