@@ -18,7 +18,9 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 futures-util.workspace = true
 getrandom = "0.3.4"
+inline-core = { version = "0.7.26", path = "../core" }
 inline-sdk = { version = "0.7.26", path = "../sdk" }
+inline-session = { version = "0.7.26", path = "../session", features = ["os-rng"] }
 log.workspace = true
 prost.workspace = true
 rusqlite.workspace = true
@@ -28,5 +30,6 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+inline-core = { path = "../core", features = ["testing"] }
 prost.workspace = true
 tokio-tungstenite.workspace = true

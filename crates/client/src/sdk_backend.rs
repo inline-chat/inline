@@ -894,11 +894,13 @@ impl SdkBackend {
         }
     }
 
-    async fn capture_state_preceding_updates(&self) -> BackendResult<()> {
+    /// Drains the updates the server pushed before its `getUpdatesState`
+    /// answer: the round's hints. Other queued events stay queued.
+    async fn capture_state_preceding_updates(&self) -> BackendResult<Vec<proto::Update>> {
         let (updates, retained_events) = {
             let mut receiver = self.realtime_events.lock().await;
             let Some(receiver) = receiver.as_mut() else {
-                return Ok(());
+                return Ok(Vec::new());
             };
             // Bound this drain to the events that were already queued when the
             // state RPC returned. Events published while draining belong to
@@ -915,8 +917,15 @@ impl SdkBackend {
             }
             (updates, retained_events)
         };
-        self.sync.queue_state_preceding_updates(updates).await;
-        self.retain_realtime_events(retained_events).await
+        // An overflow already forced a reconnect; the drained updates still
+        // belong to this discovery round.
+        if let Err(error) = self.retain_realtime_events(retained_events).await {
+            log::warn!(
+                "realtime events overflowed during discovery: {}",
+                error.message
+            );
+        }
+        Ok(updates)
     }
 
     async fn retain_realtime_events(&self, incoming: VecDeque<RealtimeEvent>) -> BackendResult<()> {
@@ -1066,12 +1075,22 @@ impl SdkBackend {
                 .await
                 .map_err(store_error_to_backend)?,
         );
-        if suppress_history && skip_history && self.sync.seed_current(&self.source_scope()).await? {
-            self.acknowledge_initial_deliveries(Vec::new()).await?;
-            self.sync_required.store(false, Ordering::Release);
-            return Ok(());
+        let deliveries = if suppress_history && skip_history {
+            // Starts at the server's position; with none, it catches up.
+            self.sync.seed_current(&self.source_scope()).await?
+        } else {
+            self.sync.discover(&self.source_scope()).await?
+        };
+        if suppress_history && self.sync.is_catching_up() {
+            // History is only suppressed while this first run lasts: if it
+            // could not finish, fail the connect so a retry suppresses again
+            // instead of delivering old history as new events later.
+            self.sync.clear_account_state().await;
+            return Err(BackendError::new(
+                ClientErrorCategory::Network,
+                "initial sync did not finish",
+            ));
         }
-        let deliveries = self.sync.discover(&self.source_scope()).await?;
         if suppress_history {
             self.acknowledge_initial_deliveries(deliveries).await?;
         }
@@ -1257,11 +1276,34 @@ impl SdkBackend {
             }
         }
         loop {
+            let sync_deadline = self.sync.deadline();
             let realtime_event = tokio::select! {
+                // A run elsewhere (connect) moved the deadline.
+                _ = self.sync.deadline_changed() => continue,
                 _ = self.client_event_notify.notified() => {
                     let pending = self.claim_pending_client_events().await?;
                     if !pending.is_empty() {
                         return Ok(pending);
+                    }
+                    continue;
+                }
+                // Sync waits for a gap's grace period or a retry.
+                _ = async {
+                    match sync_deadline {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let deliveries = match self.sync.on_timeout(&self.source_scope()).await {
+                        Ok(deliveries) => deliveries,
+                        Err(error) => {
+                            self.sync_required.store(true, Ordering::Release);
+                            return Err(error);
+                        }
+                    };
+                    self.mark_deliveries_in_flight(&deliveries);
+                    if !deliveries.is_empty() {
+                        return Ok(deliveries);
                     }
                     continue;
                 }
@@ -3096,15 +3138,15 @@ impl SyncHost for SdkBackend {
     fn get_updates_state(
         &self,
         date: Option<i64>,
-    ) -> BoxFuture<'static, BackendResult<proto::GetUpdatesStateResult>> {
+    ) -> BoxFuture<'static, BackendResult<(proto::GetUpdatesStateResult, Vec<proto::Update>)>> {
         let backend = self.clone();
         Box::pin(async move {
             let session = backend.require_session().await?;
             let state = backend
                 .call_realtime(&session, proto::GetUpdatesStateInput { date })
                 .await?;
-            backend.capture_state_preceding_updates().await?;
-            Ok(state)
+            let preceding = backend.capture_state_preceding_updates().await?;
+            Ok((state, preceding))
         })
     }
 
