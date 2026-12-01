@@ -106,6 +106,44 @@ final class MessageAlbumView: UIView, UIScrollViewDelegate {
     tiles.values.first { $0.message.message.messageId == messageId }?.view
   }
 
+  /// The flash over one tile (`highlightItem`).
+  private weak var highlightVeil: UIView?
+
+  /// Flashes a white veil over the tile showing `messageId`, as Telegram marks the item of an
+  /// album that a reply or link leads to. False when no tile shows it.
+  @discardableResult
+  func highlightItem(messageId: Int64, fadeIn: TimeInterval, hold: TimeInterval, fadeOut: TimeInterval) -> Bool {
+    clearItemHighlight()
+    guard let tile = tileView(messageId: messageId) else { return false }
+    // Inside the tile, so its own corner mask clips the veil.
+    let veil = UIView(frame: tile.bounds)
+    veil.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    veil.isUserInteractionEnabled = false
+    veil.backgroundColor = UIColor.white.withAlphaComponent(0.5)
+    veil.layer.opacity = 0
+    tile.addSubview(veil)
+    highlightVeil = veil
+    let duration = fadeIn + hold + fadeOut
+    guard duration > 0 else {
+      veil.removeFromSuperview()
+      return true
+    }
+    CATransaction.begin()
+    CATransaction.setCompletionBlock { [weak veil] in veil?.removeFromSuperview() }
+    let pulse = CAKeyframeAnimation(keyPath: "opacity")
+    pulse.values = [fadeIn > 0 ? 0 : 1, 1, 1, 0]
+    pulse.keyTimes = [0, fadeIn / duration, (fadeIn + hold) / duration, 1].map { NSNumber(value: $0) }
+    pulse.duration = duration
+    veil.layer.add(pulse, forKey: "albumItemHighlight")
+    CATransaction.commit()
+    return true
+  }
+
+  func clearItemHighlight() {
+    highlightVeil?.removeFromSuperview()
+    highlightVeil = nil
+  }
+
   func configure(album: MessageAlbum, mosaic: AlbumMosaic, isRightToLeft: Bool) {
     let host = tileHost(for: mosaic)
     let items = album.mediaItems

@@ -501,13 +501,18 @@ final class TimelineRowView: UIView {
   /// The highlight of the message a jump landed on, on its bubble (and media) as the collection view's
   /// cell draws it: an outgoing bubble lightens, an incoming one takes the primary colour. A row shown
   /// again while the highlight runs gets what is left of it, without the fade in.
-  func highlightBubble(outgoing: Bool, theme: IOSThemeSnapshot, hold: TimeInterval, fadeIn: Bool) {
+  /// `messageId` is the message the jump was for: on an album, its own tile flashes as well, as
+  /// Telegram marks the photo a reply leads to.
+  func highlightBubble(outgoing: Bool, theme: IOSThemeSnapshot, hold: TimeInterval, fadeIn: Bool, messageId: Int64? = nil) {
     let color = outgoing
       ? theme.outgoingBubble.uiColor.lighten(by: 0.3)
       : theme.primary.uiColor.withAlphaComponent(0.4)
     let fade = fadeIn ? Self.focusHighlightFadeIn : 0
     if let messageView = shownMessageView {
       messageView.bubbleView.highlight(color: color, fadeIn: fade, hold: hold)
+      if let messageId {
+        messageView.albumView?.highlightItem(messageId: messageId, fadeIn: fade, hold: hold, fadeOut: 0.5)
+      }
     } else if let legacyView {
       legacyView.bubbleView.highlight(color: color, fadeIn: fade, hold: hold)
       legacyView.highlightMediaOverlay()
@@ -517,6 +522,7 @@ final class TimelineRowView: UIView {
   /// A row reused for another message, or another row highlighted, must not carry this highlight.
   func clearHighlight() {
     messageView?.bubbleView.clearHighlight()
+    messageView?.albumView?.clearItemHighlight()
     legacyView?.bubbleView.clearHighlight()
     legacyView?.clearMediaHighlight()
   }

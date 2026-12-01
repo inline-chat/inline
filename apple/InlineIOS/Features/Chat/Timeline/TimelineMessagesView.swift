@@ -749,9 +749,13 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
       }
       view.messageActions = messageActions(for: row)
       if let message = Self.actionMessage(of: row.content),
-         let remaining = row.content.messages.lazy.compactMap({ self.focusHighlightRemaining(for: $0.message.messageId) }).first
+         let (messageId, remaining) = row.content.messages.lazy.compactMap({ item in
+           self.focusHighlightRemaining(for: item.message.messageId).map { (item.message.messageId, $0) }
+         }).first
       {
-        view.highlightBubble(outgoing: message.message.out == true, theme: theme, hold: remaining, fadeIn: false)
+        view.highlightBubble(
+          outgoing: message.message.out == true, theme: theme, hold: remaining, fadeIn: false, messageId: messageId
+        )
       }
     }
     switch row.content {
@@ -1746,7 +1750,9 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
       guard let snapshot, let row = messageRow(focus.messageId, in: snapshot),
             let message = row.content.message,
             let view = list.view(for: row.id) as? TimelineRowView else { return }
-      view.highlightBubble(outgoing: message.message.out == true, theme: theme, hold: hold, fadeIn: true)
+      view.highlightBubble(
+        outgoing: message.message.out == true, theme: theme, hold: hold, fadeIn: true, messageId: focus.messageId
+      )
     }
   }
 
