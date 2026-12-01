@@ -1,0 +1,31 @@
+[package]
+name = "inline-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Sans-IO Inline Protocol session: handshake, encrypted records, acks, and request lifecycle."
+readme = "README.md"
+keywords = ["inline", "chat", "protocol", "sans-io"]
+categories = ["api-bindings", "network-programming"]
+documentation = "https://docs.rs/inline-session"
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+# OS-backed randomness for production hosts.
+os-rng = ["dep:getrandom"]
+# In-process fake server and deterministic driver for tests.
+testing = []
+
+[dependencies]
+flate2 = "1.0.30"
+getrandom = { version = "0.3.4", optional = true }
+inline-protocol = { version = "0.7.26", path = "../protocol" }
+
+[dev-dependencies]
+inline-session = { path = ".", features = ["testing"] }

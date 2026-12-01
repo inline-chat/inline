@@ -2186,6 +2186,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "inline-session"
+version = "0.7.26"
+dependencies = [
+ "flate2",
+ "getrandom 0.3.4",
+ "inline-protocol",
+ "inline-session",
+]
+
+[[package]]
 name = "inout"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

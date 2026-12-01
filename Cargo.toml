@@ -13,6 +13,7 @@ members = [
   "crates/protocol",
   "crates/relay",
   "crates/sdk",
+  "crates/session",
 ]
 exclude = ["vendor/agent-client-protocol"]
 resolver = "3"
