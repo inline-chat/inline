@@ -2281,7 +2281,7 @@ public extension AppDatabase {
     if PerfHarnessFixture.isRequested {
       do {
         let directory = FileManager.default.temporaryDirectory
-          .appendingPathComponent("inline-perf-harness", isDirectory: true)
+          .appendingPathComponent(PerfHarnessFixture.databaseDirectoryName, isDirectory: true)
         try? FileManager.default.removeItem(at: directory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let pool = try DatabasePool(
