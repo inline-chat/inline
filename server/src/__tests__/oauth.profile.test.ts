@@ -15,10 +15,12 @@ const app = useLiveHttpApp()
 
 describe("OAuth profile completion", () => {
   setupTestLifecycle()
-  async function fixture(clientName = "ChatGPT") {
+  // A finished account that is missing a username still completes it here;
+  // an account still in setup is sent to the apps instead.
+  async function fixture(clientName = "ChatGPT", pendingSetup = false) {
     const nowMs = Date.now()
     const user = await testUtils.createUser(`profile-${crypto.randomUUID()}@example.com`)
-    await db.update(users).set({ firstName: "Provider", pendingSetup: true }).where(eq(users.id, user.id))
+    await db.update(users).set({ firstName: "Provider", username: null, pendingSetup }).where(eq(users.id, user.id))
     const redirectUri = "https://chatgpt.com/connector_platform_oauth_redirect"
     const client = await OauthModel.createClient({ clientId: crypto.randomUUID(), redirectUris: [redirectUri], clientName, nowMs })
     const request = await OauthModel.createAuthRequest({ id: crypto.randomUUID(), clientId: client.clientId,
@@ -77,7 +79,6 @@ describe("OAuth profile completion", () => {
     }
     const [unchanged] = await db.select().from(users).where(eq(users.id, other.user.id))
     expect(unchanged?.username).toBeNull()
-    expect(unchanged?.pendingSetup).toBe(true)
   })
 
   it("rejects CSRF, invalid names and taken usernames without completing setup", async () => {
@@ -92,7 +93,7 @@ describe("OAuth profile completion", () => {
     expect(html).toContain("username is already taken")
     expect(html).toContain("&lt;script&gt;")
     expect(html).not.toContain("<script>name</script>")
-    expect((await db.select().from(users).where(eq(users.id, f.user.id)))[0]?.pendingSetup).toBe(true)
+    expect((await db.select().from(users).where(eq(users.id, f.user.id)))[0]?.username).toBeNull()
     expect(await db.select().from(oauthGrants)).toHaveLength(0)
   })
 
@@ -118,6 +119,29 @@ describe("OAuth profile completion", () => {
     expect((await f.profile()).status).toBe(401)
     await db.update(oauthAuthRequests).set({ expiresAt: new Date(0) }).where(eq(oauthAuthRequests.id, f.request.id))
     expect((await f.profile()).status).toBe(400)
-    expect((await db.select().from(users).where(eq(users.id, f.user.id)))[0]?.pendingSetup).toBe(true)
+    expect((await db.select().from(users).where(eq(users.id, f.user.id)))[0]?.username).toBeNull()
+  })
+
+  it("sends accounts still in setup to the apps without finishing signup or granting access", async () => {
+    const f = await fixture("ChatGPT", true)
+    const continued = await app.handle(new Request("http://localhost/oauth/authorize/continue", {
+      headers: { cookie: `${authRequestCookieName(oauthConfig())}=${f.request.id}` },
+    }))
+    expect(continued.status).toBe(200)
+    const page = await continued.text()
+    expect(page).toContain("Get Inline first")
+    expect(page).toContain("Download for macOS")
+    expect(page).not.toContain("Set up your profile")
+    for (const response of [await f.post({ allow_dms: "1" }), await f.profile()]) {
+      expect(response.status).toBe(200)
+      expect(await response.text()).toContain("Get Inline first")
+    }
+    const [user] = await db.select().from(users).where(eq(users.id, f.user.id))
+    expect(user?.pendingSetup).toBe(true)
+    expect(user?.username).toBeNull()
+    expect(await db.select().from(oauthGrants)).toHaveLength(0)
+    const denied = await f.post({ decision: "deny" })
+    expect(denied.status).toBe(302)
+    expect(new URL(denied.headers.get("location")!).searchParams.get("error")).toBe("access_denied")
   })
 })

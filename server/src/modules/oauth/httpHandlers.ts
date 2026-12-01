@@ -443,6 +443,34 @@ ${error ? `<div class="error" role="alert">${escapeHtml(error)}</div>` : ""}
 </form>`), { "cache-control": "no-store" })
 }
 
+/**
+ * Connected apps sign in to existing Inline accounts only. Accounts created
+ * from this flow (hundreds via ChatGPT, none converted) never used Inline, so
+ * an account still in setup is sent to the apps instead of finishing here.
+ * Nothing is granted; Cancel returns access_denied to the app.
+ */
+function oauthGetInlineFirstPage(authRequest: OauthAuthRequest, clientName: string): Response {
+  return html(200, renderPage("Get Inline first", `
+<p class="intro">Inline is a chat app for teams. <strong>${escapeHtml(clientName)}</strong> can connect to an Inline account you already use, so start by setting up Inline on your Mac or iPhone.</p>
+<div class="notice">Sign up in the app with the same email or phone, then come back and connect ${escapeHtml(clientName)}.</div>
+<nav class="methods" aria-label="Get Inline">
+  <a class="button" href="https://inline.chat/download/mac/beta" target="_blank" rel="noopener noreferrer">Download for macOS</a>
+  <a class="button" href="https://testflight.apple.com/join/FkC3f7fz" target="_blank" rel="noopener noreferrer">Get Inline for iOS</a>
+</nav>
+<form method="post" action="/oauth/authorize/consent">
+  <input type="hidden" name="csrf" value="${escapeHtml(authRequest.csrfToken)}" />
+  <button type="submit" name="decision" value="deny" class="secondary">Cancel</button>
+</form>
+<p class="muted">New to Inline? <a href="https://inline.chat" target="_blank" rel="noopener noreferrer">Learn more</a>.</p>`), { "cache-control": "no-store" })
+}
+
+async function oauthClientDisplayName(authRequest: OauthAuthRequest): Promise<string> {
+  const client = await OauthModel.getClient(authRequest.clientId)
+  return oauthClientTrust(authRequest.redirectUri).verified
+    ? client?.clientName?.trim() || "This app"
+    : "This app"
+}
+
 async function loadOAuthProfile(userId: number) {
   return (await db.select({
     firstName: users.firstName, lastName: users.lastName, username: users.username,
@@ -490,6 +518,7 @@ export async function completeAuthorizeSignIn(
 
   const profile = await loadOAuthProfile(userId)
   if (!profile) return html(401, renderPage("Sign-in expired", `<div class="error">Sign in again to continue.</div>`))
+  if (profile.pendingSetup === true) return oauthGetInlineFirstPage(authRequest, await oauthClientDisplayName(authRequest))
   if (needsOAuthProfile(profile)) return oauthProfilePage(authRequest, profile)
 
   let spaces: Array<{ id: number; name: string }> = []
@@ -1152,6 +1181,7 @@ export async function handleAuthorizeConsent(req: Request, body: unknown): Promi
 
   const profile = await loadOAuthProfile(authRequest.inlineUserId)
   if (!profile) return html(401, renderPage("Sign-in expired", `<div class="error">Sign in again to continue.</div>`))
+  if (profile.pendingSetup === true) return oauthGetInlineFirstPage(authRequest, await oauthClientDisplayName(authRequest))
   if (needsOAuthProfile(profile)) {
     if (readParam(body, "step") !== "profile") return oauthProfilePage(authRequest, profile)
     const values = { name: readParam(body, "name"), username: readParam(body, "username") }
