@@ -23,6 +23,7 @@ export {
   dayKeyOf,
   daySeparatorKey,
   messageItemKey,
+  albumItemKey,
   resolveUnreadLine,
   timelineItems,
   type DaySeparatorItem,

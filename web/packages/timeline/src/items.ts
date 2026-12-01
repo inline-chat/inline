@@ -55,6 +55,15 @@ export const UNREAD_LINE_KEY = "unread"
 
 /** Stable across the send acknowledgement: `MessageRowId` keeps its identity. */
 export const messageItemKey = (row: Pick<MessageRow, "id">): string => `m:${row.id}`
+
+/**
+ * An album item's key: its `groupedId`, so the item keeps its key (and its
+ * view, and the scroll anchor on it) while its members arrive one by one or
+ * older history fills in the members a window edge cut off. A second run of
+ * the same group (past ten items, or split by another message) takes its
+ * first row's key.
+ */
+export const albumItemKey = (groupedId: string): string => `g:${groupedId}`
 export const daySeparatorKey = (dayKey: string): string => `d:${dayKey}`
 
 export type UnreadInput = {
@@ -235,6 +244,7 @@ export const timelineItems = (
   if (previous) for (const item of previous) reuse.set(item.key, item)
 
   const items: TimelineItem[] = []
+  const albumKeys = new Set<string>()
   let lineShown = false
   let previousDay: string | undefined
 
@@ -276,7 +286,14 @@ export const timelineItems = (
     const last = rows[runEnd]!
     const firstInGroup = !before || !canGroup(before, row, timeZone, breaksGroup)
     const lastInGroup = !after || !canGroup(last, after, timeZone, breaksGroup)
-    const key = messageItemKey(row)
+    let key = messageItemKey(row)
+    if (row.groupedId !== undefined && isAlbumItem(row)) {
+      const groupKey = albumItemKey(row.groupedId)
+      if (!albumKeys.has(groupKey)) {
+        albumKeys.add(groupKey)
+        key = groupKey
+      }
+    }
     const old = reuse.get(key)
     items.push(
       old?.kind === "message" &&

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { messageId, userId } from "@inline/ids"
-import { dayKeyOf, resolveUnreadLine, timelineItems, UNREAD_LINE_KEY, type TimelineItem } from "./items"
+import { albumItemKey, dayKeyOf, messageItemKey, resolveUnreadLine, timelineItems, UNREAD_LINE_KEY, type TimelineItem } from "./items"
 import { ALICE, BOB, ME, NOON, mid, msg } from "./testing/fixtures"
 
 const shape = (items: readonly TimelineItem[]) =>
@@ -191,7 +191,7 @@ describe("albums (Mac MessageAlbums.runs)", () => {
     media: { kind: "photo" as const, photo: { id: `p${id}`, sizes: [] } as never },
   })
 
-  it("draws a run of one sender's photos with one groupedId as one item keyed by the oldest", () => {
+  it("draws a run of one sender's photos with one groupedId as one item", () => {
     const rows = [msg(1, { date: NOON }), photo(2, "g"), photo(3, "g"), photo(4, "g"), msg(5, { date: NOON + 10 })]
     const items = build(rows).items.filter((item) => item.kind === "message")
     expect(items.map((item) => item.row.messageId)).toEqual([mid(1), mid(2), mid(5)])
@@ -199,6 +199,20 @@ describe("albums (Mac MessageAlbums.runs)", () => {
     expect(album.kind === "message" && album.album?.map((row) => row.messageId)).toEqual([mid(2), mid(3), mid(4)])
     // The album sits in its sender's run like any message.
     expect(shape(build(rows).items)).toEqual(["[2026-11-17]", "1^", "2", "5$"])
+  })
+
+  it("keeps the album's key while members arrive and while older history fills it in", () => {
+    const keyOf = (rows: Parameters<typeof build>[0]) => build(rows).items.find((item) => item.kind === "message" && item.row.groupedId === "g")?.key
+    const all = [photo(2, "g"), photo(3, "g"), photo(4, "g")]
+    const key = keyOf(all)
+    expect(key).toBe(albumItemKey("g"))
+    // The first member alone, then the window cut below the first member.
+    expect(keyOf(all.slice(0, 1))).toBe(key)
+    expect(keyOf(all.slice(1))).toBe(key)
+    // A second run of the group takes its own row's key: keys stay unique.
+    const long = Array.from({ length: 12 }, (_, i) => photo(i + 1, "g"))
+    const keys = build(long).items.flatMap((item) => (item.kind === "message" ? [item.key] : []))
+    expect(keys).toEqual([albumItemKey("g"), messageItemKey(long[10]!)])
   })
 
   it("splits on another album, another sender, a lone item and past ten items", () => {
