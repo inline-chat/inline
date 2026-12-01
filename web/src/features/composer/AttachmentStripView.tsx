@@ -70,6 +70,9 @@ const statusText = (status: AttachmentStatus): string => {
 const AttachmentChip = memo(function AttachmentChip(props: { item: PendingAttachment; attachments: ComposerAttachments }) {
   const { item, attachments } = props
   const status = useSignal(item.status)
+  const posterUrl = useSignal(item.posterUrl)
+  // A picture of it: the image itself, or a video's poster frame once the probe made one.
+  const picture = item.kind === "image" ? item.thumbnailUrl : item.kind === "video" ? posterUrl : undefined
   const failed = status.phase === "failed"
   const busy = status.phase === "staging" || status.phase === "uploading"
   const detail = statusText(status)
@@ -78,10 +81,19 @@ const AttachmentChip = memo(function AttachmentChip(props: { item: PendingAttach
   return (
     <li
       title={failed ? `${fileName}: ${detail}` : fileName}
-      {...stylex.props(styles.chip, item.kind === "image" ? styles.imageChip : styles.fileChip, failed && styles.failedChip)}
+      {...stylex.props(styles.chip, picture !== undefined ? styles.imageChip : styles.fileChip, failed && styles.failedChip)}
     >
-      {item.kind === "image" && item.thumbnailUrl !== undefined ? (
-        <img src={item.thumbnailUrl} alt={fileName} draggable={false} decoding="async" {...stylex.props(styles.thumbnail)} />
+      {picture !== undefined ? (
+        <>
+          <img src={picture} alt={fileName} draggable={false} decoding="async" {...stylex.props(styles.thumbnail)} />
+          {item.kind === "video" ? (
+            <span aria-hidden="true" {...stylex.props(styles.playMark)}>
+              <svg width={10} height={10} viewBox="0 0 10 10" fill="currentColor" focusable="false">
+                <path d="M2.5 1.5v7l6-3.5z" />
+              </svg>
+            </span>
+          ) : null}
+        </>
       ) : (
         <>
           <span aria-hidden="true" {...stylex.props(styles.fileIcon)}>
@@ -95,7 +107,7 @@ const AttachmentChip = memo(function AttachmentChip(props: { item: PendingAttach
           </span>
         </>
       )}
-      {item.kind === "image" && busy && (
+      {picture !== undefined && busy && (
         <span role="progressbar" aria-label={`Uploading ${fileName}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={status.phase === "uploading" ? Math.round(status.fraction * 100) : 0} {...stylex.props(styles.ringLayer)}>
           <MiniRing fraction={status.phase === "uploading" ? status.fraction : 0} />
         </span>
@@ -106,7 +118,7 @@ const AttachmentChip = memo(function AttachmentChip(props: { item: PendingAttach
           aria-label={`Try ${fileName} again`}
           title={detail}
           onClick={() => attachments.retry(item.id)}
-          {...stylex.props(styles.retry, item.kind === "image" ? styles.retryOverImage : styles.retryInline)}
+          {...stylex.props(styles.retry, picture !== undefined ? styles.retryOverImage : styles.retryInline)}
         >
           <RetryIcon size={12} />
         </button>
@@ -194,6 +206,20 @@ const styles = stylex.create({
   },
   failedChip: { borderColor: color.red },
   thumbnail: { display: "block", inlineSize: "100%", blockSize: "100%", objectFit: "cover" },
+  // A video's mark over its poster, in a corner so the upload ring stays clear.
+  playMark: {
+    position: "absolute",
+    insetInlineStart: "4px",
+    insetBlockEnd: "4px",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    inlineSize: "16px",
+    blockSize: "16px",
+    borderRadius: "999px",
+    color: "#fff",
+    backgroundColor: "rgb(0 0 0 / 0.5)",
+  },
   fileIcon: {
     display: "inline-flex",
     alignItems: "center",

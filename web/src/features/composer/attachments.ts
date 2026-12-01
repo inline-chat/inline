@@ -98,6 +98,8 @@ export type PendingAttachment = {
   readonly kind: "image" | "video" | "file"
   /** A raster image's own bytes as an object URL; undefined for everything else. */
   readonly thumbnailUrl: string | undefined
+  /** A video's poster frame as an object URL, once the probe made one. */
+  readonly posterUrl: ReadSignal<string | undefined>
   readonly status: ReadSignal<AttachmentStatus>
 }
 
@@ -232,6 +234,7 @@ type Item = {
   /** Sent, its upload still running: it reports activity until the upload ends. */
   sending: boolean
   thumbnailRevoked: boolean
+  readonly poster: ReturnType<typeof signal<string | undefined>>
 }
 
 const sameStatus = (a: AttachmentStatus, b: AttachmentStatus) =>
@@ -388,6 +391,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     const mimeType = file.type || "application/octet-stream"
     const kind = kindOf(mimeType)
     const status = signal<AttachmentStatus>({ phase: "staging" }, { equals: sameStatus })
+    const poster = signal<string | undefined>(undefined)
     const view: PendingAttachment = {
       id,
       fileName,
@@ -396,6 +400,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
       sizeText: formatFileSize(file.size, options.locale),
       kind,
       thumbnailUrl: kind === "image" ? urls.create(file) : undefined,
+      posterUrl: poster,
       status,
     }
     const item: Item = {
@@ -413,6 +418,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
       posted: false,
       sending: false,
       thumbnailRevoked: false,
+      poster,
     }
     const handle = client.subscribe({ kind: "media", media: { kind: "attachment", attachmentId: id } })
     item.handle = handle
@@ -427,6 +433,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     const post = (hints: AttachmentProbe | undefined) => {
       if (item.released) return Promise.resolve(undefined)
       item.posted = true
+      if (kind === "video" && hints?.poster && !item.thumbnailRevoked) poster.set(urls.create(hints.poster))
       return Promise.resolve(client.intent({ kind: "attachFile", attachmentId: id, file, fileName, mimeType, ...attachHints(hints, probeKind) }))
     }
     // Documents go at once; photos and videos after a short, bounded probe.
@@ -452,15 +459,21 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
   }
 
   /** Stop following it here. With `discard`, the core forgets it too (after its `attachFile` settled). */
+  /** The strip's object URLs for an item (its image, a video's poster), once. */
+  const revokeThumbnails = (item: Item) => {
+    if (item.thumbnailRevoked) return
+    item.thumbnailRevoked = true
+    if (item.view.thumbnailUrl !== undefined) urls.revoke(item.view.thumbnailUrl)
+    const posterUrl = item.poster.peek()
+    if (posterUrl !== undefined) urls.revoke(posterUrl)
+  }
+
   const release = (item: Item, discard: boolean) => {
     if (item.released) return
     item.released = true
     item.stop?.()
     item.handle?.unsubscribe()
-    if (item.view.thumbnailUrl !== undefined && !item.thumbnailRevoked) {
-      item.thumbnailRevoked = true
-      urls.revoke(item.view.thumbnailUrl)
-    }
+    revokeThumbnails(item)
     if (discard) {
       const id = item.view.id
       void item.attached
@@ -606,10 +619,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
         item.sending = true
         stillUploading.push(item)
         // Off the strip: its thumbnail goes now; the subscription stays for the activity.
-        if (item.view.thumbnailUrl !== undefined && !item.thumbnailRevoked) {
-          item.thumbnailRevoked = true
-          urls.revoke(item.view.thumbnailUrl)
-        }
+        revokeThumbnails(item)
       } else release(item, false)
     }
     if (stillUploading.length > 0) uploading.set([...uploading.peek(), ...stillUploading])
