@@ -4,13 +4,14 @@ import type { DocState, Range } from "./types"
 /**
  * Autocomplete triggers, detected from the document alone. The rules follow
  * the Mac client (`apple/InlineKit/Sources/InlineKit/RichTextHelpers/`:
- * `MentionDetector`, `EmojiAutocompleteDetector`, `SlashCommandDetector`).
+ * `MentionDetector`, `EmojiAutocompleteDetector`, `SlashCommandDetector`,
+ * `ThreadLinkDetector`).
  *
  * Each trigger reports the query typed so far (from the trigger character to
  * the caret) and the range to replace when an item is accepted (from the
  * trigger character to the end of the word, which may extend past the caret).
  */
-export type TriggerKind = "mention" | "emoji" | "command"
+export type TriggerKind = "mention" | "emoji" | "command" | "thread"
 
 export type Trigger = {
   kind: TriggerKind
@@ -108,14 +109,34 @@ export const detectCommand = (text: string, caret: number): Trigger | null => {
 }
 
 /**
+ * `[[` then a thread's title up to the caret, on one line (Mac
+ * `ThreadLinkDetector.detectThreadLinkAt`): no `[` or `]` in the query. The
+ * range covers a `]]` right after the caret, so accepting replaces it too.
+ */
+export const detectThreadLink = (text: string, caret: number): Trigger | null => {
+  if (caret < 2 || caret > text.length) return null
+  for (let i = caret - 1; i >= 1; i--) {
+    const code = text.charCodeAt(i)
+    if (code === 10 || code === 13 || code === 93) return null
+    if (code === 91) {
+      if (text.charCodeAt(i - 1) !== 91) return null
+      const query = text.slice(i + 1, caret)
+      const end = text.startsWith("]]", caret) ? caret + 2 : caret
+      return { kind: "thread", query, range: { from: i - 1, to: end } }
+    }
+  }
+  return null
+}
+
+/**
  * The trigger at a collapsed caret, if any. Command first (it is the most
- * specific), then mention, then emoji. A trigger whose range touches an atom
+ * specific), then a thread link, then mention, then emoji. A trigger whose range touches an atom
  * is ignored, so the `@` in an existing mention chip never re-triggers.
  */
 export const detectTrigger = (state: DocState): Trigger | null => {
   const { anchor, focus } = state.selection
   if (anchor !== focus) return null
-  const detectors = [detectCommand, detectMention, detectEmoji]
+  const detectors = [detectCommand, detectThreadLink, detectMention, detectEmoji]
   for (const detect of detectors) {
     const trigger = detect(state.text, focus)
     if (!trigger) continue

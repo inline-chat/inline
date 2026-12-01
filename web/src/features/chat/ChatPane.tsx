@@ -49,6 +49,7 @@ import { ChatContent } from "./chat-content"
 import { ChatFind } from "./chat-find"
 import { ChatMentions } from "./chat-mentions"
 import { ChatCommands } from "./chat-commands"
+import { ThreadLinks } from "./thread-links"
 import { MessageSelection } from "./message-selection"
 import type { ConfirmRequest } from "./message-actions"
 import { ChatActivity, type ActivityKind } from "./chat-activity"
@@ -200,6 +201,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
   )
   const attachments = useModel(() => shell.attachments?.forChat(chat.chatId), [chat])
   const commands = useModel(() => new ChatCommands(session, chat.chatId), [chat])
+  const threadLinks = useModel(() => new ThreadLinks({ client: session.client, chatId: chat.chatId }), [chat])
   const composer = useModel(() => {
     const listed = combinedSuggest(mentions.suggest, shell.emoji)
     return createChatComposer({
@@ -212,8 +214,9 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         sendKey: services.preferences.sendKey,
         actions: shell.messageActions,
         peekRow: (key) => session.client.store.peekRow(key),
-        // One `suggest` for every list: `@` people, `:` emoji and `/` bot commands.
-        suggest: (trigger) => (trigger.kind === "command" ? commands.suggest(trigger) : listed(trigger)),
+        // One `suggest` for every list: `@` people, `:` emoji, `/` bot commands and `[[` threads.
+        suggest: (trigger) =>
+          trigger.kind === "command" ? commands.suggest(trigger) : trigger.kind === "thread" ? threadLinks.suggest(trigger) : listed(trigger),
         onAccepted: (request) => void mentions.afterSend(request.entities),
         reporter: createComposeReporter({ chatId: chat.chatId, clock: browserClock(), client: session.client }),
         // Voice messages; the row joins the window's end while it shows the latest messages.
@@ -224,7 +227,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         },
         ...(attachments && shell.attachments ? { attachments: { model: attachments, session: shell.attachments } } : {}),
       })
-  }, [chat, surface, mentions, attachments, commands])
+  }, [chat, surface, mentions, attachments, commands, threadLinks])
   // The emoji button beside send: a stand-in of the same size until the pickers' code is here.
   const emojiSlot = useModel(() => {
     const emoji = shell.emoji

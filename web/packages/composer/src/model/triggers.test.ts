@@ -6,6 +6,7 @@ import {
   detectCommand,
   detectEmoji,
   detectMention,
+  detectThreadLink,
   detectTrigger,
   insertAtom,
   setSelection,
@@ -74,5 +75,23 @@ describe("detectTrigger", () => {
     expect(detectTrigger(caretAt("hi @x"))?.kind).toBe("mention")
     expect(detectTrigger(caretAt("hi :x"))?.kind).toBe("emoji")
     expect(detectTrigger(setSelection(createDoc({ text: "@x" }), { anchor: 0, focus: 2 }))).toBeNull()
+  })
+})
+
+describe("thread link trigger", () => {
+  it("detects [[ and the title typed up to the caret, anywhere on the line", () => {
+    expect(detectThreadLink("[[", 2)).toEqual({ kind: "thread", query: "", range: { from: 0, to: 2 } })
+    expect(detectThreadLink("see [[Launch pl", 15)).toEqual({ kind: "thread", query: "Launch pl", range: { from: 4, to: 15 } })
+    expect(detectThreadLink("x[[a b", 6)?.query).toBe("a b")
+    // A closing ]] right after the caret is replaced with the rest.
+    expect(detectThreadLink("[[Lau]] ok", 5)?.range).toEqual({ from: 0, to: 7 })
+    expect(detectTrigger(caretAt("hi [[x"))?.kind).toBe("thread")
+  })
+
+  it("does not trigger across a line, after a closing bracket, or on one [", () => {
+    expect(detectThreadLink("[[a\nb", 5)).toBeNull()
+    expect(detectThreadLink("[[a]] b", 7)).toBeNull()
+    expect(detectThreadLink("[a", 2)).toBeNull()
+    expect(detectThreadLink("[", 1)).toBeNull()
   })
 })
