@@ -209,6 +209,9 @@ const isMessageKey = (key: ItemKey) => key.startsWith("m:") || key.startsWith("g
 const sameRange = (a: Range, b: Range) => a.start === b.start && a.end === b.end
 const sameButton = (a: LatestButton, b: LatestButton) => a.visible === b.visible && a.count === b.count
 
+/** Anchors kept in reserve: fewer and the controller captures the rows on screen again. */
+const MIN_ANCHORS = 2
+
 export const createTimelineController = (options: TimelineControllerOptions): TimelineController => {
   const { clock, frames, viewerId } = options
 
@@ -988,6 +991,10 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     // Deleted anchors fall away; the next surviving row is the reference from now on.
     anchors = anchors.filter((entry) => domIndex.has(entry.key))
     reconcile(delta)
+    // Only the user re-captures anchors, so deletions alone would use them up and leave later
+    // changes uncompensated. When they run short, take the rows on screen now that the
+    // correction is written (keys are what compensation needs; offsets settle with them).
+    if (anchors.length < MIN_ANCHORS && !placement && !animation && !hidden.peek()) captureAnchors()
   }
 
   const onResize = (rows: readonly RowSize[]) => {

@@ -50,6 +50,26 @@ describe("anchor capture", () => {
     h.update(h.rows.filter((row) => !gone.has(messageItemKey(row))))
     expect(Math.abs(h.top(survivor) - before)).toBeLessThan(BUDGET)
   })
+
+  it("still has a reference after every anchored row was deleted one by one, and compensates later changes", () => {
+    const h = readingInHistory()
+    const initial = h.controller.debug().anchors.length
+    // Delete the reference row again and again, more times than there were anchors.
+    for (let i = 0; i < initial + 3; i++) {
+      const reference = h.controller.debug().anchors[0]?.key ?? h.reading()
+      const id = Number(reference.split(":")[2])
+      h.update(h.rows.filter((row) => Number(row.messageId) !== id))
+      h.frame()
+      expect(h.controller.debug().anchors.length).toBeGreaterThan(1)
+    }
+    // A media load above the reader is still compensated.
+    const reading = h.controller.debug().anchors[0]!.key
+    const before = h.top(reading)
+    const above = h.fake.keys().find((k) => k.startsWith("m:"))!
+    h.resize(above, 300.6)
+    h.frame()
+    expect(Math.abs(h.top(reading) - before)).toBeLessThan(BUDGET)
+  })
 })
 
 describe("compensation: zero net drift of the anchored row", () => {
