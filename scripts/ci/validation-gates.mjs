@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url"
 
 export const validationJobs = {
   apple: ["contracts", "swift-main", "swift-utilities", "macos-app", "ios-app"],
-  integrations: ["landing", "codex-plugin", "mcp", "openclaw", "openclaw-source", "hermes", "chat-sdk", "shared-packages", "rust-workspace", "workflow-and-release-contracts", "candidate-packages", "packed-consumers", "openclaw-admission", "hermes-admission", "local-integration"],
+  integrations: ["landing", "codex-plugin", "mcp", "openclaw", "openclaw-source", "hermes", "chat-sdk", "shared-packages", "rust-workspace", "workflow-and-release-contracts", "candidate-packages", "packed-consumers", "openclaw-admission", "hermes-admission", "local-integration", "web"],
   server: ["container", "container-arm", "test"],
 }
 
@@ -14,7 +14,7 @@ export function selectAppleJobs(eventName, paths) {
   if (eventName !== "pull_request" || !paths?.length) return validationJobs.apple
   // Swift secure-transport tests consume canonical trust roots from this package.
   if (paths.some((file) => file.startsWith("packages/protocol/"))) return validationJobs.apple
-  const unrelated = /^(server\/|landing\/|packages\/|plugins\/|cli\/|crates\/|vendor\/|skills\/|docs\/|admin\/|\.cargo\/|\.codex\/|\.agents\/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|[^/]+\.md$)/
+  const unrelated = /^(server\/|landing\/|web\/|packages\/|plugins\/|cli\/|crates\/|vendor\/|skills\/|docs\/|admin\/|\.cargo\/|\.codex\/|\.agents\/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|[^/]+\.md$)/
   return paths.every((file) => unrelated.test(file)) ? [] : validationJobs.apple
 }
 
