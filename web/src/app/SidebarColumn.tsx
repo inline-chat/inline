@@ -81,7 +81,8 @@ function NewButton(props: { shell: ShellModel }) {
       label: "New",
       items: () => {
         // The account's spaces (Quick Search's local list once loaded): each opens its page (members, invites).
-        const spaces = shell.quickSearch.peek()?.local.spaces.peek() ?? []
+        // `get`: the menu keeps its entries in a computed, current as spaces come and go.
+        const spaces = shell.quickSearch.get()?.local.spaces.get() ?? []
         return [
           { type: "item", id: "thread", label: "New Thread", onSelect: () => void workspace.open({ kind: "newThread" }) },
           { type: "item", id: "message", label: "New Message…", onSelect: () => shell.openQuickSearch() },

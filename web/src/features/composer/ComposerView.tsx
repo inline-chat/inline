@@ -220,7 +220,8 @@ function SendButton(props: { model: ComposerModel }) {
           type: "checkbox",
           id: "silent",
           label: "Send as Silent",
-          checked: toggle.value.peek(),
+          // `get`: the menu keeps its entries in a computed.
+          checked: toggle.value.get(),
           onCheckedChange: (checked: boolean) => toggle.set(checked),
         },
       ],

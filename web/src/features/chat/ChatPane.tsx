@@ -624,7 +624,8 @@ function PinnedBar(props: {
       new LazyContextMenu({
         label: "Pinned messages",
         items: () => {
-          const current = model.state.peek()
+          // `get`: the menu keeps its entries in a computed.
+          const current = model.state.get()
           const id = current.shown
           const count = current.messageIds.length
           if (id === undefined) return []
