@@ -70,7 +70,8 @@ const sameDeps = (a: readonly unknown[], b: readonly unknown[]) =>
   a.length === b.length && a.every((value, index) => Object.is(value, b[index]))
 
 const createBox = <T,>(factory: () => T, deps: readonly unknown[]): ModelBox<T> => {
-  const [value, disposeScope] = scoped(factory)
+  // A root scope, as for `useSignal`: a render inside a running effect must not make the model's effects its children.
+  const [value, disposeScope] = untracked(() => scoped(factory))
   const box: ModelBox<T> = {
     value,
     deps,

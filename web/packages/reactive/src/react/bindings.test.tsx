@@ -97,6 +97,35 @@ describe("useSignal", () => {
     }
   })
 
+  it("keeps a model's effects when it was created while another effect was running, after that effect re-runs", () => {
+    const outer = signal(0)
+    const source = signal(1)
+    const seen: number[] = []
+    function View() {
+      useModel(() => {
+        effect(() => void seen.push(source.get()))
+        return {}
+      })
+      return null
+    }
+    const container = document.createElement("div")
+    document.body.append(container)
+    const root = createRoot(container)
+    const stop = effect(() => {
+      outer.get()
+      act(() => root.render(<View />))
+    })
+    try {
+      update(() => outer.set(1))
+      update(() => source.set(2))
+      expect(seen.at(-1)).toBe(2)
+    } finally {
+      stop()
+      act(() => root.unmount())
+      container.remove()
+    }
+  })
+
   it("picks up a change made between render and subscribe", () => {
     const value = signal("a")
     function View() {
