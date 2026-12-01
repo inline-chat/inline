@@ -693,6 +693,14 @@ private class SidebarNativeInteractiveContentView: SidebarNativeContentView {
     mouseDownModifiers = event.modifierFlags
     capturedInteractionTarget = interactionTarget(at: point)
     setPressedInteractionTarget(capturedInteractionTarget)
+
+    // Open on press, like Mail and Finder select. Waiting for mouse-up adds the
+    // hold time (~15 ms tap-to-click, ~100 ms physical) to every chat switch.
+    // A drag that follows still reorders; accessory buttons keep mouse-up.
+    if capturedInteractionTarget == .primary, event.clickCount == 1 {
+      if primaryClickHandler?(event.modifierFlags) == true { return }
+      primaryAction?()
+    }
   }
 
   override func mouseDragged(with event: NSEvent) {
@@ -720,9 +728,9 @@ private class SidebarNativeInteractiveContentView: SidebarNativeContentView {
 
     switch capturedInteractionTarget {
     case .primary:
-        if primaryClickHandler?(mouseDownModifiers) == true { return }
-      primaryAction?()
-      if event.clickCount >= 2 {
+      // The press already opened the chat; only the double click is left.
+      if event.clickCount >= 2, !mouseDownModifiers.contains(.command),
+         !mouseDownModifiers.contains(.shift) {
         doubleClickAction?()
       }
     case .accessory:
