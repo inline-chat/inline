@@ -89,6 +89,7 @@ export type AccountActionIntent = Extract<
       | "revealBotToken"
       | "rotateBotToken"
       | "deleteBot"
+      | "updateBot"
   }
 >
 
@@ -127,6 +128,7 @@ export const ACCOUNT_ACTION_INTENTS = new Set<Intent["kind"]>([
   "revealBotToken",
   "rotateBotToken",
   "deleteBot",
+  "updateBot",
 ])
 
 export type AccountActionsAccount = {
@@ -365,6 +367,20 @@ const valid = (intent: AccountActionIntent): boolean => {
     case "rotateBotToken":
     case "deleteBot":
       return isPositiveId(intent.botUserId)
+    case "updateBot":
+      return (
+        isPositiveId(intent.botUserId) &&
+        (intent.name === undefined || (typeof intent.name === "string" && intent.name.trim().length > 0 && intent.name.length <= 64)) &&
+        (intent.username === undefined || (typeof intent.username === "string" && /^[A-Za-z0-9_]{2,32}bot$/i.test(intent.username.trim()))) &&
+        (intent.photo === undefined ||
+          (typeof Blob !== "undefined" &&
+            intent.photo.file instanceof Blob &&
+            intent.photo.file.size > 0 &&
+            intent.photo.file.size <= 20 * 1024 * 1024 &&
+            /^image\/(jpeg|png|webp|heic|heif|gif)$/.test(intent.photo.mimeType) &&
+            text(intent.photo.fileName, 255))) &&
+        (intent.name !== undefined || intent.username !== undefined || intent.photo !== undefined)
+      )
     case "setChatVisibility":
       return (
         isPositiveId(intent.chatId) &&
@@ -856,6 +872,37 @@ const perform = async (
             }),
       )
       return confirmed({ token })
+    }
+
+    case "updateBot": {
+      let photoFileUniqueId: string | undefined
+      if (intent.photo) {
+        photoFileUniqueId = await account.uploadPhoto?.(intent.photo.file, intent.photo.fileName, intent.photo.mimeType)
+        if (photoFileUniqueId === undefined) return { tx, status: "rejected", reason: "unsupported" }
+      }
+      let bots: BotSummary[] = []
+      await realtime.execute(
+        new RpcActionTransaction(
+          Method.UPDATE_BOT_PROFILE,
+          {
+            oneofKind: "updateBotProfile",
+            updateBotProfile: {
+              botUserId: protocolId(intent.botUserId),
+              ...(intent.name !== undefined ? { name: intent.name.trim() } : {}),
+              ...(intent.username !== undefined ? { username: intent.username.trim() } : {}),
+              ...(photoFileUniqueId !== undefined ? { photoFileUniqueId } : {}),
+            },
+          },
+          (result, writer) => {
+            if (result?.oneofKind !== "updateBotProfile") throw new Error("invalid")
+            if (result.updateBotProfile.bot) {
+              upsertUser(writer, result.updateBotProfile.bot)
+              bots = [botSummary(result.updateBotProfile.bot)]
+            }
+          },
+        ),
+      )
+      return confirmed({ bots })
     }
 
     case "deleteBot": {

@@ -20,7 +20,7 @@ import type { AccountSession } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { useState, type FormEvent, type ReactNode } from "react"
 import { AddPeopleBody, createAddPeople } from "../chat-info"
-import { signal } from "@inline/reactive"
+import { computed, signal, type ReadSignal } from "@inline/reactive"
 import { ActionForm, BotList, DeviceList, inviteTokenFrom, SpaceGroups, SpaceInvites, SpacesList, ThreadPlacement, UserProfile } from "./form-model"
 
 type Common = {
@@ -959,6 +959,8 @@ export function BotsSection(props: Common) {
   const busy = useSignal(model.form.busy)
   // View-local: the new-bot form open, and a destructive action waiting for its second click.
   const [creating, setCreating] = useState(false)
+  // The bot whose name and username are being edited.
+  const [editing, setEditing] = useState<UserID | undefined>(undefined)
   const [armed, setArmed] = useState<{ id: string; at: number } | undefined>(undefined)
   const confirm = (id: string, run: () => void) => {
     if (armed?.id !== id) {
@@ -978,7 +980,7 @@ export function BotsSection(props: Common) {
           <li key={bot.userId} {...stylex.props(styles.botItem)}>
             <div {...stylex.props(styles.memberItem)}>
               <span {...stylex.props(styles.memberRow)}>
-                <Avatar name={bot.name} seed={bot.userId} size="small" />
+                <BotAvatar session={props.session} userId={bot.userId} name={bot.name} />
                 <span dir="auto" {...stylex.props(styles.memberName)}>
                   {bot.name}
                 </span>
@@ -1001,7 +1003,45 @@ export function BotsSection(props: Common) {
                 </Button>
               </div>
             ) : null}
+            {editing === bot.userId ? (
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  const element = event.currentTarget
+                  void model.update(bot.userId, value(element, "name"), value(element, "username")).then((saved) => {
+                    if (saved) setEditing(undefined)
+                  })
+                }}
+                {...stylex.props(styles.form)}
+              >
+                <TextField label="Bot Name" name="name" defaultValue={bot.name} maxLength={64} autoComplete="off" disabled={busy} />
+                <TextField label="Username" name="username" defaultValue={bot.username ?? ""} maxLength={40} autoComplete="off" disabled={busy} />
+                <div {...stylex.props(styles.actions, styles.start)}>
+                  <Button type="submit" variant="primary" disabled={busy}>
+                    {busy ? "Saving…" : "Save"}
+                  </Button>
+                  <Button
+                    disabled={busy}
+                    onClick={() =>
+                      void pickFiles(document as unknown as PickFilesDocument, { accept: "image/jpeg,image/png,image/webp,image/heic,image/gif" }).then(
+                        ([file]) => (file ? model.setPhoto(bot.userId, file) : undefined),
+                      )
+                    }
+                  >
+                    Change Photo…
+                  </Button>
+                  <Button disabled={busy} onClick={() => setEditing(undefined)}>
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            ) : null}
             <div {...stylex.props(styles.actions, styles.start)}>
+              {editing !== bot.userId ? (
+                <Button size="small" disabled={busy} onClick={() => setEditing(bot.userId)}>
+                  Edit…
+                </Button>
+              ) : null}
               <Button size="small" disabled={busy} onClick={() => void model.reveal(bot.userId)}>
                 Show Token
               </Button>
@@ -1057,6 +1097,33 @@ export function BotsSection(props: Common) {
       <ErrorText form={model.form} />
     </div>
   )
+}
+
+/** A bot's picture: its user row's photo (asked for while shown), else initials. */
+function BotAvatar(props: { session: AccountSession; userId: UserID; name: string }) {
+  const user = useModel(() => new SubscribedUser(props.session, props.userId), [props.session, props.userId])
+  const row = useSignal(user.row)
+  return <Avatar name={props.name} seed={props.userId} src={row?.photoUrl} size="small" />
+}
+
+/** One user's row, kept on the page while a view shows it. */
+class SubscribedUser {
+  readonly row: ReadSignal<UserRow | undefined>
+  readonly #stop: () => void
+
+  constructor(session: AccountSession, userId: UserID) {
+    const handle = session.client.subscribe({ kind: "user", userId })
+    this.#stop = () => handle.unsubscribe()
+    const source = session.client.store.rowByKey(rowKey("user", userId))
+    this.row = computed(() => {
+      const row = source.get() as UserRow | undefined
+      return row?.kind === "user" ? row : undefined
+    })
+  }
+
+  dispose(): void {
+    this.#stop()
+  }
 }
 
 // ---------------------------------------------------------------------------

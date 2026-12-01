@@ -659,6 +659,17 @@ export type Intent =
   | { kind: "rotateBotToken"; botUserId: UserID }
   /** Delete a bot: its token is revoked; its messages stay. Online. */
   | { kind: "deleteBot"; botUserId: UserID }
+  /**
+   * Change a bot's name, username (ending in "bot") or photo (Mac bot profile
+   * editor). Online; `bots` holds the bot as it is now.
+   */
+  | {
+      kind: "updateBot"
+      botUserId: UserID
+      name?: string
+      username?: string
+      photo?: { file: Blob; fileName: string; mimeType: string }
+    }
   /** A named group of a space's people to mention or add at once (Mac User Groups). Admins. Online. */
   | { kind: "createUserGroup"; spaceId: SpaceID; name: string; description?: string; userIds: UserID[] }
   /** Rename a group and set its people. Online. */

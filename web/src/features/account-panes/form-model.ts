@@ -287,6 +287,39 @@ export class BotList {
     this.token.set(undefined)
   }
 
+  /** Rename the bot or change its username (Mac bot profile editor). Resolves true once the server has it. */
+  async update(botUserId: UserID, name: string, username: string): Promise<boolean> {
+    const current = this.bots.peek()?.find((bot) => bot.userId === botUserId)
+    const handle = username.trim().replace(/^@/, "")
+    if (!name.trim()) {
+      this.form.fail("Give the bot a name.")
+      return false
+    }
+    if (!/^[A-Za-z0-9_]{2,32}bot$/i.test(handle)) {
+      this.form.fail("The username ends in \u201cbot\u201d and has only letters, digits and underscores.")
+      return false
+    }
+    const changes = {
+      ...(name.trim() !== current?.name ? { name: name.trim() } : {}),
+      ...(handle.toLowerCase() !== (current?.username ?? "").toLowerCase() ? { username: handle } : {}),
+    }
+    if (Object.keys(changes).length === 0) return true
+    return this.#updated(botUserId, await this.form.run({ kind: "updateBot", botUserId, ...changes }, "update the bot"))
+  }
+
+  /** A new photo for the bot. */
+  async setPhoto(botUserId: UserID, file: File): Promise<boolean> {
+    const photo = { file, fileName: file.name || "photo.jpg", mimeType: file.type || "image/jpeg" }
+    return this.#updated(botUserId, await this.form.run({ kind: "updateBot", botUserId, photo }, "change the bot's photo"))
+  }
+
+  #updated(botUserId: UserID, outcome: Awaited<ReturnType<ActionForm["run"]>>): boolean {
+    if (!outcome) return false
+    const bot = outcome.bots?.[0]
+    if (bot) this.bots.set((this.bots.peek() ?? []).map((each) => (each.userId === botUserId ? bot : each)))
+    return true
+  }
+
   async remove(botUserId: UserID): Promise<void> {
     const outcome = await this.form.run({ kind: "deleteBot", botUserId }, "delete the bot")
     if (!outcome) return
