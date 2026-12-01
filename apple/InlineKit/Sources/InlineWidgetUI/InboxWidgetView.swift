@@ -39,6 +39,9 @@ public struct InboxWidgetView: View {
   private func snapshotBody(_ snapshot: WidgetChatsSnapshot) -> some View {
     let chats = WidgetSelection.chats(in: snapshot, filter: filter, limit: WidgetSelection.rowCapacity(for: layout))
     let unread = WidgetSelection.unreadCount(in: snapshot, filter: filter)
+    // Lock screen widgets show one chat or a count; a tap opens the newest unread chat the
+    // filter lists, wherever it sits, or else the newest chat.
+    let tapChat = WidgetSelection.chats(in: snapshot, filter: filter, limit: .max).first(where: \.isUnread) ?? chats.first
     switch layout {
     case .small:
       SmallInboxView(chats: chats, filter: filter, unreadCount: unread)
@@ -60,10 +63,9 @@ public struct InboxWidgetView: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     case .circular:
       UnreadCircleView(count: unread, systemImage: filter == .unread || filter == .recent ? "bubble.left.fill" : filter.systemImage)
-        .widgetURL(chats.first { $0.isUnread }?.deepLinkURL ?? chats.first?.deepLinkURL)
+        .widgetURL(tapChat?.deepLinkURL)
     case .rectangular:
-      let chat = WidgetSelection.chats(in: snapshot, filter: filter, limit: .max).first(where: \.isUnread) ?? chats.first
-      if let chat {
+      if let chat = tapChat {
         RectangularChatView(chat: chat)
           .widgetURL(chat.deepLinkURL)
       } else {
@@ -73,6 +75,7 @@ public struct InboxWidgetView: View {
     case .inline:
       let label = unread == 0 ? String(localized: "No unread chats") : String(localized: "\(unread) unread")
       Label(label, systemImage: "bubble.left.fill")
+        .widgetURL(tapChat?.deepLinkURL)
     }
   }
 }

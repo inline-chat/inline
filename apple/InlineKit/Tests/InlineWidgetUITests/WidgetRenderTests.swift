@@ -23,7 +23,8 @@ struct WidgetRenderTests {
         cases.append(Case(name: "inbox-\(filter.title.lowercased())-\(layout.rawValue)", layout: layout, view: AnyView(InboxWidgetView(content: content, filter: filter, layout: layout))))
       }
       guard layout != .large else { continue }
-      cases.append(Case(name: "chat-\(layout.rawValue)", layout: layout, view: AnyView(ChatWidgetView(content: content, chatID: 1, layout: layout))))
+      cases.append(Case(name: "chat-\(layout.rawValue)", layout: layout, view: AnyView(ChatWidgetView(content: content, chatKey: "chat:101", layout: layout))))
+      cases.append(Case(name: "chat-unset-\(layout.rawValue)", layout: layout, view: AnyView(ChatWidgetView(content: content, chatKey: nil, layout: layout))))
       cases.append(Case(name: "people-thread-\(layout.rawValue)", layout: layout, view: AnyView(PeopleWidgetView(content: content, chosenUserIDs: [], action: .newThread, layout: layout))))
     }
     var allCaughtUp = WidgetChatsSnapshot.sample()

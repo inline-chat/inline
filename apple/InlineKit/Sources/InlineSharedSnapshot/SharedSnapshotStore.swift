@@ -259,7 +259,7 @@ public struct SharedSnapshotStore: Sendable {
     return decoder
   }
 
-  private static var writingOptions: Data.WritingOptions {
+  static var writingOptions: Data.WritingOptions {
     #if os(iOS)
     // Widgets and the share extension run while the device is locked after first unlock.
     [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
