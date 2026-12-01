@@ -122,6 +122,14 @@ pub enum Input {
     /// The account lost access to this bucket (left a chat or space): stop
     /// catching it up.
     Retire(BucketKey),
+    /// Catch this bucket up through `through`, as a hint would (for example,
+    /// after the host dropped a write it could not replay).
+    CatchUp {
+        /// The bucket.
+        bucket: BucketKey,
+        /// The sequence to reach.
+        through: i64,
+    },
     /// The answer to a [`Request`].
     Response(OpId, Result<Response, RequestFailure>),
     /// The answer to a [`StoreOp`].
@@ -508,6 +516,17 @@ impl Sync {
         match input {
             Input::Connected => {
                 self.online = true;
+                // A new connection gets a fresh round: one still waiting on a
+                // bucket that keeps failing must not hold discovery back.
+                // The owner's reconnect already was its backoff.
+                self.discovery.retry_at = None;
+                if self.discovery.open() {
+                    self.discovery.phase = DiscoveryPhase::Idle;
+                    self.discovery.targets.clear();
+                    // A late answer to the old round's request is ignored.
+                    self.owners
+                        .retain(|_, owner| !matches!(owner, Owner::Discovery));
+                }
                 if self.seed_pending {
                     self.seed();
                 } else {
@@ -524,6 +543,7 @@ impl Sync {
                 }
             }
             Input::Retire(bucket) => self.retire(bucket),
+            Input::CatchUp { bucket, through } => self.hint(bucket, Some(through)),
             Input::Response(op, result) => self.response(op, result),
             Input::Stored(op, result) => self.stored(op, result),
             Input::Timeout => {}
