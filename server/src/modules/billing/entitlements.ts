@@ -1,7 +1,7 @@
 import { db } from "@in/server/db"
 import { billingSubscriptions, spaces, users, type DbBillingSubscription } from "@in/server/db/schema"
 import type { Transaction } from "@in/server/db/types"
-import { and, eq, isNull, lt, ne, or, sql } from "drizzle-orm"
+import { and, eq, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm"
 import { enqueueProUpdate, type ProPush } from "./notify"
 
 export type Subject = { readonly userId: number; readonly spaceId?: undefined } | { readonly spaceId: number; readonly userId?: undefined }
@@ -12,6 +12,11 @@ type Executor = Transaction | typeof db
 const accessStatuses = new Set(["active", "trialing", "past_due"])
 /** Stripe can renew a little after period end; don't drop access in that gap. */
 export const STRIPE_RENEWAL_GRACE_MS = 3 * 24 * 60 * 60 * 1000
+/**
+ * A credit plan whose renewal is waiting (no BTC rate yet, or an error) keeps access this long
+ * past its paid-through date; after that the sweep ends it like any lapsed plan.
+ */
+export const CREDIT_RENEWAL_GRACE_MS = 3 * 24 * 60 * 60 * 1000
 /** Stripe statuses after which the subscription never comes back. */
 export const endedStripeStatuses = new Set(["canceled", "incomplete_expired", "unpaid"])
 
@@ -21,7 +26,9 @@ export const grantsAccess = (
 ): boolean => {
   if (subscription.endedAt || !accessStatuses.has(subscription.status)) return false
   if (!subscription.paidThrough) return true
-  const grace = subscription.funding === "stripe" ? STRIPE_RENEWAL_GRACE_MS : 0
+  const grace = subscription.funding === "stripe"
+    ? STRIPE_RENEWAL_GRACE_MS
+    : subscription.funding === "wallet" ? CREDIT_RENEWAL_GRACE_MS : 0
   return subscription.paidThrough.getTime() + grace > now
 }
 
@@ -70,8 +77,11 @@ export const refreshProFlag = async (tx: Transaction, subject: Subject, now = Da
   return changed.length > 0 ? enqueueProUpdate(tx, subject) : null
 }
 
-/** Ends live rows whose paid period (plus Stripe grace) is over. Returns affected subjects. */
-export const expireLapsedSubscriptions = async (tx: Transaction, now = new Date()): Promise<Subject[]> => {
+/**
+ * Ends live rows whose paid period (plus Stripe grace) is over, except `keep` (plans the sweep
+ * couldn't renew this run). Returns affected subjects.
+ */
+export const expireLapsedSubscriptions = async (tx: Transaction, now = new Date(), keep: number[] = []): Promise<Subject[]> => {
   const stripeCutoff = new Date(now.getTime() - STRIPE_RENEWAL_GRACE_MS)
   const lapsed = await tx.update(billingSubscriptions)
     .set({ endedAt: now, status: "expired", updatedAt: now })
@@ -81,6 +91,7 @@ export const expireLapsedSubscriptions = async (tx: Transaction, now = new Date(
         and(eq(billingSubscriptions.funding, "stripe"), lt(billingSubscriptions.paidThrough, stripeCutoff)),
         and(ne(billingSubscriptions.funding, "stripe"), lt(billingSubscriptions.paidThrough, now)),
       ),
+      keep.length > 0 ? notInArray(billingSubscriptions.id, keep) : undefined,
     ))
     .returning({ userId: billingSubscriptions.userId, spaceId: billingSubscriptions.spaceId })
   return lapsed.map(subjectOf)
