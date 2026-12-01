@@ -94,6 +94,8 @@ export type UserSettingsValue = {
     appearInGlobalSearch?: boolean
     timeZone?: PrivacyRuleValue
     focusStatus?: PrivacyRuleValue
+    /** Voice messages the account sends are transcribed (absent: on). */
+    transcribeVoiceMessages?: boolean
   }
   compose?: {
     replacePastedLinksWithTitles?: boolean
@@ -114,7 +116,7 @@ export type SettingsRow = { kind: "settings"; id: "account" } & UserSettingsValu
  */
 export type UserSettingsPatch = {
   notifications?: NonNullable<UserSettingsValue["notifications"]>
-  privacy?: Pick<NonNullable<UserSettingsValue["privacy"]>, "shareTimeZone" | "appearInGlobalSearch">
+  privacy?: Pick<NonNullable<UserSettingsValue["privacy"]>, "shareTimeZone" | "appearInGlobalSearch" | "transcribeVoiceMessages">
   compose?: NonNullable<UserSettingsValue["compose"]>
   messageGestures?: NonNullable<UserSettingsValue["messageGestures"]>
 }

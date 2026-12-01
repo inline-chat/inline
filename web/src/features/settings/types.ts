@@ -23,7 +23,7 @@ export type SettingsAccount = {
   readonly devices?: import("react").ReactNode
   /** Which messages notify on every device (Settings > Notifications; the account panes' `NotificationModePicker`). */
   readonly notificationMode?: import("react").ReactNode
-  /** Discovery (Settings > Account > Privacy; the account panes' `PrivacyControls`). */
+  /** Discovery and voice transcription (Settings > Account > Privacy; the account panes' `PrivacyControls`). */
   readonly privacy?: import("react").ReactNode
   /** The account's bots (the account panes' `BotsSection`). */
   readonly bots?: import("react").ReactNode

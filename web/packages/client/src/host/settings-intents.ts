@@ -105,10 +105,18 @@ export const settingsPatch = (patch: ProtocolSettingsPatch | undefined): UserSet
     out.notifications = { ...notifications }
   }
   if (privacy !== undefined) {
-    if (privacy == null || !isBool(privacy.shareTimeZone) || !isBool(privacy.appearInGlobalSearch)) return undefined
+    if (
+      privacy == null ||
+      !isBool(privacy.shareTimeZone) ||
+      !isBool(privacy.appearInGlobalSearch) ||
+      !isBool(privacy.transcribeVoiceMessages)
+    ) {
+      return undefined
+    }
     out.privacy = {
       ...(privacy.shareTimeZone !== undefined ? { shareTimeZone: privacy.shareTimeZone } : {}),
       ...(privacy.appearInGlobalSearch !== undefined ? { appearInGlobalSearch: privacy.appearInGlobalSearch } : {}),
+      ...(privacy.transcribeVoiceMessages !== undefined ? { transcribeVoiceMessages: privacy.transcribeVoiceMessages } : {}),
     }
   }
   if (compose !== undefined) {

@@ -64,9 +64,24 @@ export class AccountSettings {
 
   #discoverable: ReadSignal<boolean> | undefined
 
+  /** Whether voice messages the account sends are transcribed (Mac Privacy > Voice Messages). Default on. */
+  get transcribeVoiceMessages(): ReadSignal<boolean> {
+    return (this.#transcribes ??= computed(() => this.row.get()?.privacy?.transcribeVoiceMessages ?? true))
+  }
+
+  #transcribes: ReadSignal<boolean> | undefined
+
   setAppearInGlobalSearch(on: boolean): ActionHandle {
+    return this.#privacy({ appearInGlobalSearch: on })
+  }
+
+  setTranscribeVoiceMessages(on: boolean): ActionHandle {
+    return this.#privacy({ transcribeVoiceMessages: on })
+  }
+
+  #privacy(patch: { appearInGlobalSearch?: boolean; transcribeVoiceMessages?: boolean }): ActionHandle {
     const { client, intents } = this.#session
-    return actionHandle(client.intent({ kind: "updateUserSettings", patch: { privacy: { appearInGlobalSearch: on } } }), "change your privacy", {
+    return actionHandle(client.intent({ kind: "updateUserSettings", patch: { privacy: patch } }), "change your privacy", {
       store: client.store,
       ...(intents ? { tracker: intents } : {}),
     })

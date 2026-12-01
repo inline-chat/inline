@@ -10,7 +10,7 @@ import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { ACCOUNT_NOTIFICATION_CHOICES, AccountSettings, type AccountSession } from "@inline/view/features"
+import { ACCOUNT_NOTIFICATION_CHOICES, AccountSettings, type AccountSession, type ActionHandle } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { useId, useState } from "react"
 
@@ -107,35 +107,54 @@ const styles = stylex.create({
 export function PrivacyControls(props: { session: AccountSession }) {
   const settings = useModel(() => new AccountSettings(props.session), [props.session])
   const discoverable = useSignal(settings.appearInGlobalSearch)
+  const transcribes = useSignal(settings.transcribeVoiceMessages)
   const [error, setError] = useState<string | undefined>(undefined)
-  const id = useId()
+  const change = (handle: ActionHandle) => {
+    setError(undefined)
+    void handle.outcome.then((outcome) => {
+      if (outcome.status === "rejected") setError(outcome.notice.text)
+    })
+  }
   return (
     <div {...stylex.props(styles.group)}>
-      <label {...stylex.props(styles.option)}>
-        <input
-          type="checkbox"
-          checked={discoverable}
-          aria-describedby={`${id}-description`}
-          onChange={(event) => {
-            setError(undefined)
-            void settings.setAppearInGlobalSearch(event.currentTarget.checked).outcome.then((outcome) => {
-              if (outcome.status === "rejected") setError(outcome.notice.text)
-            })
-          }}
-          {...stylex.props(styles.radio)}
-        />
-        <span {...stylex.props(styles.text)}>
-          <span {...stylex.props(styles.title)}>Appear in Global Search</span>
-          <span id={`${id}-description`} {...stylex.props(styles.description)}>
-            Allow other people to find you by username in global search.
-          </span>
-        </span>
-      </label>
+      <PrivacyToggle
+        title="Appear in Global Search"
+        description="Allow other people to find you by username in global search."
+        checked={discoverable}
+        onChange={(on) => change(settings.setAppearInGlobalSearch(on))}
+      />
+      <PrivacyToggle
+        title="Transcribe Voice Messages"
+        description="Voice messages you send are transcribed by an AI service so people can read them. Turn this off to keep your recordings from being sent for transcription."
+        checked={transcribes}
+        onChange={(on) => change(settings.setTranscribeVoiceMessages(on))}
+      />
       {error ? (
         <p role="alert" {...stylex.props(styles.error)}>
           {error}
         </p>
       ) : null}
     </div>
+  )
+}
+
+function PrivacyToggle(props: { title: string; description: string; checked: boolean; onChange: (on: boolean) => void }) {
+  const id = useId()
+  return (
+    <label {...stylex.props(styles.option)}>
+      <input
+        type="checkbox"
+        checked={props.checked}
+        aria-describedby={`${id}-description`}
+        onChange={(event) => props.onChange(event.currentTarget.checked)}
+        {...stylex.props(styles.radio)}
+      />
+      <span {...stylex.props(styles.text)}>
+        <span {...stylex.props(styles.title)}>{props.title}</span>
+        <span id={`${id}-description`} {...stylex.props(styles.description)}>
+          {props.description}
+        </span>
+      </span>
+    </label>
   )
 }

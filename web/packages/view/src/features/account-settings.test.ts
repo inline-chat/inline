@@ -50,4 +50,23 @@ describe("AccountSettings", () => {
       patch: { notifications: { mode: "all", disableDmNotifications: false } },
     })
   })
+
+  it("reads and sets the privacy switches, both on until the server says otherwise", async () => {
+    const s = await setup()
+    expect(s.settings.appearInGlobalSearch.peek()).toBe(true)
+    expect(s.settings.transcribeVoiceMessages.peek()).toBe(true)
+    await s.show({ kind: "settings", id: "account", privacy: { appearInGlobalSearch: false, transcribeVoiceMessages: false } })
+    expect(s.settings.appearInGlobalSearch.peek()).toBe(false)
+    expect(s.settings.transcribeVoiceMessages.peek()).toBe(false)
+    s.settings.setTranscribeVoiceMessages(true)
+    expect(s.endpoint.commands("intent").at(-1)!.intent).toEqual({
+      kind: "updateUserSettings",
+      patch: { privacy: { transcribeVoiceMessages: true } },
+    })
+    s.settings.setAppearInGlobalSearch(true)
+    expect(s.endpoint.commands("intent").at(-1)!.intent).toEqual({
+      kind: "updateUserSettings",
+      patch: { privacy: { appearInGlobalSearch: true } },
+    })
+  })
 })

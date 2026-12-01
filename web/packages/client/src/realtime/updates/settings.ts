@@ -94,6 +94,7 @@ export const mergeUserSettings = (
           appearInGlobalSearch: settings.privacySettings.appearInGlobalSearch,
           timeZone: settings.privacySettings.timeZone,
           focusStatus: settings.privacySettings.focusStatus,
+          transcribeVoiceMessages: settings.privacySettings.transcribeVoiceMessages,
         }),
       }
     : {}),

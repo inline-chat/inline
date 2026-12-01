@@ -111,6 +111,7 @@ export const settingsRow = (settings: UserSettings): SettingsRow => {
             appearInGlobalSearch: settings.privacy.appearInGlobalSearch,
             timeZone,
             focusStatus,
+            transcribeVoiceMessages: settings.privacy.transcribeVoiceMessages,
           }),
         }
       : {}),

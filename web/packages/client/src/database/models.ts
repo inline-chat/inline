@@ -494,6 +494,8 @@ export interface UserSettings
     appearInGlobalSearch?: boolean
     timeZone?: PrivacyRule
     focusStatus?: PrivacyRule
+    /** Absent means on (the server's default). */
+    transcribeVoiceMessages?: boolean
   }
   compose?: {
     replacePastedLinksWithTitles?: boolean
