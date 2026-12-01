@@ -2890,6 +2890,10 @@ describe("inline/monitor", () => {
       releaseFirstRun = resolve
     })
     let blockedFirstRun = false
+    let markFirstRunActive!: () => void
+    const firstRunActive = new Promise<void>((resolve) => {
+      markFirstRunActive = resolve
+    })
 
     const harness = await setupMonitorHarness({
       events: [
@@ -2912,6 +2916,10 @@ describe("inline/monitor", () => {
             fromId: 42n,
             message: command,
           },
+          // The command arrives once the first run is under way. Sent while
+          // "long task" is still queued, /stop retires it before it starts,
+          // which is the designed behavior and not what this test checks.
+          waitFor: () => firstRunActive,
         },
       ],
       chats: {
@@ -2920,6 +2928,7 @@ describe("inline/monitor", () => {
       dispatchReplyBlocker: async ({ ctx }) => {
         if ((ctx as { Body?: string }).Body !== "long task") return
         blockedFirstRun = true
+        markFirstRunActive()
         await firstRunBlocked
       },
     })
