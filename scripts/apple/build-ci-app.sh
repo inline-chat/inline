@@ -22,6 +22,16 @@ case "$platform" in
     ;;
 esac
 
+# Pull requests build Debug only; main and manual runs also build the shipping Release.
+case "${APPLE_CI_CONFIGURATIONS:-Debug Release}" in
+  "Debug") configurations=(Debug) ;;
+  "Debug Release") configurations=(Debug Release) ;;
+  *)
+    echo "error: APPLE_CI_CONFIGURATIONS must be 'Debug' or 'Debug Release'" >&2
+    exit 2
+    ;;
+esac
+
 derived_data="${APPLE_CI_DERIVED_DATA:-$RUNNER_TEMP/inline-$platform-derived-data}"
 report_dir="${APPLE_CI_REPORT_DIR:-$RUNNER_TEMP/inline-$platform-reports}"
 mkdir -p "$report_dir"
@@ -56,7 +66,7 @@ if [[ "$platform" == macos ]]; then
   )
 fi
 
-for configuration in Debug Release; do
+for configuration in "${configurations[@]}"; do
   settings=()
   if [[ "$configuration" == Release ]]; then
     settings=(${release_settings[@]+"${release_settings[@]}"})

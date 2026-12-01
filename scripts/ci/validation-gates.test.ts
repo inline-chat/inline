@@ -2,21 +2,101 @@ import { describe, expect, it } from "bun:test"
 import { readFileSync } from "node:fs"
 import path from "node:path"
 import { parse } from "yaml"
-import { checkResults, selectAppleJobs, validationJobs } from "./validation-gates.mjs"
+import { existsSync } from "node:fs"
+import {
+  appleBuildMode,
+  appleLaneHashes,
+  applePackageDirs,
+  appleSwiftPackages,
+  checkResults,
+  localPackageClosure,
+  selectAppleLanes,
+  validationJobs,
+} from "./validation-gates.mjs"
+
+const repoRoot = path.resolve(import.meta.dir, "../..")
+const readManifest = (name: string) => {
+  const file = path.join(repoRoot, "apple", name, "Package.swift")
+  return existsSync(file) ? readFileSync(file, "utf8") : undefined
+}
+const tree = (Bun.spawnSync(["git", "ls-tree", "-r", "--full-tree", "HEAD"], { cwd: repoRoot }).stdout.toString()).split("\n").filter(Boolean)
+
+/** Lanes whose input hash changes when `file` changes (or appears). */
+function lanesTouchedBy(file: string) {
+  const before = appleLaneHashes(tree, readManifest)
+  const edited = tree.filter((line) => !line.endsWith(`\t${file}`))
+  edited.push(`100644 blob ${"f".repeat(40)}\t${file}`)
+  const after = appleLaneHashes(edited, readManifest)
+  return validationJobs.apple.filter((lane) => before[lane] !== after[lane])
+}
+
+describe("Apple lane inputs", () => {
+  it("follows local package dependencies transitively", () => {
+    expect(localPackageClosure(["InlineMacUI"], readManifest)).toEqual(
+      ["InlineContextMenu", "InlineKit", "InlineMacSidebarModel", "InlineMacUI", "InlineMath", "InlineThumbnailing", "InlineTimeline", "InlineUI"])
+    expect(() => localPackageClosure(["NoSuchPackage"], readManifest)).toThrow()
+  })
+
+  it("runs every Apple package that has tests in a package lane", () => {
+    const tested = new Set([...appleSwiftPackages["swift-main"], ...appleSwiftPackages["swift-utilities"]])
+    const untested = applePackageDirs(path.join(repoRoot, "apple")).filter((name) => /\.testTarget\(/.test(readManifest(name) ?? "") && !tested.has(name))
+    expect(untested).toEqual([])
+  })
+
+  it("selects only the lanes a change can affect", () => {
+    expect(lanesTouchedBy("apple/InlineMac/App/AppDelegate.swift")).toEqual(["contracts", "macos-app"])
+    expect(lanesTouchedBy("apple/InlineIOS/Shared/Bridge.swift")).toEqual(["contracts", "ios-app"])
+    expect(lanesTouchedBy("apple/InlineShareExtension/ShareView.swift")).toEqual(["contracts", "ios-app"])
+    expect(lanesTouchedBy("apple/InlineKit/Sources/InlineKit/Example.swift")).toEqual(["contracts", "swift-main", "macos-app", "ios-app"])
+    expect(lanesTouchedBy("apple/InlineThumbnailing/Sources/Example.swift")).toEqual(["contracts", "swift-main", "swift-utilities", "macos-app", "ios-app"])
+    expect(lanesTouchedBy("apple/InlineTimeline/Sources/Example.swift")).toEqual(["contracts", "swift-main", "swift-utilities", "macos-app", "ios-app"])
+    expect(lanesTouchedBy("apple/InlineWebWidget/Sources/Example.swift")).toEqual(["contracts", "swift-utilities", "macos-app"])
+    expect(lanesTouchedBy("apple/InlineRealtimeCore/Sources/Example.swift")).toEqual(["contracts", "swift-utilities"])
+    expect(lanesTouchedBy("apple/TimelineLab/Sources/Example.swift")).toEqual(["contracts"])
+    expect(lanesTouchedBy("apple/InlineKit/README.md")).toEqual(["contracts"])
+    expect(lanesTouchedBy("packages/protocol/trust-roots/inline-protocol-production.json")).toEqual(["swift-main", "macos-app", "ios-app"])
+    expect(lanesTouchedBy("proto/core.proto")).toEqual(["contracts"])
+    expect(lanesTouchedBy("scripts/macos/release-app.ts")).toEqual(["contracts"])
+    for (const unrelated of ["server/src/index.ts", "cli/src/main.rs", "plugins/hermes-agent/package.json", "README.md", "crates/sdk/src/lib.rs"]) {
+      expect(lanesTouchedBy(unrelated), unrelated).toEqual([])
+    }
+  })
+
+  it("fails open: shared and unknown Apple inputs reach every lane that could use them", () => {
+    expect(lanesTouchedBy("apple/Inline.xcodeproj/project.pbxproj")).toEqual(["contracts", "macos-app", "ios-app"])
+    expect(lanesTouchedBy("apple/NewModule/Sources/Thing.swift")).toEqual(["contracts", "macos-app", "ios-app"])
+    for (const file of [".github/workflows/apple-validation.yml", "scripts/ci/validation-gates.mjs", "scripts/apple/build-ci-app.sh"]) {
+      expect(lanesTouchedBy(file), file).toEqual(validationJobs.apple)
+    }
+  })
+})
 
 describe("Apple selection", () => {
-  it("always qualifies main, manual runs, missing and empty diffs", () => {
-    for (const event of ["push", "workflow_dispatch", "pull_request"]) {
-      expect(selectAppleJobs(event, undefined)).toEqual(validationJobs.apple)
-      expect(selectAppleJobs(event, [])).toEqual(validationJobs.apple)
-    }
-    expect(selectAppleJobs("push", ["server/src/index.ts"])).toEqual(validationJobs.apple)
+  const full = (lane: string) => `apple-lane-${lane}-abc-full`
+  const debug = (lane: string) => `apple-lane-${lane}-abc-debug`
+  it("runs every lane without markers, and always on manual runs", () => {
+    for (const event of ["push", "pull_request", "workflow_dispatch"]) expect(selectAppleLanes(event, {})).toEqual(validationJobs.apple)
+    const allFull = Object.fromEntries(validationJobs.apple.map((lane) => [lane, full(lane)]))
+    expect(selectAppleLanes("workflow_dispatch", allFull)).toEqual(validationJobs.apple)
   })
-  it("skips only known unrelated PR paths", () => {
-    expect(selectAppleJobs("pull_request", ["server/src/index.ts", "plugins/hermes-agent/package.json", "cli/src/main.rs", "README.md"])).toEqual([])
-    for (const file of ["apple/InlineKit/Package.swift", "proto/core.proto", "packages/protocol/trust-roots/inline-protocol-production.json", "scripts/ci/validation-gates.mjs", "scripts/apple/build-ci-app.sh", ".github/workflows/apple-validation.yml", "bun.lock", "package.json", "new-system/source.ts"]) {
-      expect(selectAppleJobs("pull_request", ["server/src/index.ts", file]), file).toEqual(validationJobs.apple)
-    }
+  it("skips lanes whose inputs already passed", () => {
+    const allFull = Object.fromEntries(validationJobs.apple.map((lane) => [lane, full(lane)]))
+    expect(selectAppleLanes("push", allFull)).toEqual([])
+    expect(selectAppleLanes("pull_request", allFull)).toEqual([])
+    expect(selectAppleLanes("pull_request", { "macos-app": debug("macos-app") })).toEqual(["contracts", "swift-main", "swift-utilities", "ios-app"])
+  })
+  it("skips agent pull requests unless they carry the apple-ci label", () => {
+    expect(selectAppleLanes("pull_request", {}, { headRef: "claude/fix-scroll", labels: [] })).toEqual([])
+    expect(selectAppleLanes("pull_request", {}, { headRef: "codex/fix-scroll", labels: ["bug"] })).toEqual([])
+    expect(selectAppleLanes("pull_request", {}, { headRef: "claude/fix-scroll", labels: ["apple-ci"] })).toEqual(validationJobs.apple)
+    expect(selectAppleLanes("pull_request", {}, { headRef: "mo/fix-scroll", labels: [] })).toEqual(validationJobs.apple)
+    expect(selectAppleLanes("push", {}, { headRef: "claude/fix-scroll" })).toEqual(validationJobs.apple)
+  })
+  it("requires a Release-qualified marker for app lanes on main", () => {
+    expect(selectAppleLanes("push", { ...Object.fromEntries(validationJobs.apple.map((lane) => [lane, full(lane)])), "macos-app": debug("macos-app") })).toEqual(["macos-app"])
+    expect(appleBuildMode("pull_request", "macos-app")).toBe("debug")
+    expect(appleBuildMode("push", "macos-app")).toBe("full")
+    expect(appleBuildMode("pull_request", "swift-main")).toBe("full")
   })
 })
 
