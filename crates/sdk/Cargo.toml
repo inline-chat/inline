@@ -19,9 +19,9 @@ rustdoc-args = ["--cfg", "docsrs"]
 base64 = "0.22.1"
 flate2 = "1.0.30"
 futures-util.workspace = true
-getrandom = "0.3.4"
 hostname.workspace = true
 inline-protocol = { version = "0.7.26", path = "../protocol" }
+inline-session = { version = "0.7.26", path = "../session", features = ["os-rng"] }
 log.workspace = true
 prost.workspace = true
 reqwest.workspace = true
@@ -34,3 +34,6 @@ tokio.workspace = true
 tokio-tungstenite.workspace = true
 url.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+inline-session = { path = "../session", features = ["os-rng", "testing"] }
