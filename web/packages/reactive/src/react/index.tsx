@@ -5,7 +5,7 @@
  */
 
 import { useCallback, useEffect, useRef, useSyncExternalStore, type RefCallback } from "react"
-import { effect, scoped, type Dispose, type ReadSignal } from "../signals"
+import { effect, scoped, untracked, type Dispose, type ReadSignal } from "../signals"
 
 // ---------------------------------------------------------------------------
 // useSignal
@@ -14,13 +14,20 @@ type Subscribe = (onChange: () => void) => () => void
 
 const subscribers = new WeakMap<ReadSignal<unknown>, Subscribe>()
 
-/** One stable subscribe function per signal, so React never resubscribes on re-render. */
+/**
+ * One stable subscribe function per signal, so React never resubscribes on
+ * re-render. The effect is created as a root (`untracked`): React may commit,
+ * and so subscribe, while another effect is running (a signal change that
+ * renders synchronously); created there it would become that effect's child
+ * and be disposed when that effect next runs, leaving the component deaf.
+ * React owns its lifetime through the returned unsubscribe.
+ */
 const subscribeTo = (source: ReadSignal<unknown>): Subscribe => {
   let subscribe = subscribers.get(source)
   if (subscribe === undefined) {
     subscribe = (onChange) => {
       let first = true
-      return effect(() => {
+      return untracked(() => effect(() => {
         try {
           source.get()
         } catch {
@@ -31,7 +38,7 @@ const subscribeTo = (source: ReadSignal<unknown>): Subscribe => {
           return
         }
         onChange()
-      })
+      }))
     }
     subscribers.set(source, subscribe)
   }

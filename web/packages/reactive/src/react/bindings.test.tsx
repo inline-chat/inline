@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { StrictMode, useState } from "react"
+import { act, StrictMode, useState } from "react"
+import { createRoot } from "react-dom/client"
 import { afterEach, describe, expect, it } from "vitest"
 import { computed, effect, signal } from "../signals"
 import { useElement, useModel, useSignal } from "./index"
@@ -69,6 +70,31 @@ describe("useSignal", () => {
     })
     expect(renders).toBe(1)
     expect(mounted.container.textContent).toBe("11")
+  })
+
+  it("keeps listening when it subscribed while another effect was running, after that effect re-runs", () => {
+    const outer = signal(0)
+    const inner = signal("a")
+    function View() {
+      return <span>{useSignal(inner)}</span>
+    }
+    const container = document.createElement("div")
+    document.body.append(container)
+    const root = createRoot(container)
+    // An effect that commits React while it runs: the component subscribes inside it.
+    const stop = effect(() => {
+      outer.get()
+      act(() => root.render(<View />))
+    })
+    try {
+      update(() => outer.set(1))
+      update(() => inner.set("b"))
+      expect(container.textContent).toBe("b")
+    } finally {
+      stop()
+      act(() => root.unmount())
+      container.remove()
+    }
   })
 
   it("picks up a change made between render and subscribe", () => {
