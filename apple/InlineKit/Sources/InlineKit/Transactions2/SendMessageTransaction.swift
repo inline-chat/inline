@@ -200,11 +200,6 @@ public struct SendMessageTransaction: Transaction2 {
       entities: context.entities
     )
 
-    // Clear typing status
-    Task(priority: .utility) {
-      await ComposeActions.shared.stoppedTyping(for: peerId)
-    }
-
     let newMessage = try? await AppDatabase.shared.dbWriter.write { db in
       do {
         // Save message
@@ -219,10 +214,26 @@ public struct SendMessageTransaction: Transaction2 {
         )
 
         // Fetch full message for update
-        return try FullMessageQuery()
+        let fullMessage = try FullMessageQuery()
           .filter(Column("messageId") == message.messageId)
           .filter(Column("chatId") == message.chatId)
           .fetchOne(db)
+        #if os(macOS)
+        // The message goes to the main queue as the write commits, ahead of database observers of the same write
+        // (they read it first): published after the write's await returned, it waited 15 to 20 ms behind the
+        // sidebar's refresh, and the sent message's row came 1 to 2 frames later.
+        if let fullMessage {
+          let peer = context.peerId
+          db.afterNextTransaction { _ in
+            DispatchQueue.main.async {
+              MainActor.assumeIsolated {
+                MessagesPublisher.shared.messageAddedSync(fullMessage: fullMessage, peer: peer)
+              }
+            }
+          }
+        }
+        #endif
+        return fullMessage
       } catch {
         log.error("Failed to save and fetch message", error: error)
         return nil
@@ -238,12 +249,18 @@ public struct SendMessageTransaction: Transaction2 {
       }
     }
     #else
-    if let newMessage {
-      await MessagesPublisher.shared.messageAddedSync(fullMessage: newMessage, peer: context.peerId)
-    } else {
+    if newMessage == nil {
       log.error("Failed to save message and push update")
     }
+    // The publish is queued on the main queue at commit; this hop runs after it, so remote execution can never
+    // overtake the local projection.
+    await MainActor.run {}
     #endif
+
+    // Clear typing status (after the message: queued before it, its main actor work went ahead of the message)
+    Task(priority: .utility) {
+      await ComposeActions.shared.stoppedTyping(for: peerId)
+    }
   }
 
   public func validateOptimisticState() async -> Bool {

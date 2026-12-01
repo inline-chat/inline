@@ -200,6 +200,23 @@ struct ComposeActionOutgoingTests {
     #expect(await waitUntil { log.actions == [.uploadingPhoto, nil] })
   }
 
+  @Test("stopping typing takes back only typing that was announced")
+  func stopOnlyAfterTyping() async {
+    let log = SendLog()
+    let actions = makeActions(log, refresh: .seconds(10))
+
+    // A burst of sends with nothing typed between them: no requests.
+    await actions.stoppedTyping(for: peer)
+    await actions.stoppedTyping(for: peer)
+    #expect(log.actions.isEmpty)
+
+    // Typing, then a send: one stop, and the next send's stop is free again.
+    await actions.startedTyping(for: peer)
+    await actions.stoppedTyping(for: peer)
+    await actions.stoppedTyping(for: peer)
+    #expect(log.actions == [.typing, nil])
+  }
+
   @Test("the strongest activity in a chat wins")
   func priority() {
     let actions = makeActions(SendLog(), refresh: .seconds(10))
