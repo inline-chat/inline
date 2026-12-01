@@ -16,7 +16,7 @@ import { albumGridMosaic, createTimeFormatter, mediaModel, type TimeFormatter } 
 import type { MessageItem, TimelineItem } from "@inline/timeline"
 import { useElement, useSignal } from "@inline/reactive/react"
 import type { Destination } from "@inline/view"
-import type { ViewStore } from "@inline/reactive"
+import type { ReadSignal, ViewStore } from "@inline/reactive"
 import { receivedMessageRowId, type MessageRow, type MessageRowId, type ReactionSummary, type UserRow } from "@inline/core-protocol"
 import type { MessageID } from "@inline/ids"
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -37,6 +37,7 @@ import {
   type MessageRowContext,
 } from "../message"
 import type { ChatContent } from "./chat-content"
+import type { ShownTranslation } from "./chat-translation"
 import { opensEntity } from "./open-entity"
 import { noteAlbum } from "./albums"
 
@@ -75,6 +76,14 @@ export type RenderItemOptions = {
   readonly viewerId?: string
   /** A message by server ID when its row is named by a client key (the viewer's own sends), for reply quotes. */
   readonly messageRow?: (messageId: MessageID) => MessageRow | undefined
+  /** The chat's translations (`ChatTranslation`): a translated message shows its translation as its text. */
+  readonly translation?: RowTranslation
+}
+
+/** What rows read of `ChatTranslation`. */
+export type RowTranslation = {
+  readonly version: ReadSignal<number>
+  translationOf(row: MessageRow): ShownTranslation | undefined
 }
 
 export const createRenderItem = (options: RenderItemOptions): ((item: TimelineItem) => ReactNode) => {
@@ -133,6 +142,7 @@ export const createRenderItem = (options: RenderItemOptions): ((item: TimelineIt
             store={options.store}
             content={chatContent}
             messageRow={options.messageRow}
+            translation={options.translation}
           />
         )
       case "day": {
@@ -194,6 +204,7 @@ const ChatMessageItem = memo(function ChatMessageItem(props: {
   store: ViewStore
   content: ChatContent | undefined
   messageRow: ((messageId: MessageID) => MessageRow | undefined) | undefined
+  translation: RowTranslation | undefined
 }) {
   const message = props.item.row
   const user = useSignal(props.store.row("user", message.fromId)) as UserRow | undefined
@@ -210,6 +221,7 @@ function ReplyingItemRow(props: {
   sender: UserRow | undefined
   replyTo: MessageID
   messageRow: ((messageId: MessageID) => MessageRow | undefined) | undefined
+  translation: RowTranslation | undefined
 }) {
   const received = useSignal(
     props.store.row("message", receivedMessageRowId(props.item.row.chatId, props.replyTo)),
@@ -217,7 +229,7 @@ function ReplyingItemRow(props: {
   const replied = received ?? props.messageRow?.(props.replyTo)
   const repliedSender = useSignal(props.store.row("user", replied?.fromId ?? "")) as UserRow | undefined
   const reply = presentReply(props.replyTo, replied, replied && repliedSender ? presentSender(repliedSender) : undefined)
-  return <MessageItemRow item={props.item} context={props.context} sender={props.sender} reply={reply} />
+  return <MessageItemRow item={props.item} context={props.context} sender={props.sender} reply={reply} translation={props.translation} />
 }
 
 function MessageItemRow(props: {
@@ -225,10 +237,14 @@ function MessageItemRow(props: {
   context: MessageRowContext
   sender: UserRow | undefined
   reply?: ReturnType<typeof presentReply>
+  translation?: RowTranslation | undefined
 }) {
+  // Read for its changes: a translation arriving or going re-renders the row.
+  useSignal(props.translation?.version ?? noVersion)
+  const shown = props.translation?.translationOf(props.item.row)
   return (
     <MessageRowView
-      message={props.item.row}
+      message={shown ? translatedRow(props.item.row, shown) : props.item.row}
       firstInGroup={props.item.firstInGroup}
       lastInGroup={props.item.lastInGroup}
       context={props.context}
@@ -253,6 +269,17 @@ function ServiceItem(props: {
 }
 
 const noChunk = { get: () => undefined, peek: () => undefined }
+const noVersion = { get: () => 0, peek: () => 0 }
+
+/** The row with its translation as its text: the same object for the same row and translation, so the row view stays memoized. */
+const translatedRows = new WeakMap<MessageRow, { shown: ShownTranslation; row: MessageRow }>()
+const translatedRow = (row: MessageRow, shown: ShownTranslation): MessageRow => {
+  const cached = translatedRows.get(row)
+  if (cached?.shown === shown) return cached.row
+  const translated: MessageRow = { ...row, text: shown.text, entities: [...shown.entities] }
+  translatedRows.set(row, { shown, row: translated })
+  return translated
+}
 const noEnv = noChunk
 
 /** One content slot: the content once its chunk is there, else a placeholder of the final size where it is known. */

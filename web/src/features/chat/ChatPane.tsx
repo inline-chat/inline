@@ -50,6 +50,8 @@ import { ChatFind } from "./chat-find"
 import { ChatMentions } from "./chat-mentions"
 import { ChatCommands } from "./chat-commands"
 import { ThreadLinks } from "./thread-links"
+import { ChatTranslation } from "./chat-translation"
+import { pageLanguageCheck, targetLanguage } from "./translation-language"
 import { MessageSelection } from "./message-selection"
 import type { ConfirmRequest } from "./message-actions"
 import { ChatActivity, type ActivityKind } from "./chat-activity"
@@ -202,6 +204,19 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
   const attachments = useModel(() => shell.attachments?.forChat(chat.chatId), [chat])
   const commands = useModel(() => new ChatCommands(session, chat.chatId), [chat])
   const threadLinks = useModel(() => new ThreadLinks({ client: session.client, chatId: chat.chatId }), [chat])
+  const translation = useModel(
+    () =>
+      new ChatTranslation({
+        session,
+        chatId: chat.chatId,
+        dialog: session.dialogFor(chat.chatId),
+        rowKeys: chat.model.rowKeys,
+        row: (key) => chat.model.row(key),
+        language: () => targetLanguage(typeof navigator === "undefined" ? [] : navigator.languages),
+        differs: pageLanguageCheck(),
+      }),
+    [chat],
+  )
   const composer = useModel(() => {
     const listed = combinedSuggest(mentions.suggest, shell.emoji)
     return createChatComposer({
@@ -354,8 +369,9 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         emojiEngine: shell.emojiEngine,
         viewerId: session.userId,
         messageRow: (messageId) => chat.model.messageRow(messageId),
+        translation,
       }),
-    [chat, isDM, content, rowActions, find],
+    [chat, isDM, content, rowActions, find, translation],
   )
   const surfaceState = useSignal(shell.surface)
   const storageFull = surfaceState.kind === "banner" && surfaceState.banner === "storageFull"
@@ -375,6 +391,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
               })
             }
             toast={(title) => void shell.toasts.show({ duration: 3000, title })}
+            translation={translation}
           />
         }
       >

@@ -22,6 +22,7 @@ import { actionHandle, chatTitle, type AccountSession } from "@inline/view/featu
 import * as stylex from "@stylexjs/stylex"
 import { useRef, useState } from "react"
 import { canClearHistory } from "./clear-history-rule"
+import type { ChatTranslation } from "./chat-translation"
 
 /** The Delete History dialog's code, loaded when it is first chosen. */
 type ClearHistoryChunk = typeof import("./ClearHistoryDialog")
@@ -117,6 +118,8 @@ export function ChatToolbar(props: {
   copy?: (text: string, what: string) => void
   /** A short confirmation ("History deleted"). */
   toast?: (title: string) => void
+  /** The chat's translation, for "Translate Messages". */
+  translation?: Pick<ChatTranslation, "enabled" | "setEnabled">
 }) {
   const { session, chatId } = props
   const model = useModel(() => new ToolbarModel(session, chatId, !props.isDirect), [session, chatId, props.isDirect])
@@ -178,6 +181,22 @@ export function ChatToolbar(props: {
                   },
                   { type: "item" as const, id: "id", label: "Copy Chat ID", onSelect: () => copy(String(chatId), "Chat ID copied") },
                 ]
+              : []),
+            ...(latest.current.props.translation
+              ? (() => {
+                  const translation = latest.current.props.translation
+                  const on = translation.enabled.get()
+                  return [
+                    { type: "separator" as const, id: "translation" },
+                    {
+                      type: "checkbox" as const,
+                      id: "translate",
+                      label: "Translate Messages",
+                      checked: on,
+                      onCheckedChange: (checked: boolean) => void translation.setEnabled(checked),
+                    },
+                  ]
+                })()
               : []),
             { type: "separator" as const, id: "state" },
             unread
