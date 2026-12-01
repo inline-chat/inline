@@ -29,6 +29,10 @@ let package = Package(
       targets: ["InlineSharedSnapshot"]
     ),
     .library(
+      name: "InlineWidgetUI",
+      targets: ["InlineWidgetUI"]
+    ),
+    .library(
       name: "InlineKit",
       targets: ["InlineKit"]
     ),
@@ -133,6 +137,14 @@ let package = Package(
     .target(
       name: "InlineSharedSnapshot",
       dependencies: ["InlineNotificationFence"],
+      swiftSettings: swiftSettings
+    ),
+
+    // Home and lock screen widget views and row selection. A package target, not widget
+    // extension sources, so tests can render every widget from sample snapshots.
+    .target(
+      name: "InlineWidgetUI",
+      dependencies: ["InlineSharedSnapshot"],
       swiftSettings: swiftSettings
     ),
 
@@ -294,6 +306,12 @@ let package = Package(
     .testTarget(
       name: "InlineSharedSnapshotTests",
       dependencies: ["InlineSharedSnapshot", "InlineNotificationFence"],
+      swiftSettings: swiftSettings
+    ),
+
+    .testTarget(
+      name: "InlineWidgetUITests",
+      dependencies: ["InlineWidgetUI", "InlineSharedSnapshot"],
       swiftSettings: swiftSettings
     ),
 
