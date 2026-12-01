@@ -81,8 +81,8 @@ describe("SettingsModel: pages and the destination", () => {
   })
 
   it("selects nothing for a Mac page the web does not have", () => {
-    const { model } = setup("privacy")
-    expect(model.resolved.peek()).toEqual({ kind: "unavailable", page: "privacy", title: "Privacy" })
+    const { model } = setup("connectors")
+    expect(model.resolved.peek()).toEqual({ kind: "unavailable", page: "connectors", title: "Connectors" })
     expect(selected(model)).toEqual([])
   })
 

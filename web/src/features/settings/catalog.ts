@@ -41,15 +41,19 @@ export const SETTINGS_PAGES: readonly SettingsPageSpec[] = [
 /** The page `/settings` opens, as on the Mac. */
 export const DEFAULT_SETTINGS_PAGE: SettingsPageId = "general"
 
-/** Mac pages the web does not have yet, for a link from elsewhere (`/settings/privacy`). */
+/** Mac pages the web does not have yet, for a link from elsewhere (`/settings/connectors`). */
 export const UNAVAILABLE_PAGE_TITLES: Partial<Record<SettingsPage, string>> = {
-  sessions: "Active Sessions",
   "audio-video": "Audio and Video",
-  bots: "Bots",
   connectors: "Connectors",
-  privacy: "Privacy",
   experimental: "Experimental",
   debug: "Debug",
+}
+
+/** Mac pages whose content the web keeps on another page: a link to one opens that page. */
+export const PAGE_ALIASES: Partial<Record<SettingsPage, SettingsPageId>> = {
+  sessions: "account",
+  bots: "account",
+  privacy: "account",
 }
 
 export const isSettingsPageId = (page: unknown): page is SettingsPageId =>
@@ -146,6 +150,8 @@ export const resolvePage = (page: SettingsPage | undefined, pages: readonly Sett
     return { kind: "page", id: first?.id ?? DEFAULT_SETTINGS_PAGE }
   }
   if (pages.some((spec) => spec.id === page)) return { kind: "page", id: page as SettingsPageId }
+  const alias = PAGE_ALIASES[page]
+  if (alias && pages.some((spec) => spec.id === alias)) return { kind: "page", id: alias }
   const title = UNAVAILABLE_PAGE_TITLES[page] ?? (page === "account" ? "Account" : "Settings")
   return { kind: "unavailable", page, title }
 }

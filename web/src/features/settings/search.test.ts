@@ -19,7 +19,12 @@ describe("catalog", () => {
     const pages = visiblePages({ hasAccount: true })
     expect(resolvePage(undefined, pages)).toEqual({ kind: "page", id: "general" })
     expect(resolvePage("appearance", pages)).toEqual({ kind: "page", id: "appearance" })
-    expect(resolvePage("privacy", pages)).toEqual({ kind: "unavailable", page: "privacy", title: "Privacy" })
+    // Privacy, bots and sessions live on Account on the web; a page the web lacks says so.
+    expect(resolvePage("privacy", pages)).toEqual({ kind: "page", id: "account" })
+    expect(resolvePage("bots", pages)).toEqual({ kind: "page", id: "account" })
+    expect(resolvePage("connectors", pages)).toEqual({ kind: "unavailable", page: "connectors", title: "Connectors" })
+    // Signed out, an alias to Account is unavailable like Account itself.
+    expect(resolvePage("privacy", visiblePages({ hasAccount: false })).kind).toBe("unavailable")
     expect(resolvePage("account", visiblePages({ hasAccount: false }))).toEqual({
       kind: "unavailable",
       page: "account",
