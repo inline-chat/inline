@@ -857,6 +857,10 @@ mod tests {
                 &part.text[..20]
             );
         }
+        // Each piece of the long line is shown as code, inside its own fence.
+        for part in parts.iter().filter(|part| part.text.contains('y')) {
+            assert!(part.text.contains("```text\n"), "{}", &part.text[..20]);
+        }
         assert!(parts[0].text.starts_with("intro"));
         assert!(parts.last().unwrap().text.ends_with("after"));
         // Every y comes back, in order, once the fences are taken out.
