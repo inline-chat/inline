@@ -1,14 +1,38 @@
-/** The "Delete History for Everyone" dialog (`clear-history.ts`). */
+/**
+ * The "Delete History for Everyone" dialog (`clear-history.ts`). The toolbar
+ * loads this module when Delete History is chosen and mounts
+ * `ClearHistoryLauncher`, which opens the dialog at once.
+ */
 
-import type { DialogController } from "@inline/ui"
-import { useSignal } from "@inline/reactive/react"
+import type { ChatID } from "@inline/ids"
+import { useModel, useSignal } from "@inline/reactive/react"
+import { DialogController } from "@inline/ui"
+import type { AccountSession } from "@inline/view/features"
 import { Button, Dialog } from "@inline/ui/react"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
 import { useId } from "react"
-import { HISTORY_RANGES, MAX_KEEP_DAYS, type ClearHistoryForm } from "./clear-history"
+import { ClearHistoryForm, HISTORY_RANGES, MAX_KEEP_DAYS } from "./clear-history"
+
+/** A fresh dialog, open from its first frame (mount it with a new `key` for each Delete History). */
+export function ClearHistoryLauncher(props: { session: AccountSession; chatId: ChatID; chatTitle: string; onDone: () => void }) {
+  const controller = useModel(() => new DialogController({ role: "alertdialog" }))
+  const form = useModel(() => new ClearHistoryForm(props.session, props.chatId), [props.session, props.chatId])
+  // Open once mounted: a ref callback (stable, so it runs once), after the dialog's own element is attached.
+  const openOnMount = useModel(
+    () => (element: HTMLElement | null) => {
+      if (element) queueMicrotask(() => controller.open())
+    },
+    [controller],
+  )
+  return (
+    <span ref={openOnMount} {...stylex.props(styles.host)}>
+      <ClearHistoryDialog controller={controller} form={form} chatTitle={props.chatTitle} onDone={props.onDone} />
+    </span>
+  )
+}
 
 export function ClearHistoryDialog(props: { controller: DialogController; form: ClearHistoryForm; chatTitle: string; onDone: () => void }) {
   const { form, controller } = props
@@ -89,6 +113,7 @@ export function ClearHistoryDialog(props: { controller: DialogController; form: 
 }
 
 const styles = stylex.create({
+  host: { display: "contents" },
   group: { borderWidth: 0, borderStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: space.xs },
   legend: {
     position: "absolute",

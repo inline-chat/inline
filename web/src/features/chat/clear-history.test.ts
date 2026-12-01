@@ -1,7 +1,8 @@
 import type { ChatRow, Intent, IntentResult, MemberRow } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
-import { canClearHistory, ClearHistoryForm } from "./clear-history"
+import { ClearHistoryForm } from "./clear-history"
+import { canClearHistory } from "./clear-history-rule"
 
 const me = "5" as UserID
 const chatId = "71" as ChatID

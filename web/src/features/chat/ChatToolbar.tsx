@@ -11,7 +11,7 @@ import { memberRowId } from "@inline/core-protocol"
 import type { ChatID, SpaceID } from "@inline/ids"
 import { computed, type ReadSignal } from "@inline/reactive"
 import { useModel, useSignal } from "@inline/reactive/react"
-import { DialogController, LazyContextMenu } from "@inline/ui"
+import { LazyContextMenu } from "@inline/ui"
 import { Avatar, IconButton, LazyMenuContent } from "@inline/ui/react"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -20,9 +20,11 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import { toAppUrl } from "@inline/view"
 import { actionHandle, chatTitle, type AccountSession } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
-import { useRef } from "react"
-import { canClearHistory, ClearHistoryForm } from "./clear-history"
-import { ClearHistoryDialog } from "./ClearHistoryDialog"
+import { useRef, useState } from "react"
+import { canClearHistory } from "./clear-history-rule"
+
+/** The Delete History dialog's code, loaded when it is first chosen. */
+type ClearHistoryChunk = typeof import("./ClearHistoryDialog")
 
 type Mode = "default" | "all" | "mentions" | "none"
 
@@ -146,8 +148,10 @@ export function ChatToolbar(props: {
   // "…": the Mac toolbar menu's everyday items. The callbacks are read when it opens.
   const latest = useRef({ props })
   latest.current = { props }
-  const clearDialog = useModel(() => new DialogController({ role: "alertdialog" }))
-  const clearForm = useModel(() => new ClearHistoryForm(session, chatId), [session, chatId])
+  // Delete History: its code loads when chosen; each choice mounts a fresh, open dialog.
+  const [clearing, setClearing] = useState<{ readonly chunk: ClearHistoryChunk; readonly id: number } | undefined>(undefined)
+  const openClearHistory = () =>
+    void import("./ClearHistoryDialog").then((chunk) => setClearing((previous) => ({ chunk, id: (previous?.id ?? 0) + 1 })))
   const title = useSignal(model.title)
   const more = useModel(
     () =>
@@ -194,17 +198,14 @@ export function ChatToolbar(props: {
                     id: "clearHistory",
                     label: "Delete History…",
                     destructive: true,
-                    onSelect: () => {
-                      clearForm.reset()
-                      clearDialog.open()
-                    },
+                    onSelect: openClearHistory,
                   },
                 ]
               : []),
           ]
         },
       }),
-    [model, session, chatId, clearForm, clearDialog],
+    [model, session, chatId],
   )
   return (
     <div {...stylex.props(styles.toolbar)}>
@@ -252,12 +253,15 @@ export function ChatToolbar(props: {
         }}
       />
       <LazyMenuContent menu={more} />
-      <ClearHistoryDialog
-        controller={clearDialog}
-        form={clearForm}
-        chatTitle={title}
-        onDone={() => latest.current.props.toast?.("History deleted")}
-      />
+      {clearing ? (
+        <clearing.chunk.ClearHistoryLauncher
+          key={clearing.id}
+          session={session}
+          chatId={chatId}
+          chatTitle={title}
+          onDone={() => latest.current.props.toast?.("History deleted")}
+        />
+      ) : null}
     </div>
   )
 }

@@ -5,14 +5,12 @@
  * threads of the deleted messages. Delete asks once more, in the Mac's words,
  * before it sends.
  *
- * Who may: either person in a direct chat; in a thread, its creator or the
- * space's admins (the server's rule, `ensureCanClearHistory`).
+ * Who may: `canClearHistory` (`clear-history-rule.ts`).
  *
  * Framework-free; `ClearHistoryDialog.tsx` draws it.
  */
 
-import type { ChatRow, MemberRow } from "@inline/core-protocol"
-import type { ChatID, UserID } from "@inline/ids"
+import type { ChatID } from "@inline/ids"
 import { computed, signal, type ReadSignal } from "@inline/reactive"
 import type { AccountSession } from "@inline/view/features"
 import { ActionForm } from "../account-panes/form-model"
@@ -29,14 +27,6 @@ export const HISTORY_RANGES: readonly { readonly range: HistoryRange; readonly l
 ]
 
 export const MAX_KEEP_DAYS = 36_500
-
-/** Whether the viewer may delete the chat's history for everyone. `member` is the viewer's row in the chat's space. */
-export const canClearHistory = (chat: ChatRow | undefined, viewerId: UserID, member: MemberRow | undefined): boolean => {
-  if (!chat || chat.parentChatId !== undefined) return false
-  if (chat.peerUserId !== undefined) return true
-  if (chat.createdBy === viewerId) return true
-  return member !== undefined && member.spaceId === chat.spaceId && (member.role === "owner" || member.role === "admin")
-}
 
 export class ClearHistoryForm {
   readonly #form: ActionForm
