@@ -44,6 +44,7 @@ enum TimelineJourneyRunner {
 
   static let scenarios: [Scenario] = [
     Scenario(name: "open", run: runOpen),
+    Scenario(name: "switch-spike", run: ChatSwitchSpike.run),
     Scenario(name: "fling", run: runFling),
     Scenario(name: "drag", run: runDrag),
     Scenario(name: "stream", run: runStream),
