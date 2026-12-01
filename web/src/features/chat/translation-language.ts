@@ -140,3 +140,7 @@ export const pageLanguageCheck = (scope: { LanguageDetector?: DetectorFactory } 
     }
   }
 }
+
+let shared: LanguageCheck | undefined
+/** One check for the page, so every chat shares one browser detector. */
+export const sharedLanguageCheck = (): LanguageCheck => (shared ??= pageLanguageCheck())

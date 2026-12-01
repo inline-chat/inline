@@ -93,16 +93,23 @@ export class ChatTranslation {
     this.enabled = computed(() => options.dialog.get()?.translationEnabled === true)
     this.version = this.#version
     // A pass when the loaded messages change, and when the connection comes back (a pass refused offline retries then).
+    // An edit or a send landing changes a row, not the list: read each loaded row's edit and state too.
     this.#stop = effect(() => {
       const on = this.enabled.get()
       const keys = options.rowKeys.get()
       const connected = options.session.coreResource.get()?.connection === "connected"
+      if (on) {
+        for (const key of keys) {
+          const row = options.row(key).get()
+          void row?.editDate
+          void row?.state
+        }
+      }
       untracked(() => {
         if (!on) {
           this.#reset()
           return
         }
-        void keys
         if (connected) this.#schedule()
       })
     })
@@ -185,11 +192,15 @@ export class ChatTranslation {
         continue
       }
       const next = new Map(this.#shown.peek())
+      const answered = new Set<bigint>()
       for (const translation of outcome.translations ?? []) {
         const row = byId.get(BigInt(translation.messageId))
         if (!row || translation.text.trim() === "") continue
+        answered.add(BigInt(translation.messageId))
         next.set(editKey(row), { text: translation.text, entities: translation.entities })
       }
+      // The server may leave some out (a busy translator): a later pass asks again.
+      for (const id of batch) if (!answered.has(id)) this.#processed.delete(editKey(byId.get(id)!))
       this.#shown.set(next)
       this.#version.set(this.#version.peek() + 1)
     }

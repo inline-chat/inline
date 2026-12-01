@@ -51,7 +51,7 @@ import { ChatMentions } from "./chat-mentions"
 import { ChatCommands } from "./chat-commands"
 import { LazyThreadLinks } from "./thread-links-lazy"
 import { ChatTranslation } from "./chat-translation"
-import { pageLanguageCheck, targetLanguage } from "./translation-language"
+import { sharedLanguageCheck, targetLanguage } from "./translation-language"
 import { MessageSelection } from "./message-selection"
 import type { ConfirmRequest } from "./message-actions"
 import { ChatActivity, type ActivityKind } from "./chat-activity"
@@ -213,7 +213,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         rowKeys: chat.model.rowKeys,
         row: (key) => chat.model.row(key),
         language: () => targetLanguage(typeof navigator === "undefined" ? [] : navigator.languages),
-        differs: pageLanguageCheck(),
+        differs: sharedLanguageCheck(),
       }),
     [chat],
   )
