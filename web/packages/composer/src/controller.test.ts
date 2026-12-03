@@ -93,6 +93,18 @@ describe("draft persistence", () => {
     expect(saves[0]?.entities).toEqual([{ type: "bold", offset: 0, length: 4 }])
   })
 
+  it("raises its revision past a stored draft that lost to typed text, and saves over it", () => {
+    const { time, saves, controller } = setup()
+    controller.insertText("typed first")
+    controller.raiseRevision(40)
+    expect(controller.doc.peek()).toMatchObject({ text: "typed first", revision: 41 })
+    time.advance(300)
+    expect(saves).toEqual([{ text: "typed first", entities: [], revision: 41 }])
+    // Already past it: nothing moves.
+    controller.raiseRevision(10)
+    expect(controller.doc.peek().revision).toBe(41)
+  })
+
   it("saves the pending draft on dispose", () => {
     const { saves, controller } = setup()
     controller.insertText("bye")

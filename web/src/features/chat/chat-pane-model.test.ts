@@ -142,11 +142,16 @@ describe("ChatPaneModel", () => {
     expect(chat.initialDraft()).toBeUndefined()
     const doc = signal({ text: "", revision: 0 })
     const set: string[] = []
+    const raised: number[] = []
     const stop = followDraft(chat, {
       doc,
       setDraft: (draft) => {
         set.push(draft.text)
         doc.set({ text: draft.text, revision: draft.revision })
+      },
+      raiseRevision: (floor) => {
+        raised.push(floor)
+        doc.set({ ...doc.peek(), revision: floor + 1 })
       },
     })
     const draft: DraftRow = { kind: "draft", id: cid(5), text: "hello", revision: 3 }
@@ -159,6 +164,9 @@ describe("ChatPaneModel", () => {
     s.core.endpoint.patch({ rows: [{ op: "upsert", row: { ...draft, text: "older", revision: 5 } }] })
     await s.flush()
     expect(set).toEqual(["hello"])
+    // ...and its revision moves past the stored one, so its saves replace it and a send consumes it.
+    expect(raised).toEqual([5])
+    expect(doc.peek()).toEqual({ text: "typed", revision: 6 })
     stop()
   })
 

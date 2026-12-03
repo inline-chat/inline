@@ -435,11 +435,15 @@ export class ChatPaneModel {
 export type DraftFollower = {
   readonly doc: ReadSignal<{ readonly text: string; readonly revision: number }>
   setDraft(draft: { text: string; entities?: ComposerSendRequest["entities"]; revision: number }): void
+  raiseRevision(floor: number): void
 }
 
 /**
  * A chat opened cold has no draft row until the core answers. When it
- * arrives, put it in the composer, unless the user already typed.
+ * arrives, put it in the composer, unless the user already typed: then what
+ * they typed wins, and the composer's revision moves past the stored one so
+ * its saves replace it (the store keeps the higher revision) and a send
+ * consumes it.
  * Call inside an owner (`createModel`'s scope); returns the disposer.
  */
 export const followDraft = (chat: OpenChat, composer: DraftFollower): Dispose =>
@@ -448,7 +452,11 @@ export const followDraft = (chat: OpenChat, composer: DraftFollower): Dispose =>
     if (!draft) return
     untracked(() => {
       const doc = composer.doc.peek()
-      if (doc.text.length > 0 || doc.revision >= draft.revision) return
+      if (doc.revision >= draft.revision) return
+      if (doc.text.length > 0) {
+        composer.raiseRevision(draft.revision)
+        return
+      }
       composer.setDraft({ text: draft.text, ...(draft.entities ? { entities: draft.entities } : {}), revision: draft.revision })
     })
   })

@@ -728,6 +728,16 @@ export const createComposerController = (options: ComposerOptions) => {
         doc.set(next)
       })
     },
+    /**
+     * A stored draft at `floor` lost to what the user typed meanwhile: move the
+     * revision past it, so the typed text is saved over it (the store keeps the
+     * higher revision) and a send consumes it. The text stays as it is.
+     */
+    raiseRevision: (floor: number) => {
+      const current = doc.peek()
+      if (current.revision > floor) return
+      setDoc({ ...current, revision: floor + 1 }, "model")
+    },
     /** Save a pending draft now: `visibilitychange` to hidden, `pagehide`, switching chats. */
     flushDraft: saveNow,
     /** Whether a draft change is waiting for its debounce. */
