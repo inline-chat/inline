@@ -1318,8 +1318,34 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       jumpToMessage(target.messageId, { highlight: target.highlight ?? true })
       return
     }
+    if (target.kind === "place" && placeBeyondLoaded(target.place.messageId)) {
+      // A saved place outside the loaded rows: go back to it like a targeted
+      // open, without a highlight. Opening at latest would lose the place and
+      // read everything below it.
+      placement = null
+      hidden.set(true)
+      jumpToMessage(target.place.messageId, { highlight: false })
+      return
+    }
     // A resident chat whose rows are already rendered places now.
     tryPlace()
+  }
+
+  /** Not in the loaded rows, but past an end that has more history: not gone, only not loaded. */
+  const placeBeyondLoaded = (messageId: MessageID) => {
+    if (keyByMessageId.has(messageId)) return false
+    let oldest: MessageID | undefined
+    let newest: MessageID | undefined
+    for (const item of items) {
+      if (item.kind !== "message" || item.row.messageId === undefined) continue
+      oldest ??= item.row.messageId
+      newest = item.row.messageId
+    }
+    if (oldest === undefined || newest === undefined) return win.hasOlder || win.hasNewer
+    return (
+      (win.hasOlder && compareMessageIds(messageId, oldest) < 0) ||
+      (win.hasNewer && compareMessageIds(messageId, newest) > 0)
+    )
   }
 
   const handleUnreadFetchItems = () => {

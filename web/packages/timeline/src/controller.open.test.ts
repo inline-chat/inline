@@ -252,6 +252,20 @@ describe("saved places", () => {
     near(h.top(messageItemKey(msg(Number(place.messageId)))), place.offset)
   })
 
+  it("goes back to a saved place older than the loaded rows, hidden, without reading past it", () => {
+    const h = createHarness()
+    h.controller.setReadState({ unreadCount: 30, readMaxId: mid(170) })
+    h.open({ kind: "place", place: { messageId: mid(10), offset: 0 } }, history(150, 200), LATEST_PAGE)
+    expect(h.controller.hidden.peek()).toBe(true)
+    expect(h.requests).toEqual([{ around: mid(10) }])
+    expect(h.reads).toEqual([])
+    h.update(history(1, 60), { hasOlder: false, hasNewer: true, atLatest: false, loading: "none" })
+    h.advance(1000)
+    expect(h.controller.hidden.peek()).toBe(false)
+    expect(h.fake.host.visibleKeys()).toContain(key(10))
+    expect(h.reads.some((read) => read.kind === "readAll")).toBe(false)
+  })
+
   it("opens at latest when the saved message is gone", () => {
     const h = createHarness()
     h.open({ kind: "place", place: { messageId: mid(9999), offset: 10 } }, history(1, 200))
