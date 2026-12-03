@@ -201,6 +201,18 @@ describe("SidebarView", () => {
     expect(changes).toBe(4)
   })
 
+  it("a new current row writes attributes on those two rows only", () => {
+    update(() => workspace.open({ kind: "chat", chatId: cid(2) }))
+    const observer = new MutationObserver(() => {})
+    observer.observe(mounted.container, { subtree: true, attributes: true })
+    update(() => workspace.open({ kind: "chat", chatId: cid(5) }))
+    const touched = new Set(observer.takeRecords().map((record) => record.target))
+    observer.disconnect()
+    expect(touched).toEqual(new Set([rowOf(2), rowOf(5)]))
+    expect(rowOf(2)?.tabIndex).toBe(-1)
+    expect(rowOf(5)?.tabIndex).toBe(0)
+  })
+
   it("scrolling slowly reuses the rows: a slot that shows another chat runs no component", () => {
     // Settle the slot count first: the window grows while the first row stays as the current row.
     for (const row of [4, 8, 12]) scrollTo(row * 40)

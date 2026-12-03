@@ -345,19 +345,35 @@ export class SidebarController {
       onLoadError: () => this.#contextKey.set(undefined),
     })
 
-    // Position, number and tab-index every mounted row when the list, the
-    // current row or the count changes. No row binding runs for this.
+    // Position, number and tab-index every mounted row when the list or the
+    // count changes. No row binding runs for this.
     this.#disposers.push(
       effect(() => {
         const slotKeys = this.slotKeys.get()
         const index = this.#index.get()
         const count = this.displayKeys.get().length
-        const current = this.currentKey.get()
         untracked(() => {
+          const current = this.currentKey.peek()
           slotKeys.forEach((key, slot) => {
             const element = this.#slotElements[slot]
             if (element) this.#place(element, key, index, count, current)
           })
+        })
+      }),
+    )
+    // A new current row moves the tab stop: two elements change, not every row.
+    let tabStop: RowKey | undefined
+    this.#disposers.push(
+      effect(() => {
+        const current = this.currentKey.get()
+        untracked(() => {
+          if (tabStop !== undefined && tabStop !== current) {
+            const previous = this.#elementOf(tabStop)
+            if (previous && previous.dataset.sidebarKey === tabStop) previous.tabIndex = -1
+          }
+          const next = current === undefined ? undefined : this.#elementOf(current)
+          if (next && next.tabIndex !== 0) next.tabIndex = 0
+          tabStop = current
         })
       }),
     )
