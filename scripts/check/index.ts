@@ -108,7 +108,8 @@ function remoteLoad(): HostLoad | undefined {
 }
 
 // --- local heavy lock (one heavy check per machine; stale when its owner died) ---
-function tryLock(ids: string[]) {
+function tryLock(checks: Check[]) {
+  const ids = checks.map((check) => check.id)
   try {
     mkdirSync(lockDir)
   } catch {
@@ -117,9 +118,10 @@ function tryLock(ids: string[]) {
     const alive = owner && Bun.spawnSync(["kill", "-0", String(owner.pid)]).exitCode === 0
     if (alive) return owner
     rmSync(lockDir, { recursive: true, force: true })
-    return tryLock(ids)
+    return tryLock(checks)
   }
-  writeFileSync(path.join(lockDir, "owner.json"), JSON.stringify({ pid: process.pid, worktree: root, ids, startedAt: new Date().toISOString() }))
+  const hashes = Object.fromEntries(checks.map((check) => [check.id, check.hash]))
+  writeFileSync(path.join(lockDir, "owner.json"), JSON.stringify({ pid: process.pid, worktree: root, ids, hashes, startedAt: new Date().toISOString() }))
   return undefined
 }
 const unlock = () => rmSync(lockDir, { recursive: true, force: true })
@@ -231,8 +233,11 @@ async function main() {
   // Pick a machine: this one when free, else an idle remote, else wait our turn here.
   let place: "local" | "remote" = "local"
   const local = localLoad()
-  const owner = where === "remote" ? "remote-only" : tryLock(heavy.map((check) => check.id))
-  if (owner && where !== "local") {
+  const owner = where === "remote" ? "remote-only" : tryLock(heavy)
+  // When the build holding this Mac already covers one of our checks with the same
+  // inputs, wait for its result instead of building the same thing on the remote.
+  const sameInFlight = typeof owner === "object" && heavy.some((check) => owner.hashes?.[check.id] === check.hash)
+  if (owner && where !== "local" && !sameInFlight) {
     const remote = remoteLoad()
     if (remote && hostAvailable(remote, 0.4)) place = "remote"
   }
@@ -243,10 +248,10 @@ async function main() {
   if (place === "local") {
     if (owner && owner !== "remote-only") {
       console.log(`… waiting: ${owner.ids?.join(", ")} running for ${owner.worktree} since ${owner.startedAt}`)
-      let next = tryLock(heavy.map((check) => check.id))
+      let next = tryLock(heavy)
       while (next) {
         await Bun.sleep(10_000)
-        next = tryLock(heavy.map((check) => check.id))
+        next = tryLock(heavy)
       }
     } else if (!owner && local.busyBuild) {
       console.log("… another xcodebuild is running on this Mac; starting anyway under the check lock")
