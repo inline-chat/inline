@@ -86,18 +86,12 @@ struct ChatActivityNavigatorTests {
   private func makeNavigator(
     items: [ChatActivityItem],
     counts: (mentions: Int32, reactions: Int32),
-    clock: ManualClock? = nil
+    clock: ManualClock? = nil,
+    database: AppDatabase = .empty()
   ) throws -> (ChatActivityNavigator, Recorder) {
-    let database = AppDatabase.empty()
-    let peer = InlineProtocol.Peer.with { $0.chat = .with { $0.chatID = chatId } }
     try database.dbWriter.write { db in
       try Chat(id: chatId, date: .init(timeIntervalSince1970: 1), type: .thread, title: "Lab", spaceId: nil).insert(db)
-      try InlineProtocol.Dialog.with {
-        $0.peer = peer
-        $0.chatID = chatId
-        $0.unreadMentionsCount = counts.mentions
-        $0.unreadReactionsCount = counts.reactions
-      }.saveFull(db)
+      try Self.saveDialog(db, chatId: chatId, counts: counts)
       for item in items { try item.insert(db) }
     }
     let recorder = Recorder()
@@ -111,6 +105,18 @@ struct ChatActivityNavigatorTests {
     }
     navigator.start()
     return (navigator, recorder)
+  }
+
+  private nonisolated static func saveDialog(
+    _ db: Database, chatId: Int64, counts: (mentions: Int32, reactions: Int32)
+  ) throws {
+    let peer = InlineProtocol.Peer.with { $0.chat = .with { $0.chatID = chatId } }
+    try InlineProtocol.Dialog.with {
+      $0.peer = peer
+      $0.chatID = chatId
+      $0.unreadMentionsCount = counts.mentions
+      $0.unreadReactionsCount = counts.reactions
+    }.saveFull(db)
   }
 
   private func item(_ id: Int64, _ kind: ChatActivityItem.Kind) -> ChatActivityItem {
@@ -201,6 +207,35 @@ struct ChatActivityNavigatorTests {
     try await waitUntil { !navigator.hasPendingDwell }
     try await settle(50)
     #expect(await recorder.requests == [.read(messageIds: [20])])
+  }
+
+  @Test("Activity arriving on a message already on screen serves its own dwell from when it arrived")
+  func dwellStartsWhenActivityArrives() async throws {
+    let clock = ManualClock()
+    let database = AppDatabase.empty()
+    let (navigator, recorder) = try makeNavigator(items: [], counts: (0, 0), clock: clock, database: database)
+    navigator.noteVisible(messageIds: [5, 6])
+    #expect(!navigator.hasPendingDwell)
+    clock.advance(to: .milliseconds(300))
+
+    // A reaction lands on message 5, which has been on screen for 300 ms.
+    let chatId = chatId
+    let reaction = item(5, .reaction)
+    try await database.dbWriter.write { db in
+      try Self.saveDialog(db, chatId: chatId, counts: (0, 1))
+      try reaction.insert(db)
+    }
+    try await waitUntil { navigator.state.reactionsCount == 1 }
+    try await waitUntil { clock.deadlines == [.milliseconds(500)] }
+    try await settle(50)
+    #expect(await recorder.requests.isEmpty)
+
+    clock.advance(to: .milliseconds(450))
+    try await settle(50)
+    #expect(await recorder.requests.isEmpty)
+
+    clock.advance(to: .milliseconds(500))
+    #expect(try await requests(recorder, atLeast: 1) == [.read(messageIds: [5])])
   }
 
   @Test("Missing local rows trigger one refill of that kind")
