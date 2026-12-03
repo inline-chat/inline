@@ -139,7 +139,37 @@ describe("ConnectionManager", () => {
     await context.manager.stop()
   })
 
-  it("waits for new credentials after a server auth rejection", async () => {
+  it("keeps its credentials and retries after INVALID_AUTH", async () => {
+    const context = createConnection({
+      backoffDelayMs: () => 5,
+    })
+    const starts = vi.spyOn(context.transport, "start")
+    const events: string[] = []
+    void (async () => {
+      for await (const event of context.manager.events) events.push(event.type)
+    })()
+
+    await context.manager.start()
+    await context.transport.connect()
+    await context.transport.emitMessage(
+      ServerProtocolMessage.create({
+        body: {
+          oneofKind: "connectionError",
+          connectionError: {
+            reason: ConnectionError_Reason.INVALID_AUTH,
+          },
+        },
+      }),
+    )
+    // A session lookup that failed is not a revocation (RealtimeV2's
+    // handleConnectionErrorDuringHandshake keeps the stored authority too).
+    await waitFor(() => starts.mock.calls.length === 2)
+    expect(context.manager.constraints.authAvailable).toBe(true)
+    expect(events).not.toContain("authInvalidated")
+    await context.manager.stop()
+  })
+
+  it("waits for new credentials after the server revokes the session", async () => {
     const context = createConnection({
       backoffDelayMs: () => 0,
     })
@@ -152,7 +182,7 @@ describe("ConnectionManager", () => {
         body: {
           oneofKind: "connectionError",
           connectionError: {
-            reason: ConnectionError_Reason.INVALID_AUTH,
+            reason: ConnectionError_Reason.SESSION_REVOKED,
           },
         },
       }),

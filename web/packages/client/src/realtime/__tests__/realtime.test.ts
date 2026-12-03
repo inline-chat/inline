@@ -189,11 +189,9 @@ describe("realtime connection flow", () => {
       await transport.emitMessage(ServerProtocolMessage.create({ body: {
         oneofKind: "connectionError", connectionError: { reason },
       } }))
-      if (reason === ConnectionError_Reason.INVALID_AUTH) {
-        await waitFor(() => client.connection.state === "stopped")
-      } else {
-        await waitFor(() => starts.mock.calls.length === 2)
-      }
+      // Each retries with backoff, INVALID_AUTH included: a failed session
+      // lookup is not a revocation (the Apple client keeps going too).
+      await waitFor(() => starts.mock.calls.length === 2)
       expect(logout).not.toHaveBeenCalled()
       expect(auth.isLoggedIn()).toBe(true)
       expect(await storage.load()).toEqual({ status: "ready", session })

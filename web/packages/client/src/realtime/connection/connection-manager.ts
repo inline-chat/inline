@@ -315,11 +315,12 @@ export class ConnectionManager {
         return
 
       case "connectionError":
-        // The server uses UNAUTHORIZED for transient authentication failures too.
-        if (
-          event.reason === ConnectionError_Reason.UNAUTHORIZED ||
-          event.reason === ConnectionError_Reason.REASON_UNSPECIFIED
-        ) {
+        // Only a revocation is final. The server uses UNAUTHORIZED for
+        // transient failures too, and INVALID_AUTH (no session found for the
+        // token) can be a passing server state: keep the credentials and
+        // retry with backoff, as the Apple client does. Stopping here would
+        // leave the app offline with nothing on screen saying so.
+        if (event.reason !== ConnectionError_Reason.SESSION_REVOKED) {
           await this.scheduleReconnect(`server-auth-${event.reason}`)
           return
         }
