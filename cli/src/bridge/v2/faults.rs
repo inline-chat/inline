@@ -3131,6 +3131,18 @@ async fn an_offline_session_is_let_go_and_reopened() {
     .await;
 }
 
+/// A card left by a session that ended holds no runtime update, and a tap
+/// on it answers instead of doing nothing.
+#[tokio::test]
+async fn a_card_from_an_ended_session_holds_no_update() {
+    let (runtime, harness, _cleanup) = session_fixture(false, true, true);
+    work::recovery_tests::an_ended_session_holds_no_update(
+        runtime.agent.clone(),
+        card_harness(&harness),
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn a_card_from_an_ended_session_holds_no_input() {
     let (runtime, harness, _cleanup) = session_fixture(false, true, true);

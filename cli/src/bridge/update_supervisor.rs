@@ -199,7 +199,13 @@ fn stop_requested(paths: &BridgePaths, state: &Activation) -> bool {
     read_json::<String>(&stop_path(paths)).is_ok_and(|hash| hash == state.current.sha256)
 }
 
-pub(super) fn status_detail(paths: &BridgePaths, running_version: Option<&str>) -> Option<String> {
+/// `blocker` is what the running runtime says holds a waiting update, like
+/// "chat 13416 waiting on an answer for 4d 2h".
+pub(super) fn status_detail(
+    paths: &BridgePaths,
+    running_version: Option<&str>,
+    blocker: Option<&str>,
+) -> Option<String> {
     if !enabled(paths) {
         return running_version.map(|version| format!("Runtime CLI: {version}"));
     }
@@ -230,6 +236,9 @@ pub(super) fn status_detail(paths: &BridgePaths, running_version: Option<&str>) 
                     _ => "waiting for active work to finish",
                 };
                 detail.push_str(&format!("; update {} {phase}", candidate.version));
+                if let Some(blocker) = blocker.filter(|_| state.phase == "waiting_for_idle") {
+                    detail.push_str(&format!(": {blocker}"));
+                }
             }
         }
         _ => {}
@@ -1403,13 +1412,28 @@ mod tests {
         candidate.version = "9.0.0".into();
         let mut state = f.state(old);
         pending(&mut state, Some(&candidate), "waiting_for_idle", &f.paths).unwrap();
-        let detail = status_detail(&f.paths, Some("8.0.0")).unwrap();
+        let detail = status_detail(&f.paths, Some("8.0.0"), None).unwrap();
         assert!(detail.contains("Runtime CLI: 8.0.0"));
         assert!(detail.contains("supervisor CLI:"));
-        assert!(detail.contains("update 9.0.0 waiting for active work to finish"));
+        assert!(detail.ends_with("update 9.0.0 waiting for active work to finish"));
+        // The runtime names the thread holding the update.
+        let detail = status_detail(
+            &f.paths,
+            Some("8.0.0"),
+            Some("chat 13416 waiting on an answer for 4d 2h"),
+        )
+        .unwrap();
+        assert!(detail.ends_with(
+            "update 9.0.0 waiting for active work to finish: chat 13416 waiting on an answer for 4d 2h"
+        ));
         reject(&mut state, &candidate, "candidate_exit");
         atomic_json(&journal(&f.paths), &state).unwrap();
-        let detail = status_detail(&f.paths, None).unwrap();
+        let detail =
+            status_detail(&f.paths, None, Some("chat 13416 running a turn for 1m")).unwrap();
+        assert!(
+            !detail.contains("chat 13416"),
+            "only a waiting update names it"
+        );
         assert!(detail.contains("Selected CLI:"));
         assert!(detail.contains("update rolled back (candidate_exit)"));
         assert!(detail.contains("1 rejected candidate(s)"));

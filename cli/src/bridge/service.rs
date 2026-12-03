@@ -241,17 +241,21 @@ async fn handle_control_connection(
                 && constant_time_eq(request.token.as_bytes(), expected_token.as_bytes()) =>
         {
             match request.command {
-                ControlCommand::Status => health_response("running", &health),
+                // While an update waits, `detail` names the thread holding it.
+                ControlCommand::Status => ControlResponse {
+                    detail: super::update_activity::global().blocker(),
+                    ..health_response("running", &health)
+                },
                 ControlCommand::PrepareUpdate => {
-                    let ready = super::update_activity::global().prepare();
-                    health_response(
-                        if ready {
-                            "update_ready"
-                        } else {
-                            "waiting_for_idle"
-                        },
-                        &health,
-                    )
+                    let activity = super::update_activity::global();
+                    if activity.prepare() {
+                        health_response("update_ready", &health)
+                    } else {
+                        ControlResponse {
+                            detail: activity.blocker(),
+                            ..health_response("waiting_for_idle", &health)
+                        }
+                    }
                 }
                 ControlCommand::CancelUpdate => {
                     super::update_activity::global().cancel();
@@ -736,20 +740,23 @@ pub(super) async fn status(
                 provider_detail(&response, &installation.installation_id);
             let provider_ready = matches!(provider_state, ProviderRuntimeState::Ready);
             let account_running = response.status == "running";
-            let detail = response
-                .detail
-                .clone()
-                .or(provider_connection_detail)
-                .or_else(|| {
-                    (!provider_ready).then(|| {
-                        format!(
-                            "{} is {}",
-                            installation.display_name,
-                            provider_state.status()
-                        )
-                    })
-                });
-            let detail = with_update_detail(paths, Some(&response.cli_version), detail);
+            // A running runtime's own detail names what holds a waiting
+            // update; any other reply's detail is the problem itself.
+            let (blocker, failure) = if account_running {
+                (response.detail.as_deref(), None)
+            } else {
+                (None, response.detail.clone())
+            };
+            let detail = failure.or(provider_connection_detail).or_else(|| {
+                (!provider_ready).then(|| {
+                    format!(
+                        "{} is {}",
+                        installation.display_name,
+                        provider_state.status()
+                    )
+                })
+            });
+            let detail = with_update_detail(paths, Some(&response.cli_version), blocker, detail);
             BridgeStatus {
                 status: if account_running {
                     provider_state.status().to_string()
@@ -797,6 +804,7 @@ pub(super) async fn status(
                 detail: with_service_lifecycle_detail(with_update_detail(
                     paths,
                     None,
+                    None,
                     if process_running {
                         Some(safe_diagnostic(&error.to_string()))
                     } else {
@@ -818,11 +826,12 @@ fn record_stop_intent(paths: &BridgePaths) {
 fn with_update_detail(
     paths: &BridgePaths,
     version: Option<&str>,
+    blocker: Option<&str>,
     detail: Option<String>,
 ) -> Option<String> {
     match (
         detail,
-        super::update_supervisor::status_detail(paths, version),
+        super::update_supervisor::status_detail(paths, version, blocker),
     ) {
         (Some(detail), Some(update)) => Some(format!("{detail}; {update}")),
         (detail, update) => detail.or(update),
@@ -1323,7 +1332,11 @@ async fn wait_for_provider_ready_with_timeout(
                     )
                     .into());
                 }
-                last_error = response.detail.or(provider_connection_detail).or_else(|| {
+                // A running runtime's detail names what holds an update, not a fault.
+                let failure = (!account_is_running(&response))
+                    .then_some(response.detail)
+                    .flatten();
+                last_error = failure.or(provider_connection_detail).or_else(|| {
                     Some(format!(
                         "{} is {}",
                         installation.display_name,
