@@ -75,6 +75,45 @@ describe("window growth", () => {
   })
 })
 
+describe("load more edge cases", () => {
+  it("asks again after an older request that brought nothing", () => {
+    const h = createHarness()
+    h.open({ kind: "latest" }, history(150, 200), LATEST_PAGE)
+    h.scroll(-(h.fake.offset() - 400))
+    expect(h.requests).toEqual(["older"])
+    // The core answered with nothing new and its loading flip was coalesced away.
+    h.update(history(150, 200), LATEST_PAGE)
+    h.scrollAndSettle(2000)
+    h.scroll(-(h.fake.offset() - 300))
+    expect(h.requests).toEqual(["older", "older"])
+  })
+
+  it("asks for older rows when the loaded rows do not fill the viewport", () => {
+    const h = createHarness()
+    // Five rows in a 600 px viewport: nothing to scroll, so no scroll event comes.
+    h.open({ kind: "latest" }, history(196, 200), LATEST_PAGE)
+    h.fake.userScroll(-100)
+    h.frame()
+    h.advance(300)
+    expect(h.requests).toEqual(["older"])
+  })
+
+  it("fills a short list without movement, but asks once per head row", () => {
+    const h = createHarness()
+    h.open({ kind: "latest" }, history(196, 200), LATEST_PAGE)
+    h.advance(300)
+    expect(h.requests).toEqual(["older"])
+    // Nothing older came back: no loop.
+    h.update(history(196, 200), LATEST_PAGE)
+    h.advance(300)
+    expect(h.requests).toEqual(["older"])
+    // A page landed and the list is still short: ask for the next one.
+    h.update(history(190, 200), LATEST_PAGE)
+    h.advance(300)
+    expect(h.requests).toEqual(["older", "older"])
+  })
+})
+
 describe("trimming", () => {
   const grown = () => {
     const h = createHarness()

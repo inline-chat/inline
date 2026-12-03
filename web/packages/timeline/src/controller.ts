@@ -671,6 +671,22 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     }
   }
 
+  /**
+   * Rows that do not fill the viewport give the reader nothing to scroll, so
+   * ask for older ones without waiting for movement. Once per head row: a
+   * core with nothing more to give must not be asked in a loop.
+   */
+  let filledFromHead: string | undefined
+  const fillIfShort = () => {
+    if (hidden.peek() || animation || jump || !win.hasOlder) return
+    const g = geometry()
+    if (g.contentHeight > g.viewportHeight) return
+    const head = firstMessageKey(items)
+    if (head === undefined || head === filledFromHead) return
+    filledFromHead = head
+    checkEdges()
+  }
+
   const maybeTrim = () => {
     if (userScrolling || animation || jump || placement || hidden.peek()) return
     const current = range.peek()
@@ -702,6 +718,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       })
       refreshLatest()
       evaluateRead()
+      fillIfShort()
     }))
   }
 
@@ -716,7 +733,10 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     captureAnchors()
     endUnreadFetch()
     if (hidden.peek()) reveal()
-    else evaluateRead()
+    else {
+      evaluateRead()
+      fillIfShort()
+    }
     refreshLatest()
   }
 
@@ -1033,6 +1053,9 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       if (mode.peek() === "following") setMode("reading")
     }
     captureAnchors()
+    // Rows that do not fill the viewport scroll nowhere, so no scroll event
+    // follows: the input itself asks for more.
+    checkEdges()
   }
 
   const acceptMove = (offset: number, byUser: boolean) => {
@@ -1353,16 +1376,18 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     pending.stage = "land"
   }
 
-  const updateInflight = (previous: readonly TimelineItem[], previousWindow: TimelineWindow) => {
+  const updateInflight = (previous: readonly TimelineItem[]) => {
+    // Any update that is not loading that edge ends the request: the core
+    // may answer with nothing new, its loading flip coalesced away, and a
+    // flag left set would never ask again. A repeat is cheap: the core joins
+    // a page already in flight.
     if (inflight.older) {
       const headChanged = firstMessageKey(previous) !== firstMessageKey(items)
-      if (headChanged || !win.hasOlder || (previousWindow.loading === "older" && win.loading !== "older"))
-        inflight.older = false
+      if (headChanged || !win.hasOlder || win.loading !== "older") inflight.older = false
     }
     if (inflight.newer) {
       const tailChanged = lastMessageKey(previous) !== lastMessageKey(items)
-      if (tailChanged || !win.hasNewer || (previousWindow.loading === "newer" && win.loading !== "newer"))
-        inflight.newer = false
+      if (tailChanged || !win.hasNewer || win.loading !== "newer") inflight.newer = false
     }
   }
 
@@ -1370,7 +1395,6 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     if (disposed) return
     batch(() => {
       const previous = items
-      const previousWindow = win
       // New rows at the live end follow when the reader is in the follow zone and free to follow.
       const oldLast = lastMessageKey(previous)
       const newLast = lastMessageKey(next)
@@ -1379,7 +1403,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
 
       reindex(next)
       win = window
-      updateInflight(previous, previousWindow)
+      updateInflight(previous)
       const carried = carryRange(previous)
       setRange(carried ?? tailRange())
       handleUnreadFetchItems()
@@ -1390,7 +1414,10 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     })
     if (placement) tryPlace()
     else if (jump?.stage === "land") tryLand()
-    else maybeTrim()
+    else {
+      maybeTrim()
+      fillIfShort()
+    }
   }
 
   function jumpToMessage(messageId: MessageID, jumpOptions: { highlight?: boolean } = {}) {
