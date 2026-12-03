@@ -1081,6 +1081,8 @@ impl HoldMachine {
             }
             // An explicit release while an idle one is under way: the detach
             // goes on and ends as the explicit release, so its handoff follows.
+            // An idle Codex unsubscribe that failed left nothing to wait for,
+            // so it is asked again, as on a repeat explicit release.
             (
                 S::Detaching {
                     request,
@@ -1093,6 +1095,9 @@ impl HoldMachine {
                 effects.push(HoldEffect::ReleaseStarted {
                     cause: explicit.cause,
                 });
+                if phase == DetachPhase::AwaitingNativeClose {
+                    effects.push(HoldEffect::Unsubscribe);
+                }
                 S::Detaching {
                     request: explicit,
                     receipts,
@@ -1573,9 +1578,12 @@ mod tests {
         let request = ReleaseRequest::new(ReleaseCause::Command, Some(UserId(7)));
         assert_eq!(
             machine.handle(HoldEvent::ReleaseRequested { request }, MIN + 10),
-            [HoldEffect::ReleaseStarted {
-                cause: ReleaseCause::Command
-            }]
+            [
+                HoldEffect::ReleaseStarted {
+                    cause: ReleaseCause::Command
+                },
+                HoldEffect::Unsubscribe
+            ]
         );
         assert_eq!(
             machine.handle(HoldEvent::NativeReleased, MIN + 20),
@@ -1585,6 +1593,43 @@ mod tests {
             }]
         );
         assert!(matches!(machine.state(), HoldState::Released));
+    }
+
+    #[test]
+    fn the_first_explicit_release_retries_an_idle_unsubscribe_that_never_closed() {
+        let mut machine = codex();
+        held(&mut machine, 0);
+        assert_eq!(
+            machine.handle(HoldEvent::Tick, MIN),
+            [HoldEffect::Unsubscribe]
+        );
+        // The idle unsubscribe failed: no thread/closed ever comes.
+        assert!(machine.handle(HoldEvent::Tick, 60 * MIN).is_empty());
+        assert!(matches!(
+            machine.state(),
+            HoldState::Detaching {
+                phase: DetachPhase::AwaitingNativeClose,
+                ..
+            }
+        ));
+        // One /release asks Codex again, without needing a second one.
+        let request = ReleaseRequest::new(ReleaseCause::Command, Some(UserId(7)));
+        assert_eq!(
+            machine.handle(HoldEvent::ReleaseRequested { request }, 60 * MIN + 10),
+            [
+                HoldEffect::ReleaseStarted {
+                    cause: ReleaseCause::Command
+                },
+                HoldEffect::Unsubscribe
+            ]
+        );
+        assert_eq!(
+            machine.handle(HoldEvent::NativeReleased, 60 * MIN + 20),
+            [HoldEffect::Released {
+                cause: ReleaseCause::Command,
+                receipts: Vec::new(),
+            }]
+        );
     }
 
     #[test]
