@@ -19,6 +19,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 futures-util.workspace = true
 getrandom = "0.3.4"
 inline-core = { version = "0.7.26", path = "../core" }
+inline-protocol = { version = "0.7.26", path = "../protocol" }
 inline-sdk = { version = "0.7.26", path = "../sdk" }
 inline-session = { version = "0.7.26", path = "../session", features = ["os-rng"] }
 log.workspace = true

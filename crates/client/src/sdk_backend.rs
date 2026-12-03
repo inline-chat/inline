@@ -23,8 +23,9 @@ use std::{
 
 use futures_util::future::BoxFuture;
 use inline_sdk::{
-    ApiClient, ApiError, AuthMetadata, ClientIdentity, InlineProtocolV3Connection,
-    InlineProtocolV3Error, InlineProtocolV3Options, NativeUploadError, NativeUploadInput,
+    ApiClient, ApiError, AuthMetadata, ClientIdentity, InlineProtocolAuthorization,
+    InlineProtocolPublicKey, InlineProtocolV3Connection, InlineProtocolV3Error,
+    InlineProtocolV3Options, NativeUploadError, NativeUploadInput,
     RealtimeError, RealtimeEvent, RealtimeEventReceiver, RealtimeSession, RpcRequest,
     UploadFileBytesInput, UploadFileResult, UploadFileType, UploadThumbnailBytesInput,
     UploadVideoMetadata, proto, upload_file_session,
@@ -92,6 +93,8 @@ pub struct SdkBackendBuilder {
     sync_config: SyncConfig,
     realtime_handshake: bool,
     realtime_connector: Option<Arc<dyn RealtimeConnector>>,
+    inline_protocol_login: Option<Vec<InlineProtocolPublicKey>>,
+    device_id: Option<String>,
 }
 
 impl fmt::Debug for SdkBackendBuilder {
@@ -124,6 +127,8 @@ impl Default for SdkBackendBuilder {
             sync_config: SyncConfig::default(),
             realtime_handshake: false,
             realtime_connector: None,
+            inline_protocol_login: None,
+            device_id: None,
         }
     }
 }
@@ -186,6 +191,26 @@ impl SdkBackendBuilder {
         self
     }
 
+    /// Signs in over Inline Protocol V3 with this pinned server key ring
+    /// instead of the HTTP code API: `auth_start` creates a permanent key and
+    /// begins the challenge on it, `auth_verify` completes it and binds a
+    /// temporary key. The stored session then holds V3 credentials and no
+    /// bearer token.
+    pub fn inline_protocol_login(mut self, public_keys: Vec<InlineProtocolPublicKey>) -> Self {
+        self.inline_protocol_login = Some(public_keys);
+        self
+    }
+
+    /// Sets the device ID sent when signing in. The server keeps one session
+    /// per user and device, so each device must send its own stable ID;
+    /// without one it is derived from the contact, which is the same on
+    /// every device and makes a sign-in on one device end the other's
+    /// session.
+    pub fn device_id(mut self, device_id: impl Into<String>) -> Self {
+        self.device_id = Some(device_id.into()).filter(|id| !id.trim().is_empty());
+        self
+    }
+
     /// Disables realtime handshake on connect.
     pub fn without_realtime_handshake(mut self) -> Self {
         self.realtime_handshake = false;
@@ -215,8 +240,25 @@ impl SdkBackendBuilder {
             account_generation: Arc::new(AtomicU64::new(0)),
             account_writes: Arc::new(RwLock::new(())),
             required_generation: None,
+            inline_protocol_login: self.inline_protocol_login.map(Arc::new),
+            pending_inline_protocol_login: Arc::new(StdMutex::new(None)),
+            device_id: self.device_id,
         })
     }
+}
+
+/// A V3 login between `auth_start` and `auth_verify`: the permanent key the
+/// challenge was issued to.
+#[derive(Clone)]
+struct PendingInlineProtocolLogin {
+    kind: AuthContactKind,
+    contact: String,
+    permanent: InlineProtocolAuthorization,
+    challenge_id: Vec<u8>,
+    /// Set once the code was accepted: the user and the bound credentials,
+    /// kept until the first connect succeeds so a retry does not need a
+    /// new code.
+    authorized: Option<(i64, AuthCredential)>,
 }
 
 /// Production-facing backend composed from `inline-sdk` and a client store.
@@ -239,6 +281,9 @@ pub struct SdkBackend {
     account_generation: Arc<AtomicU64>,
     account_writes: Arc<RwLock<()>>,
     required_generation: Option<u64>,
+    inline_protocol_login: Option<Arc<Vec<InlineProtocolPublicKey>>>,
+    pending_inline_protocol_login: Arc<StdMutex<Option<PendingInlineProtocolLogin>>>,
+    device_id: Option<String>,
 }
 
 impl fmt::Debug for SdkBackend {
@@ -567,6 +612,7 @@ impl SdkBackend {
         };
 
         let _write = self.account_write_lease(generation).await?;
+        let result_updates = send_result.updates.clone();
         let applied = apply_send_message_updates(&request, identity, initial_chat_id, send_result);
         if let Some(message) = &applied.message {
             self.store
@@ -578,6 +624,21 @@ impl SdkBackend {
             .record_transaction(applied.transaction.clone())
             .await
             .map_err(store_error_to_backend)?;
+        if let Some(message) = &applied.message {
+            // Only the update the send path stored; anything else in the
+            // result still goes through sync's own apply.
+            let stored: Vec<proto::Update> = result_updates
+                .into_iter()
+                .filter(|update| {
+                    matches!(
+                        &update.update,
+                        Some(proto::update::Update::NewMessage(new))
+                            if new.message.as_ref().is_some_and(|m| m.id == message.message_id.get())
+                    )
+                })
+                .collect();
+            self.feed_applied_updates(&stored).await;
+        }
 
         Ok(SendTextOutcome::with_state(
             MessageMutation {
@@ -592,6 +653,24 @@ impl SdkBackend {
             applied.transaction.state,
             applied.transaction.failure,
         ))
+    }
+
+    /// Hands a mutation result's sequenced updates, already applied by the
+    /// caller, to sync as if pushed: the bucket cursor moves now instead of
+    /// after the next update's gap grace and fetch, and sync does not
+    /// announce them again.
+    async fn feed_applied_updates(&self, updates: &[proto::Update]) {
+        let echoes = self.sync.note_applied_updates(updates);
+        if echoes.is_empty() {
+            return;
+        }
+        let mut queued = self.queued_realtime_events.lock().await;
+        // A full queue keeps the mark only: the next fetch still skips it.
+        if queued.len() < CLIENT_EVENT_DELIVERY_PAGE_LIMIT {
+            queued.push_back(RealtimeEvent::Updates(echoes));
+            drop(queued);
+            self.client_event_notify.notify_one();
+        }
     }
 
     async fn call_realtime<R>(
@@ -1127,16 +1206,190 @@ impl SdkBackend {
         Ok(())
     }
 
+    /// Creates a permanent key and begins a login challenge on it.
+    async fn auth_start_inline_protocol(
+        &self,
+        kind: AuthContactKind,
+        contact: String,
+        device_name: Option<String>,
+        keys: &[InlineProtocolPublicKey],
+    ) -> BackendResult<AuthStartResult> {
+        let url = inline_protocol_v3_url(&self.realtime_url);
+        let mut connection =
+            InlineProtocolV3Connection::connect(InlineProtocolV3Options::permanent(
+                &url,
+                inline_protocol_rsa_keys(keys)?,
+            ))
+            .await
+            .map_err(inline_protocol_v3_error_to_backend)?;
+        let identifier = match kind {
+            AuthContactKind::Email => proto::auth_begin_request::Identifier::Email(contact.clone()),
+            AuthContactKind::Phone => {
+                proto::auth_begin_request::Identifier::PhoneNumber(contact.clone())
+            }
+        };
+        let metadata = self.auth_metadata(kind, &contact, device_name.as_deref());
+        let challenge = connection
+            .auth_begin(proto::AuthBeginRequest {
+                identifier: Some(identifier),
+                client: Some(proto::ClientInfo {
+                    device_id: Some(metadata.device_id().to_owned()),
+                    client_type: Some(self.identity.client_type().to_owned()),
+                    client_version: Some(self.identity.client_version().to_owned()),
+                    os_version: None,
+                    device_name: metadata.device_name().map(str::to_owned),
+                }),
+            })
+            .await
+            .map_err(inline_protocol_v3_error_to_backend)?;
+        *self
+            .pending_inline_protocol_login
+            .lock()
+            .expect("pending login lock") = Some(PendingInlineProtocolLogin {
+            kind,
+            contact,
+            permanent: connection.authorization(),
+            challenge_id: challenge.challenge_id,
+            authorized: None,
+        });
+        Ok(AuthStartResult {
+            // V3 does not say whether the address has an account; sign-up and
+            // login complete the same way, so hosts take the login path.
+            existing_user: true,
+            needs_invite_code: false,
+            challenge_token: None,
+        })
+    }
+
+    /// Completes the pending challenge, binds a temporary key to the
+    /// permanent one, stores the V3 credentials and connects.
+    async fn auth_verify_inline_protocol(
+        &self,
+        kind: AuthContactKind,
+        contact: String,
+        code: String,
+        account_namespace: Option<String>,
+        keys: &[InlineProtocolPublicKey],
+    ) -> BackendResult<AuthVerifyResult> {
+        let pending = self
+            .pending_inline_protocol_login
+            .lock()
+            .expect("pending login lock")
+            .clone()
+            .filter(|pending| pending.kind == kind && pending.contact == contact)
+            .ok_or_else(|| {
+                BackendError::new(
+                    ClientErrorCategory::InvalidInput,
+                    "no login code was sent to this address; start the login again",
+                )
+            })?;
+        let (user_id, credential) = if let Some(authorized) = pending.authorized.clone() {
+            authorized
+        } else {
+            let url = inline_protocol_v3_url(&self.realtime_url);
+            let mut permanent = InlineProtocolV3Connection::connect(
+                InlineProtocolV3Options::reconnect(&url, pending.permanent.clone()),
+            )
+            .await
+            .map_err(inline_protocol_v3_error_to_backend)?;
+            let completed = permanent
+                .auth_complete(proto::AuthCompleteRequest {
+                    challenge_id: pending.challenge_id.clone(),
+                    code,
+                    invite_code: None,
+                    time_zone: None,
+                })
+                .await
+                .map_err(inline_protocol_v3_error_to_backend)?;
+            drop(permanent);
+            let authorized = match completed.state {
+                Some(proto::auth_complete_result::State::Authorized(authorized)) => authorized,
+                Some(proto::auth_complete_result::State::InviteRequired(_)) => {
+                    return Err(BackendError::new(
+                        ClientErrorCategory::PermissionDenied,
+                        "this account needs an invite code",
+                    ));
+                }
+                None => {
+                    return Err(BackendError::new(
+                        ClientErrorCategory::ProtocolMismatch,
+                        "login completed without an account state",
+                    ));
+                }
+            };
+            let mut options = InlineProtocolV3Options::permanent(&url, inline_protocol_rsa_keys(keys)?);
+            options.temporary = true;
+            let mut temporary = InlineProtocolV3Connection::connect(options)
+                .await
+                .map_err(inline_protocol_v3_error_to_backend)?;
+            temporary
+                .bind_temporary(&pending.permanent)
+                .await
+                .map_err(inline_protocol_v3_error_to_backend)?;
+            let user_id = match authorized.user {
+                Some(user) => user.id,
+                None => temporary
+                    .call(proto::GetMeInput {})
+                    .await
+                    .map_err(inline_protocol_v3_error_to_backend)?
+                    .user
+                    .ok_or_else(|| {
+                        BackendError::new(
+                            ClientErrorCategory::ProtocolMismatch,
+                            "getMe returned no user",
+                        )
+                    })?
+                    .id,
+            };
+            let credential = AuthCredential::InlineProtocolV3 {
+                permanent: pending.permanent.clone(),
+                temporary: temporary.authorization(),
+                public_keys: keys.to_vec(),
+            };
+            drop(temporary);
+            if let Some(stored) = self
+                .pending_inline_protocol_login
+                .lock()
+                .expect("pending login lock")
+                .as_mut()
+                .filter(|stored| stored.challenge_id == pending.challenge_id)
+            {
+                stored.authorized = Some((user_id, credential.clone()));
+            }
+            (user_id, credential)
+        };
+        let account_namespace = account_namespace
+            .map(|namespace| namespace.trim().to_owned())
+            .filter(|namespace| !namespace.is_empty())
+            .unwrap_or_else(|| user_id.to_string());
+        let status = self
+            .connect_with_auth(
+                ConnectRequest::new(credential).with_account_namespace(account_namespace.clone()),
+            )
+            .await?;
+        self.pending_inline_protocol_login
+            .lock()
+            .expect("pending login lock")
+            .take();
+        Ok(AuthVerifyResult {
+            user_id: InlineId::new(user_id),
+            account_namespace,
+            status,
+        })
+    }
+
     fn auth_metadata(
         &self,
         kind: AuthContactKind,
         contact: &str,
         device_name: Option<&str>,
     ) -> AuthMetadata {
-        let device_id = format!(
-            "inline-client-{:016x}",
-            stable_hash(&format!("{}:{contact}", kind.as_str()))
-        );
+        let device_id = self.device_id.clone().unwrap_or_else(|| {
+            format!(
+                "inline-client-{:016x}",
+                stable_hash(&format!("{}:{contact}", kind.as_str()))
+            )
+        });
         let metadata = AuthMetadata::new(device_id, self.identity.clone());
         match device_name
             .map(str::trim)
@@ -1361,6 +1614,11 @@ impl ClientBackend for SdkBackend {
                     "auth contact must not be empty",
                 ));
             }
+            if let Some(keys) = backend.inline_protocol_login.clone() {
+                return backend
+                    .auth_start_inline_protocol(request.kind, contact, request.device_name, &keys)
+                    .await;
+            }
             let metadata =
                 backend.auth_metadata(request.kind, &contact, request.device_name.as_deref());
             let result = match request.kind {
@@ -1404,6 +1662,17 @@ impl ClientBackend for SdkBackend {
                 ));
             }
 
+            if let Some(keys) = backend.inline_protocol_login.clone() {
+                return backend
+                    .auth_verify_inline_protocol(
+                        request.kind,
+                        contact,
+                        code,
+                        request.account_namespace,
+                        &keys,
+                    )
+                    .await;
+            }
             let metadata =
                 backend.auth_metadata(request.kind, &contact, request.device_name.as_deref());
             let result = match request.kind {
@@ -5660,6 +5929,22 @@ fn non_empty_option(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
+}
+
+fn inline_protocol_rsa_keys(
+    keys: &[InlineProtocolPublicKey],
+) -> BackendResult<Vec<inline_protocol::secure::handshake::RsaPublicKey>> {
+    if keys.is_empty() {
+        return Err(BackendError::new(
+            ClientErrorCategory::InvalidInput,
+            "Inline Protocol login needs a non-empty pinned key ring",
+        ));
+    }
+    keys.iter()
+        .cloned()
+        .map(TryInto::try_into)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(inline_protocol_v3_error_to_backend)
 }
 
 fn inline_protocol_v3_url(realtime_url: &str) -> String {

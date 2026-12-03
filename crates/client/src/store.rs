@@ -2092,6 +2092,22 @@ impl SqliteStore {
         Self::from_connection(connection)
     }
 
+    /// Reads cached dialogs without a runtime round trip, for a host's first
+    /// frame. Shares the store's connection, so it waits out an open write.
+    pub fn read_dialogs(&self, request: DialogsRequest) -> StoreResult<DialogsPage> {
+        self.dialogs_sync(request)
+    }
+
+    /// Reads cached history without a runtime round trip.
+    pub fn read_history(&self, request: HistoryRequest) -> StoreResult<HistoryPage> {
+        self.history_sync(request)
+    }
+
+    /// Reads one cached user without a runtime round trip.
+    pub fn read_user(&self, user_id: InlineId) -> StoreResult<Option<UserRecord>> {
+        self.user_sync(user_id)
+    }
+
     fn from_connection(connection: Connection) -> StoreResult<Self> {
         migrate_sqlite(&connection)?;
         Ok(Self {
