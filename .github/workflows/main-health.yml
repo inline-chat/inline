@@ -1,0 +1,48 @@
+name: Main Health
+
+# Posts to Inline when a main workflow turns red or green again, and once a day while
+# anything on main stays red. Transitions only, so a red streak is one message.
+on:
+  workflow_run:
+    # Keep in sync with watchedWorkflows in scripts/ci/main-health.mjs.
+    workflows:
+      - CI
+      - Server Tests
+      - Apple Validation
+      - CLI Build
+      - CLI Update Qualification
+      - CLI Alpha
+      - macOS Tip
+      - iOS Early Testers
+      - Harness compatibility
+      - Hermes stable compatibility
+      - OpenClaw stable compatibility
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '7 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: main-health-${{ github.event.workflow_run.workflow_id || 'daily' }}
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    name: Report main health
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: scripts/ci
+      - run: node scripts/ci/main-health.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          INLINE_BOT_TOKEN: ${{ secrets.INLINE_ALERTS_BOT_TOKEN }}
+          INLINE_CHAT_ID: ${{ secrets.INLINE_CI_CHAT_ID }}
