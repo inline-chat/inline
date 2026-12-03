@@ -14,13 +14,18 @@
 //! - a restart: each hold resumes from the ledger, and Inline is asked for
 //!   the message again.
 //!
+//! A hold that stopped waiting keeps its input, saved with its text, until
+//! the work writes it to the harness or settles it (`Ledger::set`, in the
+//! same transaction). A restart in between hands it to the work again, so
+//! no input is lost between the hold and the work, and none goes twice.
+//!
 //! `/stop` and the apps' Stop drop the thread's holds.
 
 use inline_agent_bridge::InputAttachment;
 use serde::{Deserialize, Serialize};
 
 use super::*;
-use crate::bridge::v2::ledger::VoiceHoldRecord;
+use crate::bridge::v2::ledger::{VoiceHoldRecord, VoiceHoldState};
 
 /// The shortest wait: the server usually answers within a few seconds.
 const BASE_WAIT_MS: u64 = 15_000;
@@ -148,14 +153,18 @@ impl VoiceHoldRecord {
         self.duration_ms.and_then(|ms| u64::try_from(ms).ok())
     }
 
+    fn waiting(&self) -> bool {
+        self.state == VoiceHoldState::Waiting
+    }
+
     /// When the hold next needs attention: its deadline, or the end of the
     /// late-transcript window once the audio went out.
     fn due_ms(&self) -> i64 {
-        if self.delivered_audio {
+        if self.waiting() {
             self.deadline_at_ms
-                .saturating_add(LATE_TRANSCRIPT_WINDOW_MS)
         } else {
             self.deadline_at_ms
+                .saturating_add(LATE_TRANSCRIPT_WINDOW_MS)
         }
     }
 }
@@ -173,7 +182,7 @@ impl Runtime {
         let open = self
             .voice_holds
             .values()
-            .filter(|hold| !hold.delivered_audio)
+            .filter(|hold| hold.waiting())
             .count();
         if open >= MAX_OPEN_HOLDS {
             log::warn!(target: "inline::bridge::v2", "chat={chat_id} message={message_id} voice not held: {open} already waiting");
@@ -185,7 +194,7 @@ impl Runtime {
             message_id,
             duration_ms: duration_ms.and_then(|ms| i64::try_from(ms).ok()),
             deadline_at_ms: now_ms().saturating_add(wait_ms(duration_ms) as i64),
-            delivered_audio: false,
+            state: VoiceHoldState::Waiting,
             held: match serde_json::to_string(held) {
                 Ok(held) => held,
                 Err(error) => {
@@ -193,6 +202,7 @@ impl Runtime {
                     return false;
                 }
             },
+            text: None,
         };
         if let Err(error) = self.agent.ledger.hold_voice(&record) {
             log::warn!(target: "inline::bridge::v2", "chat={chat_id} voice not held: {error}");
@@ -240,61 +250,113 @@ impl Runtime {
     /// The transcript arrived: it goes out as the held input, or after the
     /// audio as a follow-up.
     async fn transcribed(&mut self, hold: VoiceHoldRecord, transcript: &str) {
-        self.forget_voice_hold(&hold.input_id);
-        let Some(mut held) = hold.held() else {
-            return;
-        };
-        if hold.delivered_audio {
-            let id = input_id(
-                self.config.bot_user_id,
-                hold.chat_id,
-                hold.message_id,
-                "voice-transcript",
-            );
-            match self
-                .agent
-                .ledger
-                .begin(&id, hold.chat_id, hold.message_id, held.sender)
-            {
-                Ok(Begin::New { .. }) => {}
-                Ok(Begin::Seen(_)) => return,
+        self.voice_holds.remove(&hold.input_id);
+        if hold.waiting() {
+            let text = transcript_text(hold.duration(), transcript);
+            match self.agent.ledger.voice_handoff(&hold.input_id, Some(&text)) {
+                Ok(true) => {}
+                // Stopped meanwhile.
+                Ok(false) => return,
+                // It still goes out, just not again after a restart.
                 Err(error) => {
-                    log::warn!(target: "inline::bridge::v2", "chat={} voice transcript not recorded: {error}", hold.chat_id);
-                    return;
+                    log::warn!(target: "inline::bridge::v2", "chat={} voice transcript not saved: {error}", hold.chat_id);
                 }
             }
-            let Ok(id) = InputId::new(id) else {
-                return;
-            };
-            held.input.id = id;
-            held.input.content.context = None;
-            held.input.delivery = Delivery::Turn;
-            let text = follow_up_text(hold.message_id, transcript);
-            self.send_held(&hold, held, text, Vec::new()).await;
-        } else {
-            let text = transcript_text(hold.duration(), transcript);
-            self.send_held(&hold, held, text, Vec::new()).await;
+            self.deliver_voice(VoiceHoldRecord {
+                state: VoiceHoldState::Transcript,
+                text: Some(text),
+                ..hold
+            })
+            .await;
+            return;
+        }
+        let Some(mut held) = hold.held() else {
+            self.forget_voice_hold(&hold.input_id);
+            return;
+        };
+        let id = input_id(
+            self.config.bot_user_id,
+            hold.chat_id,
+            hold.message_id,
+            "voice-transcript",
+        );
+        let Ok(follow_up_id) = InputId::new(id.clone()) else {
+            return;
+        };
+        held.input.id = follow_up_id;
+        held.input.content.context = None;
+        held.input.delivery = Delivery::Turn;
+        let Ok(saved) = serde_json::to_string(&held) else {
+            return;
+        };
+        let follow_up = VoiceHoldRecord {
+            input_id: id,
+            state: VoiceHoldState::FollowUp,
+            held: saved,
+            text: Some(follow_up_text(hold.message_id, transcript)),
+            ..hold.clone()
+        };
+        match self
+            .agent
+            .ledger
+            .voice_follow_up(&hold.input_id, &follow_up, held.sender)
+        {
+            Ok(true) => self.deliver_voice(follow_up).await,
+            Ok(false) => {}
+            Err(error) => {
+                log::warn!(target: "inline::bridge::v2", "chat={} voice transcript not recorded: {error}", hold.chat_id);
+            }
         }
     }
 
     /// The deadline passed first: the audio goes out, and the hold stays for
     /// a late transcript.
     async fn voice_deadline(&mut self, hold: VoiceHoldRecord) {
+        match self.agent.ledger.voice_handoff(&hold.input_id, None) {
+            Ok(true) => {}
+            // Stopped meanwhile.
+            Ok(false) => {
+                self.voice_holds.remove(&hold.input_id);
+                return;
+            }
+            Err(error) => {
+                log::warn!(target: "inline::bridge::v2", "chat={} voice audio not saved: {error}", hold.chat_id);
+            }
+        }
+        if let Some(open) = self.voice_holds.get_mut(&hold.input_id) {
+            open.state = VoiceHoldState::Audio;
+        }
+        self.deliver_voice(VoiceHoldRecord {
+            state: VoiceHoldState::Audio,
+            ..hold
+        })
+        .await;
+    }
+
+    /// Hands a hold's input to the work as the ledger saved it: with its
+    /// audio, or with its text. Until the work writes it, a restart does
+    /// this again.
+    async fn deliver_voice(&mut self, hold: VoiceHoldRecord) {
         let Some(held) = hold.held() else {
             self.forget_voice_hold(&hold.input_id);
             return;
         };
-        let attachments = crate::bridge::runtime::materialize_inbound_attachments(
-            &held.input.content.attachments,
-            &self.config.attachments_dir,
-        )
-        .await;
-        let _ = self.agent.ledger.voice_audio_delivered(&hold.input_id);
-        if let Some(open) = self.voice_holds.get_mut(&hold.input_id) {
-            open.delivered_audio = true;
-        }
-        self.send_held(&hold, held, audio_text(hold.duration()), attachments)
+        let (text, attachments) = if hold.state == VoiceHoldState::Audio {
+            let attachments = crate::bridge::runtime::materialize_inbound_attachments(
+                &held.input.content.attachments,
+                &self.config.attachments_dir,
+            )
             .await;
+            (audio_text(hold.duration()), attachments)
+        } else {
+            (hold.text.clone().unwrap_or_default(), Vec::new())
+        };
+        // Tests: the bridge stops right here.
+        #[cfg(test)]
+        if self.voice_stops_before_handoff {
+            return;
+        }
+        self.send_held(&hold, held, text, attachments).await;
     }
 
     async fn send_held(
@@ -381,12 +443,12 @@ impl Runtime {
             .cloned()
             .collect();
         for hold in &holds {
-            if !hold.delivered_audio {
+            if hold.waiting() {
                 let _ = self.agent.ledger.set(&hold.input_id, InputState::Discarded);
             }
             self.forget_voice_hold(&hold.input_id);
         }
-        let waiting = holds.iter().filter(|hold| !hold.delivered_audio).count();
+        let waiting = holds.iter().filter(|hold| hold.waiting()).count();
         if waiting > 0 {
             self.send_voice_working(chat_id, false);
         }
@@ -419,17 +481,20 @@ impl Runtime {
             .collect();
         due.sort_by_key(|hold| hold.deadline_at_ms);
         for hold in due {
-            if hold.delivered_audio {
-                self.forget_voice_hold(&hold.input_id);
-            } else {
+            if hold.waiting() {
                 self.voice_deadline(hold).await;
+            } else {
+                self.voice_holds.remove(&hold.input_id);
+                if let Err(error) = self.agent.ledger.end_voice_window(&hold.input_id) {
+                    log::warn!(target: "inline::bridge::v2", "voice hold not removed: {error}");
+                }
             }
         }
         self.refresh_voice_working();
     }
 
     fn awaiting_voice(&self) -> bool {
-        self.voice_holds.values().any(|hold| !hold.delivered_audio)
+        self.voice_holds.values().any(VoiceHoldRecord::waiting)
     }
 
     fn refresh_voice_working(&mut self) {
@@ -440,7 +505,7 @@ impl Runtime {
         let chats: HashSet<i64> = self
             .voice_holds
             .values()
-            .filter(|hold| !hold.delivered_audio)
+            .filter(|hold| hold.waiting())
             .map(|hold| hold.chat_id)
             .collect();
         if chats.is_empty() {
@@ -467,22 +532,23 @@ impl Runtime {
         });
     }
 
-    /// Inputs held for a transcript a previous run saved: `recover` must not
-    /// report them as lost.
+    /// Inputs a previous run saved in a hold, waiting or going to the work:
+    /// `recover` must not report them as lost.
     pub(super) fn saved_voice_holds(&self) -> HashSet<String> {
         self.agent
             .ledger
             .voice_holds()
             .unwrap_or_default()
             .into_iter()
-            .filter(|hold| !hold.delivered_audio)
+            .filter(|hold| hold.state != VoiceHoldState::Late)
             .map(|hold| hold.input_id)
             .collect()
     }
 
-    /// After a restart: each saved hold looks its message up again. A
-    /// transcript goes out now; otherwise the hold waits out its original
-    /// deadline, or goes out with its audio if that passed.
+    /// After a restart: an input that was going to the work, which never
+    /// wrote it, goes again. Each other saved hold looks its message up
+    /// again. A transcript goes out now; otherwise the hold waits out its
+    /// original deadline, or goes out with its audio if that passed.
     pub(super) async fn resume_voice_holds(&mut self) {
         let holds = match self.agent.ledger.voice_holds() {
             Ok(holds) => holds,
@@ -492,19 +558,33 @@ impl Runtime {
             }
         };
         let now = now_ms();
-        for hold in holds {
-            let open = !hold.delivered_audio
-                && self
-                    .agent
-                    .ledger
-                    .get(&hold.input_id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|record| record.state == InputState::Pending);
-            let following = hold.delivered_audio && hold.due_ms() > now;
-            if !open && !following {
-                self.forget_voice_hold(&hold.input_id);
-                continue;
+        for mut hold in holds {
+            let unwritten = self
+                .agent
+                .ledger
+                .get(&hold.input_id)
+                .ok()
+                .flatten()
+                .is_some_and(|record| {
+                    matches!(record.state, InputState::Received | InputState::Pending)
+                });
+            match hold.state {
+                VoiceHoldState::Transcript | VoiceHoldState::FollowUp if unwritten => {
+                    self.deliver_voice(hold).await;
+                    continue;
+                }
+                // Audio the work never wrote waits again, past its deadline:
+                // a transcript Inline has by now stands in for it.
+                VoiceHoldState::Waiting | VoiceHoldState::Audio if unwritten => {
+                    hold.state = VoiceHoldState::Waiting;
+                }
+                VoiceHoldState::Audio | VoiceHoldState::Late if hold.due_ms() > now => {
+                    hold.state = VoiceHoldState::Late;
+                }
+                _ => {
+                    self.forget_voice_hold(&hold.input_id);
+                    continue;
+                }
             }
             self.voice_holds.insert(hold.input_id.clone(), hold.clone());
             if let Some(transcript) = self

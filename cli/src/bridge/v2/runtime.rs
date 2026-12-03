@@ -502,6 +502,10 @@ pub(crate) struct Runtime {
     /// Tests: the "working" states sent for held voice messages.
     #[cfg(test)]
     voice_working_sent: Vec<(i64, bool)>,
+    /// Tests: the bridge stops after a hold's input is saved for the work,
+    /// before the work has it.
+    #[cfg(test)]
+    voice_stops_before_handoff: bool,
 }
 
 /// Recent (chat, message) IDs, bounded so a long-lived bridge doesn't grow.
@@ -656,6 +660,8 @@ impl Runtime {
             voice_lookups: HashMap::new(),
             #[cfg(test)]
             voice_working_sent: Vec::new(),
+            #[cfg(test)]
+            voice_stops_before_handoff: false,
         })
     }
 
