@@ -72,6 +72,12 @@ export const UNREAD_WINDOW_SIDE_ROWS = 44
 
 /** The spinner over a hidden list waiting for unread history appears only after this. Mac: `beginUnreadFetchIfNeeded`, 0.25 s. */
 export const UNREAD_SPINNER_DELAY_MS = 250
+/**
+ * An open at the unread line waits this long for the core to answer while
+ * nothing is loading; then it shows latest rather than a spinner forever (the
+ * answer may have changed nothing, its loading flip coalesced away).
+ */
+export const UNREAD_FETCH_IDLE_GIVE_UP_MS = 3000
 
 /** Fade-in of a list revealed after placement, for the view. Mac: `revealListAfterLayout`, 0.2 s ease-out. */
 export const REVEAL_FADE_MS = 200

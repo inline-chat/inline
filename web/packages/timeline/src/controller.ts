@@ -13,6 +13,7 @@ import {
   OFFSET_ROUNDING_TOLERANCE_PX,
   SCROLL_IDLE_MS,
   UNREAD_SPINNER_DELAY_MS,
+  UNREAD_FETCH_IDLE_GIVE_UP_MS,
   UNREAD_WINDOW_SIDE_ROWS,
 } from "./constants"
 import { indexKeys, resizeDelta, structuralDelta, survivingAnchor, type SizeCache } from "./compensation"
@@ -1257,9 +1258,23 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
             headKey: firstMessageKey(items),
             cancelSpinner: () => {},
           }
-          fetch.cancelSpinner = clock.setTimeout(() => {
+          const cancelSpinner = clock.setTimeout(() => {
             if (unreadFetch === fetch) spinner.set(true)
           }, UNREAD_SPINNER_DELAY_MS)
+          let cancelGiveUp = () => {}
+          const armGiveUp = () => {
+            cancelGiveUp = clock.setTimeout(() => {
+              if (unreadFetch !== fetch || disposed) return
+              // Still loading (a slow network): keep waiting.
+              if (win.loading !== "none") armGiveUp()
+              else fallbackToLatest()
+            }, UNREAD_FETCH_IDLE_GIVE_UP_MS)
+          }
+          armGiveUp()
+          fetch.cancelSpinner = () => {
+            cancelSpinner()
+            cancelGiveUp()
+          }
           unreadFetch = fetch
           const boundary = target.boundary
           send(() => options.request?.({ around: boundary }))

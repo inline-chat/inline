@@ -190,6 +190,26 @@ describe("opening at the unread line, not cached", () => {
     atBottom(h)
   })
 
+  it("shows latest when the core answers with nothing new, rather than a spinner forever", () => {
+    const h = createHarness()
+    h.controller.setReadState({ unreadCount: 2, readMaxId: mid(200) })
+    h.open({ kind: "unread", boundary: mid(200) }, history(150, 200), LATEST_PAGE)
+    expect(h.controller.hidden.peek()).toBe(true)
+    // The answer changed nothing and its loading flip was coalesced: no patch.
+    h.advance(5000)
+    expect(h.controller.hidden.peek()).toBe(false)
+    expect(h.controller.spinner.peek()).toBe(false)
+    atBottom(h)
+  })
+
+  it("keeps waiting while the core is still loading the unread history", () => {
+    const h = createHarness()
+    h.open({ kind: "unread", boundary: mid(100) }, history(150, 200), LATEST_PAGE)
+    h.update(history(150, 200), { ...LATEST_PAGE, loading: "initial" as const })
+    h.advance(8000)
+    expect(h.controller.hidden.peek()).toBe(true)
+  })
+
   it("opens at latest when everything is loaded and nothing unread is shown", () => {
     const h = createHarness()
     h.open({ kind: "unread", boundary: mid(200) }, history(1, 200), { ...LIVE, hasOlder: false })
