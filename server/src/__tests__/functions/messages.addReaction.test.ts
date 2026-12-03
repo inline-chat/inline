@@ -50,6 +50,19 @@ describe("addReaction", () => {
     expect(result.updates).toHaveLength(1)
     expect(result.updates[0]?.seq).toBeUndefined()
     expect(result.updates[0]?.date).toBeUndefined()
+    expect(result.reaction).toMatchObject({ emoji: "👍", userId: sender.id, chatId: chat.id, messageId: message.messageId })
+
+    // A duplicate add sends nothing and returns the row already stored.
+    const duplicate = await addReaction(
+      {
+        emoji: "👍",
+        messageId: BigInt(message.messageId),
+        peer: { type: { oneofKind: "user", user: { userId: BigInt(peer.id) } } },
+      },
+      testUtils.functionContext({ userId: sender.id }),
+    )
+    expect(duplicate.updates).toEqual([])
+    expect(duplicate.reaction).toEqual(result.reaction)
 
     const deleted = await deleteReaction(
       {
