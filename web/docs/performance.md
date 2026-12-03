@@ -40,7 +40,7 @@ From `web/lab-perf.html` (the real app in a production build, driven through scr
 | Scroll and history paging | 13 ms frames, none over 32 ms | 32 ms | pass |
 | JS heap after the journeys | 49 MB | 250 MB after a day | pass (minutes of use) |
 | DOM size, worst | about 2,000 elements | about 15,000 nodes | pass |
-| Initial UI JavaScript | 206.9 kB signed in, 110.5 kB signed out on 1 December 2026 after the port to Solid 2 (267.2 and 160.0 kB on React the same day; canonical method below) | 200 kB, 160 kB signed out | signed in over by 7 kB; the remaining cuts are small (chat toolbar menus, translation and thread-link sources on first use) |
+| Initial UI JavaScript | 206.9 kB signed in, 110.5 kB signed out on 1 December 2026 after the port to Solid 2 (267.2 and 160.0 kB on React the same day; canonical method below) | 200 kB, 160 kB signed out | signed in over by 7 kB (207.1 kB on 3 December). Spread thin: deferring eleven first-use modules (translation, selection, find, attachments, media viewer, pinned bar) saves 5.5 kB; a side-effect-free `src` saves 0.2. CI fails above 208 kB, a ratchet lowered as cuts land |
 
 Anchor drift, measured by `web/lab-timeline.html` (`bun run lab timeline`): 25 of 25 operations pass at device pixel ratios 1, 1.5 and 2; at most 0.91 px in one operation; under 0.5 px accumulated over 100 prepends or resizes.
 
@@ -79,6 +79,8 @@ bun run size <scratch dir> --check                     # exits 1 when a set is o
 bunx vite build -c tooling/measure-analysis.config.ts --outDir <scratch dir>
 bun run size <scratch dir> --modules --entries         # plus the per-module breakdown and the entry checks
 ```
+
+CI (`.github/workflows/integrations.yml`, the Web app job) builds with `--manifest` and runs `bun run size dist --check --budget 208`: a ratchet at the size on 3 December 2026, lowered as cuts land and never raised.
 
 What it counts. Every file gzipped alone at level 9; kB are 1,000 bytes (the table also shows KiB). JavaScript only: the stylesheet, the core worker, the SQLite WASM and the service worker load in parallel or later and are not in the budget.
 

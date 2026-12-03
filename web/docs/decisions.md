@@ -94,6 +94,7 @@ These are waiting on the project owner and are tracked outside this repository: 
 
 Newest first. One line each: date, what changed, why.
 
+- 2026-12-03: The initial JavaScript is checked in CI against a 208 kB ratchet (207.1 kB measured); the target stays 200 kB. The sidebar moves its tab stop between two rows when the current row changes instead of re-placing every row.
 - 2026-12-01: Guards for the Solid port: a development warning for reads that freeze, a lint list of the Solid API views may use, `sx` enforced for calls in StyleX arguments, the binding tests in Chrome plus a randomized bridge test, `attachCurrent`, and `check:browser` in CI. StyleX kept after reviewing the alternatives (see "Views and UI"), upgraded to 0.19.2.
 - 2026-12-01: Views ported from React 19 to Solid 2.0.4. `@inline/reactive` stays on `alien-signals`; views read `signal.get()` directly. The React Compiler, `useSignal` and `memo` are gone. Owner's decision after the measurements in `views.md` and `reactivity.md`.
 - 2026-11-17: Initial JavaScript budget reworded after the first canonical measurement (`bun run size`): 200 kB gzip on the target view framework, 235 kB while views are React (React and ReactDOM are about 67 kB of it), 160 kB signed out. The earlier single figure of 200 could not be met on React without deferring code the first frame needs. Measured 245.8 kB signed in on that day.

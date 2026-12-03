@@ -38,7 +38,10 @@ jobs:
           bun run --cwd web lint
           bun run --cwd web test
           bun run --cwd web test:packages
-          bun run --cwd web build
+          bun run --cwd web build --manifest
+          # A ratchet, not the target: the initial JavaScript may not grow past 208 kB gzip while
+          # it works back to the 200 kB budget (web/docs/performance.md). Lower it, never raise it.
+          bun run --cwd web size dist --check --budget 208
 
       # Headless Google Chrome (preinstalled on ubuntu-latest): the Solid binding tests in a real
       # browser, the timeline lab, and every page free of errors and Solid's development warnings.
