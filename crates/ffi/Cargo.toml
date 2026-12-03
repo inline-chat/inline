@@ -1,0 +1,32 @@
+[package]
+name = "inline-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "UniFFI bindings (Kotlin, Swift) for the Inline Rust client."
+readme = "README.md"
+publish = false
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+name = "inline_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+default = []
+# Builds the `uniffi-bindgen` binary that generates Kotlin and Swift sources.
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+inline-client = { path = "../client" }
+inline-sdk = { path = "../sdk" }
+thiserror.workspace = true
+tokio.workspace = true
+uniffi = "0.33"
