@@ -655,6 +655,23 @@ impl SdkBackend {
         ))
     }
 
+    /// Applies a mutation's result through the reducer, then lets sync move
+    /// the bucket cursors past it without applying it again.
+    async fn apply_mutation_result(
+        &self,
+        updates: Vec<proto::Update>,
+        fallback_chat_id: Option<InlineId>,
+    ) -> BackendResult<Vec<ClientEvent>> {
+        let sequenced: Vec<proto::Update> = updates
+            .iter()
+            .filter(|update| update.seq.unwrap_or_default() > 0)
+            .cloned()
+            .collect();
+        let events = self.apply_updates(updates, fallback_chat_id, None).await?;
+        self.feed_applied_updates(&sequenced).await;
+        Ok(events)
+    }
+
     /// Hands a mutation result's sequenced updates, already applied by the
     /// caller, to sync as if pushed: the bucket cursor moves now instead of
     /// after the next update's gap grace and fetch, and sync does not
@@ -2621,7 +2638,7 @@ impl ClientBackend for SdkBackend {
                 .await?;
             let _write = backend.account_write_lease(generation).await?;
             let events = backend
-                .apply_updates(result.updates, Some(chat_id), None)
+                .apply_mutation_result(result.updates, Some(chat_id))
                 .await?;
             Ok(OperationOutcome::with_events(events))
         })
@@ -2651,7 +2668,7 @@ impl ClientBackend for SdkBackend {
                 .await?;
             let _write = backend.account_write_lease(generation).await?;
             let events = backend
-                .apply_updates(result.updates, Some(chat_id), None)
+                .apply_mutation_result(result.updates, Some(chat_id))
                 .await?;
             Ok(OperationOutcome::with_events(events))
         })
@@ -2676,7 +2693,7 @@ impl ClientBackend for SdkBackend {
                 .await?;
             let _write = backend.account_write_lease(generation).await?;
             let mut events = backend
-                .apply_updates(result.updates, Some(request.chat_id), None)
+                .apply_mutation_result(result.updates, Some(request.chat_id))
                 .await?;
             if !events.iter().any(|event| {
                 matches!(
@@ -2735,7 +2752,7 @@ impl ClientBackend for SdkBackend {
             };
             let _write = backend.account_write_lease(generation).await?;
             let mut events = backend
-                .apply_updates(updates, Some(request.chat_id), None)
+                .apply_mutation_result(updates, Some(request.chat_id))
                 .await?;
             if !events.iter().any(|event| {
                 matches!(
@@ -2776,7 +2793,7 @@ impl ClientBackend for SdkBackend {
                 .await?;
             let _write = backend.account_write_lease(generation).await?;
             let mut events = backend
-                .apply_updates(result.updates, Some(request.chat_id), None)
+                .apply_mutation_result(result.updates, Some(request.chat_id))
                 .await?;
             if !events.iter().any(|event| {
                 matches!(event, ClientEvent::ReadStateChanged { chat_id } if *chat_id == request.chat_id)
@@ -2809,7 +2826,7 @@ impl ClientBackend for SdkBackend {
                 .await?;
             let _write = backend.account_write_lease(generation).await?;
             let events = backend
-                .apply_updates(result.updates, Some(request.chat_id), None)
+                .apply_mutation_result(result.updates, Some(request.chat_id))
                 .await?;
             Ok(OperationOutcome::with_events(events))
         })
@@ -2848,7 +2865,7 @@ impl ClientBackend for SdkBackend {
             };
             let _write = backend.account_write_lease(generation).await?;
             let mut events = backend
-                .apply_updates(updates, Some(request.chat_id), None)
+                .apply_mutation_result(updates, Some(request.chat_id))
                 .await?;
             if !events.iter().any(|event| {
                 matches!(event, ClientEvent::ReadStateChanged { chat_id } if *chat_id == request.chat_id)
@@ -2969,7 +2986,7 @@ impl ClientBackend for SdkBackend {
                 .await?;
             let _write = backend.account_write_lease(generation).await?;
             let mut events = backend
-                .apply_updates(result.updates, Some(request.chat_id), None)
+                .apply_mutation_result(result.updates, Some(request.chat_id))
                 .await?;
             backend
                 .mutate_dialog(request.chat_id, |dialog| {
@@ -3013,7 +3030,7 @@ impl ClientBackend for SdkBackend {
                 .await?;
             let _write = backend.account_write_lease(generation).await?;
             let mut events = backend
-                .apply_updates(result.updates, Some(request.chat_id), None)
+                .apply_mutation_result(result.updates, Some(request.chat_id))
                 .await?;
             backend
                 .mutate_dialog(request.chat_id, |dialog| {
