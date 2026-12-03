@@ -21,7 +21,7 @@
     "start": "node dist/daemon.js"
   },
   "dependencies": {
-    "ws": "8.21.3",
+    "ws": "8.23.1",
     "@livekit/rtc-node": "1.1.0",
     "onnxruntime-node": "1.24.3"
   },
