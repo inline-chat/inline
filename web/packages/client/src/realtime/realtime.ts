@@ -907,6 +907,11 @@ export class RealtimeClient {
         this.activeClientEventTasks.add(task)
         try {
           await task
+        } catch (error) {
+          // One event that fails to apply (a failed commit, storage full) must not
+          // end the loop: every later update, RPC result and ack would go unhandled
+          // while the socket stays up. Sync repairs the missed update from its sequence.
+          this.log.error("realtime.event.failed", { error, event: event.type })
         } finally {
           this.activeClientEventTasks.delete(task)
         }
