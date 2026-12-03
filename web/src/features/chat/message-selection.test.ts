@@ -19,6 +19,18 @@ describe("MessageSelection", () => {
     expect([...selection.selected.peek()]).toEqual(["b"])
   })
 
+  it("toggles an album's photos with its bubble, so Delete never takes a photo shown deselected", () => {
+    const album: Record<string, MessageRowId[]> = { bubble: [id("p1"), id("p2"), id("bubble")] }
+    const selection = new MessageSelection({ selectable: () => true, group: (rowId) => album[rowId] })
+    // Select on the album begins every photo (`MessageActions` expands it).
+    for (const member of album["bubble"]!) selection.begin(member)
+    selection.begin(id("other"))
+    selection.toggle(id("bubble"))
+    expect([...selection.selected.peek()]).toEqual(["other"])
+    selection.toggle(id("bubble"))
+    expect([...selection.selected.peek()].sort()).toEqual(["bubble", "other", "p1", "p2"])
+  })
+
   it("never takes a row that cannot be selected (a service row, a send in flight)", () => {
     const selection = make(new Set(["a"]))
     selection.begin(id("x"))

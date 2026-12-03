@@ -18,6 +18,12 @@ import { computed, effect, signal, untracked, type Dispose, type ReadSignal } fr
 export type MessageSelectionOptions = {
   /** Only sent messages, not service rows, can be selected. */
   readonly selectable: (rowId: MessageRowId) => boolean
+  /**
+   * The rows drawn as one with this one (an album's bubble: `albumOf`). A
+   * click toggles them together; otherwise the photos behind a deselected
+   * bubble would stay selected, unseen, and Delete would remove them.
+   */
+  readonly group?: (rowId: MessageRowId) => readonly MessageRowId[] | undefined
   /** Paint for a selected row (CSS values; tokens are `var(...)`). */
   readonly paint?: { readonly background: string; readonly edge: string }
 }
@@ -54,8 +60,12 @@ export class MessageSelection {
   toggle(rowId: MessageRowId): void {
     if (!this.#active.peek() || !this.#options.selectable(rowId)) return
     const next = new Set(this.#selected.peek())
-    if (next.has(rowId)) next.delete(rowId)
-    else next.add(rowId)
+    const members = this.#options.group?.(rowId) ?? [rowId]
+    const on = !next.has(rowId)
+    for (const member of members.includes(rowId) ? members : [rowId, ...members]) {
+      if (!on) next.delete(member)
+      else if (member === rowId || this.#options.selectable(member)) next.add(member)
+    }
     this.#selected.set(next)
     if (next.size === 0) this.#active.set(false)
   }

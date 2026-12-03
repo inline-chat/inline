@@ -44,6 +44,7 @@ import { createTimelineSurface, TimelineView } from "../timeline"
 import { createComposeReporter } from "../typing/outgoing"
 import { EmojiIcon } from "../../app/icons"
 import { chatDropTarget } from "./chat-attachments"
+import { albumOf } from "./albums"
 import { createChatComposer } from "./chat-composer"
 import { ComposerEmojiSlot } from "./composer-emoji"
 import { ChatContent } from "./chat-content"
@@ -293,6 +294,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         const row = session.client.store.peekRow(rowKey("message", rowId)) as MessageRow | undefined
         return !!row && row.messageId !== undefined && row.state === "sent" && row.service === undefined
       },
+      group: (rowId) => albumOf(rowId)?.map((row) => row.id),
       paint: { background: `color-mix(in srgb, ${color.accent} 12%, transparent)`, edge: color.accent },
     })
     const detach = shell.messageActions.registerSelection(chat.chatId, model, paneId)
