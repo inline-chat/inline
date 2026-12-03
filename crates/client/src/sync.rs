@@ -11,6 +11,7 @@
 //! updates and moving the cursor replays the batch on the next start.
 
 use std::{
+    collections::HashSet,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -175,7 +176,16 @@ pub(crate) struct SyncManager {
     /// Woken whenever the deadline changes, so a parked event loop re-reads it.
     deadline_changed: Notify,
     catching_up: AtomicBool,
+    /// Sequenced updates the host already applied from a mutation's result
+    /// (its own sent message). The engine still sees them, so the cursor
+    /// moves without waiting for a gap fetch, but the store does not apply
+    /// them again, so they are never announced twice.
+    applied_echoes: std::sync::Mutex<HashSet<(BucketKey, i64)>>,
 }
+
+/// More marks than any burst of sends needs; past it the oldest are dropped,
+/// which at worst re-announces a message.
+const APPLIED_ECHO_LIMIT: usize = 4_096;
 
 impl std::fmt::Debug for SyncManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -195,7 +205,28 @@ impl SyncManager {
             deadline: std::sync::Mutex::new(None),
             deadline_changed: Notify::new(),
             catching_up: AtomicBool::new(false),
+            applied_echoes: std::sync::Mutex::new(HashSet::new()),
         }
+    }
+
+    /// Marks the sequenced updates in a mutation result the host has already
+    /// applied and returns them, to be fed to the engine as live updates.
+    pub(crate) fn note_applied_updates(&self, updates: &[proto::Update]) -> Vec<proto::Update> {
+        let mut echoes = self.applied_echoes.lock().expect("applied echoes lock");
+        if echoes.len() >= APPLIED_ECHO_LIMIT {
+            echoes.clear();
+        }
+        updates
+            .iter()
+            .filter_map(|update| {
+                let seq = i64::from(update.seq.unwrap_or_default());
+                let bucket = core::bucket_of(update)?;
+                (seq > 0).then(|| {
+                    echoes.insert((bucket, seq));
+                    update.clone()
+                })
+            })
+            .collect()
     }
 
     /// Forgets the engine; the next call rebuilds it from the store. Never
@@ -204,6 +235,10 @@ impl SyncManager {
         self.epoch.fetch_add(1, Ordering::AcqRel);
         self.set_deadline(None);
         self.catching_up.store(false, Ordering::Release);
+        self.applied_echoes
+            .lock()
+            .expect("applied echoes lock")
+            .clear();
         if let Ok(mut slot) = self.engine.try_lock() {
             *slot = None;
         }
@@ -458,6 +493,13 @@ impl SyncManager {
                 if validate_journal_updates(&updates).is_err() {
                     return Ok(StoreResult::Failed { permanent: true });
                 }
+                let (echoes, updates): (Vec<_>, Vec<_>) = {
+                    let marked = self.applied_echoes.lock().expect("applied echoes lock");
+                    updates.into_iter().partition(|update| {
+                        let seq = i64::from(update.seq.unwrap_or_default());
+                        core::bucket_of(update) == Some(bucket) && marked.contains(&(bucket, seq))
+                    })
+                };
                 let payload =
                     encode_pending_payload(&redact_form_text(&updates), sidecars.as_ref())?;
                 let committed = sync_state(through);
@@ -477,6 +519,10 @@ impl SyncManager {
                                 .await
                                 .map_err(store_error)?,
                         );
+                        let mut marked = self.applied_echoes.lock().expect("applied echoes lock");
+                        for echo in &echoes {
+                            marked.remove(&(bucket, i64::from(echo.seq.unwrap_or_default())));
+                        }
                         Ok(StoreResult::Committed {
                             cursor: through,
                             probe: false,
@@ -1154,6 +1200,58 @@ mod tests {
             .unwrap();
         assert_eq!(cursor_of(&store, CHAT).await, 2);
         assert_eq!(host.fetches.load(Ordering::SeqCst), fetches);
+    }
+
+    #[tokio::test]
+    async fn an_applied_send_result_moves_the_cursor_without_applying_again() {
+        let store = Arc::new(InMemoryStore::default());
+        let host = FakeHost::new();
+        let sync = manager(&store);
+        sync.discover(&host).await.unwrap();
+        let fetches = host.fetches.load(Ordering::SeqCst);
+        // Our own send: the result carries seq 1, which the host stored.
+        let own = host.write(CHAT);
+        let echoes = sync.note_applied_updates(std::slice::from_ref(&own));
+        assert_eq!(echoes.len(), 1);
+        sync.process_realtime(&host, echoes).await.unwrap();
+        assert_eq!(cursor_of(&store, CHAT).await, 1);
+        assert!(host.applied.lock().unwrap().is_empty(), "not applied twice");
+        // The next push is contiguous: no gap grace, no fetch.
+        let reply = host.write(CHAT);
+        sync.process_realtime(&host, vec![reply]).await.unwrap();
+        assert_eq!(cursor_of(&store, CHAT).await, 2);
+        assert_eq!(*host.applied.lock().unwrap(), vec![2]);
+        assert_eq!(host.fetches.load(Ordering::SeqCst), fetches);
+        assert!(sync.applied_echoes.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_fetched_page_skips_a_send_result_the_host_applied() {
+        let store = Arc::new(InMemoryStore::default());
+        let host = FakeHost::new();
+        let sync = manager(&store);
+        sync.discover(&host).await.unwrap();
+        host.write(CHAT);
+        // Our send lands at seq 2 while seq 1 is still unseen: a gap.
+        let own = host.write(CHAT);
+        let echoes = sync.note_applied_updates(&[own]);
+        sync.process_realtime(&host, echoes).await.unwrap();
+        assert_eq!(cursor_of(&store, CHAT).await, 0);
+        let deadline = sync.deadline().expect("the gap has a deadline");
+        tokio::time::sleep_until(deadline).await;
+        sync.on_timeout(&host).await.unwrap();
+        assert_eq!(cursor_of(&store, CHAT).await, 2);
+        assert_eq!(*host.applied.lock().unwrap(), vec![1], "seq 2 was ours");
+    }
+
+    #[tokio::test]
+    async fn unsequenced_send_results_are_not_marked() {
+        let store = Arc::new(InMemoryStore::default());
+        let sync = manager(&store);
+        let mut update = FakeHost::new().write(CHAT);
+        update.seq = None;
+        assert!(sync.note_applied_updates(&[update]).is_empty());
+        assert!(sync.applied_echoes.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
