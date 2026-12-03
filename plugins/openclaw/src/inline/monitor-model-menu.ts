@@ -8,6 +8,7 @@ import {
 import { resolveStoredModelOverrideAsync } from "openclaw/plugin-sdk/command-auth-native"
 import {
   buildConfiguredModelCatalog,
+  DEFAULT_PROVIDER,
   resolveAgentConfig,
   resolveDefaultModelForAgent,
   resolveThinkingDefault,
@@ -80,10 +81,11 @@ function resolveInlineProviderModelRef(
 function resolveInlineFallbackModelContext(params: {
   entry?: InlineSessionModelEntry
   parentEntry?: InlineSessionModelEntry
-  defaultModel: InlineProviderModelRef
+  // OpenClaw 2026.12.1+ configures no model by default.
+  defaultModel?: InlineProviderModelRef | undefined
   storedOverride?: InlineProviderModelRef | null
 }): {
-  selected: InlineProviderModelRef
+  selected?: InlineProviderModelRef
   activeFallback?: InlineProviderModelRef
 } {
   const entryHasOverride = Boolean(
@@ -112,6 +114,7 @@ function resolveInlineFallbackModelContext(params: {
       ) ?? resolveInlineProviderModelRef(undefined, fallbackEntry.fallbackNoticeSelectedModel)
         ?? params.defaultModel
     : params.storedOverride ?? params.defaultModel
+  if (!selected) return {}
   if (!fallbackEntry) return { selected }
 
   const activeFallback = resolveInlineProviderModelRef(
@@ -171,21 +174,22 @@ export async function resolveInlineCommandMenuModelContext(params: {
       ...(parentSessionKey ? { parentSessionKey } : {}),
       ...(parentSessionKey && parentEntry ? { sessionStore: { [parentSessionKey]: parentEntry } } : {}),
       sessionKey: params.sessionKey,
-      defaultProvider: defaultModel.provider,
+      defaultProvider: defaultModel?.provider ?? DEFAULT_PROVIDER,
     })
     const modelContext = resolveInlineFallbackModelContext({
       ...(entry ? { entry } : {}),
       ...(parentEntry ? { parentEntry } : {}),
-      defaultModel,
+      ...(defaultModel ? { defaultModel } : {}),
       ...(override?.model
         ? {
             storedOverride: {
-              provider: override.provider || defaultModel.provider,
+              provider: override.provider || defaultModel?.provider || DEFAULT_PROVIDER,
               model: override.model,
             },
           }
         : {}),
     })
+    if (!modelContext.selected) return thinkingLevel ? { thinkingLevel } : {}
     return {
       provider: modelContext.selected.provider,
       model: modelContext.selected.model,
@@ -208,7 +212,7 @@ export function resolveInlineThinkMenuCurrentLevel(params: {
   provider?: string
   model?: string
   thinkingLevel?: string
-}): string {
+}): string | undefined {
   const explicit = normalizeOptionalString(params.thinkingLevel)
   if (explicit) return explicit
 
@@ -221,10 +225,13 @@ export function resolveInlineThinkMenuCurrentLevel(params: {
     cfg: params.cfg,
     agentId: params.agentId,
   })
+  const provider = params.provider ?? defaultModel?.provider
+  const model = params.model ?? defaultModel?.model
+  if (!provider || !model) return undefined
   return resolveThinkingDefault({
     cfg: params.cfg,
-    provider: params.provider ?? defaultModel.provider,
-    model: params.model ?? defaultModel.model,
+    provider,
+    model,
     catalog: buildConfiguredModelCatalog({ cfg: params.cfg }),
   })
 }

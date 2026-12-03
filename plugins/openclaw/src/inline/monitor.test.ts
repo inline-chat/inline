@@ -7480,6 +7480,60 @@ describe("inline/monitor", () => {
     await handle.stop()
   })
 
+  it("treats a picker selection as a change when the host configures no default model", async () => {
+    const harness = await setupMonitorHarness({
+      events: [
+        {
+          kind: "message.action.invoke",
+          chatId: 7n,
+          interactionId: 24n,
+          messageId: 1007n,
+          actorUserId: 42n,
+          actionId: "pick",
+          data: new TextEncoder().encode("mdl_sel_openai/gpt-4.1"),
+        },
+      ],
+      chats: {
+        "7": { kind: "direct", title: "Alice" },
+      },
+      historyByChat: {
+        "7": [{ id: 1007n, date: 1_700_000_000n, fromId: 777n, message: "Pick a model" }],
+      },
+    })
+    // OpenClaw 2026.12.1+ returns undefined when no model is configured.
+    modelRuntimeMocks.resolveDefaultModelForAgent.mockReturnValue(undefined)
+    // The session override the host's /model stores, read back to confirm the change.
+    modelRuntimeMocks.getSessionEntryAsync.mockReturnValue({
+      sessionId: "test-session",
+      updatedAt: 1,
+      providerOverride: "openai",
+      modelOverride: "gpt-4.1",
+    })
+
+    const handle = await harness.monitorInlineProvider({
+      cfg: { agents: { defaults: { model: "openai/gpt-4.1" } } } as any,
+      account: buildAccount({ dmPolicy: "open" }),
+      runtime: { log: vi.fn(), error: vi.fn() } as any,
+      abortSignal: new AbortController().signal,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    })
+
+    await waitFor(() => {
+      expect(harness.calls.invokeRaw).toHaveBeenCalledWith(
+        8,
+        expect.objectContaining({
+          oneofKind: "editMessage",
+          editMessage: expect.objectContaining({
+            messageId: 1007n,
+            text: "✅ Model changed to **openai/gpt-4.1**\n\nThis model will be used for your next message.",
+          }),
+        }),
+      )
+    })
+
+    await handle.stop()
+  })
+
   it("assigns unique inbound message ids to repeated callbacks on the same target message", async () => {
     const harness = await setupMonitorHarness({
       events: [

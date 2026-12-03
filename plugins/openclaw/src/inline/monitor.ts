@@ -2574,7 +2574,7 @@ export async function monitorInlineProvider(params: {
               cfg,
               agentId: route.agentId,
             })
-            const isDefaultSelection =
+            const isDefaultSelection = resolvedDefault != null &&
               selection.provider === resolvedDefault.provider && selection.model === resolvedDefault.model
             await setOpenClawSessionModel({
               ingress: {
@@ -4862,7 +4862,7 @@ export async function monitorInlineProvider(params: {
   const resolveOpenClawBotSettingsModelOptions = async (params: {
     cfg: OpenClawConfig
     agentId: string
-    currentModel: string
+    currentModel?: string | undefined
   }): Promise<OpenClawBotChatSettingsOption[]> => {
     const startedAt = Date.now()
     const cached = botSettingsModelCatalogCache.get(params.agentId)
@@ -4897,14 +4897,16 @@ export async function monitorInlineProvider(params: {
     }
 
     const options = new Map<string, OpenClawBotChatSettingsOption>()
-    const currentModelAvailable = catalog.options.some(
-      (option) => option.value === params.currentModel,
-    )
-    options.set(params.currentModel, {
-      value: params.currentModel,
-      label: params.currentModel,
-      ...(catalog.didLoad && !currentModelAvailable ? { disabled: true } : {}),
-    })
+    if (params.currentModel) {
+      const currentModelAvailable = catalog.options.some(
+        (option) => option.value === params.currentModel,
+      )
+      options.set(params.currentModel, {
+        value: params.currentModel,
+        label: params.currentModel,
+        ...(catalog.didLoad && !currentModelAvailable ? { disabled: true } : {}),
+      })
+    }
     for (const option of catalog.options) {
       options.set(option.value, option)
       if (options.size >= 100) break
@@ -4991,22 +4993,25 @@ export async function monitorInlineProvider(params: {
       cfg: currentConfig,
       agentId: ingress.agentId,
     })
-    const provider = modelContext.provider ?? defaultModel.provider
-    const model = modelContext.model ?? defaultModel.model
-    const currentModel = provider ? `${provider}/${model}` : model
+    // OpenClaw 2026.12.1+ configures no model by default: leave out what isn't set.
+    const provider = modelContext.provider ?? defaultModel?.provider
+    const model = modelContext.model ?? defaultModel?.model
+    const currentModel = model ? (provider ? `${provider}/${model}` : model) : undefined
     const activeModel = modelContext.activeModel
       ? modelContext.activeProvider
         ? `${modelContext.activeProvider}/${modelContext.activeModel}`
         : modelContext.activeModel
       : undefined
-    const defaultModelValue = defaultModel.provider
-      ? `${defaultModel.provider}/${defaultModel.model}`
-      : defaultModel.model
+    const defaultModelValue = defaultModel
+      ? defaultModel.provider
+        ? `${defaultModel.provider}/${defaultModel.model}`
+        : defaultModel.model
+      : undefined
     const reasoningLevel = resolveInlineThinkMenuCurrentLevel({
       cfg: currentConfig,
       agentId: ingress.agentId,
-      provider,
-      model,
+      ...(provider ? { provider } : {}),
+      ...(model ? { model } : {}),
       ...(modelContext.thinkingLevel ? { thinkingLevel: modelContext.thinkingLevel } : {}),
     })
     // Independent host lookups: run them together so the settings answer is
@@ -5017,12 +5022,14 @@ export async function monitorInlineProvider(params: {
         agentId: ingress.agentId,
         currentModel,
       }),
-      resolveOpenClawBotSettingsReasoningOptions({
-        cfg: currentConfig,
-        provider,
-        model,
-        currentLevel: reasoningLevel,
-      }),
+      provider && model && reasoningLevel
+        ? resolveOpenClawBotSettingsReasoningOptions({
+            cfg: currentConfig,
+            provider,
+            model,
+            currentLevel: reasoningLevel,
+          })
+        : undefined,
     ])
     const replyMode = params.replyThreads == null
       ? resolveInlineThreadReplyMode({
@@ -5037,12 +5044,12 @@ export async function monitorInlineProvider(params: {
         scopeId: `${account.accountId}:${String(ingress.effectiveChatId)}:${ingress.sessionKey}`,
         access: "full",
         isReplyThread: ingress.isReplyThread,
-        currentModel,
+        ...(currentModel ? { currentModel } : {}),
         ...(activeModel ? { activeModel } : {}),
-        defaultModel: defaultModelValue,
+        ...(defaultModelValue ? { defaultModel: defaultModelValue } : {}),
         modelOptions,
-        reasoningLevel,
-        reasoningOptions,
+        ...(reasoningLevel ? { reasoningLevel } : {}),
+        ...(reasoningOptions ? { reasoningOptions } : {}),
         ...(ingress.conversationKind === "direct"
           ? {}
           : { following: isInlineDialogFollowing(ingress.chatInfo.dialogFollowMode) }),
