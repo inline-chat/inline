@@ -275,6 +275,31 @@ describe("ConnectionManager", () => {
     await context.manager.stop()
   })
 
+  it("with no background limit, a hidden app keeps its connection and reconnects a lost one", async () => {
+    const context = createConnection({
+      backgroundGraceMs: Number.POSITIVE_INFINITY,
+      backoffDelayMs: () => 5,
+    })
+    const starts = vi.spyOn(context.transport, "start")
+    await openConnection(context)
+
+    await context.manager.setAppActive(false)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(context.manager.state).toBe("open")
+    expect(context.transport.state).toBe("connected")
+
+    // The socket drops while hidden: it comes back without waiting for the tab.
+    await context.transport.disconnect("network")
+    await waitFor(() => starts.mock.calls.length === 2)
+    expect(context.manager.state).not.toBe("backgroundSuspended")
+
+    // And network loss while hidden resumes on its own too.
+    await context.manager.setNetworkAvailable(false)
+    await context.manager.setNetworkAvailable(true)
+    await waitFor(() => starts.mock.calls.length === 3)
+    await context.manager.stop()
+  })
+
   it("uses a wake pong to preserve a healthy open connection", async () => {
     const context = createConnection({
       wakeProbeTimeoutMs: 15,

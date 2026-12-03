@@ -239,6 +239,10 @@ export class AccountCore implements QueryAccount {
         : undefined
     this.realtime = new RealtimeClient({
       ...options.realtime,
+      // A hidden tab keeps its socket: the web has no push to fall back on, so
+      // notifications and unread counts need live updates (Telegram Web keeps
+      // its connection while hidden too). Returning still probes the socket.
+      connection: { backgroundGraceMs: Number.POSITIVE_INFINITY, ...options.realtime?.connection },
       ...(this.hostSync ? { sync: this.hostSync } : {}),
       auth: this.auth,
       db: this.db,

@@ -376,7 +376,7 @@ export class ConnectionManager {
       return
     }
 
-    if (!this.appActive && !this.backgroundGraceActive) {
+    if (!this.appActive && !this.mayRunInBackground()) {
       if (this.state !== "backgroundSuspended") {
         this.state = "backgroundSuspended"
         await this.events.send({ type: "connecting" })
@@ -502,6 +502,9 @@ export class ConnectionManager {
 
   private scheduleBackgroundGrace(lifecycleGeneration: number) {
     this.cancelBackgroundGrace()
+    // No limit (the web): the socket stays open while hidden. A browser would
+    // fire an over-long timer at once, so none is scheduled.
+    if (!Number.isFinite(this.backgroundGraceMs)) return
     this.backgroundGraceTimer = setTimeout(() => {
       this.backgroundGraceTimer = null
       if (
@@ -572,8 +575,17 @@ export class ConnectionManager {
       this.userWantsConnection &&
       this.authAvailable &&
       this.networkAvailable &&
-      (this.appActive || this.backgroundGraceActive)
+      (this.appActive || this.mayRunInBackground())
     )
+  }
+
+  /**
+   * Inside the grace period, or always when there is no limit (the web, where
+   * a hidden tab has no push to fall back on and still owes notifications and
+   * unread counts). A connection lost while hidden then reconnects too.
+   */
+  private mayRunInBackground() {
+    return this.backgroundGraceActive || !Number.isFinite(this.backgroundGraceMs)
   }
 
   private randomNonce() {

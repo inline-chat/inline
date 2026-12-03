@@ -196,6 +196,8 @@ export class CoreHost implements CoreEndpoint {
   /** Session commands queued or running; intents wait for them. */
   private sessionOperations = 0
   private facts = { online: true, visible: true }
+  /** Each tab's last reported visibility; a tab that never reported counts as visible. */
+  private readonly visibility = new Map<number, boolean>()
 
   private sessionQueue: Promise<void> = Promise.resolve()
   private pendingChanges: DbResidentChange[] = []
@@ -353,7 +355,7 @@ export class CoreHost implements CoreEndpoint {
         }
         return
       case "signal":
-        this.applySignal(command.signal)
+        this.applySignal(command.signal, context)
         return
       case "subscribe":
         if (!Number.isSafeInteger(command.sub)) return
@@ -394,6 +396,19 @@ export class CoreHost implements CoreEndpoint {
     for (const entry of this.intents.values()) entry.contexts.delete(context)
     this.account?.media?.dropContext(context.id)
     this.contexts.delete(context)
+    if (this.visibility.delete(context.id)) {
+      const task = this.updateVisible()
+      if (task) void this.track(task.catch((error: unknown) => this.log.warn("signal.failed", { error })))
+    }
+  }
+
+  /** Recompute whether any tab is visible; tell the connection when it changed. */
+  private updateVisible(): Promise<void> | undefined {
+    let visible = this.visibility.size === 0
+    for (const value of this.visibility.values()) visible ||= value
+    if (visible === this.facts.visible) return undefined
+    this.facts.visible = visible
+    return this.account?.realtime.connection.setAppActive(visible)
   }
 
   // -------------------------------------------------------------------------
@@ -696,7 +711,7 @@ export class CoreHost implements CoreEndpoint {
     this.coreChanged()
   }
 
-  private applySignal(signal: BrowserSignal) {
+  private applySignal(signal: BrowserSignal, context: HostContext) {
     if (signal == null || typeof signal !== "object") return
     const connection = this.account?.realtime.connection
     let task: Promise<void> | undefined
@@ -706,11 +721,15 @@ export class CoreHost implements CoreEndpoint {
         this.facts.online = signal.online
         task = connection?.setNetworkAvailable(signal.online)
         break
-      case "visibility":
+      case "visibility": {
         if (typeof signal.visible !== "boolean") return
-        this.facts.visible = signal.visible
-        task = connection?.setAppActive(signal.visible)
+        // Active while any tab is visible: one tab going to the background
+        // must not count for the tab still in use.
+        this.visibility.set(context.id, signal.visible)
+        task = this.updateVisible()
+        if (!task) return
         break
+      }
       case "wake":
         task = connection?.systemDidWake()
         break

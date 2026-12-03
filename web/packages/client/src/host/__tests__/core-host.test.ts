@@ -448,6 +448,40 @@ describe("CoreHost", () => {
     expect(ui.core(1)?.phase).toBe("ready")
   })
 
+  it("counts the app active while any tab is visible", async () => {
+    const disk = new FakeDisk()
+    await disk.seed(seed())
+    const { host } = startHost(disk)
+    const first = new TestContext(host.connect())
+    const secondContext = host.connect()
+    const second = new TestContext(secondContext)
+    signIn(first)
+    first.subscribeTo(1, { kind: "core" })
+    await first.until(() => first.core(1)?.phase === "ready", "ready")
+    const active = () =>
+      (host as unknown as { account: { realtime: { connection: { constraints: { appActive: boolean } } } } })
+        .account.realtime.connection.constraints.appActive
+
+    // The tab in use stays visible while another goes to the background.
+    first.post({ kind: "signal", signal: { kind: "visibility", visible: true } })
+    second.post({ kind: "signal", signal: { kind: "visibility", visible: false } })
+    await host.idle()
+    expect(active()).toBe(true)
+
+    first.post({ kind: "signal", signal: { kind: "visibility", visible: false } })
+    await host.idle()
+    expect(active()).toBe(false)
+
+    second.post({ kind: "signal", signal: { kind: "visibility", visible: true } })
+    await host.idle()
+    expect(active()).toBe(true)
+
+    // The visible tab closes: only the hidden one is left.
+    secondContext.close()
+    await host.idle()
+    expect(active()).toBe(false)
+  })
+
   it("marks read and reports the dialog change", async () => {
     const disk = new FakeDisk()
     const unread = seed().map((object) =>
