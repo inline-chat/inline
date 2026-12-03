@@ -204,15 +204,19 @@ export const handler = async (input: Input, context: HandlerContext): Promise<Re
   })
 
   // As the realtime send does: a DM opened by getChat or a history read has only the caller's
-  // dialog, and the first message is what gives the other person theirs.
+  // dialog, and the first message is what gives the other person theirs. Only the recipient is
+  // opened, so a sender who archived or hid the DM keeps it that way.
   if (chat.type === "private" && chat.minUserId != null && chat.maxUserId != null) {
-    const { changedDialogs } = await setDialogOpenForUsers({
-      chat,
-      userIds: [chat.minUserId, chat.maxUserId],
-      open: true,
-      showInChatList: true,
-    })
-    await emitChatListOpenUpdates({ chat, dialogs: changedDialogs })
+    const recipientUserId = chat.minUserId === context.currentUserId ? chat.maxUserId : chat.minUserId
+    if (recipientUserId !== context.currentUserId) {
+      const { changedDialogs } = await setDialogOpenForUsers({
+        chat,
+        userIds: [recipientUserId],
+        open: true,
+        showInChatList: true,
+      })
+      await emitChatListOpenUpdates({ chat, dialogs: changedDialogs })
+    }
   }
 
   // Same notification policy, payload and encryption as the realtime send path.
