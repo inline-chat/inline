@@ -292,7 +292,12 @@ class MessageTimeAndState: NSView {
   }
 
   fileprivate var tooltipText: String {
-    let date = Self.tooltipFormatter.string(from: fullMessage.message.date)
+    let messageDate = fullMessage.message.date
+    // Formatted on hover, so "how long ago" is current each time the tooltip shows. Clamped to now so a
+    // slightly-ahead server clock never reads "in 2 seconds".
+    let now = Date()
+    let ago = Self.relativeFormatter.localizedString(for: min(messageDate, now), relativeTo: now)
+    let date = "\(ago.prefix(1).localizedUppercase)\(ago.dropFirst()) · \(Self.tooltipFormatter.string(from: messageDate))"
     return viaDetail.map { "\($0)\n\(date)" } ?? date
   }
 
@@ -598,6 +603,14 @@ class MessageTimeAndState: NSView {
     let formatter = DateFormatter()
     formatter.dateStyle = .medium
     formatter.timeStyle = .short
+    formatter.locale = Locale.autoupdatingCurrent
+    return formatter
+  }()
+
+  static let relativeFormatter: RelativeDateTimeFormatter = {
+    let formatter = RelativeDateTimeFormatter()
+    formatter.unitsStyle = .full
+    formatter.dateTimeStyle = .named
     formatter.locale = Locale.autoupdatingCurrent
     return formatter
   }()
