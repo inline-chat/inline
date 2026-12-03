@@ -44,6 +44,12 @@ export const validateLocalDatabaseTarget = (
       `Refusing to ${action} a database on non-local host '${parsed.hostname}'.`,
     )
   }
+  // `pg` connects to a `host` query parameter over the URL's host.
+  for (const param of ["host", "hostaddr"]) {
+    if (parsed.searchParams.has(param)) {
+      throw new Error(`Refusing to ${action} a database chosen by the '${param}' URL parameter.`)
+    }
+  }
   return parsed
 }
 
