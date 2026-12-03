@@ -19,6 +19,15 @@ export class Transactions {
   private rpcMap = new Map<bigint, TransactionId>()
   private satisfiedBlockers = new Set<string>()
   private heldQueueIds = new Set<TransactionId>()
+  /**
+   * Enqueue order. A transaction that goes back to the queue (its write
+   * failed, or the connection dropped) returns to its place, ahead of work
+   * queued after it: the server numbers messages in the order it receives
+   * them (Telegram chains a chat's sends with `invokeAfterMsg` for the same
+   * reason).
+   */
+  private order = new Map<TransactionId, number>()
+  private nextOrder = 0
 
   private readonly log: Log
 
@@ -32,6 +41,7 @@ export class Transactions {
   ): TransactionId {
     const id = options.id ?? TransactionIdFactory.generate()
     const wrapper = wrapTransaction(transaction, id, options.date)
+    this.order.set(id, this.nextOrder++)
     this.queue.set(id, wrapper)
     void this.queueStream.send(undefined)
     return id
@@ -54,6 +64,7 @@ export class Transactions {
       if (state === "blocked") continue
       this.queue.delete(wrapper.id)
       if (state === "failed") {
+        this.order.delete(wrapper.id)
         return { state, wrapper }
       }
       this.inFlight.set(wrapper.id, wrapper)
@@ -99,6 +110,7 @@ export class Transactions {
     this.sent.delete(transactionId)
     this.inFlight.delete(transactionId)
     this.rpcMap.delete(rpcMsgId)
+    this.order.delete(transactionId)
 
     return wrapper ?? null
   }
@@ -109,7 +121,15 @@ export class Transactions {
     this.inFlight.delete(transactionId)
     this.sent.delete(transactionId)
     this.queue.set(transactionId, wrapper)
+    this.restoreOrder()
     void this.queueStream.send(undefined)
+  }
+
+  /** Put the queue back in enqueue order after work returned to it. */
+  private restoreOrder() {
+    const rank = (id: TransactionId) => this.order.get(id) ?? Number.MAX_SAFE_INTEGER
+    const sorted = [...this.queue.entries()].sort(([left], [right]) => rank(left) - rank(right))
+    this.queue = new Map(sorted)
   }
 
   /**
@@ -129,6 +149,7 @@ export class Transactions {
         this.queue.set(id, wrapper)
       } else {
         dropped.push(wrapper)
+        this.order.delete(id)
       }
     }
     for (const [id, wrapper] of this.sent) {
@@ -137,10 +158,12 @@ export class Transactions {
         this.queue.set(id, wrapper)
       } else {
         dropped.push(wrapper)
+        this.order.delete(id)
       }
     }
     this.inFlight.clear()
     this.sent.clear()
+    this.restoreOrder()
     if (affectedIds.size > 0) {
       for (const [rpcId, transactionId] of this.rpcMap) {
         if (affectedIds.has(transactionId)) {
@@ -176,6 +199,7 @@ export class Transactions {
       cancelledIds.add(id)
       this.sent.delete(id)
     }
+    for (const id of cancelledIds) this.order.delete(id)
     if (cancelledIds.size > 0) {
       for (const [rpcId, transactionId] of this.rpcMap) {
         if (cancelledIds.has(transactionId)) {
@@ -196,6 +220,7 @@ export class Transactions {
       cancelled.push(wrapper)
       this.queue.delete(id)
       this.heldQueueIds.delete(id)
+      this.order.delete(id)
     }
     return cancelled
   }
@@ -218,6 +243,7 @@ export class Transactions {
     const wrapper = this.queue.get(id)
     if (!wrapper) return null
     this.queue.delete(id)
+    this.order.delete(id)
     return wrapper
   }
 
@@ -237,6 +263,7 @@ export class Transactions {
     this.rpcMap.clear()
     this.satisfiedBlockers.clear()
     this.heldQueueIds.clear()
+    this.order.clear()
     return wrappers
   }
 
