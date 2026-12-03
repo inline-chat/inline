@@ -115,6 +115,37 @@ import Testing
     try Self.expectWritable(name)
   }
 
+  @Test func emojiStemWithAVeryLongExtensionStaysInsideTheBudget() throws {
+    let emoji = "👩‍👩‍👧‍👦" // one grapheme, 25 bytes
+    let fileName = emoji + "." + String(repeating: "x", count: 252)
+    let name = FileHelpers.fittingFileName(fileName)
+    #expect(Self.diskBytes(name) <= 255)
+    #expect(name.hasPrefix(emoji + ".xxx"))
+    try Self.expectWritable(name)
+  }
+
+  @Test func awkwardNamesNeverExceedTheBudgetOrComeBackEmpty() throws {
+    let emoji = "👩‍👩‍👧‍👦"
+    let zalgo = "e" + String(repeating: "\u{0301}", count: 300) // one grapheme, 601 bytes
+    var names: [String] = []
+    for extensionLength in [1, 200, 229, 230, 231, 250, 252, 253, 254, 255, 300] {
+      let ext = String(repeating: "x", count: extensionLength)
+      for stem in ["", "a", emoji, String(repeating: emoji, count: 20), "회의록", "é", zalgo, "."] {
+        names.append(stem + "." + ext)
+      }
+      names.append(String(repeating: "é", count: 100) + "." + String(repeating: "é", count: extensionLength))
+    }
+    names += [zalgo, zalgo + zalgo, String(repeating: emoji, count: 20), String(repeating: "x", count: 600)]
+    for fileName in names {
+      for prefix in ["", Self.prefix] {
+        let name = FileHelpers.fittingFileName(fileName, prefix: prefix)
+        #expect(Self.diskBytes(name) <= 255, "\(fileName.utf8.count)-byte name with prefix \(prefix.isEmpty ? "none" : "uuid")")
+        #expect(!name.isEmpty)
+        #expect(name.hasPrefix(prefix))
+      }
+    }
+  }
+
   @Test func normalNamesAreUnchanged() {
     for fileName in ["meeting notes.pdf", "report", "notes.📝", "会議資料.docx", ".env"] {
       #expect(FileHelpers.fittingFileName(fileName, prefix: Self.prefix) == Self.prefix + fileName)
