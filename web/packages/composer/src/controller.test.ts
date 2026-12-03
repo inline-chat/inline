@@ -122,6 +122,28 @@ describe("send", () => {
     expect(saves).toEqual([])
   })
 
+  it("a flush while a send is in flight does not save the sent text back as a draft", async () => {
+    const { saves, controller, settle } = setup()
+    controller.insertText("hello")
+    void controller.send()
+    // A chat switch, pagehide or visibility change flushes before the send is accepted.
+    controller.flushDraft()
+    controller.dispose()
+    await settle({ status: "accepted" })
+    expect(saves).toEqual([])
+  })
+
+  it("a send rejected after an in-flight flush still saves the draft", async () => {
+    const { time, saves, controller, settle } = setup()
+    controller.insertText("retry me")
+    void controller.send()
+    controller.flushDraft()
+    expect(saves).toEqual([])
+    await settle({ status: "rejected", reason: "failed" })
+    time.advance(300)
+    expect(saves.map((s) => s.text)).toEqual(["retry me"])
+  })
+
   it("keeps the text when the intent is rejected, says why, and saves the draft", async () => {
     const { time, saves, controller, settle } = setup()
     controller.insertText("keep me")

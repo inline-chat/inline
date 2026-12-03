@@ -274,8 +274,14 @@ export const createComposerController = (options: ComposerOptions) => {
     }
     if (replyTo && !target) request.replyTo = replyTo
     if (target) request.edit = target
-    // The send commits this revision; a pending save of it must not land after.
-    if (!target) cancelSave()
+    // The send commits this revision and the core consumes the draft with it: no
+    // save of it may land after, including a flush while the send is in flight
+    // (a chat switch, pagehide), which would write the sent text back as a draft.
+    const savedBefore = lastSaved
+    if (!target) {
+      cancelSave()
+      lastSaved = current.revision
+    }
     sending.set(true)
     let outcome: SendOutcome
     try {
@@ -288,6 +294,8 @@ export const createComposerController = (options: ComposerOptions) => {
       sending.set(false)
       if (outcome.status !== "accepted") {
         error.set(outcome.reason ?? "rejected")
+        // Nothing was consumed: the text is a draft again.
+        if (!target && lastSaved === current.revision) lastSaved = savedBefore
         scheduleSave()
         return
       }
