@@ -14,6 +14,7 @@ use inline_agent_bridge::harness::{
 use inline_agent_bridge::{DriverFuture, DriverSettingOption, ProviderId, TurnId};
 
 use super::*;
+use crate::bridge::v2::ledger::VoiceHoldState;
 use crate::bridge::v2::work::{self, OwnerCalls};
 
 struct Cleanup {
@@ -3190,6 +3191,26 @@ fn voice_holds(runtime: &Runtime) -> usize {
     runtime.agent.ledger.voice_holds().unwrap().len()
 }
 
+fn hold_states(runtime: &Runtime) -> Vec<(String, VoiceHoldState)> {
+    runtime
+        .agent
+        .ledger
+        .voice_holds()
+        .unwrap()
+        .into_iter()
+        .map(|hold| (hold.input_id, hold.state))
+        .collect()
+}
+
+/// The bridge stops: the runtime and its works end, the ledger stays.
+fn stop_bridge(runtime: Runtime, cleanup: &mut Cleanup) {
+    let mut runtime = runtime;
+    for (_, work) in runtime.works.drain() {
+        work.task.abort();
+        cleanup.tasks.push(work.task);
+    }
+}
+
 /// Past every voice deadline.
 fn after_deadlines() -> i64 {
     super::voice::now_ms() + 100_000
@@ -3269,7 +3290,7 @@ async fn past_its_deadline_a_voice_message_goes_out_with_its_audio_and_a_late_tr
         inline_agent_bridge::InputAttachmentKind::Audio
     );
     // The hold stays for a late transcript.
-    assert!(runtime.agent.ledger.voice_holds().unwrap()[0].delivered_audio);
+    assert_eq!(hold_states(&runtime), [(id.clone(), VoiceHoldState::Late)]);
     runtime
         .on_message(&voice_message(301, 42_000, Some("Late words.")))
         .await
@@ -3373,8 +3394,9 @@ async fn a_restart_past_the_deadline_sends_the_audio_without_asking_again() {
     let input = &received(&harness)[0];
     assert_eq!(input.id.as_str(), input_id(2, 9, 304, "direct"));
     assert_eq!(input.content.attachments.len(), 1);
-    assert!(
-        restarted.agent.ledger.voice_holds().unwrap()[0].delivered_audio,
+    assert_eq!(
+        restarted.agent.ledger.voice_holds().unwrap()[0].state,
+        VoiceHoldState::Late,
         "a late transcript still follows"
     );
     cleanup.tasks.push(restarted.works.remove(&9).unwrap().task);
@@ -3498,4 +3520,155 @@ async fn the_apps_stop_drops_held_voice_only_for_someone_who_may_stop() {
         Some(InputState::Discarded)
     );
     cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+#[tokio::test]
+async fn a_transcript_saved_for_the_work_goes_once_after_a_restart_before_the_work_had_it() {
+    let (mut runtime, harness, mut cleanup) = fixture(false);
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    let id = input_id(2, 9, 310, "direct");
+    runtime
+        .on_message(&voice_message(310, 4_000, None))
+        .await
+        .unwrap();
+    runtime.voice_stops_before_handoff = true;
+    runtime
+        .on_message(&voice_message(310, 4_000, Some("Ship it.")))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(sends(&harness), 0);
+    assert_eq!(
+        hold_states(&runtime),
+        [(id.clone(), VoiceHoldState::Transcript)]
+    );
+    assert_eq!(state(&runtime, &id), Some(InputState::Pending));
+    stop_bridge(runtime, &mut cleanup);
+    // Inline is not asked again: the transcript was saved.
+    let mut restarted = super::faults::runtime(&mut cleanup, harness.clone());
+    restarted.recover().await;
+    until(|| sends(&harness) == 1).await;
+    let input = &received(&harness)[0];
+    assert_eq!(input.id.as_str(), id);
+    assert_eq!(
+        input.content.text,
+        "Voice message (0:04), transcribed by Inline:\n\nShip it."
+    );
+    assert!(input.content.attachments.is_empty());
+    assert_eq!(voice_holds(&restarted), 0);
+    // Written once, it never goes again.
+    stop_bridge(restarted, &mut cleanup);
+    let mut again = super::faults::runtime(&mut cleanup, harness.clone());
+    again.recover().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(sends(&harness), 1);
+    stop_bridge(again, &mut cleanup);
+}
+
+#[tokio::test]
+async fn audio_saved_for_the_work_goes_once_after_a_restart_before_the_work_had_it() {
+    let (mut runtime, harness, mut cleanup) = fixture(false);
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    let id = input_id(2, 9, 311, "direct");
+    runtime
+        .on_message(&voice_message(311, 8_000, None))
+        .await
+        .unwrap();
+    runtime.voice_stops_before_handoff = true;
+    runtime.voice_tick(after_deadlines()).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(sends(&harness), 0);
+    assert_eq!(hold_states(&runtime), [(id.clone(), VoiceHoldState::Audio)]);
+    assert_eq!(state(&runtime, &id), Some(InputState::Pending));
+    stop_bridge(runtime, &mut cleanup);
+    // Inline still has no transcript: the audio goes again.
+    let mut restarted = super::faults::runtime(&mut cleanup, harness.clone());
+    restarted.voice_lookups.insert(
+        (9, 311),
+        proto::Message {
+            id: 311,
+            ..Default::default()
+        },
+    );
+    restarted.recover().await;
+    // Its deadline passed (this test's clock only moves with the ticks).
+    restarted.voice_tick(after_deadlines()).await;
+    until(|| sends(&harness) == 1).await;
+    let input = &received(&harness)[0];
+    assert_eq!(input.id.as_str(), id);
+    assert!(
+        input
+            .content
+            .text
+            .starts_with("Review the attached voice message (0:08)."),
+        "{}",
+        input.content.text
+    );
+    assert_eq!(input.content.attachments.len(), 1);
+    assert_eq!(
+        hold_states(&restarted),
+        [(id.clone(), VoiceHoldState::Late)]
+    );
+    stop_bridge(restarted, &mut cleanup);
+    let mut again = super::faults::runtime(&mut cleanup, harness.clone());
+    again.voice_lookups.insert(
+        (9, 311),
+        proto::Message {
+            id: 311,
+            ..Default::default()
+        },
+    );
+    again.recover().await;
+    again.voice_tick(after_deadlines()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(sends(&harness), 1);
+    stop_bridge(again, &mut cleanup);
+}
+
+#[tokio::test]
+async fn a_late_transcript_saved_for_the_work_goes_once_after_a_restart_before_the_work_had_it() {
+    let (mut runtime, harness, mut cleanup) = fixture(false);
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    let follow_up = input_id(2, 9, 312, "voice-transcript");
+    runtime
+        .on_message(&voice_message(312, 8_000, None))
+        .await
+        .unwrap();
+    runtime.voice_tick(after_deadlines()).await;
+    until(|| sends(&harness) == 1).await;
+    runtime.voice_stops_before_handoff = true;
+    runtime
+        .on_message(&voice_message(312, 8_000, Some("Late words.")))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(sends(&harness), 1);
+    assert_eq!(
+        hold_states(&runtime),
+        [(follow_up.clone(), VoiceHoldState::FollowUp)]
+    );
+    assert_eq!(state(&runtime, &follow_up), Some(InputState::Received));
+    stop_bridge(runtime, &mut cleanup);
+    let mut restarted = super::faults::runtime(&mut cleanup, harness.clone());
+    restarted.recover().await;
+    until(|| sends(&harness) == 2).await;
+    let input = &received(&harness)[1];
+    assert_eq!(input.id.as_str(), follow_up);
+    assert_eq!(
+        input.content.text,
+        "Transcript of the voice message you received earlier (message 312), transcribed by Inline:\n\nLate words."
+    );
+    assert!(input.content.attachments.is_empty());
+    assert_eq!(voice_holds(&restarted), 0);
+    // A replayed edit and another restart bring nothing more.
+    restarted
+        .on_message(&voice_message(312, 8_000, Some("Late words.")))
+        .await
+        .unwrap();
+    stop_bridge(restarted, &mut cleanup);
+    let mut again = super::faults::runtime(&mut cleanup, harness.clone());
+    again.recover().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(sends(&harness), 2);
+    stop_bridge(again, &mut cleanup);
 }
