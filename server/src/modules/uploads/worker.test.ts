@@ -986,9 +986,10 @@ describe("native upload multipart worker", () => {
     const user = await testUtils.createUser("native-upload-inline-finish@example.com")
     const account = await testUtils.createSessionForUser(user.id)
     const requestContext = context(user.id, account.session.id)
+    const owner = { userId: user.id, accountSessionId: account.session.id }
     const body = new Uint8Array(INLINE_TRANSFER_PART_SIZE * 2 + 1234).fill(5)
     const paths: string[] = []
-    const { staging, multipart, worker, operations } = pipeline({
+    const { staging, multipart, worker, operations, repository } = pipeline({
       body,
       finalizerFor: (expected) => {
         const base = makeFinalizer(expected)
@@ -1002,7 +1003,10 @@ describe("native upload multipart worker", () => {
     worker.start()
     const created = await saveBody(operations, requestContext, body, 120)
     const finished = await operations.finish({ uploadId: created.uploadId }, requestContext)
-    expect(finished.state.oneofKind).toBe("complete")
+    // finish answers "processing" when the worker's poll claimed the upload first (likely on a slow
+    // machine); it completes the same way either way.
+    expect(["complete", "processing"]).toContain(finished.state.oneofKind!)
+    await waitFor(async () => (await repository.get(created.uploadId, owner))?.status === "complete")
     expect(paths).toEqual(["buffered"])
     expect(staging.reads).toBe(0)
     expect(multipart.streams).toBe(0)
@@ -1019,11 +1023,15 @@ describe("native upload multipart worker", () => {
     const body = new Uint8Array(INLINE_TRANSFER_PART_SIZE * 2 + 99)
     for (let index = 0; index < body.length; index += 1) body[index] = index % 253
     const multipart = new PuttingMultipartStore()
-    const { worker, operations } = pipeline({ body, multipart, finalizerFor: makeFinalizer })
+    const owner = { userId: user.id, accountSessionId: account.session.id }
+    const { worker, operations, repository } = pipeline({ body, multipart, finalizerFor: makeFinalizer })
     worker.start()
     const created = await saveBody(operations, requestContext, body, 140)
     const finished = await operations.finish({ uploadId: created.uploadId }, requestContext)
-    expect(finished.state.oneofKind).toBe("complete")
+    // finish answers "processing" when the worker's poll claimed the upload first (likely on a slow
+    // machine); it completes the same way either way.
+    expect(["complete", "processing"]).toContain(finished.state.oneofKind!)
+    await waitFor(async () => (await repository.get(created.uploadId, owner))?.status === "complete")
     expect(multipart.putCount).toBe(1)
     expect(multipart.createCount).toBe(0)
     expect(multipart.completeCount).toBe(0)
@@ -1273,7 +1281,10 @@ describe("native upload multipart worker", () => {
     await waitFor(() => released >= 1)
     expect(multipart.createCount).toBe(0)
     const finished = await operations.finish({ uploadId: created.uploadId }, requestContext)
-    expect(finished.state.oneofKind).toBe("complete")
+    // finish answers "processing" when the worker's poll claimed the upload first (likely on a slow
+    // machine); it completes the same way either way.
+    expect(["complete", "processing"]).toContain(finished.state.oneofKind!)
+    await waitFor(async () => (await repository.get(created.uploadId, owner))?.status === "complete")
     expect(multipart.putCount).toBe(1)
     expect(multipart.createCount).toBe(0)
     expect(multipart.uploadPartCounts.size).toBe(0)
@@ -1621,7 +1632,10 @@ describe("native upload blocks_v1 storage", () => {
     await waitFor(() => (multipart as PuttingMultipartStore).putCount === 1)
     expect((await operations.state({ uploadId: created.uploadId }, requestContext)).acceptedParts).toEqual([0, 1, 2, 3])
     const finished = await operations.finish({ uploadId: created.uploadId }, requestContext)
-    expect(finished.state.oneofKind).toBe("complete")
+    // finish answers "processing" when the worker's poll claimed the upload first (likely on a slow
+    // machine); it completes the same way either way.
+    expect(["complete", "processing"]).toContain(finished.state.oneofKind!)
+    await waitFor(async () => (await repository.get(created.uploadId, owner))?.status === "complete")
     expect(staging.puts).toBe(0)
     expect(multipart.createCount).toBe(0)
     expect((multipart as PuttingMultipartStore).putCount).toBe(1)
@@ -1835,7 +1849,10 @@ describe("native upload blocks_v1 storage", () => {
     // Its lease lapses; the next finish writes the block and completes.
     await repository.releaseProcessingClaim({ uploadDbId: upload.id, lockToken: stale!.lockToken })
     const finished = await operations.finish({ uploadId: created.uploadId }, requestContext)
-    expect(finished.state.oneofKind).toBe("complete")
+    // finish answers "processing" when the worker's poll claimed the upload first (likely on a slow
+    // machine); it completes the same way either way.
+    expect(["complete", "processing"]).toContain(finished.state.oneofKind!)
+    await waitFor(async () => (await repository.get(created.uploadId, owner))?.status === "complete")
   })
 
   test("each stored block keeps an active upload from idling out", async () => {
