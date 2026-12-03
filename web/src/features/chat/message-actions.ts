@@ -58,6 +58,8 @@ export type ActionComposer = {
   readonly composer: {
     setReply(target: { messageId: MessageID } | null): void
     startEdit(target: { messageId: MessageID }, content: { text: string; entities?: MessageRow["entities"] }): void
+    /** Leave an edit in progress, restoring the draft it set aside. */
+    cancelEdit?(): void
     /** Edit the document (Quote appends its lines). */
     apply?(fn: (state: DocState) => DocState): void
   }
@@ -271,9 +273,19 @@ export class MessageActions {
   }
 
   readonly #selections = new Map<ChatID, MessageSelection[]>()
+  /** The pane each selection and composer belongs to: a message action reaches the composer of the pane it was used in. */
+  readonly #paneOf = new WeakMap<object, string>()
+
+  /** The pane the menu was used in: the one touched last (two panes can show one chat). */
+  #touchedSelection(chatId: ChatID): MessageSelection | undefined {
+    return this.#selections
+      .get(chatId)
+      ?.reduce<MessageSelection | undefined>((best, each) => (!best || each.touchedAt >= best.touchedAt ? each : best), undefined)
+  }
 
   /** Select in a message's menu reaches this list's selection while it shows the chat. */
-  registerSelection(chatId: ChatID, selection: MessageSelection): Dispose {
+  registerSelection(chatId: ChatID, selection: MessageSelection, paneId?: string): Dispose {
+    if (paneId !== undefined) this.#paneOf.set(selection, paneId)
     const list = this.#selections.get(chatId) ?? []
     list.push(selection)
     this.#selections.set(chatId, list)
@@ -392,7 +404,13 @@ export class MessageActions {
   hooks(): ActionHooks {
     const options = this.#options
     return {
-      reply: (target) => this.#withComposer(target, (composer, messageId) => composer.composer.setReply({ messageId })),
+      // Reply and Quote leave an edit in progress first (its draft comes back),
+      // as Telegram does: a reply never lands inside the message being edited.
+      reply: (target) =>
+        this.#withComposer(target, (composer, messageId) => {
+          composer.composer.cancelEdit?.()
+          composer.composer.setReply({ messageId })
+        }),
       edit: (target) =>
         this.#withComposer(target, (composer, messageId) =>
           composer.composer.startEdit(
@@ -405,6 +423,7 @@ export class MessageActions {
             selectedText: (target: MessageTarget) => options.selectedTextIn?.(target.rowId)?.trim() || undefined,
             quote: (target: MessageTarget, markdown: string) =>
               this.#withComposer(target, (composer, messageId) => {
+                composer.composer.cancelEdit?.()
                 composer.composer.setReply({ messageId })
                 composer.composer.apply?.((state) => appendQuote(state, markdown))
               }),
@@ -426,10 +445,7 @@ export class MessageActions {
         ),
       ...(options.session.actions.forwardTo ? { forward: (target: MessageTarget) => this.startForward(target) } : {}),
       select: (target: MessageTarget) => {
-        // The pane the menu was used in: the one touched last (two panes can show one chat).
-        const selection = this.#selections
-          .get(target.chatId)
-          ?.reduce<MessageSelection | undefined>((best, each) => (!best || each.touchedAt >= best.touchedAt ? each : best), undefined)
+        const selection = this.#touchedSelection(target.chatId)
         for (const member of this.#expand(target)) selection?.begin(member.rowId)
       },
       ...(options.open ? { open: options.open } : {}),
@@ -542,8 +558,12 @@ export class MessageActions {
     if (target) this.#options.session.actions.toggleReaction(target, emoji)
   }
 
-  /** A chat's composer, while its pane shows it. The newest registration wins (two panes on one chat). */
-  registerComposer(chatId: ChatID, composer: ActionComposer): Dispose {
+  /**
+   * A chat's composer, while its pane shows it. With two panes on one chat,
+   * the composer of the pane last touched wins; without panes, the newest.
+   */
+  registerComposer(chatId: ChatID, composer: ActionComposer, paneId?: string): Dispose {
+    if (paneId !== undefined) this.#paneOf.set(composer, paneId)
     const list = this.#composers.get(chatId) ?? []
     list.push(composer)
     this.#composers.set(chatId, list)
@@ -570,7 +590,10 @@ export class MessageActions {
   }
 
   #withComposer(target: MessageTarget, act: (composer: ActionComposer, messageId: MessageID) => void): void {
-    const composer = this.#composers.get(target.chatId)?.at(-1)
+    const list = this.#composers.get(target.chatId)
+    const touched = this.#touchedSelection(target.chatId)
+    const pane = touched && touched.touchedAt > 0 ? this.#paneOf.get(touched) : undefined
+    const composer = (pane === undefined ? undefined : list?.find((each) => this.#paneOf.get(each) === pane)) ?? list?.at(-1)
     if (!composer || target.messageId === undefined) return
     act(composer, target.messageId)
     composer.focus()

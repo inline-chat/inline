@@ -1,9 +1,11 @@
+// @vitest-environment happy-dom
 import type { MessageRow, QueryDescriptor, WindowResource } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { manualTime, signal } from "@inline/reactive"
 import { message } from "@inline/reactive/testing"
 import type { DialogController, PopoverController } from "@inline/ui"
 import { AccountSession } from "@inline/view/features"
+import { MessageSelection } from "./message-selection"
 import { describe, expect, it } from "vitest"
 import { coreHarness, microtasks } from "../../app/test-fixtures"
 import { MessageActionsController } from "../message/actions"
@@ -108,6 +110,41 @@ describe("message actions", () => {
     stop()
     run(s, theirs, "reply")
     expect(s.calls).toHaveLength(4)
+  })
+
+  it("reply leaves an edit in progress before it sets the reply", async () => {
+    const s = await setup()
+    const composer: ActionComposer = {
+      composer: { ...s.composer.composer, cancelEdit: () => void s.calls.push("cancelEdit") },
+      focus: s.composer.focus,
+    }
+    s.actions.registerComposer(chat, composer)
+    run(s, theirs, "reply")
+    expect(s.calls).toEqual(["cancelEdit", `reply:${"1" as MessageID}`, "focus"])
+  })
+
+  it("with one chat in two panes, reply goes to the composer of the pane last touched", async () => {
+    const s = await setup()
+    const paneComposer = (name: string): ActionComposer => ({
+      composer: { setReply: (target) => void s.calls.push(`${name}:reply:${target?.messageId}`), startEdit: () => {} },
+      focus: () => true,
+    })
+    const left = new MessageSelection({ selectable: () => true, paint: { background: "x", edge: "x" } })
+    const right = new MessageSelection({ selectable: () => true, paint: { background: "x", edge: "x" } })
+    const leftRoot = document.createElement("div")
+    const rightRoot = document.createElement("div")
+    left.attach(leftRoot)
+    right.attach(rightRoot)
+    s.actions.registerSelection(chat, left, "left")
+    s.actions.registerSelection(chat, right, "right")
+    s.actions.registerComposer(chat, paneComposer("left"), "left")
+    s.actions.registerComposer(chat, paneComposer("right"), "right")
+
+    leftRoot.dispatchEvent(new Event("contextmenu", { bubbles: true }))
+    run(s, theirs, "reply")
+    rightRoot.dispatchEvent(new Event("contextmenu", { bubbles: true }))
+    run(s, theirs, "reply")
+    expect(s.calls).toEqual([`left:reply:${"1" as MessageID}`, `right:reply:${"1" as MessageID}`])
   })
 
   it("asks before deleting, and deletes only on confirmation", async () => {

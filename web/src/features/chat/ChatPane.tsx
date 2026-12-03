@@ -295,7 +295,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       },
       paint: { background: `color-mix(in srgb, ${color.accent} 12%, transparent)`, edge: color.accent },
     })
-    const detach = shell.messageActions.registerSelection(chat.chatId, model)
+    const detach = shell.messageActions.registerSelection(chat.chatId, model, paneId)
     return Object.assign(model, { dispose: () => detach() })
   })
   // Unread mentions and reactions: "@" and "♥" above jump-to-latest (Mac `ActivityJumpButton`).

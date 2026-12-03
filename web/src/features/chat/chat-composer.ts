@@ -51,7 +51,7 @@ export type ChatComposerDeps = {
     readonly placeRow?: VoiceMessageOptions["placeRow"]
   }
   /** Reply and Edit from message actions reach this composer while its pane shows the chat (`MessageActions`). */
-  readonly actions?: { registerComposer(chatId: OpenChat["chatId"], composer: ComposerModel): Dispose }
+  readonly actions?: { registerComposer(chatId: OpenChat["chatId"], composer: ComposerModel, paneId?: PaneId): Dispose }
   /** The session's rows, for the reply and edit banners (`store.peekRow`). */
   readonly peekRow?: (key: ReturnType<typeof rowKey>) => unknown
   /** Rows for the active `@` trigger (`ChatMentions.suggest`). */
@@ -244,7 +244,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
     deps.shell.registerComposer(deps.paneId, model),
     deps.unsaved.register(() => !model.empty.peek()),
     deps.unsaved.onFlush(() => model.composer.flushDraft()),
-    ...(deps.actions ? [deps.actions.registerComposer(chat.chatId, model)] : []),
+    ...(deps.actions ? [deps.actions.registerComposer(chat.chatId, model, deps.paneId)] : []),
     ...(reporter ? [reporter.followComposer(model.composer.doc), () => reporter.dispose()] : []),
     ...(attachments ? [attachments.session.registerWindow(chat.chatId, chat.model)] : []),
     ...(attachments && reporter?.beginActivity
