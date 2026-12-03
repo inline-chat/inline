@@ -3,6 +3,7 @@ import { ChatModel } from "@in/server/db/models/chats"
 import type { FunctionContext } from "@in/server/functions/_types"
 import { Updates } from "@in/server/modules/updates/updates"
 import { ReactionModel } from "../db/models/reactions"
+import type { DbReaction } from "@in/server/db/schema"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { BotUpdateProjector } from "@in/server/modules/botUpdates/projector"
 import { getUpdateGroupFromInputPeer } from "@in/server/modules/updates"
@@ -18,6 +19,8 @@ type Input = {
 
 type Output = {
   updates: Update[]
+  /** The stored reaction: the one this call added, or the one already there. */
+  reaction: DbReaction
 }
 
 export const addReaction = async (input: Input, context: FunctionContext): Promise<Output> => {
@@ -28,7 +31,7 @@ export const addReaction = async (input: Input, context: FunctionContext): Promi
   const chatId = chat.id
   const updateGroup = await getUpdateGroupFromInputPeer(input.peer, { currentUserId: context.currentUserId })
 
-  const reaction = await ReactionModel.insertReaction({
+  const { reaction, added } = await ReactionModel.storeReaction({
     messageId: Number(input.messageId),
     chatId: chatId,
     userId: context.currentUserId,
@@ -36,8 +39,8 @@ export const addReaction = async (input: Input, context: FunctionContext): Promi
     date: new Date(),
   })
 
-  if (!reaction) {
-    return { updates: [] }
+  if (!added) {
+    return { updates: [], reaction }
   }
 
   const update: Update = {
@@ -70,5 +73,5 @@ export const addReaction = async (input: Input, context: FunctionContext): Promi
   })
   void recordChatParticipation(context, chatId)
 
-  return { updates: [update] }
+  return { updates: [update], reaction }
 }

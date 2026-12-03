@@ -13,6 +13,7 @@ import { and, asc, eq } from "drizzle-orm"
 import { UpdateBucket } from "@in/server/db/schema/updates"
 import { UpdatesModel } from "@in/server/db/models/updates"
 import { Updates } from "@in/server/modules/updates/updates"
+import { ReactionModel } from "@in/server/db/models/reactions"
 
 const makeContext = (userId: number): HandlerContext => ({
   currentUserId: userId,
@@ -138,7 +139,29 @@ describe("legacy method authorization", () => {
     }
 
     // Adding it again returns the stored reaction instead of failing.
+    const [stored] = await db.select().from(schema.reactions).where(eq(schema.reactions.chatId, chat.id))
     const again = await addReaction({ chatId: chat.id, messageId: msg.messageId, emoji: "👍" }, makeContext(owner.id))
-    expect(again.reaction.emoji).toBe("👍")
+    expect(again.reaction).toMatchObject({ id: stored!.id, emoji: "👍", userId: owner.id, messageId: msg.messageId })
+  })
+
+  test("the legacy add reaction route returns the row the operation stored, without reading the message's reactions", async () => {
+    const owner = await testUtils.createUser("legacy-reaction-row-owner@example.com")
+    const chat = await testUtils.createChat(null, "Legacy reaction rows", "thread", false, owner.id)
+    if (!chat) throw new Error("chat not created")
+    await testUtils.addParticipant(chat.id, owner.id)
+    const msg = await testUtils.createTestMessage({ messageId: 1, chatId: chat.id, fromId: owner.id, text: "hi" })
+
+    // A remove landing right after the write would empty a re-read; the add still succeeds.
+    const reads = spyOn(ReactionModel, "getReactions").mockResolvedValue([])
+    try {
+      const added = await addReaction({ chatId: chat.id, messageId: msg.messageId, emoji: "🎉" }, makeContext(owner.id))
+      const again = await addReaction({ chatId: chat.id, messageId: msg.messageId, emoji: "🎉" }, makeContext(owner.id))
+      const [stored] = await db.select().from(schema.reactions).where(eq(schema.reactions.chatId, chat.id))
+      expect(added.reaction).toMatchObject({ id: stored!.id, emoji: "🎉", userId: owner.id, chatId: chat.id })
+      expect(again.reaction).toEqual(added.reaction)
+      expect(reads).not.toHaveBeenCalled()
+    } finally {
+      reads.mockRestore()
+    }
   })
 })

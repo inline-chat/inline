@@ -40,8 +40,9 @@ describe("content backfill completion constraints", () => {
       textEncrypted: ciphertext.encrypted, textIv: ciphertext.iv, textTag: ciphertext.authTag })
     const input = { chatId: chat.id, messageId: 1, emoji: "🪴" }
     const context = { currentUserId: user.id, currentSessionId: 0, ip: "127.0.0.1" }
-    expect((await addReaction(input, context)).reaction.emoji).toBe("🪴")
-    await expect(addReaction(input, context)).rejects.toMatchObject({ type: "INTERNAL" })
+    const added = await addReaction(input, context)
+    expect(added.reaction.emoji).toBe("🪴")
+    expect((await addReaction(input, context)).reaction).toEqual(added.reaction)
     const stored = await db.execute<{ emoji: string; emoji_hash: Buffer }>(sql`select emoji, emoji_hash from reactions`)
     expect(stored).toHaveLength(1)
     expect(stored[0]!.emoji).not.toContain("🪴")

@@ -1,5 +1,4 @@
 import type { HandlerContext } from "@in/server/controllers/helpers"
-import { ReactionModel } from "@in/server/db/models/reactions"
 import { Log } from "@in/server/utils/log"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { Type } from "@sinclair/typebox"
@@ -47,18 +46,11 @@ export const handler = async (
       throw new InlineError(InlineError.ApiError.BAD_REQUEST)
     }
     const peer: InputPeer = Encoders.peerFromChat(chat, { currentUserId: context.currentUserId })
-    await addReaction(
+    // The operation returns the stored row, whether this call added it or it was already there.
+    const { reaction } = await addReaction(
       { emoji, messageId: BigInt(messageId), peer },
       { currentUserId: context.currentUserId, currentSessionId: 0 },
     )
-
-    // Present whether this call added it or it was already there.
-    const reaction = (await ReactionModel.getReactions(BigInt(messageId), BigInt(chatId))).find(
-      (candidate) => candidate.userId === context.currentUserId && candidate.emoji === emoji,
-    )
-    if (!reaction) {
-      throw new InlineError(InlineError.ApiError.INTERNAL)
-    }
 
     return {
       reaction: encodeReactionInfo(reaction),
