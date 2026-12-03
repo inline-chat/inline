@@ -17,7 +17,7 @@ import { albumGridMosaic, createTimeFormatter, mediaModel, type TimeFormatter } 
 import type { DaySeparatorItem, MessageItem, TimelineItem } from "@inline/timeline"
 import { attach } from "@inline/reactive/solid"
 import type { Destination } from "@inline/view"
-import type { ReadSignal, ViewStore } from "@inline/reactive"
+import { signal, type ReadSignal, type ViewStore } from "@inline/reactive"
 import { receivedMessageRowId, type MessageRow, type MessageRowId, type ReactionSummary, type UserRow } from "@inline/core-protocol"
 import type { MessageID } from "@inline/ids"
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -54,6 +54,31 @@ const formatterFor = (timeZone: string): TimeFormatter => {
     formatters.set(timeZone, formatter)
   }
   return formatter
+}
+
+/**
+ * The calendar day, page-wide, so Today and Yesterday move at midnight in an
+ * open chat. Checked each minute for every time zone in use (one `Intl` call
+ * each); a day label re-reads it.
+ */
+const calendarDay = signal(0)
+let calendarDays = ""
+let calendarWatch: ReturnType<typeof setInterval> | undefined
+
+/** Compare the day now with the last check; move `calendarDay` when it changed. Exported for tests. */
+export const checkCalendarDay = (): void => {
+  const nowSeconds = Date.now() / 1000
+  const days = [...formatters.values()].map((formatter) => formatter.dayNumber(nowSeconds)).join(",")
+  if (days === calendarDays) return
+  const first = calendarDays === ""
+  calendarDays = days
+  if (!first) calendarDay.set(calendarDay.peek() + 1)
+}
+
+const watchCalendarDay = () => {
+  checkCalendarDay()
+  if (calendarWatch !== undefined || typeof setInterval === "undefined") return
+  calendarWatch = setInterval(checkCalendarDay, 60_000)
 }
 
 export type RenderItemOptions = {
@@ -135,7 +160,15 @@ export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<T
       : {}),
   }
   const dayLabels = new Map<string, string>()
+  let labelsDay = calendarDay.peek()
+  watchCalendarDay()
   const dayLabel = (item: DaySeparatorItem): string => {
+    const day = calendarDay.get()
+    if (day !== labelsDay) {
+      // A new day: "Today" is now "Yesterday".
+      dayLabels.clear()
+      labelsDay = day
+    }
     let label = dayLabels.get(item.dayKey)
     if (label === undefined) {
       label = formatter.dayLabel(item.date).text
