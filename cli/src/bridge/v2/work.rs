@@ -802,6 +802,7 @@ impl Actor {
                     self.flush_outbox().await;
                     self.event(HoldEvent::Tick).await;
                     self.consider_now().await;
+                    self.wrap_up_for_update().await;
                     self.publish_phase();
                 }
                 _ = sleep_until(next_edit) => self.flush_edits(false).await,
@@ -3274,6 +3275,7 @@ impl Actor {
                         Some((turn.clone(), pending.sender, *message_id))
                     });
                     self.turn_started = Some(now_ms() as i64 / 1000);
+                    self.update_busy.progressed();
                     // Running again: whatever limit it waited on has reset.
                     self.waiting = None;
                     for input in inputs {
@@ -3661,6 +3663,7 @@ impl Actor {
                     .await;
             }
             if let Some((interaction, form)) = outgoing.card {
+                self.update_busy.progressed();
                 self.card_by_interaction
                     .insert(interaction.clone(), message_id);
                 self.waiting = Some((
@@ -3891,6 +3894,7 @@ impl Actor {
                         if self.waiting.is_some_and(|(_, card)| card == message_id) {
                             self.waiting = None;
                         }
+                        self.update_busy.progressed();
                     }
                     // The original send may have committed without a reply. Recover
                     // its ID with the same key, then clear the live buttons by edit.
@@ -4281,6 +4285,50 @@ impl Actor {
                 false
             }
         }
+    }
+
+    /// A runtime update has waited a day on this thread with nothing moving
+    /// (a card nobody answers, a turn gone quiet): stop the turn the way
+    /// /stop does and say why, so the update can go ahead. A thread too
+    /// stuck to do even this is cut off by the update after a short grace.
+    /// Returns whether it stopped the turn.
+    async fn wrap_up_for_update(&mut self) -> bool {
+        if self.stopping || !self.update_busy.wrap_up_requested() {
+            return false;
+        }
+        let Some(session) = self.held_session() else {
+            return false;
+        };
+        if session.live_work().turn.is_none() {
+            return false;
+        }
+        let card = self
+            .waiting
+            .filter(|_| self.card_waiting())
+            .map(|(_, card)| card);
+        if let Some(error) = self.stop(false).await {
+            log::warn!(target: "inline::bridge::v2", "chat={} cannot stop a stuck turn for an update: {error}", self.chat_id);
+            return false;
+        }
+        let agent = &self.agent.agent_name;
+        match card {
+            Some(card) if card > 0 => {
+                self.reply(
+                    card,
+                    &format!(
+                        "Stopped: {agent} waited over a day for an answer here, and a bridge update was waiting on it. Send a message to pick up where it left off."
+                    ),
+                )
+                .await;
+            }
+            _ => {
+                self.notice(&format!(
+                    "Stopped: this turn went a day without progress, and a bridge update was waiting on it. Send a message to pick up where {agent} left off."
+                ))
+                .await;
+            }
+        }
+        true
     }
 
     /// Why this work holds a runtime update, if it does. A turn or card
@@ -5471,7 +5519,8 @@ pub(crate) mod recovery_tests {
             working_due: None,
             starting: false,
             phase: phase_tx,
-            update_busy: crate::bridge::update_activity::global()
+            // Its own activity: a test must never drain the process's.
+            update_busy: crate::bridge::update_activity::Activity::new()
                 .labeled_key(format!("chat {chat_id}")),
             started_ms: now_ms(),
             passive: PassiveBatch::new(chat_id),
@@ -5507,6 +5556,8 @@ pub(crate) mod recovery_tests {
         pub(crate) open: Box<dyn Fn(Vec<InteractionId>)>,
         /// Ends the running turn without an event, as a crash does.
         pub(crate) end_turn: Box<dyn Fn()>,
+        /// Stops that reached the session: `interrupt` or a stopped child.
+        pub(crate) stops: Box<dyn Fn() -> Vec<String>>,
     }
 
     fn card_input(agent: &Agent, message: i64) -> Command {
@@ -5786,6 +5837,34 @@ pub(crate) mod recovery_tests {
             matches!(work.waiting, Some((proto::AgentWaitingReason::Limit, 80))),
             "its notice still points the owner at the reset"
         );
+    }
+
+    /// A card nobody answers holds a runtime update for a day at most: then
+    /// the work stops the turn the way /stop does and says why under the
+    /// card, once. Seen 2026-12-03: a card held a bridge for 5 days.
+    pub(crate) async fn a_card_left_a_day_is_stopped_for_an_update(
+        agent: Arc<Agent>,
+        harness: CardHarness,
+    ) {
+        let mut work = actor(agent.clone());
+        work.command(card_input(&agent, 60)).await;
+        open_card(&mut work, &harness, "approval-1", 70);
+        work.publish_phase();
+        let activity = work.update_busy.activity();
+
+        // A day is not up: nothing happens.
+        assert!(!activity.prepare());
+        assert!(!work.wrap_up_for_update().await);
+        assert!((harness.stops)().is_empty());
+
+        work.update_busy.backdate(Duration::from_secs(24 * 60 * 60));
+        assert!(!activity.prepare(), "the thread gets to wrap up first");
+        assert!(work.wrap_up_for_update().await);
+        assert_eq!((harness.stops)(), ["interrupt"]);
+        assert!(work.stopping);
+        // Asked again while the stop lands: one stop, one note.
+        assert!(!work.wrap_up_for_update().await);
+        assert_eq!((harness.stops)(), ["interrupt"]);
     }
 
     /// A lost app-server connection reports Offline on a stream that stays

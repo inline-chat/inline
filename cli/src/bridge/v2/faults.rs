@@ -3088,10 +3088,12 @@ fn card_harness(harness: &Arc<FakeHarness>) -> work::recovery_tests::CardHarness
     let sent = harness.session.clone();
     let open = harness.session.clone();
     let end = harness.session.clone();
+    let stops = harness.session.clone();
     work::recovery_tests::CardHarness {
         sent: Box::new(move || sent.received.lock().unwrap().clone()),
         open: Box::new(move |ids| *open.open.lock().unwrap() = ids),
         end_turn: Box::new(move || *end.live.lock().unwrap() = None),
+        stops: Box::new(move || stops.stops.lock().unwrap().clone()),
     }
 }
 
@@ -3137,6 +3139,18 @@ async fn an_offline_session_is_let_go_and_reopened() {
 async fn a_card_from_an_ended_session_holds_no_update() {
     let (runtime, harness, _cleanup) = session_fixture(false, true, true);
     work::recovery_tests::an_ended_session_holds_no_update(
+        runtime.agent.clone(),
+        card_harness(&harness),
+    )
+    .await;
+}
+
+/// A card nobody answers for a day is stopped so a waiting update can go
+/// ahead, with a note under it.
+#[tokio::test]
+async fn a_card_left_a_day_is_stopped_for_an_update() {
+    let (runtime, harness, _cleanup) = session_fixture(false, true, true);
+    work::recovery_tests::a_card_left_a_day_is_stopped_for_an_update(
         runtime.agent.clone(),
         card_harness(&harness),
     )
