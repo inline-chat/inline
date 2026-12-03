@@ -233,14 +233,16 @@ export class InlineSenderProfileCache {
   }
 }
 
-const MAX_USER_ID = 9_223_372_036_854_775_807n
+/** GET_USERS rejects its whole batch for an id above this, the server's own limit. */
+const MAX_USER_ID = BigInt(Number.MAX_SAFE_INTEGER)
 
 /**
- * A user id GET_USERS can encode: digits, not zero, within int64. One out of
- * range (`@99999999999999999999` in a message) would fail its whole batch.
+ * A user id GET_USERS accepts: digits, above zero, at most
+ * `Number.MAX_SAFE_INTEGER`. One out of range (`@99999999999999999999` in a
+ * message) would fail its whole batch.
  */
 function isUserId(value: string): boolean {
-  if (!/^\d{1,19}$/u.test(value)) return false
+  if (!/^\d{1,16}$/u.test(value)) return false
   const id = BigInt(value)
   return id > 0n && id <= MAX_USER_ID
 }
