@@ -425,6 +425,8 @@ pub(crate) struct Runtime {
     bound_configs: HashMap<i64, (Option<String>, Option<String>)>,
     /// Bound chat → the project its composer chain last set.
     bound_projects: HashMap<i64, String>,
+    /// Threads already offered their parent's settings.
+    parents_checked: HashSet<i64>,
     /// Chat → whether Inline knows a session for its work, for threads with
     /// no work running here yet. A session keeps its folder.
     known_sessions: HashMap<i64, bool>,
@@ -603,6 +605,7 @@ impl Runtime {
             thread_settings,
             bound_configs,
             bound_projects: HashMap::new(),
+            parents_checked: HashSet::new(),
             known_sessions: HashMap::new(),
             pickers: HashMap::new(),
             last_catch_up: None,
@@ -1649,6 +1652,87 @@ impl Runtime {
         Some("Allowed more for today.".to_owned())
     }
 
+    /// A subthread's settings taken from its parent's: model, reasoning,
+    /// permissions and folder. A parent in No project gives it a No project
+    /// folder of its own, unless `same_folder` (a fork resumes its session
+    /// where that ran). None when the parent has none.
+    fn parent_settings(
+        &self,
+        parent: i64,
+        chat_id: i64,
+        same_folder: bool,
+    ) -> Result<Option<SettingsChange>, String> {
+        let Some(mut settings) = self.thread_settings.get(&parent).cloned() else {
+            return Ok(None);
+        };
+        if !same_folder
+            && settings
+                .folder
+                .as_deref()
+                .is_some_and(workspaces::is_managed)
+        {
+            settings.folder = Some(workspaces::allocate(&self.config.agent_name, chat_id)?);
+        }
+        Ok(Some(settings))
+    }
+
+    /// A reply thread or subthread nobody has set up starts from its
+    /// parent's settings, as v1's reply threads did, so a person's choices
+    /// carry on into it. Checked once per thread.
+    async fn adopt_parent_settings(&mut self, chat_id: i64) {
+        if !self.parents_checked.insert(chat_id) {
+            return;
+        }
+        // Learns a bound thread's composer preset, which it keeps.
+        self.is_own_thread(chat_id).await;
+        if !self.may_adopt(chat_id) {
+            return;
+        }
+        let Some(parent) = self
+            .agent
+            .bot
+            .chat_state(InlineId::new(chat_id))
+            .await
+            .ok()
+            .and_then(|state| state.dialog)
+            .and_then(|dialog| dialog.parent_chat_id)
+            .map(|parent| parent.get())
+        else {
+            return;
+        };
+        self.adopt_from(chat_id, parent).await;
+    }
+
+    /// Only a thread without settings of its own, a composer preset or a
+    /// v1 session takes its parent's.
+    fn may_adopt(&self, chat_id: i64) -> bool {
+        !self.thread_settings.contains_key(&chat_id)
+            && !self.bound_configs.contains_key(&chat_id)
+            && self.v1_session(chat_id).is_none()
+    }
+
+    /// Gives `chat_id` its parent's settings, unless it may not adopt, the
+    /// parent has none, or a session may already work there.
+    pub(super) async fn adopt_from(&mut self, chat_id: i64, parent: i64) {
+        if !self.may_adopt(chat_id)
+            || !self.thread_settings.contains_key(&parent)
+            || self.session_known(chat_id).await != Ok(false)
+        {
+            return;
+        }
+        match self.parent_settings(parent, chat_id, false) {
+            Ok(Some(settings)) => {
+                log::info!(target: "inline::bridge::v2", "chat={chat_id} starts from parent chat={parent}'s settings");
+                self.thread_settings.insert(chat_id, settings);
+                self.save_thread(chat_id);
+            }
+            Ok(None) => {}
+            Err(reason) => {
+                log::warn!(target: "inline::bridge::v2", "chat={chat_id} keeps the defaults: {reason}");
+            }
+        }
+    }
+
     /// Saves a thread's settings so they survive a restart.
     fn save_thread(&self, chat_id: i64) {
         let settings = self
@@ -2347,6 +2431,7 @@ impl Runtime {
                 None,
             );
         }
+        self.adopt_parent_settings(chat_id).await;
         let catalog = self.catalog_for_chat(chat_id).await;
         let current = self.settings_document(chat_id, &catalog).await;
         let Some((item_id, value, revision)) = invoked else {
@@ -3798,6 +3883,7 @@ impl Runtime {
         // first: its session's registration must name it.
         self.is_own_thread(chat_id).await;
         let result = self.lookup_work(chat_id).await?;
+        self.adopt_parent_settings(chat_id).await;
         self.pin_permissions(chat_id).await;
         let mut settings = self
             .thread_settings
@@ -4394,28 +4480,13 @@ impl Runtime {
             .await?;
         let chat_id = created.chat_id.get();
         self.own_threads.insert(chat_id, true);
-        // The new thread works where its parent does; a parent in No project
-        // gives it a No project folder of its own.
-        if let Some(folder) = self
-            .thread_settings
-            .get(&group.chat_id)
-            .and_then(|settings| settings.folder.clone())
-        {
-            // A fork works where its session did, so it resumes there.
-            let folder = if workspaces::is_managed(&folder) && !fork {
-                workspaces::allocate(&self.config.agent_name, chat_id)?
-            } else {
-                folder
-            };
-            self.thread_settings.entry(chat_id).or_default().folder = Some(folder);
+        // The new thread keeps its parent's model, reasoning, permissions
+        // and folder. A fork works where its session did, so it resumes there.
+        if let Some(settings) = self.parent_settings(group.chat_id, chat_id, fork)? {
+            self.thread_settings.insert(chat_id, settings);
             self.save_thread(chat_id);
         }
         if fork {
-            // The fork keeps this thread's model, reasoning and permissions.
-            if let Some(settings) = self.thread_settings.get(&group.chat_id).cloned() {
-                self.thread_settings.insert(chat_id, settings);
-                self.save_thread(chat_id);
-            }
             let text = format!(
                 "Forked from [this conversation](inline://chat?id={}). Continue here; the original goes on there.",
                 group.chat_id

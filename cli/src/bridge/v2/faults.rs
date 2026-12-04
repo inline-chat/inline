@@ -1118,6 +1118,86 @@ async fn moved_work_keeps_permissions_on_restart() {
         .push(restarted.works.remove(&10).unwrap().task);
 }
 
+fn chosen_settings(folder: PathBuf) -> SettingsChange {
+    SettingsChange {
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+        permission_mode: Some("plan".into()),
+        folder: Some(folder),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_reply_thread_starts_from_its_parents_choices_and_keeps_them() {
+    let (mut runtime, harness, mut cleanup) = fixture(false);
+    let folder = cleanup.dir.join("project");
+    std::fs::create_dir(&folder).unwrap();
+    runtime
+        .thread_settings
+        .insert(9, chosen_settings(folder.clone()));
+    runtime.known_sessions.insert(20, false);
+    runtime.adopt_from(20, 9).await;
+    assert_eq!(
+        runtime.thread_settings.get(&20),
+        Some(&chosen_settings(folder.clone()))
+    );
+    drop(runtime);
+    let mut restarted = super::faults::runtime(&mut cleanup, harness.clone());
+    restarted.ensure_work(20, None).await.unwrap();
+    let (_, command) = input(&restarted, 84);
+    restarted.works[&20].tx.send(command).await.unwrap();
+    until(|| !harness.opened.lock().unwrap().is_empty()).await;
+    let opened = harness.opened.lock().unwrap().last().unwrap().clone();
+    assert_eq!(opened.settings.model.as_deref(), Some("opus"));
+    assert_eq!(opened.settings.effort.as_deref(), Some("high"));
+    assert_eq!(opened.settings.permission_mode.as_deref(), Some("plan"));
+    assert_eq!(opened.folder, folder);
+    cleanup
+        .tasks
+        .push(restarted.works.remove(&20).unwrap().task);
+}
+
+#[tokio::test]
+async fn a_thread_with_its_own_settings_preset_or_session_keeps_them() {
+    let (mut runtime, _harness, cleanup) = fixture(false);
+    runtime
+        .thread_settings
+        .insert(9, chosen_settings(cleanup.dir.clone()));
+    // Its own pick.
+    runtime.thread_settings.insert(
+        20,
+        SettingsChange {
+            model: Some("sonnet".into()),
+            ..Default::default()
+        },
+    );
+    runtime.known_sessions.insert(20, false);
+    // A composer preset, even one that keeps every default.
+    runtime.bound_configs.insert(21, (None, None));
+    runtime.known_sessions.insert(21, false);
+    // A session already works there, as recorded or as Inline says.
+    runtime.known_sessions.insert(22, true);
+    for chat_id in [20, 21, 22, 23] {
+        runtime.adopt_from(chat_id, 9).await;
+    }
+    assert_eq!(
+        runtime.thread_settings[&20].model.as_deref(),
+        Some("sonnet")
+    );
+    assert_eq!(runtime.thread_settings[&20].effort, None);
+    for chat_id in [21, 22, 23] {
+        assert!(
+            !runtime.thread_settings.contains_key(&chat_id),
+            "chat {chat_id}"
+        );
+    }
+    // A parent with no settings gives none.
+    runtime.known_sessions.insert(24, false);
+    runtime.adopt_from(24, 30).await;
+    assert!(!runtime.thread_settings.contains_key(&24));
+}
+
 #[tokio::test]
 async fn pending_final_and_closed_card_recover_after_actor_restart() {
     let (runtime, _, _cleanup) = fixture(false);
