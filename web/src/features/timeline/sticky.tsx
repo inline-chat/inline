@@ -22,7 +22,7 @@ import { attach } from "@inline/reactive/solid"
 import { browserFrames, type FrameSource, type ItemKey, type TimelineItem } from "@inline/timeline"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { createMemo, Show, type Accessor } from "solid-js"
+import { Show, untrack, type Accessor } from "solid-js"
 import { DAY_PILL_ATTRIBUTE, PIN_ATTRIBUTE } from "./sticky-attributes"
 import { CONTENT_ATTRIBUTE, type TimelineSurface } from "./surface"
 
@@ -243,11 +243,12 @@ const dayOf = (item: TimelineItem): string | undefined => (item.kind === "unread
 
 /** The header over the list (`TimelineView` renders it once this chunk is here). `render` draws the day of a section. */
 export function StickyLayer(props: { surface: TimelineSurface; render: ((section: Accessor<TimelineItem>) => JSX.Element) | undefined }) {
-  // Subscribes to nothing until its part is attached; the part's cleanup lets go.
-  const sticky = createMemo(() => createStickyChrome(props.surface))
+  // The surface is fixed for the timeline's life, so the chrome is made once.
+  // It subscribes to nothing until its part is attached; the part's cleanup lets go.
+  const sticky = untrack(() => createStickyChrome(props.surface))
   return (
-    <div ref={attach(sticky().part)} aria-hidden="true" {...stylex.attrs(styles.sticky)}>
-      <Show when={props.render ? sticky().section.get() : null}>{(section) => props.render!(section)}</Show>
+    <div ref={attach(sticky.part)} aria-hidden="true" {...stylex.attrs(styles.sticky)}>
+      <Show when={props.render ? sticky.section.get() : null}>{(section) => props.render!(section)}</Show>
     </div>
   )
 }
