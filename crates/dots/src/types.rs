@@ -229,9 +229,9 @@ pub struct Content {
 }
 
 /// Message attachment.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Attachment {
-    /// `file`, `thread`, `link`, or something new.
+    /// `file`, `thread`, `link`, `call`, or something new.
     #[serde(rename = "type")]
     pub kind: String,
     /// For `file`.
@@ -246,6 +246,12 @@ pub struct Attachment {
     /// File name, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// For `call`: how long it lasted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// For `call`: `ended`, or another way it finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
 }
 
 /// Outgoing message body for `POST /messaging/rooms/{room}/messages`.

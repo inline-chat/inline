@@ -18,7 +18,7 @@ use tokio::time::Instant;
 use crate::client::{DotsClient, MAX_FILE_BYTES, MessageQuery, SendMessage};
 use crate::error::DotsError;
 use crate::realtime::{self, RealtimePolicy, Signal};
-use crate::types::{Decision, Elicitation, Message, TaskSummary};
+use crate::types::{Attachment, Decision, Elicitation, Message, TaskSummary};
 
 const PAGE: u32 = 32;
 const OVERLAP: usize = 33;
@@ -827,6 +827,7 @@ pub fn convert(message: &Message, room: &DotRoom) -> Option<RemoteMessage> {
     let mut files = Vec::new();
     let mut task_id = message.task_id.clone().filter(|id| !id.is_empty());
     let mut unsupported = 0;
+    let mut calls = Vec::new();
     for (index, attachment) in message.content.attachments.iter().enumerate() {
         match attachment.kind.as_str() {
             "file" => match &attachment.file_id {
@@ -846,8 +847,19 @@ pub fn convert(message: &Message, room: &DotRoom) -> Option<RemoteMessage> {
                 }
             }
             "link" => {}
+            "call" => calls.push(call_line(attachment)),
             _ => unsupported += 1,
         }
+    }
+    // A call's summary arrives as the message text; head it the way ChatGPT
+    // shows the call card.
+    if !calls.is_empty() {
+        let header = calls.join("\n");
+        text = if text.trim().is_empty() {
+            header
+        } else {
+            format!("{header}\n\n{text}")
+        };
     }
     if unsupported > 0 {
         if !text.is_empty() {
@@ -900,6 +912,35 @@ pub fn convert(message: &Message, room: &DotRoom) -> Option<RemoteMessage> {
         confirmation,
         revision,
     })
+}
+
+/// One line for a voice call, e.g. `📞 **1:23 · Call ended**`.
+fn call_line(attachment: &Attachment) -> String {
+    let label = match attachment.outcome.as_deref() {
+        Some("ended") | None => "Call ended",
+        Some("missed") => "Missed call",
+        Some("declined") | Some("rejected") => "Call declined",
+        Some("canceled") | Some("cancelled") => "Call canceled",
+        Some("failed") => "Call failed",
+        Some(_) => "Call",
+    };
+    match attachment.duration_ms.filter(|ms| *ms >= 1000) {
+        Some(ms) => {
+            let seconds = ms / 1000;
+            let duration = if seconds >= 3600 {
+                format!(
+                    "{}:{:02}:{:02}",
+                    seconds / 3600,
+                    seconds / 60 % 60,
+                    seconds % 60
+                )
+            } else {
+                format!("{}:{:02}", seconds / 60, seconds % 60)
+            };
+            format!("📞 **{duration} · {label}**")
+        }
+        None => format!("📞 **{label}**"),
+    }
 }
 
 /// Hash of the confirmation definition, excluding its mutable status.
@@ -1380,6 +1421,7 @@ mod tests {
                     attachment_id: Some("a1".into()),
                     thread_id: None,
                     name: Some("x.png".into()),
+                    ..Default::default()
                 },
                 Attachment {
                     kind: "thread".into(),
@@ -1387,13 +1429,11 @@ mod tests {
                     attachment_id: None,
                     thread_id: Some("t1".into()),
                     name: None,
+                    ..Default::default()
                 },
                 Attachment {
                     kind: "poll".into(),
-                    file_id: None,
-                    attachment_id: None,
-                    thread_id: None,
-                    name: None,
+                    ..Default::default()
                 },
             ],
             elicitation: None,
@@ -1417,6 +1457,45 @@ mod tests {
             Speaker::Owner
         );
         assert!(convert(&message("stranger"), &room()).is_none());
+    }
+
+    #[test]
+    fn call_card_heads_its_summary() {
+        let call: Message = serde_json::from_value(json!({
+            "id": "c", "created_at": "2026-12-04T12:41:51Z", "role": "user",
+            "account_user_id": "me",
+            "content": {
+                "text": "You said hi.",
+                "attachments": [{
+                    "type": "call", "attachment_id": "rtc_1", "call_id": "rtc_1",
+                    "connected_at": null, "duration_ms": 83101,
+                    "ended_at": "2026-12-04T12:41:46Z", "outcome": "ended",
+                    "transcript_status": "partial"
+                }]
+            }
+        }))
+        .unwrap();
+        let converted = convert(&call, &room()).unwrap();
+        assert_eq!(converted.speaker, Speaker::Owner);
+        assert_eq!(converted.text, "📞 **1:23 · Call ended**\n\nYou said hi.");
+
+        let mut pending = call.clone();
+        pending.content.text = String::new();
+        pending.content.attachments[0].outcome = Some("missed".into());
+        pending.content.attachments[0].duration_ms = Some(0);
+        assert_eq!(
+            convert(&pending, &room()).unwrap().text,
+            "📞 **Missed call**"
+        );
+
+        let mut long = call;
+        long.content.attachments[0].duration_ms = Some(3_725_000);
+        assert!(
+            convert(&long, &room())
+                .unwrap()
+                .text
+                .starts_with("📞 **1:02:05 · Call ended**")
+        );
     }
 
     #[test]
