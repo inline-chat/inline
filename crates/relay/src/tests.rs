@@ -1064,6 +1064,45 @@ async fn inline_edits_and_deletes_of_sent_messages_are_explained() {
 }
 
 #[tokio::test]
+async fn bridge_edit_of_a_mirrored_owner_message_is_not_explained() {
+    let h = harness();
+    // A call in ChatGPT: the card comes first, its summary a few seconds later.
+    let call = RemoteMessage {
+        speaker: Speaker::Owner,
+        ..agent("o1", "📞 **1:23 · Call ended**", "r1")
+    };
+    h.relay
+        .handle_remote(ConnectorEvent::Message(call.clone()))
+        .await
+        .unwrap();
+    let mirrored = h.inline.posts()[0].0;
+    let summarized = RemoteMessage {
+        text: "📞 **1:23 · Call ended**\n\nYou said hi.".into(),
+        revision: "r2".into(),
+        ..call
+    };
+    h.relay
+        .handle_remote(ConnectorEvent::Message(summarized))
+        .await
+        .unwrap();
+    assert_eq!(h.inline.owner_edits.lock().unwrap().len(), 1);
+    // Inline echoes the bridge's own edit as an owner edit.
+    h.relay
+        .handle_inline(InlineEvent::Message {
+            message_id: mirrored,
+            sender_id: OWNER,
+            text: "📞 **1:23 · Call ended**\n\nYou said hi.".into(),
+            reply_to: None,
+            media: None,
+            edited: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(h.inline.posts().len(), 1, "no edit notice for a mirror");
+    assert!(h.connector.sends.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn message_edited_before_delivery_is_sent_with_final_text() {
     let h = harness();
     h.relay

@@ -999,7 +999,19 @@ impl Relay {
             }
             return Ok(());
         }
-        if self.store.remote_for_inline(message_id)?.is_none() {
+        // Only a message the owner sent from Inline is theirs to edit. Mirrored
+        // owner messages from the remote are edited by the bridge itself (a
+        // call summary arrives after the call), and those edits echo back here.
+        let Some(remote_id) = self.store.remote_for_inline(message_id)? else {
+            return Ok(());
+        };
+        let from_inline = self
+            .store
+            .link(&remote_id, part::TEXT)?
+            .is_some_and(|link| {
+                link.origin == Origin::Inline && link.inline_id == Some(message_id)
+            });
+        if !from_inline {
             return Ok(());
         }
         let key = format!("edit_notice:{message_id}");
