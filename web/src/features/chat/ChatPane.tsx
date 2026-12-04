@@ -525,11 +525,14 @@ function SelectionOrComposer(props: {
   session: ShellModel["session"]
   composer: JSX.Element
 }) {
-  const targets = () =>
+  // Tracks each selected row, so a message deleted or arriving while selected updates the count and the buttons.
+  const targets = createMemo(() =>
     [...props.selection.selected.get()].flatMap((rowId) => {
+      if (!props.session.client.store.row("message", rowId).get()) return []
       const target = props.session.actions.target(rowId)
       return target ? [target] : []
-    })
+    }),
+  )
   return (
     <Show when={props.selection.active.get()} fallback={props.composer}>
       <div role="toolbar" aria-label="Selected messages" {...stylex.attrs(styles.selectionBar)}>
