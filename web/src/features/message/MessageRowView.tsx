@@ -15,6 +15,7 @@ import type { MessageID, UserID } from "@inline/ids"
 import { type ReadSignal, signal } from "@inline/reactive"
 import { type MessageTextClassNames, type MessageTextHandlers, MessageText } from "@inline/chat-ui/solid"
 import { Avatar, sx } from "@inline/ui/solid"
+import { PIN_ATTRIBUTE } from "../timeline/sticky-attributes"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -219,7 +220,12 @@ export function MessageRowView(props: MessageRowViewProps) {
       <Show when={layout().reserveAvatar}>
         <div {...stylex.attrs(styles.avatarColumn)}>
           <Show when={layout().showAvatar ? props.sender : undefined}>
-            {(sender) => <Avatar name={sender().fullName} seed={sender().seed} src={sender().photoUrl} size="regular" />}
+            {(sender) => (
+              // The timeline keeps it in sight while the rest of its group is (`timeline/sticky.ts`).
+              <div {...{ [PIN_ATTRIBUTE]: "" }} {...stylex.attrs(styles.avatarPin)}>
+                <Avatar name={sender().fullName} seed={sender().seed} src={sender().photoUrl} size="regular" />
+              </div>
+            )}
           </Show>
         </div>
       </Show>
@@ -528,6 +534,11 @@ const styles = stylex.create({
     inlineSize: size.avatar,
     marginInlineEnd: AVATAR_GAP,
     userSelect: "none",
+  },
+  avatarPin: {
+    display: "flex",
+    position: "relative",
+    zIndex: 1,
   },
   column: {
     display: "flex",

@@ -39,7 +39,7 @@ import { TitleStrip } from "../../app/TitleStrip"
 import { DropOverlay } from "../composer/AttachmentStrip"
 import { ComposerView } from "../composer/ComposerView"
 import type { FindSender } from "../find/find-bar-controller"
-import { MessageActionsController, MessageActionsRegion } from "../message"
+import { DayPill, MessageActionsController, MessageActionsRegion } from "../message"
 import { createTimelineSurface, TimelineView } from "../timeline"
 import { createComposeReporter } from "../typing/outgoing"
 import { EmojiIcon } from "../../app/icons"
@@ -60,7 +60,7 @@ import { ChatActivity, type ActivityKind } from "./chat-activity"
 import { ChatPaneModel, paneDestination, type OpenChat } from "./chat-pane-model"
 import { ChatHeader, PeerLocalTime } from "./ChatHeader"
 import { ChatToolbar } from "./ChatToolbar"
-import { createRenderItem } from "./ChatMessages"
+import { createDayLabels, createRenderItem } from "./ChatMessages"
 
 export type ChatPaneProps = {
   readonly services: AppServices
@@ -377,6 +377,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       translation,
     }),
   )
+  const dayLabel = createDayLabels(services.timeZone)
   const storageFull = () => {
     const surfaceState = shell.surface.get()
     return surfaceState.kind === "banner" && surfaceState.banner === "storageFull"
@@ -431,6 +432,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
           <TimelineView
             surface={surface}
             renderItem={renderItem()}
+            stickyHeader={(section) => <DayPill label={dayLabel(section())} />}
             floating={
               <>
                 <ActivityButton activity={activity} kind="mention" />

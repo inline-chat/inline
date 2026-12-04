@@ -10,5 +10,7 @@ export {
   type TimelineSurface,
   type TimelineSurfaceOptions,
 } from "./surface"
+export { HEADER_GAP, HEADER_HEIGHT, createStickyChrome, headerTop, pinLift, type StickyChrome } from "./sticky"
+export { DAY_PILL_ATTRIBUTE, PIN_ATTRIBUTE } from "./sticky-attributes"
 export { isEmpty, newerEdge, olderEdge, type EdgeInput, type NewerEdge, type OlderEdge } from "./chrome"
 export { formatLatestCount, latestButtonLabel } from "./format"

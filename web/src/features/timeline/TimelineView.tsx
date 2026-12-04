@@ -25,6 +25,7 @@ import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { children, For, Match, Show, Switch, type Accessor } from "solid-js"
 import { formatLatestCount, latestButtonLabel } from "./format"
+import { createStickyChrome } from "./sticky"
 import type { TimelineSurface } from "./surface"
 
 /**
@@ -50,6 +51,12 @@ export type TimelineViewProps = {
   empty?: JSX.Element
   /** Floating buttons stacked above jump-to-latest (the chat's unread mentions and reactions). */
   floating?: JSX.Element
+  /**
+   * The floating day header (`sticky.ts`): renders the day of `section`, a
+   * day row or the top message. Without it no header floats; avatars marked
+   * as pins stay in sight either way.
+   */
+  stickyHeader?: (section: Accessor<TimelineItem>) => JSX.Element
   style?: stylex.StyleXStyles
 }
 
@@ -60,6 +67,7 @@ export function TimelineView(props: TimelineViewProps) {
   return (
     <div ref={attach(props.surface.root)} {...stylex.attrs(styles.root, props.style)}>
       <TimelineScroller surface={props.surface} renderItem={props.renderItem} label={props.label ?? "Messages"} />
+      <StickyHeader surface={props.surface} render={props.stickyHeader} />
       <TimelineStatus surface={props.surface} empty={props.empty} />
       <LatestButton surface={props.surface} />
       <Show when={floating()}>
@@ -93,6 +101,15 @@ function TimelineScroller(props: { surface: TimelineSurface; renderItem: RenderT
         <TimelineRows surface={props.surface} renderItem={props.renderItem} />
         <NewerEdge surface={props.surface} />
       </div>
+    </div>
+  )
+}
+
+function StickyHeader(props: { surface: TimelineSurface; render: ((section: Accessor<TimelineItem>) => JSX.Element) | undefined }) {
+  const sticky = createStickyChrome(props.surface)
+  return (
+    <div ref={attach(sticky.part)} aria-hidden="true" {...stylex.attrs(styles.sticky)}>
+      <Show when={props.render ? sticky.section.get() : null}>{(section) => props.render!(section)}</Show>
     </div>
   )
 }
@@ -321,6 +338,17 @@ const styles = stylex.create({
     transitionTimingFunction: motion.easeSpring,
   },
   // Above jump-to-latest, on its axis (Mac `ActivityJumpButton`).
+  sticky: {
+    position: "absolute",
+    zIndex: 1,
+    insetInline: 0,
+    insetBlockStart: "var(--timeline-inset-top, 0px)",
+    display: "flex",
+    justifyContent: "center",
+    paddingInline: "12px",
+    pointerEvents: "none",
+    willChange: "transform",
+  },
   floating: {
     position: "absolute",
     zIndex: 1,

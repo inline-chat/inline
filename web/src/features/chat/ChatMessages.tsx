@@ -114,6 +114,33 @@ export type RowTranslation = {
   translationOf(row: MessageRow): ShownTranslation | undefined
 }
 
+/**
+ * "Today", "Yesterday" or "Nov 17, 2026" for a day row or a message, by its
+ * day (`TimeFormatter.dayLabel`): for the day rows and the floating day
+ * header. Reactive: re-reads at midnight.
+ */
+export const createDayLabels = (timeZone: string): ((item: TimelineItem) => string) => {
+  const formatter = formatterFor(timeZone)
+  const labels = new Map<string, string>()
+  let labelsDay = calendarDay.peek()
+  watchCalendarDay()
+  return (item) => {
+    if (item.kind === "unread") return ""
+    const day = calendarDay.get()
+    if (day !== labelsDay) {
+      // A new day: "Today" is now "Yesterday".
+      labels.clear()
+      labelsDay = day
+    }
+    let label = labels.get(item.dayKey)
+    if (label === undefined) {
+      label = formatter.dayLabel(item.kind === "day" ? item.date : item.row.date).text
+      labels.set(item.dayKey, label)
+    }
+    return label
+  }
+}
+
 export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<TimelineItem>) => JSX.Element) => {
   const formatter = formatterFor(options.timeZone)
   const chatContent = options.content
@@ -159,23 +186,7 @@ export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<T
         }
       : {}),
   }
-  const dayLabels = new Map<string, string>()
-  let labelsDay = calendarDay.peek()
-  watchCalendarDay()
-  const dayLabel = (item: DaySeparatorItem): string => {
-    const day = calendarDay.get()
-    if (day !== labelsDay) {
-      // A new day: "Today" is now "Yesterday".
-      dayLabels.clear()
-      labelsDay = day
-    }
-    let label = dayLabels.get(item.dayKey)
-    if (label === undefined) {
-      label = formatter.dayLabel(item.date).text
-      dayLabels.set(item.dayKey, label)
-    }
-    return label
-  }
+  const dayLabel = createDayLabels(options.timeZone)
   // Called once per row; the row follows its item (an item's kind is fixed for its key).
   return (item) => (
     <Switch>

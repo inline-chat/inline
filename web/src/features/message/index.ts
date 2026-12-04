@@ -57,6 +57,7 @@ export {
   type MessageRowContentSource,
 } from "./content-slots"
 export {
+  DayPill,
   DaySeparatorRow,
   LoadingOlderRow,
   UnreadLineRow,
