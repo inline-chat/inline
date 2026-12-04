@@ -53,6 +53,27 @@ describe("media cache", () => {
     expect(cache.has(key(4))).toBe(true)
   })
 
+  it("keeps the bytes of an entry pinned while an eviction is under way", async () => {
+    const { cache, store } = setup(1_000)
+    await cache.open()
+    await cache.put(key(1), testBytes(400))
+    await cache.put(key(2), testBytes(400))
+    // A viewer opens file 2 while the eviction is removing file 1.
+    const remove = store.remove.bind(store)
+    let pinned = false
+    store.remove = async (path: string) => {
+      if (!pinned) {
+        pinned = true
+        cache.pin(key(2), "viewer")
+      }
+      await remove(path)
+    }
+    await cache.put(key(3), testBytes(900))
+    expect(cache.has(key(1))).toBe(false)
+    expect(cache.has(key(2))).toBe(true)
+    expect((await cache.read(key(2)))?.size).toBe(400)
+  })
+
   it("rebuilds its index from storage after a restart", async () => {
     const { clock, store, cache } = setup(10_000)
     await cache.open()

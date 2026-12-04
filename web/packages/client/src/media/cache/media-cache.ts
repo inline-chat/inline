@@ -316,20 +316,40 @@ export class MediaCache {
     }
   }
 
-  /** Removes least recently used entries until the cache fits its budget. Returns bytes removed. */
-  async evictToBudget(): Promise<number> {
-    let total = 0
-    for (const entry of this.#entries.values()) total += entry.size
-    if (total <= this.#budget) return 0
+  #evicting: Promise<number> | undefined
+
+  /**
+   * Removes least recently used entries until the cache fits its budget.
+   * Returns bytes removed. Runs one at a time, and checks each entry again
+   * right before removing it: a viewer may pin it (or a download rewrite it)
+   * while an earlier removal is awaited, and its bytes must stay.
+   */
+  evictToBudget(): Promise<number> {
+    const run = (this.#evicting ?? Promise.resolve(0)).catch(() => 0).then(() => this.#evictOnce())
+    this.#evicting = run
+    void run.finally(() => {
+      if (this.#evicting === run) this.#evicting = undefined
+    })
+    return run
+  }
+
+  async #evictOnce(): Promise<number> {
+    const total = () => {
+      let bytes = 0
+      for (const entry of this.#entries.values()) bytes += entry.size
+      return bytes
+    }
+    if (total() <= this.#budget) return 0
     const candidates = [...this.#entries.values()]
       .filter((entry) => entry.pins.size === 0 && !entry.writing)
       .sort((left, right) => left.lastAccess - right.lastAccess)
     let removed = 0
     for (const entry of candidates) {
-      if (total <= this.#budget) break
-      total -= entry.size
-      removed += entry.size
+      if (total() <= this.#budget) break
+      if (this.#entries.get(entry.id) !== entry || entry.pins.size > 0 || entry.writing) continue
+      const size = entry.size
       await this.#removeEntry(entry.id)
+      removed += size
     }
     return removed
   }
