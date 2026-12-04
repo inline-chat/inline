@@ -306,6 +306,19 @@ describe("opening at a message", () => {
     near((rect.top + rect.bottom) / 2, 300)
     expect(h.controller.highlight.peek()?.key).toBe(key(50))
   })
+
+  it("keeps the target centered when a row above it resizes before the fade-in", () => {
+    const h = createHarness()
+    h.open({ kind: "message", messageId: mid(50) }, history(150, 200), LATEST_PAGE)
+    h.update(history(20, 80), AROUND)
+    h.advance(100)
+    expect(h.controller.hidden.peek()).toBe(true)
+    h.resize(key(45), 400)
+    h.advance(600)
+    expect(h.controller.hidden.peek()).toBe(false)
+    const rect = h.fake.host.rowRect(key(50))!
+    near((rect.top + rect.bottom) / 2, 300)
+  })
 })
 
 describe("a core that answers synchronously", () => {

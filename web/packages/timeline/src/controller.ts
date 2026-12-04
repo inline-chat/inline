@@ -273,6 +273,13 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
   let hold: { key: ItemKey; offset: number } | null = null
   let animation: Animation | null = null
   let jump: PendingJump | null = null
+  /**
+   * A jump the user scrolled away from while its rows were still loading. The
+   * request is already out, so the window can still be replaced under the
+   * reader; when it is, the rows they were reading are gone and the jump lands
+   * after all instead of leaving them at an unrelated place.
+   */
+  let abandonedJump: PendingJump | null = null
   let placement: Placement | null = null
   let unreadFetch: UnreadFetch | null = null
   let followNext = false
@@ -941,6 +948,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       resetOffset(host.scrollOffset())
     }
     jump = null
+    abandonedJump = null
     hold = null
     followNext = false
     if (placement && placement.kind !== "unreadWait") placement = null
@@ -977,9 +985,17 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       tryLand()
       return
     }
-    if (hidden.peek()) return
     if (animation) {
       retarget(delta)
+      return
+    }
+    if (hidden.peek()) {
+      // Landed but not revealed yet: a row that resizes in the frame before the
+      // fade-in moves what the landing aimed at, so keep it in place. A jump
+      // still loading has nothing placed to keep.
+      if (jump) return
+      if (hold) maintainHold()
+      else applyDelta(delta)
       return
     }
     if (hold) {
@@ -1038,7 +1054,9 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     userScrolling = true
     if (held) inputHeld = true
     const wasMoving = mode.peek() === "target" || mode.peek() === "restoring"
+    const loading = jump?.stage === "load" ? jump : null
     cancelMotion()
+    if (loading) abandonedJump = loading
     if (placement && !hidden.peek()) placement = null
     placeCaptureBlocked = false
     if (wasMoving && !hidden.peek()) setMode(settledMode())
@@ -1362,6 +1380,27 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     if (settled) fallbackToLatest()
   }
 
+  const resumeAbandonedJump = () => {
+    const abandoned = abandonedJump
+    if (!abandoned) return
+    if (win.loading !== "none") abandoned.sawLoading = true
+    // Judged by the message rows the reader was anchored on: day separators
+    // share keys across windows, so a carried range alone does not mean the
+    // reader's rows are still here.
+    const keys = anchorKeys()
+    const kept = keys.length === 0 || keys.some((key) => messageItemAt(key) !== undefined)
+    if (!kept) {
+      abandonedJump = null
+      if (jump || placement || hidden.peek()) return
+      jump = abandoned
+      setMode("target")
+      return
+    }
+    // The reader's rows survived the answer: their place stands.
+    const settled = win.loading === "none" && (abandoned.sawLoading || firstMessageKey(items) !== abandoned.headKey)
+    if (settled) abandonedJump = null
+  }
+
   const handleJumpItems = () => {
     const pending = jump
     if (!pending || pending.stage !== "load") return
@@ -1447,6 +1486,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       updateInflight(previous)
       const carried = carryRange(previous)
       setRange(carried ?? tailRange())
+      resumeAbandonedJump()
       handleUnreadFetchItems()
       handleJumpItems()
       itemsSignal.set(items)

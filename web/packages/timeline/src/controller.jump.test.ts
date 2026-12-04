@@ -146,6 +146,19 @@ describe("jump to a message outside the window", () => {
     expect(h.controller.highlight.peek()).toBeNull()
     expect(h.controller.debug().animating).toBe(false)
   })
+
+  it("lands after all when the rows it asked for replace the ones the user scrolled to", () => {
+    const h = createHarness()
+    h.open({ kind: "latest" }, history(150, 200), LATEST_PAGE)
+    h.act(() => h.controller.jumpToMessage(mid(50)))
+    h.scroll(-40)
+    // The request is already out; its answer drops the rows being read.
+    h.update(history(20, 80), AROUND)
+    h.advance(500)
+    centered(h, key(50))
+    expect(h.controller.highlight.peek()?.key).toBe(key(50))
+    expect(h.controller.mode.peek()).toBe("reading")
+  })
 })
 
 describe("jump to latest", () => {
