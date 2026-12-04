@@ -13,10 +13,16 @@
  * (a bisection for the edge rows, then walks by item kind) and writing a
  * transform, once a frame at most. Nothing here moves the scroll offset or
  * changes a row's size, so the timeline's compensation never sees it.
+ *
+ * A chunk of its own (`TimelineView.tsx` loads it with the first list).
  */
 
 import { effect, signal, type ReadSignal } from "@inline/reactive"
+import { attach } from "@inline/reactive/solid"
 import { browserFrames, type FrameSource, type ItemKey, type TimelineItem } from "@inline/timeline"
+import type { JSX } from "@solidjs/web"
+import * as stylex from "@stylexjs/stylex"
+import { createMemo, Show, type Accessor } from "solid-js"
 import { DAY_PILL_ATTRIBUTE, PIN_ATTRIBUTE } from "./sticky-attributes"
 import { CONTENT_ATTRIBUTE, type TimelineSurface } from "./surface"
 
@@ -234,3 +240,28 @@ export const createStickyChrome = (surface: TimelineSurface, frames: FrameSource
 }
 
 const dayOf = (item: TimelineItem): string | undefined => (item.kind === "unread" ? undefined : item.dayKey)
+
+/** The header over the list (`TimelineView` renders it once this chunk is here). `render` draws the day of a section. */
+export function StickyLayer(props: { surface: TimelineSurface; render: ((section: Accessor<TimelineItem>) => JSX.Element) | undefined }) {
+  // Subscribes to nothing until its part is attached; the part's cleanup lets go.
+  const sticky = createMemo(() => createStickyChrome(props.surface))
+  return (
+    <div ref={attach(sticky().part)} aria-hidden="true" {...stylex.attrs(styles.sticky)}>
+      <Show when={props.render ? sticky().section.get() : null}>{(section) => props.render!(section)}</Show>
+    </div>
+  )
+}
+
+const styles = stylex.create({
+  sticky: {
+    position: "absolute",
+    zIndex: 1,
+    insetInline: 0,
+    insetBlockStart: "var(--timeline-inset-top, 0px)",
+    display: "flex",
+    justifyContent: "center",
+    paddingInline: "12px",
+    pointerEvents: "none",
+    willChange: "transform",
+  },
+})

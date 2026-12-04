@@ -18,21 +18,23 @@
  * above the composer, never over it.
  */
 
-import { browserClock } from "@inline/reactive"
+import { browserClock, signal } from "@inline/reactive"
 import { attach, createModel } from "@inline/reactive/solid"
 import { SplitView, ToastRegion } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import type { AccountSession } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
+import { Dynamic } from "@solidjs/web"
 import { Match, Show, Switch } from "solid-js"
 import { attachmentStripChunk } from "../features/composer/strip-chunk"
 import { PaneArea } from "./PaneArea"
 import { browserAfterPaint } from "./perf"
 import type { AppServices } from "./services"
+import type { StatusScreenKind } from "./status"
 import { MAIN_PANE, ShellModel, SIDEBAR_PANE } from "./shell-model"
 import { SidebarColumn } from "./SidebarColumn"
-import { NotificationPromptBanner, StatusBanner, StatusScreen } from "./StatusSurfaces"
+import { NotificationPromptBanner, StatusBanner } from "./StatusSurfaces"
 import { queueShellWarmup, shellWarmers } from "./shell-warmup"
 
 /** The session is the shell's for its life: the gate keys the shell by it (`App.tsx`), so the model is built once. */
@@ -212,6 +214,27 @@ function MainColumn(props: { services: AppServices; shell: ShellModel }) {
       )}
     </Show>
   )
+}
+
+/**
+ * The full-pane status screens are a chunk of their own (`StatusScreen.tsx`):
+ * rare, and kept out of the first paint's code. Loaded when one shows; the
+ * window is empty for the moment it takes.
+ */
+const statusScreens = signal<typeof import("./StatusScreen") | null>(null)
+let statusScreensRequested = false
+
+function StatusScreen(props: { services: AppServices; screen: StatusScreenKind; failure?: string | undefined }) {
+  if (!statusScreensRequested) {
+    statusScreensRequested = true
+    void import("./StatusScreen").then(
+      (module) => statusScreens.set(module),
+      () => {
+        statusScreensRequested = false
+      },
+    )
+  }
+  return <Show when={statusScreens.get()}>{(module) => <Dynamic component={module().StatusScreen} {...props} />}</Show>
 }
 
 const styles = stylex.create({

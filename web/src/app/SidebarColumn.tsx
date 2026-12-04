@@ -4,6 +4,7 @@
  * over the session's `SidebarModel`), and the account footer with Sign Out.
  */
 
+import { signal } from "@inline/reactive"
 import { attach, createModel } from "@inline/reactive/solid"
 import { LazyContextMenu } from "@inline/ui"
 import { IconButton, LazyMenuContent } from "@inline/ui/solid"
@@ -11,13 +12,14 @@ import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { userDisplayName } from "@inline/chat-ui"
+import { Dynamic } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
+import { Show } from "solid-js"
 import { FOCUS_REGION_ATTRIBUTE } from "./focus"
 import { GearIcon, PlusIcon, SidebarIcon } from "./icons"
 import { SidebarView } from "../features/sidebar"
 import type { AppServices } from "./services"
 import type { ShellModel } from "./shell-model"
-import { UpdateButton } from "./StatusSurfaces"
 import { StripTitle, TitleStrip } from "./TitleStrip"
 
 export function SidebarColumn(props: { services: AppServices; shell: ShellModel }) {
@@ -144,6 +146,31 @@ function AccountFooter(props: { services: AppServices; shell: ShellModel }) {
         onClick={() => void workspace().open({ kind: "settings" })}
       />
     </footer>
+  )
+}
+
+/** `UpdateButton.tsx`, loaded once an update is ready. */
+const updateButton = signal<typeof import("./UpdateButton") | null>(null)
+let updateButtonRequested = false
+
+function UpdateButton(props: { services: AppServices }) {
+  const ready = () => {
+    const isReady = props.services.update.get().status === "ready"
+    if (isReady && !updateButtonRequested) {
+      updateButtonRequested = true
+      void import("./UpdateButton").then(
+        (module) => updateButton.set(module),
+        () => {
+          updateButtonRequested = false
+        },
+      )
+    }
+    return isReady
+  }
+  return (
+    <Show when={ready() ? updateButton.get() : null}>
+      {(module) => <Dynamic component={module().UpdateButton} services={props.services} />}
+    </Show>
   )
 }
 

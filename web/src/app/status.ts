@@ -48,33 +48,6 @@ export const statusSurface = (status: SessionStatus, core?: { readonly signingOu
   }
 }
 
-/** Words for each full-window status screen. A screen without `action` has no button (it ends by itself). */
-export const statusScreenText: Record<StatusScreenKind, { title: string; body: string; action?: string }> = {
-  outdated: {
-    title: "Inline was updated",
-    body: "The data on this device was written by a newer version of Inline. Reload to continue with it.",
-    action: "Reload",
-  },
-  superseded: {
-    title: "Inline was updated in another tab",
-    body: "A newer version of Inline is running in another tab. Reload this tab to use it.",
-    action: "Reload",
-  },
-  failed: {
-    title: "Inline couldn't start",
-    body: "Something stopped Inline from opening its data on this device. Try again, and if it keeps happening, copy the diagnostics and send them to us.",
-    action: "Try Again",
-  },
-  signedOut: {
-    title: "Signing out",
-    body: "This session has ended.",
-    action: "Reload",
-  },
-  signingOut: {
-    title: "Signing out…",
-    body: "Removing this account's messages and files from this device.",
-  },
-}
 
 /**
  * Said on the sign-in screen when the last sign-out could not confirm the

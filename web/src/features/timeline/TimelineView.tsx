@@ -10,6 +10,7 @@
  * - Nothing here writes the scroll offset or measures layout.
  */
 
+import { signal } from "@inline/reactive"
 import { attach } from "@inline/reactive/solid"
 import { countRender } from "@inline/reactive/solid/testing"
 import type { ItemKey, TimelineItem } from "@inline/timeline"
@@ -21,11 +22,10 @@ import { radius } from "@inline/ui/tokens/radius.stylex"
 import { shadow } from "@inline/ui/tokens/shadow.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import type { JSX } from "@solidjs/web"
+import { Dynamic, type JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { children, For, Match, Show, Switch, type Accessor } from "solid-js"
 import { formatLatestCount, latestButtonLabel } from "./format"
-import { createStickyChrome } from "./sticky"
 import type { TimelineSurface } from "./surface"
 
 /**
@@ -52,7 +52,7 @@ export type TimelineViewProps = {
   /** Floating buttons stacked above jump-to-latest (the chat's unread mentions and reactions). */
   floating?: JSX.Element
   /**
-   * The floating day header (`sticky.ts`): renders the day of `section`, a
+   * The floating day header (`sticky.tsx`): renders the day of `section`, a
    * day row or the top message. Without it no header floats; avatars marked
    * as pins stay in sight either way.
    */
@@ -62,12 +62,15 @@ export type TimelineViewProps = {
 
 export function TimelineView(props: TimelineViewProps) {
   countRender("timeline:view")
+  loadSticky()
   // Resolved once: reading `props.floating` again would create its elements again.
   const floating = children(() => props.floating)
   return (
     <div ref={attach(props.surface.root)} {...stylex.attrs(styles.root, props.style)}>
       <TimelineScroller surface={props.surface} renderItem={props.renderItem} label={props.label ?? "Messages"} />
-      <StickyHeader surface={props.surface} render={props.stickyHeader} />
+      <Show when={stickyModule.get()}>
+        {(sticky) => <Dynamic component={sticky().StickyLayer} surface={props.surface} render={props.stickyHeader} />}
+      </Show>
       <TimelineStatus surface={props.surface} empty={props.empty} />
       <LatestButton surface={props.surface} />
       <Show when={floating()}>
@@ -105,12 +108,19 @@ function TimelineScroller(props: { surface: TimelineSurface; renderItem: RenderT
   )
 }
 
-function StickyHeader(props: { surface: TimelineSurface; render: ((section: Accessor<TimelineItem>) => JSX.Element) | undefined }) {
-  const sticky = createStickyChrome(props.surface)
-  return (
-    <div ref={attach(sticky.part)} aria-hidden="true" {...stylex.attrs(styles.sticky)}>
-      <Show when={props.render ? sticky.section.get() : null}>{(section) => props.render!(section)}</Show>
-    </div>
+/**
+ * The sticky chrome (`sticky.tsx`) loads with the first list, after the
+ * first paint: nothing in the first frame needs it, and the entry bundle has
+ * no room for it. One load for the page; a failed load leaves lists without it.
+ */
+const stickyModule = signal<typeof import("./sticky") | null>(null)
+let stickyRequested = false
+const loadSticky = () => {
+  if (stickyRequested) return
+  stickyRequested = true
+  void import("./sticky").then(
+    (module) => stickyModule.set(module),
+    () => {},
   )
 }
 
@@ -338,17 +348,6 @@ const styles = stylex.create({
     transitionTimingFunction: motion.easeSpring,
   },
   // Above jump-to-latest, on its axis (Mac `ActivityJumpButton`).
-  sticky: {
-    position: "absolute",
-    zIndex: 1,
-    insetInline: 0,
-    insetBlockStart: "var(--timeline-inset-top, 0px)",
-    display: "flex",
-    justifyContent: "center",
-    paddingInline: "12px",
-    pointerEvents: "none",
-    willChange: "transform",
-  },
   floating: {
     position: "absolute",
     zIndex: 1,
