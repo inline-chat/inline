@@ -493,6 +493,7 @@ public final class ComposeAgentChainModel: ObservableObject {
     case .agentSettings:
       guard let id, let itemID = settingsDocument?.folderItemID else { return }
       settings?.invoke(itemID: itemID, value: .string(id))
+      rememberChoice { $0.projectID = id }
     case nil:
       break
     }
@@ -505,6 +506,15 @@ public final class ComposeAgentChainModel: ObservableObject {
       threadModel.performUpdate(context, using: updateAgentContext)
     case .agentSettings:
       settings?.invoke(itemID: ComposeAgentSettingsItem.model, value: .string(id ?? ComposeAgentSettingsItem.defaultValue))
+      rememberChoice { [catalog] choices in
+        choices.modelID = id
+        // A reasoning level the new model lacks goes back to its default.
+        if let reasoning = choices.reasoningID, let catalog,
+           catalog.compatibleReasoningEffortID(reasoning, forModelID: id ?? catalog.defaultModelID) == nil
+        {
+          choices.reasoningID = nil
+        }
+      }
     case nil:
       break
     }
@@ -517,9 +527,19 @@ public final class ComposeAgentChainModel: ObservableObject {
       threadModel.performUpdate(context, using: updateAgentContext)
     case .agentSettings:
       settings?.invoke(itemID: ComposeAgentSettingsItem.reasoning, value: .string(id ?? ComposeAgentSettingsItem.defaultValue))
+      rememberChoice { $0.reasoningID = id }
     case nil:
       break
     }
+  }
+
+  /// A pick in a chat the bridge keeps settings for (the Agent's DM, a
+  /// thread without a preset) is also the person's choice for their next
+  /// new thread with this Agent. Agent threads remember theirs in
+  /// `AgentThreadToolbarModel.performUpdate`.
+  private func rememberChoice(_ change: (inout AgentThreadChoices) -> Void) {
+    guard let target else { return }
+    AgentThreadChoiceMemory().update(botUserID: target.botUserID, agentID: nil, change)
   }
 
   /// Also the Agent's default for new threads, kept by its bridge.

@@ -198,6 +198,12 @@ public final class AgentThreadToolbarModel: ObservableObject {
       defer { self?.isUpdating = false }
       do {
         try await update(nextContext)
+        // The person's next new thread with this Agent starts from these.
+        AgentThreadChoiceMemory().save(
+          AgentThreadChoices(nextContext.configuration),
+          botUserID: nextContext.botUserID,
+          agentID: nextContext.hasAgentID ? nextContext.agentID : nil
+        )
       } catch {
         AgentControlErrors.report(String(localized: "Couldn’t update Agent settings."))
       }
