@@ -75,7 +75,7 @@ enum NewThreadAction {
   /// message. It inherits the parent's access, like a reply thread. On a
   /// direct chat with an agent, `agentBotUserId` adds the agent so it
   /// answers; `bindsAgent` also adds its preset, which only the bot's owner
-  /// can set.
+  /// can set, with the project, model and reasoning they last picked.
   static func startSubthread(
     dependencies: AppDependencies,
     parentChatId: Int64,
@@ -84,17 +84,18 @@ enum NewThreadAction {
   ) {
     dependencies.nav3ChatOpenPreloader?.cancelPendingOpen()
     ToastCenter.shared.showLoading("Creating thread")
+    let agentContext = bindsAgent
+      ? agentBotUserId.map { botUserId in
+        AgentThreadChoiceMemory(userID: dependencies.auth.currentUserId).context(botUserID: botUserId)
+      }
+      : nil
     Task {
       do {
         let result = try await dependencies.realtimeV2.send(CreateSubthreadTransaction(
           parentChatId: parentChatId,
           parentMessageId: nil,
           participants: agentBotUserId.map { [$0] } ?? [],
-          agentContext: bindsAgent
-            ? agentBotUserId.map { botUserId in
-              InlineProtocol.AgentThreadContext.with { $0.botUserID = botUserId }
-            }
-            : nil
+          agentContext: agentContext
         ))
         guard case let .createSubthread(response) = result, response.hasChat else {
           throw LocalThreadCommandError.invalidCreateResponse
