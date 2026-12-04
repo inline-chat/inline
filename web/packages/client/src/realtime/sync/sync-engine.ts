@@ -91,6 +91,8 @@ export type SyncEngineOptions = {
   maxRetryAttempts?: number
   /** Called once each time a bucket enters the stalled state. */
   onBucketStalled?: (stall: SyncBucketStall) => void
+  /** Wait after bucket work goes idle before a discovery round's confirmation. Default 2 s. */
+  discoveryConfirmDelayMs?: number
 }
 
 type BucketWork = {
@@ -107,6 +109,8 @@ type BucketWork = {
 const initialLookbackSeconds = 5 * 24 * 60 * 60
 const staleStateSeconds = 14 * 24 * 60 * 60
 const syncSafetyGapSeconds = 15
+/** Discoveries run after a round that found updates, before the date is left held until the next connection. */
+const maxDiscoveryConfirmations = 3
 const maxTotalUpdates = 1_000
 const coldStartTotalLimit = 50
 const updatesPageLimit = 200
@@ -163,6 +167,7 @@ export class SyncEngine {
   private readonly now: () => number
   private readonly limiter: FetchLimiter
   private readonly retryDelaysMs: number[]
+  private readonly discoveryConfirmDelayMs: number
   private readonly maxRetryAttempts: number
   private readonly onBucketStalled?: (stall: SyncBucketStall) => void
   private readonly workById = new Map<string, BucketWork>()
@@ -179,6 +184,15 @@ export class SyncEngine {
   private connectionGeneration = 0
   private globalStateTask: Promise<void> = Promise.resolve()
   private discoveryTask: Promise<void> | null = null
+  /**
+   * A discovery found updates, and the buckets it found are still syncing.
+   * Until the round converges the global date stays put: committing one
+   * bucket's date would move it past changes another bucket has not synced
+   * yet, and a restart would never ask for them (Apple `Sync` commits its
+   * discovery checkpoint only after every target converges). It closes when
+   * a later discovery, run once bucket work is idle, finds nothing.
+   */
+  private discoveryRound: { generation: number; confirmations: number; timer?: ReturnType<typeof setTimeout> } | null = null
   private deferredReplay: Promise<void> | null = null
 
   constructor(options: SyncEngineOptions) {
@@ -192,6 +206,7 @@ export class SyncEngine {
       options.retryDelaysMs ?? [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]
     this.maxRetryAttempts = Math.max(1, options.maxRetryAttempts ?? 8)
     this.onBucketStalled = options.onBucketStalled
+    this.discoveryConfirmDelayMs = options.discoveryConfirmDelayMs ?? 2_000
   }
 
   /** Buckets that stopped retrying, with why. See `SyncBucketStall`. */
@@ -472,6 +487,7 @@ export class SyncEngine {
       ) {
         this.startWork(work)
       }
+      this.confirmDiscoveryWhenIdle()
     })
   }
 
@@ -1138,9 +1154,18 @@ export class SyncEngine {
           throw new Error("getUpdatesState returned the wrong result")
         }
         if (result.getUpdatesState.updatesFound === false) {
+          this.closeDiscoveryRound()
           await this.updateLastSyncDate(
             Number(result.getUpdatesState.date),
+            true,
           )
+        } else {
+          const round = this.discoveryRound
+          this.discoveryRound = {
+            generation,
+            confirmations: round && round.generation === generation ? round.confirmations + 1 : 0,
+          }
+          this.confirmDiscoveryWhenIdle()
         }
         return
       } catch (error) {
@@ -1168,8 +1193,43 @@ export class SyncEngine {
     return state
   }
 
-  private updateLastSyncDate(maxAppliedDate: number) {
+  private closeDiscoveryRound() {
+    if (this.discoveryRound?.timer) clearTimeout(this.discoveryRound.timer)
+    this.discoveryRound = null
+  }
+
+  /**
+   * Once no bucket is fetching, retrying or waiting, ask again whether
+   * anything is left. A stalled bucket keeps the round open (and the date
+   * held) until the next connection; so does a server that keeps finding
+   * updates after a few confirmations.
+   */
+  private confirmDiscoveryWhenIdle() {
+    const round = this.discoveryRound
+    if (!round || round.timer || !this.isCurrentConnection(round.generation)) return
+    if (round.confirmations >= maxDiscoveryConfirmations) return
+    for (const work of this.workById.values()) {
+      if (work.task || work.retryTimer || work.stalled || work.fetchLatest || work.targetSeq != null) return
+    }
+    // A short wait: the server's hints for the buckets it found follow its answer.
+    round.timer = setTimeout(() => {
+      round.timer = undefined
+      if (this.discoveryRound !== round || this.discoveryTask || !this.isCurrentConnection(round.generation)) return
+      for (const work of this.workById.values()) {
+        if (work.task || work.retryTimer || work.stalled || work.fetchLatest || work.targetSeq != null) return
+      }
+      const generation = round.generation
+      const task = this.discoverBuckets(generation)
+      this.discoveryTask = task
+      void task.finally(() => {
+        if (this.discoveryTask === task) this.discoveryTask = null
+      })
+    }, this.discoveryConfirmDelayMs)
+  }
+
+  private updateLastSyncDate(maxAppliedDate: number, fromDiscovery = false) {
     if (maxAppliedDate <= 0) return this.globalStateTask
+    if (!fromDiscovery && this.discoveryRound) return this.globalStateTask
 
     this.globalStateTask = this.globalStateTask.catch(() => undefined).then(async () => {
       const current = await this.storage.getState()
@@ -1235,6 +1295,10 @@ export class SyncEngine {
   }
 
   private clearRetryTimers() {
+    if (this.discoveryRound?.timer) {
+      clearTimeout(this.discoveryRound.timer)
+      this.discoveryRound.timer = undefined
+    }
     for (const work of this.workById.values()) {
       if (work.retryTimer) clearTimeout(work.retryTimer)
       work.retryTimer = undefined

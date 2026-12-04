@@ -94,6 +94,8 @@ class FakeSyncClient implements SyncRpcClient {
   })
   chatSnapshot?: RpcResult["result"]
   chatHistory?: RpcResult["result"]
+  /** Answers to successive discoveries; then "nothing found". */
+  discoveries: boolean[] = []
 
   async callRpc(method: Method, input: RpcCall["input"]) {
     this.calls.push({ method, input })
@@ -103,7 +105,7 @@ class FakeSyncClient implements SyncRpcClient {
         oneofKind: "getUpdatesState" as const,
         getUpdatesState: {
           date: 2_000n,
-          updatesFound: false,
+          updatesFound: this.discoveries.shift() ?? false,
         },
       }
     }
@@ -130,6 +132,7 @@ const createEngine = (
   db = new Db({ autoHydrate: false }),
   storage = new MemorySyncStorage(),
   client = new FakeSyncClient(),
+  extra: { discoveryConfirmDelayMs?: number } = {},
 ) => ({
   db,
   storage,
@@ -140,6 +143,7 @@ const createEngine = (
     client,
     now: () => 10_000,
     retryDelaysMs: [60_000],
+    ...extra,
   }),
 })
 
@@ -361,6 +365,30 @@ describe("SyncEngine", () => {
     expect(await context.storage.getBucketState(chatKey)).toMatchObject({
       seq: 2,
     })
+    await context.engine.stop()
+  })
+
+  it("holds the global sync date while a discovery round that found updates converges", async () => {
+    const client = new FakeSyncClient()
+    // The first discovery finds updates; the confirmation after work goes idle finds none.
+    client.discoveries = [true]
+    const context = createEngine(undefined, undefined, client, { discoveryConfirmDelayMs: 10 })
+    await context.storage.setState({ lastSyncDate: 500 })
+    await context.storage.setBucketState(chatKey, { seq: 1, date: 1_001 })
+
+    await context.engine.connectionOpened()
+    await context.engine.idle()
+    // One bucket commits a recent date; another found bucket may not have synced yet.
+    await context.engine.processPush([messageUpdate(2, 102)])
+    expect((await context.storage.getState()).lastSyncDate).toBe(500)
+
+    // Once work is idle, a discovery that finds nothing closes the round and moves the date.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await context.engine.idle()
+    expect(
+      context.client.calls.filter(({ method }) => method === Method.GET_UPDATES_STATE),
+    ).toHaveLength(2)
+    expect((await context.storage.getState()).lastSyncDate).toBe(2_000 - 15)
     await context.engine.stop()
   })
 
