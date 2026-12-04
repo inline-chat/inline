@@ -362,3 +362,31 @@ describe("in-app Back with an asynchronous browser traversal", () => {
     expect(shown(workspace)).toEqual([chat("1"), chat("5")])
   })
 })
+
+describe("after a reload", () => {
+  test("in-app Back goes back through the browser's entries instead of rewriting them", () => {
+    const history = createMemoryHistory("/")
+    let clock = 1000
+    let stored: unknown
+    const memory = { read: () => stored, write: (value: unknown) => void (stored = value) }
+    const first = new Workspace({ createId: () => "ws" })
+    const before = bindWorkspaceToHistory(first, history, { now: () => clock++, memory })
+    first.open(chat("1"))
+    first.open(chat("2"))
+    first.open(chat("3"))
+    const saved = serializeWorkspace(first)
+    before.dispose()
+
+    // The page reloads: the workspace comes back from storage, the browser keeps its entries.
+    const workspace = restoreWorkspace(saved)
+    const binding = bindWorkspaceToHistory(workspace, history, { now: () => clock++, memory })
+    expect(binding.back()).toBe(true)
+    expect(workspace.focusedDestination.peek()).toEqual(chat("2"))
+    expect(paths(history)).toEqual(["/", "/c/1", "/c/2", "/c/3"])
+    expect(history.current().path).toBe("/c/2")
+    // Browser Forward returns to the entry the reload was on.
+    history.forward()
+    expect(workspace.focusedDestination.peek()).toEqual(chat("3"))
+  })
+})
+

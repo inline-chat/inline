@@ -84,7 +84,18 @@ export type HistoryBindingOptions = {
   readonly now?: () => number
   /** Timer for giving up on a traversal that never answers. Returns the cancel function. */
   readonly setTimeout?: (fn: () => void, ms: number) => () => void
+  /**
+   * Where the stamps of the browser entries this tab made survive a reload
+   * (the app uses `sessionStorage`, which has the same per-tab life as the
+   * browser's history). Without it, in-app Back after a reload cannot tell
+   * the browser's previous entry from another pane's and would rewrite the
+   * current entry instead of going back to it.
+   */
+  readonly memory?: { read(): unknown; write(value: unknown): void }
 }
+
+/** Stamps kept in `memory`: the newest ones. */
+const REMEMBERED_STAMPS = 200
 
 /** How long an in-app Back or Forward waits for the browser's `popstate` before writing again. */
 export const TRAVERSAL_TIMEOUT_MS = 1_000
@@ -115,6 +126,35 @@ export const bindWorkspaceToHistory = (
   /** Stamps of the entries this binding knows about, by sequence number. */
   const known = new Map<number, HistoryStamp>()
   let currentSeq: number | undefined
+  {
+    const saved = (() => {
+      try {
+        return options.memory?.read()
+      } catch {
+        return undefined
+      }
+    })()
+    const workspaceId = workspace.state.peek().id
+    if (Array.isArray(saved)) {
+      for (const value of saved) {
+        const stamp = readStamp({ inline: value })
+        if (stamp && stamp.ws === workspaceId) {
+          known.set(stamp.seq, stamp)
+          lastSeq = Math.max(lastSeq, stamp.seq)
+        }
+      }
+    }
+  }
+  const remember = (stamp: HistoryStamp) => {
+    known.set(stamp.seq, stamp)
+    if (!options.memory) return
+    const stamps = [...known.values()].sort((left, right) => left.seq - right.seq).slice(-REMEMBERED_STAMPS)
+    try {
+      options.memory.write(stamps)
+    } catch {
+      // Storage full or unavailable: Back after a reload falls back to moving the pane.
+    }
+  }
 
   const nextSeq = (): number => {
     lastSeq = Math.max(now(), lastSeq + 1)
@@ -137,7 +177,7 @@ export const bindWorkspaceToHistory = (
     } else {
       history.replace(path, state)
     }
-    known.set(stamp.seq, stamp)
+    remember(stamp)
     currentSeq = stamp.seq
   }
 
@@ -213,7 +253,7 @@ export const bindWorkspaceToHistory = (
         // Our own traversal: the pane already moved.
         expected.shift()
         lastSeq = Math.max(lastSeq, stamp.seq)
-        known.set(stamp.seq, stamp)
+        remember(stamp)
         traversalTarget = stamp.seq
         if (expected.length === 0) settleTraversals()
         return
@@ -233,7 +273,7 @@ export const bindWorkspaceToHistory = (
         apply(() => {
           workspace.goToEntry(stamp.pane, stamp.entry, { focus: true })
         })
-        known.set(stamp.seq, stamp)
+        remember(stamp)
         currentSeq = stamp.seq
         return
       }

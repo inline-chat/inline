@@ -514,7 +514,7 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
 
     const history = this.#options.history?.()
     if (history) {
-      const binding = bindWorkspaceToHistory(session.workspace, history)
+      const binding = bindWorkspaceToHistory(session.workspace, history, { memory: tabHistoryMemory(session.userId) })
       session.setHistory(binding)
       disposers.push(() => {
         session.setHistory(undefined)
@@ -600,5 +600,28 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
       if (ownBadge) platform.badge.set(0, { immediate: true })
       log?.info("session ended")
     }
+  }
+}
+
+/**
+ * The history binding's stamps for this tab, in `sessionStorage` (per tab,
+ * kept across a reload, like the browser's own entries). Absent when the
+ * storage is unavailable; Back after a reload then moves the pane only.
+ */
+const tabHistoryMemory = (userId: string): { read(): unknown; write(value: unknown): void } | undefined => {
+  let storage: Storage
+  try {
+    storage = globalThis.sessionStorage
+    if (!storage) return undefined
+  } catch {
+    return undefined
+  }
+  const key = `inline:history:${userId}`
+  return {
+    read: () => {
+      const raw = storage.getItem(key)
+      return raw ? (JSON.parse(raw) as unknown) : undefined
+    },
+    write: (value) => storage.setItem(key, JSON.stringify(value)),
   }
 }
