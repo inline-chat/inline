@@ -301,7 +301,18 @@ export const createComposerController = (options: ComposerOptions) => {
       }
       const now = doc.peek()
       if (now.revision !== current.revision) {
-        // The user kept typing while the intent was committed: keep their text.
+        // The user kept typing while the intent was committed. What they typed
+        // after the sent text stays and the sent text goes, so a second Return
+        // does not send it again (Mac and Telegram clear at once). A change
+        // inside the sent text keeps everything: nothing typed is lost.
+        if (!target && now.text.length > current.text.length && now.text.startsWith(current.text)) {
+          let cut = current.text.length
+          while (cut < now.text.length && /\s/u.test(now.text[cut]!)) cut++
+          history.set(emptyHistory())
+          reply.set(null)
+          dismissed.set(null)
+          setDoc(deleteRange(now, { from: 0, to: cut }), "model")
+        }
         scheduleSave()
         return
       }

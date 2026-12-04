@@ -181,15 +181,33 @@ describe("send", () => {
     expect(controller.error.peek()).toBe("failed")
   })
 
-  it("does not clear when the draft changed while the intent was committed", async () => {
-    const { time, saves, controller, settle } = setup()
+  it("keeps only what was typed after the sent text while the intent was committed", async () => {
+    const { time, saves, sent, controller, settle } = setup()
+    controller.setReply({ messageId: msg("5") })
     controller.insertText("first")
     void controller.send()
     controller.insertText(" more")
     await settle({ status: "accepted" })
-    expect(controller.doc.peek().text).toBe("first more")
+    // The sent text is gone, so Return does not send it twice.
+    expect(controller.doc.peek().text).toBe("more")
+    expect(controller.reply.peek()).toBeNull()
     time.advance(300)
-    expect(saves.map((s) => s.text)).toEqual(["first more"])
+    expect(saves.map((s) => s.text)).toEqual(["more"])
+    void controller.send()
+    expect(sent.map((s) => s.text)).toEqual(["first", "more"])
+    await settle({ status: "accepted" })
+  })
+
+  it("keeps everything when the sent text itself changed while the intent was committed", async () => {
+    const { time, saves, controller, settle } = setup()
+    controller.insertText("first")
+    void controller.send()
+    controller.selectAll()
+    controller.insertText("other")
+    await settle({ status: "accepted" })
+    expect(controller.doc.peek().text).toBe("other")
+    time.advance(300)
+    expect(saves.map((s) => s.text)).toEqual(["other"])
   })
 
   it("does not send twice while a send is pending, or send whitespace", async () => {
