@@ -1244,6 +1244,8 @@ export class Db {
       (message) =>
         retainedKeys.has(message.id) ||
         message.messageId === chat?.lastMsgId ||
+        // The pinned bar shows it whatever the window holds.
+        (chat?.pinnedMessageIds?.includes(message.messageId) ?? false) ||
         message.status === MessageSendingStatus.Sending ||
         message.status === MessageSendingStatus.Failed ||
         (message.reactionIntents?.length ?? 0) > 0,

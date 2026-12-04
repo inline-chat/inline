@@ -730,17 +730,25 @@ export class AccountCore implements QueryAccount {
 
   /**
    * A query needs these messages and they are not resident: read them from
-   * disk once (a missing row stays missing; no retry loop).
+   * disk once (a missing row stays missing; no retry loop). A row that was
+   * found is forgotten here, so if memory later evicts it (a window trim) the
+   * query that still shows it can read it again.
    */
   wantMessages(keys: readonly MessageKey[]) {
     const wanted = keys.filter((key) => !this.requestedLastMessages.has(key))
     if (wanted.length === 0 || this.stopping) return
     for (const key of wanted) this.requestedLastMessages.add(key)
     if (this.requestedLastMessages.size > 10_000) this.requestedLastMessages.clear()
+    const forgetFound = () => {
+      for (const key of wanted) {
+        if (this.db.get(this.db.ref(DbObjectKind.Message, key)) != null) this.requestedLastMessages.delete(key)
+      }
+    }
     void this.options.track(
       this.db
         .hydrateObjects(DbObjectKind.Message, wanted)
         .then(() => this.fetchMissingMessages(wanted))
+        .then(forgetFound)
         .catch((error: unknown) => {
           this.options.logger.warn("messages.hydrate.failed", { error })
         }),

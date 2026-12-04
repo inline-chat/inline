@@ -1,5 +1,5 @@
 import { ServerProtocolMessage, type ClientMessage } from "@inline-chat/protocol/core"
-import type { Command, MessageRow } from "@inline/core-protocol"
+import { rowKey, type Command, type MessageRow } from "@inline/core-protocol"
 import { chatId, dialogId, messageId, userId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
 import { coverageModelRanges, HISTORY_TOP } from "../../database/history-coverage"
@@ -293,6 +293,40 @@ describe("invariant 5: chat windows follow certified history", () => {
     expect(texts(ui, 2)).toEqual([...before, "m101"])
     expect(ui.window(2)).toMatchObject({ atLatest: true, hasNewer: false, hasOlder: true })
     expect((ui.window(2) as { certifiedThrough?: string }).certifiedThrough).toBe("101")
+  })
+
+  it("reads a pinned message back after the window evicts it, so the pinned bar never empties", async () => {
+    const disk = new FakeDisk()
+    await disk.seed(
+      seed().map((value) =>
+        value.kind === DbObjectKind.Chat ? { ...value, pinnedMessageIds: [messageId(5)] } : value,
+      ),
+    )
+    const host = new CoreHost({
+      sessionCatalog: false,
+      pageSize: 20,
+      buildId: "2026-11-17T00:00:00Z-test",
+      openStorage: () => disk.storage(),
+      createTransport: () => new ScriptedTransport(),
+      realtime: { sync: false },
+      now: () => 1_000_000,
+    })
+    hosts.push(host)
+    const ui = new TestContext(host)
+    ui.post({ kind: "session", action: "start", session: { userId: me, token: "token" } })
+    ui.subscribeTo(1, { kind: "core" })
+    await ui.until(() => ui.core(1)?.phase === "ready", "ready")
+    ui.subscribeTo(2, { kind: "chatWindow", chatId: thread, anchor: "latest" })
+    ui.subscribeTo(3, { kind: "chat", chatId: thread })
+    // The pinned bar's message travels as a row beside the chat's.
+    const pinnedShown = () => (ui.state.rows.get(rowKey("message", messageKey(thread, messageId(5)))) as MessageRow | undefined)?.text === "m5"
+    await ui.until(pinnedShown, "pinned read")
+
+    // The window's resident rows are reconciled (a trim): message 5 is not in it, so it leaves memory.
+    const account = (host as unknown as { account: { db: { reconcileResidentMessageWindow(id: typeof thread): void } } }).account
+    account.db.reconcileResidentMessageWindow(thread)
+    await host.idle()
+    await ui.until(pinnedShown, "pinned read again")
   })
 })
 
