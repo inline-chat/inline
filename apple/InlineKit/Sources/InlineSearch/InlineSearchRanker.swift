@@ -17,11 +17,18 @@ enum InlineSearchRanker {
     InlineSearchMatcher.prepare(query)
   }
 
-  static func score(query: PreparedQuery, fields: [Field]) -> Int? {
+  /// - Parameter accepting: which match tiers count for this caller; all by default.
+  static func score(
+    query: PreparedQuery,
+    fields: [Field],
+    accepting: (InlineSearchMatchTier, PreparedQuery) -> Bool = { _, _ in true }
+  ) -> Int? {
     let searchableFields = fields.map { field in
       InlineSearchField(field.text, priority: field.weight * 100)
     }
-    guard let match = InlineSearchMatcher.match(query: query, fields: searchableFields) else {
+    guard let match = InlineSearchMatcher.match(query: query, fields: searchableFields),
+          accepting(match.tier, query)
+    else {
       return nil
     }
     return match.tier.rawValue * 10_000 + match.fieldPriority - min(match.position, 500)

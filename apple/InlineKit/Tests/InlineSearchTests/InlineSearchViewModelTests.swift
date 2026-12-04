@@ -192,6 +192,44 @@ struct InlineSearchViewModelTests {
     #expect(projection.chats.map(\.peer) == [.user(id: dialogUserId)])
   }
 
+  @Test("chats match on their name, not their space, last message, email domain or scattered letters")
+  func chatsMatchOnTheirName() async throws {
+    let (queue, db) = try makeInMemoryDB()
+    try await queue.write { db in
+      try seedSpace(db, id: 1)
+      try seedThread(db, id: 8001, title: "Roadmap", spaceId: 1)
+      try seedDialog(db, chat: try Chat.fetchOne(db, id: 8001)!)
+      try seedThread(db, id: 8002, title: "Weekly", spaceId: nil)
+      try seedDialog(db, chat: try Chat.fetchOne(db, id: 8002)!)
+      try seedUser(db, id: 900, firstName: "Dena", lastName: nil, username: "dena")
+      try seedMessage(db, chatId: 8002, messageId: 1, fromUserId: 900, text: "budget numbers")
+      try setLastMessage(db, chatId: 8002, messageId: 1)
+      try seedPrivateChat(db, chatId: 8003, userId: 900)
+    }
+
+    let model = InlineSearchViewModel(
+      db: db,
+      limits: InlineSearchLimits(globalDebounceNanoseconds: 0),
+      globalClient: StaticGlobalClient()
+    )
+    func chats(_ query: String) async -> [Peer] {
+      model.search(query)
+      await model.localTask?.value
+      await model.globalTask?.value
+      return model.chats.map(\.peer)
+    }
+
+    #expect(await chats("road") == [.thread(id: 8001)])
+    // The space is "search-space" and the last message says "budget": neither names a chat.
+    #expect(await chats("search-space").isEmpty)
+    #expect(await chats("budget").isEmpty)
+    // Email only with an "@": the shared domain otherwise matches every coworker's DM.
+    #expect(await chats("example").isEmpty)
+    #expect(await chats("dena@ex") == [.user(id: 900)])
+    // Letters scattered through a title are not a match.
+    #expect(await chats("rdmp").isEmpty)
+  }
+
   @Test("chat search does not match reply thread parent title")
   func chatSearchDoesNotMatchReplyThreadParentTitle() async throws {
     let (queue, db) = try makeInMemoryDB()
