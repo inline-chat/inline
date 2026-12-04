@@ -9,6 +9,7 @@ import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
 import { Show } from "solid-js"
+import { APP_VERSION_LABEL } from "../../../core/build"
 import { updateCopy } from "../format"
 import { Note, Row, Section } from "../Rows"
 import type { SettingsModel } from "../settings-model"
@@ -29,7 +30,7 @@ export function AboutPage(props: { model: SettingsModel; platform: Platform; bui
           item="version"
           control={() => (
             <span dir="ltr" {...stylex.attrs(styles.build)}>
-              {props.buildId}
+              {APP_VERSION_LABEL} ({props.buildId})
             </span>
           )}
         />

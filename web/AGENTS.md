@@ -24,6 +24,7 @@
 | `docs/security.md` | Adding a dependency, rendering user content, handling links, changing headers |
 | `docs/desktop.md` | Working on the Electron shell or the `platform` interface |
 | `docs/decisions.md` | Wanting to do something differently from the guides |
+| `docs/alpha.md` | Changing what a release includes, or telling users what is missing |
 
 ## Hard rules
 

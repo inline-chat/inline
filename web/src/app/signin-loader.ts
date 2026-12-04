@@ -24,6 +24,7 @@ import type { AuthStore } from "@inline/auth/core"
 import type { DeviceFacts, SignInApi, SignInModel } from "@inline/auth/flows"
 import type { UserID } from "@inline/ids"
 import { computed, effect, signal, type Dispose, type ReadSignal } from "@inline/reactive"
+import { APP_VERSION } from "../core/build"
 
 type FlowsModule = typeof import("@inline/auth/flows")
 
@@ -52,6 +53,7 @@ export const createAuthFlows = (options: AuthFlowsOptions): (() => Promise<AuthF
           storage: options.storage(),
           randomId: () => crypto.randomUUID(),
           environment: navigator,
+          clientVersion: APP_VERSION,
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         })
         const api = module.createSignInApi({ fetch: (url, init) => fetch(url, init), device, clock: module.systemClock })

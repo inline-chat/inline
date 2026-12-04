@@ -179,6 +179,8 @@ const shellGroup = (id: string, graph: FullModuleGraph): string | null => (shell
 // Build IDs sort lexically, newest last: the newest build leads when two
 // builds of the app meet (see web/docs/architecture.md, "Version skew").
 const buildId = new Date().toISOString()
+// The release this build belongs to: package.json's version.
+const appVersion = (JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string }).version
 
 // The demo (a fake signed-in account against a simulated server, plus the
 // `__inlineApp` automation hook) is compiled in only by the dev server
@@ -195,6 +197,7 @@ if (process.env.VITE_ENABLE_DEMO !== undefined) {
 export default defineConfig({
   define: {
     __INLINE_BUILD_ID__: JSON.stringify(buildId),
+    __INLINE_VERSION__: JSON.stringify(appVersion),
     // Never true here: only the labs build overrides it.
     __INLINE_DEMO__: "false",
   },
