@@ -343,10 +343,10 @@ final class NewThreadComposeModel: ObservableObject {
     agentUserInfo = agent?.botUserInfo ?? botInfo
     agentName = agent?.name ?? botInfo?.user.displayName
 
-    let saved = savedAgentConfiguration(for: target)
-    selectedProjectID = saved.project
-    selectedModelID = saved.model
-    selectedReasoningID = saved.reasoning
+    let saved = agentChoices.choices(botUserID: target.botUserID, agentID: target.agentID)
+    selectedProjectID = saved.projectID
+    selectedModelID = saved.modelID
+    selectedReasoningID = saved.reasoningID
     agentCatalog = AgentConfigurationCatalogStore.shared.cachedSnapshot(botUserID: target.botUserID)
 
     catalogTask = Task { [weak self] in
@@ -599,13 +599,11 @@ final class NewThreadComposeModel: ObservableObject {
   private struct Keys {
     let visibility: String
     let draft: String
-    let agentPrefix: String
 
     init(userID: Int64?) {
       let account = userID.map(String.init) ?? "signed-out"
       visibility = "ios.newThread.public.\(account)"
       draft = "ios.newThread.draft.\(account)"
-      agentPrefix = "ios.newThread.agentConfiguration.\(account)"
     }
   }
 
@@ -699,28 +697,21 @@ final class NewThreadComposeModel: ObservableObject {
     defaults.removeObject(forKey: keys.draft)
   }
 
-  private func agentKey(_ field: String, target: AgentTarget) -> String {
-    "\(keys.agentPrefix).\(target.botUserID).\(target.agentID ?? 0).\(field)"
-  }
-
-  private func savedAgentConfiguration(for target: AgentTarget) -> (project: String?, model: String?, reasoning: String?) {
-    (
-      defaults.string(forKey: agentKey("project", target: target)),
-      defaults.string(forKey: agentKey("model", target: target)),
-      defaults.string(forKey: agentKey("reasoning", target: target))
-    )
+  private var agentChoices: AgentThreadChoiceMemory {
+    AgentThreadChoiceMemory(userID: currentUserID, defaults: defaults)
   }
 
   private func saveAgentConfiguration() {
     guard let agentTarget else { return }
-    for (field, value) in [
-      ("project", selectedProjectID),
-      ("model", selectedModelID),
-      ("reasoning", selectedReasoningID),
-    ] {
-      let key = agentKey(field, target: agentTarget)
-      if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
-    }
+    agentChoices.save(
+      AgentThreadChoices(
+        projectID: selectedProjectID,
+        modelID: selectedModelID,
+        reasoningID: selectedReasoningID
+      ),
+      botUserID: agentTarget.botUserID,
+      agentID: agentTarget.agentID
+    )
   }
 
   private func label(_ id: String?, in options: [AgentConfigurationOption]?) -> String? {
