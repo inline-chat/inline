@@ -328,5 +328,35 @@ describe("invariant 5: chat windows follow certified history", () => {
     await host.idle()
     await ui.until(pinnedShown, "pinned read again")
   })
+
+  it("bounds the memory of a chat with no open window as live messages arrive", async () => {
+    const { host, transport, ui } = await start()
+    await ui.until(() => texts(ui, 2).length > 0, "window")
+    // The chat is left: its window closes.
+    ui.post({ kind: "unsubscribe", sub: 2 })
+    await host.idle()
+    const db = (host as unknown as { account: { db: { get(ref: unknown): unknown; ref(kind: unknown, id: unknown): unknown } } }).account.db
+    const resident = () =>
+      ids(1, 400).filter((id) => db.get(db.ref(DbObjectKind.Message, messageKey(thread, messageId(id)))) != null).length
+
+    // 300 live messages while nothing shows the chat.
+    for (let batch = 0; batch < 3; batch += 1) {
+      const updates = ids(101 + batch * 100, 200 + batch * 100).map((id) =>
+        newMessageUpdate({ ...wire(id), date: BigInt(1_000 + id) } as never),
+      )
+      await transport.emitMessage(
+        ServerProtocolMessage.create({
+          id: BigInt(9_100 + batch),
+          body: { oneofKind: "message", message: { payload: { oneofKind: "update", update: { updates } } } },
+        } as never),
+      )
+      await host.idle()
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await host.idle()
+    // The newest 50, the last message among them; never all 300.
+    expect(resident()).toBeLessThanOrEqual(150)
+    expect(db.get(db.ref(DbObjectKind.Message, messageKey(thread, messageId(400))))).toBeDefined()
+  })
 })
 

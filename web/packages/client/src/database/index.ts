@@ -979,8 +979,47 @@ export class Db {
       chatId,
       (message) =>
         message.messageId === chat?.lastMsgId ||
+        (chat?.pinnedMessageIds?.includes(message.messageId) ?? false) ||
         message.status === MessageSendingStatus.Sending ||
         message.status === MessageSendingStatus.Failed,
+    )
+    this.batch(() => {
+      for (const id of removedIds) {
+        this.notify(this.ref(DbObjectKind.Message, id))
+      }
+    })
+    return removedIds.length
+  }
+
+  /**
+   * Bound the memory of a chat with no open window: live messages and rows
+   * read for a query (a reply preview, a thread's anchor, a window read that
+   * landed after its window closed) collect there and nothing else evicts
+   * them. Keeps the sidebar's last message, the pins, local sends, pending
+   * reactions and the newest `keep` others; the rest stay on disk. A query
+   * that still shows an evicted row reads it again (`wantMessages`).
+   */
+  pruneInactiveChatMessages(chatId: ChatID, keep: number): number {
+    if (this.fullChatWindows.isActive(chatId)) return 0
+    const collection = this.collection<
+      DbObjectKind.Message,
+      DbModels[DbObjectKind.Message]
+    >(DbObjectKind.Message)
+    const chat = this.get(this.ref(DbObjectKind.Chat, chatId))
+    const kept = (message: DbModels[DbObjectKind.Message]) =>
+      message.messageId === chat?.lastMsgId ||
+      (chat?.pinnedMessageIds?.includes(message.messageId) ?? false) ||
+      message.status === MessageSendingStatus.Sending ||
+      message.status === MessageSendingStatus.Failed ||
+      (message.reactionIntents?.length ?? 0) > 0
+    const others = collection
+      .getAll((message) => message.chatId === chatId && !kept(message))
+      .sort(compareMessagesByWindow)
+    if (others.length <= keep) return 0
+    const newest = new Set(others.slice(others.length - keep).map((message) => message.id))
+    const removedIds = collection.retainResidentMessagesForChat(
+      chatId,
+      (message) => kept(message) || newest.has(message.id),
     )
     this.batch(() => {
       for (const id of removedIds) {

@@ -76,6 +76,11 @@ import { TrackedStore } from "./tracked-store"
 import { ChatWindows } from "./windows"
 import { hasErrorNamed } from "./errors"
 
+/** Message rows changed in a chat with no open window before it is pruned (`countInactiveChatMessages`). */
+const INACTIVE_CHAT_PRUNE_AFTER = 100
+/** Rows a pruned chat keeps besides its last message, pins, local sends and pending reactions. */
+const INACTIVE_CHAT_KEEP = 50
+
 /** The account's storage, opened by whoever knows the platform (worker, Node test). */
 export type HostStorage = {
   store: InlinePersistenceStore
@@ -316,6 +321,7 @@ export class AccountCore implements QueryAccount {
           void options.track(this.forgetSendTxs())
         }
         this.runWatchers()
+        this.countInactiveChatMessages(batch)
         options.onChanges(batch)
         this.feed.admit(inserted, this.committed)
         if (this.media) {
@@ -724,6 +730,36 @@ export class AccountCore implements QueryAccount {
       if (this.db.get(this.db.ref(DbObjectKind.Message, key)) == null) keys.push(key)
     }
     if (keys.length > 0) await this.db.hydrateObjects(DbObjectKind.Message, keys)
+  }
+
+  /** Message rows changed per chat with no open window since its last prune. */
+  private readonly inactiveChatChanges = new Map<ChatID, number>()
+
+  /**
+   * Prune a chat with no open window once 100 message rows have changed in
+   * it, down to the newest 50 (and the rows the chat always keeps). The gap
+   * between the two means re-reading one evicted row never prunes again.
+   */
+  private countInactiveChatMessages(batch: DbResidentChangeBatch) {
+    let due: ChatID[] | undefined
+    for (const change of batch.changes) {
+      if (change.kind !== DbObjectKind.Message || change.object == null) continue
+      const chat = (change.object as Message).chatId
+      if (this.db.fullChatWindows.isActive(chat)) continue
+      const count = (this.inactiveChatChanges.get(chat) ?? 0) + 1
+      if (count < INACTIVE_CHAT_PRUNE_AFTER) {
+        this.inactiveChatChanges.set(chat, count)
+        continue
+      }
+      this.inactiveChatChanges.delete(chat)
+      ;(due ??= []).push(chat)
+    }
+    if (!due) return
+    // After this batch is delivered: pruning notifies, and listeners must not nest.
+    queueMicrotask(() => {
+      if (this.stopping) return
+      for (const chat of due!) this.db.pruneInactiveChatMessages(chat, INACTIVE_CHAT_KEEP)
+    })
   }
 
   private readonly requestedLastMessages = new Set<string>()
