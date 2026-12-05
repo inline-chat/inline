@@ -44,7 +44,8 @@ public enum UnreadDMCount {
     db.warnIfInMemoryDatabaseForObservation("UnreadDMCount.publisher")
 
     return ValueObservation
-      .tracking { database in
+      // One SQL statement, so a constant region: GRDB refetches it on a reader rather than inside each commit.
+      .trackingConstantRegion { database in
         try fetch(database)
       }
       .publisher(in: db.reader, scheduling: .immediate)

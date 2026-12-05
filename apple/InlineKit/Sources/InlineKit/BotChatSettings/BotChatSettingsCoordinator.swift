@@ -375,10 +375,13 @@ public final class BotChatSettingsCoordinator {
     let currentGeneration = generation
     database.warnIfInMemoryDatabaseForObservation("BotChatSettingsCoordinator.discoveryScope")
     discoveryObservation = ValueObservation
-      .tracking { [peer] db in try BotChatSettingsDiscoverySnapshot.fetch(db, peer: peer) }
+      .tracking(regions: BotChatSettingsDiscoverySnapshot.observedRegion(peer: peer)) { [peer] db in
+        try BotChatSettingsDiscoverySnapshot.fetch(db, peer: peer)
+      }
       .removeDuplicates()
-      // Fetched on a reader: only changes after the first value matter, and `.immediate` made the main thread wait
-      // for a reader each time a chat route started observing (every chat open).
+      // Fetched on a reader (a declared region; `tracking { }` would refetch on the writer, inside each commit), and
+      // delivered async: only changes after the first value matter, and `.immediate` made the main thread wait for a
+      // reader each time a chat route started observing (every chat open).
       .publisher(in: database.dbWriter, scheduling: .async(onQueue: .main))
       .sink(
         receiveCompletion: { [weak self] completion in
@@ -1116,39 +1119,71 @@ public final class BotChatSettingsCoordinator {
 
 private enum BotChatSettingsCoordinatorError: Error { case invalidResponse }
 
-private struct BotChatSettingsDiscoverySnapshot: Equatable, Sendable {
+struct BotChatSettingsDiscoverySnapshot: Equatable, Sendable {
   let signature: [Int64]
+
+  /// Everything `fetch` reads, and only the columns its signature uses, so a commit that changes no such column (a
+  /// chat's last message, a user's presence) does not refetch it. Whole tables for a thread: the rows read follow
+  /// the data (the parent chain, participant and member ids).
+  static func observedRegion(peer: Peer) -> [any DatabaseRegionConvertible] {
+    switch peer {
+    case let .user(userID):
+      [users.filter(id: userID)]
+    case .thread:
+      [chats, participants, members, users]
+    }
+  }
+
+  private static let chats = Chat.select(
+    Chat.Columns.id, Chat.Columns.parentChatId, Chat.Columns.spaceId, Chat.Columns.isPublic
+  )
+  private static let participants = ChatParticipant.select(
+    ChatParticipant.Columns.chatId, ChatParticipant.Columns.userId
+  )
+  private static let members = Member.select(
+    Member.Columns.spaceId, Member.Columns.canAccessPublicChats, Member.Columns.userId
+  )
+  private static let users = User.select(User.Columns.id, User.Columns.bot)
 
   static func fetch(_ db: Database, peer: Peer) throws -> Self {
     switch peer {
     case let .user(userID):
-      let user = try User.fetchOne(db, id: userID)
-      return Self(signature: [userID, user?.bot == true ? 1 : 0])
+      let isBot: Bool? = try Row.fetchOne(db, users.filter(id: userID)).flatMap { $0[User.Columns.bot] }
+      return Self(signature: [userID, isBot == true ? 1 : 0])
     case let .thread(chatID):
       var signature: [Int64] = []
       var nextChatID: Int64? = chatID
       var visited = Set<Int64>()
       while let currentChatID = nextChatID, visited.insert(currentChatID).inserted {
-        guard let chat = try Chat.fetchOne(db, id: currentChatID) else { break }
-        signature.append(contentsOf: [chat.id, chat.parentChatId ?? 0, chat.spaceId ?? 0, chat.isPublic == true ? 1 : 0])
-        let participantIDs = try ChatParticipant
-          .filter(ChatParticipant.Columns.chatId == chat.id)
-          .order(ChatParticipant.Columns.userId)
-          .fetchAll(db)
-          .map(\.userId)
+        guard let chat = try Row.fetchOne(db, chats.filter(id: currentChatID)) else { break }
+        let id: Int64 = chat[Chat.Columns.id]
+        let parentChatID: Int64? = chat[Chat.Columns.parentChatId]
+        let spaceID: Int64? = chat[Chat.Columns.spaceId]
+        let isPublicValue: Bool? = chat[Chat.Columns.isPublic]
+        let isPublic = isPublicValue == true
+        signature.append(contentsOf: [id, parentChatID ?? 0, spaceID ?? 0, isPublic ? 1 : 0])
+        let participantIDs = try Int64.fetchAll(
+          db,
+          ChatParticipant
+            .select(ChatParticipant.Columns.userId)
+            .filter(ChatParticipant.Columns.chatId == id)
+            .order(ChatParticipant.Columns.userId)
+        )
         signature.append(contentsOf: participantIDs)
         try appendBotFlags(for: participantIDs, db: db, to: &signature)
-        if chat.isPublic == true, let spaceID = chat.spaceId {
-          let memberIDs = try Member
-            .filter(Member.Columns.spaceId == spaceID)
-            .filter(Member.Columns.canAccessPublicChats == true)
-            .order(Member.Columns.userId)
-            .fetchAll(db)
-            .map(\.userId)
+        if isPublic, let spaceID {
+          let memberIDs = try Int64.fetchAll(
+            db,
+            Member
+              .select(Member.Columns.userId)
+              .filter(Member.Columns.spaceId == spaceID)
+              .filter(Member.Columns.canAccessPublicChats == true)
+              .order(Member.Columns.userId)
+          )
           signature.append(contentsOf: memberIDs)
           try appendBotFlags(for: memberIDs, db: db, to: &signature)
         }
-        nextChatID = chat.parentChatId
+        nextChatID = parentChatID
       }
       return Self(signature: signature)
     }
@@ -1156,8 +1191,10 @@ private struct BotChatSettingsDiscoverySnapshot: Equatable, Sendable {
 
   private static func appendBotFlags(for userIDs: [Int64], db: Database, to signature: inout [Int64]) throws {
     guard !userIDs.isEmpty else { return }
-    for user in try User.filter(userIDs.contains(User.Columns.id)).order(User.Columns.id).fetchAll(db) {
-      signature.append(contentsOf: [user.id, user.bot ? 1 : 0])
+    for user in try Row.fetchAll(db, users.filter(userIDs.contains(User.Columns.id)).order(User.Columns.id)) {
+      let id: Int64 = user[User.Columns.id]
+      let isBot: Bool? = user[User.Columns.bot]
+      signature.append(contentsOf: [id, isBot == true ? 1 : 0])
     }
   }
 }
