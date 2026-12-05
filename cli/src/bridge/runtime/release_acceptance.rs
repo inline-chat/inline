@@ -294,6 +294,18 @@ impl ClientBackend for AcceptanceBackend {
     ) -> BoxFuture<'static, BackendResult<OperationOutcome>> {
         self.inner.set_marked_unread(request)
     }
+    fn set_dialog_pinned(
+        &self,
+        request: SetDialogPinnedRequest,
+    ) -> BoxFuture<'static, BackendResult<OperationOutcome>> {
+        self.inner.set_dialog_pinned(request)
+    }
+    fn set_dialog_archived(
+        &self,
+        request: SetDialogArchivedRequest,
+    ) -> BoxFuture<'static, BackendResult<OperationOutcome>> {
+        self.inner.set_dialog_archived(request)
+    }
     fn update_dialog_notifications(
         &self,
         request: UpdateDialogNotificationsRequest,

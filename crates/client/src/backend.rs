@@ -31,9 +31,10 @@ use crate::{
     InlineId, InvokeBotChatSettingsItemRequest, MessageActionKind, MessageActions, MessageContent,
     MessageMutation, MessageRecord, PinMessageRequest, RandomId, ReactRequest, ReadRequest,
     RemoveChatParticipantRequest, RequestBotChatSettingsRequest, SendInteractiveTextRequest,
-    SendTextRequest, SetMarkedUnreadRequest, TransactionEvent, TransactionId, TransactionIdentity,
-    TransactionState, TypingRequest, UpdateChatInfoRequest, UpdateDialogFollowModeRequest,
-    UpdateDialogNotificationsRequest, UploadRequest, UploadThumbnail,
+    SendTextRequest, SetDialogArchivedRequest, SetDialogPinnedRequest, SetMarkedUnreadRequest,
+    TransactionEvent, TransactionId, TransactionIdentity, TransactionState, TypingRequest,
+    UpdateChatInfoRequest, UpdateDialogFollowModeRequest, UpdateDialogNotificationsRequest,
+    UploadRequest, UploadThumbnail,
 };
 
 /// Result type returned by client backends.
@@ -419,6 +420,18 @@ pub trait ClientBackend: fmt::Debug + Send + Sync + 'static {
     fn set_marked_unread(
         &self,
         request: SetMarkedUnreadRequest,
+    ) -> BoxFuture<'static, BackendResult<OperationOutcome>>;
+
+    /// Pins or unpins a chat in the authenticated user's chat list.
+    fn set_dialog_pinned(
+        &self,
+        request: SetDialogPinnedRequest,
+    ) -> BoxFuture<'static, BackendResult<OperationOutcome>>;
+
+    /// Archives or unarchives a chat in the authenticated user's chat list.
+    fn set_dialog_archived(
+        &self,
+        request: SetDialogArchivedRequest,
     ) -> BoxFuture<'static, BackendResult<OperationOutcome>>;
 
     /// Sets or clears a per-dialog notification override.
@@ -1512,6 +1525,36 @@ impl ClientBackend for InMemoryBackend {
             backend.require_connected()?;
             Ok(OperationOutcome::with_events(vec![
                 ClientEvent::ReadStateChanged {
+                    chat_id: request.chat_id,
+                },
+            ]))
+        })
+    }
+
+    fn set_dialog_pinned(
+        &self,
+        request: SetDialogPinnedRequest,
+    ) -> BoxFuture<'static, BackendResult<OperationOutcome>> {
+        let backend = self.clone();
+        Box::pin(async move {
+            backend.require_connected()?;
+            Ok(OperationOutcome::with_events(vec![
+                ClientEvent::ChatUpserted {
+                    chat_id: request.chat_id,
+                },
+            ]))
+        })
+    }
+
+    fn set_dialog_archived(
+        &self,
+        request: SetDialogArchivedRequest,
+    ) -> BoxFuture<'static, BackendResult<OperationOutcome>> {
+        let backend = self.clone();
+        Box::pin(async move {
+            backend.require_connected()?;
+            Ok(OperationOutcome::with_events(vec![
+                ClientEvent::ChatUpserted {
                     chat_id: request.chat_id,
                 },
             ]))

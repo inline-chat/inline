@@ -353,6 +353,7 @@ impl BotDm {
                     external_id: Some(external_id),
                     random_id: Some(random_id),
                     reply_to_message_id,
+                    details: Default::default(),
                 };
                 client
                     .send_media(request, file.bytes.clone())

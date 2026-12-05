@@ -30,9 +30,10 @@ use crate::{
     HistoryRequest, InMemoryBackend, InlineId, InvokeBotChatSettingsItemRequest, MessageMutation,
     OperationOutcome, PinMessageRequest, ReactRequest, ReadRequest, RemoveChatParticipantRequest,
     RequestBotChatSettingsRequest, SearchUsersRequest, SendInteractiveTextRequest, SendTextOutcome,
-    SendTextRequest, SetMarkedUnreadRequest, SpaceMembersPage, SpaceMembersRequest, TypingRequest,
-    UpdateChatInfoRequest, UpdateDialogFollowModeRequest, UpdateDialogNotificationsRequest,
-    UploadRequest, UploadThumbnail, UsersPage, UsersRequest,
+    SendTextRequest, SetDialogArchivedRequest, SetDialogPinnedRequest, SetMarkedUnreadRequest,
+    SpaceMembersPage, SpaceMembersRequest, TypingRequest, UpdateChatInfoRequest,
+    UpdateDialogFollowModeRequest, UpdateDialogNotificationsRequest, UploadRequest,
+    UploadThumbnail, UsersPage, UsersRequest,
 };
 
 /// Default bounded command queue capacity.
@@ -749,6 +750,34 @@ impl InlineClient {
         }
     }
 
+    /// Pins or unpins a chat in the authenticated user's chat list.
+    pub async fn set_dialog_pinned(
+        &self,
+        request: SetDialogPinnedRequest,
+    ) -> Result<(), ClientRequestError> {
+        match self
+            .request(ClientRequest::SetDialogPinned(request))
+            .await?
+        {
+            ClientResponse::Empty => Ok(()),
+            other => unreachable!("set_dialog_pinned returned {other:?}"),
+        }
+    }
+
+    /// Archives or unarchives a chat in the authenticated user's chat list.
+    pub async fn set_dialog_archived(
+        &self,
+        request: SetDialogArchivedRequest,
+    ) -> Result<(), ClientRequestError> {
+        match self
+            .request(ClientRequest::SetDialogArchived(request))
+            .await?
+        {
+            ClientResponse::Empty => Ok(()),
+            other => unreachable!("set_dialog_archived returned {other:?}"),
+        }
+    }
+
     /// Sets or clears a per-dialog notification override.
     pub async fn update_dialog_notifications(
         &self,
@@ -1382,6 +1411,16 @@ impl ClientRunner {
                 self.event_emitter.emit_operation_events(outcome).await?;
                 Ok(ClientResponse::Empty)
             }
+            ClientRequest::SetDialogPinned(request) => {
+                let outcome = self.backend.set_dialog_pinned(request).await?;
+                self.event_emitter.emit_operation_events(outcome).await?;
+                Ok(ClientResponse::Empty)
+            }
+            ClientRequest::SetDialogArchived(request) => {
+                let outcome = self.backend.set_dialog_archived(request).await?;
+                self.event_emitter.emit_operation_events(outcome).await?;
+                Ok(ClientResponse::Empty)
+            }
             ClientRequest::UpdateDialogNotifications(request) => {
                 let outcome = self.backend.update_dialog_notifications(request).await?;
                 self.event_emitter.emit_operation_events(outcome).await?;
@@ -1695,6 +1734,18 @@ async fn handle_concurrent_request(
                 .await?;
             Ok(ClientResponse::Empty)
         }
+        ClientRequest::SetDialogPinned(request) => {
+            events
+                .emit_operation_events(backend.set_dialog_pinned(request).await?)
+                .await?;
+            Ok(ClientResponse::Empty)
+        }
+        ClientRequest::SetDialogArchived(request) => {
+            events
+                .emit_operation_events(backend.set_dialog_archived(request).await?)
+                .await?;
+            Ok(ClientResponse::Empty)
+        }
         ClientRequest::UpdateDialogNotifications(request) => {
             events
                 .emit_operation_events(backend.update_dialog_notifications(request).await?)
@@ -1889,6 +1940,8 @@ enum ClientRequest {
     Read(ReadRequest),
     PinMessage(PinMessageRequest),
     SetMarkedUnread(SetMarkedUnreadRequest),
+    SetDialogPinned(SetDialogPinnedRequest),
+    SetDialogArchived(SetDialogArchivedRequest),
     UpdateDialogNotifications(UpdateDialogNotificationsRequest),
     UpdateDialogFollowMode(UpdateDialogFollowModeRequest),
     Typing(TypingRequest),
@@ -1956,6 +2009,8 @@ impl ClientRequest {
             Self::Read(_) => "read",
             Self::PinMessage(_) => "pin_message",
             Self::SetMarkedUnread(_) => "set_marked_unread",
+            Self::SetDialogPinned(_) => "set_dialog_pinned",
+            Self::SetDialogArchived(_) => "set_dialog_archived",
             Self::UpdateDialogNotifications(_) => "update_dialog_notifications",
             Self::UpdateDialogFollowMode(_) => "update_dialog_follow_mode",
             Self::Typing(_) => "typing",
@@ -2788,6 +2843,7 @@ mod tests {
                     external_id: None,
                     random_id: None,
                     reply_to_message_id: None,
+                    details: Default::default(),
                 },
                 vec![1, 2, 3, 4],
             )

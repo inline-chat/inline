@@ -54,12 +54,12 @@ use crate::{
     MessageMutation, MessageRecord, NotificationMode, OperationOutcome, PeerRef, PinMessageRequest,
     RandomId, ReactRequest, ReadRequest, RealtimeConnectRequest, RealtimeConnector,
     RemoveChatParticipantRequest, RequestBotChatSettingsRequest, SendInteractiveTextRequest,
-    SendNotificationMode, SendTextOutcome, SendTextRequest, SetMarkedUnreadRequest,
-    SpaceMemberRecord, SpaceMemberRole, SpaceRecord, StoreError, StoredReaction, StoredReadState,
-    StoredSession, StoredTransaction, SyncConfig, SyncState, TransactionId, TransactionIdentity,
-    TransactionState, TypingRequest, UpdateChatInfoRequest, UpdateDialogFollowModeRequest,
-    UpdateDialogNotificationsRequest, UploadRequest, UploadThumbnail, UserRecord,
-    UserSettingsRecord, VERSION,
+    SendNotificationMode, SendTextOutcome, SendTextRequest, SetDialogArchivedRequest,
+    SetDialogPinnedRequest, SetMarkedUnreadRequest, SpaceMemberRecord, SpaceMemberRole,
+    SpaceRecord, StoreError, StoredReaction, StoredReadState, StoredSession, StoredTransaction,
+    SyncConfig, SyncState, TransactionId, TransactionIdentity, TransactionState, TypingRequest,
+    UpdateChatInfoRequest, UpdateDialogFollowModeRequest, UpdateDialogNotificationsRequest,
+    UploadRequest, UploadThumbnail, UserRecord, UserSettingsRecord, VERSION,
 };
 
 use self::bot_settings::{
@@ -2236,7 +2236,7 @@ impl ClientBackend for SdkBackend {
                 random_id: Some(random_id.get()),
                 media: Some(media),
                 temporary_send_date: Some(now_seconds()),
-                is_sticker: None,
+                is_sticker: request.details.is_sticker.then_some(true),
                 has_link: None,
                 entities: Some(entities_to_proto(&request.entities)),
                 parse_markdown: Some(false),
@@ -2543,6 +2543,91 @@ impl ClientBackend for SdkBackend {
                 matches!(event, ClientEvent::ReadStateChanged { chat_id } if *chat_id == request.chat_id)
             }) {
                 events.push(ClientEvent::ReadStateChanged {
+                    chat_id: request.chat_id,
+                });
+            }
+            Ok(OperationOutcome::with_events(events))
+        })
+    }
+
+    fn set_dialog_pinned(
+        &self,
+        request: SetDialogPinnedRequest,
+    ) -> BoxFuture<'static, BackendResult<OperationOutcome>> {
+        let backend = self.source_scope();
+        Box::pin(async move {
+            let generation = backend.source_generation();
+            let session = backend.require_session().await?;
+            let result = backend
+                .call_realtime(
+                    &session,
+                    proto::UpdateDialogOrderInput {
+                        peer_id: Some(input_peer_for_chat(request.chat_id)),
+                        pinned: Some(request.pinned),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            let _write = backend.account_write_lease(generation).await?;
+            // Apply the result now rather than waiting for the update. A pin
+            // also unarchives, as the server does.
+            let mut events = match result.chat {
+                Some(chat) => {
+                    backend
+                        .record_chat_update(chat, result.dialog, result.user)
+                        .await?
+                }
+                None => Vec::new(),
+            };
+            backend
+                .mutate_dialog(request.chat_id, |dialog| {
+                    dialog.pinned = Some(request.pinned);
+                    if request.pinned {
+                        dialog.archived = Some(false);
+                    }
+                })
+                .await?;
+            if !events.iter().any(|event| {
+                matches!(event, ClientEvent::ChatUpserted { chat_id } if *chat_id == request.chat_id)
+            }) {
+                events.push(ClientEvent::ChatUpserted {
+                    chat_id: request.chat_id,
+                });
+            }
+            Ok(OperationOutcome::with_events(events))
+        })
+    }
+
+    fn set_dialog_archived(
+        &self,
+        request: SetDialogArchivedRequest,
+    ) -> BoxFuture<'static, BackendResult<OperationOutcome>> {
+        let backend = self.source_scope();
+        Box::pin(async move {
+            let generation = backend.source_generation();
+            let session = backend.require_session().await?;
+            let result = backend
+                .call_realtime(
+                    &session,
+                    proto::UpdateDialogArchivedInput {
+                        peer_id: Some(input_peer_for_chat(request.chat_id)),
+                        archived: request.archived,
+                    },
+                )
+                .await?;
+            let _write = backend.account_write_lease(generation).await?;
+            let mut events = backend
+                .apply_updates(result.updates, Some(request.chat_id), None)
+                .await?;
+            backend
+                .mutate_dialog(request.chat_id, |dialog| {
+                    dialog.archived = Some(request.archived);
+                })
+                .await?;
+            if !events.iter().any(|event| {
+                matches!(event, ClientEvent::ChatUpserted { chat_id } if *chat_id == request.chat_id)
+            }) {
+                events.push(ClientEvent::ChatUpserted {
                     chat_id: request.chat_id,
                 });
             }
@@ -4447,6 +4532,26 @@ impl SdkBackend {
                         .map_err(store_error_to_backend)?;
                     events.push(ClientEvent::SpaceUpserted { space_id });
                 }
+                Some(proto::update::Update::SpaceProfile(update)) => {
+                    // A profile for a space this account hasn't stored yet
+                    // arrives again with the space itself.
+                    let space_id = InlineId::new(update.space_id);
+                    if let Some(mut space) = self
+                        .store
+                        .space(space_id)
+                        .await
+                        .map_err(store_error_to_backend)?
+                    {
+                        space.photo_url = update.photo_url.filter(|url| !url.is_empty());
+                        space.photo_file_unique_id =
+                            update.photo_file_unique_id.filter(|id| !id.is_empty());
+                        self.store
+                            .record_space(space)
+                            .await
+                            .map_err(store_error_to_backend)?;
+                        events.push(ClientEvent::SpaceUpserted { space_id });
+                    }
+                }
                 Some(proto::update::Update::UpdateUserSettings(update)) => {
                     let settings = update.settings.ok_or_else(|| {
                         BackendError::new(
@@ -5145,6 +5250,11 @@ fn space_record_from_proto(space: &proto::Space) -> SpaceRecord {
         is_public: space.is_public,
         seq: space.seq,
         grid_enabled: None,
+        photo_url: space.photo_url.clone().filter(|url| !url.is_empty()),
+        photo_file_unique_id: space
+            .photo_file_unique_id
+            .clone()
+            .filter(|id| !id.is_empty()),
     }
 }
 
@@ -6112,7 +6222,7 @@ async fn upload_native_media(
             width: metadata.width as u32,
             height: metadata.height as u32,
             duration: metadata.duration as u32,
-            is_animated: false,
+            is_animated: request.details.is_animated,
             has_audio: None,
         })
     } else {
@@ -6129,7 +6239,12 @@ async fn upload_native_media(
                     .duration_ms
                     .and_then(duration_ms_to_seconds_i32)
                     .unwrap_or(0) as u32,
-                waveform: vec![],
+                waveform: request
+                    .details
+                    .waveform
+                    .as_ref()
+                    .map(|waveform| waveform.iter().copied().take(2048).collect())
+                    .unwrap_or_default(),
             }),
         ),
     };
@@ -6530,6 +6645,42 @@ fn message_metadata_from_proto(message: &proto::Message) -> crate::MessageMetada
             }
         }),
         via: message.via.as_ref().map(message_via_from_proto),
+        forward: message.fwd_from.as_ref().map(message_forward_from_proto),
+        is_sticker: message.is_sticker == Some(true),
+        is_animated: matches!(
+            message.media.as_ref().and_then(|media| media.media.as_ref()),
+            Some(proto::message_media::Media::Video(video))
+                if video.video.as_ref().is_some_and(|video| video.is_animated == Some(true))
+        ),
+        waveform: match message
+            .media
+            .as_ref()
+            .and_then(|media| media.media.as_ref())
+        {
+            Some(proto::message_media::Media::Voice(voice)) => voice
+                .voice
+                .as_ref()
+                .map(|voice| voice.waveform.clone())
+                .filter(|waveform| !waveform.is_empty()),
+            _ => None,
+        },
+    }
+}
+
+fn message_forward_from_proto(header: &proto::MessageFwdHeader) -> crate::MessageForwardRecord {
+    crate::MessageForwardRecord {
+        from_user_id: (header.from_id != 0).then(|| InlineId::new(header.from_id)),
+        // A user peer names a DM, which has no chat ID of its own here.
+        from_chat_id: match header
+            .from_peer_id
+            .as_ref()
+            .and_then(|peer| peer.r#type.as_ref())
+        {
+            Some(proto::peer::Type::Chat(chat)) => Some(InlineId::new(chat.chat_id)),
+            _ => None,
+        },
+        from_message_id: (header.from_message_id != 0)
+            .then(|| InlineId::new(header.from_message_id)),
     }
 }
 
@@ -6619,6 +6770,7 @@ fn message_attachment_from_proto(
 ) -> crate::MessageAttachmentRecord {
     use proto::message_attachment::Attachment;
 
+    let mut preview_details = (None, None, None, None);
     let (kind, title, url, provider) = match attachment.attachment.as_ref() {
         Some(Attachment::ExternalTask(task)) => (
             "external_task",
@@ -6626,21 +6778,46 @@ fn message_attachment_from_proto(
             trimmed_option(Some(task.url.clone())),
             trimmed_option(Some(task.application.clone())),
         ),
-        Some(Attachment::UrlPreview(preview)) => (
-            "url_preview",
-            trimmed_option(preview.title.clone()),
-            trimmed_option(preview.url.clone()),
-            trimmed_option(preview.provider.clone())
-                .or_else(|| trimmed_option(preview.site_name.clone())),
-        ),
+        Some(Attachment::UrlPreview(preview)) => {
+            let photo = preview.photo.as_ref().or(
+                match preview
+                    .media
+                    .as_ref()
+                    .and_then(|media| media.media.as_ref())
+                {
+                    Some(proto::url_preview_media::Media::Photo(photo)) => Some(photo),
+                    _ => None,
+                },
+            );
+            let (image_url, _, image_width, image_height) =
+                photo.map(best_photo_size).unwrap_or_default();
+            preview_details = (
+                trimmed_option(preview.description.clone()),
+                image_url,
+                image_width,
+                image_height,
+            );
+            (
+                "url_preview",
+                trimmed_option(preview.title.clone()),
+                trimmed_option(preview.url.clone()),
+                trimmed_option(preview.provider.clone())
+                    .or_else(|| trimmed_option(preview.site_name.clone())),
+            )
+        }
         None => ("unknown", None, None, None),
     };
+    let (description, image_url, image_width, image_height) = preview_details;
     crate::MessageAttachmentRecord {
         attachment_id: InlineId::new(attachment.id),
         kind: kind.to_string(),
         title,
         url,
         provider,
+        description,
+        image_url,
+        image_width,
+        image_height,
     }
 }
 
@@ -6653,10 +6830,17 @@ fn message_action_from_proto(action: &proto::MessageAction) -> crate::MessageAct
         Some(proto::message_action::Action::Compose(_)) => "compose",
         None => "unknown",
     };
+    let url = match action.action.as_ref() {
+        Some(proto::message_action::Action::OpenUrl(open)) => {
+            trimmed_option(Some(open.url.clone()))
+        }
+        _ => None,
+    };
     crate::MessageActionRecord {
         action_id: action.action_id.clone(),
         label: action.text.clone(),
         kind: kind.to_string(),
+        url,
     }
 }
 
@@ -7112,6 +7296,7 @@ mod tests {
             external_id: None,
             random_id: None,
             reply_to_message_id: None,
+            details: Default::default(),
         };
         let second = UploadRequest {
             entities: Vec::new(),
@@ -7245,6 +7430,144 @@ mod tests {
         assert_eq!(record.metadata.actions[0].kind, "callback");
         let encoded = serde_json::to_string(&record).expect("message json");
         assert!(!encoded.contains("private-callback"));
+    }
+
+    #[test]
+    fn message_conversion_carries_forward_sticker_media_flags_preview_and_links() {
+        let photo = proto::Photo {
+            sizes: vec![
+                proto::PhotoSize {
+                    w: 90,
+                    h: 60,
+                    cdn_url: Some("https://cdn.example/small.jpg".to_string()),
+                    ..Default::default()
+                },
+                proto::PhotoSize {
+                    w: 900,
+                    h: 600,
+                    cdn_url: Some("https://cdn.example/large.jpg".to_string()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let sticker = proto::Message {
+            id: 9,
+            from_id: 42,
+            chat_id: 7,
+            is_sticker: Some(true),
+            fwd_from: Some(proto::MessageFwdHeader {
+                from_peer_id: Some(proto::Peer {
+                    r#type: Some(proto::peer::Type::Chat(proto::PeerChat { chat_id: 5 })),
+                }),
+                from_id: 11,
+                from_message_id: 300,
+            }),
+            media: Some(proto::MessageMedia {
+                media: Some(proto::message_media::Media::Video(proto::MessageVideo {
+                    video: Some(proto::Video {
+                        is_animated: Some(true),
+                        ..Default::default()
+                    }),
+                })),
+            }),
+            attachments: Some(proto::MessageAttachments {
+                attachments: vec![proto::MessageAttachment {
+                    id: 91,
+                    attachment: Some(proto::message_attachment::Attachment::UrlPreview(
+                        proto::UrlPreview {
+                            url: Some("https://inline.chat".to_string()),
+                            description: Some(" Chat for work ".to_string()),
+                            photo: Some(photo),
+                            ..Default::default()
+                        },
+                    )),
+                }],
+            }),
+            actions: Some(proto::MessageActions {
+                rows: vec![proto::MessageActionRow {
+                    actions: vec![proto::MessageAction {
+                        action_id: "docs".to_string(),
+                        text: "Docs".to_string(),
+                        action: Some(proto::message_action::Action::OpenUrl(
+                            proto::MessageActionOpenUrl {
+                                url: "https://inline.chat/docs".to_string(),
+                            },
+                        )),
+                        ..Default::default()
+                    }],
+                }],
+            }),
+            ..proto::Message::default()
+        };
+
+        let metadata = message_record_from_proto_message(sticker, None, None).metadata;
+        assert_eq!(
+            metadata.forward,
+            Some(crate::MessageForwardRecord {
+                from_user_id: Some(InlineId::new(11)),
+                from_chat_id: Some(InlineId::new(5)),
+                from_message_id: Some(InlineId::new(300)),
+            })
+        );
+        assert!(metadata.is_sticker && metadata.is_animated);
+        assert_eq!(metadata.waveform, None);
+        let preview = &metadata.attachments[0];
+        assert_eq!(preview.description.as_deref(), Some("Chat for work"));
+        assert_eq!(
+            preview.image_url.as_deref(),
+            Some("https://cdn.example/large.jpg")
+        );
+        assert_eq!(
+            (preview.image_width, preview.image_height),
+            (Some(900), Some(600))
+        );
+        assert_eq!(
+            metadata.actions[0].url.as_deref(),
+            Some("https://inline.chat/docs")
+        );
+
+        let voice = proto::Message {
+            id: 10,
+            from_id: 42,
+            chat_id: 7,
+            fwd_from: Some(proto::MessageFwdHeader {
+                from_peer_id: Some(proto::Peer {
+                    r#type: Some(proto::peer::Type::User(proto::PeerUser { user_id: 11 })),
+                }),
+                from_id: 11,
+                from_message_id: 0,
+            }),
+            media: Some(proto::MessageMedia {
+                media: Some(proto::message_media::Media::Voice(proto::MessageVoice {
+                    voice: Some(proto::Voice {
+                        waveform: vec![0, 128, 255],
+                        ..Default::default()
+                    }),
+                })),
+            }),
+            ..proto::Message::default()
+        };
+        let metadata = message_record_from_proto_message(voice, None, None).metadata;
+        assert_eq!(metadata.waveform, Some(vec![0, 128, 255]));
+        assert!(!metadata.is_sticker && !metadata.is_animated);
+        let forward = metadata.forward.expect("forward header");
+        assert_eq!(forward.from_chat_id, None);
+        assert_eq!(forward.from_message_id, None);
+
+        let plain = message_record_from_proto_message(
+            proto::Message {
+                id: 11,
+                chat_id: 7,
+                ..proto::Message::default()
+            },
+            None,
+            None,
+        );
+        let encoded = serde_json::to_value(&plain.metadata).expect("metadata json");
+        for key in ["forward", "is_sticker", "is_animated", "waveform"] {
+            assert!(encoded.get(key).is_none(), "{key} serialized when unset");
+        }
     }
 
     #[test]
@@ -10194,6 +10517,7 @@ mod tests {
             external_id: None,
             random_id: None,
             reply_to_message_id: None,
+            details: Default::default(),
         };
 
         let input = upload_input_for_request(&request, vec![1, 2, 3, 4], None);
@@ -10222,6 +10546,7 @@ mod tests {
             external_id: None,
             random_id: None,
             reply_to_message_id: None,
+            details: Default::default(),
         };
 
         let thumbnail = UploadThumbnail {

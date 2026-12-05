@@ -668,6 +668,24 @@ pub struct SetMarkedUnreadRequest {
     pub unread: bool,
 }
 
+/// Request to pin or unpin a chat in the authenticated user's chat list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetDialogPinnedRequest {
+    /// Inline chat ID.
+    pub chat_id: InlineId,
+    /// Whether the chat is pinned. Inline also unarchives a chat it pins.
+    pub pinned: bool,
+}
+
+/// Request to archive or unarchive a chat in the authenticated user's chat list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetDialogArchivedRequest {
+    /// Inline chat ID.
+    pub chat_id: InlineId,
+    /// Whether the chat is archived.
+    pub archived: bool,
+}
+
 /// Request to set or clear a per-dialog notification override.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateDialogNotificationsRequest {
@@ -742,6 +760,27 @@ pub struct UploadRequest {
     pub random_id: Option<RandomId>,
     /// Optional reply target.
     pub reply_to_message_id: Option<InlineId>,
+    /// How Inline presents the media: sticker, animation or voice waveform.
+    #[serde(flatten)]
+    pub details: UploadMediaDetails,
+}
+
+/// Presentation details for an upload. Everything defaults to a plain upload.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadMediaDetails {
+    /// Send the photo as a sticker.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_sticker: bool,
+    /// Upload the video as an animation (a GIF): looped and silent.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_animated: bool,
+    /// Voice waveform, one byte (0-255) per sample. Inline keeps up to 2048.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waveform: Option<Vec<u8>>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl fmt::Debug for UploadRequest {
@@ -760,6 +799,7 @@ impl fmt::Debug for UploadRequest {
             .field("external_id", &self.external_id)
             .field("random_id", &self.random_id)
             .field("reply_to_message_id", &self.reply_to_message_id)
+            .field("details", &self.details)
             .finish()
     }
 }
@@ -1024,6 +1064,13 @@ pub struct SpaceRecord {
     /// Whether the space uses grid layout, when the setting has been loaded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grid_enabled: Option<bool>,
+    /// Space photo download URL. It is signed and expires; use
+    /// `photo_file_unique_id` to tell photos apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo_url: Option<String>,
+    /// Stable identity of the space photo's file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo_file_unique_id: Option<String>,
 }
 
 /// Inline space membership role.
@@ -1278,6 +1325,18 @@ pub struct MessageAttachmentRecord {
     pub url: Option<String>,
     /// Provider or application label when supplied by Inline.
     pub provider: Option<String>,
+    /// URL preview description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// URL preview image download URL (signed, expiring).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_url: Option<String>,
+    /// URL preview image width in pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_width: Option<u32>,
+    /// URL preview image height in pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_height: Option<u32>,
 }
 
 /// Visible metadata for one bot message action. Opaque callback payloads are
@@ -1288,8 +1347,13 @@ pub struct MessageActionRecord {
     pub action_id: String,
     /// Visible button label.
     pub label: String,
-    /// Stable action kind: `callback`, `copy_text`, or `unknown`.
+    /// Stable action kind: `callback`, `copy_text`, `open_url`, `open_link`,
+    /// `compose`, or `unknown`.
     pub kind: String,
+    /// Destination of an `open_url` action, as the bot supplied it. It may be
+    /// an app scheme, not only http(s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// Durable agent-session provenance attached only to synchronized session rows.
@@ -1318,6 +1382,20 @@ pub struct MessageViaRecord {
     /// The name shown for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+}
+
+/// Origin of a forwarded message.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageForwardRecord {
+    /// Original sender.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_user_id: Option<InlineId>,
+    /// Original chat, when it was forwarded from a chat rather than a DM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_chat_id: Option<InlineId>,
+    /// Original message ID in that chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_message_id: Option<InlineId>,
 }
 
 /// Addressing and presentation metadata retained alongside message content.
@@ -1355,6 +1433,18 @@ pub struct MessageMetadata {
     /// it was signed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<MessageViaRecord>,
+    /// Where a forwarded message came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward: Option<MessageForwardRecord>,
+    /// Whether the photo was sent as a sticker.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_sticker: bool,
+    /// Whether the video is an animation (a GIF): looped and silent.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_animated: bool,
+    /// Voice waveform, one byte (0-255) per sample.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waveform: Option<Vec<u8>>,
     /// Future JSON metadata retained across persistence and adapter replay.
     #[serde(flatten)]
     pub extra: std::collections::BTreeMap<String, serde_json::Value>,
@@ -1629,6 +1719,7 @@ mod tests {
             external_id: None,
             random_id: None,
             reply_to_message_id: None,
+            details: UploadMediaDetails::default(),
         };
         let entity = serde_json::json!({"kind":"TYPE_BOLD", "offset":3,"length":5,"user_id":null,"agent_id":null,"group_id":null,"chat_id":null,"value":null});
         for (kind, mut json) in [

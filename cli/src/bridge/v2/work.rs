@@ -4095,6 +4095,7 @@ impl Actor {
                 "v2-image", &token,
             )),
             reply_to_message_id: None,
+            details: Default::default(),
         };
         match self.agent.bot.send_media(request, bytes).await {
             Ok(mutation) => {

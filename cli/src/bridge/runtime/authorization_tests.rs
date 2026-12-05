@@ -815,6 +815,7 @@ async fn settings_retry_rechecks_access_and_admits_the_original_request_once() {
         action_id: "bridge_settings_retry".to_string(),
         label: "Retry".to_string(),
         kind: "callback".to_string(),
+        url: None,
     }];
     route.bot_store.insert_message(card.clone()).unwrap();
     let action = |actor| ClientEvent::MessageActionInvoked {

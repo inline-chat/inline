@@ -1171,6 +1171,7 @@ pub(in crate::bridge) async fn return_local_file(
         external_id: ExternalId::try_new("agent-tool", format!("return-{idempotency_key}")).ok(),
         random_id: Some(interaction_random_id("return-attachment", &idempotency_key)),
         reply_to_message_id: None,
+        details: Default::default(),
     };
     match bot
         .send_media_with_thumbnail(upload, bytes, video_thumbnail)

@@ -231,6 +231,7 @@ async fn persisted_entities_reach_actual_native_send_edit_and_upload_requests() 
         external_id: None,
         random_id: Some(RandomId::new(100)),
         reply_to_message_id: None,
+        details: Default::default(),
     };
     let upload = serde_json::from_slice(&serde_json::to_vec(&upload).unwrap()).unwrap();
     assert_eq!(
@@ -292,6 +293,7 @@ async fn invalid_utf16_entities_fail_before_session_transaction_and_upload() {
         external_id: None,
         random_id: Some(RandomId::new(100)),
         reply_to_message_id: None,
+        details: Default::default(),
     };
     assert_eq!(
         backend
