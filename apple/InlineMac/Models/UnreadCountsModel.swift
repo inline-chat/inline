@@ -137,7 +137,10 @@ final class UnreadCountsModel {
     scheduleTimeFrameBoundaryRefresh(for: scope, generation: observationGeneration)
 
     cancellable = ValueObservation
-      .tracking { database in
+      // Two SQL statements that read the same tables every time, so the region is constant: GRDB refetches it on a
+      // reader. `tracking { }` would refetch it on the writer, inside each commit that touches a dialog, chat or
+      // message (about 2 ms of each sent message before this).
+      .trackingConstantRegion { database in
         try Self.fetchSnapshot(database, sidebarScope: scope)
       }
       .publisher(in: database.reader, scheduling: .async(onQueue: queue))
