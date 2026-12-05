@@ -108,6 +108,44 @@ export async function verifyNativeAppleAuthorization(input: {
     clientId,
     nonce: input.nonce,
   })
+  assertSameAppleUser(authorizationClaims, exchangedClaims)
+  return authorizationClaims
+}
+
+/**
+ * Web Sign in with Apple: the token from the authorization-code exchange is the one we trust.
+ * A token the browser posted alongside the code is optional; when present it must verify and
+ * identify the same Apple user, so a forged posted token can never stand in for the exchanged one.
+ */
+export async function verifyWebAppleAuthorization(input: {
+  exchangedIdToken: string
+  postedIdToken?: string
+  clientId: string
+  nonce: string
+  firstName?: string
+  lastName?: string
+  verifyIdToken?: VerifyAppleIdToken
+}): Promise<ProviderClaims> {
+  const verifyIdToken = input.verifyIdToken ?? verifyAppleIdToken
+  const exchangedClaims = await verifyIdToken({
+    idToken: input.exchangedIdToken,
+    clientId: input.clientId,
+    nonce: input.nonce,
+    firstName: input.firstName,
+    lastName: input.lastName,
+  })
+  if (input.postedIdToken) {
+    const postedClaims = await verifyIdToken({
+      idToken: input.postedIdToken,
+      clientId: input.clientId,
+      nonce: input.nonce,
+    })
+    assertSameAppleUser(postedClaims, exchangedClaims)
+  }
+  return exchangedClaims
+}
+
+function assertSameAppleUser(authorizationClaims: ProviderClaims, exchangedClaims: ProviderClaims): void {
   if (
     authorizationClaims.provider !== "apple" ||
     exchangedClaims.provider !== "apple" ||
@@ -116,5 +154,4 @@ export async function verifyNativeAppleAuthorization(input: {
   ) {
     throw new Error("Apple authorization code and identity token do not identify the same user")
   }
-  return authorizationClaims
 }

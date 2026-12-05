@@ -20,13 +20,14 @@ import { generateToken } from "@in/server/utils/auth"
 import { validateIanaTimezone, validateUpToFourSegementSemver } from "@in/server/utils/validate"
 import { InlineError } from "@in/server/types/errors"
 import { providerAuthConfig, type ProviderAuthConfig } from "./config"
-import { verifyAppleIdToken, verifyGoogleIdToken, type ProviderClaims } from "./claims"
+import { verifyGoogleIdToken, type ProviderClaims } from "./claims"
 import { Log } from "@in/server/utils/log"
 import { createAppCodeChallenge, isValidAppCodeVerifier } from "./appHandoff"
 import { applyAppleAuthorizationParameters } from "./authorizationUrl"
 import { finishSessionRevocation } from "@in/server/modules/sessions/revokeSession"
 import {
   verifyNativeAppleAuthorization,
+  verifyWebAppleAuthorization,
   type NativeAppleConfig,
 } from "./nativeApple"
 
@@ -384,8 +385,9 @@ async function exchangeAndVerify(
   )
   const tokens = await provider.validateAuthorizationCode(input.code)
   const appleUser = parseAppleUser(input.appleUserJson)
-  return verifyAppleIdToken({
-    idToken: input.idTokenFromAuthorization || tokens.idToken(),
+  return verifyWebAppleAuthorization({
+    exchangedIdToken: tokens.idToken(),
+    postedIdToken: input.idTokenFromAuthorization,
     clientId: config.apple.clientId,
     nonce,
     firstName: appleUser?.name?.firstName,

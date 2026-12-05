@@ -14,6 +14,7 @@ import {
   exchangeNativeAppleAuthorizationCode,
   nativeAppleClientIdFromIdentityToken,
   verifyNativeAppleAuthorization,
+  verifyWebAppleAuthorization,
 } from "./nativeApple"
 
 const originalDateNow = Date.now
@@ -189,5 +190,116 @@ describe("native Apple provider proof", () => {
       fetcher: async () => Response.json({ id_token: exchangedToken }),
       verifyIdToken: (input) => verifyAppleIdToken({ ...input, keyResolver }),
     })).rejects.toThrow("do not identify the same user")
+  })
+})
+
+describe("web Apple provider proof", () => {
+  const clientId = "chat.inline.auth"
+  const nonce = "web-apple-nonce"
+
+  async function webAppleKeys() {
+    const { publicKey, privateKey } = await generateKeyPair("RS256", { extractable: true })
+    const publicJwk = await exportJWK(publicKey)
+    const keyResolver = createLocalJWKSet({
+      keys: [{ ...publicJwk, kid: "apple-test-key", alg: "RS256", use: "sig" }],
+    })
+    const sign = (input: { subject?: string; email?: string; nonce?: string; privateKey?: CryptoKey } = {}) =>
+      signedAppleToken({
+        privateKey: input.privateKey ?? privateKey,
+        audience: clientId,
+        subject: input.subject,
+        email: input.email,
+        nonce: input.nonce ?? nonce,
+      })
+    const verifyIdToken = (input: Parameters<typeof verifyAppleIdToken>[0]) =>
+      verifyAppleIdToken({ ...input, keyResolver })
+    return { sign, verifyIdToken }
+  }
+
+  test("trusts the exchanged token when the browser posts none", async () => {
+    const { sign, verifyIdToken } = await webAppleKeys()
+    const claims = await verifyWebAppleAuthorization({
+      exchangedIdToken: await sign({ subject: "exchanged-subject", email: "Exchanged@Example.com" }),
+      clientId,
+      nonce,
+      verifyIdToken,
+    })
+    expect(claims).toMatchObject({
+      provider: "apple",
+      subject: "exchanged-subject",
+      email: "exchanged@example.com",
+      authoritativeEmail: true,
+    })
+  })
+
+  test("accepts a posted token for the same Apple user and returns the exchanged claims", async () => {
+    const { sign, verifyIdToken } = await webAppleKeys()
+    const claims = await verifyWebAppleAuthorization({
+      exchangedIdToken: await sign({ email: "person@example.com" }),
+      postedIdToken: await sign({ email: "Person@Example.com" }),
+      clientId,
+      nonce,
+      verifyIdToken,
+    })
+    expect(claims).toMatchObject({ provider: "apple", subject: "apple-subject", email: "person@example.com" })
+  })
+
+  test("rejects a posted token for a different Apple subject", async () => {
+    const { sign, verifyIdToken } = await webAppleKeys()
+    await expect(verifyWebAppleAuthorization({
+      exchangedIdToken: await sign(),
+      postedIdToken: await sign({ subject: "someone-else" }),
+      clientId,
+      nonce,
+      verifyIdToken,
+    })).rejects.toThrow("do not identify the same user")
+  })
+
+  test("rejects a posted token with a different email", async () => {
+    const { sign, verifyIdToken } = await webAppleKeys()
+    await expect(verifyWebAppleAuthorization({
+      exchangedIdToken: await sign({ email: "person@example.com" }),
+      postedIdToken: await sign({ email: "victim@example.com" }),
+      clientId,
+      nonce,
+      verifyIdToken,
+    })).rejects.toThrow("do not identify the same user")
+  })
+
+  test("rejects a posted token signed by an unknown key", async () => {
+    const { sign, verifyIdToken } = await webAppleKeys()
+    const { privateKey: forgedKey } = await generateKeyPair("RS256", { extractable: true })
+    await expect(verifyWebAppleAuthorization({
+      exchangedIdToken: await sign(),
+      postedIdToken: await sign({ privateKey: forgedKey }),
+      clientId,
+      nonce,
+      verifyIdToken,
+    })).rejects.toThrow("signature verification failed")
+  })
+
+  test("rejects a posted token with the wrong nonce", async () => {
+    const { sign, verifyIdToken } = await webAppleKeys()
+    await expect(verifyWebAppleAuthorization({
+      exchangedIdToken: await sign(),
+      postedIdToken: await sign({ nonce: "other-nonce" }),
+      clientId,
+      nonce,
+      verifyIdToken,
+    })).rejects.toThrow("invalid subject or nonce")
+  })
+
+  test("keeps the names from the Apple user form field", async () => {
+    const { sign, verifyIdToken } = await webAppleKeys()
+    const claims = await verifyWebAppleAuthorization({
+      exchangedIdToken: await sign(),
+      postedIdToken: await sign(),
+      clientId,
+      nonce,
+      firstName: " Person ",
+      lastName: " Example ",
+      verifyIdToken,
+    })
+    expect(claims).toMatchObject({ firstName: "Person", lastName: "Example" })
   })
 })
