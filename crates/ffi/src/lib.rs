@@ -11,9 +11,9 @@ use std::{
 
 use inline_client::{
     AuthContactKind, AuthStartRequest, AuthVerifyRequest, ClientIdentity, ClientStore,
-    CreateDmRequest, DialogsRequest, EventReliability, HistoryRequest, InlineClient, InlineId,
-    LosslessEventDelivery, LosslessEventReceiver, PeerRef, SdkBackend, SendTextRequest,
-    SqliteStore,
+    CreateDmRequest, DeleteMessageRequest, DialogsRequest, EditMessageRequest, EventReliability,
+    HistoryRequest, InlineClient, InlineId, LosslessEventDelivery, LosslessEventReceiver, PeerRef,
+    ReactRequest, ReadRequest, SdkBackend, SendTextRequest, SqliteStore,
 };
 use tokio::sync::{broadcast, oneshot};
 
@@ -310,6 +310,92 @@ impl InlineCore {
             })
             .await??;
         Ok(mutation.into())
+    }
+
+    /// Replaces a message's text. The new text also arrives as a
+    /// `MessageStored` event.
+    pub async fn edit_text(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        text: String,
+    ) -> Result<(), CoreError> {
+        let client = self.client.clone();
+        self.run(async move {
+            client
+                .edit_message(EditMessageRequest {
+                    chat_id: InlineId::new(chat_id),
+                    message_id: InlineId::new(message_id),
+                    text,
+                    entities: Vec::new(),
+                    external_id: None,
+                    parse_markdown: false,
+                })
+                .await
+        })
+        .await??;
+        Ok(())
+    }
+
+    /// Deletes a message for everyone. Arrives as a `MessageDeleted` event.
+    pub async fn delete_message(&self, chat_id: i64, message_id: i64) -> Result<(), CoreError> {
+        let client = self.client.clone();
+        self.run(async move {
+            client
+                .delete_message(DeleteMessageRequest {
+                    chat_id: InlineId::new(chat_id),
+                    message_id: InlineId::new(message_id),
+                    external_id: None,
+                })
+                .await
+        })
+        .await??;
+        Ok(())
+    }
+
+    /// Adds or removes one reaction of the signed-in user. Arrives as a
+    /// `ReactionChanged` event.
+    pub async fn react(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        reaction: String,
+        remove: bool,
+    ) -> Result<(), CoreError> {
+        let client = self.client.clone();
+        self.run(async move {
+            client
+                .react(ReactRequest {
+                    chat_id: InlineId::new(chat_id),
+                    message_id: InlineId::new(message_id),
+                    reaction,
+                    remove,
+                    external_id: None,
+                })
+                .await
+        })
+        .await??;
+        Ok(())
+    }
+
+    /// Marks a chat read up to `max_message_id`, or to its newest message
+    /// when `None`. Arrives as a `ReadStateChanged` event.
+    pub async fn mark_read(
+        &self,
+        chat_id: i64,
+        max_message_id: Option<i64>,
+    ) -> Result<(), CoreError> {
+        let client = self.client.clone();
+        self.run(async move {
+            client
+                .read(ReadRequest {
+                    chat_id: InlineId::new(chat_id),
+                    max_message_id: max_message_id.map(InlineId::new),
+                })
+                .await
+        })
+        .await??;
+        Ok(())
     }
 
     /// Stops the core: closes the connection and ends the core thread.

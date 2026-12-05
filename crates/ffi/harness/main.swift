@@ -185,6 +185,52 @@ let helloStoredAtA = sinkA.snapshot().filter { storedText($0)?.1 == hello }.coun
 let replyStoredAtA = sinkA.snapshot().filter { storedText($0)?.1 == reply }.count
 print("      probe: at A, own message stored \(helloStoredAtA)x, reply stored \(replyStoredAtA)x")
 
+// 4b. Edits, reactions, reads and deletes reach the other side, and a
+//     reply right after our own edit or reaction still arrives at once
+//     (their results move the sync cursor too, so it is not a gap).
+let edited = "hello from A, edited \(nonce)"
+try await coreA.editText(chatId: chat, messageId: sent.messageId!, text: edited)
+let editAtB = await sinkB.wait(timeout: 15) { storedText($0)?.1 == edited }
+check(editAtB != nil, "B received A's edit live")
+let afterEdit = "after edit \(nonce)"
+start = Date()
+_ = try await coreB.sendText(chatId: chat, text: afterEdit)
+if let got = await sinkA.wait(timeout: 15, { storedText($0)?.1 == afterEdit }) {
+    let latency = got.0.timeIntervalSince(start) * 1000
+    check(latency < 300, String(format: "a reply right after A's edit reached A in %.0f ms (under the 300 ms gap wait)", latency))
+} else { check(false, "a reply right after A's edit reached A") }
+
+try await coreB.react(chatId: chat, messageId: sent.messageId!, reaction: "👍", remove: false)
+let reactAtA = await sinkA.wait(timeout: 15) {
+    if case let .reactionChanged(c, m, u, r, removed) = $0 { return c == chat && m == sent.messageId! && u == userB && r == "👍" && !removed }
+    return false
+}
+check(reactAtA != nil, "A received B's reaction live")
+let afterReact = "after react \(nonce)"
+start = Date()
+_ = try await coreA.sendText(chatId: chat, text: afterReact)
+if let got = await sinkB.wait(timeout: 15, { storedText($0)?.1 == afterReact }) {
+    let latency = got.0.timeIntervalSince(start) * 1000
+    check(latency < 300, String(format: "a message right after B's reaction reached B in %.0f ms", latency))
+} else { check(false, "a message right after B's reaction reached B") }
+
+try await coreB.markRead(chatId: chat, maxMessageId: nil)
+let readAtB = await sinkB.wait(timeout: 15) { if case let .readStateChanged(c) = $0 { return c == chat }; return false }
+check(readAtB != nil, "B's own read arrived as ReadStateChanged")
+
+let doomed = try await coreA.sendText(chatId: chat, text: "to be deleted \(nonce)")
+_ = await sinkB.wait(timeout: 15) { storedText($0)?.1 == "to be deleted \(nonce)" }
+try await coreA.deleteMessage(chatId: chat, messageId: doomed.messageId!)
+let deleteAtB = await sinkB.wait(timeout: 15) {
+    if case let .messageDeleted(c, m) = $0 { return c == chat && m == doomed.messageId! }
+    return false
+}
+check(deleteAtB != nil, "B received A's delete live")
+let afterDelete = try coreB.messages(chatId: chat, beforeMessageId: nil, limit: 50)
+check(!afterDelete.messages.contains { $0.messageId == doomed.messageId! }, "B's local history no longer has the deleted message")
+let editedLocal = try coreB.messages(chatId: chat, beforeMessageId: nil, limit: 50)
+check(editedLocal.messages.contains { $0.messageId == sent.messageId! && $0.text == edited }, "B's local history has the edited text")
+
 // 5. B goes offline; A sends three; B reopens, draws its first frame from
 //    disk, resumes and catches up.
 try coreB.shutdown()

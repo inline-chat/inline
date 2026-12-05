@@ -8,7 +8,8 @@ them on a dedicated `inline-core` thread.
 - **Readers are synchronous** (`dialogs`, `messages`, `user`) and read the local database, so the
   first frame needs no network.
 - **Server calls are async** (`resume`, `start_email_login`, `finish_email_login`,
-  `refresh_dialogs`, `load_history`, `open_direct_chat`, `send_text`, `logout`): Kotlin `suspend`,
+  `refresh_dialogs`, `load_history`, `open_direct_chat`, `send_text`, `edit_text`, `delete_message`,
+  `react`, `mark_read`, `logout`): Kotlin `suspend`,
   Swift `async`.
 - **One ordered event callback** (`EventSink.on_event`) on the core thread. Hop off it at once, and
   never call `shutdown` from it.
