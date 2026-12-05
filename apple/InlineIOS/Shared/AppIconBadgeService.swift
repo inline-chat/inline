@@ -51,7 +51,9 @@ final class AppIconBadgeService {
     guard isLoggedIn else { return }
 
     countCancellable = ValueObservation
-      .tracking { db in try Dialog.fetchAppBadgeCount(db) }
+      // One SQL statement reads the same tables every time, so its region is constant: GRDB refetches it on a
+      // reader. `tracking { }` would refetch it on the writer, inside each commit that touches the dialog list.
+      .trackingConstantRegion { db in try Dialog.fetchAppBadgeCount(db) }
       .removeDuplicates()
       .publisher(in: AppDatabase.shared.reader)
       .sink(
