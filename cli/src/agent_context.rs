@@ -28,12 +28,7 @@ pub(crate) fn detect() -> Option<AgentHarness> {
 
 fn detect_from(env: impl Fn(&str) -> Option<String>) -> Option<AgentHarness> {
     let is = |name: &str, expected: &str| env(name).is_some_and(|value| value == expected);
-    let set = |name: &str| {
-        env(name).is_some_and(|value| {
-            let value = value.trim().to_ascii_lowercase();
-            !matches!(value.as_str(), "" | "0" | "false" | "no" | "off")
-        })
-    };
+    let set = |name: &str| env(name).is_some_and(|value| set_value(&value));
 
     let id = if is("CLAUDECODE", "1") {
         "claude-code"
@@ -51,7 +46,7 @@ fn detect_from(env: impl Fn(&str) -> Option<String>) -> Option<AgentHarness> {
         "auggie"
     } else if is("CRUSH", "1") {
         "crush"
-    } else if is("COPILOT_AGENT", "1") {
+    } else if is("COPILOT_AGENT", "1") || is("COPILOT_CLI", "1") {
         "copilot"
     } else if set("QWEN_CODE_SESSION_ID") {
         "qwen-code"
@@ -59,12 +54,48 @@ fn detect_from(env: impl Fn(&str) -> Option<String>) -> Option<AgentHarness> {
         "pi"
     } else if set("OZ_RUN_ID") {
         "warp"
-    } else if set("AI_AGENT") {
-        "agent"
+    } else if is("GROK_AGENT", "1") {
+        // Grok Build forces 1 on its terminal children; other values name a user profile.
+        "grok-build"
+    } else if is("GOOSE_TERMINAL", "1") {
+        "goose"
+    } else if is("CLINE_ACTIVE", "true") {
+        "cline"
+    } else if set("KIRO_SESSION_ID") {
+        "kiro"
+    } else if is("ANTIGRAVITY_AGENT", "1") || set("ANTIGRAVITY_CONVERSATION_ID") {
+        "antigravity"
+    } else if set("MATTERHORN_SESSION_ID") {
+        "junie"
+    } else if let Some(value) = env("AI_AGENT").filter(|value| set_value(value)) {
+        ai_agent_id(&value)
     } else {
         return None;
     };
     Some(AgentHarness { id })
+}
+
+fn set_value(value: &str) -> bool {
+    let value = value.trim().to_ascii_lowercase();
+    !matches!(value.as_str(), "" | "0" | "false" | "no" | "off")
+}
+
+/// The agent an `AI_AGENT` value names (the proposed agents.md convention), when
+/// it is one we know; any other value is an unnamed agent. Claude Code sends
+/// `claude-code_<x-y-z>_agent`.
+fn ai_agent_id(value: &str) -> &'static str {
+    let value = value.trim().to_ascii_lowercase();
+    if value.starts_with("claude-code") {
+        return "claude-code";
+    }
+    match value.as_str() {
+        "pi" => "pi",
+        "crush" => "crush",
+        "opencode" => "opencode",
+        "hermes-agent" | "hermes" => "hermes-agent",
+        "goose" => "goose",
+        _ => "agent",
+    }
 }
 
 /// How recipients see an agent id on a signed message ("Sent via Claude Code").
@@ -83,8 +114,18 @@ pub(crate) fn via_display_name(id: &str) -> &'static str {
         "qwen-code" => "Qwen Code",
         "pi" => "Pi",
         "warp" => "Warp",
+        "muse-code" => "Muse Code",
+        "grok-build" => "Grok Build",
+        "hermes-agent" => "Hermes Agent",
+        "executor" => "Executor",
+        "goose" => "Goose",
+        "cline" => "Cline",
+        "kiro" => "Kiro",
+        "antigravity" => "Antigravity",
+        "junie" => "Junie",
         "chatgpt" => "ChatGPT",
         "claude" => "Claude",
+        "grok" => "Grok",
         _ => "an AI agent",
     }
 }
@@ -109,6 +150,22 @@ mod tests {
         assert_eq!(detect_with(&[("CODEX_THREAD_ID", "abc")]), Some("codex"));
         assert_eq!(detect_with(&[("CURSOR_AGENT", "1")]), Some("cursor-agent"));
         assert_eq!(detect_with(&[("AI_AGENT", "something")]), Some("agent"));
+        assert_eq!(detect_with(&[("GROK_AGENT", "1")]), Some("grok-build"));
+        assert_eq!(detect_with(&[("COPILOT_CLI", "1")]), Some("copilot"));
+        assert_eq!(detect_with(&[("GOOSE_TERMINAL", "1")]), Some("goose"));
+    }
+
+    #[test]
+    fn names_known_ai_agent_values() {
+        assert_eq!(detect_with(&[("AI_AGENT", "claude-code_2-1-0_agent")]), Some("claude-code"));
+        assert_eq!(detect_with(&[("AI_AGENT", "pi")]), Some("pi"));
+        assert_eq!(detect_with(&[("AI_AGENT", "Hermes-Agent")]), Some("hermes-agent"));
+        assert_eq!(detect_with(&[("AI_AGENT", "Inline Support")]), Some("agent"));
+    }
+
+    #[test]
+    fn grok_profile_names_are_not_markers() {
+        assert_eq!(detect_with(&[("GROK_AGENT", "work")]), None);
     }
 
     #[test]
