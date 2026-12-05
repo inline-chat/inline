@@ -158,6 +158,8 @@ export function logToolCall(line: {
   grantId: string
   clientId: string
   app: string | null
+  /** The name the MCP client reports for itself (clientInfo), clipped; self-reported, so logs only. */
+  mcpClient: string | null
   outcome: "ok" | "error"
   rpcs: Record<string, number>
   durationMs: number
@@ -194,6 +196,7 @@ function registerInlineTool(
           grantId: grant.id,
           clientId: grant.clientId,
           app: grant.viaApp ?? null,
+          mcpClient: reportedClientName(server, extra),
           outcome,
           rpcs,
           durationMs: Math.round(performance.now() - startedAt),
@@ -201,6 +204,20 @@ function registerInlineTool(
       }
     }
   })
+}
+
+/**
+ * The client's own name: per request in `_meta` on the stateless protocol, or
+ * from `initialize` on a session. Clipped, since any client can send anything.
+ */
+function reportedClientName(server: McpServer, extra: unknown): string | null {
+  const meta = extra && typeof extra === "object" ? (extra as { _meta?: unknown })._meta : undefined
+  const fromMeta = meta && typeof meta === "object"
+    ? (meta as Record<string, unknown>)["io.modelcontextprotocol/clientInfo"]
+    : undefined
+  const info = fromMeta ?? server.server.getClientVersion()
+  const name = info && typeof info === "object" ? (info as { name?: unknown }).name : undefined
+  return typeof name === "string" && name.trim() ? name.trim().slice(0, 64) : null
 }
 
 function toolMeta(scopes: string[], invoking: string, invoked: string): Record<string, unknown> {
