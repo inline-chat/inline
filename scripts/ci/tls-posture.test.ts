@@ -42,15 +42,19 @@ describe("TLS posture classification", () => {
     expect(isHandshakeAlert({ code: "ENOTFOUND" })).toBe(false)
   })
 
-  it("retries timeouts, stops at an alert, and only then tries a default handshake", async () => {
+  it("tries hybrid three times unless it completes, and only then tries a default handshake", async () => {
     const calls: Array<string | undefined> = []
     const script = [timeout, alert, timeout, ok()]
     const observed = await probeHost("inline-api.fly.dev", async (_host: string, groups?: string) => {
       calls.push(groups)
       return script.shift()!
     })
-    expect(calls).toEqual(["X25519MLKEM768", "X25519MLKEM768", undefined, undefined])
+    expect(calls).toEqual(["X25519MLKEM768", "X25519MLKEM768", "X25519MLKEM768", undefined])
     expect(observed.keyExchange).toBe("classical")
+
+    // Front ends mid-rollout: one refusal does not make the host classical.
+    const mixed = [alert, ok()]
+    expect((await probeHost("inline-api.fly.dev", async () => mixed.shift()!)).keyExchange).toBe("hybrid")
 
     const hybridCalls: Array<string | undefined> = []
     await probeHost("api.inline.chat", async (_host: string, groups?: string) => {

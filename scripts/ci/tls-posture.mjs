@@ -42,16 +42,16 @@ export const isHandshakeAlert = (error) => /ALERT/i.test(`${error?.code ?? ""} $
 
 /**
  * Classify a host from its attempts. Each attempt is `{ ok: true, chain }` or `{ ok: false, alert, error }`.
- * Hybrid if any hybrid-only attempt completed; classical only if the hybrid-only attempts ended in a TLS
- * alert and a default handshake completed; anything else is unreachable.
+ * Hybrid if any hybrid-only attempt completed; classical only if none did, at least one was refused with a
+ * TLS alert, and a default handshake completed; anything else is unreachable.
  */
 export function classify(hybridAttempts, defaultAttempts = []) {
   const hybrid = hybridAttempts.find((attempt) => attempt.ok)
   if (hybrid) return { keyExchange: "hybrid", chain: hybrid.chain }
-  const lastHybrid = hybridAttempts.at(-1)
+  const refused = hybridAttempts.some((attempt) => attempt.alert)
   const fallback = defaultAttempts.find((attempt) => attempt.ok)
-  if (lastHybrid?.alert && fallback) return { keyExchange: "classical", chain: fallback.chain }
-  const error = (defaultAttempts.at(-1) ?? lastHybrid)?.error ?? "no attempt"
+  if (refused && fallback) return { keyExchange: "classical", chain: fallback.chain }
+  const error = (defaultAttempts.at(-1) ?? hybridAttempts.at(-1))?.error ?? "no attempt"
   return { keyExchange: "unreachable", error }
 }
 
@@ -154,16 +154,19 @@ export function handshake(host, groups) {
   })
 }
 
-/** Up to three hybrid-only attempts (an alert is a definite answer), then default handshakes if the host refused hybrid. */
+/**
+ * Three hybrid-only attempts unless one completes, so a host whose front ends are mid-rollout counts as
+ * hybrid as soon as any of them accepts it. Default handshakes follow only if hybrid was refused.
+ */
 export async function probeHost(host, connect = handshake) {
   const hybridAttempts = []
   for (let i = 0; i < attemptsPerHost; i++) {
     const attempt = await connect(host, hybridGroup)
     hybridAttempts.push(attempt)
-    if (attempt.ok || attempt.alert) break
+    if (attempt.ok) break
   }
   const defaultAttempts = []
-  if (!hybridAttempts.at(-1).ok && hybridAttempts.at(-1).alert) {
+  if (!hybridAttempts.some((attempt) => attempt.ok) && hybridAttempts.some((attempt) => attempt.alert)) {
     for (let i = 0; i < attemptsPerHost; i++) {
       const attempt = await connect(host)
       defaultAttempts.push(attempt)
