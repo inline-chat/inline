@@ -17,8 +17,18 @@ export const VIA_AGENTS: Readonly<Record<string, string>> = {
   "qwen-code": "Qwen Code",
   pi: "Pi",
   warp: "Warp",
+  "muse-code": "Muse Code",
+  "grok-build": "Grok Build",
+  "hermes-agent": "Hermes Agent",
+  executor: "Executor",
+  goose: "Goose",
+  cline: "Cline",
+  kiro: "Kiro",
+  antigravity: "Antigravity",
+  junie: "Junie",
   chatgpt: "ChatGPT",
   claude: "Claude",
+  grok: "Grok",
   agent: "an AI agent",
 }
 
