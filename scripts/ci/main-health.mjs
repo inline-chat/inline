@@ -16,6 +16,7 @@ export const watchedWorkflows = [
   "Harness compatibility",
   "Hermes stable compatibility",
   "OpenClaw stable compatibility",
+  "TLS Posture",
 ]
 
 const decisive = new Set(["success", "failure", "timed_out", "startup_failure"])

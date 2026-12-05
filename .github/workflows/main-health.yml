@@ -17,6 +17,7 @@ on:
       - Harness compatibility
       - Hermes stable compatibility
       - OpenClaw stable compatibility
+      - TLS Posture
     types: [completed]
     branches: [main]
   schedule:
