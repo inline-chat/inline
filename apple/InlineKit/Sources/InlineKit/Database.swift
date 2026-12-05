@@ -2103,7 +2103,11 @@ public extension AppDatabase {
 
 public extension AppDatabase {
   /// The database for the application
-  static let shared = makeShared()
+  static let shared: AppDatabase = {
+    let database = makeShared()
+    database.schedulePlannerStatisticsRefresh()
+    return database
+  }()
 
   private static var buildFlavor: String {
     #if DEBUG
