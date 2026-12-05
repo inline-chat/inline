@@ -1,0 +1,24 @@
+// First: Solid tracking for our signals (a `get()` in a view subscribes it), before any view module runs.
+import "@inline/reactive/solid"
+import { startDocumentAppearance } from "@inline/ui/theme/stylex"
+import { render } from "@solidjs/web"
+import "./app/global.css"
+import { App } from "./app/App"
+import { boot } from "./app/boot"
+import { createBootMetrics } from "./app/perf"
+
+// First: the appearance on <html> (the pre-paint script set the canvas; this
+// applies the classes and removes its stand-ins), then the boot mark.
+const appearance = startDocumentAppearance()
+const metrics = createBootMetrics({ performance: globalThis.performance })
+metrics.mark("bootStart")
+
+if (import.meta.env.DEV) {
+  void import("virtual:stylex:runtime")
+}
+
+const root = document.getElementById("root")
+if (!root) throw new Error("Missing #root")
+
+const services = await boot({ appearance, metrics })
+render(() => <App services={services} />, root)

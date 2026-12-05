@@ -1,0 +1,103 @@
+// @vitest-environment happy-dom
+/**
+ * Render budgets for `MessageContent`: a fresh copy of the row (a reaction,
+ * an unrelated patch) runs no component and changes no DOM; a changed part
+ * updates that part alone. Media and lines only: text views are covered by
+ * `MessageText`'s own tests.
+ */
+import type { ForwardHeader, MessageRow, PhotoInfo } from "@inline/core-protocol"
+import type { ChatID, UserID } from "@inline/ids"
+import { countRender, createRenderCounter, mount, update, type Mounted, type RenderCounter } from "@inline/reactive/solid/testing"
+import { signal } from "@inline/reactive"
+import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { createContentEnv } from "./env"
+import { MessageContent } from "./MessageContent"
+
+// StyleX is compiled by the app's build, not by Vitest: a stand-in whose classes name the styles applied.
+
+const photo: PhotoInfo = {
+  id: "5" as never,
+  sizes: [{ type: "d", width: 800, height: 600, cdnUrl: "https://cdn.example/d.jpg" }],
+}
+
+const forward: ForwardHeader = { fromUserId: "3" as UserID }
+
+const row = (extra: Partial<MessageRow> = {}): MessageRow => ({
+  kind: "message",
+  id: "7:m1",
+  chatId: "7" as ChatID,
+  messageId: "1" as never,
+  fromId: "9" as UserID,
+  out: false,
+  date: 1,
+  text: "caption",
+  state: "sent",
+  media: { kind: "photo", photo },
+  forward,
+  via: { kind: "app", app: "claude-code", name: "Claude Code" },
+  ...extra,
+})
+
+let counter: RenderCounter
+let mounted: Mounted | undefined
+
+beforeEach(() => {
+  counter = createRenderCounter()
+})
+
+afterEach(() => {
+  mounted?.unmount()
+  mounted = undefined
+  counter.dispose()
+})
+
+describe("MessageContent", () => {
+  const env = createContentEnv({ names: { user: () => ({ name: "Grace" }), forwardTitle: () => "Ada" } })
+
+  function View(props: { source: { get(): MessageRow } }) {
+    countRender("view")
+    return <MessageContent message={props.source.get()} env={env} />
+  }
+
+  it("draws the forward line, the photo and the via line", () => {
+    const source = signal(row())
+    mounted = mount(() => <View source={source} />)
+    const root = mounted.container.querySelector("[data-message-content]")
+    expect(root?.getAttribute("data-message-content")).toBe("7:m1")
+    expect(mounted.container.querySelector("[data-media-kind='photo']")).not.toBeNull()
+    expect(mounted.container.querySelector("img")?.getAttribute("src")).toBe("https://cdn.example/d.jpg")
+    expect(mounted.container.textContent).toContain("Ada")
+    expect(mounted.container.textContent).toContain("Claude Code")
+  })
+
+  it("a fresh copy of the row runs no component and changes nothing", () => {
+    const source = signal(row())
+    mounted = mount(() => <View source={source} />)
+    counter.reset()
+    mounted.mutations()
+    update(() => source.set(row({ reactions: [{ emoji: "👍", count: 1, mine: true }] })))
+    expect(counter.total()).toBe(0)
+    expect(mounted.mutations()).toBe(0)
+  })
+
+  it("a changed part updates that part and keeps the media element", () => {
+    const source = signal(row())
+    mounted = mount(() => <View source={source} />)
+    const image = mounted.container.querySelector("img")
+    counter.reset()
+    mounted.mutations()
+    update(() => source.set(row({ via: { kind: "app", app: "codex", name: "Codex" } })))
+    expect(counter.total()).toBe(0)
+    expect(mounted.container.textContent).toContain("Codex")
+    expect(mounted.container.querySelector("img")).toBe(image)
+    expect(mounted.mutations()).toBeLessThanOrEqual(2)
+  })
+
+  it("draws nothing for a row without content, and appears when content arrives", () => {
+    const source = signal(row({ media: undefined, forward: undefined, via: undefined }))
+    mounted = mount(() => <View source={source} />)
+    expect(mounted.container.querySelector("[data-message-content]")).toBeNull()
+    update(() => source.set(row()))
+    expect(mounted.container.querySelector("[data-message-content]")).not.toBeNull()
+  })
+})

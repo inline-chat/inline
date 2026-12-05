@@ -453,6 +453,7 @@ const OAuthEndpointGroup = HttpApiGroup.make("oauth")
         provider: OptionalString,
         purpose: OptionalString,
         callback_scheme: OptionalString,
+        return_to: OptionalString,
         code_challenge: OptionalString,
         client_type: OptionalString,
         device_id: OptionalString,

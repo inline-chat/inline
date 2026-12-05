@@ -1,0 +1,110 @@
+import * as stylex from "@stylexjs/stylex"
+import { sx } from "./styles"
+import type { JSX } from "@solidjs/web"
+import { createUniqueId, omit, Show } from "solid-js"
+import { color } from "../tokens/color.stylex"
+import { font } from "../tokens/font.stylex"
+import { motion } from "../tokens/motion.stylex"
+import { radius } from "../tokens/radius.stylex"
+import { size } from "../tokens/size.stylex"
+import { space } from "../tokens/space.stylex"
+
+export type TextFieldProps = Omit<JSX.InputHTMLAttributes<HTMLInputElement>, "style" | "class" | "size" | "ref"> & {
+  label: string
+  /** Hide the label visually; it stays the accessible name. */
+  hideLabel?: boolean
+  description?: string
+  error?: string
+  /**
+   * Marks the field invalid without an inline error, for a feature that shows
+   * its error elsewhere (a shared region). Sets `aria-invalid` and the invalid border.
+   */
+  invalid?: boolean
+  /** IDs of elements outside the field that describe it, appended to `aria-describedby`. */
+  describedBy?: string
+  size?: "small" | "regular" | "large"
+  ref?: JSX.Ref<HTMLInputElement>
+  style?: stylex.StyleXStyles
+}
+
+/**
+ * A labelled single-line text input. `dir="auto"` so user-written text
+ * picks its own direction. Use `onInput` for typing and `onChange` for commits.
+ */
+export function TextField(props: TextFieldProps) {
+  const rest = omit(props, "label", "hideLabel", "description", "error", "invalid", "describedBy", "size", "ref", "style")
+  const id = createUniqueId()
+  const descriptionId = `${id}-description`
+  const errorId = `${id}-error`
+  const describedBy = () =>
+    [props.description ? descriptionId : null, props.error ? errorId : null, props.describedBy || null].filter(Boolean).join(" ") ||
+    undefined
+  const isInvalid = () => !!props.error || !!props.invalid
+  return (
+    <div {...stylex.attrs(styles.field, props.style)}>
+      <label for={id} {...stylex.attrs(styles.label, !!props.hideLabel && styles.hidden)}>
+        {props.label}
+      </label>
+      <input
+        id={id}
+        dir="auto"
+        aria-invalid={isInvalid() ? "true" : undefined}
+        aria-describedby={describedBy()}
+        {...rest}
+        ref={props.ref}
+        {...sx(styles.input, sizes[props.size ?? "regular"], isInvalid() && styles.invalid, !!props.disabled && styles.disabled)}
+      />
+      <Show when={props.description}>
+        <span id={descriptionId} {...stylex.attrs(styles.description)}>
+          {props.description}
+        </span>
+      </Show>
+      <Show when={props.error}>
+        <span id={errorId} {...stylex.attrs(styles.error)}>
+          {props.error}
+        </span>
+      </Show>
+    </div>
+  )
+}
+
+const styles = stylex.create({
+  field: { display: "flex", flexDirection: "column", gap: space.xs, minWidth: 0 },
+  label: { fontSize: font.sizeCallout, fontWeight: font.weightMedium, color: color.secondaryLabel },
+  hidden: {
+    position: "absolute",
+    width: "1px",
+    height: "1px",
+    overflow: "hidden",
+    clipPath: "inset(50%)",
+    whiteSpace: "nowrap",
+  },
+  input: {
+    boxSizing: "border-box",
+    width: "100%",
+    minWidth: 0,
+    paddingInline: space.md,
+    fontFamily: font.familySystem,
+    color: color.label,
+    backgroundColor: color.textBackground,
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: color.controlBorder,
+    borderRadius: radius.control,
+    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
+    outlineOffset: "0px",
+    transitionProperty: "border-color",
+    transitionDuration: motion.durationFast,
+    "::placeholder": { color: color.placeholderText },
+  },
+  invalid: { borderColor: color.red },
+  disabled: { opacity: 0.5 },
+  description: { fontSize: font.sizeCallout, color: color.secondaryLabel },
+  error: { fontSize: font.sizeCallout, color: color.red },
+})
+
+const sizes = stylex.create({
+  small: { height: size.controlSmall, fontSize: font.sizeCallout },
+  regular: { height: size.control, fontSize: font.sizeBody },
+  large: { height: size.controlLarge, fontSize: font.sizeTitle3 },
+})

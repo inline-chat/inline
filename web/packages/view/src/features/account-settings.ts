@@ -1,0 +1,103 @@
+/**
+ * The account's own settings (the `userSettings` query: one row the core
+ * fetches once per session and keeps live), and the account-wide
+ * notification mode the Mac sets in its notification popover:
+ *
+ * - All: every message.
+ * - Any message to you (`mentions`): mentions, direct messages and replies.
+ * - Only mentions (`onlyMentions`): mentions and nudges; the Mac also sets
+ *   `disableDmNotifications` for it, and clears it for the others.
+ * - None.
+ *
+ * Framework-free.
+ */
+
+import type { AccountNotificationMode, RowKey, SettingsRow } from "@inline/core-protocol"
+import { computed, type ReadSignal, type StoreClient } from "@inline/reactive"
+import { actionHandle, type ActionHandle, type IntentTracker } from "./intent-outcome"
+
+export type AccountSettingsSession = {
+  readonly client: Pick<StoreClient, "subscribe" | "intent" | "store">
+  readonly intents?: IntentTracker
+}
+
+/** The Mac's choices, in its order, with its words. */
+export const ACCOUNT_NOTIFICATION_CHOICES: readonly {
+  readonly mode: AccountNotificationMode
+  readonly title: string
+  readonly description: string
+}[] = [
+  { mode: "all", title: "All", description: "Receive notifications for every message" },
+  { mode: "mentions", title: "Any message to you", description: "Mentions, direct messages, and replies to you" },
+  { mode: "onlyMentions", title: "Only mentions", description: "Mentions and nudges still notify you" },
+  { mode: "none", title: "None", description: "Zero notifications" },
+]
+
+export class AccountSettings {
+  readonly #session: AccountSettingsSession
+  readonly #unsubscribe: () => void
+  /** The settings row once the device has it. */
+  readonly row: ReadSignal<SettingsRow | undefined>
+  /** The account-wide notification mode; `all` until the row is here (the Mac default). `importantOnly` reads as `mentions`. */
+  readonly notificationMode: ReadSignal<AccountNotificationMode>
+
+  constructor(session: AccountSettingsSession) {
+    this.#session = session
+    const handle = session.client.subscribe({ kind: "userSettings" })
+    this.#unsubscribe = () => handle.unsubscribe()
+    const store = session.client.store
+    this.row = computed(() => {
+      const key = handle.list.get()[0] as RowKey | undefined
+      const row = key ? store.rowByKey(key).get() : undefined
+      return (row as SettingsRow | undefined)?.kind === "settings" ? (row as SettingsRow) : undefined
+    })
+    this.notificationMode = computed(() => {
+      const mode = this.row.get()?.notifications?.mode ?? "all"
+      return mode === "importantOnly" ? "mentions" : mode
+    })
+  }
+
+  /** Whether other people find this account by username in global search (Mac Privacy > Discovery). Default on. */
+  get appearInGlobalSearch(): ReadSignal<boolean> {
+    return (this.#discoverable ??= computed(() => this.row.get()?.privacy?.appearInGlobalSearch ?? true))
+  }
+
+  #discoverable: ReadSignal<boolean> | undefined
+
+  /** Whether voice messages the account sends are transcribed (Mac Privacy > Voice Messages). Default on. */
+  get transcribeVoiceMessages(): ReadSignal<boolean> {
+    return (this.#transcribes ??= computed(() => this.row.get()?.privacy?.transcribeVoiceMessages ?? true))
+  }
+
+  #transcribes: ReadSignal<boolean> | undefined
+
+  setAppearInGlobalSearch(on: boolean): ActionHandle {
+    return this.#privacy({ appearInGlobalSearch: on })
+  }
+
+  setTranscribeVoiceMessages(on: boolean): ActionHandle {
+    return this.#privacy({ transcribeVoiceMessages: on })
+  }
+
+  #privacy(patch: { appearInGlobalSearch?: boolean; transcribeVoiceMessages?: boolean }): ActionHandle {
+    const { client, intents } = this.#session
+    return actionHandle(client.intent({ kind: "updateUserSettings", patch: { privacy: patch } }), "change your privacy", {
+      store: client.store,
+      ...(intents ? { tracker: intents } : {}),
+    })
+  }
+
+  /** Change the account-wide mode. The core keeps it through restarts and retries until the server has it. */
+  setNotificationMode(mode: AccountNotificationMode): ActionHandle {
+    const { client, intents } = this.#session
+    return actionHandle(
+      client.intent({ kind: "updateUserSettings", patch: { notifications: { mode, disableDmNotifications: mode === "onlyMentions" } } }),
+      "change your notifications",
+      { store: client.store, ...(intents ? { tracker: intents } : {}) },
+    )
+  }
+
+  dispose(): void {
+    this.#unsubscribe()
+  }
+}

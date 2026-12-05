@@ -1,0 +1,77 @@
+/**
+ * `/` in the composer lists the bot commands of the chat's bots, as the Mac
+ * composer does (`GET_PEER_BOT_COMMANDS`). Read once per chat when the first
+ * `/` is typed; accepting a row inserts `/command ` (with `@bot` when two
+ * bots in the chat have the same command).
+ */
+
+import type { BotCommandInfo } from "@inline/core-protocol"
+import type { ChatID } from "@inline/ids"
+import { signal } from "@inline/reactive"
+import { actionHandle, type AccountSession } from "@inline/view/features"
+import type { Trigger } from "@inline/composer"
+import type { ComposerSuggestion } from "../composer/autocomplete"
+
+const none: readonly ComposerSuggestion[] = []
+const LIMIT = 20
+
+export class ChatCommands {
+  readonly #session: AccountSession
+  readonly #chatId: ChatID
+  readonly #commands = signal<readonly BotCommandInfo[] | undefined>(undefined)
+  #loading = false
+  #disposed = false
+
+  constructor(session: AccountSession, chatId: ChatID) {
+    this.#session = session
+    this.#chatId = chatId
+  }
+
+  /** The composer's `suggest` for `/`. Called inside a computed: reads signals, starts loading after it. */
+  readonly suggest = (trigger: Trigger): readonly ComposerSuggestion[] => {
+    if (trigger.kind !== "command") return none
+    const commands = this.#commands.get()
+    if (commands === undefined) {
+      queueMicrotask(() => void this.#load())
+      return none
+    }
+    const query = trigger.query.toLowerCase()
+    const counts = new Map<string, number>()
+    for (const command of commands) counts.set(command.command, (counts.get(command.command) ?? 0) + 1)
+    return commands
+      .filter((command) => command.command.toLowerCase().startsWith(query))
+      .slice(0, LIMIT)
+      .map((command) => {
+        const shared = (counts.get(command.command) ?? 0) > 1 && command.botUsername
+        const text = `/${command.command}${shared ? `@${command.botUsername}` : ""} `
+        return {
+          id: `${command.botUserId}:${command.command}`,
+          title: `/${command.command}${command.argsHint ? ` ${command.argsHint}` : ""}`,
+          subtitle: command.description || command.botName,
+          avatar: { name: command.botName, seed: command.botUserId },
+          item: { kind: "command" as const, text },
+        }
+      })
+  }
+
+  async #load(): Promise<void> {
+    if (this.#loading || this.#disposed || this.#commands.peek() !== undefined) return
+    this.#loading = true
+    try {
+      const { client, intents } = this.#session
+      const outcome = await actionHandle(client.intent({ kind: "botCommands", chatId: this.#chatId }), "load the bot commands", {
+        store: client.store,
+        tracker: intents,
+      }).outcome
+      if (this.#disposed) return
+      // A chat without bots, or offline: an empty list (offline tries again on the next `/`).
+      if (outcome.status === "confirmed") this.#commands.set(outcome.commands ?? [])
+    } finally {
+      this.#loading = false
+    }
+  }
+
+  dispose(): void {
+    this.#disposed = true
+  }
+}

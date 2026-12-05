@@ -8,6 +8,14 @@
     {
       "name": "inline-tests",
       "specifier": "./server/scripts/lint/oxlint-plugin-inline-tests.js"
+    },
+    {
+      "name": "solid",
+      "specifier": "./web/node_modules/eslint-plugin-solid/dist/index.mjs"
+    },
+    {
+      "name": "inline-solid",
+      "specifier": "./web/tooling/lint/oxlint-plugin-inline-solid.js"
     }
   ],
   "categories": {
@@ -23,7 +31,7 @@
     {
       "files": [
         "web/src/**/*.{ts,tsx}",
-        "landing/packages/client/src/**/*.{ts,tsx}"
+        "web/packages/client/src/**/*.{ts,tsx}"
       ],
       "excludeFiles": [
         "web/src/testing/**",
@@ -31,6 +39,102 @@
       ],
       "rules": {
         "no-console": "error"
+      }
+    },
+    {
+      "files": [
+        "web/**/*.tsx"
+      ],
+      "excludeFiles": [
+        "web/packages/reactive/src/solid/**",
+        "**/*.{test,spec}.tsx"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "react",
+                "message": "Views are Solid 2. See web/docs/views.md."
+              },
+              {
+                "name": "react-dom",
+                "message": "Views are Solid 2. See web/docs/views.md."
+              }
+            ],
+            "patterns": [
+              {
+                "group": [
+                  "@solidjs/router",
+                  "@tanstack/solid-*",
+                  "solid-query",
+                  "solid-zustand",
+                  "@solid-primitives/storage"
+                ],
+                "message": "No framework-bound router, data or state libraries. See web/docs/views.md."
+              }
+            ]
+          }
+        ],
+        "solid/no-destructure": "error",
+        "solid/components-return-once": "error",
+        "solid/no-react-specific-props": "error",
+        "solid/no-react-deps": "error",
+        "solid/jsx-no-duplicate-props": "error",
+        "solid/no-unknown-namespaces": "error",
+        "solid/style-prop": "error",
+        "solid/no-innerhtml": "error",
+        "solid/event-handlers": "error",
+        "solid/prefer-for": "error",
+        "inline-solid/solid-api": "error",
+        "inline-solid/stylex-attrs-calls": "error"
+      }
+    },
+    {
+      "files": [
+        "web/**/*.ts"
+      ],
+      "excludeFiles": [
+        "web/packages/reactive/src/solid/**",
+        "web/*.config.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "react",
+                "message": "Plain .ts files are framework-free. Only view files (.tsx) and the reactive bindings import a view framework. See web/docs/architecture.md."
+              },
+              {
+                "name": "react-dom",
+                "message": "Plain .ts files are framework-free. Only view files (.tsx) and the reactive bindings import a view framework. See web/docs/architecture.md."
+              },
+              {
+                "name": "react-dom/client",
+                "message": "Plain .ts files are framework-free. Only view files (.tsx) and the reactive bindings import a view framework. See web/docs/architecture.md."
+              },
+              {
+                "name": "react/jsx-runtime",
+                "message": "Plain .ts files are framework-free. Only view files (.tsx) and the reactive bindings import a view framework. See web/docs/architecture.md."
+              },
+              {
+                "name": "solid-js",
+                "message": "Plain .ts files are framework-free. Only view files (.tsx) and the reactive bindings import a view framework. See web/docs/architecture.md."
+              },
+              {
+                "name": "@solidjs/web",
+                "message": "Plain .ts files are framework-free. Only view files (.tsx) and the reactive bindings import a view framework. See web/docs/architecture.md."
+              },
+              {
+                "name": "@solidjs/signals",
+                "message": "Plain .ts files are framework-free. Only view files (.tsx) and the reactive bindings import a view framework. See web/docs/architecture.md."
+              }
+            ]
+          }
+        ]
       }
     },
     {

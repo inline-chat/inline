@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url"
 
 export const validationJobs = {
   apple: ["contracts", "swift-main", "swift-utilities", "macos-app", "ios-app"],
-  integrations: ["landing", "codex-plugin", "mcp", "openclaw", "openclaw-source", "hermes", "chat-sdk", "shared-packages", "rust-workspace", "workflow-and-release-contracts", "candidate-packages", "packed-consumers", "openclaw-admission", "hermes-admission", "local-integration"],
+  integrations: ["landing", "codex-plugin", "mcp", "openclaw", "openclaw-source", "hermes", "chat-sdk", "shared-packages", "rust-workspace", "workflow-and-release-contracts", "candidate-packages", "packed-consumers", "openclaw-admission", "hermes-admission", "local-integration", "web"],
   server: ["container", "container-arm", "test"],
 }
 

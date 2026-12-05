@@ -1,0 +1,504 @@
+/**
+ * One recycled row (a slot). It is created once per slot and swaps which
+ * chat it shows (`controller.slot(i)`), so scrolling reuses the DOM: text
+ * and attributes change, nothing mounts. The component runs once; each DOM
+ * binding reads the slot's signals (its view, its item, whether it is the
+ * context menu's target, its compose activity) directly, so a change to one
+ * chat updates that row's text and attributes and runs no component, and a
+ * reorder touches no row binding: the controller positions rows from
+ * outside. While the list scrolls fast, a row entering is drawn lite (avatar
+ * color and title) and filled in when scrolling settles.
+ *
+ * The row element itself never changes for a slot (empty, loading, lite and
+ * full are attributes and children of the same element), so the controller's
+ * part keeps it and focus stays on it.
+ *
+ * Layout from the Mac row (`SidebarNativeRowView`, `Theme`): painted box
+ * inset 8 px, radius 10, content inset 11 px, icon then 8 px, title 13 px,
+ * preview 11 px, unread dot 5 px centered in the leading inset.
+ */
+
+import { attach } from "@inline/reactive/solid"
+import { countRender } from "@inline/reactive/solid/testing"
+import { color } from "@inline/ui/tokens/color.stylex"
+import { font } from "@inline/ui/tokens/font.stylex"
+import { motion } from "@inline/ui/tokens/motion.stylex"
+import { radius } from "@inline/ui/tokens/radius.stylex"
+import type { AvatarInput, SidebarItem, SidebarPreview } from "@inline/view/features"
+import * as stylex from "@stylexjs/stylex"
+import { sx } from "@inline/ui/solid"
+import { Match, Show, Switch } from "solid-js"
+import type { SidebarActivityStatus } from "./activity"
+import { avatarFace } from "./avatar"
+import { PinIcon } from "./icons"
+import { badgeText, DRAFT_LABEL, rowLabel } from "./labels"
+import type { SidebarController } from "./sidebar-controller"
+
+/** Mac `UnreadBadgeStyle`: a trailing count, or a leading dot. */
+export type UnreadStyle = "count" | "dot"
+
+export type SidebarRowProps = {
+  controller: SidebarController
+  slot: number
+  unreadStyle: UnreadStyle
+}
+
+export function SidebarRow(props: SidebarRowProps) {
+  countRender("sidebar:row")
+  // Per-slot and per-key signals, cached by the controller and the model: reading them is a map lookup.
+  const view = () => props.controller.slot(props.slot).get()
+  const item = () => props.controller.itemOf(view().key).get()
+  const activity = () => props.controller.activityOf(view().key).get()
+  const contextTarget = () => props.controller.contextTargetOf(view().key).get()
+  const compact = () => !props.controller.metrics.showsPreview
+  const dot = () => props.unreadStyle === "dot"
+  /** The item while the row is drawn lite; undefined otherwise. */
+  const lite = () => (view().lite ? item() : undefined)
+  /** The item while the row is drawn in full; undefined while empty, loading or lite. */
+  const full = () => (view().lite ? undefined : item())
+  const label = () => {
+    if (view().key === undefined) return undefined
+    const current = item()
+    if (!current) return "Chat"
+    return view().lite ? current.title : rowLabel(current, activity()?.text)
+  }
+  const selected = () => {
+    const current = item()
+    return current === undefined ? undefined : current.selected ? "true" : "false"
+  }
+  return (
+    <div
+      ref={attach(props.controller.slotPart(props.slot))}
+      hidden={view().key === undefined}
+      aria-label={label()}
+      aria-selected={selected()}
+      {...sx(
+        styles.row,
+        compact() ? styles.rowCompact : styles.rowStandard,
+        view().key === undefined && styles.empty,
+        !!item()?.selected && styles.selected,
+        full() !== undefined && contextTarget() && styles.contextTarget,
+      )}
+    >
+      <Switch>
+        <Match when={lite()}>
+          {(current) => (
+            <>
+              <span
+                aria-hidden="true"
+                {...sx(
+                  styles.avatar,
+                  compact() ? styles.avatarCompact : styles.avatarStandard,
+                  faceColors(current().title, current().avatar.seed),
+                )}
+              />
+              <div aria-hidden="true" {...stylex.attrs(styles.text)}>
+                <span dir="auto" {...stylex.attrs(styles.title)}>
+                  {current().title}
+                </span>
+              </div>
+            </>
+          )}
+        </Match>
+        <Match when={full()}>
+          {(current) => (
+            <>
+              <Show when={dot() && current().hasUnread}>
+                <span
+                  aria-hidden="true"
+                  {...sx(styles.leadingDot, current().prominent ? styles.prominentFill : styles.mutedFill)}
+                />
+              </Show>
+              <SidebarAvatar avatar={current().avatar} title={current().title} compact={compact()} />
+              <div aria-hidden="true" {...stylex.attrs(styles.text)}>
+                <div {...stylex.attrs(styles.line)}>
+                  <span dir="auto" {...stylex.attrs(styles.title)}>
+                    {current().title}
+                  </span>
+                  <Show
+                    when={compact()}
+                    fallback={
+                      <Show when={!current().hasUnread && current().pinned}>
+                        <PinIcon style={styles.pin} />
+                      </Show>
+                    }
+                  >
+                    <Show when={activity()}>{(status) => <ActivityIndicator kind={status().kind} />}</Show>
+                    <Trailing item={current()} showCount={!dot()} />
+                  </Show>
+                </div>
+                <Show when={!compact()}>
+                  <div {...stylex.attrs(styles.line, styles.previewLine)}>
+                    <Show when={activity()} fallback={<Preview preview={current().preview} />}>
+                      {(status) => <ActivityPreview status={status()} />}
+                    </Show>
+                    <Show when={current().hasUnread}>
+                      <Trailing item={current()} showCount={!dot()} />
+                    </Show>
+                  </div>
+                </Show>
+              </div>
+            </>
+          )}
+        </Match>
+      </Switch>
+    </div>
+  )
+}
+
+/** The trailing accessory: the unread count (or a dot for a mark), else a pin. */
+function Trailing(props: { item: SidebarItem; showCount: boolean }) {
+  const tone = () => (props.item.prominent ? styles.prominentFill : styles.mutedFill)
+  return (
+    <Switch>
+      <Match when={props.item.hasUnread && props.showCount && props.item.unreadCount > 0}>
+        <span {...sx(styles.badge, tone())}>{badgeText(props.item.unreadCount)}</span>
+      </Match>
+      <Match when={props.item.hasUnread && props.showCount}>
+        <span {...sx(styles.markDot, tone())} />
+      </Match>
+      <Match when={!props.item.hasUnread && props.item.pinned}>
+        <PinIcon style={styles.pin} />
+      </Match>
+    </Switch>
+  )
+}
+
+function Preview(props: { preview: SidebarPreview }) {
+  return (
+    <Switch fallback={<span {...stylex.attrs(styles.preview)} />}>
+      <Match when={props.preview.kind === "draft" ? props.preview : undefined}>
+        {(draft) => (
+          <span {...stylex.attrs(styles.preview)}>
+            <span {...stylex.attrs(styles.draftLabel)}>{DRAFT_LABEL}</span>{" "}
+            <bdi>{draft().text}</bdi>
+          </span>
+        )}
+      </Match>
+      <Match when={props.preview.kind === "message" ? props.preview : undefined}>
+        {/* Threads name the sender first, as the Mac sidebar does ("Wendy: text"). */}
+        {(message) => (
+          <span dir="auto" {...stylex.attrs(styles.preview)}>
+            <Show when={message().sender} fallback={message().text}>
+              {(sender) => (
+                <>
+                  <bdi>{sender()}</bdi>
+                  {": "}
+                  <bdi>{message().text}</bdi>
+                </>
+              )}
+            </Show>
+          </span>
+        )}
+      </Match>
+    </Switch>
+  )
+}
+
+/**
+ * The preview line while someone composes (Mac `SidebarNativeComposeActivityView`
+ * in text mode): the indicator, 5 px, then the activity in the accent color.
+ */
+function ActivityPreview(props: { status: SidebarActivityStatus }) {
+  return (
+    <span {...stylex.attrs(styles.activityLine)}>
+      <ActivityIndicator kind={props.status.kind} />
+      <span {...stylex.attrs(styles.preview, styles.activityText)}>{props.status.text}</span>
+    </span>
+  )
+}
+
+/**
+ * The Mac's 16 by 12 activity indicator: three dots that bob for typing and
+ * sending, three bars that pulse for recording, a turning ring for agent
+ * work. Still under reduced motion.
+ */
+function ActivityIndicator(props: { kind: SidebarActivityStatus["kind"] }) {
+  const bars = () => props.kind === "recording"
+  return (
+    <span aria-hidden="true" {...stylex.attrs(styles.indicator)}>
+      <Show
+        when={props.kind !== "working"}
+        fallback={<span {...stylex.attrs(styles.ring)} />}
+      >
+        <span {...sx(bars() ? styles.bar : styles.dot, bars() ? styles.bar1 : styles.dot1)} />
+        <span {...sx(bars() ? styles.bar : styles.dot, bars() ? styles.bar2 : styles.dot2)} />
+        <span {...sx(bars() ? styles.bar : styles.dot, bars() ? styles.bar3 : styles.dot3)} />
+      </Show>
+    </span>
+  )
+}
+
+/**
+ * A user's photo or initials on their color, or a thread's emoji (bare in
+ * compact rows, as on the Mac) or initials. The box has its size before any
+ * image loads.
+ */
+export function SidebarAvatar(props: { avatar: AvatarInput; title: string; compact: boolean }) {
+  const sizeStyle = () => (props.compact ? styles.avatarCompact : styles.avatarStandard)
+  const photoUrl = () => (props.avatar.kind === "user" ? props.avatar.photoUrl : undefined)
+  const emoji = () => (props.avatar.kind === "chat" ? props.avatar.emoji : undefined)
+  const face = () => avatarFace(props.title, props.avatar.seed)
+  return (
+    <Switch
+      fallback={
+        <span
+          aria-hidden="true"
+          {...sx(styles.avatar, sizeStyle(), styles.initials, faceColors(props.title, props.avatar.seed))}
+        >
+          {face().initials}
+        </span>
+      }
+    >
+      <Match when={photoUrl()}>
+        {(url) => (
+          <span aria-hidden="true" {...sx(styles.avatar, sizeStyle(), styles.avatarPhoto)}>
+            <img src={url()} alt="" draggable="false" loading="lazy" decoding="async" {...stylex.attrs(styles.avatarImage)} />
+          </span>
+        )}
+      </Match>
+      <Match when={emoji()}>
+        {(glyph) => (
+          <span
+            aria-hidden="true"
+            {...sx(styles.avatar, sizeStyle(), props.compact ? styles.emojiBare : styles.emojiBackground)}
+          >
+            {glyph()}
+          </span>
+        )}
+      </Match>
+    </Switch>
+  )
+}
+
+/** The avatar's gradient for a name and seed (cached per name in `avatar.ts`). */
+const faceColors = (name: string, seed: string) => {
+  const { colors } = avatarFace(name, seed)
+  return dynamic.colors(colors.gradientTop, colors.background, colors.border)
+}
+
+const bob = stylex.keyframes({
+  from: { transform: "translateY(0)" },
+  to: { transform: "translateY(-2px)" },
+})
+const pulse = stylex.keyframes({
+  from: { transform: "scaleY(0.45)" },
+  to: { transform: "scaleY(1)" },
+})
+const spin = stylex.keyframes({
+  from: { transform: "rotate(0deg)" },
+  to: { transform: "rotate(360deg)" },
+})
+
+const styles = stylex.create({
+  activityLine: {
+    display: "flex",
+    alignItems: "center",
+    gap: "5px",
+    flexGrow: 1,
+    flexShrink: 1,
+    minInlineSize: 0,
+  },
+  activityText: { color: color.accent },
+  indicator: {
+    flexShrink: 0,
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "2px",
+    inlineSize: "16px",
+    blockSize: "12px",
+    color: color.accent,
+    forcedColorAdjust: "auto",
+  },
+  dot: {
+    inlineSize: "3px",
+    blockSize: "3px",
+    borderRadius: radius.pill,
+    backgroundColor: "currentColor",
+    animationName: { default: bob, "@media (prefers-reduced-motion: reduce)": "none" },
+    animationDuration: "0.37s",
+    animationTimingFunction: "ease-in-out",
+    animationDirection: "alternate",
+    animationIterationCount: "infinite",
+  },
+  dot1: { animationDelay: "0s" },
+  dot2: { animationDelay: "0.1s" },
+  dot3: { animationDelay: "0.2s" },
+  bar: {
+    inlineSize: "2.2px",
+    borderRadius: radius.pill,
+    backgroundColor: "currentColor",
+    animationName: { default: pulse, "@media (prefers-reduced-motion: reduce)": "none" },
+    animationDuration: "0.37s",
+    animationTimingFunction: "ease-in-out",
+    animationDirection: "alternate",
+    animationIterationCount: "infinite",
+  },
+  bar1: { blockSize: "5px", animationDelay: "0s" },
+  bar2: { blockSize: "8px", animationDelay: "0.25s" },
+  bar3: { blockSize: "11px", animationDelay: "0.5s" },
+  ring: {
+    inlineSize: "8.75px",
+    blockSize: "8.75px",
+    marginInline: "auto",
+    boxSizing: "border-box",
+    borderWidth: "1.25px",
+    borderStyle: "solid",
+    borderColor: "currentColor",
+    borderBlockStartColor: "transparent",
+    borderRadius: radius.pill,
+    animationName: { default: spin, "@media (prefers-reduced-motion: reduce)": "none" },
+    animationDuration: "0.8s",
+    animationTimingFunction: "linear",
+    animationIterationCount: "infinite",
+  },
+  row: {
+    position: "absolute",
+    top: "0.5px",
+    insetInlineStart: "8px",
+    insetInlineEnd: "8px",
+    boxSizing: "border-box",
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    paddingInlineStart: "11px",
+    paddingInlineEnd: "6px",
+    borderRadius: radius.sidebarItem,
+    color: color.label,
+    cursor: "default",
+    userSelect: "none",
+    WebkitUserSelect: "none",
+    backgroundColor: {
+      default: "transparent",
+      ":hover": color.controlHover,
+    },
+    outline: {
+      default: "none",
+      ":focus-visible": `2px solid ${color.focusRing}`,
+    },
+    outlineOffset: "-2px",
+    transitionProperty: "background-color",
+    transitionDuration: motion.durationFast,
+    // Rows move with `transform`; keep them on their own layer while scrolling.
+    willChange: "transform",
+    contain: "layout paint style",
+  },
+  rowStandard: { height: "39px" },
+  rowCompact: { height: "29px" },
+  empty: { display: "none" },
+  selected: {
+    backgroundColor: {
+      default: color.controlPressed,
+      "@media (prefers-contrast: more)": color.unemphasizedSelectedContentBackground,
+    },
+    outline: {
+      default: "none",
+      ":focus-visible": `2px solid ${color.focusRing}`,
+      "@media (forced-colors: active)": "2px solid Highlight",
+    },
+  },
+  contextTarget: {
+    boxShadow: `inset 0 0 0 2px ${color.accent}`,
+  },
+  leadingDot: {
+    position: "absolute",
+    insetInlineStart: "3px",
+    top: "50%",
+    width: "5px",
+    height: "5px",
+    marginTop: "-2.5px",
+    borderRadius: radius.pill,
+  },
+  prominentFill: { backgroundColor: color.prominent, color: color.onAccent },
+  mutedFill: { backgroundColor: color.gray, color: color.onAccent },
+  text: {
+    display: "flex",
+    flexDirection: "column",
+    justifyContent: "center",
+    gap: "1px",
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  line: {
+    display: "flex",
+    alignItems: "center",
+    gap: "6px",
+    minWidth: 0,
+  },
+  previewLine: { gap: "5px" },
+  title: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: font.sizeBody,
+    lineHeight: "16px",
+  },
+  preview: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: font.sizeSubheadline,
+    lineHeight: "14px",
+    color: color.secondaryLabel,
+  },
+  draftLabel: { color: color.destructive },
+  badge: {
+    flexShrink: 0,
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    minWidth: "16px",
+    height: "16px",
+    paddingInline: "5px",
+    boxSizing: "border-box",
+    borderRadius: radius.pill,
+    fontSize: "10.5px",
+    fontWeight: font.weightSemibold,
+    fontVariantNumeric: "tabular-nums",
+    lineHeight: 1,
+    forcedColorAdjust: "none",
+  },
+  markDot: {
+    flexShrink: 0,
+    width: "8px",
+    height: "8px",
+    borderRadius: radius.pill,
+    forcedColorAdjust: "none",
+  },
+  pin: { flexShrink: 0, color: color.tertiaryLabel },
+  avatar: {
+    flexShrink: 0,
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "hidden",
+    borderRadius: radius.pill,
+    lineHeight: 1,
+  },
+  avatarStandard: { width: "30px", height: "30px", fontSize: "12px" },
+  avatarCompact: { width: "22px", height: "22px", fontSize: "9px" },
+  avatarPhoto: { backgroundColor: color.controlTrack },
+  avatarImage: { width: "100%", height: "100%", objectFit: "cover" },
+  emojiBackground: { backgroundColor: color.quaternaryLabel, fontSize: "16px" },
+  emojiBare: { fontSize: "16px" },
+  initials: {
+    color: "#ffffff",
+    fontWeight: font.weightSemibold,
+    letterSpacing: "0.02em",
+    forcedColorAdjust: "none",
+  },
+})
+
+const dynamic = stylex.create({
+  colors: (top: string, bottom: string, border: string) => ({
+    backgroundImage: `linear-gradient(to bottom, ${top}, ${bottom})`,
+    boxShadow: `inset 0 0 0 0.5px ${border}`,
+  }),
+})
