@@ -110,6 +110,7 @@ enum Retry {
 impl DotsClient {
     /// Builds a client.
     pub fn new(config: DotsConfig, tokens: Arc<dyn TokenSource>) -> DotsResult<Self> {
+        crate::ensure_crypto_provider();
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30))

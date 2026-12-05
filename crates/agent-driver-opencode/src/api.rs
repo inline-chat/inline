@@ -131,6 +131,7 @@ impl Query {
 
 impl Api {
     pub fn new(endpoint: Endpoint) -> Result<Self, ApiError> {
+        crate::ensure_crypto_provider();
         let http = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .build()

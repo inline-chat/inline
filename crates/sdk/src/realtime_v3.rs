@@ -468,6 +468,7 @@ impl InlineProtocolV3Connection {
             return Err(InlineProtocolV3Error::InvalidKey);
         }
         let url = options.url.clone();
+        crate::tls::ensure_crypto_provider();
         let (mut socket, _) = tokio::time::timeout(
             options.request_timeout,
             tokio_tungstenite::connect_async(&url),

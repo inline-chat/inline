@@ -1002,6 +1002,7 @@ mod tests {
 
     #[test]
     fn api_http_errors_reuse_network_error_mapping() {
+        inline_sdk::tls::ensure_crypto_provider();
         let http_error = reqwest::Client::new().get("http://").build().unwrap_err();
         let err = ApiError::Http(http_error);
         let payload = json_cli_error_from_error(&err);
@@ -1293,6 +1294,7 @@ mod tests {
 
     #[test]
     fn direct_reqwest_errors_map_to_agent_json_fields() {
+        inline_sdk::tls::ensure_crypto_provider();
         let err = reqwest::Client::new().get("http://").build().unwrap_err();
         let payload = json_cli_error_from_error(&err);
 

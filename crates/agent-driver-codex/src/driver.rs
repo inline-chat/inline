@@ -153,6 +153,12 @@ fn native_audio_inputs_supported(server_user_agent: &str) -> bool {
     })
 }
 
+/// Installs the workspace's rustls provider (aws-lc-rs, hybrid X25519MLKEM768
+/// preferred) before a client is built; the first install in a process wins.
+fn ensure_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 async fn resolve_codex_image(attachment: &InputAttachment) -> DriverResult<String> {
     if attachment.uri.starts_with("data:image/") {
         if attachment.uri.len() > MAX_CODEX_IMAGE_BYTES.saturating_mul(2) {
@@ -171,6 +177,7 @@ async fn resolve_codex_image(attachment: &InputAttachment) -> DriverResult<Strin
         ));
     }
 
+    ensure_crypto_provider();
     let client = reqwest::Client::builder()
         .timeout(CODEX_IMAGE_FETCH_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())

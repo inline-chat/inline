@@ -197,6 +197,7 @@ pub async fn session(
     signals: &mpsc::Sender<Signal>,
 ) -> DotsResult<()> {
     policy.check(url)?;
+    crate::ensure_crypto_provider();
     let (mut socket, _) = tokio::time::timeout(
         Duration::from_secs(30),
         tokio_tungstenite::connect_async(url.as_str()),

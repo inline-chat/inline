@@ -3083,6 +3083,9 @@ struct TasksCreateNotionArgs {
 }
 
 fn main() {
+    // Every TLS client in the process (API, realtime, updates, Sentry) uses this
+    // provider: aws-lc-rs with the hybrid X25519MLKEM768 key exchange preferred.
+    inline_sdk::tls::ensure_crypto_provider();
     install_broken_pipe_handler();
     let argv: Vec<OsString> = env::args_os().collect();
     // A local landing page for people opening the CLI. Keep redirected calls,

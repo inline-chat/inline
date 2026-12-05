@@ -265,6 +265,7 @@ mod tests {
     }
 
     async fn test_download(target: &UpdateTarget, path: &Path) -> Result<(), UpdateError> {
+        inline_sdk::tls::ensure_crypto_provider();
         download_with_client(
             &reqwest::Client::builder().no_proxy().build().unwrap(),
             target,
