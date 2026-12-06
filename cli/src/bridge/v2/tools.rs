@@ -2212,6 +2212,7 @@ mod tests {
             users: Vec::new(),
             has_more: false,
             next_cursor: None,
+            complete: false,
         };
         let names = HashMap::from([(41, "Dena's Codex".to_owned()), (7, "Mo".to_owned())]);
         let value = project_history(&page, &names, Keep::Newest);
@@ -2232,6 +2233,7 @@ mod tests {
             users: Vec::new(),
             has_more: false,
             next_cursor: None,
+            complete: false,
         };
         let names = HashMap::new();
         let newest = project_history(&page, &names, Keep::Newest);
