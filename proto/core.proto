@@ -2745,6 +2745,8 @@ enum Method {
   GET_BILLING = 174;
   CREATE_BILLING_CHECKOUT = 175;
   CREATE_BILLING_PORTAL = 176;
+  GET_LOGIN_REQUEST = 177;
+  ACCEPT_LOGIN_REQUEST = 178;
 }
 
 message RpcCall {
@@ -2926,6 +2928,8 @@ message RpcCall {
     GetBillingInput getBilling = 175;
     CreateBillingCheckoutInput createBillingCheckout = 176;
     CreateBillingPortalInput createBillingPortal = 177;
+    GetLoginRequestInput getLoginRequest = 178;
+    AcceptLoginRequestInput acceptLoginRequest = 179;
   }
 }
 
@@ -3109,6 +3113,8 @@ message RpcResult {
     GetBillingResult getBilling = 175;
     CreateBillingCheckoutResult createBillingCheckout = 176;
     CreateBillingPortalResult createBillingPortal = 177;
+    GetLoginRequestResult getLoginRequest = 178;
+    AcceptLoginRequestResult acceptLoginRequest = 179;
   }
 }
 
@@ -3935,6 +3941,45 @@ message CreateCliSessionResult {
   int64 session_id = 2;
   int64 user_id = 3;
 }
+
+// Signing in a new device from an app that is already signed in, as with
+// Telegram's QR login. The new device starts a sign-in with AuthBeginBrowser
+// and shows its browser_url as a QR code. An iOS or macOS app scans it, shows
+// who is asking with GetLoginRequest, and signs the device in with
+// AcceptLoginRequest. Nothing is needed to decline: the request expires.
+
+// The link is the browser_url the new device shows. It only identifies the
+// request; the session goes to the device that started it.
+message GetLoginRequestInput {
+  oneof ref {
+    string link = 1;
+  }
+}
+
+message GetLoginRequestResult { LoginRequest request = 1; }
+
+// A pending sign-in, as the person approving it sees it.
+message LoginRequest {
+  // What the session will be: macos, ios, cli, ...
+  string client_type = 1;
+  optional string device_name = 2;
+  optional string client_version = 3;
+  optional string os_version = 4;
+  // Unix seconds when the device started the sign-in.
+  int64 started_at = 5;
+  // True when the device and the approver are on the same network.
+  bool same_network = 6;
+}
+
+message AcceptLoginRequestInput {
+  oneof ref {
+    string link = 1;
+  }
+}
+
+// The new session, as GetSessions lists it, so the app can show it and undo
+// with RevokeSession.
+message AcceptLoginRequestResult { AccountSession session = 1; }
 
 enum UsernameAvailability {
   USERNAME_AVAILABILITY_UNSPECIFIED = 0;
