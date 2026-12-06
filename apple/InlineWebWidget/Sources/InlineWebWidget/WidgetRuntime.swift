@@ -13,6 +13,7 @@ public enum WidgetRuntime {
   html{box-sizing:border-box;padding:4px;margin:0;background:transparent;color:var(--foreground);\
   font-family:var(--font-sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;\
   -webkit-text-size-adjust:100%;overflow:hidden}
+  html.inline-expanded{overflow:auto;padding:16px 20px}
   *,*::before,*::after{box-sizing:inherit}
   body{margin:0}
   h1,h2,h3,p{margin:0}
@@ -58,6 +59,8 @@ public enum WidgetRuntime {
     var init = window.__inlineInit || {};
     var seq = 0, pending = {}, state = init.state === undefined ? null : init.state;
     var context = init.context || {};
+    var expanded = context.isExpanded === "true";
+    if (expanded) document.documentElement.classList.add("inline-expanded");
     function post(method, params, id){
       if (!handler) return;
       var msg = {jsonrpc:"2.0", method:method, params:params || {}};
@@ -119,6 +122,10 @@ public enum WidgetRuntime {
       var img = path[0];
       if (img && img.tagName === "IMG" && !e.defaultPrevented) api.openImage(img.currentSrc || img.src, img.alt || "").catch(function(){});
     }, true);
+
+    // In a message the web view is exactly as tall as the page, so nothing should
+    // scroll it; focus, scrollIntoView or a drag-select still can, so undo that.
+    if (!expanded) window.addEventListener("scroll", function(){ if (window.scrollX || window.scrollY) window.scrollTo(0, 0); }, {passive: true});
 
     var lastHeight = -1, raf = 0;
     function measure(){
