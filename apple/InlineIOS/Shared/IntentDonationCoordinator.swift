@@ -25,6 +25,34 @@ enum IntentDonationCoordinator {
     }
   }
 
+  /// Deletes a chat's donations once it is gone locally (deleted, left, access or space lost), so
+  /// Siri suggestions and the share sheet stop offering it. Archiving keeps the row, so it keeps them.
+  /// Call once at launch; the feed follows the shared database across writer swaps.
+  static func start() {
+    AppDatabase.shared.removedChats.setHandler { chatIDs in
+      deleteDonations(forRemovedChatIDs: chatIDs)
+    }
+  }
+
+  private static func deleteDonations(forRemovedChatIDs chatIDs: [Int64]) {
+    let groupIdentifiers = InlineMessageIntentDonation.removedChatGroupIdentifiers(chatIDs: chatIDs)
+    guard !groupIdentifiers.isEmpty else { return }
+    // Suspended across logout and local-data reset, whose database clears remove every chat.
+    tasks.start { token in
+      guard tasks.shouldContinue(token) else { return }
+      do {
+        try await InlineMessageIntentDonation.delete(groupIdentifiers: groupIdentifiers)
+      } catch {
+        Log.shared.warning("Failed to delete donated intents for removed chats: \(error.localizedDescription)")
+      }
+    }
+  }
+
+  /// Stops donating and deleting until `resume()`, waiting for work already started.
+  static func suspend() async {
+    await tasks.suspendAndDrain()
+  }
+
   static func deleteAll() async {
     await tasks.suspendAndDrain()
     do {

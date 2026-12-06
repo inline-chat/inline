@@ -31,6 +31,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     let notificationCenter = UNUserNotificationCenter.current()
     notificationCenter.delegate = self
     setupAppDataUpdater()
+    IntentDonationCoordinator.start()
     return true
   }
 

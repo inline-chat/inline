@@ -86,6 +86,8 @@ private enum LocalDataResetPerformer {
     defer { SharedAudioPlayer.shared.endLocalDataMaintenance() }
     await ReservedChatIDPool.shared.pauseAndDrain()
     await realtimeV2.loggedOut()
+    // The chats come back from the server; keep their Siri donations through the clear.
+    await IntentDonationCoordinator.suspend()
 
     do {
       await FileUploader.shared.cancelAll()
@@ -127,6 +129,7 @@ private enum LocalDataResetPerformer {
   }
 
   private static func resumeAccountWork(realtimeV2: RealtimeV2) async {
+    IntentDonationCoordinator.resume()
     await realtimeV2.resumeAfterLocalDataReset()
     await ReservedChatIDPool.shared.resume(realtimeV2: realtimeV2)
   }
