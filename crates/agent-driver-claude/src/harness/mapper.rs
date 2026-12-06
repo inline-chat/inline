@@ -1018,7 +1018,7 @@ impl ClaudeMapper {
         // Tool calls the turn left open ended with it: cut short when the
         // turn did not complete. A completed turn ends the server-side calls
         // (web search, advisor, MCP connectors) as done: their results come
-        // as content blocks, which a newer API may shape differently.
+        // as content blocks.
         if outcome == TurnOutcome::Completed {
             events.extend(self.close_tools(
                 |tool| tool.turn.as_ref() == Some(&turn) && is_server_tool(tool),

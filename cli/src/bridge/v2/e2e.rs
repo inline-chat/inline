@@ -571,7 +571,7 @@ async fn codex_round_trip_through_inline() {
     )
     .await;
     assert!(model.request_count() >= 1);
-    // The answer went out as Markdown: Inline parsed the bold, as for v1.
+    // The answer went out as Markdown: Inline parsed the bold.
     let answer = owner
         .history(HistoryRequest {
             chat_id: InlineId::new(chat_id),
@@ -1865,7 +1865,7 @@ async fn codex_round_trip_through_inline() {
     // 14. A long turn: dozens of tool calls with long output continue in a
     // new progress message before Inline's size limit, and the answer lands.
     // A full message ends with only how long it worked, like the last one
-    // (no "continued below", Oct 31 rule 1), so the turn shows two.
+    // (no "continued below"), so the turn shows two.
     settle(&model).await;
     let before_long = bot_texts(&owner, chat_id, bot_user_id)
         .await

@@ -1176,13 +1176,9 @@ impl AgentDriver for AcpDriver {
             let session_id = match (prewarmed, prewarming) {
                 (Some(session_id), _) => session_id,
                 (None, Some(prewarming)) => prewarming.await?,
-                // Keep direct first-turn creation on the same owned task path
-                // as settings prewarm. Claude's ACP adapter acknowledges
-                // `session/new` before its fresh-session prompt consumer is
-                // ready; sending `session/prompt` immediately from this caller
-                // can then wedge forever. The owned prewarm task gives the
-                // adapter's post-new-session work a scheduling boundary without
-                // adding an arbitrary sleep or creating a second session.
+                // Same owned task path as settings prewarm: Claude's ACP adapter
+                // acknowledges `session/new` before its prompt consumer is ready,
+                // and an immediate `session/prompt` from here can wedge forever.
                 (None, None) => self.prewarm_session(spec.cwd.clone()).await?,
             };
             let mut sessions = self.sessions.lock().expect("ACP session registry poisoned");
