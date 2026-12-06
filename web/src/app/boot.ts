@@ -53,6 +53,7 @@ import { chunkImporters, firstPaint, type ChunkName } from "./view-chunks"
 import { loadable } from "./views"
 import { Warmup } from "./warmup"
 import { readDemoParams, rememberedDemoSearch } from "./demo-params"
+import { takeProviderReturn } from "./provider-return"
 
 /** Where Quick Search keeps an account's usage (`quickSearchUsageStorageKey` in its feature, which loads later). */
 const quickSearchUsageKey = (userId: UserID): string => `inline:quick-search-usage:${userId}`
@@ -86,6 +87,8 @@ export type BootOptions = {
 
 export const boot = async (options: BootOptions): Promise<AppServices> => {
   const { metrics, appearance } = options
+  // Back from Google or Apple: the ticket leaves the address bar before anything loads.
+  let providerReturn = takeProviderReturn(window)
   const logs = new LogRingBuffer(500)
   const log = new Log("App", { recordSinks: [logs], sink: import.meta.env.DEV ? undefined : false })
 
@@ -239,11 +242,10 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
                 }
               : {}),
           })
-          // Back from Google or Apple: redeem the ticket, then take the hand-off off the address bar.
-          if (module.parseProviderReturn(location.href)) {
-            void model.completeProvider(location.href)
-            window.history.replaceState(window.history.state, "", module.stripProviderReturnParams(location.href))
-          }
+          // Back from Google or Apple: redeem the ticket boot took off the address bar, once
+          // (`completeProvider` parses and checks it).
+          if (providerReturn) void model.completeProvider(providerReturn)
+          providerReturn = null
           return model
         }),
       ),
