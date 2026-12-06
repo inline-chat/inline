@@ -109,7 +109,7 @@ final class DotVoicePeer: NSObject, @unchecked Sendable {
   private func setDescription(_ description: LKRTCSessionDescription, local: Bool) async throws {
     let peerConnection = peerConnection!
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-      let done: (Error?) -> Void = { error in
+      let done: @Sendable (Error?) -> Void = { error in
         if let error {
           continuation.resume(throwing: PeerError("\(local ? "local" : "remote") description: \(error)"))
         } else {
