@@ -449,7 +449,10 @@ struct InlineTooltipTests {
     window.orderOut(nil)
   }
 
-  @Test("A displayed tooltip finishes its fade and detaches from its window")
+  @Test(
+    "A displayed tooltip finishes its fade and detaches from its window",
+    .enabled(if: hasAwakeDisplay, "AppKit finishes an animation only while a display is awake")
+  )
   @MainActor
   func displayedWindowAnimatedDismissal() async throws {
     let manager = InlineTooltipManager.shared
@@ -523,4 +526,12 @@ private extension NSView {
     }
     return subviews.lazy.compactMap { $0.descendantTextField(with: value) }.first
   }
+}
+
+/// AppKit runs an animation group's completion handler only while a display is awake: with every display asleep,
+/// or none (the remote check's Mac over SSH), the fade never finishes and the panel stays attached.
+private var hasAwakeDisplay: Bool {
+  var count: UInt32 = 0
+  guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return false }
+  return CGDisplayIsAsleep(CGMainDisplayID()) == 0
 }

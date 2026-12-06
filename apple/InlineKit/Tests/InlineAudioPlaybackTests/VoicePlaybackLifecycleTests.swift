@@ -1,12 +1,18 @@
 import AVFoundation
 import Foundation
+#if os(macOS)
+import Security
+#endif
 import Testing
 @testable import InlineAudioPlayback
 
 @MainActor
 @Suite("Voice playback lifecycle", .serialized)
 struct VoicePlaybackLifecycleTests {
-  @Test("real PCM file supports timing, rate, pause and seek")
+  @Test(
+    "real PCM file supports timing, rate, pause and seek",
+    .enabled(if: canPlayThroughRealPlayer, "AVAudioPlayer needs a GUI login session to reach an audio output")
+  )
   func actualEngine() async throws {
     let engine = AVAudioPlayerPlaybackEngine()
     let center = AudioPlaybackCenter(engine: engine, userDefaults: defaults())
@@ -36,7 +42,10 @@ struct VoicePlaybackLifecycleTests {
     #expect(center.currentTime < center.duration / 2)
   }
 
-  @Test("actual completion clears the selected item")
+  @Test(
+    "actual completion clears the selected item",
+    .enabled(if: canPlayThroughRealPlayer, "AVAudioPlayer needs a GUI login session to reach an audio output")
+  )
   func actualCompletion() async throws {
     let center = AudioPlaybackCenter(userDefaults: defaults())
     try await startPlayback { completion in
@@ -144,7 +153,10 @@ struct VoicePlaybackLifecycleTests {
     center.close()
   }
 
-  @Test("sampling an OS-stopped engine does not lose interruption resume intent")
+  @Test(
+    "sampling an OS-stopped engine does not lose interruption resume intent",
+    .enabled(if: canPlayThroughRealPlayer, "AVAudioPlayer needs a GUI login session to reach an audio output")
+  )
   func interruptionAfterEngineStops() async throws {
     let engine = AVAudioPlayerPlaybackEngine()
     let center = AudioPlaybackCenter(engine: engine, userDefaults: defaults())
@@ -288,3 +300,16 @@ private func finishAdmittedStart(_ center: AudioPlaybackCenter) async throws {
   try #require(!center.isStarting, "Admitted playback activation did not complete")
   #endif
 }
+
+/// Whether `AVAudioPlayer` can reach an audio output from this process. Over SSH (the remote check's Mac) a
+/// default output device exists, but the session has no GUI access and `play()` returns false after ~15 s.
+private let canPlayThroughRealPlayer: Bool = {
+  #if os(macOS)
+  var session = SecuritySessionId()
+  var attributes = SessionAttributeBits()
+  guard SessionGetInfo(callerSecuritySession, &session, &attributes) == errSecSuccess else { return true }
+  return attributes.contains(.sessionHasGraphicAccess)
+  #else
+  return true
+  #endif
+}()
