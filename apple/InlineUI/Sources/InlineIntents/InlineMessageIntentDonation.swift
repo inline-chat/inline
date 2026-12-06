@@ -166,6 +166,30 @@ public enum InlineMessageIntentDonation {
     return intent
   }
 
+  /// The donation groups to delete for chats removed locally. Donations use the conversation
+  /// identifier as their group, and a chat that can go away (deleted, left, access lost) is a thread,
+  /// donated as `threadConversationIdentifier`. A DM is grouped by the other user, not its chat id,
+  /// so a removed DM chat id matches no group and costs one no-op delete.
+  public static func removedChatGroupIdentifiers(chatIDs: some Sequence<Int64>) -> [String] {
+    Array(Set(chatIDs)).sorted().map { threadConversationIdentifier(String($0)) }
+  }
+
+  /// Deletes every donated interaction in the given groups, so Siri suggestions and the share sheet
+  /// stop offering those conversations.
+  public static func delete(groupIdentifiers: [String]) async throws {
+    for groupIdentifier in groupIdentifiers {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+        INInteraction.delete(with: groupIdentifier) { error in
+          if let error {
+            continuation.resume(throwing: error)
+          } else {
+            continuation.resume()
+          }
+        }
+      }
+    }
+  }
+
   public static func deleteAll() async throws {
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
       INInteraction.deleteAll { error in

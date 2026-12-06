@@ -153,6 +153,8 @@ public final class AppDatabase: @unchecked Sendable {
   }
 
   public let translationPreferences = DialogTranslationPreferences()
+  /// Chats removed from this database, whichever writer it currently uses.
+  public let removedChats = RemovedChatsFeed()
   private let writerLock = NSLock()
   private let promotionLock = NSLock()
   private var storage: Storage
@@ -268,6 +270,7 @@ public final class AppDatabase: @unchecked Sendable {
     defer { span.end() }
     try migrator.migrate(dbWriter)
     try translationPreferences.observe(dbWriter)
+    removedChats.observe(dbWriter)
   }
 
   func swapWriter(_ newWriter: any DatabaseWriter) {
@@ -280,6 +283,7 @@ public final class AppDatabase: @unchecked Sendable {
     } catch {
       Self.log.error("Failed to initialize translation preferences", error: error)
     }
+    removedChats.observe(newStorage.writer)
     writerLock.withLock {
       storage = newStorage
       preparedDatabaseKey = nil

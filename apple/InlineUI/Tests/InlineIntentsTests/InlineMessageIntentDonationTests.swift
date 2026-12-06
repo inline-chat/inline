@@ -11,6 +11,23 @@ struct InlineMessageIntentDonationTests {
     #expect(InlineMessageIntentDonation.chatConversationIdentifier("21") == "inline:chat:21")
   }
 
+  @Test("removed chats delete the groups their thread donations used")
+  func removedChatGroupIdentifiers() {
+    let groups = InlineMessageIntentDonation.removedChatGroupIdentifiers(chatIDs: [84, 7, 84])
+    #expect(groups == ["inline:thread:7", "inline:thread:84"])
+
+    let request = InlineMessageIntentDonation.Request(
+      conversation: .init(
+        identifier: InlineMessageIntentDonation.threadConversationIdentifier("84"),
+        displayName: "Design"
+      ),
+      direction: .outgoing
+    )
+    let interaction = InlineMessageIntentDonation.makeInteraction(for: request)
+    #expect(groups.contains(interaction.groupIdentifier ?? ""))
+    #expect(InlineMessageIntentDonation.removedChatGroupIdentifiers(chatIDs: []).isEmpty)
+  }
+
   @Test("outgoing DM preserves identity and recipient")
   func outgoingDirectMessage() {
     let recipient = InlineMessageIntentDonation.Person(
