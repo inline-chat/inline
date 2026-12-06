@@ -2,6 +2,7 @@
 import InlineIOSUI
 import InlineKit
 import InlineTheme
+import RealtimeV2
 import SwiftUI
 import Translation
 import UIKit
@@ -33,6 +34,9 @@ import UIKit
 ///   settings sheet and a draft.
 /// - `--timeline-harness-receive-every MS` receives a message every MS milliseconds, so one can arrive
 ///   mid-fling or mid-jump without a touch on the Script menu.
+/// - `--timeline-harness-header` shows the chat's own header (avatar, title, badges) instead of the
+///   harness title.
+/// - `--timeline-harness-auto-delete` gives the chat a one-week auto-delete period, set by its newest message.
 struct TimelineHarnessRootView: View {
   static var isRequested: Bool { CommandLine.arguments.contains("--chatlist-harness") }
 
@@ -188,7 +192,31 @@ final class TimelineHarnessModel {
   }
 }
 
+/// The chat screen's own header over the fixture's chat, for screenshots of its avatar badges.
+private struct TimelineHarnessChatHeader: View {
+  let peer: Peer
+  @State private var router = Router(initialTab: .allChats, persistence: .externallyManaged, restoresPersistedState: false)
+  @StateObject private var fullChat: FullChatViewModel
+
+  init(peer: Peer) {
+    self.peer = peer
+    _fullChat = StateObject(wrappedValue: FullChatViewModel(db: .shared, peer: peer))
+  }
+
+  var body: some View {
+    ChatToolbarLeadingView(
+      peerId: peer,
+      router: router,
+      fullChatViewModel: fullChat,
+      realtimeState: Api.realtime.stateObject,
+      onOpenSpace: { _ in },
+      onOpenChatInfo: { _ in }
+    )
+  }
+}
+
 private struct TimelineHarnessScreen: View {
+  static var showsChatHeader: Bool { CommandLine.arguments.contains("--timeline-harness-header") }
   let model: TimelineHarnessModel
   let opening: DebugChatFixture.Opening
   @Environment(\.colorScheme) private var colorScheme
@@ -207,9 +235,14 @@ private struct TimelineHarnessScreen: View {
         ProgressView()
       }
     }
-    .navigationTitle("Timeline · \(opening.rawValue)")
+    .navigationTitle(Self.showsChatHeader ? "" : "Timeline · \(opening.rawValue)")
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
+      if Self.showsChatHeader, let fixture = model.fixture {
+        ToolbarItem(placement: .topBarLeading) {
+          TimelineHarnessChatHeader(peer: fixture.peer)
+        }
+      }
       ToolbarItem(placement: .topBarTrailing) {
         Menu("Script") {
           Button("Receive") { model.run { try $0.receive() } }

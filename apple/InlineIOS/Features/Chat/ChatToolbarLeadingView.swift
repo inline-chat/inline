@@ -193,6 +193,7 @@ struct ChatToolbarLeadingView: View {
     HStack(spacing: 8) {
       Button(action: openChatInfo) {
         avatar
+          .chatAutoDeleteBadge(fullChatViewModel.chat?.autoDeletePeriod, avatarSize: toolbarAvatarSize)
       }
       .buttonStyle(ChatToolbarHeaderButtonStyle())
       .accessibilityLabel("Open chat info")
