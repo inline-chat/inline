@@ -327,8 +327,7 @@ function parseInlineOutboundTarget(params: {
   if (hadInlinePrefix && !explicitKind) {
     explicitKind = true
   }
-  // Keep backward compatibility for existing bare numeric ids that
-  // historically mapped to chat ids.
+  // Bare numeric ids map to chat ids for backward compatibility.
   normalizedTarget = normalizeInlineTarget(normalizedTarget) ?? normalizedTarget
 
   if (!/^[0-9]+$/.test(normalizedTarget)) {
