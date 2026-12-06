@@ -99,9 +99,14 @@ describe("CLI tag version stamping", () => {
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     expect(JSON.parse(result.stdout.toString()).version).toBe("0.0.0-next.999");
     expect(await readFile(join(root, "Cargo.toml"), "utf8")).toBe(original);
-    const lock = Bun.TOML.parse(await readFile(join(dir, "Cargo.lock"), "utf8")) as { package: { name: string; version: string }[] };
+    type Lock = { package: { name: string; version: string }[] };
+    const lock = Bun.TOML.parse(await readFile(join(dir, "Cargo.lock"), "utf8")) as Lock;
+    const sourceLock = Bun.TOML.parse(await readFile(join(root, "Cargo.lock"), "utf8")) as Lock;
+    const clientVersion = sourceLock.package.find((entry) => entry.name === "inline-client")?.version;
+    expect(clientVersion).toBeString();
     expect(lock.package.find((entry) => entry.name === "inline-cli")?.version).toBe("0.0.0-next.999");
-    expect(lock.package.find((entry) => entry.name === "inline-client")?.version).toBe("0.6.3");
+    // Stamping changes only the CLI; the client crate keeps its own release version.
+    expect(lock.package.find((entry) => entry.name === "inline-client")?.version).toBe(clientVersion);
   });
 
   test("peels annotated tags and never accepts an absent or other tag", () => {
