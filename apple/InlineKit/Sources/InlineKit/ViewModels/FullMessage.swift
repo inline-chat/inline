@@ -25,7 +25,9 @@ public final class FullMessageViewModel: ObservableObject, @unchecked Sendable {
     db.warnIfInMemoryDatabaseForObservation("FullMessageViewModel.fullMessage")
     cancellable =
       ValueObservation
-        .tracking { db in
+        // A declared region, fetched on a reader: the compose embed observes the message being replied to while
+        // the reply is sent, and `tracking { }` refetched it on the writer inside each of the send's commits.
+        .tracking(regions: FullMessageQuery.observedRegion) { db in
           try FullMessageQuery()
             .filter(Column("messageId") == messageId && Column("chatId") == chatId)
             .fetchOne(db)

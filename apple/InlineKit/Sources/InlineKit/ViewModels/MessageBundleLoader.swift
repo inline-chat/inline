@@ -401,6 +401,17 @@ public struct FullMessageQuery: @unchecked Sendable {
     self.currentUserId = currentUserId
   }
 
+  /// Every table `MessageBundleLoader` reads, whole: the rows it reads follow the data (the reply, senders,
+  /// media, reactions, attachments, reply threads). Observing a message with `.tracking(regions:)` over this
+  /// fetches it on a reader after each commit; `tracking { }` refetched it on the writer, inside every commit
+  /// that touched one of these tables (each sent message, each presence update).
+  public static var observedRegion: [any DatabaseRegionConvertible] {
+    wholeTables(
+      Message.self, User.self, Chat.self, File.self, Photo.self, PhotoSize.self, Video.self, Document.self,
+      Reaction.self, Translation.self, Acknowledgement.self, Attachment.self, ExternalTask.self, UrlPreview.self
+    )
+  }
+
   public func filter(_ predicate: some SQLSpecificExpressible) -> Self {
     var copy = self
     copy.messages = messages.filter(predicate)

@@ -50,7 +50,7 @@ struct ObservedRegionTests {
     }
     #expect(changed.count == 0)
 
-    try db.write { db in try User.filter(id: F.member).updateAll(db, Column("bot").set(to: true)) }
+    try db.write { db in _ = try User.filter(id: F.member).updateAll(db, Column("bot").set(to: true)) }
     #expect(changed.count == 1)
   }
 
@@ -63,6 +63,20 @@ struct ObservedRegionTests {
       }
       let declared = ChatParticipantsWithMembersViewModel.participantsObservedRegion
       try expectDeclared(declared, covers: recorded, in: db, "\(chatId)")
+    }
+  }
+
+  @Test("Full message covers a reply with media, reactions, an acknowledgement, attachments and a reply thread")
+  func fullMessage() throws {
+    let db = try makeFixture()
+    try addMessageRelations(db)
+    for (chatId, messageId) in [(F.dmChat, Int64(2)), (F.dmChat, 1), (F.publicRoot, 1)] {
+      let recorded = try recordedRegion(db) {
+        try FullMessageQuery(currentUserId: F.me)
+          .filter(Column("messageId") == messageId && Column("chatId") == chatId)
+          .fetchOne($0)?.message.messageId
+      }
+      try expectDeclared(FullMessageQuery.observedRegion, covers: recorded, in: db, "\(chatId)/\(messageId)")
     }
   }
 
@@ -189,6 +203,62 @@ struct ObservedRegionTests {
       )
     }
     return queue
+  }
+}
+
+/// A reply in the DM that carries every relation `MessageBundleLoader` reads: the replied-to message, a video
+/// with a thumbnail, a file, a reaction, a translation, an acknowledgement, attachments with an external task
+/// and a link preview, and a reply thread under it.
+private func addMessageRelations(_ queue: DatabaseQueue) throws {
+  try queue.write { db in
+    let date = Date(timeIntervalSince1970: 2_000)
+    try db.execute(
+      sql: "INSERT INTO video (id, videoId, date, thumbnailPhotoId) VALUES (1, 500, ?, 1)", arguments: [date]
+    )
+    try db.execute(sql: "INSERT INTO file (id, fileType) VALUES ('f3', 'document')")
+    try db.execute(
+      sql: """
+      INSERT INTO message (messageId, chatId, fromId, date, text, peerUserId, out, repliedToMessageId, videoId, fileId)
+      VALUES (2, ?, ?, ?, 'reply', ?, 1, 1, 500, 'f3')
+      """,
+      arguments: [F.dmChat, F.me, date, F.dmPeer]
+    )
+    try db.execute(
+      sql: "INSERT INTO reaction (id, messageId, userId, chatId, emoji, date) VALUES (900, 2, ?, ?, '👍', ?)",
+      arguments: [F.member, F.dmChat, date]
+    )
+    try db.execute(
+      sql: "INSERT INTO translation (messageId, chatId, translation, language, date) VALUES (2, ?, 'antwort', 'de', ?)",
+      arguments: [F.dmChat, date]
+    )
+    try db.execute(
+      sql: "INSERT INTO acknowledgement (chatId, userId, maxId) VALUES (?, ?, 2)",
+      arguments: [F.dmChat, F.dmPeer]
+    )
+    try db.execute(
+      sql: """
+      INSERT INTO externalTask (id, application, taskId, status, title)
+      VALUES (600, 'linear', 'T-1', 'todo', 'Task')
+      """
+    )
+    try db.execute(sql: "INSERT INTO urlPreview (id, url, photoId) VALUES (700, 'https://inline.chat', 300)")
+    let globalId = try Int64.fetchOne(
+      db, sql: "SELECT globalId FROM message WHERE chatId = ? AND messageId = 2", arguments: [F.dmChat]
+    )
+    try db.execute(
+      sql: """
+      INSERT INTO attachment (messageId, externalTaskId, urlPreviewId, attachmentId)
+      VALUES (?, 600, NULL, 800), (?, NULL, 700, 801)
+      """,
+      arguments: [globalId, globalId]
+    )
+    try db.execute(
+      sql: """
+      INSERT INTO chat (id, type, title, date, parentChatId, parentMessageId)
+      VALUES (101, 'thread', 'Replies', ?, ?, 2)
+      """,
+      arguments: [date, F.dmChat]
+    )
   }
 }
 
