@@ -8,7 +8,7 @@ import { Log } from "@in/server/utils/log"
 import { db } from "@in/server/db"
 import { sessions } from "@in/server/db/schema"
 import { and, eq, or, sql, type SQL } from "drizzle-orm"
-import { validateUpToFourSegementSemver } from "@in/server/utils/validate"
+import { validateCliVersion, validateUpToFourSegementSemver } from "@in/server/utils/validate"
 import { connectionBackgroundWork } from "@in/server/ws/backgroundWork"
 
 const log = new Log("realtime.handlers._connectionInit")
@@ -37,7 +37,11 @@ export const handleConnectionInit = async (
     osVersion,
   )
 
-  const nextClientVersion = validateUpToFourSegementSemver(clientVersion ?? "")
+  // CLI releases are SemVer and include prereleases ("0.7.27-alpha.13").
+  const validClientVersion =
+    validateUpToFourSegementSemver(clientVersion ?? "") ||
+    (userIdFromToken.clientType === "cli" && validateCliVersion(clientVersion ?? ""))
+  const nextClientVersion = validClientVersion
     ? clientVersion
     : buildNumber
       ? buildNumber.toString()
