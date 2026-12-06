@@ -150,7 +150,7 @@ impl MuseConnector {
             let _ = events
                 .send(ConnectorEvent::Profile(AgentProfile {
                     name: name.to_string(),
-                    avatar: None,
+                    avatar: Some(avatar_locator(&identity)),
                 }))
                 .await;
         }
@@ -574,6 +574,49 @@ fn collect_text(value: &Value, out: &mut String) {
 }
 
 const WIDGET_MARKER: &str = "[[hatch_widget:";
+/// The stock Muse character's portrait in every Muse workspace.
+const STOCK_AVATAR_PATH: &str = "assets/avatar/reference/hatch.jpg";
+
+/// `<image path>@<assets revision>`: names the Muse's current portrait and
+/// changes whenever the owner changes it. Falls back to the stock character.
+fn avatar_locator(identity: &Value) -> String {
+    let avatar = identity.get("avatar");
+    let path = avatar
+        .filter(|a| a.get("image_exists").and_then(Value::as_bool) != Some(false))
+        .and_then(|a| a.get("image_path"))
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())
+        .unwrap_or(STOCK_AVATAR_PATH);
+    let revision = avatar
+        .and_then(|a| a.get("assets_revision"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    format!("{path}@{revision}")
+}
+
+/// Image MIME type from the first bytes.
+fn image_mime(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => Some("image/webp"),
+        _ => None,
+    }
+}
 
 /// Widgets attached to a message (`payload.widgets`).
 fn widgets_of(event: &ChatEvent) -> Vec<Value> {
@@ -881,6 +924,44 @@ impl Connector for MuseConnector {
         })
     }
 
+    fn fetch_avatar<'a>(
+        &'a self,
+        locator: &'a str,
+    ) -> BoxFuture<'a, ConnectorResult<Option<FileData>>> {
+        Box::pin(async move {
+            let client = self.current().await?;
+            let path = locator.rsplit_once('@').map_or(locator, |(path, _)| path);
+            let mut attempts = vec![(path, true), (path, false)];
+            if path != STOCK_AVATAR_PATH {
+                attempts.push((STOCK_AVATAR_PATH, true));
+            }
+            let mut last_error = None;
+            for (path, thumbnail) in attempts {
+                match client.file(path, thumbnail).await {
+                    Ok(bytes) => {
+                        let Some(mime) = image_mime(&bytes) else {
+                            continue;
+                        };
+                        let ext = mime.rsplit('/').next().unwrap_or("jpg");
+                        return Ok(Some(FileData {
+                            name: format!(
+                                "muse-avatar.{}",
+                                if ext == "jpeg" { "jpg" } else { ext }
+                            ),
+                            mime: mime.into(),
+                            bytes,
+                        }));
+                    }
+                    Err(error) => last_error = Some(error),
+                }
+            }
+            match last_error {
+                Some(error) => Err(map_error(error, false)),
+                None => Ok(None),
+            }
+        })
+    }
+
     fn describe(&self) -> BoxFuture<'_, String> {
         Box::pin(async move {
             let connected = self
@@ -1085,6 +1166,18 @@ mod tests {
         assert_eq!(seq_of(&history), Some(2421));
         let old: Checkpoint = serde_json::from_str(r#"{"seq":2587}"#).unwrap();
         assert_eq!(old.v, 0);
+    }
+
+    #[test]
+    fn avatar_locator_tracks_the_portrait_and_falls_back_to_stock() {
+        let custom = json!({"name": "Mo", "avatar": {"image_path": "assets/avatar/custom/me.jpg",
+                            "image_exists": true, "assets_revision": "r_1"}});
+        assert_eq!(avatar_locator(&custom), "assets/avatar/custom/me.jpg@r_1");
+        let missing = json!({"avatar": {"image_path": "assets/x.jpg", "image_exists": false}});
+        assert_eq!(avatar_locator(&missing), format!("{STOCK_AVATAR_PATH}@"));
+        assert_eq!(avatar_locator(&json!({})), format!("{STOCK_AVATAR_PATH}@"));
+        assert_eq!(image_mime(&[0xff, 0xd8, 0xff, 0xe0]), Some("image/jpeg"));
+        assert_eq!(image_mime(b"{\"ok\""), None);
     }
 
     #[test]

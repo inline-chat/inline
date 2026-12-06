@@ -222,6 +222,33 @@ impl MuseClient {
             .map(|_| ())
     }
 
+    /// `GET /fs/thumbnail/{path}` (`thumbnail`, at most 600 KB) or
+    /// `GET /fs/raw/{path}`: a file from the Muse's workspace.
+    pub async fn file(&self, path: &str, thumbnail: bool) -> MuseResult<Vec<u8>> {
+        let safe = !path.is_empty()
+            && !path.starts_with('/')
+            && !path.contains(['?', '#', '\\'])
+            && path
+                .split('/')
+                .all(|part| !part.is_empty() && part != "." && part != "..");
+        if !safe {
+            return Err(MuseError::Shape("file path"));
+        }
+        let encoded: Vec<String> = path.split('/').map(url_path_encode).collect();
+        let route = if thumbnail { "thumbnail" } else { "raw" };
+        let response = self
+            .link
+            .request("GET", &format!("/fs/{route}/{}", encoded.join("/")), None)
+            .await?;
+        if !(200..300).contains(&response.status) {
+            return Err(MuseError::Http {
+                status: response.status,
+                endpoint: "fs.file",
+            });
+        }
+        Ok(response.body)
+    }
+
     /// `POST /chat/subscribe`: live events for a chat (`None`: main chat).
     /// A side chat that does not exist yet answers 404.
     pub async fn subscribe(&self, session_id: Option<&str>) -> MuseResult<EventStream> {
@@ -283,6 +310,12 @@ impl EventStream {
             }
         }
     }
+}
+
+fn url_path_encode(segment: &str) -> String {
+    url::form_urlencoded::byte_serialize(segment.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
 }
 
 fn url_encode(value: &str) -> String {
