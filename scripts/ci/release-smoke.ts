@@ -7,13 +7,13 @@
 // authenticates, a message sent to the dedicated smoke chat reads back, and
 // both realtime paths accept a WebSocket upgrade.
 //
-// Against a pinned origin (--ip) the release also probes one success path per
-// route family when its credential is configured, and skips it with a visible
-// notice otherwise: /v1 identity and a small /v1 upload (INLINE_SMOKE_USER_TOKEN),
-// OAuth introspection (INLINE_SMOKE_MCP_SECRET, plus INLINE_SMOKE_OAUTH_TOKEN for
-// the active-grant contract, which is always advisory because the token expires). The V3 protocol probe needs the SDK and lives in
-// release-smoke-v3.ts. INLINE_SMOKE_PROBES=advisory reports probe failures as
-// warnings (incident dispatches with skip_gate); the base checks always gate.
+// Against a pinned origin (--ip) it also probes one success path per route
+// family whose credential is configured, and skips the rest with a notice:
+// /v1 identity and upload (INLINE_SMOKE_USER_TOKEN), OAuth introspection
+// (INLINE_SMOKE_MCP_SECRET, plus INLINE_SMOKE_OAUTH_TOKEN for the always-advisory
+// active-grant contract). The V3 probe lives in release-smoke-v3.ts.
+// INLINE_SMOKE_PROBES=advisory reports probe failures as warnings; the base
+// checks always gate.
 //
 // Env: SMOKE_BOT_TOKEN, SMOKE_CHAT_ID (a private chat with only the smoke bot).
 // --preflight only reads readiness, bot identity and smoke-chat history; it never

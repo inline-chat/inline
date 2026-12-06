@@ -84,13 +84,11 @@ const defaultVideoHeight = 720
 const defaultVideoDuration = 1
 const defaultCatchUpPageLimit = 100
 const defaultCatchUpTotalLimit = 10_000
-// A bucket this client never had a cursor for is not owed its history: like
-// Telegram's channel difference limit and the Apple catalog seed, fetch at most
-// the tail before the update that introduced it.
+// A bucket this client never had a cursor for is not owed its history: fetch at
+// most the tail before the update that introduced it.
 const unknownCursorBackfillLimit = 100
-// Telegram catches up channels one difference at a time. Bounding concurrent
-// bucket catch-ups keeps a reconnect with many hinted chats under the server's
-// per-socket pending limit instead of tripping its capacity close.
+// Bounding concurrent bucket catch-ups keeps a reconnect with many hinted chats
+// under the server's per-socket pending limit instead of tripping its capacity close.
 const maxConcurrentBucketCatchUps = 4
 const unknownCursorStartSeq = (targetSeq?: number): number =>
   targetSeq != null && targetSeq > unknownCursorBackfillLimit ? targetSeq - unknownCursorBackfillLimit : 0
@@ -424,7 +422,6 @@ export class InlineSdkClient {
       }
       await this.protocol.startTransport()
 
-      // Wait until authenticated and connection is open.
       await openPromise
     } catch (error) {
       // If connect() fails, leave the client in a "stopped" state so callers can retry.
@@ -3389,7 +3386,7 @@ function toBlob(input: InlineSdkUploadFileParams["file"], type: string): Blob {
   return new Blob([input], { type })
 }
 
-// Retained only as a reviewable compatibility seam until the legacy multipart API is removed.
+// Compatibility seam until the legacy multipart API is removed.
 // oxlint-disable-next-line no-unused-vars
 function toUploadMultipartFile(
   input: InlineSdkUploadFileParams["file"],

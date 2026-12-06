@@ -25,8 +25,8 @@ vi.mock("@inline-chat/realtime-sdk", () => ({
   InlineSdkClient: realtimeSdk.InlineSdkClient,
 }))
 
-// RPCs travel over the stateless HTTP invoker. The double keeps the old split:
-// methods inline-api used to send through invokeRaw still land on that mock.
+// RPCs travel over the stateless HTTP invoker; GET_USERS and CREATE_SUBTHREAD
+// land on the invokeRaw mock.
 vi.mock("./rpc-invoker", () => ({
   createHttpRpcInvoker: () => ({
     invoke: (method: Method, input: unknown) => [Method.GET_USERS, Method.CREATE_SUBTHREAD].includes(method)
