@@ -797,8 +797,7 @@ struct ChatInfoView: View {
   private func openChat(_ peer: Peer) {
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
     if isPresentedAsSheet { dismiss() }
-    // The router draws both layouts; the legacy `nav` path is not shown, so a push there
-    // only closed the sheet.
+    // Through the router: it draws both layouts.
     router.resetTransientPresentation()
     router.openPrimaryDestination(.chat(peer: peer))
   }

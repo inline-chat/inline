@@ -442,7 +442,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     super.didMoveToWindow()
     if window == nil {
       for task in historyTasks.values { task.cancel() }
-      // A jump still loading lands when the chat is back, as the collection view's did.
+      // A jump still loading lands when the chat is back.
       returnToLatestTask?.cancel()
       // The menu's overlay belongs to the window and would outlive the chat.
       menu.dismissImmediately()
@@ -456,7 +456,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
       probe = nil
       #endif
     } else {
-      // Back on screen: what it shows is read again, as the collection view's did.
+      // Back on screen: what it shows is read again.
       lastReadCandidate = 0
       readAllThrough = nil
       setNeedsLayout()
@@ -812,8 +812,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
         message, grouping: grouping, isThreadAnchor: isThreadAnchor, width: width, theme: theme, spaceId: spaceId,
         environment: environmentRevision
       )
-      // As the collection view's cell wired the older view: photos open the gallery, and a double tap
-      // set to the reactions menu opens the emoji sheet.
+      // Photos open the gallery, and a double tap set to the reactions menu opens the emoji sheet.
       view.shownLegacyView?.onPhotoTap = { [weak self] message, _, image, url in
         self?.presentPhoto(message, image: image, url: url)
       }
@@ -1117,7 +1116,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
       case .liveAdd, .liveUpdate, .delete, .sendAck:
         timing = Self.rowTiming
         // Resting just above the newest message (within 44 pt), a new or growing message brings the list
-        // to it, as the collection view followed from there.
+        // to it.
         // Never during a fling or under an open menu; an update only when it is the newest message's
         // (the status notice can be the last row, under it).
         if snapshot.reason == .liveAdd
@@ -2044,7 +2043,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
         UnreadManager.shared.readVisible(peerId: peer, chatId: chatId, highestVisibleIncomingID: seen)
       }
     }
-    // Mentions and reactions on screen are reported once the list settles, as before.
+    // Mentions and reactions on screen are reported once the list settles.
     guard !isMoving else { return }
     onVisibleMessagesChanged?(visibleMessages().map(\.message.messageId))
   }

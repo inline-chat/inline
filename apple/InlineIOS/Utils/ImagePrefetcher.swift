@@ -150,18 +150,15 @@ actor ImagePrefetcher {
         
         let photoId = photoInfo.id
         
-        // Skip if already being prefetched
         if prefetchedPhotoIDs.contains(photoId) || prefetchTasks[photoId] != nil {
             return
         }
         
-        // First try local path
         if let photoSize = photoInfo.displayPhotoSize(), let localPath = photoSize.localPath {
             prefetchedPhotoIDs.insert(photoId)
             let localUrl = FileCache.getUrl(for: .photos, localPath: localPath)
             await prefetchLocalImage(url: localUrl, photoId: photoId)
         }
-        // If not available locally, start downloading
         else {
             let sizeBytes = photoInfo.displayPhotoSize()?.size.map(Int64.init)
             guard await AutoDownloadPolicy.shouldDownload(kind: .media, sizeBytes: sizeBytes) else {
@@ -170,7 +167,6 @@ actor ImagePrefetcher {
 
             prefetchedPhotoIDs.insert(photoId)
 
-            // Create a detached task to run on background thread
             let task = Task.detached(priority: .low) { [weak self] in
                 guard let self = self else { return }
 
@@ -178,7 +174,6 @@ actor ImagePrefetcher {
 
                 if Task.isCancelled { return }
 
-                // After download, prefetch the local image
                 if let photoSize = photoInfo.displayPhotoSize(), let localPath = photoSize.localPath {
                     let localUrl = FileCache.getUrl(for: .photos, localPath: localPath)
                     await self.prefetchLocalImage(url: localUrl, photoId: photoId)
@@ -188,7 +183,6 @@ actor ImagePrefetcher {
                 Log.shared.debug("Successfully downloaded and prefetched image for message \(message.id)")
                 #endif
 
-                // Clean up after completion
                 await self.removePrefetchTask(for: photoId)
             }
             
@@ -206,7 +200,7 @@ actor ImagePrefetcher {
             
             let request = ImageRequest(
                 url: url,
-                processors: [.resize(width: 300)], // Resize to reasonable thumbnail size
+                processors: [.resize(width: 300)],
                 priority: .low,
                 options: [.returnCacheDataDontLoad]
             )
@@ -227,7 +221,6 @@ actor ImagePrefetcher {
                 }
             }
             
-            // Clean up after completion
             await self.removePrefetchTask(for: photoId)
         }
         
@@ -267,7 +260,6 @@ actor ImagePrefetcher {
         let thumbnailWarmup = await prepareThumbnails(for: messages)
         trackThumbnailPrefetch(thumbnailWarmup, messages: messages)
 
-        // Filter messages that need prefetching
         let messagesToPrefetch = messages.filter { message in
             guard let photoInfo = message.photoInfo else { return false }
             return !prefetchedPhotoIDs.contains(photoInfo.id) && prefetchTasks[photoInfo.id] == nil
@@ -275,12 +267,10 @@ actor ImagePrefetcher {
         
         guard !messagesToPrefetch.isEmpty else { return }
         
-        // Process in batches
         for batchStart in stride(from: 0, to: messagesToPrefetch.count, by: batchSize) {
             let end = min(batchStart + batchSize, messagesToPrefetch.count)
             let batch = Array(messagesToPrefetch[batchStart..<end])
             
-            // Create a single task for the batch
             let task = Task.detached(priority: .low) { [weak self] in
                 guard let self = self else { return }
                 
@@ -291,7 +281,6 @@ actor ImagePrefetcher {
                 }
             }
             
-            // Store task reference for each photo in the batch
             for message in batch {
                 if let photoInfo = message.photoInfo {
                     prefetchTasks[photoInfo.id] = task

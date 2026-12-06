@@ -90,11 +90,6 @@ struct Welcome: View {
 
         Spacer()
       }
-      // .overlay(alignment: .bottomLeading) {
-      //   Text("[inline.chat](https://inline.chat)")
-      //     .font(.footnote)
-      //     .tint(Color.secondary)
-      // }
     }
   }
 }

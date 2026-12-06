@@ -175,7 +175,7 @@ final class AnimatedCompositionalLayout: UICollectionViewCompositionalLayout {
         elementKind: UICollectionView.elementKindSectionFooter,
         alignment: .bottom
       )
-      footer.pinToVisibleBounds = true // This makes it sticky
+      footer.pinToVisibleBounds = true
       footer.zIndex = 2
       section.boundarySupplementaryItems = [footer]
 
@@ -207,64 +207,3 @@ final class AnimatedCompositionalLayout: UICollectionViewCompositionalLayout {
     return layout
   }
 }
-
-// final class AnimatedCollectionViewLayout: UICollectionViewFlowLayout {
-//  override func initialLayoutAttributesForAppearingItem(at itemIndexPath: IndexPath)
-//    -> UICollectionViewLayoutAttributes?
-//  {
-//    guard
-//      let attributes = super.initialLayoutAttributesForAppearingItem(at: itemIndexPath)?.copy()
-//      as? UICollectionViewLayoutAttributes
-//    else {
-//      return nil
-//    }
-//
-//    // Initial state: moved down and slightly scaled
-//    attributes.transform = CGAffineTransform(translationX: 0, y: -30)
-//    attributes.alpha = 0
-//
-//    return attributes
-//  }
-// }
-
-// final class AnimatedCollectionViewCompositionalLayout: UICollectionViewCompositionalLayout {
-//  override func initialLayoutAttributesForAppearingItem(at itemIndexPath: IndexPath)
-//    -> UICollectionViewLayoutAttributes?
-//  {
-//    guard
-//      let attributes = super.initialLayoutAttributesForAppearingItem(at: itemIndexPath)?.copy()
-//      as? UICollectionViewLayoutAttributes
-//    else {
-//      return nil
-//    }
-//
-//    // Initial state: moved down and slightly scaled
-//    attributes.transform = CGAffineTransform(translationX: 0, y: -30)
-//    attributes.alpha = 0
-//
-//    return attributes
-//  }
-// }
-
-// final class AnimatedCollectionViewCompositionalLayout: UICollectionViewCompositionalLayout {
-//  private var appearingIndexPaths: Set<IndexPath> = []
-//
-//  override func initialLayoutAttributesForAppearingItem(at itemIndexPath: IndexPath) ->
-//  UICollectionViewLayoutAttributes? {
-//    guard let attributes = super.initialLayoutAttributesForAppearingItem(at: itemIndexPath) else {
-//      return nil
-//    }
-//
-//    // Only animate new messages
-//    guard appearingIndexPaths.contains(itemIndexPath) else {
-//      return attributes
-//    }
-//
-//    let animatedAttributes = attributes.copy() as! UICollectionViewLayoutAttributes
-//
-//    animatedAttributes.transform = CGAffineTransform(translationX: 0, y: -30)
-//    animatedAttributes.alpha = 0
-//
-//    return animatedAttributes
-//  }
-// }

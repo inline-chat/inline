@@ -88,7 +88,6 @@ class UIMessageView: UIView {
     if isEmojiOnlyMessage || isSticker || shouldClearBubbleForMedia {
       UIColor.clear
     } else if outgoing {
-      // Show red bubble for failed messages using theme-aware color
       if message.status == .failed {
         UIColor.systemRed
       } else {
@@ -727,19 +726,15 @@ class UIMessageView: UIView {
   }
 
   func reset() {
-    // Cancel translation state observation
     translationCancellable?.cancel()
     translationCancellable = nil
 
-    // Remove shine effect
     stopShineAnimation()
 
-    // Reset appearance-related properties
     bubbleView.backgroundColor = bubbleColor
     updateBubbleShape()
     messageLabel.textColor = textColor
 
-    // Re-setup translation state observation
     setupTranslationObserver()
   }
 
@@ -850,7 +845,6 @@ class UIMessageView: UIView {
     let emojiToAnimate = animatedEmoji ?? pendingAnimatedReactionEmoji
     pendingAnimatedReactionEmoji = nil
 
-    // Configure reactions using groupedReactions from FullMessage
     reactionsFlowView.configure(
       with: reactionGroups,
       animatedEmoji: emojiToAnimate
@@ -1440,7 +1434,6 @@ class UIMessageView: UIView {
         innerContainer.addArrangedSubview(messageLabel)
       }
 
-      // Insert URLPreviewView(s) for attachments with urlPreview
       for attachment in fullMessage.attachments {
         if let externalTask = attachment.externalTask, let userInfo = attachment.userInfo {
           messageAttachmentEmbed.configure(
@@ -1497,7 +1490,6 @@ class UIMessageView: UIView {
         multiLineContainer.addArrangedSubview(messageLabel)
       }
 
-      // Insert URLPreviewView(s) for attachments with urlPreview
       for attachment in fullMessage.attachments {
         if let externalTask = attachment.externalTask, let userInfo = attachment.userInfo {
           messageAttachmentEmbed.configure(
@@ -1822,7 +1814,6 @@ class UIMessageView: UIView {
       return
     }
 
-    // Check if tap is on a mention first
     if let attributedText = messageLabel.attributedText {
       var foundMention = false
       attributedText.enumerateAttribute(.mentionUserId, in: NSRange(
@@ -1869,7 +1860,6 @@ class UIMessageView: UIView {
         return
       }
 
-      // If not a mention, check for links
       if !foundMention {
         if let threadTarget = attributedText
           .attribute(.threadLink, at: characterIndex, effectiveRange: nil) as? ThreadLinkTarget
@@ -2648,46 +2638,11 @@ class UIMessageView: UIView {
   }
 
   func detectAndStyleLinks(in text: String, attributedString: NSMutableAttributedString) {
-    // Use centralized LinkDetector for consistent link detection
     LinkDetector.shared.applyLinkStyling(
       to: attributedString,
       linkColor: outgoing ? .white : theme.primary.uiColor
     )
   }
-
-  // func detectAndStyleMentions(in text: String, attributedString: NSMutableAttributedString) {
-  //   if let entities = fullMessage.message.entities {
-  //     for entity in entities.entities {
-  //       let range = NSRange(location: Int(entity.offset), length: Int(entity.length))
-
-  //       // Validate range is within bounds
-  //       guard range.location >= 0, range.location + range.length <= text.utf16.count else {
-  //         continue
-  //       }
-
-  //       switch entity.type {
-  //         case .mention:
-  //           if case let .mention(mention) = entity.entity {
-  //             let mentionColor = MessageRichTextRenderer.mentionColor(for: outgoing)
-  //             attributedString.addAttributes([
-  //               .foregroundColor: mentionColor,
-  //               .mentionUserId: mention.userID,
-  //             ], range: range)
-  //           }
-
-  //         case .bold:
-  //           // Apply bold formatting using existing attributes
-  //           let existingAttributes = attributedString.attributes(at: range.location, effectiveRange: nil)
-  //           let currentFont = existingAttributes[.font] as? UIFont ?? UIFont.systemFont(ofSize: 17)
-  //           let boldFont = UIFont.boldSystemFont(ofSize: currentFont.pointSize)
-  //           attributedString.addAttribute(.font, value: boldFont, range: range)
-
-  //         default:
-  //           break
-  //       }
-  //     }
-  //   }
-  // }
 
   func showDeleteConfirmation() {
     MessageViewActions.confirmDeleteMessage(from: findViewController()) { [weak self] in

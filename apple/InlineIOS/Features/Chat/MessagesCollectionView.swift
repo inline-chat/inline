@@ -1124,7 +1124,6 @@ final class MessagesCollectionView: UICollectionView {
     }
     needsContentInsetUpdateAfterContextMenu = false
 
-    // let topContentPadding: CGFloat = 10
     let topContentPadding: CGFloat = -10
     let navBarHeight = (findViewController()?.navigationController?.navigationBar.frame.height ?? 0)
     if navBarHeight > 0 {
@@ -1134,9 +1133,7 @@ final class MessagesCollectionView: UICollectionView {
 
     let isLandscape = UIDevice.current.orientation.isLandscape
 
-    // let topSafeArea = isLandscape ? window.safeAreaInsets.left : window.safeAreaInsets.top
     let topSafeArea = isLandscape ? window.safeAreaInsets.top : window.safeAreaInsets.top
-//    let bottomSafeArea = isLandscape ? window.safeAreaInsets.right : window.safeAreaInsets.bottom
     let bottomSafeArea = isLandscape ? window.safeAreaInsets.bottom : window.safeAreaInsets.bottom
     let navBarInset = topSafeArea + effectiveNavBarHeight
     let totalTopInset = navBarInset + pinnedHeaderHeight
@@ -1211,7 +1208,6 @@ final class MessagesCollectionView: UICollectionView {
         }
 
         let indexPath = IndexPath(item: itemIndex, section: sectionIndex)
-        // Validate the index path before returning
         if isValidIndexPath(indexPath) {
           return indexPath
         }
@@ -1395,7 +1391,6 @@ final class MessagesCollectionView: UICollectionView {
 
   @objc func orientationDidChange(_ notification: Notification) {
     coordinator.clearSizeCache()
-//    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
     DispatchQueue.main.async {
       guard self.window != nil else { return }
       self.layoutIfNeeded()
@@ -2388,7 +2383,7 @@ private extension MessagesCollectionView {
         // Same order as UIKit's menu completion: focus comes back first, while the phase still
         // holds the offset, since refocusing the composer can deliver a keyboard frame
         // synchronously. Insets applied before that with the phase idle let UIKit clamp the
-        // offset, and the list jumped twice as the keyboard returned.
+        // offset, and the list would jump twice as the keyboard returned.
         collectionView.onContextMenuDidEnd?()
         collectionView.updateContentInsetsAfterContextMenuIfNeeded()
         collectionView.contextMenuPhase = .idle
@@ -2420,8 +2415,8 @@ private extension MessagesCollectionView {
 
       customContextMenu = controller
       collectionView.contextMenuPhase = .presented
-      // The menu draws its own preview and hides the row, so rows update under it; held
-      // updates replayed after it closed made the bubble change shape a beat later.
+      // The menu draws its own preview and hides the row, so rows update under it rather than
+      // changing the bubble's shape a beat after it closes.
       contextMenuShowsOwnPreview = true
       _ = collectionView.stopComposeInsetAnimationAtPresentation()
       // Notes whether the composer has focus, so it gets it back when the menu closes.
@@ -3426,7 +3421,6 @@ private extension MessagesCollectionView {
           }
           .store(in: &cancellables)
 
-        // Subscribe to translation state changes
         TranslationState.shared.subject
           .sink { [weak self] peer, _ in
             guard let self, peer == self.peerId else { return }
@@ -3441,7 +3435,6 @@ private extension MessagesCollectionView {
           }
           .store(in: &cancellables)
 
-        // Setup NotionTaskManager delegate
         setupNotionTaskManager()
         ensureThreadAnchorCachedIfNeeded()
       }
@@ -3733,7 +3726,6 @@ private extension MessagesCollectionView {
         }
       }
 
-      // Configure supplementary view provider for date separators
       dataSource.supplementaryViewProvider = { [weak self] collectionView, kind, indexPath in
         guard let self else { return nil }
 
@@ -3746,7 +3738,6 @@ private extension MessagesCollectionView {
             return nil
           }
 
-          // Safely get section with bounds checking
           if let section = listSection(at: indexPath.section) {
             let sectionID = section.id
             footerView.configure(
@@ -3759,7 +3750,6 @@ private extension MessagesCollectionView {
               }
             )
           } else {
-            // Fallback for invalid section
             footerView.configure(with: "")
           }
 
@@ -3769,7 +3759,6 @@ private extension MessagesCollectionView {
         return nil
       }
 
-      // Set initial data after configuring the data source
       setInitialData()
     }
 
@@ -4320,7 +4309,7 @@ private extension MessagesCollectionView {
 
     func applyUpdate(_ update: MessagesSectionedViewModel.SectionedMessagesChangeSet) {
       // Full snapshots rebuild their projection in setInitialData. Only the
-      // incremental paths need it here; history pages used to do this work twice.
+      // incremental paths need it here.
       switch update {
         case .messagesAdded, .messagesDeleted, .messagesUpdated:
           rebuildListSections()
@@ -4356,7 +4345,6 @@ private extension MessagesCollectionView {
             (currentCollectionView as? MessagesCollectionView)?.clearReadingPlace()
           }
 
-          // Validate section index
           guard sectionIndex >= 0, sectionIndex < viewModel.sections.count else {
             setInitialData(animated: true)
             return
@@ -4385,7 +4373,6 @@ private extension MessagesCollectionView {
           let shouldCoordinateIncomingInsertScroll = shouldScroll && hasIncomingItems && wasAtBottom
           let animatesDiffableInsertion = !shouldCoordinateOutgoingInsert
 
-          // Convert section index to date
           guard let section = viewModel.section(at: sectionIndex) else {
             setInitialData(animated: true)
             return
@@ -5630,7 +5617,6 @@ private extension MessagesCollectionView {
     }
 
     private func scheduleHideDateSeparators() {
-      // Cancel any existing scheduled hide operation
       dateSeparatorHideWorkItem?.cancel()
 
       let workItem = DispatchWorkItem { [weak self] in
@@ -5676,7 +5662,6 @@ extension MessagesCollectionView.Coordinator {
   private func handleTranslationForUpdateInner(_ update: MessagesSectionedViewModel.SectionedMessagesChangeSet) async {
     switch update {
       case .reload:
-        // For reload, trigger translation on all current messages
         let messages = viewModel.messages.filter { !$0.message.isServiceMessage }
         translationViewModel.messagesDisplayed(messages: messages)
 
@@ -5687,7 +5672,6 @@ extension MessagesCollectionView.Coordinator {
         }
 
       case let .messagesAdded(_, messageIds):
-        // For added messages, get them from the viewModel and trigger translation
         let addedMessages = messageIds.compactMap { messageId in
           viewModel.messagesByID[messageId]
         }.filter { !$0.message.isServiceMessage }
@@ -5702,7 +5686,6 @@ extension MessagesCollectionView.Coordinator {
         }
 
       case let .messagesUpdated(_, messageIds, _):
-        // For updated messages, get them from the viewModel and trigger translation
         let updatedMessages = messageIds.compactMap { messageId in
           viewModel.messagesByID[messageId]
         }.filter { !$0.message.isServiceMessage }
@@ -5723,7 +5706,6 @@ extension MessagesCollectionView.Coordinator {
         }
 
       case .messagesDeleted:
-        // No action needed for deletes
         break
     }
   }

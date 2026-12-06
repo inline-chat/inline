@@ -2,9 +2,6 @@ import Auth
 import InlineKit
 import UIKit
 
-// Import ReactionUser from MessageReactionView
-// Note: ReactionUser is defined in MessageReactionView.swift
-
 class ReactionsFlowView: UIView {
   // MARK: - Properties
 
@@ -61,7 +58,6 @@ class ReactionsFlowView: UIView {
     with groupedReactions: [GroupedReaction],
     animatedEmoji: String? = nil
   ) {
-    // Create a dictionary of new reactions from GroupedReaction
     let newReactions = groupedReactions.reduce(into: [String: GroupedReaction]()) {
       $0[$1.emoji] = $1
     }
@@ -92,7 +88,6 @@ class ReactionsFlowView: UIView {
         viewsToRemove.append((snapshot: snapshot, originalFrame: originalFrame))
       }
 
-      // Remove from dictionary
       reactionViews.removeValue(forKey: emoji)
     }
 
@@ -101,7 +96,6 @@ class ReactionsFlowView: UIView {
       let userIds = groupedReaction.reactions.map(\.reaction.userId)
       let byCurrentUser = userIds.contains(Auth.shared.getCurrentUserId() ?? 0)
 
-      // Create ReactionUser objects from FullReaction
       let reactionUsers = groupedReaction.reactions.map { fullReaction in
         ReactionUser(
           userId: fullReaction.reaction.userId,
@@ -231,10 +225,8 @@ class ReactionsFlowView: UIView {
   }
 
   private func rebuildLayout(with views: [MessageReactionView]) {
-    // Remove all views from superview
     subviews.forEach { $0.removeFromSuperview() }
 
-    // Clear cached frames and sizes for removed reactions
     reactionFrames.removeAll()
 
     // Clean up cached sizes for reactions that no longer exist
@@ -244,10 +236,8 @@ class ReactionsFlowView: UIView {
     // Sort views to maintain consistent order
     let sortedViews = views.sorted { $0.emoji < $1.emoji }
 
-    // Calculate layout positions
     let layoutResult = calculateLayout(for: sortedViews)
 
-    // Add views back and set their frames
     for view in sortedViews {
       addSubview(view)
       if let frame = reactionFrames[view.emoji] {
@@ -255,10 +245,8 @@ class ReactionsFlowView: UIView {
       }
     }
 
-    // Update our intrinsic height
     totalHeight = layoutResult.totalHeight
 
-    // Invalidate intrinsic content size
     invalidateIntrinsicContentSize()
   }
 
@@ -427,7 +415,6 @@ class ReactionsFlowView: UIView {
 
     let layoutResult = calculateLayout(for: Array(reactionViews.values).sorted { $0.emoji < $1.emoji })
 
-    // Restore original bounds
     bounds = originalBounds
 
     return CGSize(width: maxRowWidth, height: layoutResult.totalHeight)
@@ -444,7 +431,6 @@ class ReactionsFlowView: UIView {
       // Store current positions for smooth animation
       let previousFrames = reactionFrames
 
-      // Recalculate layout
       let sortedViews = Array(reactionViews.values).sorted { $0.emoji < $1.emoji }
       let layoutResult = calculateLayout(for: sortedViews)
 
