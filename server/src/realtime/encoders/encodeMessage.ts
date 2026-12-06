@@ -76,6 +76,14 @@ function encodeServiceMessage(systemMessage: SystemMessage | null | undefined): 
         },
       }
 
+    case "autoDelete":
+      return {
+        event: {
+          oneofKind: "autoDelete",
+          autoDelete: event.autoDelete,
+        },
+      }
+
     case undefined:
       return undefined
   }

@@ -28,6 +28,8 @@ const reviewedUncheckedCallers = new Set([
   "functions/messages.pinMessage.ts",
   "functions/messages.readMessages.ts",
   "functions/messages.sendMessage.ts",
+  // Authorized by ensureCanClearHistory before and under the chat row lock.
+  "functions/messages.setChatAutoDelete.ts",
   "functions/messages.showInChatList.ts",
   "functions/messages.updateDialogFollowMode.ts",
   "functions/messages.updateDialogNotificationSettings.ts",

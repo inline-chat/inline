@@ -1,0 +1,3 @@
+ALTER TABLE "chats" ADD COLUMN "auto_delete_period" integer;--> statement-breakpoint
+CREATE INDEX "chats_auto_delete_period_idx" ON "chats" USING btree ("id") WHERE "chats"."auto_delete_period" is not null;--> statement-breakpoint
+ALTER TABLE "chats" ADD CONSTRAINT "chats_auto_delete_period_check" CHECK ("chats"."auto_delete_period" is null or ("chats"."auto_delete_period" between 86400 and 31536000 and "chats"."auto_delete_period" % 86400 = 0));
