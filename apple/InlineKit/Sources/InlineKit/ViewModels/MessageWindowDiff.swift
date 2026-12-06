@@ -44,3 +44,41 @@ public enum MessageWindowDiff: Equatable, Sendable {
     self = .replaced
   }
 }
+
+public extension MessageWindowDiff {
+  /// Whether every message of `old` is in `new`, in the same order (new ones may sit anywhere
+  /// between them).
+  static func keepsOrder(of old: [FullMessage], in new: [FullMessage]) -> Bool {
+    var remaining = old[...]
+    for message in new where message.id == remaining.first?.id {
+      remaining = remaining.dropFirst()
+    }
+    return remaining.isEmpty
+  }
+
+  /// The messages kept from `old` to `new` that a list redraws after rows moved or were inserted
+  /// between them: those named in `changedIDs`, and those whose message above or below is no
+  /// longer the same one, since grouping (first or last in a run, the avatar) follows the
+  /// neighbours. Messages new to `new` are not included. O(n).
+  static func messagesToRedraw(
+    from old: [FullMessage], to new: [FullMessage], changedIDs: Set<Int64>
+  ) -> Set<Int64> {
+    var oldIndex: [Int64: Int] = [:]
+    oldIndex.reserveCapacity(old.count)
+    for (index, message) in old.enumerated() { oldIndex[message.id] = index }
+    var redraw = Set<Int64>()
+    for (index, message) in new.enumerated() {
+      guard let was = oldIndex[message.id] else { continue }
+      if changedIDs.contains(message.id) {
+        redraw.insert(message.id)
+        continue
+      }
+      let above = index > 0 ? new[index - 1].id : nil
+      let below = index + 1 < new.count ? new[index + 1].id : nil
+      let wasAbove = was > 0 ? old[was - 1].id : nil
+      let wasBelow = was + 1 < old.count ? old[was + 1].id : nil
+      if above != wasAbove || below != wasBelow { redraw.insert(message.id) }
+    }
+    return redraw
+  }
+}

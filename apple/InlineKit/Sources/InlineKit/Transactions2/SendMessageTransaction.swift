@@ -202,6 +202,10 @@ public struct SendMessageTransaction: Transaction2 {
 
     let newMessage = try? await AppDatabase.shared.dbWriter.write { db in
       do {
+        // Never dated before the chat's newest message (a device clock behind the server's).
+        var message = message
+        message.date = try Chat.optimisticSendDate(db, chatId: message.chatId, proposed: message.date)
+
         // Save message
         try message.save(db)
 

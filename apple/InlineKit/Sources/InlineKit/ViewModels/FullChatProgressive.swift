@@ -837,9 +837,14 @@ public class MessagesProgressiveViewModel {
     )
   }
 
+  /// `messages` stays in timeline order through every change. Indices are positions in
+  /// `messages` after the change.
   public enum MessagesChangeSet {
-    // TODO: case prepend...
+    /// Rows inserted at their places in the timeline, in window order; usually at the newest
+    /// end, but a message that arrives after newer ones lands inside the window.
     case added([FullMessage], indexSet: [Int])
+    /// Rows whose content changed. A changed date or ID (a send's server ID and date) can also
+    /// move the row: lists compare the order of `messages` with what they show.
     case updated([FullMessage], indexSet: [Int], animated: Bool?)
     // Global IDs for list identity
     case deleted([Int64], indexSet: [Int])
@@ -879,10 +884,25 @@ public class MessagesProgressiveViewModel {
       case let .add(messageAdd):
         if messageAdd.peer == peer {
           invalidatePendingReload()
+          // A message older than every row, while older history exists, is not this window's: as its
+          // oldest row it would become the older page's cursor, and the page would skip the messages
+          // between it and the row that was oldest. Paging brings it in at its place. A send still
+          // pending is always taken: it has no server ID to page from, and its sender sees it.
+          let oldestRow = reversed
+            ? messages.last { $0.message.messageId > 0 }
+            : messages.first { $0.message.messageId > 0 }
+          let reachesOldest = !canLoadOlderFromLocal && historyCoverage.hasCertifiedOlderEdge
+          var leftToPaging = false
           // Check if we have it to not add it again
           let newMessages = reapplyingPendingAcknowledgements(
             to: messageAdd.messages.filter {
               guard messagesByID[$0.id] == nil else { return false }
+              if !reachesOldest, $0.message.messageId > 0, let oldestRow,
+                 Self.compareMessages($0, oldestRow) == .orderedAscending
+              {
+                leftToPaging = true
+                return false
+              }
               // Scrolling up does not detach a window that already ends at
               // the newest message; only a window with newer rows below it
               // leaves new messages to paging.
@@ -893,32 +913,23 @@ public class MessagesProgressiveViewModel {
             }
           )
           guard !newMessages.isEmpty else {
-            if historyAnchorID != nil {
+            // A message left to paging can be the window's new older candidate.
+            if historyAnchorID != nil || leftToPaging {
               refreshLoadedWindowMetadata()
             }
             return nil
           }
 
-          // TODO: detect if we should add to the bottom or top
-          let insertIndex = reversed ? 0 : messages.count
-          if reversed {
-            messages.insert(contentsOf: newMessages, at: 0)
-          } else {
-            messages.append(contentsOf: newMessages)
-          }
-
-          // NOTE: Sorting after incremental inserts can desync the collection/table data source.
-          // We only sort for full reloads/batches to keep ordering stable.
-          // sort()
+          // Each new row goes to its place in the timeline: the newest end for a live message, inside
+          // the window for one that reached us after newer ones (publications hop through separate
+          // tasks, and a sync batch can deliver history late). Rows already shown keep their order.
+          let next = Self.insertingInTimelineOrder(newMessages, into: messages, reversed: reversed)
+          messages = next.messages
 
           updateRange()
           refreshLoadedWindowMetadata()
 
-          // Return changeset
-          return MessagesChangeSet.added(
-            newMessages,
-            indexSet: Array(insertIndex ..< insertIndex + newMessages.count)
-          )
+          return MessagesChangeSet.added(next.inserted.map { messages[$0] }, indexSet: next.inserted)
         }
 
       // .messageId, then globalID out for lists
@@ -982,6 +993,12 @@ public class MessagesProgressiveViewModel {
 
           let message = reapplyingPendingAcknowledgements(to: messageUpdate.message)
           let previous = messages[index]
+          // Each update publication reads the row in its own task, so a read taken before a send
+          // was acknowledged can be published after the acknowledgement. The server's ID never
+          // goes away again: applying that read would put the row back at its local date.
+          if previous.message.messageId > 0, message.message.messageId <= 0 {
+            return nil
+          }
           if previous != message,
              previous.message.messageId == message.message.messageId,
              previous.message.date == message.message.date
@@ -991,9 +1008,16 @@ public class MessagesProgressiveViewModel {
           } else {
             // A send gaining its server ID or a new date moves them. A row published
             // unchanged still refreshes them: it can follow a saved coverage change.
-            messages[index] = message
+            // The new date or ID can also put the row elsewhere in the timeline (a send
+            // stamped by the server, a clock ahead of it): it moves there, and lists
+            // diff the order of `messages` to move it on screen.
+            let moved = Self.replacingInTimelineOrder(at: index, with: message, in: messages, reversed: reversed)
+            messages = moved.messages
             updateRange()
             refreshLoadedWindowMetadata()
+            return MessagesChangeSet.updated(
+              [messageUpdate.message], indexSet: [moved.index], animated: messageUpdate.animated
+            )
           }
           return MessagesChangeSet.updated([messageUpdate.message], indexSet: [index], animated: messageUpdate.animated)
         }
@@ -1446,6 +1470,13 @@ public class MessagesProgressiveViewModel {
     )
   }
 
+  /// The one order of a chat's timeline, used by live placement, reloads and the row builder.
+  /// It is a total order: date, then at an equal date rows the server has numbered before rows it
+  /// has not (a send still on its way is the newest thing at its instant), then the server ID
+  /// between numbered rows and the local row ID (insertion order) between unnumbered ones.
+  /// Comparing a numbered row with an unnumbered one by local row ID, as this once did, let three
+  /// rows at one instant order in a cycle, and insertion by walking from one end then depended on
+  /// arrival order.
   nonisolated static func compareMessages(_ lhs: FullMessage, _ rhs: FullMessage) -> ComparisonResult {
     let lhsKey = messageKey(for: lhs)
     let rhsKey = messageKey(for: rhs)
@@ -1454,9 +1485,13 @@ public class MessagesProgressiveViewModel {
       return lhsKey.date < rhsKey.date ? .orderedAscending : .orderedDescending
     }
 
-    // Local row IDs depend on fetch order. Positive server IDs order ties;
-    // optimistic messages retain the local insertion-order fallback below.
-    if lhsKey.messageId > 0, rhsKey.messageId > 0, lhsKey.messageId != rhsKey.messageId {
+    let lhsNumbered = lhsKey.messageId > 0
+    let rhsNumbered = rhsKey.messageId > 0
+    if lhsNumbered != rhsNumbered {
+      return lhsNumbered ? .orderedAscending : .orderedDescending
+    }
+
+    if lhsNumbered, lhsKey.messageId != rhsKey.messageId {
       return lhsKey.messageId < rhsKey.messageId ? .orderedAscending : .orderedDescending
     }
 
@@ -1488,6 +1523,66 @@ public class MessagesProgressiveViewModel {
         return reversed ? comparison == .orderedDescending : comparison == .orderedAscending
       }
       .map(\.element)
+  }
+
+  /// Where `message` goes in `messages` (timeline order, oldest first unless `reversed`): right
+  /// after the newest row that does not sort after it, so it lands on the newer side of rows it ties
+  /// with. Walks from the newest end, so a live message costs O(1) and one that arrived late
+  /// O(rows newer than it).
+  nonisolated static func timelineInsertionIndex(
+    for message: FullMessage, in messages: [FullMessage], reversed: Bool
+  ) -> Int {
+    func isNewer(_ row: FullMessage) -> Bool { compareMessages(row, message) == .orderedDescending }
+    if reversed {
+      var index = 0
+      while index < messages.count, isNewer(messages[index]) { index += 1 }
+      return index
+    }
+    var index = messages.count
+    while index > 0, isNewer(messages[index - 1]) { index -= 1 }
+    return index
+  }
+
+  /// `messages` with `additions` each inserted at its place in the timeline, and the indices
+  /// they ended at, ascending. An id given twice is inserted once. Rows already there keep their
+  /// relative order.
+  nonisolated static func insertingInTimelineOrder(
+    _ additions: [FullMessage], into messages: [FullMessage], reversed: Bool
+  ) -> (messages: [FullMessage], inserted: [Int]) {
+    var next = messages
+    next.reserveCapacity(messages.count + additions.count)
+    var insertedIDs = Set<Int64>()
+    for message in additions where insertedIDs.insert(message.id).inserted {
+      next.insert(message, at: timelineInsertionIndex(for: message, in: next, reversed: reversed))
+    }
+    let inserted = next.indices.filter { insertedIDs.contains(next[$0].id) }
+    return (next, inserted)
+  }
+
+  /// `messages` with the row at `index` replaced by `message`, moved to its place in the
+  /// timeline when its new date or ID puts it out of order with its neighbours, and its index
+  /// after the change. A row still in order with its neighbours stays where it is.
+  nonisolated static func replacingInTimelineOrder(
+    at index: Int, with message: FullMessage, in messages: [FullMessage], reversed: Bool
+  ) -> (messages: [FullMessage], index: Int) {
+    var next = messages
+    next[index] = message
+    guard !isInTimelineOrder(next, at: index, reversed: reversed) else { return (next, index) }
+    next.remove(at: index)
+    let target = timelineInsertionIndex(for: message, in: next, reversed: reversed)
+    next.insert(message, at: target)
+    return (next, target)
+  }
+
+  /// Whether the row at `index` sorts at or after the row above it and at or before the one
+  /// below (`compareMessages`).
+  nonisolated static func isInTimelineOrder(_ messages: [FullMessage], at index: Int, reversed: Bool) -> Bool {
+    let outOfOrder: ComparisonResult = reversed ? .orderedAscending : .orderedDescending
+    if index > 0, compareMessages(messages[index - 1], messages[index]) == outOfOrder { return false }
+    if index + 1 < messages.count, compareMessages(messages[index], messages[index + 1]) == outOfOrder {
+      return false
+    }
+    return true
   }
 
   nonisolated static func isNewerMessage(_ lhs: FullMessage, than rhs: FullMessage) -> Bool {
