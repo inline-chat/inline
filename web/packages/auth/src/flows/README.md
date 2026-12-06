@@ -82,19 +82,18 @@ Facts that shaped the client:
 - `clientType`: unknown values become `api` (`modules/auth/clientType.ts`); `web` is in the enum (`db/schema/sessions.ts:21`), so the client sends `web`. A missing `clientType` is also recorded as `web` (`verifyEmailCode.ts:107`, `verifySmsCode.ts:113`), but we send it explicitly.
 - `clientVersion` and `osVersion` are kept only if they are up to four dot-separated numbers; `timezone` only if it is a valid IANA name.
 - Rate limits: `FLOOD` with status 420 from the OTP budget and the HTTP limiter (`core/http/middleware.ts:286`), with `retry-after` when the limiter set it; the OAuth module answers 429 `rate_limited`. Both map to `rateLimited`. `retry-after` is in the CORS exposed headers.
-- CORS allows `https://inline.chat`, `https://app.inline.chat`, `https://admin.inline.chat`, `https://mcp.inline.chat`, `http://localhost:8001`, `http://localhost:5174`, `http://127.0.0.1:5174` (`core/http/middleware.ts:37`). The dev server port 8001 is included.
+- CORS allows `https://inline.chat`, `https://app.inline.chat`, `https://alpha.inline.chat`, `https://admin.inline.chat`, `https://mcp.inline.chat`, `http://localhost:8001`, `http://localhost:5174`, `http://127.0.0.1:5174` (`core/http/middleware.ts:37`). The dev server port 8001 is included.
 - Hosted login (`/v1/auth/login`, `hostedLogin/service.ts`) belongs to the CLI and native protocol keys; the web app does not use it.
 
-## Provider sign-in: what the server must change first
+## Provider sign-in on the web
 
-The app flow binds a ticket to a verifier the client keeps (PKCE style), which suits the web. Two server checks keep the web out today:
+The app flow binds a ticket to a verifier the client keeps (PKCE style), which suits the web. The server takes it from the web as well as the native apps:
 
-1. `handleProviderStart` accepts only `client_type` `ios` or `macos` (`httpHandlers.ts:1531`).
-2. It returns only to a custom scheme from a fixed list (`service.ts:60`, `httpHandlers.ts:1527`); the hand-off page then opens that scheme.
+1. `handleProviderStart` accepts `client_type` `ios`, `macos` or `web` (`modules/oauth/httpHandlers.ts`).
+2. Each kind reads only its own parameter: native apps a `callback_scheme` from a fixed list, the web a `return_to` matched exactly against `WEB_PROVIDER_RETURN_URLS` (`modules/auth/provider/service.ts`: `https://app.inline.chat/`, `https://alpha.inline.chat/`, and `http://localhost:8001/` outside production). Server tests: `providerGuards.test.ts`, `webProviderReturn.test.ts`.
+3. The hand-off page sends the browser to that URL with the same `ticket`, `code_challenge` and `error` query parameters the app callback uses.
 
-The web needs `client_type=web` and a return to an https URL on an allow-listed origin (the CORS list is the natural one), ideally as a 303 rather than the script page. This package builds the start URL with a proposed `return_to` parameter (`WEB_RETURN_PARAM`) and expects the return with the same `ticket`, `code_challenge` and `error` query parameters the app callback uses. Both the parameter name and the return need the owner's sign-off; nothing here works around their absence.
-
-The ticket arrives in the return URL's query. It is single use and cannot be redeemed without the verifier, which stays in this tab's `sessionStorage`; the app should strip it from the address bar at once (`stripProviderReturnParams`) and the return page should send `Referrer-Policy: no-referrer`.
+The ticket arrives in the return URL's query. It is single use and cannot be redeemed without the verifier, which stays in this tab's `sessionStorage`; boot takes it off the address bar before the sign-in chunk loads (`src/app/provider-return.ts`) and the return page should send `Referrer-Policy: no-referrer`.
 
 ## Not verified against a live server
 

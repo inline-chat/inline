@@ -18,11 +18,10 @@
  *    `POST /v1/auth/provider/redeem {ticket, code_verifier}`. The ticket is
  *    useless without the verifier, which never leaves this browser.
  *
- * NOT YET SUPPORTED BY THE SERVER for the web app (needs sign-off, see
- * README.md): the start route accepts only `client_type` ios or macos and
- * returns only to a custom URL scheme. The web needs `client_type=web` and a
- * return to an allow-listed https origin. `WEB_RETURN_PARAM` below is the
- * proposed parameter name, not an existing one.
+ * The server starts it with `client_type=web` and hands back only to a
+ * `return_to` it matches exactly against its allow-list
+ * (`WEB_PROVIDER_RETURN_URLS`: the app's and the alpha's origins), see
+ * README.md.
  */
 
 import type { DeviceFacts, SignInError } from "./api"
@@ -34,7 +33,7 @@ export type ProviderName = "google" | "apple"
 /** Provider attempts live 15 minutes on the server (provider/config.ts:86). */
 export const PROVIDER_ATTEMPT_TTL_MS = 15 * 60_000
 
-/** TODO(server): proposed; the start route has no web return today. */
+/** Where the server hands a web sign-in back to (`client_type=web`). */
 export const WEB_RETURN_PARAM = "return_to"
 
 export const PROVIDER_ATTEMPT_STORAGE_KEY = "inline:provider-sign-in"
