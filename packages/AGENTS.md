@@ -1,12 +1,8 @@
 # Instructions for packages
 
-## Scope
-
-- `packages/` contains the protocol, SDK, MCP, bot client, Bot API types, and OAuth packages. 
-- Keep package identifiers and versions independent. Use package exports instead of relative imports across package roots.
-
-## Checks and releases
-
-- Run the relevant package's `typecheck`, `lint`, `test`, or `build` script from its directory at useful checkpoints; check `package.json` for the scripts it actually provides.
-- Follow `proto/AGENTS.md` for schema changes. Keep generated outputs consistent with their source contracts.
-- Before an authorized npm release, check dependent package versions and the release workflow. Do not publish packages just to test local changes.
+- Keep package names and versions independent. Import across package roots through package exports, never relative paths.
+- Exports resolve to `dist/`, so build upstream packages before checking dependents. Root `bun run typecheck:integrations`, `lint:integrations` and `test:integrations` do this in order.
+- Per package, run its own `typecheck`, `lint`, `test`, `build` (check its `package.json`).
+- Published packages pin exact registry versions of sibling packages (e.g. `realtime-sdk` → `@inline-chat/protocol`); release the upstream package first, then bump the pin.
+- Schema changes: follow `proto/AGENTS.md`.
+- npm releases (only when authorized): `bun run release:npm <package> --version <v> [--dry-run]` from the root. Never publish just to test local changes.

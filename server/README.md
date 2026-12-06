@@ -1,32 +1,25 @@
 # Server development
 
-The server uses Bun 1.4.0 and PostgreSQL. CI currently tests against PostgreSQL 15.
-This is a developer entry point, not a supported self-hosting guide.
+Bun (version pinned in the root `package.json`, currently 1.4.4) and PostgreSQL (CI uses 15).
+A developer entry point, not a self-hosting guide.
 
-From the repository root:
+## Run
+
+From the repository root, with local config and a dedicated development database
+(credentials are not in the repo):
 
 ```sh
 bun install --frozen-lockfile
-```
-
-Provision local configuration and a dedicated development database before starting.
-Credentials are not included in the repository.
-
-Confirm that your database is a dedicated development database and review pending
-migrations before running:
-
-```sh
-bun run --cwd server db:migrate
+bun run --cwd server db:migrate   # changes the configured database; check the target first
 bun run dev:server
 ```
 
-Migrations change the configured database. Verify the target database and back up
-any data you need to keep before applying them.
-Server startup only verifies the migration ledger and refuses a database behind
-the packaged journal. Production migrations are a separate deployment step;
-see [Fly deployment and migrations](docs/fly-deployment.md).
+- Startup only verifies the migration ledger and refuses a database behind the packaged
+  journal. Production migrations are a separate deploy step; see
+  [Fly deployment and migrations](docs/fly-deployment.md).
+- Migrations are append-only; generate new ones with `bun run --cwd server db:generate <name>`.
 
-Run validation individually, with a separately configured test database:
+## Check
 
 ```sh
 bun run --cwd server typecheck
@@ -34,10 +27,9 @@ bun run --cwd server lint
 bun run --cwd server test
 ```
 
-See [TESTING.md](TESTING.md) for fast no-database checks, focused runs,
-isolated PostgreSQL tests, coverage priorities, and test-writing conventions.
-The canonical runner creates disposable databases and never resets the database
-named in `TEST_DATABASE_URL`. CI uses a disposable PostgreSQL service in
-[server-test.yml](../.github/workflows/server-test.yml).
+- Database tests need `TEST_DATABASE_URL` (role with CREATEDB). The runner creates
+  disposable databases and never resets the named one.
+- [TESTING.md](TESTING.md): no-database checks, focused runs, PostgreSQL tests, conventions.
+- CI: [server-test.yml](../.github/workflows/server-test.yml).
 
 Security reports: [SECURITY.md](../SECURITY.md).

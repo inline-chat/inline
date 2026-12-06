@@ -1,50 +1,35 @@
 # Instructions for Apple clients
 
-## Scope
+## Layout
 
-- Shared Swift packages: `apple/InlineKit`, `apple/InlineUI`, `apple/InlineProtocol`, and more.
-- App targets: `apple/InlineIOS`, `apple/InlineMac`.
-- Prefer new feature work in `apple/InlineIOSUI` and `apple/InlineMacUI` or new targets/modules when change is bigger. Use legacy targets only when tightly coupled.
+- Shared packages: `InlineKit` (includes the generated `InlineProtocol` target), `InlineUI`, and other `apple/Inline*` packages. Apps: `InlineIOS`, `InlineMac`.
+- Put new feature work in `InlineIOSUI` / `InlineMacUI` or a new module; touch the legacy app targets only when tightly coupled.
+- The Xcode project uses filesystem-synced groups.
+- Minimum versions: iOS 18, macOS 15.
 
-## Defaults
+## Code
 
-- Minimum versions: iOS 18 and macOS 15.
-- Prefer Swift Testing (`import Testing`, `@Test`, `@Suite`) and Observation (`@Observable`, `@Bindable`).
-- Avoid `EnvironmentObject` / `ObservableObject` where practical.
-- Prefer Swift strict concurrency and composable views. Avoid main-thread heavy work unless it's to support our first frame render constraint. Most of our renders should be first frame ready sync or best effort first frame for optional media.
-- Xcode project uses filesystem-synced groups.
+- Use Swift Testing (`@Test`, `@Suite`), Observation (`@Observable`, `@Bindable`), and strict concurrency. Avoid `ObservableObject` / `EnvironmentObject` where practical.
+- `AppDatabase` migrations live in `InlineKit/Sources/InlineKit/Database.swift`; append only.
+- Protobuf blobs in the DB follow the `DraftMessage` pattern: typed model + `InlineKit/ProtocolHelpers` + `DatabaseValueConvertible`.
+- Regenerate Swift protos with `cd scripts && bun run proto:generate-swift`.
+- For Apple API docs, append `.md` to the developer.apple.com URL for Markdown (e.g. `https://developer.apple.com/documentation/swift/double.md`).
 
-## Research, investigations and docs
+## UI and performance
 
-- Prefer reading as much as possible from Apple Developer Docs when working with Apple's APIs especially newer ones.
-- Add `.md` extension to documentation URLs to get the markdown version, eg. https://developer.apple.com/documentation/swift/double.md
+- Send, open-chat and message-list paths are latency-sensitive; check first-frame and scrolling when changing them.
+- Message rendering stays pure: prepare data before building rows; no DB/network reads, heavy setup or menu fetching in view/cell construction.
+- Don't `.receive(on: DispatchQueue.main)` after a GRDB observation whose initial value the first render needs; it defers delivery. Keep expensive observation work off main.
+- macOS message rows use measured manual (frame) layout, not `NSStackView` or Auto Layout. Children such as `PlatformPhotoView` fill bounds by autoresizing, so size them by frame; no constraints inside rows.
+- Use `.frame(maxWidth: .infinity, alignment: .leading)` instead of a lone `Spacer()` to push content.
+- In bounded UIKit-hosted SwiftUI, set `hostingController.safeAreaRegions = []` unless it should inherit the window safe area.
+- Gate Liquid Glass APIs to iOS/macOS 26+, group effects in `GlassEffectContainer`, and use `.interactive()` only on controls.
 
-## Builds And Checks
+## Checks, debug and release
 
-- iOS/iPadOS simulators are fine to use when they help verify a change, including through tests or debug scripts. Reuse an already-booted simulator rather than booting more, avoid stacking them with other heavy builds, and shut down any you booted when done.
-- Keep iPhone Mirroring stopped; do not launch or use it for development, testing, or device interaction. When work requires an iPhone, use Device Hub.
-- Prefer focused package builds/tests (`swift test`, `swift build`, Swift syntax/type checks) over full `xcodebuild`. Ideally only on touched files, and avoid repeatedly calling them for every small change.
-- Regenerate Swift protos with `bun run proto:generate-swift` from `scripts/` when needed.
-
-## Local Data And Protocols
-
-- `AppDatabase` migrations are in `InlineKit/Sources/InlineKit/Database.swift`; append new migrations at the end.
-- For protobuf blobs in DB, follow the `DraftMessage` typed-model + `ProtocolHelpers` + `DatabaseValueConvertible` pattern.
-
-## Debug And Release Commands
-
-- iOS physical-device debug: get an ID with `xcrun devicectl list devices`, then run `bun run ios:debug -- --device <id>`. Add `--no-build`, `--no-launch`, or `--no-logs` as needed. Plain `ios:debug`, `--select`, and `--list` invoke `simctl list`. Logs go to `.tmp/ios-debug-*.log`.
-- macOS debug: `bun run macos:debug` builds and opens `Inline Debug.app`, stopping an existing debug instance by default. Add `--no-build`, `--no-open`, `--no-stop`, or `--no-logs` as needed. Logs go to `.tmp/macos-debug-*.log`.
-- Local macOS Sparkle build: `cd scripts && bun run macos:build-local-app -- --channel <stable|beta|tip>` produces `build/InlineMacDirectLocal/Build/Products/DevBuild/Inline-Dev.app`. Keep `DevBuild` aligned with `Release` except for intentional app identity and profile settings.
-- macOS release, when authorized: `cd scripts && bun run macos:release-app -- --channel <stable|beta|tip>` publishes the direct Sparkle/DMG release.
-- Keep raw traces and exports in ignored `.traces/`; summarize findings in `../secret-sauce/.context/`.
-
-## UI And Performance
-
-- Send/open-chat and message-list paths are latency-sensitive; validate first-frame and scrolling performance when changing them.
-- Keep message rendering lightweight and pure: prepare required data before constructing rows; do no database/network reads, heavy setup, or menu fetching in view/cell construction.
-- Avoid `.receive(on: DispatchQueue.main)` after a GRDB observation when its initial value is needed for the first render; the hop defers delivery. Keep expensive observation work off the main thread.
-- For macOS per-message content, use measured manual layout (frames) rather than `NSStackView` or Auto Layout. Message rows are placed by frame; children such as `PlatformPhotoView` fill their bounds by autoresizing on macOS, so size them by frame too. Don't add constraints inside rows.
-- Prefer `.frame(maxWidth: .infinity, alignment: .leading)` over `Spacer()` solely to push one element away from another.
-- In bounded UIKit-hosted SwiftUI, set `hostingController.safeAreaRegions = []` unless the content should inherit the window safe area.
-- Gate Liquid Glass APIs to iOS/macOS 26+, group related effects in `GlassEffectContainer`, and use `.interactive()` only for controls.
+- Validation: root `bun run check` (see root AGENTS.md); CI lanes and test conventions are in [TESTING.md](TESTING.md).
+- iOS debug: `bun run ios:debug` targets a physical device (`--device <id>` from `xcrun devicectl list devices`; simulator fallback only with `--allow-simulator`). `--dev` builds Inline-Dev against the production API. Flags: `--no-build`, `--no-launch`, `--no-logs`. Logs: `.tmp/ios-debug-*.log`.
+- macOS debug: `bun run macos:debug` builds and opens `Inline Debug.app`, stopping a running debug instance. Flags: `--no-build`, `--no-open`, `--no-stop`, `--no-logs`. Logs: `.tmp/macos-debug-*.log`.
+- Local Sparkle build: `cd scripts && bun run macos:build-local-app -- --channel <stable|beta|tip>` → `build/InlineMacDirectLocal/Build/Products/DevBuild/Inline-Dev.app`. Keep the `DevBuild` configuration aligned with `Release` except intentional identity/profile settings.
+- macOS release (only when authorized): `cd scripts && bun run macos:release-app -- --channel <stable|beta|tip>`.
+- Raw traces and exports go in ignored `.traces/`.

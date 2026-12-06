@@ -1,60 +1,55 @@
 # Inline Codex Agent Driver
 
-Direct, structured integration with `codex app-server` for Inline's local
-coding-agent bridge. The driver owns Codex process supervision, JSONL protocol
-compatibility, and event normalization; it does not own Inline presentation.
+Structured integration with `codex app-server` (JSONL over private stdio) for Inline's
+local coding-agent bridge. Owns process supervision, protocol compatibility and event
+normalization, not Inline presentation. `CodexAppServerDriver` serves the legacy v1
+bridge (the sections below describe it); `harness::CodexHarness` implements the bridge
+v2 session contract over the same peer and protocol.
 
-Turns keep the user's text in `input`. Inline configures the stable delivery
-guide through `with_application_instructions` before opening sessions. The
-driver reads the workspace's effective developer instructions and appends the
-guide through thread-local config for start/resume. Existing developer text,
-workspace guidance, base instructions, and collaboration-mode instructions
-remain intact. The guide therefore survives compaction within an active turn.
+## Instructions and context
 
-Sender metadata and conversation excerpts use native `additionalContext` with
-kind `untrusted`. Each input refreshes that entry because Codex can retain its
-value-deduplication cache after compaction removes the history item. Quoted
-history is summarized by ordinary mid-turn compaction. The same separation
-applies to `turn/start` and `turn/steer`, keeping visible user messages clean.
-Codex may render this context as an external user fragment or as a named
-`agent` tool output; both remain untrusted context in the native provider input.
-Standalone callers without a configured stable guide use kind `application`
-for per-input instructions; those entries alone do not survive mid-turn
-compaction. Qualify native context with the opt-in `native_context_tests` on
-the runtime under test using `INLINE_CODEX_CONTEXT_EXECUTABLE`.
+- User text stays in turn `input`. The stable delivery guide is set with
+  `with_application_instructions`; the driver appends it to the workspace's effective
+  developer instructions via thread-local config on start/resume, so it survives
+  compaction and leaves existing instructions intact.
+- Sender metadata and conversation excerpts go in native `additionalContext` with kind
+  `untrusted`, refreshed on every input (Codex dedupes by value even after compaction),
+  for both `turn/start` and `turn/steer`.
+- Without a configured guide, per-input instructions use kind `application`; those do
+  not survive mid-turn compaction.
 
-The capability-gated session connection shares the driver's one JSON-RPC
-reader. Attachment registers before `thread/resume`, then uses that response's
-wire sequence and bounded thread snapshot as one atomic repair boundary. Frames
-at or before the response are snapshot-covered; later user, assistant, plan,
-command, file-change, and runtime-state events receive attachment-local
-sequences. Codex provides no notification replay cursor, so disconnects, slow
-consumers, and buffer gaps close the observer and require a new snapshot. This
-foundation remains dark in product capabilities until the bound Inline reply
-thread durably owns projection acknowledgement and ambiguous input recovery.
-Server requests for approvals, questions, and tool calls on an attached thread
-are claimed but left unanswered so this observation-only client cannot race an
-existing controller; unclaimed requests still belong to the ordinary private
-turn driver. Shared mutations therefore remain disabled. After detach or a
-failed resume, the connection keeps a claim-only tombstone until it closes;
-this prevents queued notifications or a late resume outcome from escaping into
-the ordinary driver before an ordered dispatcher barrier exists. Writer
-ownership is not a universal app-server guarantee: multiple shared clients can
-subscribe, and starting input during another client's turn can steer that turn.
-The beta therefore uses private stdio for sequential continuation: selection
-only hydrates a bounded snapshot, and explicit `/resume` tries the exact
-`thread/resume` and synchronizes history before prompts are accepted.
-Provider-confirmed active-writer rejection becomes **active
-elsewhere** and unsubscribes only that rejected thread. Provider-wide-idle
-`/stop` (or idle `/close`) ends Inline's epoch so another Codex surface can resume. Do not run the
-same session concurrently in another Codex client.
-The shared observer remains dark rather than polling rollout files or implying
-simultaneous multi-controller support.
+## Sessions
 
-Compatibility uses a minimum protocol floor (0.146.0), not an exact-version
-allowlist or an upper bound. Launch probes only bounded read-only list/read
-shapes. History negotiates summary turn pages plus item pages, falls back to
-full turn pages on older implementations, and uses legacy full reads only when
-paging is unavailable. Additive fields/enums are tolerated; unknown session
-states are unavailable for adoption, and incompatible operations fail closed.
-Future breaking protocols still require adapter updates, not version pinning.
+- `CodexSessionConnection` (observation-only) shares the driver's JSON-RPC reader. It
+  attaches before `thread/resume` and treats that response as the snapshot boundary;
+  gaps, slow consumers or disconnects close the observer and need a new snapshot
+  (Codex has no replay cursor).
+- Approvals, questions and tool calls on an attached thread are claimed but left
+  unanswered; shared mutations are disabled. It stays out of product capabilities.
+- Sequential continuation uses private stdio: selecting a session hydrates a bounded
+  snapshot; `/resume` runs `thread/resume` and syncs history before accepting prompts.
+  A provider active-writer rejection shows as **active elsewhere**. Idle `/stop` or
+  `/close` ends Inline's epoch so another Codex client can resume.
+- Do not run the same session concurrently in another Codex client.
+
+## Compatibility
+
+- Minimum Codex 0.146.0; no upper bound or exact-version allowlist.
+- Launch probes only bounded read-only list/read shapes. History prefers summary turn
+  pages plus item pages, falls back to full turn pages, then legacy full reads.
+- Additive fields/enums are tolerated; unknown session states are not adoptable and
+  incompatible operations fail closed.
+
+## Tests
+
+```sh
+cargo test -p inline-agent-driver-codex
+
+# Real Codex, two model turns (authenticated Codex required)
+INLINE_CODEX_SMOKE_EXECUTABLE=/path/to/codex \
+  cargo test -p inline-agent-driver-codex --test release_smoke -- --ignored --nocapture
+
+# Native context survives compaction (real Codex against a localhost-only provider)
+INLINE_CODEX_CONTEXT_EXECUTABLE=/path/to/codex \
+  cargo test -p inline-agent-driver-codex native_context -- --ignored --nocapture
+```

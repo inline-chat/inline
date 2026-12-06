@@ -1,10 +1,12 @@
 # Session contract fixtures
 
-Recorded or specified mappings between a harness's native wire and the bridge v2
-session contract (`inline_agent_bridge::harness`, spec §4.2). The contract test
-(`tests/harness_fixtures.rs`) decodes every file here into contract types and
-checks they re-encode to the same JSON, so a contract change that breaks a
-fixture fails CI. Each driver also runs its own mapper over its provider's files.
+Mappings between a harness's native wire and the bridge v2 session contract
+(`inline_agent_bridge::harness`), one directory per provider (`claude/`, `codex/`).
+
+- `tests/harness_fixtures.rs` decodes every file into contract types and checks it
+  re-encodes to the same JSON, so a contract change that breaks a fixture fails CI.
+- Each driver also runs its own mapper over its provider's files
+  (`src/harness/fixture_tests.rs` in `agent-driver-claude` and `agent-driver-codex`).
 
 ## File shape
 
@@ -22,36 +24,24 @@ fixture fails CI. Each driver also runs its own mapper over its provider's files
 }
 ```
 
-- `deliveries`: an `Input` and the frames the driver writes for it.
-- `ops`: an `Op` and the frames the driver writes for it.
-- `steps`: one native frame the harness sends, and the contract events the
-  driver emits for it, in order. A step's events depend on earlier steps (the
-  driver keeps item and turn state), so steps run in file order.
-- `responses`: an answer to an interaction opened by an earlier step, and the
-  frame the driver writes.
-- The string `"<any>"` in a native frame matches any value (driver-generated
-  request ids).
-- `recorded: false` means the native frames are specified from the SDK types
-  and lab notes, not yet captured from a live CLI. The harness-compatibility
-  CI replaces them with recordings per version (spec §9).
+- `deliveries` / `ops`: an `Input` or `Op` and the frames the driver writes for it.
+- `steps`: one native frame from the harness and the contract events the driver
+  emits for it, in order. Steps run in file order (the driver keeps item and turn state).
+- `responses`: an answer to an interaction opened by an earlier step and the frame
+  the driver writes. Optional `after_step` (apply right after that step), `by`
+  (answering Inline user) and `events` (what the answer emits).
+- `"<any>"` in a native frame matches any value (driver-generated request ids).
+- `recorded: false`: frames are specified from SDK types and lab notes, not captured
+  from a live CLI. All current fixtures are unrecorded.
 
-## Claude conventions (for W2)
+## Claude conventions
 
-- Input ids are UUIDs: Claude's `uuid` must be one, and the contract echoes it.
-- A Claude turn has no native id. The turn id is the `uuid` of the user message
-  whose lifecycle opened the turn.
+- Input ids are UUIDs (Claude's `uuid`; the contract echoes it).
+- A turn's id is the `uuid` of the user message whose lifecycle opened it.
 - Text and thinking items are `<message.id>:<content index>`; tool items use the
-  `tool_use` id. Claude has no message phase; the final answer is the turn's
-  last assistant text (`result.result`).
-- Tool vocabulary: `Bash` → `command`; `Edit`/`Write`/`MultiEdit`/`NotebookEdit`
-  → `file_change`; `TodoWrite` → `plan`; `Task`/`Agent` → `child`; everything
-  else → `tool` with Claude's own name.
-- Approval labels follow Claude Code's own prompt; W2 verifies the exact
-  strings against the CLI and updates the fixtures.
-
-Responses may also carry `after_step` (apply the answer right after that
-step), `by` (the answering Inline user) and the `events` the answer emits.
-
-Pending recordings: Claude 2.1.292 sends lifecycle frames as top-level
-`{"type": "command_lifecycle"}`, not `system/command_lifecycle`. The Claude
-fixtures switch to the recorded shape when W2's labs capture real frames.
+  `tool_use` id. The final answer is the turn's last assistant text (`result.result`).
+- Tools: `Bash` → `command`; `Edit`/`Write`/`MultiEdit`/`NotebookEdit` → `file_change`;
+  `TodoWrite` → `plan`; `Task`/`Agent` → `child`; anything else → `tool` with Claude's name.
+- Gotcha: Claude 2.1.292 sends lifecycle frames as top-level
+  `{"type": "command_lifecycle"}`; the fixtures still use `system/command_lifecycle`
+  until recorded frames replace them.
