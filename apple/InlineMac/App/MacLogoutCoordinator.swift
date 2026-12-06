@@ -268,6 +268,7 @@ extension AppDelegate {
       if let logoutAccountID {
         await QuickSearchUsageStore.shared.clear(accountID: logoutAccountID)
       }
+      await ChatSpotlightIndex.shared.removeAll()
     }) else { return }
     guard await runLogoutPhase(.commandBar, attempt: attempt, operation: {
       await dependencies.commandBarCatalog.reset()

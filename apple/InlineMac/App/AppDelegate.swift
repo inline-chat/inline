@@ -296,6 +296,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationDidResignActive(_: Notification) {
+    // Spotlight is usually searched right after leaving the app.
+    refreshSpotlightChats()
 //    Task {
 //      if Auth.shared.isLoggedIn {
 //        // Mark offline
@@ -336,6 +338,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     if !didHandleInitialActivation {
       didHandleInitialActivation = true
+      refreshSpotlightChats()
       if MainWindowController.all.isEmpty {
         setupMainWindow()
       }
@@ -457,6 +460,25 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     return true
+  }
+
+  func application(
+    _: NSApplication,
+    continue userActivity: NSUserActivity,
+    restorationHandler _: @escaping ([any NSUserActivityRestoring]) -> Void
+  ) -> Bool {
+    guard let url = ChatSpotlightID.deepLink(for: userActivity, currentUserID: Auth.getCurrentUserId())?.url
+    else { return false }
+    handleCustomURL(url)
+    return true
+  }
+
+  /// Indexes the home list's chats for Spotlight, off the main thread.
+  @MainActor private func refreshSpotlightChats() {
+    guard accountOperationAdmissionIsOpen, Auth.shared.isLoggedIn else { return }
+    Task.detached(priority: .utility) {
+      await ChatSpotlightIndex.shared.refresh()
+    }
   }
 
   func application(_: NSApplication, open urls: [URL]) {
@@ -814,6 +836,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       NotionTaskService.shared.resetSession()
       await Drafts2.shared.resetForAccountChange()
       await QuickSearchUsageStore.shared.clearCurrentAccount()
+      await ChatSpotlightIndex.shared.removeAll()
       await Transactions.shared.clearAllAndWait()
       try requireLocalDataResetMayContinue()
       await AgentConfigurationCatalogStore.shared.clear()
