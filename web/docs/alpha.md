@@ -1,6 +1,6 @@
 # 0.1 alpha
 
-The first build of Inline for the web meant for daily use by the team on `app.inline.chat` (Gate 2 in the architecture plan). The version is `package.json`'s, shown in Settings → About with the build ID, and sent as `clientVersion` when signing in.
+The first build of Inline for the web meant for daily use by the team (Gate 2 in the architecture plan), served at `https://alpha.inline.chat` until it moves to `app.inline.chat`. The version is `package.json`'s, shown in Settings → About with the build ID, and sent as `clientVersion` when signing in.
 
 ## What it covers
 

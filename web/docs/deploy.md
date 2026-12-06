@@ -1,6 +1,10 @@
 # Deploying the web app
 
-The web app is a static build (`web/dist`) served at `https://app.inline.chat`. It talks to `api.inline.chat` (HTTP and WebSocket); the server's CORS list already includes `https://app.inline.chat`.
+The web app is a static build (`web/dist`) served at `https://app.inline.chat`. It talks to `api.inline.chat` (HTTP and WebSocket); the server's CORS list and provider sign-in return list include `https://app.inline.chat` and the alpha channel `https://alpha.inline.chat`.
+
+## The alpha channel
+
+`https://alpha.inline.chat` is the Coolify application `inline-web-alpha` (project Inline, production, server `localhost`): the Docker image below, built from the `claude/web-app` branch until the web app is on `main`, then from `main`. Coolify deploys it; its DNS record is a proxied Cloudflare A record to the Coolify host.
 
 ## What a host must send
 
