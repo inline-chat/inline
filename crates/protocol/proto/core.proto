@@ -414,6 +414,10 @@ message Chat {
 
   // Optional Agent target and provider-native execution preset for this Chat.
   optional AgentThreadContext agent_context = 18;
+
+  // Auto-delete period in seconds. Unset when off. The server deletes messages
+  // older than this for everyone on a schedule, through the clear-history path.
+  optional int32 auto_delete_period = 19;
 }
 
 message MessageReplies {
@@ -580,7 +584,14 @@ message MessageService {
     MessageServiceThreadBacklink thread_backlink = 1;
     MessageServicePinnedMessage pinned_message = 2;
     MessageServiceGridTranscript grid_transcript = 3;
+    MessageServiceAutoDelete auto_delete = 4;
   }
+}
+
+// The sender changed the chat's auto-delete period.
+message MessageServiceAutoDelete {
+  // New period in seconds; 0 when auto-delete was turned off.
+  int32 period = 1;
 }
 
 message MessageServiceThreadBacklink {
@@ -2745,6 +2756,7 @@ enum Method {
   GET_BILLING = 174;
   CREATE_BILLING_CHECKOUT = 175;
   CREATE_BILLING_PORTAL = 176;
+  SET_CHAT_AUTO_DELETE = 177;
 }
 
 message RpcCall {
@@ -2926,6 +2938,7 @@ message RpcCall {
     GetBillingInput getBilling = 175;
     CreateBillingCheckoutInput createBillingCheckout = 176;
     CreateBillingPortalInput createBillingPortal = 177;
+    SetChatAutoDeleteInput setChatAutoDelete = 178;
   }
 }
 
@@ -3109,6 +3122,7 @@ message RpcResult {
     GetBillingResult getBilling = 175;
     CreateBillingCheckoutResult createBillingCheckout = 176;
     CreateBillingPortalResult createBillingPortal = 177;
+    SetChatAutoDeleteResult setChatAutoDelete = 178;
   }
 }
 
@@ -4701,6 +4715,16 @@ message ClearChatHistoryInput {
 
 message ClearChatHistoryResult { repeated Update updates = 1; }
 
+// Set or turn off a chat's auto-delete period. Same permission as ClearChatHistory.
+message SetChatAutoDeleteInput {
+  InputPeer peer_id = 1;
+
+  // Whole days in seconds, from 1 to 365 days. 0 turns auto-delete off.
+  int32 period = 2;
+}
+
+message SetChatAutoDeleteResult { repeated Update updates = 1; }
+
 message EditMessageInput {
   reserved 10;
   int64 message_id = 1;
@@ -5530,6 +5554,9 @@ message UpdateChatInfo {
   optional string emoji = 3;
   optional bool untitled = 4;
   optional AgentThreadContext agent_context = 5;
+
+  // Auto-delete period in seconds when it changed; 0 when it was turned off.
+  optional int32 auto_delete_period = 6;
 }
 
 // Update when effective permissions for the current user change.
