@@ -13,6 +13,7 @@ description = "Meta Muse link client and relay connector for the Inline bridge."
 base64 = "0.22.1"
 futures-util.workspace = true
 inline-relay = { path = "../relay" }
+libc = "0.2"
 log.workspace = true
 rustls.workspace = true
 serde.workspace = true

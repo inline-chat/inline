@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 /// Largest payload in one transport chunk.
 pub const MAX_CHUNK_PAYLOAD: usize = 65_489;
 const MAX_TOTAL_CHUNKS: u32 = 256;
+/// Largest payload [`chunk`] accepts.
+pub const MAX_PAYLOAD: usize = MAX_CHUNK_PAYLOAD * MAX_TOTAL_CHUNKS as usize;
 const MAX_PENDING_ASSEMBLIES: usize = 16;
 const MAX_ASSEMBLY_BYTES: usize = 16 * 1024 * 1024;
 const ASSEMBLY_TTL: Duration = Duration::from_secs(60);

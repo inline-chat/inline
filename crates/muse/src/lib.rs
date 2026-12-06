@@ -7,7 +7,8 @@
 //! from a signed-in web session held by the bridge's own headless browser
 //! profile; this crate never sees cookies and never logs tokens.
 
-#![forbid(unsafe_code)]
+// Denied except for the fd setup between fork and exec in `browser`.
+#![deny(unsafe_code)]
 
 pub mod browser;
 pub mod client;

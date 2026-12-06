@@ -26,8 +26,21 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const PING_INTERVAL: Duration = Duration::from_secs(20);
 const MAX_NOISE_MESSAGE: usize = 65_535;
+/// Frames buffered per stream before the link gives up on a slow reader.
+const STREAM_BUFFER: usize = 1024;
 /// The default gateway host.
 pub const DEFAULT_HOST: &str = "hatch.metaaivm.com";
+/// Domain every Muse VM gateway is served from.
+const GATEWAY_DOMAIN: &str = "metaaivm.com";
+
+/// Whether `host` is a Muse VM gateway, the only place the auth token goes.
+pub fn is_muse_gateway(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host == GATEWAY_DOMAIN
+        || host
+            .strip_suffix(GATEWAY_DOMAIN)
+            .is_some_and(|rest| rest.ends_with('.') && rest.len() > 1)
+}
 
 /// Credentials for one VM connection, as the Muse web client uses them.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -119,7 +132,7 @@ pub struct LinkStream {
     /// HTTP status of the response head.
     pub status: i32,
     first: Option<Vec<u8>>,
-    rx: mpsc::UnboundedReceiver<Inbound>,
+    rx: mpsc::Receiver<Inbound>,
     ended: bool,
     stream_id: i64,
     link: Link,
@@ -177,7 +190,7 @@ impl Drop for LinkStream {
 
 struct Inner {
     out: mpsc::UnboundedSender<Vec<u8>>,
-    streams: Mutex<HashMap<i64, mpsc::UnboundedSender<Inbound>>>,
+    streams: Mutex<HashMap<i64, mpsc::Sender<Inbound>>>,
     next_id: AtomicI64,
     closed: watch::Receiver<Option<String>>,
     app_id: String,
@@ -271,10 +284,21 @@ impl Link {
                     frame,
                     Inbound::Reset { .. } | Inbound::Body { end: true, .. }
                 ) || matches!(frame, Inbound::Response { end: true, .. });
-                if let Some(tx) = streams.get(&stream_id) {
-                    let _ = tx.send(frame);
-                }
-                if finished {
+                let overflow = streams.get(&stream_id).is_some_and(|tx| {
+                    matches!(tx.try_send(frame), Err(mpsc::error::TrySendError::Full(_)))
+                });
+                if overflow {
+                    // The reader stopped draining; end its stream instead
+                    // of buffering without bound.
+                    log::warn!("muse: dropping a stream whose reader fell behind");
+                    streams.remove(&stream_id);
+                    let _ = inner.out.send(wire::reset_envelope(
+                        Service::Daemon,
+                        stream_id,
+                        wire::RESET_CANCELLED,
+                        "reader too slow",
+                    ));
+                } else if finished {
                     streams.remove(&stream_id);
                 }
             };
@@ -336,7 +360,7 @@ impl Link {
         path: &str,
         body: Option<&Value>,
         accept_ndjson: bool,
-    ) -> MuseResult<(i64, mpsc::UnboundedReceiver<Inbound>)> {
+    ) -> MuseResult<(i64, mpsc::Receiver<Inbound>)> {
         if let Some(reason) = self.close_reason() {
             return Err(MuseError::Closed(Some(reason)));
         }
@@ -347,7 +371,7 @@ impl Link {
             None => Vec::new(),
         };
         let stream_id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(STREAM_BUFFER);
         self.inner
             .streams
             .lock()
@@ -363,6 +387,10 @@ impl Link {
             &body,
             true,
         );
+        if payload.len() > wire::MAX_PAYLOAD {
+            self.forget(stream_id);
+            return Err(MuseError::Shape("request too large"));
+        }
         if self.inner.out.send(payload).is_err() {
             self.forget(stream_id);
             return Err(MuseError::Closed(self.close_reason()));
@@ -484,7 +512,11 @@ async fn writer(
             payload = out_rx.recv() => {
                 let Some(payload) = payload else { break };
                 let chunk_id = uuid::Uuid::new_v4().as_u64_pair().0 as i64;
-                let Ok(frames) = wire::chunk(&payload, chunk_id) else { continue };
+                let Ok(frames) = wire::chunk(&payload, chunk_id) else {
+                    // `Link::open` rejects these first; resets and pings are small.
+                    log::warn!("muse: dropping an oversized frame ({} bytes)", payload.len());
+                    continue;
+                };
                 for frame in frames {
                     let ciphertext = {
                         let mut noise = noise.lock().expect("noise lock");
@@ -519,6 +551,16 @@ async fn writer(
 fn noise_url(creds: &Credentials) -> MuseResult<url::Url> {
     let mut url = url::Url::parse(&format!("wss://{}/v1/noise", creds.host))
         .map_err(|_| MuseError::Connect("bad gateway host".into()))?;
+    // The token rides in the query string: never send it anywhere but a
+    // Muse gateway, whatever the credentials file or the page said.
+    let exact = url.host_str() == Some(creds.host.as_str())
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url.path() == "/v1/noise";
+    if !exact || !is_muse_gateway(&creds.host) {
+        return Err(MuseError::Connect("unexpected Muse gateway host".into()));
+    }
     {
         let mut q = url.query_pairs_mut();
         q.append_pair("vm_id", &creds.vm_id);
@@ -719,6 +761,35 @@ mod tests {
         let n = initiator.write_message(b"ping", &mut a).unwrap();
         let m = responder.read_message(&a[..n], &mut b).unwrap();
         assert_eq!(&b[..m], b"ping");
+    }
+
+    #[test]
+    fn token_only_goes_to_muse_gateways() {
+        assert!(is_muse_gateway("hatch.metaaivm.com"));
+        assert!(is_muse_gateway("HATCH.metaaivm.com"));
+        assert!(!is_muse_gateway("metaaivm.com.evil.test"));
+        assert!(!is_muse_gateway("evilmetaaivm.com"));
+        assert!(!is_muse_gateway(".metaaivm.com"));
+        let mut creds = Credentials {
+            vm_id: "vm-1".into(),
+            auth_token: "t".into(),
+            notary_token: None,
+            app_id: "hatch-web".into(),
+            app_version: None,
+            host: DEFAULT_HOST.into(),
+            fetched_at: 0,
+        };
+        assert!(noise_url(&creds).is_ok());
+        for host in [
+            "evil.test",
+            "evil.test/x.metaaivm.com",
+            "user@hatch.metaaivm.com",
+            "evil.test#.metaaivm.com",
+            "hatch.metaaivm.com:8443",
+        ] {
+            creds.host = host.into();
+            assert!(noise_url(&creds).is_err(), "{host}");
+        }
     }
 
     #[test]

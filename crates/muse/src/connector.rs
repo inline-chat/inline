@@ -64,10 +64,26 @@ impl Default for MuseSettings {
     }
 }
 
+/// Checkpoints written before `v` existed mixed live-stream and chat seqs.
+const CHECKPOINT_VERSION: u32 = 2;
+
 #[derive(serde::Serialize, serde::Deserialize, Default, Clone, Debug)]
 struct Checkpoint {
-    /// Highest main-chat event seq applied.
+    /// Highest main-chat `chat_event_seq` applied.
     seq: i64,
+    /// Format version; see [`CHECKPOINT_VERSION`].
+    #[serde(default)]
+    v: u32,
+}
+
+impl Checkpoint {
+    fn at(seq: i64) -> String {
+        serde_json::to_string(&Checkpoint {
+            seq,
+            v: CHECKPOINT_VERSION,
+        })
+        .unwrap_or_default()
+    }
 }
 
 /// Muse main-chat connector.
@@ -144,10 +160,16 @@ impl MuseConnector {
             .send(ConnectorEvent::Health(ConnectorHealth::Ready))
             .await;
 
-        let mut state = match checkpoint
+        let checkpoint = checkpoint
             .as_deref()
-            .and_then(|c| serde_json::from_str::<Checkpoint>(c).ok())
+            .and_then(|c| serde_json::from_str::<Checkpoint>(c).ok());
+        if checkpoint
+            .as_ref()
+            .is_some_and(|cp| cp.v < CHECKPOINT_VERSION)
         {
+            log::warn!("muse: discarding an old-format checkpoint; relaying from now on");
+        }
+        let mut state = match checkpoint.filter(|cp| cp.v >= CHECKPOINT_VERSION) {
             Some(cp) => {
                 let (history, _) = client
                     .history(None, self.settings.catch_up_limit, None)
@@ -169,9 +191,7 @@ impl MuseConnector {
             }
         };
         let _ = events
-            .send(ConnectorEvent::Checkpoint(
-                serde_json::to_string(&Checkpoint { seq: state.seq }).unwrap_or_default(),
-            ))
+            .send(ConnectorEvent::Checkpoint(Checkpoint::at(state.seq)))
             .await;
 
         loop {
@@ -231,9 +251,13 @@ impl MuseConnector {
             }
             "message.assistant" => {
                 let Some(id) = event.message_id() else { return };
-                let text = assistant_text(&event.payload).unwrap_or_default();
+                let (text, options) = render_widgets(
+                    &assistant_text(&event.payload).unwrap_or_default(),
+                    &widgets_of(event),
+                );
                 state.streaming.remove(id);
-                let message = agent_message(id, text, files_of(event), reaction_of(event));
+                let mut message = agent_message(id, text, files_of(event), reaction_of(event));
+                message.options = options;
                 self.emit(state, message, event, events).await;
                 let _ = events.send(ConnectorEvent::Typing(false)).await;
             }
@@ -259,7 +283,7 @@ impl MuseConnector {
                     && !entry.text.trim().is_empty()
                 {
                     entry.last_emit = Some(Instant::now());
-                    let snapshot = format!("{}…", entry.text.trim_end());
+                    let snapshot = format!("{}…", strip_widget_markers(&entry.text).trim_end());
                     let message = agent_message(id, snapshot, Vec::new(), None);
                     self.emit_snapshot(message, events).await;
                 }
@@ -274,7 +298,9 @@ impl MuseConnector {
                 let text = assistant_text(&event.payload)
                     .filter(|t| !t.trim().is_empty())
                     .unwrap_or(streamed);
-                let message = agent_message(id, text, files_of(event), None);
+                let (text, options) = render_widgets(&text, &widgets_of(event));
+                let mut message = agent_message(id, text, files_of(event), None);
+                message.options = options;
                 self.emit(state, message, event, events).await;
             }
             "agent.status" if !history => {
@@ -330,9 +356,7 @@ impl MuseConnector {
         {
             state.seq = seq;
             let _ = events
-                .send(ConnectorEvent::Checkpoint(
-                    serde_json::to_string(&Checkpoint { seq }).unwrap_or_default(),
-                ))
+                .send(ConnectorEvent::Checkpoint(Checkpoint::at(seq)))
                 .await;
         }
     }
@@ -455,14 +479,21 @@ fn is_side_chat(event: &ChatEvent) -> bool {
         .unwrap_or(false)
 }
 
+/// The event's place in the main chat (`chat_event_seq`), the numbering
+/// `/chat/history` uses. A live event's top-level `seq` counts the
+/// subscription stream instead and must not be mixed in; history entries
+/// (`event_name`) carry the chat seq as `seq`.
 fn seq_of(event: &ChatEvent) -> Option<i64> {
-    ["chat_event_seq", "seq"].iter().find_map(|key| {
-        event
-            .raw
-            .get(*key)
-            .or_else(|| event.payload.get(*key))
-            .and_then(Value::as_i64)
-    })
+    let chat_seq = |v: &Value| v.get("chat_event_seq").and_then(Value::as_i64);
+    chat_seq(&event.payload)
+        .or_else(|| chat_seq(&event.raw))
+        .or_else(|| {
+            event
+                .raw
+                .get("event_name")
+                .and(event.raw.get("seq"))
+                .and_then(Value::as_i64)
+        })
 }
 
 fn parent_of(event: &ChatEvent, id: &str) -> Option<String> {
@@ -542,10 +573,149 @@ fn collect_text(value: &Value, out: &mut String) {
     }
 }
 
+const WIDGET_MARKER: &str = "[[hatch_widget:";
+
+/// Widgets attached to a message (`payload.widgets`).
+fn widgets_of(event: &ChatEvent) -> Vec<Value> {
+    event
+        .payload
+        .get("widgets")
+        .or_else(|| event.raw.get("widgets"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Replaces `[[hatch_widget:<id>]]` markers in the text. `option` widgets
+/// become reply options (buttons); every other kind (images, link cards,
+/// calendars, …) shows its `fallback_text`, so nothing silently disappears.
+fn render_widgets(text: &str, widgets: &[Value]) -> (String, Vec<String>) {
+    let id_of = |w: &Value| {
+        ["widget_id", "id"]
+            .iter()
+            .find_map(|k| w.get(*k).and_then(Value::as_str))
+            .map(str::to_string)
+    };
+    let mut options = Vec::new();
+    let mut used = std::collections::HashSet::new();
+    let take = |widget: &Value,
+                choices: &mut Vec<String>,
+                used: &mut std::collections::HashSet<String>|
+     -> String {
+        if let Some(id) = id_of(widget) {
+            used.insert(id);
+        }
+        let kind = widget.get("kind").and_then(Value::as_str).unwrap_or("");
+        if kind == "option" {
+            let options = widget.pointer("/data/options").and_then(Value::as_array);
+            let found: Vec<String> = options
+                .into_iter()
+                .flatten()
+                .filter_map(option_choice)
+                .collect();
+            if !found.is_empty() {
+                choices.extend(found);
+                return String::new();
+            }
+        }
+        widget_fallback(widget)
+    };
+
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(WIDGET_MARKER) {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + WIDGET_MARKER.len()..];
+        let Some(end) = after.find("]]") else {
+            // A marker still streaming in.
+            rest = "";
+            break;
+        };
+        let id = after[..end].trim();
+        if let Some(widget) = widgets.iter().find(|w| id_of(w).as_deref() == Some(id)) {
+            out.push_str(&take(widget, &mut options, &mut used));
+        }
+        rest = &after[end + 2..];
+    }
+    // A marker cut off mid-stream ("[[hatch_wid").
+    if let Some(pos) = rest.rfind("[[")
+        && WIDGET_MARKER.starts_with(&rest[pos..])
+    {
+        rest = &rest[..pos];
+    }
+    out.push_str(rest);
+    // Widgets the text did not place still count.
+    for widget in widgets {
+        if id_of(widget).is_some_and(|id| used.contains(&id)) {
+            continue;
+        }
+        let extra = take(widget, &mut options, &mut used);
+        if !extra.trim().is_empty() {
+            out.push_str("\n\n");
+            out.push_str(&extra);
+        }
+    }
+    (tidy(&out), options)
+}
+
+/// Text with widget markers (complete or still streaming) removed.
+fn strip_widget_markers(text: &str) -> String {
+    render_widgets(text, &[]).0
+}
+
+/// An option's text: a plain string, or the label of an option object.
+fn option_choice(option: &Value) -> Option<String> {
+    let text = match option {
+        Value::String(text) => text.as_str(),
+        Value::Object(map) => ["label", "title", "text", "display_text", "value"]
+            .iter()
+            .find_map(|k| map.get(*k).and_then(Value::as_str))?,
+        _ => return None,
+    };
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+fn widget_fallback(widget: &Value) -> String {
+    [
+        "/data/fallback_text",
+        "/fallback_text",
+        "/display_text",
+        "/data/title",
+        "/title",
+    ]
+    .iter()
+    .find_map(|p| widget.pointer(p).and_then(Value::as_str))
+    .map(str::trim)
+    .filter(|t| !t.is_empty())
+    .map(str::to_string)
+    .unwrap_or_default()
+}
+
+/// Trims and collapses the blank lines a removed marker leaves behind.
+fn tidy(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut blank = 0;
+    for line in text.trim().lines() {
+        if line.trim().is_empty() {
+            blank += 1;
+            if blank > 1 {
+                continue;
+            }
+        } else {
+            blank = 0;
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out.trim_end().to_string()
+}
+
 fn revision(message: &RemoteMessage) -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     message.text.hash(&mut hasher);
+    message.options.hash(&mut hasher);
     message.reply_to.hash(&mut hasher);
     message.owner_reaction.hash(&mut hasher);
     message.deleted.hash(&mut hasher);
@@ -805,7 +975,7 @@ mod tests {
             &mut state,
             &event(
                 "delta.message_done",
-                json!({"message_id": "a1", "transcript": [{"text": "PONG"}], "seq": 9}),
+                json!({"message_id": "a1", "transcript": [{"text": "PONG"}], "chat_event_seq": 9}),
             ),
             &tx,
             false,
@@ -837,7 +1007,7 @@ mod tests {
         assert!(out.contains(&ConnectorEvent::Typing(false)));
         assert!(
             out.iter()
-                .any(|e| matches!(e, ConnectorEvent::Checkpoint(c) if c.contains("9")))
+                .any(|e| matches!(e, ConnectorEvent::Checkpoint(c) if c.contains("\"seq\":9")))
         );
     }
 
@@ -869,6 +1039,52 @@ mod tests {
         assert_eq!(messages[0].speaker, Speaker::Owner);
         assert_eq!(messages[0].reply_to, None);
         assert_eq!(messages[0].client_request_id.as_deref(), Some("r1"));
+    }
+
+    #[test]
+    fn option_widgets_become_options_and_others_fall_back() {
+        let widgets = vec![
+            json!({"kind": "option", "widget_id": "w1", "fallback_text": "- A\n- B",
+                   "data": {"button_style": "dotted_lines", "options": ["A short article", "A book"]}}),
+            json!({"kind": "external_link", "widget_id": "w2", "data": {"fallback_text": "Inline — https://inline.chat"}}),
+        ];
+        let (text, options) = render_widgets(
+            "Pick one.\n\n[[hatch_widget:w1]]\n\nOr read [[hatch_widget:w2]]",
+            &widgets,
+        );
+        assert_eq!(text, "Pick one.\n\nOr read Inline — https://inline.chat");
+        assert_eq!(options, vec!["A short article", "A book"]);
+        // Unplaced widgets still show; unknown markers and a marker still
+        // streaming in are dropped.
+        let (text, _) = render_widgets("Hi [[hatch_widget:zz]]", &widgets[1..]);
+        assert_eq!(text, "Hi\n\nInline — https://inline.chat");
+        assert_eq!(
+            strip_widget_markers("Pick one.\n\n[[hatch_wid"),
+            "Pick one."
+        );
+    }
+
+    #[test]
+    fn checkpoint_uses_chat_seq_not_stream_seq() {
+        let live = ChatEvent {
+            name: "message.assistant".into(),
+            payload: json!({"message_id": "m", "chat_event_seq": 2421, "seq": 2421}),
+            raw: json!({"type": "event", "event": "message.assistant", "seq": 2587,
+                        "payload": {"message_id": "m", "chat_event_seq": 2421}}),
+        };
+        assert_eq!(seq_of(&live), Some(2421));
+        let delta = event("delta.text_append", json!({"message_id": "m", "text": "x"}));
+        let mut delta = delta;
+        delta.raw["seq"] = json!(2590);
+        assert_eq!(seq_of(&delta), None);
+        let history = ChatEvent {
+            name: "message.assistant".into(),
+            payload: Value::Null,
+            raw: json!({"event_name": "message.assistant", "seq": 2421}),
+        };
+        assert_eq!(seq_of(&history), Some(2421));
+        let old: Checkpoint = serde_json::from_str(r#"{"seq":2587}"#).unwrap();
+        assert_eq!(old.v, 0);
     }
 
     #[test]
