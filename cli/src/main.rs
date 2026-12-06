@@ -730,6 +730,7 @@ impl Command {
                 SetupCommand::Claude(_) => "setup_claude",
                 SetupCommand::Amp(_) => "setup_amp",
                 SetupCommand::Dots(_) => "setup_dots",
+                SetupCommand::Muse(_) => "setup_muse",
                 SetupCommand::Hermes(_) => "setup_hermes",
                 SetupCommand::Openclaw(_) => "setup_openclaw",
             },
@@ -791,6 +792,9 @@ enum SetupCommand {
     Amp(SetupAgentArgs),
     #[command(about = "Bridge your ChatGPT Dot into Inline as a personal bot")]
     Dots(SetupDotsArgs),
+    /// Personal alpha: bridge your Meta Muse main chat into Inline.
+    #[command(hide = true)]
+    Muse(SetupMuseArgs),
     #[command(about = "Set up Hermes as an Inline bot")]
     Hermes(agents::AgentsSetupArgs),
     #[command(about = "Set up OpenClaw as an Inline bot")]
@@ -838,6 +842,32 @@ struct SetupDotsArgs {
     no_service: bool,
     #[command(flatten)]
     sharing: bot_sharing::BotSharingArgs,
+}
+
+#[derive(Args)]
+struct SetupMuseArgs {
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Bot name (defaults to your Muse's name)"
+    )]
+    name: Option<String>,
+    #[arg(
+        long,
+        value_name = "HOST:PORT",
+        help = "SOCKS5 proxy for Muse traffic (Muse is only served in some regions)"
+    )]
+    socks5: Option<String>,
+    #[arg(long, value_name = "PATH", help = "Chrome or Chromium executable")]
+    chrome: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Import a muse.ai session exported as DevTools cookie JSON instead of signing in"
+    )]
+    import_cookies: Option<PathBuf>,
+    #[arg(long, help = "Configure without installing a launchd/systemd service")]
+    no_service: bool,
 }
 
 #[derive(Args)]
@@ -3550,8 +3580,8 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                         .await?;
                     }
                     legacy => {
-                        let manage_service =
-                            !matches!(&legacy, SetupCommand::Dots(args) if args.no_service);
+                        let manage_service = !matches!(&legacy, SetupCommand::Dots(args) if args.no_service)
+                            && !matches!(&legacy, SetupCommand::Muse(args) if args.no_service);
                         let (provider_id, args) = match legacy {
                             SetupCommand::Codex(args) => ("codex", args),
                             SetupCommand::Opencode(args) => ("opencode", args),
@@ -3565,6 +3595,29 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                                     sharing: args.sharing,
                                 },
                             ),
+                            SetupCommand::Muse(args) => {
+                                let settings = bridge::MuseLocalSettings {
+                                    socks5: args.socks5.clone(),
+                                    chrome: args.chrome.clone(),
+                                };
+                                let muse_name = bridge::muse_prepare(
+                                    &settings,
+                                    args.import_cookies.as_deref(),
+                                    !cli.json,
+                                )
+                                .await
+                                .map_err(|error| -> Box<dyn std::error::Error> {
+                                    format!("Muse sign-in failed: {error}").into()
+                                })?;
+                                (
+                                    bridge::MUSE_PROVIDER_ID,
+                                    SetupAgentArgs {
+                                        folder: None,
+                                        name: args.name.or(Some(muse_name)),
+                                        sharing: Default::default(),
+                                    },
+                                )
+                            }
                             SetupCommand::Hermes(_) | SetupCommand::Openclaw(_) => unreachable!(),
                         };
                         let owner_auth = match owner_session::resolve_owner_credential(&auth_store)? {

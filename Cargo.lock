@@ -1980,6 +1980,7 @@ dependencies = [
  "inline-client",
  "inline-computer-use",
  "inline-dots",
+ "inline-muse",
  "inline-protocol",
  "inline-relay",
  "inline-sdk",

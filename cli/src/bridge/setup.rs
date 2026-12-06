@@ -671,6 +671,22 @@ pub(super) async fn provision_dev_bot(
 }
 
 pub(super) fn agent_command_catalog(provider_id: &str) -> Vec<proto::BotCommand> {
+    if provider_id == super::muse::MUSE_PROVIDER_ID {
+        return [
+            ("help", "What this bridge does"),
+            ("status", "Show the Muse connection"),
+            ("mirror", "Show messages you type in Muse here (on/off)"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (command, description))| proto::BotCommand {
+            command: command.to_string(),
+            description: description.to_string(),
+            sort_order: i32::try_from(index).ok(),
+            args_hint: None,
+        })
+        .collect();
+    }
     if provider_id == super::dots::DOTS_PROVIDER_ID {
         return [
             ("help", "What this bridge does"),
