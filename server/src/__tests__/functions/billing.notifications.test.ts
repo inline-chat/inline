@@ -416,6 +416,31 @@ describe("billing credit plans", () => {
     }
   })
 
+  test("a late sweep that charges a past period, then waits for a rate, holds the plan from its new paid-through", async () => {
+    const { adminAddWalletEntry, adminStartCreditPlan } = await import("../../modules/billing/admin")
+    const { setBtcUsdForTests } = await import("../../modules/billing/btcPrice")
+    const { periodEnd } = await import("../../modules/billing/credit")
+    const space = (await testUtils.createSpace("Late Sweep Space"))!
+    await adminAddWalletEntry({ spaceId: space.id }, { currency: "btc", amount: 1_000_000, kind: "btc_topup", reference: "fake" }, null)
+    setBtcUsdForTests(() => 50_000)
+    try {
+      const sub = await adminStartCreditPlan({ spaceId: space.id }, { plan: "team", seats: 2, chargeCurrency: "btc", chargeInterval: "month" }, null)
+      const firstEnd = sub.paidThrough!
+      const secondEnd = periodEnd(firstEnd, "month")
+      const row = async () => (await db.select().from(billingSubscriptions).where(eq(billingSubscriptions.id, sub.id)))[0]!
+      // No sweep ran for a month: the first missed period has a rate, the current one doesn't.
+      setBtcUsdForTests((date) => date && date.getTime() <= firstEnd.getTime() ? 50_000 : null)
+      await sweepBilling(new Date(secondEnd.getTime() + 60 * 60_000))
+      const held = await row()
+      expect(held.endedAt).toBeNull()
+      expect(held.paidThrough!.getTime()).toBe(secondEnd.getTime())
+      const [flag] = await db.select({ isPro: spaces.isPro }).from(spaces).where(eq(spaces.id, space.id))
+      expect(flag!.isPro).toBe(true)
+    } finally {
+      setBtcUsdForTests(null)
+    }
+  })
+
   test("a top-up lets a live credit plan keep renewing, and MRR counts Stripe and credit plans", async () => {
     const { adminAddWalletEntry, adminFinancialsOverview, adminRecordPayment, adminStartCreditPlan } = await import("../../modules/billing/admin")
     const { sweepBilling } = await import("../../modules/billing/service")

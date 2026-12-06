@@ -85,8 +85,11 @@ export const prefetchRates = async (sub: Pick<DbBillingSubscription, "chargeCurr
   return (periodStart) => rates.get(periodStart.getTime()) ?? null
 }
 
-/** What a renewal run did: charges written, and whether it stopped on credit it couldn't price. */
-export type CreditRenewal = { charged: number; waitingForRate: boolean }
+/**
+ * What a renewal run did: charges written, and whether it stopped on credit it couldn't price.
+ * `paidThrough` is the plan's paid-through date when it stopped waiting, after any charges.
+ */
+export type CreditRenewal = { charged: number; waitingForRate: boolean; paidThrough: Date | null }
 
 /**
  * Draws due periods from credit for one credit plan, inside the caller's transaction.
@@ -98,6 +101,7 @@ export type CreditRenewal = { charged: number; waitingForRate: boolean }
 export const renewCreditPlan = async (tx: Transaction, subscriptionId: number, now = new Date(), rateFor: RateFor = () => null): Promise<CreditRenewal> => {
   let charged = 0
   let waitingForRate = false
+  let paidThrough: Date | null = null
   for (let i = 0; i < MAX_PERIODS_PER_RUN; i++) {
     const [sub] = await tx.select().from(billingSubscriptions).where(eq(billingSubscriptions.id, subscriptionId)).for("update")
     if (!sub || !isCreditPlan(sub)) break
@@ -110,6 +114,7 @@ export const renewCreditPlan = async (tx: Transaction, subscriptionId: number, n
     const full = periodCharge(sub, periodStart, rateFor)
     if (!full) {
       waitingForRate = true
+      paidThrough = periodStart
       break
     }
     const amount = Math.min(full.amount, balance)
@@ -133,7 +138,7 @@ export const renewCreditPlan = async (tx: Transaction, subscriptionId: number, n
     charged += 1
     if (fraction < 1) break
   }
-  return { charged, waitingForRate }
+  return { charged, waitingForRate, paidThrough }
 }
 
 /** Live credit plans whose paid period ends within the renewal window. */

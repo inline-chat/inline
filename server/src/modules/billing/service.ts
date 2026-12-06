@@ -24,6 +24,7 @@ import {
 } from "./checkoutClient"
 import {
   CREDIT_RENEWAL_GRACE_MS,
+  creditBalance,
   endedStripeStatuses,
   expireLapsedSubscriptions,
   grantsAccess,
@@ -452,14 +453,14 @@ export const manageableSpaceIds = async (userId: number) => {
 /** Ends lapsed periods and refreshes derived flags. Safe to run on any server. */
 export const sweepBilling = async (now = new Date()) => {
   const pushes: ProPush[] = []
-  // Credit plans renew first, so only plans whose credit ran out lapse below. A plan whose
-  // renewal couldn't run (no BTC rate for a funded period, or an error) is kept for the next
-  // sweep rather than ended, for up to `CREDIT_RENEWAL_GRACE_MS` past its paid-through date,
-  // the window in which a plan that still has credit keeps access.
+  // Credit plans renew first, so only plans whose credit ran out lapse below. A plan that still
+  // has credit but couldn't renew (no BTC rate for the period, or an error) is kept for the next
+  // sweep rather than ended, for up to `CREDIT_RENEWAL_GRACE_MS` past its current paid-through
+  // date, the window in which a plan with credit keeps access. A plan without credit is never held.
   const held: number[] = []
   const renewed: Subject[] = []
-  const holdable = (paidThrough: Date | null | undefined) =>
-    !paidThrough || paidThrough.getTime() + CREDIT_RENEWAL_GRACE_MS > now.getTime()
+  const holdable = (paidThrough: Date | null) =>
+    paidThrough !== null && paidThrough.getTime() + CREDIT_RENEWAL_GRACE_MS > now.getTime()
   for (const id of await dueCreditPlanIds(now)) {
     let sub: DbBillingSubscription | undefined
     try {
@@ -469,13 +470,16 @@ export const sweepBilling = async (now = new Date()) => {
       const renewal = await db.transaction((tx) => renewCreditPlan(tx, id, now, rateFor))
       // A late charge after a long wait may have to restore the Pro flag.
       if (renewal.charged > 0) renewed.push(subjectOf(sub))
-      if (renewal.waitingForRate && holdable(sub.paidThrough)) {
+      if (renewal.waitingForRate && holdable(renewal.paidThrough)) {
         held.push(id)
         log.warn("billing credit renewal waiting for a btc rate", { subscription: id })
       }
     } catch (error) {
-      if (holdable(sub?.paidThrough)) held.push(id)
       log.error("billing credit renewal failed", { subscription: id, error })
+      if (sub?.chargeCurrency && holdable(sub.paidThrough)) {
+        const credit = await creditBalance(db, subjectOf(sub), sub.chargeCurrency).catch(() => 0)
+        if (credit > 0) held.push(id)
+      }
     }
   }
   await db.transaction(async (tx) => {
