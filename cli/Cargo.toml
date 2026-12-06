@@ -70,6 +70,7 @@ unicode-width = "0.1.11"
 url = { workspace = true }
 walkdir = "2.5.0"
 zip = "0.6.6"
+qrcode = { version = "0.15.0", default-features = false }
 
 [features]
 # Personal Muse bridge (`inline setup muse`). Off in released builds: it adds
