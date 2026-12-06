@@ -557,8 +557,8 @@ impl DocBuilder {
         self.push_block(proto::block::Kind::Disclosure(proto::BlockDisclosure {
             summary: Some(summary),
             kind: kind as i32,
-            // Open while working and after: the turn's work stays visible
-            // (Oct 31 rule 1); a person's own collapse is kept by the apps.
+            // Open while working and after: the turn's work stays visible;
+            // a person's own collapse is kept by the apps.
             initially_open: Some(true),
             children,
             meta,
