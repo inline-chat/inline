@@ -76,6 +76,10 @@ let package = Package(
       name: "InlineRTC",
       targets: ["InlineRTC"]
     ),
+    .library(
+      name: "InlineDotVoice",
+      targets: ["InlineDotVoice"]
+    ),
   ],
   dependencies: [
     .package(path: "../InlineThumbnailing"),
@@ -101,6 +105,9 @@ let package = Package(
       url: "https://github.com/inline-chat/client-sdk-swift.git",
       revision: "46381d630c80c84ea1ebe672fb3e591b605d91ac"
     ),
+    // The WebRTC binary LiveKit resolves; pinned to the same version so Dot
+    // voice calls use plain peer connections from the same framework.
+    .package(url: "https://github.com/livekit/webrtc-xcframework.git", exact: "144.7559.13"),
     .package(
       url: "https://github.com/apple/swift-collections.git",
       .upToNextMajor(from: "1.5.1")
@@ -212,6 +219,17 @@ let package = Package(
         "Audio/MacGridWebRTCAudioLifecycleController.swift",
         "Audio/MacGridWebRTCInputDeviceController.swift",
         "Engine/LiveKitGridAudioDriver.swift",
+      ],
+      swiftSettings: swiftSettings
+    ),
+
+    // ChatGPT Dot voice calls: a plain WebRTC peer to OpenAI, with call
+    // setup relayed by whoever holds the ChatGPT token.
+    .target(
+      name: "InlineDotVoice",
+      dependencies: [
+        .product(name: "LiveKitWebRTC", package: "webrtc-xcframework"),
+        "Logger",
       ],
       swiftSettings: swiftSettings
     ),
@@ -371,6 +389,12 @@ let package = Package(
         "Engine/LiveKitGridAudioDriverTests.swift",
         "MacGridAudioSampleBufferTests.swift",
       ],
+      swiftSettings: swiftSettings
+    ),
+
+    .testTarget(
+      name: "InlineDotVoiceTests",
+      dependencies: ["InlineDotVoice"],
       swiftSettings: swiftSettings
     ),
 
