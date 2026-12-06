@@ -43,6 +43,12 @@ pub fn guest_request(sender: Option<&str>, chat_title: Option<&str>, text: &str)
     format!("{header}\n\n{}", clip(text, "…"))
 }
 
+/// A later message in a guest's remote thread: the thread's first message
+/// already says who it is from and where.
+pub fn guest_followup(text: &str) -> String {
+    clip(text, "…")
+}
+
 fn one_line(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()

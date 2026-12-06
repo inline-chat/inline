@@ -52,6 +52,9 @@ struct GuestTarget {
     chat_id: i64,
     message_id: i64,
     at: i64,
+    /// A subthread of the owner's DM: answers are posted without quoting.
+    #[serde(default)]
+    threaded: bool,
 }
 
 /// An agent message already posted for a guest.
@@ -965,6 +968,7 @@ impl Relay {
                 message_id,
                 sender_name,
                 chat_title,
+                threaded,
                 text,
             } => {
                 self.guest_message(
@@ -972,6 +976,7 @@ impl Relay {
                     message_id,
                     sender_name.as_deref(),
                     chat_title.as_deref(),
+                    threaded,
                     &text,
                 )
                 .await
@@ -1694,6 +1699,7 @@ impl Relay {
         message_id: i64,
         sender_name: Option<&str>,
         chat_title: Option<&str>,
+        threaded: bool,
         text: &str,
     ) -> RelayResult<()> {
         let seen = format!("guest.in:{chat_id}:{message_id}");
@@ -1708,21 +1714,36 @@ impl Relay {
             chat_id,
             message_id,
             at: now(),
+            threaded,
         })
         .expect("guest target serializes");
         self.store
             .kv_set(&format!("guest.request:{request_id}"), &target)?;
+        // A subthread's first message starts a remote reply thread; the rest
+        // go into it, so the agent keeps the subthread's context apart.
+        let thread_key = format!("guest.thread:{chat_id}");
+        let thread_root = if threaded {
+            self.store.kv_get(&thread_key)?
+        } else {
+            None
+        };
         let outbound = OutboundMessage {
             request_id,
-            text: render::guest_request(sender_name, chat_title, text),
+            text: match thread_root {
+                Some(_) => render::guest_followup(text),
+                None => render::guest_request(sender_name, chat_title, text),
+            },
             file: None,
-            reply_to: None,
+            reply_to: thread_root.clone(),
         };
         match self.connector.send(&outbound).await {
             Ok(remote_id) => {
                 self.store
                     .kv_set(&format!("guest.remote:{remote_id}"), &target)?;
                 self.store.kv_set(GUEST_ROUTE_KEY, &target)?;
+                if threaded && thread_root.is_none() {
+                    self.store.kv_set(&thread_key, &remote_id)?;
+                }
             }
             Err(error) => {
                 log::warn!(
@@ -1847,7 +1868,7 @@ impl Relay {
                 target.chat_id,
                 &InlinePost {
                     text: text.clone(),
-                    reply_to: Some(target.message_id),
+                    reply_to: (!target.threaded).then_some(target.message_id),
                     key: format!("guest:{}", message.id),
                     file: None,
                     buttons: Vec::new(),
@@ -1864,6 +1885,11 @@ impl Relay {
                 rendered: text_hash(&text),
             })
             .expect("guest reply serializes"),
+        )?;
+        // Later replies to this answer, as in a remote thread, go the same way.
+        self.store.kv_set(
+            &format!("guest.remote:{}", message.id),
+            &serde_json::to_string(&target).expect("guest target serializes"),
         )?;
         Ok(true)
     }

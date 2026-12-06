@@ -2057,8 +2057,90 @@ fn guest(chat_id: i64, message_id: i64, text: &str) -> InlineEvent {
         message_id,
         sender_name: Some("Alice".into()),
         chat_title: Some("Pricing".into()),
+        threaded: false,
         text: text.into(),
     }
+}
+
+fn owner_subthread(chat_id: i64, message_id: i64, text: &str) -> InlineEvent {
+    InlineEvent::Guest {
+        chat_id,
+        message_id,
+        sender_name: None,
+        chat_title: Some("Launch".into()),
+        threaded: true,
+        text: text.into(),
+    }
+}
+
+/// Sends an event and applies the echo of what it sent; returns the remote id.
+async fn send_and_echo(h: &Harness, event: InlineEvent) -> String {
+    h.relay.handle_inline(event).await.unwrap();
+    let sent = h.connector.sends.lock().unwrap().last().cloned().unwrap();
+    let remote_id = format!("remote-sent-{}", h.connector.sends.lock().unwrap().len());
+    let echo = RemoteMessage {
+        speaker: Speaker::Owner,
+        client_request_id: Some(sent.request_id),
+        reply_to: sent.reply_to,
+        ..agent(&remote_id, &sent.text, "e1")
+    };
+    h.relay
+        .handle_remote(ConnectorEvent::Message(echo))
+        .await
+        .unwrap();
+    remote_id
+}
+
+#[tokio::test]
+async fn an_owner_subthread_is_one_remote_thread_and_answers_go_back_to_it() {
+    let h = harness();
+    let root = send_and_echo(&h, owner_subthread(90, 1, "plan the launch")).await;
+    let second = send_and_echo(&h, owner_subthread(90, 2, "and the date?")).await;
+    let sent = h.connector.sends.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2);
+    assert!(
+        sent[0]
+            .text
+            .starts_with("💬 From me via Inline in “Launch”")
+    );
+    assert_eq!(sent[0].reply_to, None);
+    assert_eq!(sent[1].text, "and the date?");
+    assert_eq!(sent[1].reply_to.as_deref(), Some(root.as_str()));
+    // Neither request nor echo shows up in the owner DM.
+    assert!(h.inline.posts().is_empty());
+
+    let answer = RemoteMessage {
+        reply_to: Some(second),
+        ..agent("a1", "Next Tuesday.", "r1")
+    };
+    h.relay
+        .handle_remote(ConnectorEvent::Message(answer))
+        .await
+        .unwrap();
+    // A reply further down the remote thread, to the agent's own answer.
+    let more = RemoteMessage {
+        reply_to: Some("a1".into()),
+        ..agent("a2", "Also the notes.", "r1")
+    };
+    h.relay
+        .handle_remote(ConnectorEvent::Message(more))
+        .await
+        .unwrap();
+    let posts = h.inline.guest_posts.lock().unwrap().clone();
+    let posted: Vec<_> = posts
+        .iter()
+        .map(|(chat, _, post)| (*chat, post.reply_to, post.text.as_str()))
+        .collect();
+    assert_eq!(
+        posted,
+        vec![(90, None, "Next Tuesday."), (90, None, "Also the notes.")]
+    );
+    assert!(h.inline.posts().is_empty());
+
+    // Another subthread starts its own remote thread.
+    send_and_echo(&h, owner_subthread(91, 1, "other topic")).await;
+    let sent = h.connector.sends.lock().unwrap().clone();
+    assert_eq!(sent[2].reply_to, None);
 }
 
 /// Sends a guest message and applies its echo; returns the remote id.

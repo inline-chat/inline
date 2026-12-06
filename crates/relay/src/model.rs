@@ -540,6 +540,9 @@ pub enum InlineEvent {
         sender_name: Option<String>,
         /// Chat title, when it isn't a DM.
         chat_title: Option<String>,
+        /// The owner writing in a subthread of their DM: the chat's messages
+        /// share one remote reply thread, and answers come back unquoted.
+        threaded: bool,
         /// Text.
         text: String,
     },
