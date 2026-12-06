@@ -1509,7 +1509,6 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
         didPrepareSendAnimationPreview: didPrepareSendAnimationPreview
       )
     } else {
-      // Clear everything
       resetFullComposeStateAfterTextSend(
         shouldCoordinateSendAnimationReset: shouldCoordinateSendAnimationReset,
         didPrepareSendAnimationPreview: didPrepareSendAnimationPreview
@@ -2162,7 +2161,6 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     cancelQueuedPendingVideoSend()
     // TODO: Delete from cache as well
 
-    // Update state
     attachmentItems.removeValue(forKey: id)
     handleAttachmentItemsChanged(animated: true)
 

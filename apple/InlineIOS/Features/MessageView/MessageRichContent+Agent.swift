@@ -365,8 +365,7 @@ extension MessageRichContent.Builder {
     if present(approval.reason, when: approval.hasReason), let reason = slice(approval.reason, font: secondaryFont, color: style.secondaryColor) {
       details.append(reason)
     }
-    // Open by default, as macOS, Claude Code, Codex and t3code show what is being approved;
-    // a person can still fold it (Mo, 2026-11-24).
+    // Open by default so what is being approved shows; a person can still fold it.
     let isExpanded = expanded[path] ?? true
     let decided = Self.isDecided(approval.state)
     inlineActionIDs.formUnion(approval.actionIds)

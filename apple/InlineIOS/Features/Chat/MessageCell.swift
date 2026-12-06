@@ -939,10 +939,7 @@ extension MessageCollectionViewCell {
 
     let velocity = panGesture.velocity(in: contentView)
 
-    // Calculate angle and only allow nearly horizontal swipes
-    // An 16 degree angle corresponds to tan(16°) ≈ 0.287
-    // This means vertical component should be at most 0.287 times the horizontal component
-    // let maxAngleTangent: CGFloat = 0.287 // tan(16°)
+    // Only nearly horizontal swipes count.
     let maxAngleTangent: CGFloat = 0.4452286853 // tan(24°)
     let isHorizontalEnough = abs(velocity.y) <= abs(velocity.x) * maxAngleTangent
 

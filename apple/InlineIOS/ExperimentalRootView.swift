@@ -216,7 +216,6 @@ private struct ExperimentalAuthedRootView: View {
   var body: some View {
     rootNavigation
       // Phone destinations replace the root tabs; the iPad lane has no tab bar.
-      // Neither container needs legacy per-destination tab-bar hiding.
       .environment(\.inlineHideTabBar, false)
       .environmentObject(data)
       .environmentObject(compactSpaceList)
@@ -351,7 +350,7 @@ private struct ExperimentalAuthedRootView: View {
       let desiredRootTab = RootTab(appTab: newValue)
       if previousRootTab == .search, desiredRootTab != .search {
         // External navigation owns its route immediately. Invalidate any pending
-        // Search-result callback and resign; IOS-06 owns route-level deferral.
+        // Search-result callback and resign.
         searchInteractionRevision &+= 1
         pendingSearchExit = nil
         searchPresentation.focusRequested = false
@@ -496,10 +495,9 @@ private struct ExperimentalAuthedRootView: View {
       experimentalToolbarContent()
     }
     .gridHomeEntry(onOpen: openGrid)
-    // Layout chosen from the 2026-11 sidebar prototypes: the list is the sidebar, like Notes
-    // and Files. The scope switcher sits under the header, the header keeps only the options
-    // menu (which also holds notifications and Settings), and New Thread floats in the
-    // corner. Safe area bars give the scope switcher and status the native scroll edge effect.
+    // The list is the sidebar, like Notes and Files. The scope switcher sits under the header,
+    // the header keeps only the options menu (which also holds notifications and Settings), and
+    // New Thread floats in the corner. Safe area bars give the scope switcher and status the native scroll edge effect.
     .safeAreaBar(edge: .top, spacing: 0) {
       IPadSidebarSwitcher(selection: iPadSidebarScopeBinding)
         .padding(.horizontal, 16)
@@ -524,8 +522,8 @@ private struct ExperimentalAuthedRootView: View {
     .overlay(alignment: .bottomTrailing) {
       iPadNewThreadButton
     }
-    // The sidebar never avoids the keyboard. A hardware keyboard's shortcut bar otherwise
-    // lifted its bottom content and exposed an unpainted strip beneath it.
+    // The sidebar never avoids the keyboard. A hardware keyboard's shortcut bar would otherwise
+    // lift its bottom content and expose an unpainted strip beneath it.
     .ignoresSafeArea(.keyboard, edges: .bottom)
   }
 
@@ -818,7 +816,7 @@ private struct ExperimentalAuthedRootView: View {
     picker
       .offset(x: activeSpace == nil ? -2 : 0)
       // A bounded ideal width keeps the iPad sidebar title from claiming the header,
-      // which pushed its buttons into the system overflow in a 300pt sidebar.
+      // which would push its buttons into the system overflow in a 300pt sidebar.
       .frame(maxWidth: usesIPadSplitView ? 150 : nil, alignment: .leading)
   }
 
@@ -1169,7 +1167,7 @@ private struct ExperimentalAuthedRootView: View {
 
       if usesIPadSplitView {
         // The sidebar header keeps only the options menu beside the system sidebar toggle.
-        // A 300pt sidebar fits little more; extra items collapsed into a system overflow
+        // A 300pt sidebar fits little more; extra items would collapse into a system overflow
         // drawn over the title. New Thread floats in the sidebar's corner instead, and
         // notifications and Settings live in the options menu (`iPadOverflowMenuSections`).
         ToolbarItem(placement: .topBarTrailing) {

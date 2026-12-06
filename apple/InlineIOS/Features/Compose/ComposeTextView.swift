@@ -651,11 +651,9 @@ class ComposeTextView: UITextView {
     processedRanges.insert(rangeIdentifier)
     processingLock.unlock()
 
-    // DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
     processingLock.lock()
     processedRanges.remove(rangeIdentifier)
     processingLock.unlock()
-    // }
 
     var finalImage: UIImage?
     var imageSource = "unknown"
@@ -698,7 +696,6 @@ class ComposeTextView: UITextView {
     }
   }
 
-  // ??? sending char as sticker bug
   private func extractImageFromAdaptiveGlyph(_ adaptiveGlyph: NSObject) -> UIImage? {
     if adaptiveGlyph.responds(to: Selector(("imageContent"))) {
       if let imageContent = adaptiveGlyph.perform(Selector(("imageContent")))?
@@ -814,7 +811,6 @@ class ComposeTextView: UITextView {
     return nil
   }
 
-  // ??? sending char as sticker bug
   private func captureTextViewForDebug() {
     let captureRect = bounds.isEmpty ? CGRect(x: 0, y: 0, width: 300, height: 200) : bounds
 
@@ -850,11 +846,9 @@ class ComposeTextView: UITextView {
     recentlySentImageHashes.insert(imageHash)
     processingLock.unlock()
 
-    // DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
     processingLock.lock()
     recentlySentImageHashes.remove(imageHash)
     processingLock.unlock()
-    // }
 
     if let originalImage = UIImage(data: imageData) {
       Task {
@@ -998,9 +992,7 @@ class ComposeTextView: UITextView {
               .contains(.traitBold) == true
             Log.shared.debug("🎯 Previous char is bold: \(isPreviousCharBold)")
 
-            // CRITICAL FIX: Only allow bold if we're WITHIN a bold region
-            // Check if the NEXT character is also bold (meaning we're in the middle)
-            // If cursor is at the end of bold text, we should NOT inherit bold
+            // Inside the region only when the next character is bold too.
             if isPreviousCharBold, selectedRange.location < attributedText.length {
               let nextAttributes = attributedText.attributes(at: selectedRange.location, effectiveRange: nil)
               let isNextCharBold = (nextAttributes[.font] as? UIFont)?.fontDescriptor.symbolicTraits
@@ -1084,28 +1076,6 @@ extension ComposeTextView {
       return
     }
 
-//    let imageHash: Int = if let imageData = image.pngData()?.prefix(1_024) {
-//      imageData.hashValue
-//    } else {
-//      image.description.hashValue
-//    }
-//
-//    processingLock.lock()
-//
-//    if recentlySentImageHashes.contains(imageHash) {
-//      processingLock.unlock()
-//      return
-//    }
-//
-//    recentlySentImageHashes.insert(imageHash)
-//    processingLock.unlock()
-//
-//    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-//      self?.processingLock.lock()
-//      self?.recentlySentImageHashes.remove(imageHash)
-//      self?.processingLock.unlock()
-//    }
-
     safelyRemoveAttachment(at: range)
 
     if let composeView {
@@ -1114,12 +1084,6 @@ extension ComposeTextView {
       }
       return
     }
-    // not used
-//    NotificationCenter.default.post(
-//      name: NSNotification.Name("StickerDetected"),
-//      object: nil,
-//      userInfo: ["image": image]
-//    )
   }
 
   private func findEnhancedParentComposeView() -> ComposeView? {

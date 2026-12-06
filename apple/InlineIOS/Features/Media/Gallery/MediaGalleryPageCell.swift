@@ -102,7 +102,7 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
     retryButton.addTarget(self, action: #selector(retryTapped), for: .touchUpInside)
     contentView.addSubview(retryButton)
     // Sized by its title through Auto Layout: a button applies a new title in its own layout pass,
-    // so measuring it by hand read the previous, shorter title and wrapped the new one.
+    // so measuring it by hand reads the previous title.
     retryButton.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
       retryCenterX,

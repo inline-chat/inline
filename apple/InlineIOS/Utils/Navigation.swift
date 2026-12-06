@@ -168,7 +168,6 @@ class Navigation: ObservableObject, @unchecked Sendable {
        case let .chat(currentPeer) = currentDestination,
        currentPeer == peer
     {
-      // User is already in the correct chat, no need to navigate
       return
     }
 
@@ -178,25 +177,6 @@ class Navigation: ObservableObject, @unchecked Sendable {
         self.push(.chat(peer: peer))
       }
     }
-
-    // if let spaceDestination = pathComponents.first(where: { destination in
-    //   if case .space = destination {
-    //     return true
-    //   }
-    //   return false
-    // }) {
-    //   if case let .space(id: spaceId) = spaceDestination {
-    //     pathComponents = [.space(id: spaceId)]
-    //     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-    //       self.push(.chat(peer: peer))
-    //     }
-    //   }
-    // } else {
-    //   popToRoot()
-    //   DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-    //     self.push(.chat(peer: peer))
-    //   }
-    // }
   }
 
   func popPush(_ destination: Destination) {
@@ -228,7 +208,6 @@ class Navigation: ObservableObject, @unchecked Sendable {
     activeSheet = nil
     activeDestination = nil
 
-    // Clear persisted navigation state
     UserDefaults.standard.removeObject(forKey: Self.pathKey)
     UserDefaults.standard.removeObject(forKey: Self.sheetKey)
   }
