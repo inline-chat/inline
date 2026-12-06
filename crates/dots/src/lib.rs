@@ -14,11 +14,13 @@ pub mod connector;
 pub mod error;
 pub mod realtime;
 pub mod types;
+pub mod voice;
 
 pub use auth::{AccessToken, CodexAppServerTokenSource, Identity, StaticTokenSource, TokenSource};
 pub use client::{DotsClient, DotsConfig, MessageQuery, SendMessage};
 pub use connector::{ConnectorSettings, DotRoom, DotsConnector, SyncState, discover};
 pub use error::{DotsError, DotsResult};
+pub use voice::{AttachmentOwner, VoiceCall, VoiceTranscript, VoiceTranscriptLine};
 
 /// Installs the workspace's rustls provider (aws-lc-rs, hybrid X25519MLKEM768
 /// preferred) before a client is built; the first install in a process wins.

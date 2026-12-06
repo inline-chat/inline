@@ -85,6 +85,12 @@ struct FakeState {
     /// Answer every Dots route with the bare 404 ChatGPT gives in regions
     /// without Dots.
     dots_unavailable: bool,
+    /// Voice calls: offers received, attach and stop calls as `(call, body)`.
+    voice_offers: Vec<Value>,
+    voice_attached: Vec<String>,
+    voice_stopped: Vec<(String, Value)>,
+    /// Refuse the next voice call with this status and detail.
+    voice_refusal: Option<(u16, &'static str)>,
 }
 
 type Shared = Arc<Mutex<FakeState>>;
@@ -487,6 +493,78 @@ async fn turns(
     axum::Json(json!({"data": [turn], "nextCursor": null})).into_response()
 }
 
+const ANSWER_SDP: &str = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\na=ice-lite\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n";
+
+async fn voice_create(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(dot): Path<String>,
+    body: Bytes,
+) -> Response {
+    guard!(state, headers);
+    let mut state = state.lock().unwrap();
+    if let Some((status, detail)) = state.voice_refusal.take() {
+        return (
+            StatusCode::from_u16(status).unwrap(),
+            axum::Json(json!({ "detail": detail })),
+        )
+            .into_response();
+    }
+    let mut body: Value = serde_json::from_slice(&body).unwrap();
+    body["dot"] = json!(dot);
+    state.voice_offers.push(body);
+    (
+        StatusCode::CREATED,
+        [
+            ("content-type", "application/sdp"),
+            ("location", "/v1/realtime/calls/rtc_u189_Fake1?x=1"),
+            ("openai-root-thread-id", "root-thread-1"),
+            ("openai-voice-thread-id", "root-thread-1"),
+            ("openai-cache-expires-at", "2026-12-05T01:02:08.355Z"),
+        ],
+        ANSWER_SDP,
+    )
+        .into_response()
+}
+
+async fn voice_attach(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path((_dot, call)): Path<(String, String)>,
+) -> Response {
+    guard!(state, headers);
+    state.lock().unwrap().voice_attached.push(call);
+    axum::Json(json!({})).into_response()
+}
+
+async fn voice_stop(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path((_dot, call)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    guard!(state, headers);
+    let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    state.lock().unwrap().voice_stopped.push((call, body));
+    axum::Json(json!({})).into_response()
+}
+
+async fn voice_transcript(State(state): State<Shared>, headers: HeaderMap) -> Response {
+    guard!(state, headers);
+    axum::Json(json!({
+        "transcript_status": "ready",
+        "messages": [
+            {"id": "voice-Sentinel_1-0", "created_at": "2026-12-04T13:05:59Z", "role": "user",
+             "account_user_id": OWNER_MEMBER, "content": {"text": "Can you hear me?", "attachments": []},
+             "reactions": {}, "reply_to": null},
+            {"id": "voice-Sentinel_1-1", "created_at": "2026-12-04T13:05:59Z", "role": "user",
+             "account_user_id": OWNER_MEMBER, "content": {"text": "Loud and clear.", "attachments": []},
+             "reactions": {}, "reply_to": null}
+        ]
+    }))
+    .into_response()
+}
+
 async fn start() -> (Shared, String) {
     let state: Shared = Arc::new(Mutex::new(FakeState {
         task_status: "inProgress".into(),
@@ -528,6 +606,19 @@ async fn start() -> (Shared, String) {
             post(heartbeat),
         )
         .route("/backend-api/messaging/rooms/{room}/read", post(mark_read))
+        .route("/backend-api/tbo/{dot}/voice/calls", post(voice_create))
+        .route(
+            "/backend-api/tbo/{dot}/voice/calls/{call}/attach",
+            post(voice_attach),
+        )
+        .route(
+            "/backend-api/tbo/{dot}/voice/calls/{call}/stop",
+            post(voice_stop),
+        )
+        .route(
+            "/backend-api/tbo/{dot}/voice/calls/{call}/transcript",
+            get(voice_transcript),
+        )
         .route("/avatar.png", get(avatar))
         .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1541,4 +1632,90 @@ async fn dots_not_offered_here_waits_instead_of_failing() {
 
     fake.lock().unwrap().dots_unavailable = false;
     linked.discover().await.unwrap();
+}
+
+const OFFER_SDP: &str = "v=0\r\no=- 5 2 IN IP4 127.0.0.1\r\ns=-\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n";
+
+#[tokio::test]
+async fn voice_call_starts_attaches_stops_and_reads_its_transcript() {
+    let (fake, base) = start().await;
+    let client = client(&base, Arc::new(CountingTokens::default()));
+    let call = client.start_voice_call("aeon-1", OFFER_SDP).await.unwrap();
+    assert_eq!(call.call_id, "rtc_u189_Fake1");
+    assert_eq!(call.answer_sdp, ANSWER_SDP);
+    assert_eq!(call.root_thread_id.as_deref(), Some("root-thread-1"));
+    assert_eq!(call.voice_thread_id.as_deref(), Some("root-thread-1"));
+    assert!(
+        call.needs_attach(),
+        "no owner header means the client attaches"
+    );
+    assert!(
+        !format!("{call:?}").contains("Fake1"),
+        "debug output redacts the call id"
+    );
+
+    client
+        .attach_voice_call("aeon-1", &call.call_id)
+        .await
+        .unwrap();
+    client
+        .stop_voice_call("aeon-1", &call.call_id, Some(Duration::from_millis(31_500)))
+        .await
+        .unwrap();
+    let transcript = client
+        .voice_call_transcript("aeon-1", &call.call_id)
+        .await
+        .unwrap();
+    assert!(transcript.is_ready());
+    let lines: Vec<_> = transcript
+        .messages
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect();
+    assert_eq!(lines, ["Can you hear me?", "Loud and clear."]);
+
+    let fake = fake.lock().unwrap();
+    assert_eq!(fake.voice_offers.len(), 1);
+    assert_eq!(fake.voice_offers[0]["sdp"], OFFER_SDP);
+    assert_eq!(fake.voice_offers[0]["dot"], "aeon-1");
+    assert_eq!(fake.voice_attached, ["rtc_u189_Fake1"]);
+    assert_eq!(
+        fake.voice_stopped,
+        [(
+            "rtc_u189_Fake1".to_string(),
+            json!({"client_duration_ms": 31_500})
+        )]
+    );
+    assert!(fake.bad_headers.is_empty(), "{:?}", fake.bad_headers);
+}
+
+#[tokio::test]
+async fn voice_call_refusals_keep_status_and_detail() {
+    let (fake, base) = start().await;
+    let client = client(&base, Arc::new(CountingTokens::default()));
+    fake.lock().unwrap().voice_refusal = Some((409, "Another voice call is active"));
+    match client.start_voice_call("aeon-1", OFFER_SDP).await {
+        Err(DotsError::Http {
+            status: 409,
+            detail: Some(detail),
+            ..
+        }) => assert_eq!(detail, "Another voice call is active"),
+        other => panic!("unexpected {other:?}"),
+    }
+    fake.lock().unwrap().challenge = true;
+    assert!(matches!(
+        client.start_voice_call("aeon-1", OFFER_SDP).await,
+        Err(DotsError::Challenge { .. })
+    ));
+}
+
+#[tokio::test]
+async fn voice_call_rejects_a_non_audio_offer_without_calling_chatgpt() {
+    let (fake, base) = start().await;
+    let client = client(&base, Arc::new(CountingTokens::default()));
+    assert!(matches!(
+        client.start_voice_call("aeon-1", "not sdp").await,
+        Err(DotsError::Attachment(_))
+    ));
+    assert!(fake.lock().unwrap().voice_offers.is_empty());
 }

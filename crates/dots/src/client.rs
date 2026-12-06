@@ -100,7 +100,7 @@ impl std::fmt::Debug for DotsClient {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Retry {
+pub(crate) enum Retry {
     /// Refresh the token and retry once after a 401.
     OnUnauthorized,
     /// Never resend (answers to confirmations).
@@ -155,7 +155,7 @@ impl DotsClient {
         Ok((token, identity))
     }
 
-    fn api(&self, segments: &[&str]) -> Url {
+    pub(crate) fn api(&self, segments: &[&str]) -> Url {
         join(&self.config.api_base, segments)
     }
 
@@ -180,6 +180,19 @@ impl DotsClient {
         body: Option<Body<'_>>,
         retry: Retry,
     ) -> DotsResult<Value> {
+        let response = self.request(method, url, body, retry).await?;
+        read_json(endpoint, response).await
+    }
+
+    /// Sends one authenticated request and returns the raw response, after
+    /// one token refresh on 401 when `retry` allows it. Callers read the body.
+    pub(crate) async fn request(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<Body<'_>>,
+        retry: Retry,
+    ) -> DotsResult<reqwest::Response> {
         let mut forced = false;
         loop {
             let (token, identity) = self.session(forced).await?;
@@ -211,7 +224,7 @@ impl DotsClient {
                 forced = true;
                 continue;
             }
-            return read_json(endpoint, response).await;
+            return Ok(response);
         }
     }
 
@@ -916,7 +929,7 @@ impl std::fmt::Debug for DownloadedFile {
     }
 }
 
-enum Body<'a> {
+pub(crate) enum Body<'a> {
     Json(Value),
     File {
         name: &'a str,
@@ -959,7 +972,7 @@ pub fn sanitize_file_name(name: &str) -> DotsResult<String> {
     })
 }
 
-async fn read_limited(response: reqwest::Response, limit: usize) -> DotsResult<Vec<u8>> {
+pub(crate) async fn read_limited(response: reqwest::Response, limit: usize) -> DotsResult<Vec<u8>> {
     use futures_util::StreamExt;
     let mut stream = response.bytes_stream();
     let mut bytes = Vec::new();
@@ -973,7 +986,10 @@ async fn read_limited(response: reqwest::Response, limit: usize) -> DotsResult<V
     Ok(bytes)
 }
 
-async fn read_json(endpoint: &'static str, response: reqwest::Response) -> DotsResult<Value> {
+pub(crate) async fn read_json(
+    endpoint: &'static str,
+    response: reqwest::Response,
+) -> DotsResult<Value> {
     let status = response.status();
     let headers = response.headers().clone();
     let content_type = headers
