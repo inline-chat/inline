@@ -64,12 +64,13 @@ export function supportedAppCallbackScheme(value: string | null): value is strin
 
 /**
  * Where the web app may be sent back to after a provider sign-in: its own
- * origin, exactly (the app reads `ticket` and `code_challenge` from the URL
+ * origin (or its alpha channel's), exactly (the app reads `ticket` and `code_challenge` from the URL
  * and redeems with the verifier only it holds). Development adds the local
  * web dev server.
  */
 export const WEB_PROVIDER_RETURN_URLS: readonly string[] = [
   "https://app.inline.chat/",
+  "https://alpha.inline.chat/",
   ...(isProd ? [] : ["http://localhost:8001/"]),
 ]
 

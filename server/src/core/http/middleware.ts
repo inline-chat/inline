@@ -37,6 +37,8 @@ import { redactCredentialPath, requiresPrivateResponse } from "../../utils/httpP
 export const CORS_ORIGINS = [
   "https://inline.chat",
   "https://app.inline.chat",
+  // The web app's alpha channel (web/docs/alpha.md).
+  "https://alpha.inline.chat",
   "https://admin.inline.chat",
   "https://mcp.inline.chat",
   "http://localhost:8001",
