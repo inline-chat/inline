@@ -11,6 +11,8 @@ const dirs: string[] = []
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const envBefore = new Map<string, string | undefined>()
 const nodeBin = spawnSync("which", ["node"], { encoding: "utf8" }).stdout.trim() || "node"
+// Python tests may write __pycache__ under plugin/inline while this copies it.
+const skipPythonCaches = (src: string) => !/(^|[\/])(__pycache__|\.pytest_cache)([\/]|$)/.test(src)
 
 async function tempDir() {
   const dir = await mkdtemp(path.join(os.tmpdir(), "inline-hermes-test-"))
@@ -185,7 +187,7 @@ describe("inline-hermes installer", () => {
     expect(built.status, built.stderr || built.stdout).toBe(0)
 
     await cp(path.join(packageRoot, "package.json"), path.join(pkgDir, "package.json"))
-    await cp(path.join(packageRoot, "plugin", "inline"), path.join(pkgDir, "plugin", "inline"), { recursive: true })
+    await cp(path.join(packageRoot, "plugin", "inline"), path.join(pkgDir, "plugin", "inline"), { recursive: true, filter: skipPythonCaches })
 
     const result = spawnSync(nodeBin, [
       path.join(pkgDir, "dist", "install.js"),
@@ -227,7 +229,7 @@ describe("inline-hermes installer", () => {
     expect(built.status, built.stderr || built.stdout).toBe(0)
 
     await cp(path.join(packageRoot, "package.json"), path.join(pkgDir, "package.json"))
-    await cp(path.join(packageRoot, "plugin", "inline"), path.join(pkgDir, "plugin", "inline"), { recursive: true })
+    await cp(path.join(packageRoot, "plugin", "inline"), path.join(pkgDir, "plugin", "inline"), { recursive: true, filter: skipPythonCaches })
     await mkdir(path.join(pkgDir, "plugin", "inline", "__pycache__"), { recursive: true })
     await writeFile(path.join(pkgDir, "plugin", "inline", "__pycache__", "adapter.cpython-312.pyc"), "bytecode")
     await writeFile(path.join(pkgDir, "plugin", "inline", "sidecar", "index.mjs.map"), "{}")
