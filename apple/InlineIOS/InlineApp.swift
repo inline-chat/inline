@@ -1,4 +1,5 @@
 import Auth
+import CoreSpotlight
 import Foundation
 import InlineGrid
 import InlineKit
@@ -89,6 +90,11 @@ private struct InlineSceneRoot: View {
         } else {
           _ = appDelegate.handleDeepLink(url, router: router)
         }
+      }
+      .onContinueUserActivity(CSSearchableItemActionType) { activity in
+        guard let url = ChatSpotlightID.deepLink(for: activity, currentUserID: Auth.getCurrentUserId())?.url
+        else { return }
+        _ = appDelegate.handleDeepLink(url, router: router)
       }
       .onAppear {
         restoreSceneIfNeeded()

@@ -69,6 +69,15 @@ actor AppDataUpdater {
             WidgetSnapshotReloads.reloadAll()
             Self.log.info("Widget data for \(widget.chats.count) chats and \(widget.people.count) people written")
           }
+
+          try Task.checkCancellation()
+          if let currentUserID {
+            await ChatSpotlightIndex.shared.update(
+              snapshots: snapshots,
+              accountID: currentUserID,
+              renderAvatar: Self.renderSpotlightAvatar
+            )
+          }
         } catch is CancellationError {
           // Logout owns cache cleanup and intentionally cancels an in-flight refresh.
         } catch let error as SharedSnapshotError {
@@ -92,6 +101,7 @@ actor AppDataUpdater {
       await refreshTask.value
       self.refreshTask = nil
     }
+    await ChatSpotlightIndex.shared.removeAll()
     try BridgeManager.shared.clearSharedData()
     WidgetSnapshotReloads.reloadAll()
   }
@@ -516,6 +526,28 @@ actor AppDataUpdater {
       return relativePath
     } catch {
       Log.shared.warning("Failed to prepare intent avatar for user \(user.id): \(error.localizedDescription)")
+      return nil
+    }
+  }
+
+  /// Initials and thread avatars for Spotlight results, drawn as the share sheet and Siri draw them.
+  private static let renderSpotlightAvatar: ChatSpotlightAvatarRenderer = { avatar, pixelSize in
+    let size = CGSize(width: pixelSize, height: pixelSize)
+    switch avatar {
+    case let .initials(identity):
+      return InlineAvatarBitmapRenderer.userInitialsImageData(identity: identity, size: size, scale: 1)
+    case let .thread(chatID, emoji, title, isReplyThread):
+      return InlineAvatarBitmapRenderer.threadImageData(
+        identity: InlineThreadAvatarRenderIdentity(
+          emoji: emoji,
+          title: title,
+          isReplyThread: isReplyThread,
+          stableIdentifier: InlineMessageIntentDonation.threadConversationIdentifier(String(chatID))
+        ),
+        size: size,
+        scale: 1
+      )
+    case .none, .photo:
       return nil
     }
   }
