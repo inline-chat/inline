@@ -19,9 +19,15 @@ struct PeerInfoHarnessRootView: View {
   @State private var launchFailure: String?
   /// Settings → Bots in the state a `--peerinfo-harness-case settings-bots…` names.
   @State private var botsModel: BotBulkEditModel?
+  /// Scan to sign in, when a `--peerinfo-harness-case device-link-…` is named.
+  @State private var deviceLinkCase = DeviceLinkDebugFixture.requested
 
   var body: some View {
-    if let botsModel {
+    if let deviceLinkCase {
+      DeviceLinkHarnessCase(harnessCase: deviceLinkCase)
+        .environment(router)
+        .environmentObject(nav)
+    } else if let botsModel {
       NavigationStack {
         BotsSettingsView(bulk: botsModel)
       }
@@ -50,6 +56,10 @@ struct PeerInfoHarnessRootView: View {
             Task { botsModel = await BotsSettingsDebugFixture.bulkModel(for: item) }
           }
           .accessibilityIdentifier("peerinfo-\(item.rawValue)")
+        }
+        ForEach(DeviceLinkDebugFixture.Case.allCases, id: \.rawValue) { item in
+          Button(item.title) { deviceLinkCase = item }
+            .accessibilityIdentifier("peerinfo-\(item.rawValue)")
         }
       }
       .navigationTitle("Chat Info Harness")
