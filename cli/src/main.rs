@@ -3456,6 +3456,14 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                 let result = update::perform(&config, selected, *background).await?;
                 if cli.json {
                     output::print_json(&result, json_format)?;
+                } else if result.state.outcome == update::HOMEBREW_OUTCOME {
+                    match update::homebrew_upgrade_available(&result.state) {
+                        Some(version) => println!("{}", update::homebrew_upgrade_message(version)),
+                        None => println!(
+                            "Inline CLI {} is current. Homebrew updates it with `brew upgrade --cask inline`.",
+                            result.current_version
+                        ),
+                    }
                 } else {
                     println!("Inline CLI update: {}", result.state.outcome);
                     update::print_launchers_needing_administrator(&result.state);
