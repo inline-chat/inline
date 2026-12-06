@@ -6,6 +6,7 @@ import {
   parseReleaseArgs,
   parseWorkflowRunUrl,
   resolveDistTag,
+  stageAgainstRegistry,
   validateManifest,
 } from "./release-npm"
 
@@ -107,4 +108,39 @@ test("uses allowlisted package release tags", async () => {
   for (const config of Object.values(PACKAGE_CONFIGS)) expect(workflow).toContain(`'${config.key}-v*'`)
   expect(workflow).toContain("scripts/ci/assert-release-commit.mjs")
   expect(workflow).not.toContain("workflow_dispatch:")
+})
+
+describe("release npm registry preflight", () => {
+  const sha = "a".repeat(40)
+
+  test("stages the candidate with the release identity it will be tagged with", async () => {
+    const calls: unknown[] = []
+    await stageAgainstRegistry("/repo", "openclaw", "1.0.0-alpha.6", sha, async (options, context) => {
+      calls.push({ ...options, outputDir: typeof options.outputDir, context })
+      return undefined as never
+    })
+    expect(calls).toEqual([{
+      packageKey: "openclaw",
+      version: "1.0.0-alpha.6",
+      tag: "openclaw-v1.0.0-alpha.6",
+      sha,
+      outputDir: "string",
+      context: { repoRoot: "/repo" },
+    }])
+  })
+
+  test("stops before tagging when a declared dependency lacks what the source imports", async () => {
+    const failing = async () => {
+      throw new Error('No matching export in "@inline-chat/realtime-sdk" for import "InlineResponseUi"')
+    }
+    await expect(stageAgainstRegistry("/repo", "openclaw", "1.0.0-alpha.6", sha, failing)).rejects.toThrow(
+      "openclaw@1.0.0-alpha.6 does not build against its published dependencies; release those first.",
+    )
+  })
+
+  test("leaves Hermes to its own staging helper", async () => {
+    await stageAgainstRegistry("/repo", "hermes-agent", "1.2.9", sha, async () => {
+      throw new Error("must not stage")
+    })
+  })
 })
