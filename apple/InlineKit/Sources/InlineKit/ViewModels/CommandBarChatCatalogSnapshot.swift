@@ -46,6 +46,13 @@ public extension AppDatabase {
 }
 
 enum ChatDestinationCatalogSnapshotQuery {
+  /// Every table `fetchAll` reads, whole. Declared so an observation fetches on a reader after each commit;
+  /// `tracking { }` would refetch the whole catalog on the writer, inside every commit (about 1 s per write on a
+  /// 1,280-chat phone). `ObservedRegionTests` checks it covers what the fetch reads.
+  static let observedRegion: [any DatabaseRegionConvertible] = wholeTables(
+    Dialog.self, DialogCatalogExclusion.self, Chat.self, User.self, Space.self, Message.self
+  )
+
   static func fetchAll(_ db: Database) throws -> [HomeChatListItemSnapshot] {
     let dialogs = try Dialog
       .applyingChatListVisibilityFilter(Dialog.all())
@@ -122,26 +129,28 @@ enum ChatDestinationCatalogSnapshotQuery {
     result.reserveCapacity(chatIDs.count)
     for offset in stride(from: 0, to: chatIDs.count, by: 500) {
       let chunk = Array(chatIDs[offset ..< min(offset + 500, chatIDs.count)])
-      let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
-      let rows = try Row.fetchAll(
-        db,
-        sql: """
-        SELECT "chat"."id" AS "chatID", "message"."date" AS "messageDate"
-        FROM "chat"
-        JOIN "message"
-          ON "message"."chatId" = "chat"."id"
-          AND "message"."messageId" = "chat"."lastMsgId"
-        WHERE "chat"."id" IN (\(placeholders))
-        """,
-        arguments: StatementArguments(chunk)
-      )
+      let rows = try Row.fetchAll(db, sql: lastMessageDateSQL(count: chunk.count), arguments: StatementArguments(chunk))
       for row in rows {
         let chatID: Int64 = row["chatID"]
-        let date: Date = row["messageDate"]
+        guard let date: Date = row["messageDate"] else { continue }
         result[chatID] = date
       }
     }
     return result
+  }
+
+  /// Each chat's last message date, by a lookup per chat on `message`'s (messageId, chatId) key. A join lets
+  /// SQLite pick the order, and planner statistics taken while `message` was small make it scan every message
+  /// and probe `chat` per row (770–840 ms on a 1,280-chat phone instead of 1 ms).
+  static func lastMessageDateSQL(count: Int) -> String {
+    let placeholders = Array(repeating: "?", count: count).joined(separator: ", ")
+    return """
+    SELECT "chat"."id" AS "chatID",
+      (SELECT "message"."date" FROM "message"
+       WHERE "message"."messageId" = "chat"."lastMsgId" AND "message"."chatId" = "chat"."id") AS "messageDate"
+    FROM "chat"
+    WHERE "chat"."id" IN (\(placeholders))
+    """
   }
 
   private static func snapshotPrecedes(
