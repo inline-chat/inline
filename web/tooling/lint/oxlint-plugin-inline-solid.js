@@ -28,8 +28,8 @@ const allowed = {
   ]),
   "@solidjs/web": new Set(["Dynamic", "JSX", "ComponentProps"]),
 }
-/** Entry points mount the app or a lab page. */
-const entryOnly = { "@solidjs/web": new Set(["render"]) }
+/** Entry points mount the app or a lab page, and give Solid its Trusted Types policy first (src/app/trusted-templates.ts). */
+const entryOnly = { "@solidjs/web": new Set(["render", "setTrustedTypesPolicy"]) }
 const isEntry = (filename) => /(^|\/)src\/main\.tsx$/.test(filename) || /(^|\/)src\/lab\/[^/]+\/main\.tsx$/.test(filename)
 
 const importedName = (specifier) => specifier.imported?.name ?? specifier.imported?.value

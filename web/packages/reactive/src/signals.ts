@@ -176,8 +176,9 @@ export const signal = <T>(initial: T, options?: SignalOptions<T>): Signal<T> => 
   return self
 }
 
-const writeInComputed = () =>
-  new ReactiveRuleError("A computed wrote a signal. Computeds must be pure: derive the value instead, or write from an effect or an event handler.")
+// Computeds must be pure: derive the value instead, or write from an effect or an event handler.
+// (Messages stay short: this module is in the app's first-paint JavaScript.)
+const writeInComputed = () => new ReactiveRuleError("A computed wrote a signal (computeds must be pure).")
 
 /** Holds a thrown error as a computed's value, so every read rethrows it. */
 class Thrown {
@@ -262,7 +263,8 @@ const settleStale = () => {
     while (stale.length > 0) {
       if (++rounds > MAX_SETTLE_ROUNDS) {
         stale = []
-        reportEffectError(new ReactiveRuleError("Effects kept writing signals they read and never settled (a cycle). Derive the value with computed(), or read what you write with peek()."))
+        // Derive the value with computed(), or read what you write with peek().
+        reportEffectError(new ReactiveRuleError("Effects never settled: they write signals they read."))
         break
       }
       const writes = stale

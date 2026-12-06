@@ -74,8 +74,8 @@ const MAX_HTML = 512 * 1024
 
 /**
  * `DOMParser` in the page. Under the production policy
- * (`require-trusted-types-for 'script'`, with `inline-script-url` the only
- * policy name allowed and no `default` policy), engines that enforce Trusted
+ * (`require-trusted-types-for 'script'`, with `inline-script-url` and
+ * `inline-template` the only policy names allowed and no `default` policy), engines that enforce Trusted
  * Types refuse a plain string here and this returns `null`, so paste falls
  * back to plain text. The app can pass a parser that goes through a Trusted
  * Types policy instead (see README); that needs its name added to the

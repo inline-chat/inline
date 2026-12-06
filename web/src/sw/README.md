@@ -112,10 +112,10 @@ To recover, deploy normally again.
 
 ## Content policy
 
-`vite.config.ts` lists the policy name (decided 17 November 2026, `docs/decisions.md`):
+`tooling/hosting-headers.ts` lists the policy names (decided 17 November 2026; the template policy added 6 December, `docs/decisions.md`):
 
 ```ts
-"trusted-types inline-script-url",
+"trusted-types inline-script-url inline-template",
 ```
 
 `require-trusted-types-for 'script'` makes `navigator.serviceWorker.register`, `new Worker` and `new SharedWorker` Trusted Types sinks. In a browser that enforces Trusted Types (Chromium today, and every engine as it ships them) a plain string throws. `trustedScriptUrl()` creates one named policy (once per document) whose only rule is "an `http:` or `https:` URL of the page's origin, without credentials, made absolute" (a same-origin `blob:` URL is refused: its bytes are whatever a script put there). `script-src 'self'` and `worker-src 'self'` already allow nothing else, so the policy adds no reach. It does not add a `default` policy and does not touch the HTML or script sinks. Until the directive lists the name, `createPolicy` throws, the code falls back to the string, and an enforcing browser refuses the registration. The controller then reports `phase: "failed"`, and the app keeps working without offline support.
@@ -137,7 +137,7 @@ new Worker(trustedScriptUrl(coreWorkerUrl) as string, { type: "module" })
 ```ts
 import { serviceWorkerPlugin } from "./tooling/service-worker-plugin"
 // in contentSecurityPolicy:
-"trusted-types inline-script-url",
+"trusted-types inline-script-url inline-template",
 // in plugins, after documentPolicy():
 serviceWorkerPlugin({ buildId, killSwitch: process.env.INLINE_SW_KILL === "1" }),
 ```

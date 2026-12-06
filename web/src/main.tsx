@@ -1,11 +1,15 @@
 // First: Solid tracking for our signals (a `get()` in a view subscribes it), before any view module runs.
 import "@inline/reactive/solid"
 import { startDocumentAppearance } from "@inline/ui/theme/stylex"
-import { render } from "@solidjs/web"
+import { render, setTrustedTypesPolicy } from "@solidjs/web"
 import "./app/global.css"
 import { App } from "./app/App"
 import { boot } from "./app/boot"
 import { createBootMetrics } from "./app/perf"
+import { templatePolicy, type TemplatePolicyFactory } from "./app/trusted-templates"
+
+// Before anything renders: Solid's templates go through a named Trusted Types policy.
+setTrustedTypesPolicy(templatePolicy((globalThis as { trustedTypes?: TemplatePolicyFactory }).trustedTypes))
 
 // First: the appearance on <html> (the pre-paint script set the canvas; this
 // applies the classes and removes its stand-ins), then the boot mark.

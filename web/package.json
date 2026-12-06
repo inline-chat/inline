@@ -16,6 +16,7 @@
     "test:packages": "for dir in packages/*/; do if grep -q '\"test\":' \"$dir/package.json\"; then bun run --cwd \"$dir\" test || exit 1; fi; done",
     "lab": "bun tooling/run-lab.ts",
     "check:browser": "bun tooling/browser-checks.ts",
+    "check:production": "bun tooling/production-boot.ts",
     "solid-gate": "bun run typecheck && bun run lint && bun run test && bun run test:packages && bun run check:browser"
   },
   "dependencies": {

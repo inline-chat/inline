@@ -65,7 +65,7 @@ Operations (`src/model/ops.ts`), each pure and total (no input offsets make them
 - Falls back to plain text when the HTML has no text, is over 512 KB, or cannot be parsed. Mod+Shift+V pastes plain text.
 - Files on the clipboard with no text go to the `onFiles` hook. Attachments are not in this package yet.
 
-**Trusted Types.** `DOMParser.parseFromString` is a Trusted Types sink. Under the production policy (`require-trusted-types-for 'script'; trusted-types inline-script-url`, no `default` policy), an engine that enforces it refuses the string, `defaultHtmlParser` returns `null`, and paste falls back to plain text. To keep rich paste there, the app passes `parseHtml` built on a policy allowed by the CSP. That needs a policy name in the `trusted-types` directive, which is a shared-file decision.
+**Trusted Types.** `DOMParser.parseFromString` is a Trusted Types sink. Under the production policy (`require-trusted-types-for 'script'; trusted-types inline-script-url inline-template`, no `default` policy), an engine that enforces it refuses the string, `defaultHtmlParser` returns `null`, and paste falls back to plain text. To keep rich paste there, the app passes `parseHtml` built on a policy allowed by the CSP. That needs a policy name in the `trusted-types` directive, which is a shared-file decision.
 
 ## Controller
 

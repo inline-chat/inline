@@ -31,7 +31,7 @@ Solid-specific rules, each one a bug that otherwise renders stale without an err
 - Text inputs listen to `onInput`; `onChange` is the native commit event. `onFocus` and `onBlur` do not bubble; a container that tracks focus inside it uses `onFocusIn` and `onFocusOut`.
 - Solid's own `createSignal` writes are visible after a microtask or `flush()`. State a test or a model reads back synchronously belongs in our `signal`.
 
-Views import only a listed part of Solid's API: control flow, `createSignal`, `createMemo`, `createUniqueId`, `untrack`, `children`, `merge`, `omit`, context, `Dynamic` and types (`inline-solid/solid-api` in `tooling/lint/oxlint-plugin-inline-solid.js`; `render` in entry files only). A breaking change in a Solid 2.x release then reaches these names, the bindings and the UI kit, not every view. Adding a name to the list needs a reason here.
+Views import only a listed part of Solid's API: control flow, `createSignal`, `createMemo`, `createUniqueId`, `untrack`, `children`, `merge`, `omit`, context, `Dynamic` and types (`inline-solid/solid-api` in `tooling/lint/oxlint-plugin-inline-solid.js`; `render` and `setTrustedTypesPolicy` in entry files only; the second gives Solid's templates their Trusted Types policy before the first render, `src/app/trusted-templates.ts`). A breaking change in a Solid 2.x release then reaches these names, the bindings and the UI kit, not every view. Adding a name to the list needs a reason here.
 
 ### Upgrading Solid or StyleX
 

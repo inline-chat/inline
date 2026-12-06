@@ -43,9 +43,10 @@ export const contentSecurityPolicy = (options: { extraConnect?: readonly string[
     "form-action 'none'",
     "frame-ancestors 'none'",
     "require-trusted-types-for 'script'",
-    // One named policy, which only mints same-origin script URLs for the core
-    // worker and the service worker (src/sw/trusted-script-url.ts).
-    "trusted-types inline-script-url",
+    // Two named policies, no `default`: same-origin script URLs for the core
+    // worker and the service worker (src/sw/trusted-script-url.ts), and Solid's
+    // compiled templates (src/app/trusted-templates.ts).
+    "trusted-types inline-script-url inline-template",
   ].join("; ")
 
 /** Headers for every response. */
