@@ -212,6 +212,8 @@ pub struct MessagePage {
     pub users: Vec<User>,
     /// Whether older history exists.
     pub has_more: bool,
+    /// Whether a cached page has no gaps, so it can be shown without a fetch.
+    pub complete: bool,
 }
 
 /// State of an outgoing message.
@@ -557,6 +559,7 @@ pub(crate) fn message_page(page: HistoryPage) -> MessagePage {
         messages: page.messages.iter().map(message).collect(),
         users: page.users.iter().map(user).collect(),
         has_more: page.has_more,
+        complete: page.complete,
     }
 }
 
