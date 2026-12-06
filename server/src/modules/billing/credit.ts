@@ -1,9 +1,11 @@
 import { db } from "@in/server/db"
 import { billingSubscriptions, billingWalletEntries, type DbBillingSubscription } from "@in/server/db/schema"
 import type { Transaction } from "@in/server/db/types"
-import { and, eq, isNotNull, isNull, lte, sql } from "drizzle-orm"
+import { and, eq, isNotNull, isNull, lte } from "drizzle-orm"
 import { btcUsdForPeriod } from "./btcPrice"
-import { subjectOf, type Subject } from "./entitlements"
+import { creditBalance, subjectOf } from "./entitlements"
+
+export { creditBalance }
 
 /** Renew a day before the paid period ends so access never gaps. */
 export const RENEW_AHEAD_MS = 24 * 60 * 60 * 1000
@@ -29,16 +31,6 @@ export const periodEnd = (from: Date, interval: ChargeInterval, fraction = 1): D
   const whole = addWhole(from, interval)
   if (fraction >= 1) return whole
   return new Date(from.getTime() + Math.floor((whole.getTime() - from.getTime()) * fraction))
-}
-
-const subjectWhere = (subject: Subject) =>
-  subject.userId !== undefined ? eq(billingWalletEntries.userId, subject.userId) : eq(billingWalletEntries.spaceId, subject.spaceId!)
-
-export const creditBalance = async (tx: Transaction | typeof db, subject: Subject, currency: string): Promise<number> => {
-  const [row] = await tx.select({ balance: sql<string | null>`sum(${billingWalletEntries.amount})` })
-    .from(billingWalletEntries)
-    .where(and(subjectWhere(subject), eq(billingWalletEntries.currency, currency)))
-  return Number(row?.balance ?? 0)
 }
 
 const isCreditPlan = (sub: DbBillingSubscription) =>

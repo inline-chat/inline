@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { createHmac } from "node:crypto"
 import { findPlan, listPeriodUsdCents, prepaidEnd } from "./catalog"
 import { loadCheckoutConfig } from "./checkoutClient"
-import { badgeForPlan, grantsAccess, STRIPE_RENEWAL_GRACE_MS } from "./entitlements"
+import { badgeForPlan, CREDIT_RENEWAL_GRACE_MS, grantsAccess, STRIPE_RENEWAL_GRACE_MS } from "./entitlements"
 import { verifyCheckoutSignature } from "./signature"
 
 const secret = "s".repeat(40)
@@ -34,6 +34,14 @@ describe("grantsAccess", () => {
   test("prepaid and wallet periods end exactly at paid_through", () => {
     expect(grantsAccess({ ...base, funding: "prepaid", paidThrough: new Date(now + 1) }, now)).toBe(true)
     expect(grantsAccess({ ...base, funding: "prepaid", paidThrough: new Date(now - 1) }, now)).toBe(false)
+  })
+  test("a wallet plan past paid_through keeps access through the credit grace only while it has credit", () => {
+    const lapsed = { ...base, funding: "wallet", paidThrough: new Date(now - CREDIT_RENEWAL_GRACE_MS + 60_000) }
+    expect(grantsAccess(lapsed, now, 1)).toBe(true)
+    expect(grantsAccess(lapsed, now, 0)).toBe(false)
+    expect(grantsAccess(lapsed, now)).toBe(false)
+    expect(grantsAccess({ ...lapsed, paidThrough: new Date(now - CREDIT_RENEWAL_GRACE_MS - 1) }, now, 1)).toBe(false)
+    expect(grantsAccess({ ...lapsed, funding: "prepaid" }, now, 1)).toBe(false)
   })
   test("stripe keeps access through renewal grace and past_due, not after cancel", () => {
     const lapsed = new Date(now - STRIPE_RENEWAL_GRACE_MS + 60_000)

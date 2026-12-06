@@ -27,6 +27,7 @@ import {
   endedStripeStatuses,
   expireLapsedSubscriptions,
   grantsAccess,
+  liveGrantsAccess,
   liveSubscription,
   refreshProFlag,
   subjectKey,
@@ -434,7 +435,7 @@ export const subjectBilling = async (subject: Subject): Promise<SubjectBilling> 
   const subscription = await liveSubscription(db, subject)
   return {
     subscription,
-    isPro: subscription ? grantsAccess(subscription) : false,
+    isPro: await liveGrantsAccess(db, subject, subscription),
     wallet: await walletBalances(subject),
   }
 }
@@ -454,7 +455,7 @@ export const sweepBilling = async (now = new Date()) => {
   // Credit plans renew first, so only plans whose credit ran out lapse below. A plan whose
   // renewal couldn't run (no BTC rate for a funded period, or an error) is kept for the next
   // sweep rather than ended, for up to `CREDIT_RENEWAL_GRACE_MS` past its paid-through date,
-  // the same window in which it keeps access.
+  // the window in which a plan that still has credit keeps access.
   const held: number[] = []
   const renewed: Subject[] = []
   const holdable = (paidThrough: Date | null | undefined) =>
