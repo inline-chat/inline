@@ -844,6 +844,8 @@ async function processChatUpdates(input: ProcessChatUpdatesInput): Promise<Proce
       case "userAgentRuntime":
       case "userAgentSessionControl":
       case "userAgentSettings":
+      case "userSchedule":
+      case "userScheduleDeleted":
       case "userUnreadActivity":
       case "reaction":
       case "reactionDeleted":
@@ -1870,6 +1872,8 @@ function convertSpaceUpdate(update: DecryptedUpdate, options?: { sanitizeUsers?:
     case "userAgentRuntime":
     case "userAgentSessionControl":
     case "userAgentSettings":
+    case "userSchedule":
+    case "userScheduleDeleted":
     case "userUnreadActivity":
       return null
     case undefined:
@@ -2233,6 +2237,11 @@ function convertUserUpdate(decrypted: DecryptedUpdate, userId: number): Update |
       return { seq, date, update: { oneofKind: "agentRuntime", agentRuntime: payload.userAgentRuntime } }
     case "userAgentSettings":
       return { seq, date, update: { oneofKind: "agentSettings", agentSettings: payload.userAgentSettings } }
+
+    case "userSchedule":
+      return { seq, date, update: { oneofKind: "schedule", schedule: payload.userSchedule } }
+    case "userScheduleDeleted":
+      return { seq, date, update: { oneofKind: "scheduleDeleted", scheduleDeleted: payload.userScheduleDeleted } }
 
     case "userUnreadActivity":
       return { seq, date, update: { oneofKind: "unreadActivity", unreadActivity: payload.userUnreadActivity } }

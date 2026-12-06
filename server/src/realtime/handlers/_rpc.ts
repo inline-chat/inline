@@ -172,8 +172,14 @@ import {
   syncAgentSessionMessagesHandler,
 } from "@in/server/realtime/handlers/agentSessions"
 import { AgentHandlers } from "@in/server/realtime/handlers/agents"
+import * as Schedules from "@in/server/modules/schedules/service"
 
 const log = new Log("Realtime.RPC")
+
+const scheduleCaller = (context: HandlerContext): Schedules.ScheduleCaller => ({
+  userId: context.userId,
+  ...(context.isBot !== undefined ? { isBot: context.isBot } : {}),
+})
 
 export const handleRpcCall = async (call: RpcCall, handlerContext: HandlerContext): Promise<RpcResult["result"]> => {
   if (!handlerContext.userId && !PREAUTH_METHODS.has(call.method)) throw RealtimeRpcError.Unauthenticated()
@@ -822,6 +828,54 @@ export const handleRpcCall = async (call: RpcCall, handlerContext: HandlerContex
       return {
         oneofKind: "createBillingCheckout",
         createBillingCheckout: await createBillingCheckoutHandler(call.input.createBillingCheckout, handlerContext),
+      }
+    }
+
+    case Method.CREATE_SCHEDULE: {
+      if (call.input.oneofKind !== "createSchedule") throw RealtimeRpcError.BadRequest()
+      return {
+        oneofKind: "createSchedule",
+        createSchedule: await Schedules.createSchedule(call.input.createSchedule, scheduleCaller(handlerContext)),
+      }
+    }
+
+    case Method.UPDATE_SCHEDULE: {
+      if (call.input.oneofKind !== "updateSchedule") throw RealtimeRpcError.BadRequest()
+      return {
+        oneofKind: "updateSchedule",
+        updateSchedule: await Schedules.updateSchedule(call.input.updateSchedule, scheduleCaller(handlerContext)),
+      }
+    }
+
+    case Method.DELETE_SCHEDULE: {
+      if (call.input.oneofKind !== "deleteSchedule") throw RealtimeRpcError.BadRequest()
+      return {
+        oneofKind: "deleteSchedule",
+        deleteSchedule: await Schedules.deleteSchedule(call.input.deleteSchedule, scheduleCaller(handlerContext)),
+      }
+    }
+
+    case Method.GET_SCHEDULES: {
+      if (call.input.oneofKind !== "getSchedules") throw RealtimeRpcError.BadRequest()
+      return {
+        oneofKind: "getSchedules",
+        getSchedules: await Schedules.getSchedules(call.input.getSchedules, scheduleCaller(handlerContext)),
+      }
+    }
+
+    case Method.RUN_SCHEDULE_NOW: {
+      if (call.input.oneofKind !== "runScheduleNow") throw RealtimeRpcError.BadRequest()
+      return {
+        oneofKind: "runScheduleNow",
+        runScheduleNow: await Schedules.runScheduleNow(call.input.runScheduleNow, scheduleCaller(handlerContext)),
+      }
+    }
+
+    case Method.GET_SCHEDULE_RUNS: {
+      if (call.input.oneofKind !== "getScheduleRuns") throw RealtimeRpcError.BadRequest()
+      return {
+        oneofKind: "getScheduleRuns",
+        getScheduleRuns: await Schedules.getScheduleRuns(call.input.getScheduleRuns, scheduleCaller(handlerContext)),
       }
     }
 

@@ -38,6 +38,8 @@ import { Reaction } from "@inline-chat/protocol/core";
 import { AgentThreadContext } from "@inline-chat/protocol/core";
 import { ChatParticipantGroup } from "@inline-chat/protocol/core";
 import { ChatParticipant } from "@inline-chat/protocol/core";
+import { UpdateScheduleDeleted } from "@inline-chat/protocol/core";
+import { UpdateSchedule } from "@inline-chat/protocol/core";
 import { UpdateUnreadActivity } from "@inline-chat/protocol/core";
 import { UpdateAgentSettings } from "@inline-chat/protocol/core";
 import { UpdateAgentSessionControl } from "@inline-chat/protocol/core";
@@ -431,6 +433,18 @@ export interface ServerUpdate {
          * @generated from protobuf field: UpdateUnreadActivity user_unread_activity = 56;
          */
         userUnreadActivity: UpdateUnreadActivity;
+    } | {
+        oneofKind: "userSchedule";
+        /**
+         * @generated from protobuf field: UpdateSchedule user_schedule = 57;
+         */
+        userSchedule: UpdateSchedule;
+    } | {
+        oneofKind: "userScheduleDeleted";
+        /**
+         * @generated from protobuf field: UpdateScheduleDeleted user_schedule_deleted = 58;
+         */
+        userScheduleDeleted: UpdateScheduleDeleted;
     } | {
         oneofKind: undefined;
     };
@@ -1544,7 +1558,9 @@ class ServerUpdate$Type extends MessageType<ServerUpdate> {
             { no: 53, name: "user_agent_runtime", kind: "message", oneof: "update", T: () => UpdateAgentRuntime },
             { no: 54, name: "user_agent_session_control", kind: "message", oneof: "update", T: () => UpdateAgentSessionControl },
             { no: 55, name: "user_agent_settings", kind: "message", oneof: "update", T: () => UpdateAgentSettings },
-            { no: 56, name: "user_unread_activity", kind: "message", oneof: "update", T: () => UpdateUnreadActivity }
+            { no: 56, name: "user_unread_activity", kind: "message", oneof: "update", T: () => UpdateUnreadActivity },
+            { no: 57, name: "user_schedule", kind: "message", oneof: "update", T: () => UpdateSchedule },
+            { no: 58, name: "user_schedule_deleted", kind: "message", oneof: "update", T: () => UpdateScheduleDeleted }
         ]);
     }
     create(value?: PartialMessage<ServerUpdate>): ServerUpdate {
@@ -1885,6 +1901,18 @@ class ServerUpdate$Type extends MessageType<ServerUpdate> {
                         userUnreadActivity: UpdateUnreadActivity.internalBinaryRead(reader, reader.uint32(), options, (message.update as any).userUnreadActivity)
                     };
                     break;
+                case /* UpdateSchedule user_schedule */ 57:
+                    message.update = {
+                        oneofKind: "userSchedule",
+                        userSchedule: UpdateSchedule.internalBinaryRead(reader, reader.uint32(), options, (message.update as any).userSchedule)
+                    };
+                    break;
+                case /* UpdateScheduleDeleted user_schedule_deleted */ 58:
+                    message.update = {
+                        oneofKind: "userScheduleDeleted",
+                        userScheduleDeleted: UpdateScheduleDeleted.internalBinaryRead(reader, reader.uint32(), options, (message.update as any).userScheduleDeleted)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -2062,6 +2090,12 @@ class ServerUpdate$Type extends MessageType<ServerUpdate> {
         /* UpdateUnreadActivity user_unread_activity = 56; */
         if (message.update.oneofKind === "userUnreadActivity")
             UpdateUnreadActivity.internalBinaryWrite(message.update.userUnreadActivity, writer.tag(56, WireType.LengthDelimited).fork(), options).join();
+        /* UpdateSchedule user_schedule = 57; */
+        if (message.update.oneofKind === "userSchedule")
+            UpdateSchedule.internalBinaryWrite(message.update.userSchedule, writer.tag(57, WireType.LengthDelimited).fork(), options).join();
+        /* UpdateScheduleDeleted user_schedule_deleted = 58; */
+        if (message.update.oneofKind === "userScheduleDeleted")
+            UpdateScheduleDeleted.internalBinaryWrite(message.update.userScheduleDeleted, writer.tag(58, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);

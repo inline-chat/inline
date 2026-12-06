@@ -76,6 +76,7 @@ const baseMessage: DbMessage = {
   viaApp: null,
   viaBotUserId: null,
   viaName: null,
+  scheduleId: null,
 }
 
 const baseUser: DbUser = {
@@ -144,6 +145,7 @@ const baseFullMessage: DbFullMessage = {
   viaApp: null,
   viaBotUserId: null,
   viaName: null,
+  scheduleId: null,
   entities: null,
   actions: null,
   systemMessage: null,
