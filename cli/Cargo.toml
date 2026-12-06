@@ -22,7 +22,7 @@ inline-agent-driver-codex = { path = "../crates/agent-driver-codex" }
 inline-agent-driver-opencode = { path = "../crates/agent-driver-opencode" }
 inline-agent-driver-claude = { path = "../crates/agent-driver-claude" }
 inline-dots = { path = "../crates/dots" }
-inline-muse = { path = "../crates/muse" }
+inline-muse = { path = "../crates/muse", optional = true }
 inline-relay = { path = "../crates/relay" }
 inline-client = { path = "../crates/client" }
 inline-computer-use = { path = "../crates/computer-use" }
@@ -70,6 +70,11 @@ unicode-width = "0.1.11"
 url = { workspace = true }
 walkdir = "2.5.0"
 zip = "0.6.6"
+
+[features]
+# Personal Muse bridge (`inline setup muse`). Off in released builds: it adds
+# a Noise/WebSocket stack the other providers don't need.
+muse = ["dep:inline-muse"]
 
 [dev-dependencies]
 prost.workspace = true

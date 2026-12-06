@@ -70,6 +70,10 @@ mod approval_ui;
 mod copy;
 mod dots;
 mod inline_tools;
+#[cfg(feature = "muse")]
+mod muse;
+#[cfg(not(feature = "muse"))]
+#[path = "bridge/muse_unavailable.rs"]
 mod muse;
 mod provider;
 mod question_ui;
@@ -2199,6 +2203,11 @@ async fn run_provider_installation(
             safe_diagnostic(&error.to_string())
         );
     }
+    #[cfg(not(feature = "muse"))]
+    if installation.provider_id == muse::MUSE_PROVIDER_ID {
+        return Err(muse::UNAVAILABLE.into());
+    }
+    #[cfg(feature = "muse")]
     if installation.provider_id == muse::MUSE_PROVIDER_ID {
         // Like Dots: the relay owns the DM; no coding turns.
         drop(startup_activity);
