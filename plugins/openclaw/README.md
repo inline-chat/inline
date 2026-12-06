@@ -67,12 +67,12 @@ on the 24.x line or Node 26.1+; Node 26 is recommended.
 
 | Plugin version | OpenClaw host | Inline realtime SDK | Status | Notes |
 | --- | --- | --- | --- | --- |
+| `1.0.0-alpha.6` | `>=2026.11.1` | `0.0.28` | Prerelease | Friendly updates post as quiet messages above the answer, and other agents' progress stays out of the agent's context. Agent settings answer in time on OpenClaw `2026.11.8`. |
 | `1.0.0-alpha.5` | `>=2026.11.1` | `0.0.28` | Prerelease | Friendly updates post as quiet messages above the answer, and other agents' progress stays out of the agent's context. Agent settings answer in time on OpenClaw `2026.11.8`. |
 | `1.0.0-alpha.4` | `>=2026.11.1` | `0.0.28` | Prerelease | Friendly updates post as quiet messages above the answer, and other agents' progress stays out of the agent's context. Agent settings answer in time on OpenClaw `2026.11.8`. |
 | `1.0.0-alpha.3` | `>=2026.11.1` | `0.0.26` | Previous | Chat-scoped user updates preserve ordering while independent chats continue receiving messages. |
 | `1.0.0-alpha.2` | `>=2026.11.1` | `0.0.24` | Previous | Detailed and Friendly output modes; an authorized `/stop` retires queued input. Protocol `0.0.16` and SDK `0.0.24` releases come first. |
 | `1.0.0-alpha.1` | `>=2026.11.1` | `0.0.22` | Previous | First major. Async host SDK and `MessagePresentation` only; see Upgrading to 1.0. Carries widget calls and submitted forms, so the protocol `0.0.14` and SDK `0.0.22` releases come first. |
-| `0.0.72` | `>=2026.8.2` | `0.0.19` | Stable | Last line for OpenClaw `2026.8.2`–`2026.10.x`; 1.0 requires `2026.11.1`. Loads on OpenClaw `2026.10.5` and newer, which removed `readJsonFileWithFallback`; `0.0.71` and older fail to register the channel there. Matches `toolsBySender` on numeric sender ids only. |
 
 ### Release 1.0.0-alpha.2
 
