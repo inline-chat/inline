@@ -3482,6 +3482,9 @@ extension InlineProtocol.UpdateChatInfo {
       if hasAgentContext {
         chat.agentContext = Chat.serializedAgentContext(agentContext)
       }
+      if hasAutoDeletePeriod {
+        chat.autoDeletePeriod = Chat.autoDeletePeriod(autoDeletePeriod)
+      }
       try chat.save(db)
     }
   }

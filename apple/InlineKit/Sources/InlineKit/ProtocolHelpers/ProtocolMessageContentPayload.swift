@@ -113,12 +113,14 @@ extension MessageService: Codable {
     case threadBacklink
     case pinnedMessage
     case gridTranscript
+    case autoDelete
   }
 
   private enum Event: String, Codable {
     case threadBacklink
     case pinnedMessage
     case gridTranscript
+    case autoDelete
   }
 
   public init(from decoder: Decoder) throws {
@@ -144,6 +146,8 @@ extension MessageService: Codable {
         if let transcript = try container.decodeIfPresent(MessageServiceGridTranscript.self, forKey: .gridTranscript) {
           gridTranscript = transcript
         }
+      case .autoDelete:
+        autoDelete = .with { $0.period = (try? container.decode(Int32.self, forKey: .autoDelete)) ?? 0 }
     }
   }
 
@@ -159,6 +163,9 @@ extension MessageService: Codable {
       case .gridTranscript:
         try container.encode(Event.gridTranscript, forKey: .event)
         try container.encode(gridTranscript, forKey: .gridTranscript)
+      case .autoDelete:
+        try container.encode(Event.autoDelete, forKey: .event)
+        try container.encode(autoDelete.period, forKey: .autoDelete)
       case nil:
         break
     }

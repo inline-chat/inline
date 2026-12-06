@@ -51,11 +51,12 @@ public enum PerfHarnessFixture {
   public static func seed(_ database: AppDatabase = .shared) {
     do {
       try database.dbWriter.write { db in
-        guard try User.fetchOne(db, id: me) == nil else {
+        if try User.fetchOne(db, id: me) == nil {
+          try seed(db)
+        } else {
           try pruneJourneyAdditions(db)
-          return
         }
-        try seed(db)
+        try applyAutoDeleteDemo(db)
       }
     } catch {
       Log.scoped("PerfHarnessFixture").error("Perf harness seed failed", error: error)
@@ -74,6 +75,41 @@ public enum PerfHarnessFixture {
         .deleteAll(db)
       _ = try Chat.filter(Column("id") == chatId).updateAll(db, Column("lastMsgId").set(to: count))
     }
+  }
+
+  /// `--perf-harness-auto-delete`: Ben Ortiz's DM has a one-week auto-delete period and ends with the
+  /// service message that set it, for screenshots of the badge and the notice. Without the flag the
+  /// period is cleared again (the notice goes with the journey additions), so perf runs stay as seeded.
+  public static var autoDeleteRequested: Bool { CommandLine.arguments.contains("--perf-harness-auto-delete") }
+  public static let autoDeletePeer: Peer = .user(id: 3)
+  private static let autoDeleteChatId: Int64 = 702
+
+  private static func applyAutoDeleteDemo(_ db: Database) throws {
+    guard autoDeleteRequested else {
+      _ = try Chat.filter(Chat.Columns.id == autoDeleteChatId).updateAll(db, Chat.Columns.autoDeletePeriod.set(to: nil))
+      return
+    }
+    guard let spec = chats.first(where: { $0.id == autoDeleteChatId }) else { return }
+    let period = 7 * ChatAutoDelete.day
+    let messageId = Int64(spec.messages + 1)
+    var payload = Client_MessageContentPayload()
+    payload.serviceMessage = .with { $0.autoDelete = .with { $0.period = Int32(period) } }
+    _ = try Message.filter(Column("chatId") == autoDeleteChatId && Column("messageId") == messageId).deleteAll(db)
+    // The seed's gaps can run past `referenceDate`: date the notice after the chat's newest message.
+    let newest = try Date.fetchOne(
+      db, sql: "SELECT MAX(date) FROM message WHERE chatId = ?", arguments: [autoDeleteChatId]
+    ) ?? referenceDate
+    _ = try Message(
+      messageId: messageId, fromId: me, date: newest.addingTimeInterval(60),
+      text: "Set messages to auto-delete after 1 week",
+      peerUserId: spec.peerUserId, peerThreadId: nil, chatId: autoDeleteChatId, out: true, status: .sent,
+      contentPayload: payload
+    ).insertAndFetch(db)
+    _ = try Chat.filter(Chat.Columns.id == autoDeleteChatId).updateAll(
+      db,
+      Chat.Columns.autoDeletePeriod.set(to: period),
+      Column("lastMsgId").set(to: messageId)
+    )
   }
 
   /// A fixed "now", so every launch seeds the same timestamps and day separators.
