@@ -30,10 +30,8 @@ export const joinPublicSpace = async (
         ))
         .for("update")
         .limit(1)
-      // Preserve the established public-handle RPC contract. The private
-      // bearer-token path uses SPACE_INVITE_INVALID, while public handles have
-      // always collapsed missing, private, deleted, and disabled spaces into
-      // SPACE_ID_INVALID.
+      // Public handles collapse missing, private, deleted and disabled spaces
+      // into SPACE_ID_INVALID; the bearer-token path uses SPACE_INVITE_INVALID.
       if (!space) throw RealtimeRpcError.SpaceIdInvalid()
       return space
     },

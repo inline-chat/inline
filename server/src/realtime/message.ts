@@ -510,8 +510,7 @@ export const sendMessageToRealtimeUser = async (
       // must also reach users whose sockets live only on another host.
       liveRealtimeDelivery.toUser(userId, payload.update.updates, options?.skipSessionId)
       if (connectionManager.getUserConnections(userId).length === 0) return
-      // Content used to reach the transport before this call yielded. Own a
-      // projection snapshot so later caller mutations cannot change admission.
+      // Own a projection snapshot so later caller mutations cannot change admission.
       const update = UpdatesPayload.clone(payload.update)
       await queueLocalContent({
         userId, updates: localContentUpdates(update.updates, userId),

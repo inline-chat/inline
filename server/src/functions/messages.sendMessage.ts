@@ -293,9 +293,8 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
     })
   }
 
-  // Quotes live in the text as blockquotes. A quote sent apart, by builds that briefly split it
-  // out of a reply, goes back in front of the text. Sent blocks index the text as sent, so a
-  // send carrying them is left alone.
+  // Quotes live in the text as blockquotes. A quote sent apart from a reply goes back in front
+  // of the text. Sent blocks index the text as sent, so a send carrying them is left alone.
   const replyQuote =
     replyToMsgIdNumber !== null &&
     !input.parseMarkdown &&
@@ -653,15 +652,12 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
     mentionedUserIds,
   }
 
-  //await debugDelay(5000)
-
   const hasAttachments =
     messageInfo.photo !== undefined ||
     messageInfo.video !== undefined ||
     messageInfo.document !== undefined ||
     messageInfo.voice !== undefined
 
-  // send new updates
   // TODO: need to create the update, use the sequence number
   // we probably need to create the update and message in one transaction
   // to avoid multiple times locking the chat row for last message and pts.
@@ -886,7 +882,6 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
     })
   }
 
-  // return new updates
   return { updates: selfUpdates, mentionAdds }
 }
 
@@ -1386,13 +1381,7 @@ async function selfUpdatesFromExistingMessage(randomId: bigint, currentUserId: n
         updateMessageId: { messageId: BigInt(message.messageId), randomId: randomId },
       },
     },
-
-    // Note(@mo): No need for this, this will be fetched by the sync engine once it detects missing PTS
-    // Moreover we don't have access to the exact update caused by this message
-    // so we can't send it to the user.
-    // {
-    //   update: {
-    //     oneofKind: "newMessage",
+    // No newMessage here: the sync engine fetches it once it detects the missing pts.
   ]
 }
 

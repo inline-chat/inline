@@ -115,9 +115,7 @@ export async function moveThread(
       }
 
       if (targetSpaceId !== null) {
-        // v1: simplest rule. All participants must be members of the target space.
-        //
-        // Future: allow external participants in space threads.
+        // All participants must be members of the target space.
         const memberRows = await tx
           .select({ userId: members.userId })
           .from(members)
@@ -210,8 +208,6 @@ export async function moveThread(
       }
 
       // Ensure dialogs exist for all participants and reflect the new location (home vs space).
-      // NOTE: Today we do not support external participants in space threads; when we do, this will
-      // need to decide whether to create dialogs for non-members and how they should appear.
       await tx
         .insert(dialogs)
         .values(

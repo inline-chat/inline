@@ -9,13 +9,4 @@ describe("realtime api", () => {
     const ws = newWebsocket(host.server)
     await wsOpen(ws)
   })
-
-  // it("should not accept string messages", async () => {
-  //   const ws = newWebsocket(host.server)
-  //   await wsOpen(ws)
-
-  //   ws.send("hello")
-  //   await delay(5)
-  //   expect(ws.readyState).toBe(WebSocket.CLOSED)
-  // })
 })

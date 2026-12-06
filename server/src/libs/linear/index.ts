@@ -6,12 +6,6 @@ import { connectorOAuthRedirectUri } from "@in/server/modules/integrations/conne
 import { connectorOAuthCredentials } from "@in/server/modules/integrations/connectorOAuthCredentials"
 import { exchangeConnectorAuthorizationCode } from "@in/server/modules/integrations/oauthTokenExchange"
 
-// export const linearOauth = new arctic.Linear(
-//   process.env.LINEAR_CLIENT_ID,
-//   process.env.LINEAR_CLIENT_SECRET,
-//   process.env.NODE_ENV === "production" ? process.env.LINEAR_REDIRECT_URI : "https://api.inline.chat/",
-// )
-
 export let linearOauth: arctic.Linear | undefined
 
 const linearOauthCredentials = connectorOAuthCredentials("linear")

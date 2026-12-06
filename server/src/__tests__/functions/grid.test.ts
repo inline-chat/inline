@@ -234,8 +234,7 @@ describe("grid", () => {
     const shortenedLease = new Date(Date.now() + 60_000)
     await db.update(gridPresence).set({ leaseExpiresAt: shortenedLease })
 
-    // A held mutation lock stands in for a slow mutation or, before this
-    // change, any other client's read.
+    // A held mutation lock stands in for a slow mutation.
     const held = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     const mutation = db.transaction(async (tx) => {

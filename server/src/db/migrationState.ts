@@ -10,8 +10,8 @@ export interface MigrationRecord {
   readonly createdAt: number
 }
 
-// Commit 84eb35373 created these indexes in an unshipped local branch at a
-// timestamp just before public `0150_space-profiles`. Applying this image to a
+// An unshipped local migration created these indexes at a timestamp just
+// before public `0150_space-profiles`. Applying this image to a
 // database carrying that record would reapply the public 0150 and then fail on
 // the duplicate index names in 0151. The public 0150 has a distinct timestamp
 // and remains a supported starting point for the forward 0151 migration.

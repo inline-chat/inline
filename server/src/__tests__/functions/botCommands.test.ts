@@ -224,7 +224,7 @@ describe("bot commands", () => {
     }
     await db.insert(schema.members).values({ userId: creator.id, spaceId: space.id, role: "member" })
 
-    // Created first, so it has the lower user id that used to sort first.
+    // Created first, so it has the lower user id.
     const spaceBot = await createBot({ name: "Space Bot", username: "orderedspacebot" }, creatorContext)
     const threadBot = await createBot({ name: "Thread Bot", username: "orderedthreadbot" }, creatorContext)
     const spaceBotId = Number(spaceBot.bot?.id ?? 0n)

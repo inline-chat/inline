@@ -84,10 +84,6 @@ export function encryptBinary(data: Buffer | Uint8Array): EncryptedData {
  * used by ordinary messages, entities, actions, and system payloads.
  */
 export function encryptBinaryWithLimit(data: Buffer | Uint8Array, maxLength: number): EncryptedData {
-  // if (data.length === 0) {
-  //   return null
-  // }
-
   const ENCRYPTION_KEY = getEncryptionKey()
   validateBinaryData(data, maxLength)
   const startTime = process.hrtime()

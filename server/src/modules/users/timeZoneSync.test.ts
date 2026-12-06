@@ -50,8 +50,8 @@ describe("device time zone", () => {
   setupTestLifecycle()
 
   test("an abandoned newest install cannot hold the time zone", async () => {
-    // Production shape from 2026-11-25: the newest Apple session went idle in May, while the
-    // phone and Mac that moved to Taipei were dropped because they were not the newest.
+    // The newest Apple session went idle long ago; the phone and Mac that moved to Taipei must
+    // still count even though they are not the newest.
     const user = await testUtils.createUser("timezone-abandoned@example.com")
     const phone = await device(user.id, "ios", "Asia/Taipei", { signedInDaysAgo: 430 })
     await device(user.id, "macos", "Asia/Taipei", { signedInDaysAgo: 560 })

@@ -8,9 +8,6 @@ import { sql } from "drizzle-orm"
 // This is a prospective date-cursor guarantee: drain old/unfenced writers at
 // rollout, and keep the database clock disciplined. It cannot reconstruct
 // already-skipped updates or replace a durable monotonic discovery frontier.
-// Longer term, a commit-sequence frontier (writers allocate a durable
-// sequence; discovery reads the highest gap-free committed sequence) would
-// replace both this lock and the date cursor. Not implemented here.
 const UPDATE_DISCOVERY_LOCK_KEY = 4_922_095_338_106
 const UPDATE_DISCOVERY_TIMEOUT_MS = 5_000
 const INITIAL_DISCOVERY_RETRY_DELAY_MS = 10

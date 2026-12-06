@@ -31,9 +31,6 @@ export class Updates {
         for (const userId of userIds) {
           RealtimeUpdates.pushToUser(userId, updates)
         }
-
-        // Unsure if connection manager is up to date on space members this can fail
-        // RealtimeUpdates.pushToSpace(spaceId, updates)
         break
       }
     }
