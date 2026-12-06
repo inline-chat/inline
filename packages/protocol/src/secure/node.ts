@@ -89,3 +89,5 @@ export const nodeAesBackend: AesBackend = {
 export const installNodeAesBackend = (): void => {
   setAesBackend(nodeAesBackend)
 }
+
+export { installNodeKemBackend, nodeKemBackend } from "./kemNode.js"

@@ -1,21 +1,23 @@
 import { sha1 } from "@noble/hashes/legacy"
-import { sha256 } from "@noble/hashes/sha2"
+import { sha256, sha384 } from "@noble/hashes/sha2"
 import { concatBytes, equalBytes } from "./bytes.js"
 
 /**
- * SHA-1 and SHA-256 behind auth key IDs, msg_key and record key derivation. msg_key hashes every
+ * SHA-1 and SHA-256 behind auth key IDs, msg_key and record key derivation, and SHA-384 behind
+ * the v2 handshake's transcript and key schedule. msg_key hashes every
  * record's whole plaintext in both directions: about 2 ms of event-loop time per 512 KiB in pure
  * JS against 0.15 ms through node:crypto. Hosts with node:crypto (Node 20.16+, Bun) use it; others,
  * such as browsers, keep the portable `@noble/hashes` path. Both must be byte-for-byte equal; the
  * conformance vectors and `tests/digest.test.ts` enforce that.
  */
-export type DigestAlgorithm = "sha1" | "sha256"
+export type DigestAlgorithm = "sha1" | "sha256" | "sha384"
 export type Digest = (algorithm: DigestAlgorithm, parts: readonly Uint8Array[]) => Uint8Array
 
 type CreateHash = (algorithm: DigestAlgorithm) => { update(data: Uint8Array): unknown; digest(): Uint8Array }
 
-export const portableDigest: Digest = (algorithm, parts) =>
-  (algorithm === "sha1" ? sha1 : sha256)(concatBytes(...parts))
+const PORTABLE = { sha1, sha256, sha384 } as const
+
+export const portableDigest: Digest = (algorithm, parts) => PORTABLE[algorithm](concatBytes(...parts))
 
 /** Hashes each part in place, so a record's plaintext is never copied into one buffer first. */
 export const makeNativeDigest = (createHash: CreateHash): Digest => (algorithm, parts) => {
@@ -36,7 +38,7 @@ export const loadNativeDigest = (): Digest | undefined => {
     const createHash = globalThis.process?.getBuiltinModule?.("node:crypto")?.createHash
     if (typeof createHash !== "function") return undefined
     const native = makeNativeDigest(createHash)
-    for (const algorithm of ["sha1", "sha256"] as const) {
+    for (const algorithm of ["sha1", "sha256", "sha384"] as const) {
       if (!equalBytes(native(algorithm, SELF_TEST_PARTS), portableDigest(algorithm, SELF_TEST_PARTS))) return undefined
     }
     return native
