@@ -23,6 +23,20 @@ const option = (name: string) => {
   const index = args.indexOf(`--${name}`)
   return index >= 0 ? args[index + 1] : undefined
 }
+// An unknown flag (or --help) prints the usage instead of starting a full run: `--help` once
+// built every affected package and app for 22 minutes.
+const usage = "Usage: bun run check [--only package:InlineKit,app:macos] [--where auto|local|remote] [--filter <swift test filter>] [--dry-run] [--force]"
+const valued = new Set(["--where", "--filter", "--only"])
+const known = new Set([...valued, "--dry-run", "--force"])
+for (let index = 0; index < args.length; index++) {
+  if (known.has(args[index])) {
+    if (valued.has(args[index])) index++
+    continue
+  }
+  const help = args[index] === "--help" || args[index] === "-h"
+  console[help ? "log" : "error"](help ? usage : `Unknown argument ${args[index]}\n${usage}`)
+  process.exit(help ? 0 : 2)
+}
 const where = (option("where") ?? "auto") as "auto" | "local" | "remote"
 const filter = option("filter")
 const only = option("only")?.split(",").filter(Boolean)
