@@ -1,6 +1,6 @@
 # Website and documentation
 
-The inline.chat site and product docs. Uses the browser libraries in `landing/packages/`.
+The inline.chat site and product docs.
 
 From the repository root (Bun version pinned in the root `package.json`):
 
@@ -11,6 +11,8 @@ bun run dev:landing
 
 Configure local services and credentials separately; never commit credentials.
 
+The website shares `@inline/config` with the web app in `web/packages/`.
+
 Checks:
 
 ```sh
@@ -18,7 +20,6 @@ bun run --cwd landing build
 bun run --cwd landing typecheck
 bun run --cwd landing lint
 bun run --cwd landing test
-bun run --cwd landing/packages/client test
 bun run --cwd landing test:e2e   # Playwright; needs `bun x playwright install chromium` once
 ```
 

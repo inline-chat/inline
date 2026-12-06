@@ -29,7 +29,7 @@ MIN_TIP_INTERVAL = timedelta(hours=1)
 MAIN_COMMIT_WINDOW = 50
 COMPARE_FILE_LIMIT = 300
 # Only known non-Apple paths can skip a tip build; unknown inputs fail open to building.
-NON_MAC_PATHS = re.compile(r"^(server/|landing/|packages/|plugins/|cli/|crates/|vendor/|skills/|docs/|admin/|\.cargo/|\.codex/|\.agents/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|[^/]+\.md$)")
+NON_MAC_PATHS = re.compile(r"^(server/|landing/|web/|packages/|plugins/|cli/|crates/|vendor/|skills/|docs/|admin/|\.cargo/|\.codex/|\.agents/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|[^/]+\.md$)")
 
 
 def require_sha(value):

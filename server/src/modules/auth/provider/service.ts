@@ -22,6 +22,7 @@ import { InlineError } from "@in/server/types/errors"
 import { providerAuthConfig, type ProviderAuthConfig } from "./config"
 import { verifyGoogleIdToken, type ProviderClaims } from "./claims"
 import { Log } from "@in/server/utils/log"
+import { isProd } from "@in/server/env"
 import { createAppCodeChallenge, isValidAppCodeVerifier } from "./appHandoff"
 import { applyAppleAuthorizationParameters } from "./authorizationUrl"
 import { finishSessionRevocation } from "@in/server/modules/sessions/revokeSession"
@@ -60,6 +61,31 @@ export function hashProviderSecret(value: string): string {
 
 export function supportedAppCallbackScheme(value: string | null): value is string {
   return value !== null && ["in", "inline", "inline-dev", "inline-debug", "inline-debug-2"].includes(value)
+}
+
+/**
+ * Where the web app may be sent back to after a provider sign-in: its own
+ * origin (or its alpha channel's), exactly (the app reads `ticket` and `code_challenge` from the URL
+ * and redeems with the verifier only it holds). Development adds the local
+ * web dev server.
+ */
+export const WEB_PROVIDER_RETURN_URLS: readonly string[] = [
+  "https://app.inline.chat/",
+  "https://alpha.inline.chat/",
+  ...(isProd ? [] : ["http://localhost:8001/"]),
+]
+
+export function supportedWebReturnUrl(value: string | null): value is string {
+  return value !== null && WEB_PROVIDER_RETURN_URLS.includes(value)
+}
+
+/**
+ * The URL a provider attempt hands back to: a native app's custom scheme
+ * (`<scheme>://auth/provider`), or the web app's allow-listed return URL,
+ * which is stored in the same column.
+ */
+export function appProviderCallbackUrl(stored: string): URL {
+  return supportedWebReturnUrl(stored) ? new URL(stored) : new URL(`${stored}://auth/provider`)
 }
 
 type BeginProviderAttemptInput = {

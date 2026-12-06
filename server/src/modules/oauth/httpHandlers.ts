@@ -72,6 +72,8 @@ import {
   requireProviderEmailAttempt,
   restoreProviderEmailAttempt,
   supportedAppCallbackScheme,
+  supportedWebReturnUrl,
+  appProviderCallbackUrl,
   ProviderCallbackCompletionError,
   type ProviderCallbackFailureContext,
   type ProviderLoginResult,
@@ -257,7 +259,7 @@ async function providerBrowserError(input: {
   }
   if (context) {
     if (context.purpose === "app" && context.appCallbackScheme) {
-      const callback = new URL(`${context.appCallbackScheme}://auth/provider`)
+      const callback = appProviderCallbackUrl(context.appCallbackScheme)
       callback.searchParams.set("error", input.code)
       if (context.appCodeChallenge) callback.searchParams.set("code_challenge", context.appCodeChallenge)
       appUrl = callback.toString()
@@ -1573,12 +1575,17 @@ export async function handleProviderStart(
       return new Response(null, { status: 302, headers: { location: providerUrl.toString(), "cache-control": "no-store" } })
     }
 
-    const callbackScheme = url.searchParams.get("callback_scheme")
-    if (!supportedAppCallbackScheme(callbackScheme)) {
+    const clientType = url.searchParams.get("client_type")
+    // The web app returns to its own allow-listed origin; native apps to their URL scheme.
+    const requested = clientType === "web" ? url.searchParams.get("return_to") : url.searchParams.get("callback_scheme")
+    const callbackScheme =
+      clientType === "web"
+        ? supportedWebReturnUrl(requested) ? requested : undefined
+        : supportedAppCallbackScheme(requested) ? requested : undefined
+    if (callbackScheme === undefined) {
       return html(400, renderPage("Sign-in error", `<div class="error">This Inline app callback is not allowed.</div>`))
     }
-    const clientType = url.searchParams.get("client_type")
-    if (clientType !== "ios" && clientType !== "macos") {
+    if (clientType !== "ios" && clientType !== "macos" && clientType !== "web") {
       return html(400, renderPage("Sign-in error", `<div class="error">This client is not supported.</div>`))
     }
     const appCodeChallenge = url.searchParams.get("code_challenge")
@@ -2155,7 +2162,7 @@ async function finishProviderBrowserLogin(
   }
   if (attempt.purpose === "app") {
     const ticket = await issueAppTicket(attempt)
-    const callback = new URL(`${attempt.appCallbackScheme}://auth/provider`)
+    const callback = appProviderCallbackUrl(String(attempt.appCallbackScheme))
     callback.searchParams.set("ticket", ticket)
     if (attempt.appCodeChallenge) callback.searchParams.set("code_challenge", attempt.appCodeChallenge)
     return providerAppHandoffResponse(callback.toString())

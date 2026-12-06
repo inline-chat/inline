@@ -1,0 +1,481 @@
+/**
+ * Models for the account panes (new thread, create space, invitation, space
+ * members, profile): framework-free, one per pane, disposed with it.
+ *
+ * `ActionForm` runs one online account action at a time through the
+ * session's store client and follows it to its final result, keeping
+ * `busy` and a readable `error`; the view reads both and renders nothing
+ * else stateful.
+ */
+
+import type { BotSummary, ChatRow, DeviceSession, Intent, MemberRow, RowKey, SpaceRow, UserGroupRow, UserRow } from "@inline/core-protocol"
+import { rowKey } from "@inline/core-protocol"
+import type { ChatID, SpaceID, UserID } from "@inline/ids"
+import { computed, effect, signal, untracked, type ReadSignal } from "@inline/reactive"
+import type { AccountSession } from "@inline/view/features"
+import { actionHandle, type ActionOutcome } from "@inline/view/features"
+
+export type ConfirmedOutcome = Extract<ActionOutcome, { status: "confirmed" }>
+
+/** One action at a time, with its busy state and the last error's text. */
+export class ActionForm {
+  readonly #busy = signal(false)
+  readonly #error = signal<string | undefined>(undefined)
+  readonly #done = signal(false)
+  #disposed = false
+
+  constructor(private readonly session: AccountSession) {}
+
+  get busy(): ReadSignal<boolean> {
+    return this.#busy
+  }
+
+  get error(): ReadSignal<string | undefined> {
+    return this.#error
+  }
+
+  /** True after the last action was confirmed, until the next input or action. */
+  get done(): ReadSignal<boolean> {
+    return this.#done
+  }
+
+  clearError(): void {
+    if (this.#error.peek() !== undefined) this.#error.set(undefined)
+    if (this.#done.peek()) this.#done.set(false)
+  }
+
+  /** Show a local validation message. */
+  fail(text: string): void {
+    this.#error.set(text)
+  }
+
+  /**
+   * Send `intent` and wait for its final result. Resolves with the confirmed
+   * outcome, or undefined after a refusal (whose text is in `error`).
+   * `what` names the action after "Couldn't": "create the thread".
+   */
+  async run(intent: Intent, what: string): Promise<ConfirmedOutcome | undefined> {
+    if (this.#busy.peek() || this.#disposed) return undefined
+    this.#busy.set(true)
+    this.#error.set(undefined)
+    this.#done.set(false)
+    try {
+      const { client, intents } = this.session
+      const handle = actionHandle(client.intent(intent), what, { store: client.store, tracker: intents })
+      const outcome = await handle.outcome
+      if (this.#disposed) return undefined
+      if (outcome.status === "confirmed") {
+        this.#done.set(true)
+        return outcome
+      }
+      this.#error.set(outcome.notice.text === "The server refused it." ? `Couldn't ${what}.` : outcome.notice.text)
+      return undefined
+    } finally {
+      if (!this.#disposed) this.#busy.set(false)
+    }
+  }
+
+  dispose(): void {
+    this.#disposed = true
+  }
+}
+
+/** The account's spaces, for a space picker. Subscribes while the pane is open. */
+export class SpacesList {
+  readonly spaces: ReadSignal<readonly SpaceRow[]>
+  readonly #unsubscribe: () => void
+
+  constructor(session: AccountSession) {
+    const handle = session.client.subscribe({ kind: "spaces" })
+    const store = session.client.store
+    this.#unsubscribe = () => handle.unsubscribe()
+    this.spaces = computed(() =>
+      handle.list
+        .get()
+        .map((key: RowKey) => store.rowByKey(key).get() as SpaceRow | undefined)
+        .filter((row): row is SpaceRow => row?.kind === "space"),
+    )
+  }
+
+  dispose(): void {
+    this.#unsubscribe()
+  }
+}
+
+/**
+ * Where a thread lives and who sees it (Mac Move Thread and thread
+ * visibility): public to its space or private to its participants, and its
+ * space or Home. Going private keeps the people in it now.
+ */
+export class ThreadPlacement {
+  readonly form: ActionForm
+  readonly chat: ReadSignal<ChatRow | undefined>
+  readonly spaces: SpacesList
+  readonly #participants: ReadSignal<readonly UserID[]>
+  readonly #unsubscribe: () => void
+
+  constructor(
+    readonly session: AccountSession,
+    readonly chatId: ChatID,
+  ) {
+    this.form = new ActionForm(session)
+    this.spaces = new SpacesList(session)
+    const store = session.client.store
+    const row = store.row("chat", chatId)
+    this.chat = computed(() => row.get() as ChatRow | undefined)
+    const roster = session.client.subscribe({ kind: "chatParticipants", chatId })
+    this.#unsubscribe = () => roster.unsubscribe()
+    this.#participants = computed(() =>
+      roster.list.get().flatMap((key: RowKey) => {
+        const member = store.rowByKey(key).get() as MemberRow | undefined
+        return member?.kind === "member" ? [member.userId] : []
+      }),
+    )
+  }
+
+  /** Everyone in the thread's space, for choosing who keeps a private thread. Subscribed on first use. */
+  spaceMembers(spaceId: SpaceID): ReadSignal<readonly { member: MemberRow; user: UserRow | undefined }[]> {
+    if (this.#members?.spaceId !== spaceId) {
+      this.#members?.stop()
+      const store = this.session.client.store
+      const roster = this.session.client.subscribe({ kind: "spaceMembers", spaceId })
+      const list = computed(() =>
+        roster.list.get().flatMap((key: RowKey) => {
+          const member = store.rowByKey(key).get() as MemberRow | undefined
+          if (member?.kind !== "member") return []
+          return [{ member, user: store.row("user", member.userId).get() as UserRow | undefined }]
+        }),
+      )
+      this.#members = { spaceId, list, stop: () => roster.unsubscribe() }
+    }
+    return this.#members.list
+  }
+
+  #members: { spaceId: SpaceID; list: ReadSignal<readonly { member: MemberRow; user: UserRow | undefined }[]>; stop: () => void } | undefined
+
+  /** The people in the thread now (empty for a public thread, which has no roster of its own). */
+  get participants(): readonly UserID[] {
+    return this.#participants.peek()
+  }
+
+  makePublic() {
+    return this.form.run({ kind: "setChatVisibility", chatId: this.chatId, isPublic: true }, "make the thread public")
+  }
+
+  /** Private to these people (the server keeps the one who asks). */
+  makePrivate(participantIds: readonly UserID[]) {
+    return this.form.run(
+      { kind: "setChatVisibility", chatId: this.chatId, isPublic: false, participantIds: [...participantIds] },
+      "make the thread private",
+    )
+  }
+
+  /** To a space, or Home when undefined. */
+  move(spaceId: SpaceID | undefined) {
+    return this.form.run({ kind: "moveThread", chatId: this.chatId, ...(spaceId !== undefined ? { spaceId } : {}) }, "move the thread")
+  }
+
+  dispose(): void {
+    this.#unsubscribe()
+    this.#members?.stop()
+    this.spaces.dispose()
+    this.form.dispose()
+  }
+}
+
+/** A space's user groups (Mac User Groups settings): listed, created, edited and deleted by admins. */
+export class SpaceGroups {
+  readonly form: ActionForm
+  readonly groups: ReadSignal<readonly UserGroupRow[]>
+  readonly #unsubscribe: () => void
+
+  constructor(
+    session: AccountSession,
+    readonly spaceId: SpaceID,
+  ) {
+    this.form = new ActionForm(session)
+    const handle = session.client.subscribe({ kind: "userGroups", spaceId })
+    this.#unsubscribe = () => handle.unsubscribe()
+    const store = session.client.store
+    this.groups = computed(() =>
+      handle.list.get().flatMap((key: RowKey) => {
+        const row = store.rowByKey(key).get() as UserGroupRow | undefined
+        return row?.kind === "userGroup" ? [row] : []
+      }),
+    )
+  }
+
+  /** Create (no `groupId`) or update a group. Resolves true when the server took it. */
+  async save(groupId: string | undefined, name: string, userIds: readonly UserID[]): Promise<boolean> {
+    const trimmed = name.trim()
+    if (!trimmed) {
+      this.form.fail("Give the group a name.")
+      return false
+    }
+    const outcome = groupId
+      ? await this.form.run({ kind: "updateUserGroup", groupId, name: trimmed, userIds: [...userIds] }, "save the group")
+      : await this.form.run({ kind: "createUserGroup", spaceId: this.spaceId, name: trimmed, userIds: [...userIds] }, "create the group")
+    return outcome !== undefined
+  }
+
+  async remove(groupId: string): Promise<boolean> {
+    return (await this.form.run({ kind: "deleteUserGroup", groupId }, "delete the group")) !== undefined
+  }
+
+  dispose(): void {
+    this.#unsubscribe()
+    this.form.dispose()
+  }
+}
+
+/**
+ * The bots this account made (Mac Settings > Bots): listed from the server,
+ * made with a name and a username ending in "bot", their token shown on
+ * request (or replaced, which revokes the old one), deleted.
+ */
+export class BotList {
+  readonly form: ActionForm
+  readonly bots = signal<readonly BotSummary[] | undefined>(undefined)
+  /** The token on screen, for one bot at a time. */
+  readonly token = signal<{ botUserId: UserID; token: string } | undefined>(undefined)
+
+  readonly #stop: () => void
+
+  constructor(session: AccountSession) {
+    this.form = new ActionForm(session)
+    // Loads once connected (Settings opened at startup comes before the connection).
+    this.#stop = effect(() => {
+      if (session.coreResource.get()?.connection !== "connected" || this.bots.peek() !== undefined || this.form.busy.peek()) return
+      void untracked(() => this.load())
+    })
+  }
+
+  async load(): Promise<void> {
+    const outcome = await this.form.run({ kind: "listBots" }, "load your bots")
+    if (outcome) this.bots.set(outcome.bots ?? [])
+  }
+
+  async create(name: string, username: string): Promise<boolean> {
+    const handle = username.trim().replace(/^@/, "")
+    if (!name.trim()) {
+      this.form.fail("Give the bot a name.")
+      return false
+    }
+    if (!/^[A-Za-z0-9_]{2,32}bot$/i.test(handle)) {
+      this.form.fail("The username ends in \u201cbot\u201d and has only letters, digits and underscores.")
+      return false
+    }
+    const outcome = await this.form.run({ kind: "createBot", name: name.trim(), username: handle }, "create the bot")
+    if (!outcome) return false
+    const made = outcome.bots?.[0]
+    if (made) {
+      this.bots.set([...(this.bots.peek() ?? []), made])
+      if (outcome.token) this.token.set({ botUserId: made.userId, token: outcome.token })
+    }
+    return true
+  }
+
+  async reveal(botUserId: UserID, rotate = false): Promise<void> {
+    const outcome = await this.form.run(
+      rotate ? { kind: "rotateBotToken", botUserId } : { kind: "revealBotToken", botUserId },
+      rotate ? "replace the token" : "show the token",
+    )
+    if (outcome?.token) this.token.set({ botUserId, token: outcome.token })
+  }
+
+  hideToken(): void {
+    this.token.set(undefined)
+  }
+
+  /** Rename the bot or change its username (Mac bot profile editor). Resolves true once the server has it. */
+  async update(botUserId: UserID, name: string, username: string): Promise<boolean> {
+    const current = this.bots.peek()?.find((bot) => bot.userId === botUserId)
+    const handle = username.trim().replace(/^@/, "")
+    if (!name.trim()) {
+      this.form.fail("Give the bot a name.")
+      return false
+    }
+    if (!/^[A-Za-z0-9_]{2,32}bot$/i.test(handle)) {
+      this.form.fail("The username ends in \u201cbot\u201d and has only letters, digits and underscores.")
+      return false
+    }
+    const changes = {
+      ...(name.trim() !== current?.name ? { name: name.trim() } : {}),
+      ...(handle.toLowerCase() !== (current?.username ?? "").toLowerCase() ? { username: handle } : {}),
+    }
+    if (Object.keys(changes).length === 0) return true
+    return this.#updated(botUserId, await this.form.run({ kind: "updateBot", botUserId, ...changes }, "update the bot"))
+  }
+
+  /** A new photo for the bot. */
+  async setPhoto(botUserId: UserID, file: File): Promise<boolean> {
+    const photo = { file, fileName: file.name || "photo.jpg", mimeType: file.type || "image/jpeg" }
+    return this.#updated(botUserId, await this.form.run({ kind: "updateBot", botUserId, photo }, "change the bot's photo"))
+  }
+
+  #updated(botUserId: UserID, outcome: Awaited<ReturnType<ActionForm["run"]>>): boolean {
+    if (!outcome) return false
+    const bot = outcome.bots?.[0]
+    if (bot) this.bots.set((this.bots.peek() ?? []).map((each) => (each.userId === botUserId ? bot : each)))
+    return true
+  }
+
+  async remove(botUserId: UserID): Promise<void> {
+    const outcome = await this.form.run({ kind: "deleteBot", botUserId }, "delete the bot")
+    if (!outcome) return
+    this.bots.set((this.bots.peek() ?? []).filter((bot) => bot.userId !== botUserId))
+    if (this.token.peek()?.botUserId === botUserId) this.token.set(undefined)
+  }
+
+  dispose(): void {
+    this.#stop()
+    this.form.dispose()
+    this.token.set(undefined)
+  }
+}
+
+/** One person's row, subscribed while the pane is open. */
+export class UserProfile {
+  readonly user: ReadSignal<UserRow | undefined>
+  readonly #unsubscribe: () => void
+
+  constructor(session: AccountSession, userId: UserID) {
+    const handle = session.client.subscribe({ kind: "user", userId })
+    this.#unsubscribe = () => handle.unsubscribe()
+    const row = session.client.store.rowByKey(rowKey("user", userId))
+    this.user = computed(() => row.get() as UserRow | undefined)
+  }
+
+  dispose(): void {
+    this.#unsubscribe()
+  }
+}
+
+/** One space's row and its invite link, loaded on request. */
+export class SpaceInvites {
+  readonly space: ReadSignal<SpaceRow | undefined>
+  readonly link = signal<string | undefined>(undefined)
+  /** The invite link's request. */
+  readonly form: ActionForm
+  /** The email invitation's request, apart so one does not block the other. */
+  readonly emailForm: ActionForm
+  readonly leaveForm: ActionForm
+  readonly invited = signal<readonly string[]>([])
+  /** The space's members with their user rows, as the core lists them (owner and admins first). */
+  readonly members: ReadSignal<readonly { member: MemberRow; user: UserRow | undefined }[]>
+  /** Role changes and removals (admins and the owner). */
+  readonly memberForm: ActionForm
+  readonly #unsubscribe: () => void
+
+  constructor(
+    session: AccountSession,
+    readonly spaceId: SpaceID,
+  ) {
+    this.form = new ActionForm(session)
+    this.emailForm = new ActionForm(session)
+    this.leaveForm = new ActionForm(session)
+    this.memberForm = new ActionForm(session)
+    const handle = session.client.subscribe({ kind: "spaces" })
+    const roster = session.client.subscribe({ kind: "spaceMembers", spaceId })
+    this.#unsubscribe = () => {
+      handle.unsubscribe()
+      roster.unsubscribe()
+    }
+    const store = session.client.store
+    const row = store.rowByKey(rowKey("space", spaceId))
+    this.space = computed(() => row.get() as SpaceRow | undefined)
+    this.members = computed(() =>
+      roster.list
+        .get()
+        .map((key) => store.rowByKey(key).get())
+        .filter((value): value is MemberRow => (value as MemberRow | undefined)?.kind === "member")
+        .map((member) => ({ member, user: store.rowByKey(rowKey("user", member.userId)).get() as UserRow | undefined })),
+    )
+  }
+
+  /** Leave the space, or delete it for everyone when `owner` (Mac: its creator deletes, others leave). Either way it leaves this device. */
+  async leave(owner = false): Promise<boolean> {
+    const outcome = owner
+      ? await this.leaveForm.run({ kind: "deleteSpace", spaceId: this.spaceId }, "delete the space")
+      : await this.leaveForm.run({ kind: "leaveSpace", spaceId: this.spaceId }, "leave the space")
+    return outcome !== undefined
+  }
+
+  /** True after the server said the space has no invite link (an admin may create one). */
+  readonly noLink = signal(false)
+
+  /** Show the link; with `create`, turn one on when there is none (admins). */
+  async loadLink(create = false): Promise<void> {
+    const outcome = await this.form.run(
+      { kind: "spaceInviteLink", spaceId: this.spaceId, ...(create ? { create: true } : {}) },
+      create ? "create the invite link" : "get the invite link",
+    )
+    if (!outcome) return
+    if (outcome.link) this.link.set(outcome.link)
+    this.noLink.set(!outcome.link)
+  }
+
+  async inviteEmail(email: string): Promise<boolean> {
+    const value = email.trim()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+      this.emailForm.fail("Enter a valid email address.")
+      return false
+    }
+    const outcome = await this.emailForm.run({ kind: "inviteToSpace", spaceId: this.spaceId, email: value }, "send the invitation")
+    if (!outcome) return false
+    this.invited.set([...this.invited.peek(), value])
+    return true
+  }
+
+  dispose(): void {
+    this.form.dispose()
+    this.emailForm.dispose()
+    this.leaveForm.dispose()
+    this.memberForm.dispose()
+    this.#unsubscribe()
+  }
+}
+
+/** The token of an invite link or a bare token, or undefined. */
+export const inviteTokenFrom = (value: string): string | undefined => {
+  const text = value.trim()
+  if (!text) return undefined
+  const match = /\/(?:invite|join)\/([A-Za-z0-9_-]{6,256})\/?(?:[?#].*)?$/.exec(text)
+  if (match) return match[1]
+  return /^[A-Za-z0-9_-]{6,256}$/.test(text) ? text : undefined
+}
+
+/** The account's signed-in devices: loaded when made, refreshed after a sign-out. */
+export class DeviceList {
+  readonly sessions = signal<readonly DeviceSession[] | undefined>(undefined)
+  readonly form: ActionForm
+  readonly revoking = signal<string | undefined>(undefined)
+
+  readonly #stop: () => void
+
+  constructor(session: AccountSession) {
+    this.form = new ActionForm(session)
+    // Loads once connected (a settings page opened at startup is often first).
+    this.#stop = effect(() => {
+      if (session.coreResource.get()?.connection !== "connected" || this.sessions.peek() !== undefined || this.form.busy.peek()) return
+      void untracked(() => this.load())
+    })
+  }
+
+  async load(): Promise<void> {
+    const outcome = await this.form.run({ kind: "listSessions" }, "list your devices")
+    if (outcome?.sessions) this.sessions.set(outcome.sessions)
+  }
+
+  async signOut(sessionId: string): Promise<void> {
+    this.revoking.set(sessionId)
+    const outcome = await this.form.run({ kind: "revokeSession", sessionId }, "sign the device out")
+    this.revoking.set(undefined)
+    if (outcome) this.sessions.set((this.sessions.peek() ?? []).filter((device) => device.id !== sessionId))
+  }
+
+  dispose(): void {
+    this.#stop()
+    this.form.dispose()
+  }
+}

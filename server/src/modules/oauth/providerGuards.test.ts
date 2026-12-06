@@ -98,3 +98,63 @@ describe("provider auth entry guards", () => {
     expect(verify.headers.get("retry-after")).not.toBeNull()
   })
 })
+
+describe("provider sign-in returns for the web app", () => {
+  const challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+  const start = async (params: Record<string, string>) => {
+    const url = new URL("http://inline.test/v1/auth/provider/start?provider=google&purpose=app")
+    for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value)
+    const response = await handleProviderStart(new Request(url), "203.0.113.20", new InMemoryRateLimiter())
+    return { status: response.status, text: await response.text() }
+  }
+  const notAllowed = "This Inline app callback is not allowed."
+
+  it.each(["https://app.inline.chat/", "https://alpha.inline.chat/"])(
+    "lets %s past the callback check",
+    async (returnTo) => {
+      // Without a challenge the request stops at the next check, which proves the return was accepted.
+      const response = await start({ client_type: "web", return_to: returnTo })
+      expect(response.status).toBe(400)
+      expect(response.text).toContain("not securely bound to the app")
+      expect(response.text).not.toContain(notAllowed)
+    },
+  )
+
+  it.each([
+    ["a case change", "https://App.inline.chat/"],
+    ["an upper-case scheme", "HTTPS://app.inline.chat/"],
+    ["a missing slash", "https://app.inline.chat"],
+    ["an extra path", "https://app.inline.chat/c/1"],
+    ["an added query", "https://app.inline.chat/?next=https://evil.example"],
+    ["a fragment", "https://app.inline.chat/#x"],
+    ["a userinfo trick", "https://app.inline.chat@evil.example/"],
+    ["a look-alike host", "https://app.inline.chat.evil.example/"],
+    ["a port", "https://app.inline.chat:444/"],
+    ["plain http", "http://app.inline.chat/"],
+    ["a native scheme", "inline"],
+  ])("rejects a return with %s", async (_, returnTo) => {
+    const response = await start({ client_type: "web", return_to: returnTo, code_challenge: challenge })
+    expect(response.status).toBe(400)
+    expect(response.text).toContain(notAllowed)
+  })
+
+  it("reads only the parameter of the client's own kind", async () => {
+    const webWithScheme = await start({ client_type: "web", callback_scheme: "inline", code_challenge: challenge })
+    expect(webWithScheme.status).toBe(400)
+    expect(webWithScheme.text).toContain(notAllowed)
+
+    for (const clientType of ["ios", "macos"]) {
+      const nativeWithReturn = await start({
+        client_type: clientType,
+        return_to: "https://app.inline.chat/",
+        code_challenge: challenge,
+      })
+      expect(nativeWithReturn.status).toBe(400)
+      expect(nativeWithReturn.text).toContain(notAllowed)
+    }
+
+    const unknownClient = await start({ client_type: "android", return_to: "https://app.inline.chat/", code_challenge: challenge })
+    expect(unknownClient.status).toBe(400)
+    expect(unknownClient.text).toContain(notAllowed)
+  })
+})

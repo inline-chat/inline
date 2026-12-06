@@ -1,0 +1,59 @@
+{
+  "name": "@inline/web",
+  "productName": "Inline",
+  "description": "Inline for web",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "vite dev",
+    "build": "vite build",
+    "preview": "vite preview",
+    "size": "bun tooling/measure-initial-js.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "oxlint --ignore-path ../.oxlintignore src packages vite.config.ts vitest.config.ts",
+    "test": "vitest run --passWithNoTests",
+    "test:packages": "for dir in packages/*/; do if grep -q '\"test\":' \"$dir/package.json\"; then bun run --cwd \"$dir\" test || exit 1; fi; done",
+    "lab": "bun tooling/run-lab.ts",
+    "check:browser": "bun tooling/browser-checks.ts",
+    "solid-gate": "bun run typecheck && bun run lint && bun run test && bun run test:packages && bun run check:browser"
+  },
+  "dependencies": {
+    "@inline/auth": "workspace:*",
+    "@inline/chat-ui": "workspace:*",
+    "@inline/client": "workspace:*",
+    "@inline/composer": "workspace:*",
+    "@inline/config": "workspace:*",
+    "@inline/core-protocol": "workspace:*",
+    "@inline/ids": "workspace:*",
+    "@inline/link": "workspace:*",
+    "@inline/log": "workspace:*",
+    "@inline/platform": "workspace:*",
+    "@inline/reactive": "workspace:*",
+    "@inline/timeline": "workspace:*",
+    "@inline/ui": "workspace:*",
+    "@inline/view": "workspace:*",
+    "@solidjs/web": "2.0.4",
+    "@stylexjs/stylex": "0.19.2",
+    "solid-js": "2.0.4"
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "3.0.1",
+    "@stylexjs/unplugin": "0.19.2",
+    "@types/node": "catalog:",
+    "eslint-plugin-solid": "0.20.1",
+    "oxlint": "catalog:",
+    "playwright-core": "1.63.0",
+    "typescript": "catalog:",
+    "vite": "^8.3.8",
+    "vitest": "catalog:"
+  },
+  "browserslist": [
+    "chrome >= 123",
+    "edge >= 123",
+    "firefox >= 128",
+    "safari >= 17.5",
+    "ios_saf >= 17.5"
+  ],
+  "license": "AGPL-3.0-only"
+}

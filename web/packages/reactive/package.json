@@ -1,0 +1,48 @@
+{
+  "name": "@inline/reactive",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./solid": {
+      "types": "./src/solid/index.ts",
+      "default": "./src/solid/index.ts"
+    },
+    "./solid/testing": {
+      "types": "./src/solid/testing/index.tsx",
+      "default": "./src/solid/testing/index.tsx"
+    },
+    "./testing": {
+      "types": "./src/testing/index.ts",
+      "default": "./src/testing/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "oxlint --ignore-path ../../../.oxlintignore src",
+    "test": "vitest run --config vitest.config.ts --passWithNoTests",
+    "test:chrome": "vitest run --config vitest.chrome.config.ts"
+  },
+  "dependencies": {
+    "@inline/core-protocol": "workspace:*",
+    "@solidjs/web": "2.0.4",
+    "alien-signals": "3.2.1",
+    "solid-js": "2.0.4"
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "3.0.1",
+    "@vitest/browser-playwright": "4.1.10",
+    "happy-dom": "20.14.5",
+    "oxlint": "catalog:",
+    "playwright": "1.63.0",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "license": "AGPL-3.0-only",
+  "sideEffects": false
+}

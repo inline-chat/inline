@@ -52,7 +52,8 @@ describe("chatShortcutResponse", () => {
     expect(body).toContain('content="0;url=in://chat/123456"')
     expect(body).toContain('href="in://chat/123456"')
     expect(body).toContain('href="/docs/downloads"')
-    expect(body.match(/123456/g)).toHaveLength(2)
+    expect(body).toContain('href="https://app.inline.chat/c/123456"')
+    expect(body.match(/123456/g)).toHaveLength(3)
   })
 
   it("returns an empty 404 for an invalid id", async () => {

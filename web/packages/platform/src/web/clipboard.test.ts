@@ -1,0 +1,98 @@
+import { describe, expect, it } from "vitest"
+import { toPngBlob, writeClipboardImage, writeClipboardText, type ClipboardDocument, type ClipboardTextarea, type PngEnv } from "./clipboard"
+
+const fakeDocument = (copies: boolean) => {
+  const log: string[] = []
+  const area: ClipboardTextarea = {
+    value: "",
+    style: { position: "", top: "", left: "", opacity: "" },
+    setAttribute: () => {},
+    focus: () => void log.push("area focus"),
+    select: () => void log.push(`select ${area.value}`),
+    remove: () => void log.push("remove"),
+  }
+  const doc: ClipboardDocument = {
+    createElement: () => area,
+    body: { appendChild: () => log.push("append") },
+    activeElement: { focus: () => void log.push("restore focus") },
+    execCommand: () => {
+      log.push("copy")
+      return copies
+    },
+  }
+  return { doc, log }
+}
+
+describe("writeClipboardText", () => {
+  it("uses the clipboard API when it works", async () => {
+    const written: string[] = []
+    const { doc, log } = fakeDocument(true)
+    await expect(writeClipboardText({ clipboard: { writeText: async (text) => void written.push(text) }, document: doc }, "hi")).resolves.toBe(true)
+    expect(written).toEqual(["hi"])
+    expect(log).toEqual([])
+  })
+
+  it("falls back to a selected textarea when the API refuses, and gives focus back", async () => {
+    const { doc, log } = fakeDocument(true)
+    const refused = { writeText: async () => Promise.reject(new Error("NotAllowedError")) }
+    await expect(writeClipboardText({ clipboard: refused, document: doc }, "link")).resolves.toBe(true)
+    expect(log).toEqual(["append", "area focus", "select link", "copy", "remove", "restore focus"])
+  })
+
+  it("reports a copy the browser refused", async () => {
+    const { doc } = fakeDocument(false)
+    await expect(writeClipboardText({ document: doc }, "x")).resolves.toBe(false)
+  })
+})
+
+describe("writeClipboardImage", () => {
+  class Item {
+    constructor(readonly items: Record<string, Promise<Blob> | Blob>) {}
+    static supports = (type: string): boolean => type === "image/png"
+  }
+
+  it("starts the write at once with the PNG promised, and resolves when it lands", async () => {
+    const written: unknown[][] = []
+    let resolvePng: (blob: Blob) => void = () => {}
+    const png = new Promise<Blob>((resolve) => (resolvePng = resolve))
+    const env = { clipboard: { write: async (items: unknown[]) => void written.push(items) }, ClipboardItem: Item }
+    const copied = writeClipboardImage(env, png)
+    // Written before the bytes came: Safari needs the write inside the click.
+    expect(written).toHaveLength(1)
+    expect(Object.keys((written[0]![0] as Item).items)).toEqual(["image/png"])
+    resolvePng(new Blob(["x"], { type: "image/png" }))
+    expect(await copied).toBe(true)
+  })
+
+  it("says false where images cannot be written or the write is refused", async () => {
+    const png = Promise.resolve(new Blob([], { type: "image/png" }))
+    expect(await writeClipboardImage({}, png)).toBe(false)
+    expect(await writeClipboardImage({ clipboard: { write: async () => {} }, ClipboardItem: class extends Item { static override supports = () => false } }, png)).toBe(false)
+    expect(
+      await writeClipboardImage(
+        { clipboard: { write: () => Promise.reject(new Error("NotAllowedError")) }, ClipboardItem: Item },
+        png,
+      ),
+    ).toBe(false)
+  })
+})
+
+describe("toPngBlob", () => {
+  it("keeps a PNG as it is and draws anything else on a canvas", async () => {
+    const png = new Blob(["p"], { type: "image/png" })
+    const drawn: unknown[] = []
+    let closed = false
+    const env: PngEnv = {
+      createImageBitmap: async () => ({ width: 3, height: 2, close: () => void (closed = true) }),
+      canvas: (width, height) => ({
+        getContext: () => ({ drawImage: (image) => void drawn.push([image, width, height]) }),
+        convertToBlob: async () => png,
+      }),
+    }
+    expect(await toPngBlob(png, env)).toBe(png)
+    expect(drawn).toEqual([])
+    expect(await toPngBlob(new Blob(["j"], { type: "image/jpeg" }), env)).toBe(png)
+    expect(drawn).toHaveLength(1)
+    expect(closed).toBe(true)
+  })
+})
