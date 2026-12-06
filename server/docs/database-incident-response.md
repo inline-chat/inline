@@ -1,15 +1,8 @@
-# Recover database-dependent service
+# Database incident response
 
-Use this procedure when API latency, realtime recovery, database errors or
-readiness indicate database pressure or loss of connectivity. Start with
-read-only evidence. Assign an incident owner and record the UTC window, affected
-user paths, serving image/revision, database branch and any recent release,
-resize or maintenance. Keep credentials, query parameters and message content
-out of receipts.
+For API latency, realtime recovery failures, database errors or failing readiness that point at the database. Start read-only; keep credentials, query parameters and message content out of notes.
 
-## Capture before changing the system
-
-Inspect the public path and provider metadata using existing managed access:
+## First look
 
 ```sh
 curl --fail --silent --show-error --max-time 3 https://api.inline.chat/readyz
@@ -19,101 +12,39 @@ pscale backup list inline-prod main --org inline-chat --format json
 pscale backup policy list inline-prod --org inline-chat --format json
 ```
 
-Readiness checks database access, required migrations, clock safety and lifecycle.
-In PgBouncer mode it checks both the pooled query path and the direct health
-path. Its database deadline is bounded. A passing probe does not establish
-normal RPC latency or successful reconnect and replay.
+- `/readyz` checks database access (pooled and health clients, bounded deadline), migration head, clock and lifecycle (`src/controllers/health.effect.ts`, `src/db/index.ts`). Passing it does not prove normal RPC latency or reconnect/replay.
+- In PlanetScale, compare the incident window with a healthy one: CPU, memory/OOM, connections, PgBouncer waiting clients, locks, WAL archiving, Query Insights. A query that correlates with pressure may be a victim, not the cause.
+- Capture app request/replay latency next to database metrics to separate pool waiting from SQL time. See [database-observability.md](database-observability.md) for the app-side diagnostics.
 
-For the incident window, inspect PlanetScale CPU, memory/OOM events, connection
-states, PgBouncer waiting clients and wait duration, locks, WAL archive health,
-and Query Insights. Compare query execution counts, CPU/total time, rows read,
-errors and latency with the preceding healthy window. A correlated query can be
-a victim of pressure; correlation alone is insufficient reason to change it.
-Capture application request/replay latency and backlog alongside database
-metrics so pool waiting can be distinguished from SQL execution time.
+Do not start by restarting the database, killing sessions, removing fences, restoring a backup or adding another writer.
 
-Do not start with a database restart, terminate sessions, remove upload/replay
-fences, run a backup restore or launch another writer. Preserve the evidence that
-distinguishes resource pressure, a blocked query, connection exhaustion and a
-provider event. Avoid broad raw-log or raw-query collection.
-
-## Choose the recovery path
+## Pick a path
 
 | Evidence | Response |
 | --- | --- |
-| CPU, memory, locks or pool waiting rises while the database remains reachable | Identify the expensive caller or constrained resource. Reduce implicated work or choose a measured capacity change; retain interactive and health headroom. |
-| Database connectivity fails | Check provider maintenance/availability and both connection paths. Moving API hosts preserves the same database dependency. |
-| A release introduces a regression | Select a tested compatible image and its matching configuration. Use the [deployment rollback procedure](fly-deployment.md#migration-safety-and-rollback). |
-| The live database is lost or logically damaged | Select an exact recoverable point and restore in isolation. Complete the application recovery gates below before changing authority. |
-| An independent backup is stale or incomplete | Inspect the original snapshot/scan age, durable closure and exact remote versions. Reconcile uncertain writes before retrying. |
+| Pressure (CPU, memory, locks, pool waits) with DB reachable | Find the expensive caller; reduce that work or make a measured capacity change. |
+| Connectivity fails | Check provider status and both connection paths. Moving API hosts does not help. |
+| A release regressed | Roll back per [fly-deployment.md](fly-deployment.md#migration-safety-and-rollback). |
+| Database lost or logically damaged | Restore in isolation (below). |
 
-Budget the entire fleet before resizing a query pool or adding API instances:
-normal APIs, blue-green overlap, standby, direct health slots and operational
-connections all consume capacity. PgBouncer client limits differ from backend
-connection limits. More admitted queries can increase pressure without improving
-latency. Verify effective configuration and timeout defaults after a change;
-checked-in defaults alone do not prove the running settings.
+Before raising pool sizes or adding API instances, budget the whole fleet: APIs, blue-green overlap, standby, health connections and ops connections. PgBouncer client limits differ from backend limits. Verify running settings after a change.
 
-## Restore an isolated point
+## Restore
 
-Application rollback and database restore are different operations. Provider
-snapshots and PITR depend on their available restore window. Independent exports
-support a provider escape with their own source age and restore time. A schedule
-or successful upload does not establish a recovery-point objective.
+Rollback (image) and restore (data) are different operations. Restore into an isolated target, verify SQL integrity, migration state, sample decryption (needs the matching `ENCRYPTION_KEY`, see [content-encryption.md](content-encryption.md)) and attachments. Keep the original database.
 
-Before selecting a point, record the original snapshot timestamp, exact backup
-or object-version identity, schema, compatible image/configuration, encryption
-key generations and required object storage. Confirm current backup freshness
-and usable restore endpoints; use the operator recovery catalog for private
-locations and access instructions.
+Before promoting restored data:
 
-Restore into an isolated target, then verify SQL integrity, migration state,
-sample authenticated decryption and required attachments. Retain the original
-database and failed attempts. Record download, decrypt, SQL restore and
-application qualification time separately.
+1. Stop and fence every old API, socket, worker and ops writer. DNS changes do not fence workers or open sockets.
+2. Accept the lost tail; check restored grants, ownership and credentials do not re-expose data.
+3. Prevent reuse of already-issued IDs; clients with newer local state must rebuild without losing pending messages.
+4. Keep workers stopped until lost external effects are reconciled (restored claims can repeat delivered effects).
+5. Update pooled and direct URLs together, admit one API, then workers and users.
 
-Before promoting restored state:
+After new writes land on the restored database, failing back requires resync, not just swapping the URL back.
 
-1. Stop and independently fence every old API, socket admission, worker and
-   operational writer. A DNS switch does not fence workers or existing sockets.
-2. Accept the selected lost tail and account for restored access revocations,
-   ownership and credentials. Verify that private data cannot be exposed through
-   revived grants.
-3. Prevent reuse of issued identifiers and validate client state rebuild when
-   local messages or cursors are newer than the restored point. Preserve pending
-   local material while reconciling it.
-4. Keep workers stopped while reconciling external effects whose completion was
-   lost. Restored claims do not prevent repeating an already delivered effect.
-5. Update pooled and direct database endpoints consistently, admit a restricted
-   qualified API, then deliberately admit reconciled workers and customer paths.
+## Done when
 
-If a required fence or recovery mechanism is unproven, report that limitation and
-keep promotion restricted. After new writes on the recovered authority, failback
-requires resynchronization; changing back to the old database URL is insufficient.
+Authenticated requests, fresh realtime connections and bounded replay work for affected clients, and worker backlogs drain. Keep watching latency, pool waits, errors and memory afterwards.
 
-## Verify recovery and maintain alerts
-
-Require a successful authenticated request, fresh realtime connection and
-bounded replay for the affected clients, plus relevant worker/backlog recovery.
-Record restored readiness and the actual user-path outcome separately. Continue
-observing latency, pool waiting, errors and memory after the immediate symptom
-clears. Close the incident with the owner, mechanism, recovery evidence and any
-remaining acceptance limits.
-
-Use an independent alert route for database-down/database-up transitions and
-external endpoint failure; delivery must continue when Inline cannot store or
-send a message. A monitor inside the API cannot detect its own stopped process.
-Keep alert delivery best effort and outside startup/readiness requirements.
-
-Maintain explicit owners and recovery links for sustained CPU pressure,
-available-memory pressure and OOM events, backend/pool waiting, request/replay
-latency, readiness failure, stale successful backups and WAL archive failures.
-Choose thresholds from a healthy baseline and recovery objectives. Test real
-notification delivery and recovery without sending synthetic backup success.
-Inspect current alert state and acknowledgement; a historical alert test does not
-prove that today's incident reached an operator.
-
-References: [PlanetScale PITR](https://planetscale.com/docs/postgres/backups/point-in-time-recovery),
-[PlanetScale monitoring](https://planetscale.com/docs/postgres/monitoring/metrics),
-[PlanetScale OOM prevention](https://planetscale.com/docs/postgres/troubleshooting/out-of-memory#monitoring-and-prevention),
-and [Fly health checks](https://fly.io/docs/reference/health-checks/).
+Alerts for database down/up and endpoint failure must be delivered outside Inline (an in-process monitor cannot see its own death).
