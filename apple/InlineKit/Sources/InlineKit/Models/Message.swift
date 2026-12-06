@@ -777,7 +777,7 @@ public struct Message: FetchableRecord, Identifiable, Codable, Hashable, Persist
   ) throws {
     guard case let .ready(photo)? = image.state else { return }
     guard photo.id > 0 else {
-      throw HistoryPageAdmissionError.malformedPage
+      throw HistoryPageAdmissionError.rejected("block photo id")
     }
     guard materializedPhotoIDs.insert(photo.id).inserted else { return }
     try Photo.savePhotoFromProtocol(db, photo: photo)
@@ -1563,7 +1563,7 @@ public extension Message {
           if authoritativeSnapshot,
              saved.messageId != message.globalId
           {
-            throw HistoryPageAdmissionError.malformedPage
+            throw HistoryPageAdmissionError.rejected("attachment owner")
           }
         }
       }
@@ -1614,7 +1614,7 @@ public extension Message {
           if authoritativeSnapshot,
              saved.messageId != message.globalId
           {
-            throw HistoryPageAdmissionError.malformedPage
+            throw HistoryPageAdmissionError.rejected("attachment owner")
           }
         }
       }

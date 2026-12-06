@@ -11,51 +11,51 @@ enum HistoryPageReducer {
     var seen: Set<Int64> = []
     var previous = MessageHistoryHole.positiveMessageIDMax + 1
     for message in messages {
-      guard 1 ... MessageHistoryHole.positiveMessageIDMax ~= message.id,
-            message.chatID == chatId, message.fromID > 0,
-            seen.insert(message.id).inserted,
-            !descending || message.id < previous
-      else { throw HistoryPageAdmissionError.malformedPage }
+      guard 1 ... MessageHistoryHole.positiveMessageIDMax ~= message.id else { throw HistoryPageAdmissionError.rejected("message id") }
+      guard message.chatID == chatId else { throw HistoryPageAdmissionError.rejected("chat id") }
+      guard message.fromID > 0 else { throw HistoryPageAdmissionError.rejected("sender id") }
+      guard seen.insert(message.id).inserted else { throw HistoryPageAdmissionError.rejected("duplicate message") }
+      guard !descending || message.id < previous else { throw HistoryPageAdmissionError.rejected("message order") }
       switch (peer, message.peerID.type) {
         case let (.thread(id), .chat(value)) where value.chatID == id: break
         case let (.user(id), .user(value)) where value.userID == id: break
-        default: throw HistoryPageAdmissionError.malformedPage
+        default: throw HistoryPageAdmissionError.rejected("peer")
       }
       if message.hasMedia {
         switch message.media.media {
           case let .photo(value):
-            guard value.hasPhoto, value.photo.id > 0 else { throw HistoryPageAdmissionError.malformedPage }
+            guard value.hasPhoto, value.photo.id > 0 else { throw HistoryPageAdmissionError.rejected("photo id") }
           case let .video(value):
-            guard value.hasVideo, value.video.id > 0 else { throw HistoryPageAdmissionError.malformedPage }
+            guard value.hasVideo, value.video.id > 0 else { throw HistoryPageAdmissionError.rejected("video id") }
             if value.video.hasPhoto, value.video.photo.id <= 0 {
-              throw HistoryPageAdmissionError.malformedPage
+              throw HistoryPageAdmissionError.rejected("video thumbnail id")
             }
           case let .document(value):
-            guard value.hasDocument, value.document.id > 0 else { throw HistoryPageAdmissionError.malformedPage }
+            guard value.hasDocument, value.document.id > 0 else { throw HistoryPageAdmissionError.rejected("document id") }
             if value.document.hasPhoto, value.document.photo.id <= 0 {
-              throw HistoryPageAdmissionError.malformedPage
+              throw HistoryPageAdmissionError.rejected("document thumbnail id")
             }
           case let .voice(value):
-            guard value.hasVoice, value.voice.id > 0 else { throw HistoryPageAdmissionError.malformedPage }
+            guard value.hasVoice, value.voice.id > 0 else { throw HistoryPageAdmissionError.rejected("voice id") }
           case .nudge: break
-          case nil: throw HistoryPageAdmissionError.malformedPage
+          case nil: throw HistoryPageAdmissionError.rejected("unknown media kind")
         }
       }
       var attachmentIDs: Set<Int64> = []
       for attachment in message.attachments.attachments {
         guard attachment.id > 0,
-              attachmentIDs.insert(attachment.id).inserted else { throw HistoryPageAdmissionError.malformedPage }
+              attachmentIDs.insert(attachment.id).inserted else { throw HistoryPageAdmissionError.rejected("attachment id") }
         switch attachment.attachment {
           case let .externalTask(task):
-            guard task.id > 0 else { throw HistoryPageAdmissionError.malformedPage }
+            guard task.id > 0 else { throw HistoryPageAdmissionError.rejected("task id") }
           case let .urlPreview(preview):
-            guard preview.id > 0 else { throw HistoryPageAdmissionError.malformedPage }
-          case nil: throw HistoryPageAdmissionError.malformedPage
+            guard preview.id > 0 else { throw HistoryPageAdmissionError.rejected("link preview id") }
+          case nil: throw HistoryPageAdmissionError.rejected("unknown attachment kind")
         }
       }
       if scope != .timeline {
         guard !MessageResourceFlags.classify(message).intersection(scope.resourceMask).isEmpty
-        else { throw HistoryPageAdmissionError.malformedPage }
+        else { throw HistoryPageAdmissionError.rejected("resource scope") }
       }
       previous = message.id
     }
