@@ -237,7 +237,7 @@ impl MuseConnector {
                     speaker: Speaker::Owner,
                     client_request_id: client_request_id(event),
                     text: text.to_string(),
-                    files: files_of(event),
+                    files: Vec::new(),
                     reply_to: parent_of(event, id),
                     deleted: false,
                     agent_reaction: None,
@@ -251,15 +251,29 @@ impl MuseConnector {
             }
             "message.assistant" => {
                 let Some(id) = event.message_id() else { return };
-                let (text, options) = render_widgets(
+                let rendered = render_widgets(
                     &assistant_text(&event.payload).unwrap_or_default(),
                     &widgets_of(event),
                 );
                 state.streaming.remove(id);
-                let mut message = agent_message(id, text, files_of(event), reaction_of(event));
-                message.options = options;
+                let mut message =
+                    agent_message(id, rendered.text, rendered.files, reaction_of(event));
+                message.options = rendered.options;
                 self.emit(state, message, event, events).await;
                 let _ = events.send(ConnectorEvent::Typing(false)).await;
+            }
+            // A standalone card (a generated image, a link card, …): its own
+            // message in Muse, so its own message here.
+            "delta.presentation" => {
+                let Some(id) = event.message_id() else { return };
+                let rendered = render_widgets("", std::slice::from_ref(&event.payload));
+                if rendered.is_empty() {
+                    return;
+                }
+                let mut message =
+                    agent_message(id, rendered.text, rendered.files, reaction_of(event));
+                message.options = rendered.options;
+                self.emit(state, message, event, events).await;
             }
             "delta.message_start" if !history => {
                 if let Some(id) = event.message_id() {
@@ -283,7 +297,7 @@ impl MuseConnector {
                     && !entry.text.trim().is_empty()
                 {
                     entry.last_emit = Some(Instant::now());
-                    let snapshot = format!("{}…", strip_widget_markers(&entry.text).trim_end());
+                    let snapshot = format!("{}…", render_widgets(&entry.text, &[]).text);
                     let message = agent_message(id, snapshot, Vec::new(), None);
                     self.emit_snapshot(message, events).await;
                 }
@@ -298,9 +312,14 @@ impl MuseConnector {
                 let text = assistant_text(&event.payload)
                     .filter(|t| !t.trim().is_empty())
                     .unwrap_or(streamed);
-                let (text, options) = render_widgets(&text, &widgets_of(event));
-                let mut message = agent_message(id, text, files_of(event), None);
-                message.options = options;
+                let rendered = render_widgets(&text, &widgets_of(event));
+                if rendered.is_empty() {
+                    // A turn that ended in a card or nothing: the card comes
+                    // as its own presentation.
+                    return;
+                }
+                let mut message = agent_message(id, rendered.text, rendered.files, None);
+                message.options = rendered.options;
                 self.emit(state, message, event, events).await;
             }
             "agent.status" if !history => {
@@ -523,11 +542,6 @@ fn reaction_of(event: &ChatEvent) -> Option<String> {
         .map(str::to_string)
 }
 
-fn files_of(_event: &ChatEvent) -> Vec<RemoteFile> {
-    // Muse images and files are not relayed in the alpha.
-    Vec::new()
-}
-
 /// Final assistant text: `display_text`, else `transcript` (string or
 /// structured), else `content`.
 fn assistant_text(payload: &Value) -> Option<String> {
@@ -614,7 +628,81 @@ fn image_mime(bytes: &[u8]) -> Option<&'static str> {
             b'P',
             ..,
         ] => Some("image/webp"),
+        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
         _ => None,
+    }
+}
+
+/// Inline takes photos as JPEG or PNG; Muse makes WebP. A WebP is
+/// re-encoded (PNG when it has transparency, else JPEG); anything else, or a
+/// WebP that doesn't decode, is passed through unchanged.
+async fn inline_photo(file: FileData) -> FileData {
+    if file.mime != "image/webp" {
+        return file;
+    }
+    let bytes = file.bytes.clone();
+    let converted = tokio::task::spawn_blocking(move || webp_to_photo(&bytes))
+        .await
+        .ok()
+        .flatten();
+    match converted {
+        Some((bytes, mime, ext)) => FileData {
+            name: match file.name.rsplit_once('.') {
+                Some((stem, _)) => format!("{stem}.{ext}"),
+                None => format!("{}.{ext}", file.name),
+            },
+            mime: mime.into(),
+            bytes,
+        },
+        None => file,
+    }
+}
+
+fn webp_to_photo(bytes: &[u8]) -> Option<(Vec<u8>, &'static str, &'static str)> {
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::WebP).ok()?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    if image.color().has_alpha() {
+        image.write_to(&mut out, image::ImageFormat::Png).ok()?;
+        Some((out.into_inner(), "image/png", "png"))
+    } else {
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
+            .encode_image(&image.to_rgb8())
+            .ok()?;
+        Some((out.into_inner(), "image/jpeg", "jpg"))
+    }
+}
+
+fn extension(name: &str) -> String {
+    name.rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn image_mime_for_name(name: &str) -> Option<&'static str> {
+    match extension(name).as_str() {
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "png" => Some("image/png"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+fn file_mime_for_name(name: &str) -> &'static str {
+    match extension(name).as_str() {
+        "pdf" => "application/pdf",
+        "txt" | "log" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "html" | "htm" => "text/html",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "wav" => "audio/wav",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
     }
 }
 
@@ -629,20 +717,37 @@ fn widgets_of(event: &ChatEvent) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// A Muse message as Inline shows it.
+#[derive(Debug, Default, PartialEq)]
+struct Rendered {
+    text: String,
+    /// Reply options (buttons).
+    options: Vec<String>,
+    /// Images and files from the Muse's workspace.
+    files: Vec<RemoteFile>,
+}
+
+impl Rendered {
+    fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.options.is_empty() && self.files.is_empty()
+    }
+}
+
 /// Replaces `[[hatch_widget:<id>]]` markers in the text. `option` widgets
-/// become reply options (buttons); every other kind (images, link cards,
-/// calendars, …) shows its `fallback_text`, so nothing silently disappears.
-fn render_widgets(text: &str, widgets: &[Value]) -> (String, Vec<String>) {
+/// become reply options (buttons), image widgets and `sandbox://` links
+/// become files, and every other kind (link cards, calendars, …) shows its
+/// `fallback_text`, so nothing silently disappears.
+fn render_widgets(text: &str, widgets: &[Value]) -> Rendered {
     let id_of = |w: &Value| {
         ["widget_id", "id"]
             .iter()
             .find_map(|k| w.get(*k).and_then(Value::as_str))
             .map(str::to_string)
     };
-    let mut options = Vec::new();
+    let mut rendered = Rendered::default();
     let mut used = std::collections::HashSet::new();
     let take = |widget: &Value,
-                choices: &mut Vec<String>,
+                rendered: &mut Rendered,
                 used: &mut std::collections::HashSet<String>|
      -> String {
         if let Some(id) = id_of(widget) {
@@ -657,7 +762,16 @@ fn render_widgets(text: &str, widgets: &[Value]) -> (String, Vec<String>) {
                 .filter_map(option_choice)
                 .collect();
             if !found.is_empty() {
-                choices.extend(found);
+                rendered.options.extend(found);
+                return String::new();
+            }
+        }
+        if kind.contains("image") {
+            let paths = widget_image_paths(widget);
+            if !paths.is_empty() {
+                for path in paths {
+                    push_file(&mut rendered.files, path);
+                }
                 return String::new();
             }
         }
@@ -676,7 +790,7 @@ fn render_widgets(text: &str, widgets: &[Value]) -> (String, Vec<String>) {
         };
         let id = after[..end].trim();
         if let Some(widget) = widgets.iter().find(|w| id_of(w).as_deref() == Some(id)) {
-            out.push_str(&take(widget, &mut options, &mut used));
+            out.push_str(&take(widget, &mut rendered, &mut used));
         }
         rest = &after[end + 2..];
     }
@@ -692,18 +806,106 @@ fn render_widgets(text: &str, widgets: &[Value]) -> (String, Vec<String>) {
         if id_of(widget).is_some_and(|id| used.contains(&id)) {
             continue;
         }
-        let extra = take(widget, &mut options, &mut used);
+        let extra = take(widget, &mut rendered, &mut used);
         if !extra.trim().is_empty() {
             out.push_str("\n\n");
             out.push_str(&extra);
         }
     }
-    (tidy(&out), options)
+    let out = take_sandbox_links(&out, &mut rendered.files);
+    rendered.text = tidy(&out);
+    rendered
 }
 
-/// Text with widget markers (complete or still streaming) removed.
-fn strip_widget_markers(text: &str) -> String {
-    render_widgets(text, &[]).0
+const SANDBOX: &str = "sandbox://";
+
+/// Workspace paths of an image widget or presentation: `data.images[].path`,
+/// else `image_path`.
+fn widget_image_paths(widget: &Value) -> Vec<String> {
+    let listed: Vec<String> = widget
+        .pointer("/data/images")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|image| image.get("missing").and_then(Value::as_bool) != Some(true))
+        .filter_map(|image| image.get("path").and_then(Value::as_str))
+        .filter_map(workspace_path)
+        .collect();
+    if !listed.is_empty() {
+        return listed;
+    }
+    ["/image_path", "/data/image_path", "/data/path"]
+        .iter()
+        .find_map(|p| widget.pointer(p).and_then(Value::as_str))
+        .and_then(workspace_path)
+        .into_iter()
+        .collect()
+}
+
+/// A path in the Muse's workspace, without `sandbox://`; `None` for URLs and
+/// anything that is not a plain relative path.
+fn workspace_path(path: &str) -> Option<String> {
+    let path = path.trim();
+    let path = path.strip_prefix(SANDBOX).unwrap_or(path);
+    let plain = !path.is_empty()
+        && !path.contains("://")
+        && !path.starts_with('/')
+        && !path.contains(['?', '#', '\\'])
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..");
+    plain.then(|| path.to_string())
+}
+
+fn push_file(files: &mut Vec<RemoteFile>, path: String) {
+    if files.iter().any(|f| f.locator == path) {
+        return;
+    }
+    files.push(RemoteFile {
+        key: file_key(&path),
+        name: path.rsplit('/').next().map(str::to_string),
+        locator: path,
+    });
+}
+
+/// Short stable key for a file within its message.
+fn file_key(path: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// Moves Markdown images and links that point into the workspace
+/// (`![alt](sandbox://…)`, `[name](sandbox://…)`) out of the text and into
+/// `files`: Inline can't open `sandbox://` links, so the files come through
+/// instead.
+fn take_sandbox_links(text: &str, files: &mut Vec<RemoteFile>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(link) = rest.find("](sandbox://") {
+        let target = &rest[link + 2..];
+        let (Some(open), Some(close)) = (rest[..link].rfind('['), target.find(')')) else {
+            out.push_str(&rest[..link + 2]);
+            rest = target;
+            continue;
+        };
+        let start = if open > 0 && rest.as_bytes()[open - 1] == b'!' {
+            open - 1
+        } else {
+            open
+        };
+        match workspace_path(&target[..close]) {
+            Some(path) => {
+                out.push_str(&rest[..start]);
+                push_file(files, path);
+            }
+            None => out.push_str(&rest[..link + 2 + close + 1]),
+        }
+        rest = &target[close + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// An option's text: a plain string, or the label of an option object.
@@ -759,6 +961,9 @@ fn revision(message: &RemoteMessage) -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     message.text.hash(&mut hasher);
     message.options.hash(&mut hasher);
+    for file in &message.files {
+        file.locator.hash(&mut hasher);
+    }
     message.reply_to.hash(&mut hasher);
     message.owner_reaction.hash(&mut hasher);
     message.deleted.hash(&mut hasher);
@@ -906,9 +1111,40 @@ impl Connector for MuseConnector {
     fn fetch_file<'a>(
         &'a self,
         _message_id: &'a str,
-        _file: &'a RemoteFile,
+        file: &'a RemoteFile,
     ) -> BoxFuture<'a, ConnectorResult<Option<FileData>>> {
-        Box::pin(async { Ok(None) })
+        Box::pin(async move {
+            let client = self.current().await?;
+            let name = file
+                .name
+                .clone()
+                .unwrap_or_else(|| file.locator.rsplit('/').next().unwrap_or("file").into());
+            let bytes = match client.file(&file.locator, false).await {
+                Ok(bytes) => bytes,
+                Err(MuseError::Http {
+                    status: 404 | 410, ..
+                }) => return Ok(None),
+                // Too big or not servable raw: an image still has a preview.
+                Err(error) if image_mime_for_name(&name).is_some() => {
+                    match client.file(&file.locator, true).await {
+                        Ok(bytes) => bytes,
+                        Err(_) => return Err(map_error(error, false)),
+                    }
+                }
+                Err(error) => return Err(map_error(error, false)),
+            };
+            let mime = image_mime(&bytes)
+                .or_else(|| image_mime_for_name(&name))
+                .unwrap_or_else(|| file_mime_for_name(&name));
+            Ok(Some(
+                inline_photo(FileData {
+                    name,
+                    mime: mime.into(),
+                    bytes,
+                })
+                .await,
+            ))
+        })
     }
 
     fn answer_confirmation<'a>(
@@ -943,14 +1179,17 @@ impl Connector for MuseConnector {
                             continue;
                         };
                         let ext = mime.rsplit('/').next().unwrap_or("jpg");
-                        return Ok(Some(FileData {
-                            name: format!(
-                                "muse-avatar.{}",
-                                if ext == "jpeg" { "jpg" } else { ext }
-                            ),
-                            mime: mime.into(),
-                            bytes,
-                        }));
+                        return Ok(Some(
+                            inline_photo(FileData {
+                                name: format!(
+                                    "muse-avatar.{}",
+                                    if ext == "jpeg" { "jpg" } else { ext }
+                                ),
+                                mime: mime.into(),
+                                bytes,
+                            })
+                            .await,
+                        ));
                     }
                     Err(error) => last_error = Some(error),
                 }
@@ -1129,20 +1368,108 @@ mod tests {
                    "data": {"button_style": "dotted_lines", "options": ["A short article", "A book"]}}),
             json!({"kind": "external_link", "widget_id": "w2", "data": {"fallback_text": "Inline — https://inline.chat"}}),
         ];
-        let (text, options) = render_widgets(
+        let rendered = render_widgets(
             "Pick one.\n\n[[hatch_widget:w1]]\n\nOr read [[hatch_widget:w2]]",
             &widgets,
         );
-        assert_eq!(text, "Pick one.\n\nOr read Inline — https://inline.chat");
-        assert_eq!(options, vec!["A short article", "A book"]);
+        assert_eq!(
+            rendered.text,
+            "Pick one.\n\nOr read Inline — https://inline.chat"
+        );
+        assert_eq!(rendered.options, vec!["A short article", "A book"]);
         // Unplaced widgets still show; unknown markers and a marker still
         // streaming in are dropped.
-        let (text, _) = render_widgets("Hi [[hatch_widget:zz]]", &widgets[1..]);
-        assert_eq!(text, "Hi\n\nInline — https://inline.chat");
+        let rendered = render_widgets("Hi [[hatch_widget:zz]]", &widgets[1..]);
+        assert_eq!(rendered.text, "Hi\n\nInline — https://inline.chat");
         assert_eq!(
-            strip_widget_markers("Pick one.\n\n[[hatch_wid"),
+            render_widgets("Pick one.\n\n[[hatch_wid", &[]).text,
             "Pick one."
         );
+    }
+
+    #[tokio::test]
+    async fn webp_becomes_a_jpeg_or_png_photo() {
+        let encode = |image: image::DynamicImage| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut out, image::ImageFormat::WebP).unwrap();
+            out.into_inner()
+        };
+        let opaque = encode(image::DynamicImage::ImageRgb8(image::RgbImage::new(4, 3)));
+        let photo = inline_photo(FileData {
+            name: "a.webp".into(),
+            mime: "image/webp".into(),
+            bytes: opaque,
+        })
+        .await;
+        assert_eq!(
+            (photo.name.as_str(), photo.mime.as_str()),
+            ("a.jpg", "image/jpeg")
+        );
+        assert_eq!(image_mime(&photo.bytes), Some("image/jpeg"));
+
+        let clear = encode(image::DynamicImage::ImageRgba8(image::RgbaImage::new(4, 3)));
+        let photo = inline_photo(FileData {
+            name: "b".into(),
+            mime: "image/webp".into(),
+            bytes: clear,
+        })
+        .await;
+        assert_eq!(
+            (photo.name.as_str(), photo.mime.as_str()),
+            ("b.png", "image/png")
+        );
+
+        // Not a WebP after all: passed through.
+        let photo = inline_photo(FileData {
+            name: "c.webp".into(),
+            mime: "image/webp".into(),
+            bytes: b"nope".to_vec(),
+        })
+        .await;
+        assert_eq!(photo.mime, "image/webp");
+    }
+
+    #[test]
+    fn images_become_files() {
+        // A generated image arrives as its own `delta.presentation`.
+        let presentation = json!({
+            "id": "widget-1", "kind": "image", "message_id": "m1",
+            "display_text": "red circle on white",
+            "fallback_text": "![red circle on white](sandbox://workspace/imagine_media/a.webp)",
+            "image_path": "workspace/imagine_media/a.webp",
+            "data": {"images": [{"path": "sandbox://workspace/imagine_media/a.webp",
+                                 "mime": "image/webp", "missing": false}]}
+        });
+        let rendered = render_widgets("", std::slice::from_ref(&presentation));
+        assert_eq!(rendered.text, "");
+        assert_eq!(rendered.files.len(), 1);
+        assert_eq!(rendered.files[0].locator, "workspace/imagine_media/a.webp");
+        assert_eq!(rendered.files[0].name.as_deref(), Some("a.webp"));
+        assert!(!rendered.is_empty());
+
+        // Workspace links in text become files; web links and escapes stay.
+        let rendered = render_widgets(
+            "Here: ![chart](sandbox://workspace/c.png) and [notes](sandbox://workspace/n.md).\n\
+             See [site](https://inline.chat) and [bad](sandbox://../etc/passwd).",
+            &[],
+        );
+        assert_eq!(
+            rendered.text,
+            "Here:  and .\nSee [site](https://inline.chat) and [bad](sandbox://../etc/passwd)."
+        );
+        let paths: Vec<_> = rendered.files.iter().map(|f| f.locator.as_str()).collect();
+        assert_eq!(paths, ["workspace/c.png", "workspace/n.md"]);
+
+        // The same file twice is one file; a missing image falls back to text.
+        let rendered = render_widgets(
+            "[[hatch_widget:w]] ![x](sandbox://workspace/c.png) ![x](sandbox://workspace/c.png)",
+            &[
+                json!({"widget_id": "w", "kind": "images", "fallback_text": "gone",
+                     "data": {"images": [{"path": "workspace/d.png", "missing": true}]}}),
+            ],
+        );
+        assert_eq!(rendered.text, "gone");
+        assert_eq!(rendered.files.len(), 1);
     }
 
     #[test]
