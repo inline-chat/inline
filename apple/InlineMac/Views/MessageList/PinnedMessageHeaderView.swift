@@ -203,7 +203,9 @@ final class PinnedMessageHeaderView: NSView {
   private func observePinnedMessages() {
     AppDatabase.shared.warnIfInMemoryDatabaseForObservation("PinnedMessageHeaderView.pinnedMessage")
     pinnedMessageObservation = ValueObservation
-      .tracking { [chatId] db in
+      // One SQL statement over the same table every time, so a constant region: GRDB refetches it on a reader
+      // after a commit that touches pinned messages, rather than on the writer inside every commit.
+      .trackingConstantRegion { [chatId] db in
         try PinnedMessage
           .filter(PinnedMessage.Columns.chatId == chatId)
           .select(PinnedMessage.Columns.messageId, as: Int64.self)
@@ -373,7 +375,9 @@ final class PinnedMessageHeaderView: NSView {
   private func observePinnedMessageContent(messageId: Int64) {
     AppDatabase.shared.warnIfInMemoryDatabaseForObservation("PinnedMessageHeaderView.pinnedMessageContent")
     messageObservation = ValueObservation
-      .tracking { [chatId] db in
+      // Fetched on a reader after each commit that touches the message's tables (see
+      // `FullMessageQuery.observedRegion`); `tracking { }` refetched it on the writer inside each commit.
+      .tracking(regions: FullMessageQuery.observedRegion) { [chatId] db in
         try FullMessageQuery()
           .filter(
             Column("messageId") == messageId && Column("chatId") == chatId
