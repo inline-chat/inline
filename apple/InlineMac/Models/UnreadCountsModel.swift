@@ -139,7 +139,7 @@ final class UnreadCountsModel {
     cancellable = ValueObservation
       // Two SQL statements that read the same tables every time, so the region is constant: GRDB refetches it on a
       // reader. `tracking { }` would refetch it on the writer, inside each commit that touches a dialog, chat or
-      // message (about 2 ms of each sent message before this).
+      // message.
       .trackingConstantRegion { database in
         try Self.fetchSnapshot(database, sidebarScope: scope)
       }

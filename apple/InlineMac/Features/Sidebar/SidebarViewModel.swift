@@ -335,7 +335,7 @@ final class SidebarViewModel {
     #endif
 
     // Chats come from a live query that refetches only the rows a commit can change (an incoming
-    // message, a presence write or a draft keystroke elsewhere no longer re-snapshots every row).
+    // message, a presence write or a draft keystroke elsewhere doesn't re-snapshot every row).
     // Rows show neither openedDate nor a timestamp. The first value is read synchronously, as with
     // `.immediate` scheduling, so the first frame has rows.
     let chatsSubject = CurrentValueSubject<[ChatListItemSnapshot]?, any Error>(nil)
