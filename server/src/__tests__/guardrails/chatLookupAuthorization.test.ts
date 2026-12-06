@@ -3,10 +3,9 @@ import { readdirSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-// `ChatModel.getChatFromInputPeerUnchecked` returns any chat by ID. Two callers
-// once treated it as an access check (translation and compose actions). New
-// code should use `ChatModel.getAuthorizedChatFromInputPeer`; adding a file
-// here means its author reviewed that every path authorizes the chat itself.
+// `ChatModel.getChatFromInputPeerUnchecked` returns any chat by ID. New code
+// should use `ChatModel.getAuthorizedChatFromInputPeer`; adding a file here
+// means its author reviewed that every path authorizes the chat itself.
 const reviewedUncheckedCallers = new Set([
   "controllers/bot/operations.ts",
   "db/models/chats.ts",

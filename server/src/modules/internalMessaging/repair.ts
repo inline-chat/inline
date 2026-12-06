@@ -208,11 +208,9 @@ export class ConnectedUserRepair {
       return
     }
 
-    // Never restart at index zero after a full queue. With more connected
-    // users than the bounded work queue, doing so would permanently starve
-    // later users. The cursor advances only through admitted work; when the
-    // queue remains full it stays on the first unadmitted user for the next
-    // sweep.
+    // Never restart at index zero after a full queue: with more connected users
+    // than queue slots that starves later users. The cursor advances only through
+    // admitted work and otherwise stays on the first unadmitted user.
     const start = this.connectedUserCursor % userIds.length
     const candidates = this.periodicCandidates(userIds, start)
     const snapshots = await this.prepareDiscovery(candidates.map((candidate) => candidate.userId), watermark)
@@ -240,11 +238,9 @@ export class ConnectedUserRepair {
     }
 
     try {
-      // Chat and Space events already carry their exact bucket and frontier.
-      // Scanning the whole account for each local member was correct but made
-      // one remote event run O(recipients) getUpdatesState discovery scans.
-      // Targeted delivery keeps the current membership/access check while the
-      // fenced periodic scan remains the durable fallback for missed hints.
+      // Chat and Space events already carry their exact bucket and frontier, so
+      // skip per-member account scans. Targeted delivery keeps the access check;
+      // the fenced periodic scan is the durable fallback for missed hints.
       await this.repairRuntime.deliverTargetedBucketHint(event)
     } catch (error) {
       log.warn("Targeted durable hint failed; periodic repair remains active", { bucket: bucket.kind, error })

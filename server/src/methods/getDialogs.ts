@@ -95,8 +95,8 @@ export const handler = async (
   context: HandlerContext,
 ): Promise<Static<typeof Response>> => {
   const spaceId = normalizeId(input.spaceId)
-  // NaN is falsy, so the old `spaceId && isNaN(spaceId)` never rejected a
-  // malformed id; it skipped the membership check and failed in the queries below.
+  // NaN is falsy, so test it explicitly: a malformed id would otherwise skip
+  // the membership check and fail in the queries below.
   if (Number.isNaN(spaceId)) {
     throw new InlineError(InlineError.ApiError.BAD_REQUEST)
   }

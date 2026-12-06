@@ -72,16 +72,6 @@ export const handler = async (_: Static<typeof Input>, context: HandlerContext):
     selfChatDialog = newSelfChatDialog
   }
 
-  // -------------------------------------------------------------------------------------------------------------------
-  // Get all private chats
-  // const result = await db._query.chats.findMany({
-  //   where: and(eq(chats.type, "private"), or(eq(chats.minUserId, currentUserId), eq(chats.maxUserId, currentUserId))),
-  //   with: {
-  //     dialogs: { where: eq(dialogs.userId, currentUserId) },
-  //     lastMsg: true,
-  //   },
-  // })
-
   const result = await db
     .select({
       chat: chats,
@@ -136,17 +126,6 @@ export const handler = async (_: Static<typeof Input>, context: HandlerContext):
       photo: true,
     },
   })
-  // const peerUsers = await db
-  //   .select()
-  //   .from(users)
-  //   .where(
-  //     inArray(
-  //       users.id,
-  //       [...new Set([...result.map((c) => c.chat.minUserId), ...result.map((c) => c.chat.maxUserId)])].filter(
-  //         (id): id is number => id != null,
-  //       ),
-  //     ),
-  //   )
 
   const chatsEncoded = result
     .map((c) => c.chat)

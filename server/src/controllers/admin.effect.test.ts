@@ -998,8 +998,7 @@ describe("AdminRouteGroup", () => {
 
         for (const path of [
           "/admin/users/not-a-user",
-          // Intentional correction: the legacy detail/update routes accepted
-          // every finite number, including values no valid Inline ID can use.
+          // Only positive safe integers are valid Inline IDs.
           "/admin/users/-1",
           "/admin/users/1.5",
         ]) {

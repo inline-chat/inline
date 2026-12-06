@@ -699,8 +699,7 @@ export const AdminUsersResult = Schema.Struct({
 
 export const AdminUserIdParams = Schema.Struct({
   // Keep route parsing raw so the handler can preserve the legacy error
-  // envelope. The Effect replacement intentionally tightens legacy's
-  // finite-only detail/update/avatar IDs to positive safe integers.
+  // envelope. IDs must be positive safe integers.
   id: AdminRawUserIdParam,
 }).annotate({
   identifier: "AdminUserIdParams",

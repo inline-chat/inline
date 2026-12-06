@@ -62,8 +62,8 @@ describe("durable broker hint fanout", () => {
 
           // One read fetches the target chat and one source-of-truth access
           // projection covers every local candidate up to the 512-user batch.
-          // Thread authorization remains O(local connected users / 512), but
-          // broker fanout no longer invokes getUpdatesState per recipient.
+          // Thread authorization remains O(local connected users / 512), and
+          // broker fanout does not invoke getUpdatesState per recipient.
           expect(select).toHaveBeenCalledTimes(1)
           expect(execute).toHaveBeenCalledTimes(1)
           expect(sockets.map(({ sent }) => sent)).toEqual(Array(recipientCount).fill(1))

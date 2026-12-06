@@ -46,7 +46,7 @@ describe("inviteToSpace", () => {
       expect(result.user.phoneNumber).toBeUndefined()
       expect(result.member.spaceId).toBe(BigInt(space.id))
     }
-    // Chat & dialog are no longer created as part of invite flow
+    // Invite does not create a chat or dialog.
     expect(result.chat).toBeUndefined()
     expect(result.dialog).toBeUndefined()
   })

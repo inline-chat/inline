@@ -18,10 +18,6 @@ import { getSignedMediaPhotoUrl } from "@in/server/modules/files/path"
 import { encodedDialogOpen } from "@in/server/modules/dialogOpen"
 import { displayMessageText } from "@in/server/modules/message/displayText"
 
-// const BigIntString = Type.Transform(Type.BigInt())
-//   .Decode((value) => String(value))
-//   .Encode((value) => BigInt(value))
-
 export const TimestampMs = Type.Transform(Type.Integer())
   .Decode((value: number) => new Date(value * 1000))
   .Encode((date: Date | number) => encodeDate(date))
@@ -48,10 +44,6 @@ export const PhotoInfo = Type.Object({
   mimeType: Type.String(),
   thumbSize: Optional(Type.Union([Type.Literal("i"), Type.Literal("s"), Type.Literal("m"), Type.Literal("h")])),
   bytes: Optional(Type.String()),
-
-  // thumb size?
-  // access hash?
-  // path?
 
   temporaryUrl: Optional(Type.String()),
 })
@@ -231,11 +223,6 @@ export const TChatInfo = Type.Object({
   threadNumber: Optional(Type.Integer()),
   number: Optional(Type.Integer()),
   emoji: Optional(Type.String()),
-  // peerUserId: Optional(Type.Integer()),
-  // Maybe if we count threads as channels in telegram, we need to have :
-  // readInboxMaxId
-  // readOutboxMaxId
-  // pts?
 })
 export type TChatInfo = StaticEncode<typeof TChatInfo>
 export const encodeChatInfo = (chat: DbChat, { currentUserId }: { currentUserId: number }): TChatInfo => {
@@ -272,11 +259,6 @@ export const TDialogInfo = Type.Object({
   pinnedOrder: Optional(Type.String()),
   sidebarVisible: Optional(Type.Boolean()),
   chatListHidden: Optional(Type.Boolean()),
-  // lastMsgId: Optional(Type.Integer()),
-  // unreadMentionsCount: Optional(Type.Integer()), // https://core.telegram.org/api/mentions
-  // unreadReactionsCount: Optional(Type.Integer()),
-  // pinnedMsgId: Optional(Type.Integer()),
-  // peerNotifySettings: Optional(TPeerNotifySettings),
 })
 export type TDialogInfo = StaticEncode<typeof TDialogInfo>
 export const encodeDialogInfo = (dialog: DbDialog & { unreadCount: number }): TDialogInfo => {
@@ -340,21 +322,6 @@ export const encodeMessageInfo = (
   message: DbMessage,
   context: { currentUserId: number; peerId: StaticEncode<typeof TPeerInfo>; files: DbFile[] | null },
 ): TMessageInfo => {
-  // const errors = Value.Errors(TMessageInfo, {
-  //   ...message,
-  //   id: message.messageId,
-  //   out: message.fromId === context.currentUserId,
-  //   date: encodeDate(message.date),
-  //   editDate: message.editDate ? encodeDate(message.editDate) : null,
-  //   peerId: context.peerId,
-  //   chatId: message.chatId,
-  //   mentioned: false,
-  //   pinned: false,
-  // })
-  // for (const error of errors) {
-  //   Log.shared.error("Errors", error)
-  // }
-
   // Decrypt text if it exists
   let text = message.text ? message.text : null
   if (message.textEncrypted && message.textIv && message.textTag) {

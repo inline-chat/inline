@@ -624,8 +624,6 @@ describe("Effect /v1 identity and spaces routes", () => {
   })
 
   it("keeps the legacy POST parsing and envelopes", async () => {
-    // Expected values were captured from the retired Elysia route
-    // (`handleError` + `TMakeApiResponse`) before it was deleted.
     let calls = 0
     const available = {
       status: 200,

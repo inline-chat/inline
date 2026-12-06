@@ -4,17 +4,6 @@ import { files } from "@in/server/db/schema/files"
 import { relations } from "drizzle-orm/_relations"
 import { pgTable, integer, text, bigint, boolean, index } from "drizzle-orm/pg-core"
 
-// export const messageMedia = pgTable("message_media", {
-//   id: bigint("id", { mode: "number" }).generatedAlwaysAsIdentity().primaryKey(),
-//   messageId: bigint("message_id", { mode: "bigint" }).references(() => messages.globalId),
-//   mediaType: text("media_type", { enum: ["photo", "video", "document"] }),
-
-//   // one of the following
-//   photoId: bigint("photo_id", { mode: "bigint" }).references(() => photos.id),
-//   videoId: bigint("video_id", { mode: "bigint" }).references(() => videos.id),
-//   documentId: bigint("document_id", { mode: "bigint" }).references(() => documents.id),
-// })
-
 export const photos = pgTable("photos", {
   id: bigint("id", { mode: "number" }).generatedAlwaysAsIdentity().primaryKey(),
   format: text("format", { enum: ["jpeg", "png"] }).notNull(),

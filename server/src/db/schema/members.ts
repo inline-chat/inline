@@ -26,11 +26,6 @@ export const members = pgTable(
 
     canAccessPublicChats: boolean("can_access_public_chats").default(true),
 
-    // per member state
-    // pinned: boolean("pinned").default(false),
-    // archivedAt: timestamp("archived_at"),
-    // lastInteractionDate: timestamp("last_interaction_date"),
-
     invitedBy: integer("invited_by").references(() => users.id, {
       onDelete: "set null",
     }),
