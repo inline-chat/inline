@@ -61,6 +61,7 @@ export function encodeChat(chat: DbChat, { encodingForUserId, permissions }: Enc
     permissions,
     seq: chat.updateSeq ?? 0,
     agentContext: chatAgentContext(chat),
+    autoDeletePeriod: chat.autoDeletePeriod ?? undefined,
   }
 }
 

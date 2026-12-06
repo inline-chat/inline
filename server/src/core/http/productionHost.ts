@@ -97,6 +97,7 @@ import { isLegacyFileUploadRequest, limitHttpRequestBody } from "./requestBodyLi
 import { startAgentRuntimeSweeper, stopAgentRuntimeSweeper } from "@in/server/modules/agents/runtime"
 import { startBotOnlineSweeper, stopBotOnlineSweeper } from "@in/server/modules/bots/online"
 import { startBillingSweeper, stopBillingSweeper } from "@in/server/modules/billing/sweeper"
+import { startAutoDeleteSweeper, stopAutoDeleteSweeper } from "@in/server/modules/autoDelete/sweeper"
 import { startDataTaskWorker, stopDataTaskWorker } from "@in/server/modules/dataTasks/worker"
 import { SessionsModel } from "@in/server/db/models/sessions"
 import { Log } from "@in/server/utils/log"
@@ -452,7 +453,13 @@ export const startCoreProductionServer = async <
   const producerStopFailures: unknown[] = []
   const stopBackgroundProducers = (): Promise<void> => producerStopPromise ??= (async () => {
     if (!startBackgroundProcesses) return
-    await Promise.all([stopAgentRuntimeSweeper(), stopBotOnlineSweeper(), stopBillingSweeper(), stopDataTaskWorker()])
+    await Promise.all([
+      stopAgentRuntimeSweeper(),
+      stopBotOnlineSweeper(),
+      stopBillingSweeper(),
+      stopAutoDeleteSweeper(),
+      stopDataTaskWorker(),
+    ])
     // Stop all producers before any application/hint drain. Disposing the
     // runtime first would also close the database those drains still require.
     const result = await bridge.runPromiseExit(Effect.all([
@@ -683,6 +690,8 @@ export const startCoreProductionServer = async <
       startBotOnlineSweeper()
       // Billing periods lapse by time, so they need a sweep as well as webhooks.
       startBillingSweeper()
+      // Chats with an auto-delete period lose history past it by time alone.
+      startAutoDeleteSweeper()
       // Pending data tasks (server/docs/data-tasks.md) apply on their own, like migrations.
       startDataTaskWorker()
       // Push tokens registered before fingerprints existed get one live owner each. Idempotent.

@@ -64,3 +64,38 @@ export async function insertPinnedMessageSystemMessage(
 
   return message
 }
+
+export async function insertAutoDeleteSystemMessage(
+  input: InsertSystemEventInput & { period: number },
+): Promise<DbMessage> {
+  const { message } = await insertSystemMessage({
+    chatId: input.chatId,
+    actorUserId: input.actorUserId,
+    date: input.date,
+    fallbackText: autoDeleteFallbackText(input.period),
+    // A rule that will delete everyone's messages: worth the reader's attention.
+    countsAsUnread: true,
+    payload: {
+      event: {
+        oneofKind: "autoDelete",
+        autoDelete: { period: input.period },
+      },
+    },
+  })
+
+  return message
+}
+
+export function autoDeleteFallbackText(period: number): string {
+  if (period <= 0) return "Turned off auto-delete"
+  return `Set messages to auto-delete after ${formatAutoDeletePeriod(period)}`
+}
+
+export function formatAutoDeletePeriod(period: number): string {
+  const days = Math.round(period / 86_400)
+  if (days === 1) return "1 day"
+  if (days === 7) return "1 week"
+  if (days === 30) return "1 month"
+  if (days % 7 === 0 && days < 30) return `${days / 7} weeks`
+  return `${days} days`
+}

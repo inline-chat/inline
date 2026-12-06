@@ -9,6 +9,7 @@ import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { deleteMessage } from "@in/server/realtime/handlers/messages.deleteMessage"
 import { deleteMessageAttachment } from "@in/server/realtime/handlers/messages.deleteMessageAttachment"
 import { clearChatHistoryHandler } from "@in/server/realtime/handlers/messages.clearChatHistory"
+import { setChatAutoDeleteHandler } from "@in/server/realtime/handlers/messages.setChatAutoDelete"
 import { sendMessage } from "@in/server/realtime/handlers/messages.sendMessage"
 import { getChatHistory } from "@in/server/realtime/handlers/messages.getChatHistory"
 import { getChatTranscript } from "@in/server/realtime/handlers/messages.getChatTranscript"
@@ -324,6 +325,14 @@ export const handleRpcCall = async (call: RpcCall, handlerContext: HandlerContex
       }
       let result = await clearChatHistoryHandler(call.input.clearChatHistory, handlerContext)
       return { oneofKind: "clearChatHistory", clearChatHistory: result }
+    }
+
+    case Method.SET_CHAT_AUTO_DELETE: {
+      if (call.input.oneofKind !== "setChatAutoDelete") {
+        throw RealtimeRpcError.BadRequest()
+      }
+      const result = await setChatAutoDeleteHandler(call.input.setChatAutoDelete, handlerContext)
+      return { oneofKind: "setChatAutoDelete", setChatAutoDelete: result }
     }
 
     case Method.SEND_MESSAGE: {

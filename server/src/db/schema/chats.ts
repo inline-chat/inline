@@ -66,6 +66,9 @@ export const chats = pgTable(
     /** Encoded AgentThreadContext. Visible chat metadata, not provider session state. */
     agentContext: bytea("agent_context"),
 
+    /** Auto-delete period in seconds; null when off. The sweeper deletes older messages for everyone. */
+    autoDeletePeriod: integer("auto_delete_period"),
+
     /** Sequence of the updates for the chat */
     updateSeq: integer("update_seq").default(0),
 
@@ -121,6 +124,15 @@ export const chats = pgTable(
     lastUpdateDateIndex: index("chats_last_update_date_idx").on(table.lastUpdateDate),
     /** DMs by their second user; (min_user_id, max_user_id) covers the first. */
     maxUserIdIndex: index("chats_max_user_id_idx").on(table.maxUserId),
+    /** The auto-delete sweeper scans only chats with a period. */
+    autoDeletePeriodIndex: index("chats_auto_delete_period_idx")
+      .on(table.id)
+      .where(sql`${table.autoDeletePeriod} is not null`),
+    /** Whole days from 1 to 365. */
+    autoDeletePeriodCheck: check(
+      "chats_auto_delete_period_check",
+      sql`${table.autoDeletePeriod} is null or (${table.autoDeletePeriod} between 86400 and 31536000 and ${table.autoDeletePeriod} % 86400 = 0)`,
+    ),
   }),
 )
 

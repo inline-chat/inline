@@ -152,6 +152,7 @@ export const inlineProtocolRpcExecutionLane = (rpc: RpcCall): string | undefined
     case "updateDialogOrder": return peerLane(rpc.input.updateDialogOrder.peerId)
     case "updateDialogArchived": return peerLane(rpc.input.updateDialogArchived.peerId)
     case "collapseHistory": return peerLane(rpc.input.collapseHistory.peerId)
+    case "setChatAutoDelete": return peerLane(rpc.input.setChatAutoDelete.peerId)
     case "connectAgentSession": return peerLane(rpc.input.connectAgentSession.peerId)
     case "syncAgentSessionMessages": {
       return `agent-session:${rpc.input.syncAgentSessionMessages.agentSessionId}`

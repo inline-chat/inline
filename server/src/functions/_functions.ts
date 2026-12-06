@@ -2,6 +2,7 @@ import { openGridThread, setGridTranscription, listGridTranscripts } from "./gri
 import { deleteMessage } from "@in/server/functions/messages.deleteMessage"
 import { deleteMessageAttachment } from "@in/server/functions/messages.deleteMessageAttachment"
 import { clearChatHistory } from "@in/server/functions/messages.clearChatHistory"
+import { setChatAutoDelete } from "@in/server/functions/messages.setChatAutoDelete"
 import { sendMessage } from "@in/server/functions/messages.sendMessage"
 import { getChatHistory } from "@in/server/functions/messages.getChatHistory"
 import { getChatTranscript } from "@in/server/functions/messages.getChatTranscript"
@@ -101,6 +102,7 @@ export const Functions = {
     deleteMessage: deleteMessage,
     deleteMessageAttachment: deleteMessageAttachment,
     clearChatHistory: clearChatHistory,
+    setChatAutoDelete: setChatAutoDelete,
     sendMessage: sendMessage,
     getChatHistory: getChatHistory,
     getChatTranscript: getChatTranscript,
