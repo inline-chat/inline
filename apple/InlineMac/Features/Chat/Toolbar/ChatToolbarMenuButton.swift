@@ -34,6 +34,7 @@ struct ChatToolbarMenuButton: View {
   @State private var showMoveToSpaceSheet = false
   @State private var showMoveOutConfirm = false
   @State private var showClearHistorySheet = false
+  @State private var pendingAutoDeletePeriod: Int?
   @State private var pendingDestructiveAction: ChatDestructiveAction?
   @State private var loadHistoryTask: Task<Void, Never>?
   @State private var transcriptTask: Task<Void, Never>?
@@ -91,7 +92,7 @@ struct ChatToolbarMenuButton: View {
 
       if let chatInfo, chatInfo.translationUIEnabled {
         Divider()
-        Toggle(isOn: Binding(get: { chatInfo.isTranslationEnabled }, set: { _ in chatInfo.onToggleTranslation() })) {
+        Toggle(isOn: translationBinding(chatInfo)) {
           Label("Translate Messages", systemImage: "translate")
         }
         Button("Translation Options…", systemImage: "globe") {
@@ -166,23 +167,7 @@ struct ChatToolbarMenuButton: View {
         )
       }
 
-      if model.state.canClearHistory || model.state.destructiveAction != nil {
-        Divider()
-
-        if model.state.canClearHistory {
-          Button(role: .destructive) {
-            showClearHistorySheet = true
-          } label: {
-            Label("Delete History...", systemImage: "trash")
-          }
-        }
-
-        if let destructiveAction = model.state.destructiveAction {
-          Button(destructiveAction.title, systemImage: destructiveAction.systemImage, role: .destructive) {
-            pendingDestructiveAction = destructiveAction
-          }
-        }
-      }
+      historySection(model.state)
     } label: {
       Label("More", systemImage: "ellipsis")
         .labelStyle(.iconOnly)
@@ -235,6 +220,9 @@ struct ChatToolbarMenuButton: View {
     } message: {
       Text("This chat has more messages than the default transcript.")
     }
+    .modifier(AutoDeleteConfirmation(pending: $pendingAutoDeletePeriod) { period in
+      setAutoDelete(period, scheduled: true)
+    })
     .alert(
       pendingDestructiveAction?.title ?? "Confirm",
       isPresented: destructiveConfirmationPresented,
@@ -261,11 +249,42 @@ struct ChatToolbarMenuButton: View {
       showMoveToSpaceSheet = false
       showMoveOutConfirm = false
       showClearHistorySheet = false
+      pendingAutoDeletePeriod = nil
       pendingDestructiveAction = nil
     }
     .onDisappear {
       cancelHistoryLoad()
       transcriptTask?.cancel()
+    }
+  }
+
+  private func translationBinding(_ chatInfo: ChatInfoMenuExtras) -> Binding<Bool> {
+    Binding(get: { chatInfo.isTranslationEnabled }, set: { _ in chatInfo.onToggleTranslation() })
+  }
+
+  /// Auto-delete, Delete History and the chat's destructive action (leave, delete).
+  @ViewBuilder
+  private func historySection(_ state: ChatToolbarMenuState) -> some View {
+    if state.canClearHistory || state.destructiveAction != nil {
+      Divider()
+
+      if state.canClearHistory {
+        if let chatId = state.chatId {
+          autoDeleteMenu(chatId: chatId, current: state.autoDeletePeriod)
+        }
+
+        Button(role: .destructive) {
+          showClearHistorySheet = true
+        } label: {
+          Label("Delete History...", systemImage: "trash")
+        }
+      }
+
+      if let destructiveAction = state.destructiveAction {
+        Button(destructiveAction.title, systemImage: destructiveAction.systemImage, role: .destructive) {
+          pendingDestructiveAction = destructiveAction
+        }
+      }
     }
   }
 
@@ -532,10 +551,13 @@ private final class ChatToolbarMenuModel: ObservableObject {
       .tracking { db in
         let dialog = try Dialog.fetchOne(db, id: Dialog.getDialogId(peerId: peer))
         let chat = try peer.asThreadId().map { try Chat.fetchOne(db, id: $0) } ?? nil
+        // Auto-delete needs a DM's chat row too; the other items keep reading threads only.
+        let autoDeleteChat: Chat? = try chat ?? peer.asUserId().map { try Chat.filter(Column("peerUserId") == $0).fetchOne(db) } ?? nil
 
         return try ChatToolbarMenuState(
           dialog: dialog,
           chat: chat,
+          autoDeleteChat: autoDeleteChat,
           peer: peer,
           currentUserId: currentUserId,
           db: db
@@ -563,6 +585,9 @@ private struct ChatToolbarMenuState: Equatable {
   var canRename = false
   var canClearHistory = false
   var canClearSpaceHistory = false
+  var chatId: Int64?
+  /// Seconds; nil when off.
+  var autoDeletePeriod: Int?
   var chatSpaceId: Int64?
   var title = "Chat"
   var destructiveAction: ChatDestructiveAction?
@@ -572,6 +597,7 @@ private struct ChatToolbarMenuState: Equatable {
   init(
     dialog: Dialog?,
     chat: Chat?,
+    autoDeleteChat: Chat?,
     peer: Peer,
     currentUserId: Int64?,
     db: Database
@@ -581,6 +607,8 @@ private struct ChatToolbarMenuState: Equatable {
     isArchived = dialog?.archived ?? false
     isChatListHidden = dialog?.chatListHidden == true
     isOpen = dialog?.open == true
+    chatId = autoDeleteChat?.id
+    autoDeletePeriod = autoDeleteChat?.autoDeletePeriod
     chatSpaceId = chat?.spaceId
     title = chat?.humanReadableTitle ?? "Chat"
     destructiveAction = ChatDestructiveActionResolver.action(
@@ -831,5 +859,126 @@ private enum ClearChatHistoryRange: Hashable, Identifiable, CaseIterable {
     case .custom:
       "Custom"
     }
+  }
+}
+
+// MARK: - Auto-delete
+
+extension ChatToolbarMenuButton {
+  /// Off and the presets, plus a custom period another client set, with the current one checked.
+  @ViewBuilder
+  func autoDeleteMenu(chatId: Int64, current: Int?) -> some View {
+    let currentPeriod = current ?? 0
+    let periods = [0] + ChatAutoDelete.presets + (
+      currentPeriod > 0 && !ChatAutoDelete.presets.contains(currentPeriod) ? [currentPeriod] : []
+    )
+    Menu {
+      Picker("Auto-Delete Messages", selection: Binding(
+        get: { currentPeriod },
+        set: { selectAutoDelete($0, current: current) }
+      )) {
+        ForEach(periods, id: \.self) { period in
+          Text(ChatAutoDelete.menuTitle(period)).tag(period)
+        }
+      }
+      .pickerStyle(.inline)
+      .labelsHidden()
+
+      Section {
+        Text(ChatAutoDelete.explanation)
+      }
+    } label: {
+      Label(
+        current.map { "Auto-Delete: \(ChatAutoDelete.label($0))" } ?? "Auto-Delete",
+        systemImage: "timer"
+      )
+    }
+  }
+
+  private func selectAutoDelete(_ period: Int, current: Int?) {
+    guard period != (current ?? 0) else { return }
+    if ChatAutoDelete.needsConfirmation(from: current, to: period) {
+      pendingAutoDeletePeriod = period
+    } else {
+      setAutoDelete(period, scheduled: false)
+    }
+  }
+
+  /// Turning it on or shortening it deletes history, so it gets Delete History's undo countdown.
+  @MainActor
+  func setAutoDelete(_ period: Int, scheduled: Bool) {
+    let state = model.state
+    guard let chatId = state.chatId else { return }
+    let peer = peer
+    let previous = state.autoDeletePeriod
+    let send: @MainActor @Sendable () async throws -> Void = {
+      _ = try await Api.realtime.send(.setChatAutoDelete(
+        peerId: peer,
+        chatId: chatId,
+        period: Int32(period),
+        previousPeriod: previous
+      ))
+    }
+
+    guard scheduled else {
+      Task { @MainActor in
+        do {
+          try await send()
+        } catch {
+          ToastCenter.shared.showError("Failed to change auto-delete")
+        }
+      }
+      return
+    }
+
+    DelayedDestructiveActionScheduler.shared.cancelAll()
+    let token = DelayedDestructiveActionScheduler.shared.schedule(
+      action: send,
+      onSuccess: {
+        ToastCenter.shared.showSuccess("Messages auto-delete after \(ChatAutoDelete.label(period))")
+      },
+      onFailure: { _ in
+        ToastCenter.shared.showError("Failed to turn on auto-delete")
+      }
+    )
+
+    ToastCenter.shared.showUndoCountdown("Turning on auto-delete") {
+      if DelayedDestructiveActionScheduler.shared.cancel(token) {
+        ToastCenter.shared.showSuccess("Auto-delete canceled")
+      }
+    }
+  }
+}
+
+/// Delete History's confirmation, for turning auto-delete on or shortening it.
+private struct AutoDeleteConfirmation: ViewModifier {
+  @Binding var pending: Int?
+  let onConfirm: (Int) -> Void
+
+  func body(content: Content) -> some View {
+    content
+      .alert(
+        pending.map(ChatAutoDelete.confirmationTitle) ?? "Auto-Delete",
+        isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+        presenting: pending
+      ) { period in
+        Button("Cancel", role: .cancel) {
+          pending = nil
+        }
+        Button("Turn On", role: .destructive) {
+          pending = nil
+          onConfirm(period)
+        }
+      } message: { period in
+        Text(ChatAutoDelete.confirmationMessage(period))
+      }
+      #if DEBUG
+      .task {
+        if let period = ChatAutoDelete.debugConfirmationPeriod {
+          try? await Task.sleep(for: .seconds(1))
+          pending = period
+        }
+      }
+      #endif
   }
 }
