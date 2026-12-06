@@ -1521,6 +1521,17 @@ struct SidebarView: View {
 
       footerBar
     }
+#if SPARKLE
+    .overlay(alignment: .top) {
+      // Floats over the list above the footer instead of growing the
+      // bottom safe area bar, so the scroll edge stays where it was.
+      if updates.showsSidebarAction {
+        installUpdateButton
+          .alignmentGuide(.top) { $0[.bottom] + SidebarFooterMetrics.accessoryEdgePadding }
+          .transition(.opacity)
+      }
+    }
+#endif
     .animation(.smoothSnappy, value: sidebarConnectionState)
     .animation(AudioNowPlayingPill.visibilityAnimation, value: audioPlayer.item)
 #if SPARKLE
@@ -1535,18 +1546,11 @@ struct SidebarView: View {
   }
 
   /// Ordered so the controls people keep reaching for (play/pause) sit
-  /// closest to the footer and stay put; the update action
-  /// arrives asynchronously, so it joins on top without shifting them.
+  /// closest to the footer and stay put. The update action floats over
+  /// the list instead (see `bottomBar`).
   @ViewBuilder
   private var bottomBarAccessories: some View {
     VStack(spacing: SidebarFooterMetrics.accessorySpacing) {
-#if SPARKLE
-      if updates.showsSidebarAction {
-        installUpdateButton
-          .transition(.opacity)
-      }
-#endif
-
       if showsWhatsNewPill {
         SidebarWhatsNewPill(
           onOpen: { isWhatsNewPresented = true },
@@ -1569,9 +1573,6 @@ struct SidebarView: View {
   }
 
   private var showsBottomBarAccessories: Bool {
-#if SPARKLE
-    if updates.showsSidebarAction { return true }
-#endif
     return showsWhatsNewPill || audioPlayer.item != nil
   }
 
