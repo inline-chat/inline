@@ -67,9 +67,9 @@ pub(crate) fn init() -> Option<TelemetryGuard> {
         log::warn!("CLI error reporting disabled: invalid INLINE_CLI_SENTRY_DSN.");
         return None;
     };
-    // Sentry's reqwest 0.13 no-provider feature does not auto-select ring.
+    // Sentry's reqwest 0.13 no-provider feature does not auto-select a provider.
     // Initialize it before Sentry, independently of API client startup order.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    inline_sdk::tls::ensure_crypto_provider();
     let mut options = sentry::ClientOptions::default();
     options.dsn = Some(dsn);
     options.release = Some(format!("inline-cli@{}", env!("CARGO_PKG_VERSION")).into());
@@ -140,6 +140,7 @@ pub(crate) fn provider_host_target(provider_id: &str) -> &'static str {
         "opencode" => "opencode",
         "amp" => "amp",
         "dots" => "dots",
+        "muse" => "muse",
         _ => "unknown",
     }
 }
@@ -1338,8 +1339,10 @@ mod tests {
 
     #[test]
     fn sentry_features_do_not_break_the_existing_tls_client() {
-        // Enabling a second rustls crypto provider can make this panic, even
-        // when telemetry is disabled. No network request is made here.
+        // reqwest is built without a provider of its own and panics without the
+        // installed one; a second provider would make the choice ambiguous.
+        // No network request is made here.
+        inline_sdk::tls::ensure_crypto_provider();
         assert!(reqwest::Client::builder().build().is_ok());
     }
 

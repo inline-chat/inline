@@ -18,6 +18,8 @@ public enum WidgetEvent: Sendable {
   case scriptError(key: String, message: String)
   case rejected(key: String, method: String, reason: String)
   case processTerminated(key: String)
+  /// The widget's own window closed.
+  case windowClosed(key: String)
 }
 
 @MainActor
@@ -53,6 +55,15 @@ public final class WidgetCoordinator: NSObject {
     var actionTimes: [Date] = []
   }
 
+  /// A widget open in its own window. Its document key is the widget's key plus
+  /// `-x`, so it has its own origin and never fights the row's live view.
+  private struct ExpandedEntry {
+    var webView: WidgetWebView
+    var content: WidgetContent
+    var controller: WidgetWindowController
+    var actionTimes: [Date] = []
+  }
+
   public weak var delegate: WidgetCoordinatorDelegate?
   public let configuration: Configuration
   public let schemeHandler = WidgetSchemeHandler()
@@ -61,6 +72,7 @@ public final class WidgetCoordinator: NSObject {
   private lazy var webViewConfiguration: WKWebViewConfiguration = makeWebViewConfiguration()
   private var idle: [WidgetWebView] = []
   private var live: [String: LiveEntry] = [:]
+  private var expanded: [String: ExpandedEntry] = [:]
   private var lruKeys: [String] = []
   private var heights: [String: Int] = [:]
   private let snapshots = NSCache<NSString, NSImage>()
@@ -123,6 +135,7 @@ public final class WidgetCoordinator: NSObject {
     let cold = idle.isEmpty
     let webView = idle.popLast() ?? makeWebView()
     webView.widgetKey = content.key
+    webView.forwardsScrollWheel = true
     webView.resetInteraction()
     let width = host.contentWidth
     let document = WidgetDocument.build(
@@ -181,13 +194,19 @@ public final class WidgetCoordinator: NSObject {
         let pixels = image.representations.map { $0.pixelsWide * $0.pixelsHigh }.max() ?? 0
         self.snapshots.setObject(image, forKey: self.snapshotKey(key, width: host.contentWidth) as NSString, cost: pixels * 4)
       }
-      if let host = entry.host, host.content?.key == key {
+      // The same widget can be mounted again while the snapshot is taken (a row scrolled back
+      // within the settle delay). The host's web view and the document registration then belong
+      // to that mount: only this mount's own web view goes away.
+      let remounted = self.live[key] != nil
+      if !remounted, let host = entry.host, host.content?.key == key {
         host.detach(showing: image)
       } else {
         entry.webView.removeFromSuperview()
       }
       self.recycle(entry.webView)
-      self.schemeHandler.unregister(key: key, mode: self.configuration.originMode)
+      if !remounted {
+        self.schemeHandler.unregister(key: key, mode: self.configuration.originMode)
+      }
       self.delegate?.widgetCoordinator(self, didEmit: .unmounted(key: key, snapshotted: image != nil))
       completion?()
     }
@@ -225,8 +244,8 @@ public final class WidgetCoordinator: NSObject {
     guard theme != self.theme else { return }
     self.theme = theme
     snapshots.removeAllObjects()
-    for (_, entry) in live {
-      send(to: entry.webView, message: [
+    for webView in live.values.map(\.webView) + expanded.values.map(\.webView) {
+      send(to: webView, message: [
         "jsonrpc": "2.0",
         "method": "ui/notifications/host-context-changed",
         "params": ["theme": theme.appearance.rawValue, "styles": ["variables": theme.variables]],
@@ -244,6 +263,69 @@ public final class WidgetCoordinator: NSObject {
     ]
   }
 
+  // MARK: Window
+
+  static func expandedKey(_ key: String) -> String { key + "-x" }
+
+  public func isWindowOpen(for key: String) -> Bool { expanded[Self.expandedKey(key)] != nil }
+
+  /// Opens the widget in its own resizable window at full height (or brings it
+  /// forward). The page gets `isExpanded`, scrolls itself, and shares the row's state.
+  public func openWindow(for content: WidgetContent, inlineWidth: CGFloat, inlineHeight: CGFloat, from parent: NSWindow?) {
+    let key = Self.expandedKey(content.key)
+    if let entry = expanded[key] {
+      entry.controller.window?.makeKeyAndOrderFront(nil)
+      return
+    }
+    let width = min(1024, max(640, inlineWidth + 40))
+    let webView = idle.popLast() ?? makeWebView()
+    webView.widgetKey = key
+    webView.forwardsScrollWheel = false
+    webView.resetInteraction()
+    var served = content
+    served.key = key
+    let document = WidgetDocument.build(
+      content: content,
+      theme: theme,
+      state: states[content.key],
+      context: context(width: width, expanded: true)
+    )
+    schemeHandler.register(content: served, document: document, mode: configuration.originMode)
+    // The inline page plus the window's wider padding, until the page reports its own height.
+    let controller = WidgetWindowController(
+      title: content.title,
+      webView: webView,
+      contentSize: NSSize(width: width, height: inlineHeight + 24),
+      parent: parent
+    )
+    controller.onClose = { [weak self] in self?.closeWindow(key: key) }
+    expanded[key] = ExpandedEntry(webView: webView, content: content, controller: controller)
+    controller.showWindow(nil)
+    webView.load(URLRequest(url: WidgetURL.documentURL(for: key, mode: configuration.originMode)))
+  }
+
+  public func closeAllWindows() {
+    for entry in expanded.values { entry.controller.close() }
+  }
+
+  /// Sign-out: closes windows, unmounts live views, and forgets per-viewer state,
+  /// heights and snapshots.
+  public func reset() {
+    closeAllWindows()
+    unmountAll()
+    states.removeAll()
+    heights.removeAll()
+    snapshots.removeAllObjects()
+  }
+
+  private func closeWindow(key: String) {
+    guard let entry = expanded.removeValue(forKey: key) else { return }
+    schemeHandler.unregister(key: key, mode: configuration.originMode)
+    entry.webView.forwardsScrollWheel = true
+    recycle(entry.webView)
+    delegate?.widgetCoordinator(self, didEmit: .windowClosed(key: entry.content.key))
+  }
+
   // MARK: Web view setup
 
   private func makeWebViewConfiguration() -> WKWebViewConfiguration {
@@ -251,6 +333,13 @@ public final class WidgetCoordinator: NSObject {
     config.websiteDataStore = .nonPersistent()
     config.setURLSchemeHandler(schemeHandler, forURLScheme: WidgetURL.scheme)
     config.userContentController.add(WeakScriptHandler(self), contentWorld: .page, name: WidgetRuntime.messageHandlerName)
+    // The content policy does not govern WebRTC: a peer connection's STUN request to a server the
+    // widget names would reveal the viewer's address and carry data out with no gesture. The
+    // constructors are removed before any page script runs, in every frame (a blank child frame
+    // would otherwise hand them back).
+    config.userContentController.addUserScript(WKUserScript(
+      source: WidgetRuntime.withoutPeerConnectionsScript, injectionTime: .atDocumentStart, forMainFrameOnly: false
+    ))
     config.preferences.javaScriptCanOpenWindowsAutomatically = false
     config.preferences.isElementFullscreenEnabled = false
     config.mediaTypesRequiringUserActionForPlayback = .all
@@ -276,7 +365,19 @@ public final class WidgetCoordinator: NSObject {
   // MARK: Bridge
 
   fileprivate func handle(_ message: WKScriptMessage) {
-    guard let webView = message.webView as? WidgetWebView, let key = webView.widgetKey, var entry = live[key] else { return }
+    guard let webView = message.webView as? WidgetWebView, let key = webView.widgetKey else { return }
+    // The row's live view, or the widget's own window.
+    let content: WidgetContent
+    let isExpanded: Bool
+    if let entry = live[key] {
+      content = entry.content
+      isExpanded = false
+    } else if let entry = expanded[key] {
+      content = entry.content
+      isExpanded = true
+    } else {
+      return
+    }
     guard let body = message.body as? [String: Any], let method = body["method"] as? String else { return }
     let id = body["id"]
     let params = body["params"] as? [String: Any] ?? [:]
@@ -289,55 +390,72 @@ public final class WidgetCoordinator: NSObject {
           origin.host == expected.host,
           message.frameInfo.request.url?.path == expected.path
     else {
-      return reject(webView, key: key, id: id, method: method, reason: "Untrusted frame")
+      return reject(webView, key: content.key, id: id, method: method, reason: "Untrusted frame")
     }
 
+    let height = (params["height"] as? NSNumber)?.intValue ?? 0
     switch method {
     case "ui/notifications/size-changed":
-      if let height = (params["height"] as? NSNumber)?.intValue, height > 0, let host = entry.host {
-        recordHeight(height, for: entry.content, host: host)
-      }
+      if height > 0 { pageHeightChanged(height, key: key, isExpanded: isExpanded) }
     case "inline/notifications/rendered":
-      if !entry.rendered {
+      if !isExpanded, var entry = live[key], !entry.rendered {
         entry.rendered = true
         live[key] = entry
         let ms = (CFAbsoluteTimeGetCurrent() - entry.startedAt) * 1000
         entry.host?.showLive()
         delegate?.widgetCoordinator(self, didEmit: .rendered(key: key, milliseconds: ms, cold: entry.cold))
       }
-      if let height = (params["height"] as? NSNumber)?.intValue, height > 0, let host = entry.host {
-        recordHeight(height, for: entry.content, host: host)
-      }
+      if height > 0 { pageHeightChanged(height, key: key, isExpanded: isExpanded) }
     case "inline/notifications/error":
-      delegate?.widgetCoordinator(self, didEmit: .scriptError(key: key, message: params["message"] as? String ?? ""))
+      delegate?.widgetCoordinator(self, didEmit: .scriptError(key: content.key, message: params["message"] as? String ?? ""))
     case "inline/state":
+      // One state per widget, shared by its row and its window.
       let value = params["state"] ?? NSNull()
       if let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]), data.count <= 16 * 1024 {
-        states[key] = String(decoding: data, as: UTF8.self)
+        states[content.key] = String(decoding: data, as: UTF8.self)
       } else {
-        delegate?.widgetCoordinator(self, didEmit: .rejected(key: key, method: method, reason: "State over 16 KiB"))
+        delegate?.widgetCoordinator(self, didEmit: .rejected(key: content.key, method: method, reason: "State over 16 KiB"))
       }
     case "inline/copy", "ui/message", "inline/action", "ui/open-link", "inline/open-image":
       guard let request = Self.request(method: method, params: params) else {
-        return reject(webView, key: key, id: id, method: method, reason: "Invalid parameters")
+        return reject(webView, key: content.key, id: id, method: method, reason: "Invalid parameters")
       }
       guard let touched = webView.lastUserInteraction, Date().timeIntervalSince(touched) <= configuration.gestureWindow else {
-        return reject(webView, key: key, id: id, method: method, reason: "Needs a user gesture")
+        return reject(webView, key: content.key, id: id, method: method, reason: "Needs a user gesture")
       }
-      let now = Date()
-      entry.actionTimes = entry.actionTimes.filter { now.timeIntervalSince($0) < 60 }
-      guard entry.actionTimes.count < configuration.actionsPerMinute else {
-        return reject(webView, key: key, id: id, method: method, reason: "Too many requests")
+      guard allowAction(key: key, isExpanded: isExpanded) else {
+        return reject(webView, key: content.key, id: id, method: method, reason: "Too many requests")
       }
-      entry.actionTimes.append(now)
-      live[key] = entry
-      if let reason = delegate?.widgetCoordinator(self, perform: request, for: key) {
-        return reject(webView, key: key, id: id, method: method, reason: reason)
+      if let reason = delegate?.widgetCoordinator(self, perform: request, for: content.key) {
+        return reject(webView, key: content.key, id: id, method: method, reason: reason)
       }
       if let id { send(to: webView, message: ["jsonrpc": "2.0", "id": id, "result": [String: Any]()]) }
     default:
-      reject(webView, key: key, id: id, method: method, reason: "Unknown method")
+      reject(webView, key: content.key, id: id, method: method, reason: "Unknown method")
     }
+  }
+
+  /// The per-minute action budget, per row view or window.
+  private func allowAction(key: String, isExpanded: Bool) -> Bool {
+    let now = Date()
+    var times = (isExpanded ? expanded[key]?.actionTimes : live[key]?.actionTimes) ?? []
+    times = times.filter { now.timeIntervalSince($0) < 60 }
+    guard times.count < configuration.actionsPerMinute else { return false }
+    times.append(now)
+    if isExpanded { expanded[key]?.actionTimes = times } else { live[key]?.actionTimes = times }
+    return true
+  }
+
+  /// The page's height changed. In a row the web view takes it at once, so the page never has
+  /// a short viewport to scroll in; the row itself follows through the list's relayout.
+  private func pageHeightChanged(_ height: Int, key: String, isExpanded: Bool) {
+    if isExpanded {
+      expanded[key]?.controller.pageHeightChanged(CGFloat(height))
+      return
+    }
+    guard let entry = live[key], let host = entry.host, host.content?.key == key else { return }
+    host.contentHeight = CGFloat(min(WidgetDocument.maxHeight, height))
+    recordHeight(height, for: entry.content, host: host)
   }
 
   static func request(method: String, params: [String: Any]) -> WidgetRequest? {
@@ -354,7 +472,7 @@ public final class WidgetCoordinator: NSObject {
       guard let data = try? JSONSerialization.data(withJSONObject: ["name": name, "payload": payload]), data.count <= 4 * 1024 else { return nil }
       return .action(name: name, payloadJSON: String(decoding: data, as: UTF8.self))
     case "ui/open-link":
-      guard let string = params["url"] as? String, let url = URL(string: string), url.scheme == "https" || url.scheme == "http" else { return nil }
+      guard let string = params["url"] as? String, let url = URL(string: string), url.scheme == "https" else { return nil }
       return .openLink(url)
     case "inline/open-image":
       guard let src = params["src"] as? String, src.count <= 2_000_000 else { return nil }
@@ -413,6 +531,11 @@ extension WidgetCoordinator: WKNavigationDelegate, WKUIDelegate {
 
   public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     guard let key = (webView as? WidgetWebView)?.widgetKey else { return }
+    if let entry = expanded[key] {
+      delegate?.widgetCoordinator(self, didEmit: .processTerminated(key: entry.content.key))
+      entry.controller.close()
+      return
+    }
     delegate?.widgetCoordinator(self, didEmit: .processTerminated(key: key))
     unmount(key: key, snapshot: false)
   }

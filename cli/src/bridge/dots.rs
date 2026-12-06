@@ -57,6 +57,8 @@ pub(crate) struct ProfileSync {
     pub(crate) bot_user_id: i64,
     pub(crate) state_dir: std::path::PathBuf,
     pub(crate) bundled_avatar_id: Option<String>,
+    /// Make the bot private once (Dots made before access lists were open).
+    pub(crate) make_private_once: bool,
 }
 
 /// Marker holding the bot name the bridge last set (absent when the owner
@@ -99,7 +101,8 @@ impl ProfileSync {
         // made before Inline enforced access lists stayed open to everyone, so
         // others saw a composer for a Dot that refused them. Make this one
         // private once; the owner can open it again in the bot's chat info.
-        if self.marker(PRIVATE_ACCESS_FILE).is_none()
+        if self.make_private_once
+            && self.marker(PRIVATE_ACCESS_FILE).is_none()
             && owner
                 .call(proto::UpdateAgentSettingsInput {
                     bot_user_id: self.bot_user_id,
@@ -353,6 +356,7 @@ impl BotDm {
                     external_id: Some(external_id),
                     random_id: Some(random_id),
                     reply_to_message_id,
+                    details: Default::default(),
                 };
                 client
                     .send_media(request, file.bytes.clone())

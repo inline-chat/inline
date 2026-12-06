@@ -369,7 +369,9 @@ public class ComposeActions: ObservableObject {
       return
     }
 
-    lastTypingSent[peerId] = nil
+    // Nothing announced since the last stop (each send stops typing, so a burst of sends would otherwise make one
+    // request each): nothing to take back.
+    guard lastTypingSent.removeValue(forKey: peerId) != nil else { return }
 
     // Send stop typing action immediately
     do {

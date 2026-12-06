@@ -99,6 +99,7 @@
 		F17C11012F9A000100000001 /* InlineCLIInstaller in Frameworks */ = {isa = PBXBuildFile; productRef = F17C11002F9A000100000000 /* InlineCLIInstaller */; };
 		F00200022FA2000100000001 /* InlineGrid in Frameworks */ = {isa = PBXBuildFile; productRef = F00200012FA2000100000001 /* InlineGrid */; };
 		F00200042FA2000100000001 /* InlineGrid in Frameworks */ = {isa = PBXBuildFile; productRef = F00200032FA2000100000001 /* InlineGrid */; };
+		D07E00022FB5000100000001 /* InlineDotVoice in Frameworks */ = {isa = PBXBuildFile; productRef = D07E00012FB5000100000001 /* InlineDotVoice */; };
 		F00200062FA2000100000001 /* InlineRTC in Frameworks */ = {isa = PBXBuildFile; productRef = F00200052FA2000100000001 /* InlineRTC */; };
 /* End PBXBuildFile section */
 
@@ -400,6 +401,7 @@
 			files = (
 				F1A0B1C52F10432100A1B2C3 /* InlineMessageLayout in Frameworks */,
 				F00200042FA2000100000001 /* InlineGrid in Frameworks */,
+				D07E00022FB5000100000001 /* InlineDotVoice in Frameworks */,
 				A83010022F52000100000001 /* InlineAppIntents in Frameworks */,
 				A9E100042F50000100000001 /* MemojiKit in Frameworks */,
 				A9E100052F50000100000001 /* MemojiPickerUI in Frameworks */,
@@ -688,6 +690,7 @@
 			name = InlineMac;
 			packageProductDependencies = (
 				F00200032FA2000100000001 /* InlineGrid */,
+				D07E00012FB5000100000001 /* InlineDotVoice */,
 				A83010002F52000100000001 /* InlineAppIntents */,
 				A9E100022F50000100000001 /* MemojiKit */,
 				A9E100032F50000100000001 /* MemojiPickerUI */,
@@ -2875,6 +2878,7 @@
 		};
 		F00200012FA2000100000001 /* InlineGrid */ = {isa = XCSwiftPackageProductDependency; productName = InlineGrid; };
 		F00200032FA2000100000001 /* InlineGrid */ = {isa = XCSwiftPackageProductDependency; productName = InlineGrid; };
+		D07E00012FB5000100000001 /* InlineDotVoice */ = {isa = XCSwiftPackageProductDependency; productName = InlineDotVoice; };
 		F00200052FA2000100000001 /* InlineRTC */ = {isa = XCSwiftPackageProductDependency; productName = InlineRTC; };
 /* End XCSwiftPackageProductDependency section */
 	};

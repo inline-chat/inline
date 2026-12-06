@@ -1,0 +1,30 @@
+//! Stand-in for the Muse bridge in builds without the `muse` feature: the
+//! provider is still recognized, but setting it up or running it explains
+//! that this build doesn't include it.
+
+use std::path::{Path, PathBuf};
+
+pub(crate) const MUSE_PROVIDER_ID: &str = "muse";
+pub(crate) const MUSE_DISPLAY_NAME: &str = "Muse";
+pub(crate) const UNAVAILABLE: &str =
+    "this build of inline doesn't include the Muse bridge (build with `--features muse`)";
+
+// Filled by `inline setup muse`; only Muse builds read it.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MuseLocalSettings {
+    pub(crate) socks5: Option<String>,
+    pub(crate) chrome: Option<PathBuf>,
+}
+
+pub(crate) fn runtime_executable() -> Result<PathBuf, String> {
+    Err(UNAVAILABLE.to_owned())
+}
+
+pub(crate) async fn prepare(
+    _settings: &MuseLocalSettings,
+    _import_cookies: Option<&Path>,
+    _allow_window: bool,
+) -> Result<String, String> {
+    Err(UNAVAILABLE.to_owned())
+}

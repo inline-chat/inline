@@ -19,6 +19,13 @@ enum WidgetSnapshotSource {
   static var snapshot: WidgetChatsSnapshot? {
     if case let .snapshot(snapshot) = read() { snapshot } else { nil }
   }
+
+  /// Tells the app which chats and people placed widgets show, so its next snapshot keeps them
+  /// even after they fall out of the recent ones.
+  static func recordPicks(chatKeys: [String] = [], userIDs: [Int64] = []) {
+    guard !chatKeys.isEmpty || !userIDs.isEmpty else { return }
+    _ = try? SharedSnapshotStore.appGroup()?.recordWidgetPicks(chatKeys: chatKeys, userIDs: userIDs)
+  }
 }
 
 // MARK: - Inbox filter
@@ -109,13 +116,14 @@ struct WidgetChatEntity: AppEntity {
   static let typeDisplayRepresentation: TypeDisplayRepresentation = "Chat"
   static let defaultQuery = WidgetChatQuery()
 
-  let id: Int
+  /// `WidgetChat.key`: the same for a chat whether the app or a notification wrote it.
+  let id: String
   let title: String
   let subtitle: String?
   let isPerson: Bool
 
   init(_ chat: WidgetChat) {
-    id = Int(chat.id)
+    id = chat.key
     title = chat.title
     subtitle = chat.context
     isPerson = chat.kind == .user
@@ -131,9 +139,9 @@ struct WidgetChatEntity: AppEntity {
 }
 
 struct WidgetChatQuery: EntityStringQuery {
-  func entities(for identifiers: [Int]) async throws -> [WidgetChatEntity] {
-    let chats = WidgetSnapshotSource.snapshot?.chats ?? []
-    return identifiers.compactMap { id in chats.first { Int($0.id) == id }.map(WidgetChatEntity.init) }
+  func entities(for identifiers: [String]) async throws -> [WidgetChatEntity] {
+    guard let snapshot = WidgetSnapshotSource.snapshot else { return [] }
+    return identifiers.compactMap { snapshot.chat(key: $0).map(WidgetChatEntity.init) }
   }
 
   func entities(matching string: String) async throws -> [WidgetChatEntity] {

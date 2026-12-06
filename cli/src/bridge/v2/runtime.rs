@@ -425,6 +425,8 @@ pub(crate) struct Runtime {
     bound_configs: HashMap<i64, (Option<String>, Option<String>)>,
     /// Bound chat → the project its composer chain last set.
     bound_projects: HashMap<i64, String>,
+    /// Threads already offered their parent's settings.
+    parents_checked: HashSet<i64>,
     /// Chat → whether Inline knows a session for its work, for threads with
     /// no work running here yet. A session keeps its folder.
     known_sessions: HashMap<i64, bool>,
@@ -486,9 +488,24 @@ pub(crate) struct Runtime {
     /// Agent messages addressed to this agent that took a loop hop, acted on or
     /// not: a refused mention streamed in many edits takes one.
     counted_agent_messages: RecentMessages,
+    /// Input ID → a voice message waiting for its transcript, as saved in
+    /// the ledger (`voice.rs`).
+    voice_holds: HashMap<String, super::ledger::VoiceHoldRecord>,
+    /// When "working" is next repeated for held voice messages.
+    voice_working_due: Option<tokio::time::Instant>,
     /// Tests: sent messages as Inline holds them, read instead of asking.
     #[cfg(test)]
     cards: HashMap<(i64, i64), super::doc::Doc>,
+    /// Tests: messages as Inline holds them, read instead of asking.
+    #[cfg(test)]
+    voice_lookups: HashMap<(i64, i64), proto::Message>,
+    /// Tests: the "working" states sent for held voice messages.
+    #[cfg(test)]
+    voice_working_sent: Vec<(i64, bool)>,
+    /// Tests: the bridge stops after a hold's input is saved for the work,
+    /// before the work has it.
+    #[cfg(test)]
+    voice_stops_before_handoff: bool,
 }
 
 /// Recent (chat, message) IDs, bounded so a long-lived bridge doesn't grow.
@@ -603,6 +620,7 @@ impl Runtime {
             thread_settings,
             bound_configs,
             bound_projects: HashMap::new(),
+            parents_checked: HashSet::new(),
             known_sessions: HashMap::new(),
             pickers: HashMap::new(),
             last_catch_up: None,
@@ -634,8 +652,16 @@ impl Runtime {
             agent_profiles: None,
             acted_agent_messages: RecentMessages::default(),
             counted_agent_messages: RecentMessages::default(),
+            voice_holds: HashMap::new(),
+            voice_working_due: None,
             #[cfg(test)]
             cards: HashMap::new(),
+            #[cfg(test)]
+            voice_lookups: HashMap::new(),
+            #[cfg(test)]
+            voice_working_sent: Vec::new(),
+            #[cfg(test)]
+            voice_stops_before_handoff: false,
         })
     }
 
@@ -734,6 +760,7 @@ impl Runtime {
                 self.publish_pending = false;
                 self.beat(false);
             }
+            let voice_wake = self.voice_wake();
             tokio::select! {
                 biased;
                 _ = &mut shutdown => break Ok(()),
@@ -752,6 +779,16 @@ impl Runtime {
                     let started = Instant::now();
                     self.lead_request(request).await;
                     note_slow("lead", started);
+                }
+                () = async {
+                    match voice_wake {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let started = Instant::now();
+                    self.voice_tick(voice::now_ms()).await;
+                    note_slow("voice", started);
                 }
                 _ = connection.tick() => {
                     let started = Instant::now();
@@ -853,10 +890,16 @@ impl Runtime {
                 return;
             }
         };
+        // Voice messages waiting for their transcript were never lost: they
+        // resume below.
+        let held = self.saved_voice_holds();
         // Written but unconfirmed: the thread's session settles them when it
         // opens, by what it shows it already consumed.
         let mut uncertain: HashMap<i64, Vec<(InputId, i64, i64)>> = HashMap::new();
         for record in unresolved {
+            if held.contains(&record.input_id) {
+                continue;
+            }
             if matches!(record.state, InputState::Unknown | InputState::Sent)
                 && let Ok(input) = InputId::new(record.input_id.clone())
             {
@@ -942,6 +985,7 @@ impl Runtime {
         for lead in leads {
             self.deliver_lead_events(lead).await;
         }
+        self.resume_voice_holds().await;
         let _ = self.agent.ledger.prune(LEDGER_RETENTION_SECS);
     }
 
@@ -1230,6 +1274,17 @@ impl Runtime {
                     Ok(proto::AgentSessionControl::Resume) => Some(Control::Resume),
                     _ => None,
                 };
+                // Only someone who may stop the work stops its voice holds;
+                // the work checks its own controls.
+                if let (Some(chat), Some(Control::Stop)) = (chat, control)
+                    && self
+                        .access
+                        .grants(actor_user_id.get())
+                        .await
+                        .permits(Operation::Stop)
+                {
+                    self.cancel_voice_holds(chat);
+                }
                 let toast = match (chat, control) {
                     (Some(chat), Some(control)) => {
                         self.ask(chat, |reply| Command::Control {
@@ -1649,6 +1704,87 @@ impl Runtime {
         Some("Allowed more for today.".to_owned())
     }
 
+    /// A subthread's settings taken from its parent's: model, reasoning,
+    /// permissions and folder. A parent in No project gives it a No project
+    /// folder of its own, unless `same_folder` (a fork resumes its session
+    /// where that ran). None when the parent has none.
+    fn parent_settings(
+        &self,
+        parent: i64,
+        chat_id: i64,
+        same_folder: bool,
+    ) -> Result<Option<SettingsChange>, String> {
+        let Some(mut settings) = self.thread_settings.get(&parent).cloned() else {
+            return Ok(None);
+        };
+        if !same_folder
+            && settings
+                .folder
+                .as_deref()
+                .is_some_and(workspaces::is_managed)
+        {
+            settings.folder = Some(workspaces::allocate(&self.config.agent_name, chat_id)?);
+        }
+        Ok(Some(settings))
+    }
+
+    /// A reply thread or subthread nobody has set up starts from its
+    /// parent's settings, as v1's reply threads did, so a person's choices
+    /// carry on into it. Checked once per thread.
+    async fn adopt_parent_settings(&mut self, chat_id: i64) {
+        if !self.parents_checked.insert(chat_id) {
+            return;
+        }
+        // Learns a bound thread's composer preset, which it keeps.
+        self.is_own_thread(chat_id).await;
+        if !self.may_adopt(chat_id) {
+            return;
+        }
+        let Some(parent) = self
+            .agent
+            .bot
+            .chat_state(InlineId::new(chat_id))
+            .await
+            .ok()
+            .and_then(|state| state.dialog)
+            .and_then(|dialog| dialog.parent_chat_id)
+            .map(|parent| parent.get())
+        else {
+            return;
+        };
+        self.adopt_from(chat_id, parent).await;
+    }
+
+    /// Only a thread without settings of its own, a composer preset or a
+    /// v1 session takes its parent's.
+    fn may_adopt(&self, chat_id: i64) -> bool {
+        !self.thread_settings.contains_key(&chat_id)
+            && !self.bound_configs.contains_key(&chat_id)
+            && self.v1_session(chat_id).is_none()
+    }
+
+    /// Gives `chat_id` its parent's settings, unless it may not adopt, the
+    /// parent has none, or a session may already work there.
+    pub(super) async fn adopt_from(&mut self, chat_id: i64, parent: i64) {
+        if !self.may_adopt(chat_id)
+            || !self.thread_settings.contains_key(&parent)
+            || self.session_known(chat_id).await != Ok(false)
+        {
+            return;
+        }
+        match self.parent_settings(parent, chat_id, false) {
+            Ok(Some(settings)) => {
+                log::info!(target: "inline::bridge::v2", "chat={chat_id} starts from parent chat={parent}'s settings");
+                self.thread_settings.insert(chat_id, settings);
+                self.save_thread(chat_id);
+            }
+            Ok(None) => {}
+            Err(reason) => {
+                log::warn!(target: "inline::bridge::v2", "chat={chat_id} keeps the defaults: {reason}");
+            }
+        }
+    }
+
     /// Saves a thread's settings so they survive a restart.
     fn save_thread(&self, chat_id: i64) {
         let settings = self
@@ -2023,16 +2159,16 @@ impl Runtime {
         skills.into_iter().find(|skill| skill.answers_to(name))
     }
 
-    /// Applies the thread's or mentioned Skilled Agent to a message. False
-    /// when the message must not run.
-    async fn apply_agent_profile(
+    /// The thread's or mentioned Skilled Agent this message runs as (`Ok(None)`: this bot's
+    /// default), applied with [`Self::as_skilled_agent`]. `Err` when it
+    /// cannot run; the sender was told.
+    async fn agent_profile(
         &self,
         message: &MessageRecord,
         chat_id: i64,
-        input: &mut Input,
-    ) -> bool {
+    ) -> Result<Option<i64>, ()> {
         let Some((resolver, store)) = &self.agent_profiles else {
-            return true;
+            return Ok(None);
         };
         let bot_user_id = self.config.bot_user_id;
         let thread_agent = store
@@ -2046,14 +2182,10 @@ impl Runtime {
             .map(InlineId::get);
         let Some(agent_id) = thread_agent.or_else(|| mentioned_agent_id(message, bot_user_id))
         else {
-            return true;
+            return Ok(None);
         };
         match resolver.resolve(agent_id).await {
-            Some(agent) if agent.bot_user_id == bot_user_id => {
-                input.content.text =
-                    skills::specialized_task(self.config.vocabulary, &agent, &input.content.text);
-                true
-            }
+            Some(agent) if agent.bot_user_id == bot_user_id => Ok(Some(agent_id)),
             Some(_) => {
                 self.reply(
                     chat_id,
@@ -2061,7 +2193,7 @@ impl Runtime {
                     "The selected Skilled Agent does not belong to this provider.",
                 )
                 .await;
-                false
+                Err(())
             }
             None => {
                 self.reply(
@@ -2070,7 +2202,7 @@ impl Runtime {
                     "The selected Skilled Agent is unavailable, so I’m continuing with this bot’s default behavior.",
                 )
                 .await;
-                true
+                Ok(None)
             }
         }
     }
@@ -2347,6 +2479,7 @@ impl Runtime {
                 None,
             );
         }
+        self.adopt_parent_settings(chat_id).await;
         let catalog = self.catalog_for_chat(chat_id).await;
         let current = self.settings_document(chat_id, &catalog).await;
         let Some((item_id, value, revision)) = invoked else {
@@ -2935,6 +3068,11 @@ impl Runtime {
         {
             return Ok(None);
         }
+        // A held voice message's transcript edit releases it; it was decided
+        // on when it arrived.
+        if widget_call.is_none() && self.voice_update(message).await {
+            return Ok(None);
+        }
         // A sender the local store has not met yet: ask Inline whether it is
         // an agent, so the loop cap sees agents it never saw before.
         let resolved;
@@ -3363,6 +3501,12 @@ impl Runtime {
                 } else {
                     0
                 };
+            // Voice messages waiting for their transcript stop waiting.
+            let stopped_voice = if matches!(control, Control::Stop) {
+                self.cancel_voice_holds(chat_id)
+            } else {
+                0
+            };
             let toast = if self.works.contains_key(&chat_id) {
                 self.ask(chat_id, |reply| Command::Control {
                     control,
@@ -3372,6 +3516,20 @@ impl Runtime {
                 .await
             } else {
                 Some("Nothing is running in this thread.".to_owned())
+            };
+            let toast = match toast {
+                Some(toast) if stopped_voice > 0 && toast.starts_with("Nothing is running") => {
+                    Some(format!(
+                        "Stopped waiting for {} voice message{}.",
+                        if stopped_voice == 1 {
+                            "the".to_owned()
+                        } else {
+                            stopped_voice.to_string()
+                        },
+                        plural(stopped_voice)
+                    ))
+                }
+                toast => toast,
             };
             let toast = match (stopped_tasks, toast) {
                 (0, toast) => toast,
@@ -3449,24 +3607,8 @@ impl Runtime {
             // A command this agent does not handle.
             return Ok(());
         };
-        // Media reaches the harness as local files, like v1.
-        if let Some(content) = crate::bridge::runtime::normalize_inbound_content(
-            &message.content,
-            &message.metadata.entities,
-            self.config.bot_user_id,
-        ) {
-            if !content.attachments.is_empty() {
-                input.content.attachments =
-                    crate::bridge::runtime::materialize_inbound_attachments(
-                        &content.attachments,
-                        &self.config.attachments_dir,
-                    )
-                    .await;
-            }
-            if input.content.text.trim().is_empty() {
-                input.content.text = content.text;
-            }
-        }
+        // Recorded before any download: an edit or a replay of a message
+        // already taken never fetches its media again.
         match self
             .agent
             .ledger
@@ -3475,11 +3617,33 @@ impl Runtime {
             Begin::Seen(_) => return Ok(()),
             Begin::New { .. } => {}
         }
-        if group.command().is_none()
-            && !self.apply_agent_profile(message, chat_id, &mut input).await
-        {
-            self.agent.ledger.set(&id, InputState::Consumed)?;
-            return Ok(());
+        let agent_id = if group.command().is_none() {
+            match self.agent_profile(message, chat_id).await {
+                Ok(agent_id) => agent_id,
+                Err(()) => {
+                    self.agent.ledger.set(&id, InputState::Consumed)?;
+                    return Ok(());
+                }
+            }
+        } else {
+            None
+        };
+        let voice = voice::VoiceText::of(message);
+        // Media reaches the harness as local files, like v1. A voice
+        // message's transcript stands in for its audio.
+        let mut attachments = Vec::new();
+        if let Some(content) = crate::bridge::runtime::normalize_inbound_content(
+            &message.content,
+            &message.metadata.entities,
+            self.config.bot_user_id,
+        ) {
+            attachments = content.attachments;
+            if let voice::VoiceText::Transcript { duration_ms } = voice {
+                input.content.text = voice::transcript_text(duration_ms, &content.text);
+                attachments.clear();
+            } else if input.content.text.trim().is_empty() {
+                input.content.text = content.text;
+            }
         }
         if let Err(error) = self.ensure_work(chat_id, participation.as_ref()).await {
             if error.downcast_ref::<WorkUnavailable>().is_some() {
@@ -3495,18 +3659,74 @@ impl Runtime {
             sender: UserId(group.author.user_id),
             required,
         };
-        let work = self.works.get(&chat_id).expect("work");
+        // An agent's answer to this agent's request is not quoted: quoting
+        // would wake it again.
+        let answer_reply = matches!(group.conversation, Conversation::Group)
+            && !(required == Operation::HandBack && group.author.kind.is_agent());
+        let reply_to = group.reply_to.as_ref().map(|reply| reply.message_id);
+        if let voice::VoiceText::Awaiting { duration_ms } = voice {
+            // Held without text or download; the transcript, or the audio
+            // at the deadline, fills it in.
+            let mut held = input.clone();
+            held.content.text.clear();
+            held.content.attachments = attachments.clone();
+            let held = voice::Held {
+                input: held,
+                sender: group.author.user_id,
+                required,
+                answer_reply,
+                reply_to,
+                agent_id,
+            };
+            if self
+                .hold_voice(chat_id, group.message_id, duration_ms, &held)
+                .await
+            {
+                return Ok(());
+            }
+        }
+        if !attachments.is_empty() {
+            input.content.attachments = crate::bridge::runtime::materialize_inbound_attachments(
+                &attachments,
+                &self.config.attachments_dir,
+            )
+            .await;
+        }
+        input.content.text = self.as_skilled_agent(agent_id, input.content.text).await;
+        self.send_input(
+            chat_id,
+            input,
+            pending,
+            group.message_id,
+            answer_reply,
+            reply_to,
+        )
+        .await
+    }
+
+    /// Hands recorded input to the thread's work.
+    async fn send_input(
+        &mut self,
+        chat_id: i64,
+        input: Input,
+        pending: PendingInput,
+        message_id: i64,
+        answer_reply: bool,
+        reply_to: Option<i64>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let id = input.id.as_str().to_owned();
+        let Some(work) = self.works.get(&chat_id) else {
+            self.agent.ledger.set(&id, InputState::Failed)?;
+            return Err("the work stopped; send the message again".into());
+        };
         if work
             .tx
             .send(Command::Input {
                 input: Box::new(input),
                 pending,
-                message_id: group.message_id,
-                // An agent's answer to this agent's request is not quoted:
-                // quoting would wake it again.
-                answer_reply: matches!(group.conversation, Conversation::Group)
-                    && !(required == Operation::HandBack && group.author.kind.is_agent()),
-                reply_to: group.reply_to.as_ref().map(|reply| reply.message_id),
+                message_id,
+                answer_reply,
+                reply_to,
             })
             .await
             .is_err()
@@ -3798,6 +4018,7 @@ impl Runtime {
         // first: its session's registration must name it.
         self.is_own_thread(chat_id).await;
         let result = self.lookup_work(chat_id).await?;
+        self.adopt_parent_settings(chat_id).await;
         self.pin_permissions(chat_id).await;
         let mut settings = self
             .thread_settings
@@ -4394,28 +4615,13 @@ impl Runtime {
             .await?;
         let chat_id = created.chat_id.get();
         self.own_threads.insert(chat_id, true);
-        // The new thread works where its parent does; a parent in No project
-        // gives it a No project folder of its own.
-        if let Some(folder) = self
-            .thread_settings
-            .get(&group.chat_id)
-            .and_then(|settings| settings.folder.clone())
-        {
-            // A fork works where its session did, so it resumes there.
-            let folder = if workspaces::is_managed(&folder) && !fork {
-                workspaces::allocate(&self.config.agent_name, chat_id)?
-            } else {
-                folder
-            };
-            self.thread_settings.entry(chat_id).or_default().folder = Some(folder);
+        // The new thread keeps its parent's model, reasoning, permissions
+        // and folder. A fork works where its session did, so it resumes there.
+        if let Some(settings) = self.parent_settings(group.chat_id, chat_id, fork)? {
+            self.thread_settings.insert(chat_id, settings);
             self.save_thread(chat_id);
         }
         if fork {
-            // The fork keeps this thread's model, reasoning and permissions.
-            if let Some(settings) = self.thread_settings.get(&group.chat_id).cloned() {
-                self.thread_settings.insert(chat_id, settings);
-                self.save_thread(chat_id);
-            }
             let text = format!(
                 "Forked from [this conversation](inline://chat?id={}). Continue here; the original goes on there.",
                 group.chat_id
@@ -6159,6 +6365,9 @@ mod tests {
         assert_eq!(joined.instructions, "keep");
     }
 }
+
+#[path = "voice.rs"]
+mod voice;
 
 #[cfg(test)]
 #[path = "faults.rs"]

@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import InlineProtocol
+import Synchronization
 import Testing
 
 @testable import InlineKit
@@ -17,28 +18,105 @@ struct ChatActivityNavigatorTests {
     func record(_ request: ChatActivityNavigator.Request) { requests.append(request) }
   }
 
+  /// A dwell clock the test moves by hand: sleeps end only when `advance(to:)` passes them.
+  private final class ManualClock: Sendable {
+    private struct Sleeper {
+      let id: UUID
+      let deadline: Duration
+      let continuation: CheckedContinuation<Void, any Error>
+    }
+
+    private struct State {
+      var now: Duration = .zero
+      var sleepers: [Sleeper] = []
+    }
+
+    private let state = Mutex(State())
+
+    var dwellClock: ChatActivityNavigator.DwellClock {
+      .init(now: { self.state.withLock { $0.now } }, sleep: { try await self.sleep(for: $0) })
+    }
+
+    private func sleep(for duration: Duration) async throws {
+      let id = UUID()
+      try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+          let resumeNow: Bool = state.withLock { state in
+            if Task.isCancelled || duration <= .zero { return true }
+            state.sleepers.append(.init(id: id, deadline: state.now + duration, continuation: continuation))
+            return false
+          }
+          if resumeNow {
+            if Task.isCancelled { continuation.resume(throwing: CancellationError()) } else { continuation.resume() }
+          }
+        }
+      } onCancel: {
+        let sleeper = state.withLock { state -> Sleeper? in
+          guard let index = state.sleepers.firstIndex(where: { $0.id == id }) else { return nil }
+          return state.sleepers.remove(at: index)
+        }
+        sleeper?.continuation.resume(throwing: CancellationError())
+      }
+    }
+
+    func advance(to time: Duration) {
+      let due = state.withLock { state -> [Sleeper] in
+        state.now = time
+        let due = state.sleepers.filter { $0.deadline <= time }
+        state.sleepers.removeAll { $0.deadline <= time }
+        return due
+      }
+      for sleeper in due { sleeper.continuation.resume() }
+    }
+
+    var deadlines: [Duration] { state.withLock { $0.sleepers.map(\.deadline) } }
+  }
+
+  /// Lets the navigator's dwell task run until `done` holds (real time bounds only a hang).
+  private func waitUntil(_ done: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !done() {
+      guard ContinuousClock.now < deadline else { throw DwellDidNotSettle() }
+      try await Task.sleep(for: .milliseconds(1))
+    }
+  }
+
+  private struct DwellDidNotSettle: Error {}
+
   private func makeNavigator(
     items: [ChatActivityItem],
-    counts: (mentions: Int32, reactions: Int32)
+    counts: (mentions: Int32, reactions: Int32),
+    clock: ManualClock? = nil,
+    database: AppDatabase = .empty()
   ) throws -> (ChatActivityNavigator, Recorder) {
-    let database = AppDatabase.empty()
-    let peer = InlineProtocol.Peer.with { $0.chat = .with { $0.chatID = chatId } }
     try database.dbWriter.write { db in
       try Chat(id: chatId, date: .init(timeIntervalSince1970: 1), type: .thread, title: "Lab", spaceId: nil).insert(db)
-      try InlineProtocol.Dialog.with {
-        $0.peer = peer
-        $0.chatID = chatId
-        $0.unreadMentionsCount = counts.mentions
-        $0.unreadReactionsCount = counts.reactions
-      }.saveFull(db)
+      try Self.saveDialog(db, chatId: chatId, counts: counts)
       for item in items { try item.insert(db) }
     }
     let recorder = Recorder()
-    let navigator = ChatActivityNavigator(peerId: .thread(id: chatId), chatId: chatId, database: database) { request, _, _ in
-      await recorder.record(request)
+    let send: ChatActivityNavigator.Sender = { request, _, _ in await recorder.record(request) }
+    let navigator = if let clock {
+      ChatActivityNavigator(
+        peerId: .thread(id: chatId), chatId: chatId, database: database, clock: clock.dwellClock, send: send
+      )
+    } else {
+      ChatActivityNavigator(peerId: .thread(id: chatId), chatId: chatId, database: database, send: send)
     }
     navigator.start()
     return (navigator, recorder)
+  }
+
+  private nonisolated static func saveDialog(
+    _ db: Database, chatId: Int64, counts: (mentions: Int32, reactions: Int32)
+  ) throws {
+    let peer = InlineProtocol.Peer.with { $0.chat = .with { $0.chatID = chatId } }
+    try InlineProtocol.Dialog.with {
+      $0.peer = peer
+      $0.chatID = chatId
+      $0.unreadMentionsCount = counts.mentions
+      $0.unreadReactionsCount = counts.reactions
+    }.saveFull(db)
   }
 
   private func item(_ id: Int64, _ kind: ChatActivityItem.Kind) -> ChatActivityItem {
@@ -84,31 +162,80 @@ struct ChatActivityNavigatorTests {
     #expect(await recorder.requests == [.read(messageIds: [5, 10])])
   }
 
-  // Quarantined on CI (timing flake): a loaded runner can stretch the 60 ms sleeps
-  // past the real-clock dwell, so the item is read and `requests.isEmpty` fails.
-  // Failed in Apple Validation runs 42809432968, 43009547149, 43108731094
-  // (attempt 1), 43615732207 and 43710715764. Runs locally and with
-  // INLINE_RUN_QUARANTINED_TESTS=1; make the dwell clock injectable to restore it.
-  @Test(
-    "Scrolling past an item faster than the dwell does not read it",
-    .disabled(
-      if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" && ProcessInfo.processInfo.environment["INLINE_RUN_QUARANTINED_TESTS"] == nil,
-      "Quarantined on CI: timing-flaky dwell window (see comment)"
-    )
-  )
+  @Test("Scrolling past an item faster than the dwell does not read it")
   func quickScrollDoesNotRead() async throws {
-    let (navigator, recorder) = try makeNavigator(items: [item(10, .mention)], counts: (1, 0))
+    let clock = ManualClock()
+    let (navigator, recorder) = try makeNavigator(items: [item(10, .mention)], counts: (1, 0), clock: clock)
     navigator.noteVisible(messageIds: [10])
-    try await Task.sleep(for: .milliseconds(60))
+    try await waitUntil { clock.deadlines == [.milliseconds(200)] }
+    clock.advance(to: .milliseconds(60))
     navigator.noteVisible(messageIds: [40, 41])
-    try await settle()
-    #expect(await recorder.requests.isEmpty)
+    clock.advance(to: .milliseconds(350))
+    try await waitUntil { !navigator.hasPendingDwell }
+    #expect(clock.deadlines.isEmpty)
 
     navigator.noteVisible(messageIds: [10])
-    try await Task.sleep(for: .milliseconds(60))
+    try await waitUntil { clock.deadlines == [.milliseconds(550)] }
+    clock.advance(to: .milliseconds(410))
     navigator.clearVisible() // window resigned / app backgrounded
-    try await settle()
+    #expect(clock.deadlines.isEmpty)
+    clock.advance(to: .milliseconds(1000))
+    #expect(!navigator.hasPendingDwell)
+    try await settle(50)
     #expect(await recorder.requests.isEmpty)
+  }
+
+  @Test("Each item serves its own dwell: one that replaces another on screen does not inherit its time")
+  func dwellIsPerItem() async throws {
+    let clock = ManualClock()
+    let (navigator, recorder) = try makeNavigator(
+      items: [item(10, .mention), item(20, .mention)], counts: (2, 0), clock: clock
+    )
+    navigator.noteVisible(messageIds: [10])
+    try await waitUntil { clock.deadlines == [.milliseconds(200)] }
+    clock.advance(to: .milliseconds(160))
+    navigator.noteVisible(messageIds: [20])
+
+    // A's dwell ends with only B on screen, 40 ms in: nothing is read; it waits for B's own dwell.
+    clock.advance(to: .milliseconds(200))
+    try await waitUntil { clock.deadlines == [.milliseconds(360)] }
+    try await settle(50)
+    #expect(await recorder.requests.isEmpty)
+
+    clock.advance(to: .milliseconds(360))
+    #expect(try await requests(recorder, atLeast: 1) == [.read(messageIds: [20])])
+    try await waitUntil { !navigator.hasPendingDwell }
+    try await settle(50)
+    #expect(await recorder.requests == [.read(messageIds: [20])])
+  }
+
+  @Test("Activity arriving on a message already on screen serves its own dwell from when it arrived")
+  func dwellStartsWhenActivityArrives() async throws {
+    let clock = ManualClock()
+    let database = AppDatabase.empty()
+    let (navigator, recorder) = try makeNavigator(items: [], counts: (0, 0), clock: clock, database: database)
+    navigator.noteVisible(messageIds: [5, 6])
+    #expect(!navigator.hasPendingDwell)
+    clock.advance(to: .milliseconds(300))
+
+    // A reaction lands on message 5, which has been on screen for 300 ms.
+    let chatId = chatId
+    let reaction = item(5, .reaction)
+    try await database.dbWriter.write { db in
+      try Self.saveDialog(db, chatId: chatId, counts: (0, 1))
+      try reaction.insert(db)
+    }
+    try await waitUntil { navigator.state.reactionsCount == 1 }
+    try await waitUntil { clock.deadlines == [.milliseconds(500)] }
+    try await settle(50)
+    #expect(await recorder.requests.isEmpty)
+
+    clock.advance(to: .milliseconds(450))
+    try await settle(50)
+    #expect(await recorder.requests.isEmpty)
+
+    clock.advance(to: .milliseconds(500))
+    #expect(try await requests(recorder, atLeast: 1) == [.read(messageIds: [5])])
   }
 
   @Test("Missing local rows trigger one refill of that kind")

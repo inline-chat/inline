@@ -197,6 +197,7 @@ pub fn try_default_http_headers_for(
 
 /// Builds a `reqwest` client builder configured with SDK identity headers.
 pub fn http_client_builder() -> reqwest::ClientBuilder {
+    crate::tls::ensure_crypto_provider();
     reqwest::Client::builder()
         .default_headers(default_http_headers())
         .user_agent(user_agent())
@@ -204,6 +205,7 @@ pub fn http_client_builder() -> reqwest::ClientBuilder {
 
 /// Builds a `reqwest` client builder configured with a specific identity.
 pub fn http_client_builder_for(identity: &ClientIdentity) -> reqwest::ClientBuilder {
+    crate::tls::ensure_crypto_provider();
     reqwest::Client::builder()
         .default_headers(default_http_headers_for(identity))
         .user_agent(user_agent_for(identity))

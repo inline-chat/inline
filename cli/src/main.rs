@@ -730,6 +730,7 @@ impl Command {
                 SetupCommand::Claude(_) => "setup_claude",
                 SetupCommand::Amp(_) => "setup_amp",
                 SetupCommand::Dots(_) => "setup_dots",
+                SetupCommand::Muse(_) => "setup_muse",
                 SetupCommand::Hermes(_) => "setup_hermes",
                 SetupCommand::Openclaw(_) => "setup_openclaw",
             },
@@ -791,6 +792,9 @@ enum SetupCommand {
     Amp(SetupAgentArgs),
     #[command(about = "Bridge your ChatGPT Dot into Inline as a personal bot")]
     Dots(SetupDotsArgs),
+    /// Personal alpha: bridge your Meta Muse main chat into Inline.
+    #[command(hide = true)]
+    Muse(SetupMuseArgs),
     #[command(about = "Set up Hermes as an Inline bot")]
     Hermes(agents::AgentsSetupArgs),
     #[command(about = "Set up OpenClaw as an Inline bot")]
@@ -838,6 +842,32 @@ struct SetupDotsArgs {
     no_service: bool,
     #[command(flatten)]
     sharing: bot_sharing::BotSharingArgs,
+}
+
+#[derive(Args)]
+struct SetupMuseArgs {
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Bot name (defaults to your Muse's name)"
+    )]
+    name: Option<String>,
+    #[arg(
+        long,
+        value_name = "HOST:PORT",
+        help = "SOCKS5 proxy for Muse traffic (Muse is only served in some regions)"
+    )]
+    socks5: Option<String>,
+    #[arg(long, value_name = "PATH", help = "Chrome or Chromium executable")]
+    chrome: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Import a muse.ai session exported as DevTools cookie JSON instead of signing in"
+    )]
+    import_cookies: Option<PathBuf>,
+    #[arg(long, help = "Configure without installing a launchd/systemd service")]
+    no_service: bool,
 }
 
 #[derive(Args)]
@@ -3083,6 +3113,9 @@ struct TasksCreateNotionArgs {
 }
 
 fn main() {
+    // Every TLS client in the process (API, realtime, updates, Sentry) uses this
+    // provider: aws-lc-rs with the hybrid X25519MLKEM768 key exchange preferred.
+    inline_sdk::tls::ensure_crypto_provider();
     install_broken_pipe_handler();
     let argv: Vec<OsString> = env::args_os().collect();
     // A local landing page for people opening the CLI. Keep redirected calls,
@@ -3453,6 +3486,14 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                 let result = update::perform(&config, selected, *background).await?;
                 if cli.json {
                     output::print_json(&result, json_format)?;
+                } else if result.state.outcome == update::HOMEBREW_OUTCOME {
+                    match update::homebrew_upgrade_available(&result.state) {
+                        Some(version) => println!("{}", update::homebrew_upgrade_message(version)),
+                        None => println!(
+                            "Inline CLI {} is current. Homebrew updates it with `brew upgrade --cask inline`.",
+                            result.current_version
+                        ),
+                    }
                 } else {
                     println!("Inline CLI update: {}", result.state.outcome);
                     update::print_launchers_needing_administrator(&result.state);
@@ -3539,8 +3580,8 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                         .await?;
                     }
                     legacy => {
-                        let manage_service =
-                            !matches!(&legacy, SetupCommand::Dots(args) if args.no_service);
+                        let manage_service = !matches!(&legacy, SetupCommand::Dots(args) if args.no_service)
+                            && !matches!(&legacy, SetupCommand::Muse(args) if args.no_service);
                         let (provider_id, args) = match legacy {
                             SetupCommand::Codex(args) => ("codex", args),
                             SetupCommand::Opencode(args) => ("opencode", args),
@@ -3554,6 +3595,29 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                                     sharing: args.sharing,
                                 },
                             ),
+                            SetupCommand::Muse(args) => {
+                                let settings = bridge::MuseLocalSettings {
+                                    socks5: args.socks5.clone(),
+                                    chrome: args.chrome.clone(),
+                                };
+                                let muse_name = bridge::muse_prepare(
+                                    &settings,
+                                    args.import_cookies.as_deref(),
+                                    !cli.json,
+                                )
+                                .await
+                                .map_err(|error| -> Box<dyn std::error::Error> {
+                                    format!("Muse sign-in failed: {error}").into()
+                                })?;
+                                (
+                                    bridge::MUSE_PROVIDER_ID,
+                                    SetupAgentArgs {
+                                        folder: None,
+                                        name: args.name.or(Some(muse_name)),
+                                        sharing: Default::default(),
+                                    },
+                                )
+                            }
                             SetupCommand::Hermes(_) | SetupCommand::Openclaw(_) => unreachable!(),
                         };
                         let owner_auth = match owner_session::resolve_owner_credential(&auth_store)? {
@@ -5710,46 +5774,57 @@ async fn handle_messages_wait(
     };
 
     let parent_peer = input_peer_from_args(args.chat_id, args.user_id)?;
-    let mut realtime = connect_authenticated_realtime(config, auth_store).await?;
-    let peer = match thread_parent {
-        Some(parent_id) => chat_input_peer(
-            resolve_existing_reply_thread(&mut realtime, &parent_peer, parent_id).await?,
-        ),
-        None => parent_peer,
+    // --timeout bounds the whole command: connecting and resolving the chat count too.
+    let started = tokio::time::Instant::now();
+    let deadline = started + timeout;
+    let setup = async {
+        let mut realtime = connect_authenticated_realtime(config, auth_store).await?;
+        let peer = match thread_parent {
+            Some(parent_id) => chat_input_peer(
+                resolve_existing_reply_thread(&mut realtime, &parent_peer, parent_id).await?,
+            ),
+            None => parent_peer,
+        };
+        let target = message_wait::WaitTarget {
+            chat_id: match &peer.r#type {
+                Some(proto::input_peer::Type::Chat(chat)) => Some(chat.chat_id),
+                _ => None,
+            },
+            peer_user_id: match &peer.r#type {
+                Some(proto::input_peer::Type::User(user)) => Some(user.user_id),
+                _ => None,
+            },
+        };
+        // Subscribe before the first read, so a reply landing in between still
+        // wakes the wait.
+        let mut session = WaitSession::new(realtime);
+        let after_id = match after {
+            Some(after_id) => after_id,
+            None => session
+                .rpc(proto::GetChatHistoryInput {
+                    peer_id: Some(peer.clone()),
+                    mode: Some(proto::GetChatHistoryMode::HistoryModeLatest as i32),
+                    limit: Some(1),
+                    ..Default::default()
+                })
+                .await?
+                .messages
+                .iter()
+                .map(|message| message.id)
+                .max()
+                .unwrap_or(0),
+        };
+        Ok::<_, Box<dyn std::error::Error>>((session, peer, target, after_id))
     };
-    let target = message_wait::WaitTarget {
-        chat_id: match &peer.r#type {
-            Some(proto::input_peer::Type::Chat(chat)) => Some(chat.chat_id),
-            _ => None,
-        },
-        peer_user_id: match &peer.r#type {
-            Some(proto::input_peer::Type::User(user)) => Some(user.user_id),
-            _ => None,
-        },
-    };
-    // Subscribe before the first read, so a reply landing in between still
-    // wakes the wait.
-    let mut session = WaitSession::new(realtime);
-    let after_id = match after {
-        Some(after_id) => after_id,
-        None => session
-            .rpc(proto::GetChatHistoryInput {
-                peer_id: Some(peer.clone()),
-                mode: Some(proto::GetChatHistoryMode::HistoryModeLatest as i32),
-                limit: Some(1),
-                ..Default::default()
-            })
-            .await?
-            .messages
-            .iter()
-            .map(|message| message.id)
-            .max()
-            .unwrap_or(0),
-    };
+    let (session, peer, target, after_id) =
+        tokio::time::timeout_at(deadline, setup).await.map_err(
+            |_| -> Box<dyn std::error::Error> { Box::new(message_wait::WaitReadTimedOut) },
+        )??;
 
     let plan = message_wait::WaitPlan {
         after_id,
         filter,
+        started,
         timeout,
         settle,
         poll_interval,

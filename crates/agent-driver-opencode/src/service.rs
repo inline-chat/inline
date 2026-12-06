@@ -269,6 +269,7 @@ async fn probe(registration: Registration) -> Probe {
 /// `/api/info` with whether the service is ready: a starting service answers
 /// its version and pid with a non-success status; 500 means it failed.
 async fn info_status(endpoint: &Endpoint, timeout: Duration) -> Result<(bool, ServerInfo), String> {
+    crate::ensure_crypto_provider();
     let client = reqwest::Client::builder()
         .timeout(timeout)
         .build()
@@ -291,6 +292,7 @@ async fn info_status(endpoint: &Endpoint, timeout: Duration) -> Result<(bool, Se
 
 /// `GET /api/info`.
 pub async fn info(endpoint: &Endpoint, timeout: Duration) -> Result<ServerInfo, String> {
+    crate::ensure_crypto_provider();
     let client = reqwest::Client::builder()
         .timeout(timeout)
         .build()

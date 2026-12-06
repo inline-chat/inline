@@ -133,6 +133,7 @@ impl ToolHost {
         {
             request.headers_mut().insert("authorization", value);
         }
+        crate::ensure_crypto_provider();
         let (socket, _) = match tokio_tungstenite::connect_async(request).await {
             Ok(connected) => connected,
             Err(error) => return Connection::Failed(error.to_string()),

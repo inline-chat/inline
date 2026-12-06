@@ -5827,6 +5827,8 @@ mod tests {
             is_public: Some(false),
             seq: Some(7),
             grid_enabled: Some(true),
+            photo_url: None,
+            photo_file_unique_id: None,
         };
         let member = SpaceMemberRecord {
             space_id: InlineId::new(5),
@@ -6495,6 +6497,7 @@ mod tests {
                 name: Some("Codex".into()),
             }),
             extra: Default::default(),
+            ..Default::default()
         };
         store.record_message(message.clone()).await.unwrap();
         assert_eq!(
@@ -6765,6 +6768,8 @@ mod tests {
             is_public: Some(false),
             seq: Some(10),
             grid_enabled: None,
+            photo_url: None,
+            photo_file_unique_id: None,
         });
         {
             let store = SqliteStore::open(&path).unwrap();

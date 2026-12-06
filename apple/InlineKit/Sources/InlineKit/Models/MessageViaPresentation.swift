@@ -78,8 +78,18 @@ public struct MessageViaPresentation: Equatable, Sendable {
     "qwen-code": "Qwen Code",
     "pi": "Pi",
     "warp": "Warp",
+    "muse-code": "Muse Code",
+    "grok-build": "Grok Build",
+    "hermes-agent": "Hermes Agent",
+    "executor": "Executor",
+    "goose": "Goose",
+    "cline": "Cline",
+    "kiro": "Kiro",
+    "antigravity": "Antigravity",
+    "junie": "Junie",
     "chatgpt": "ChatGPT",
     "claude": "Claude",
+    "grok": "Grok",
     genericAgentId: "an AI agent",
   ]
 

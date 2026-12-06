@@ -510,7 +510,11 @@ pub async fn perform(
     let Some(revision) = revision else {
         return status(config);
     };
-    let result = perform_inner(config, &store, channel, background, revision).await;
+    let result = if homebrew_installation(&store) {
+        record_release_for_homebrew(config, &store, channel).await
+    } else {
+        perform_inner(config, &store, channel, background, revision).await
+    };
     if let Err(error) = &result {
         let now = current_epoch_seconds();
         let report = store
@@ -613,6 +617,76 @@ async fn perform_inner(
         );
     }
     Ok(())
+}
+
+/// Homebrew owns its installation, so the updater never stages or replaces
+/// it. It still checks the signed feed, so the CLI can say when
+/// `brew upgrade --cask inline` has a newer release.
+async fn record_release_for_homebrew(
+    config: &Config,
+    store: &Store,
+    channel: UpdateChannel,
+) -> Result<(), UpdateError> {
+    let release = fetch_release(config, channel).await?;
+    store.edit(|state| {
+        state
+            .highest_generation
+            .insert(channel.as_str().into(), release.generation);
+        state
+            .accepted
+            .insert(channel.as_str().into(), release.clone());
+        state.latest = Some(release.clone());
+        state.outcome = HOMEBREW_OUTCOME.into();
+        Ok(())
+    })
+}
+
+pub(crate) const HOMEBREW_OUTCOME: &str = "homebrew";
+const HOMEBREW_UPGRADE: &str = "brew upgrade --cask inline";
+const HOMEBREW_NOTICE_INTERVAL: i64 = 24 * 60 * 60;
+
+fn homebrew_installation(store: &Store) -> bool {
+    std::env::current_exe().is_ok_and(|path| installation_method(&path, store) == "homebrew")
+}
+
+/// A newer release this Homebrew installation can upgrade to, from the last check.
+pub fn homebrew_upgrade_available(state: &store::State) -> Option<&str> {
+    let latest = state.latest.as_ref()?;
+    (latest.targets.contains_key(current_target())
+        && newer(&latest.version, env!("CARGO_PKG_VERSION")).unwrap_or(false))
+    .then_some(latest.version.as_str())
+}
+
+pub fn homebrew_upgrade_message(version: &str) -> String {
+    format!("Inline CLI {version} is available. Run `{HOMEBREW_UPGRADE}` to update.")
+}
+
+fn homebrew_notice_due(state: &store::State, now: i64) -> bool {
+    state
+        .homebrew_notice_at
+        .is_none_or(|at| now.saturating_sub(at) >= HOMEBREW_NOTICE_INTERVAL)
+}
+
+/// Homebrew installations don't update themselves, so once a day a command
+/// says on stderr when a newer release is out. Never with JSON output or when
+/// stderr isn't a terminal, so scripts and agents see no extra text.
+fn print_homebrew_notice(store: &Store, state: &store::State, json: bool) {
+    use std::io::IsTerminal;
+    let now = current_epoch_seconds();
+    if json || !std::io::stderr().is_terminal() || !homebrew_notice_due(state, now) {
+        return;
+    }
+    let Some(version) = homebrew_upgrade_available(state) else {
+        return;
+    };
+    let message = homebrew_upgrade_message(version);
+    let recorded = store.edit(|state| {
+        state.homebrew_notice_at = Some(now);
+        Ok(())
+    });
+    if recorded.is_ok() {
+        eprintln!("{message}");
+    }
 }
 
 fn needs_release_staging(
@@ -1005,15 +1079,23 @@ async fn bounded_probe(path: &Path) -> Result<String, UpdateError> {
     String::from_utf8(bytes).map_err(|_| UpdateError::Verification("version_probe"))
 }
 
-pub fn spawn_update_check(config: &Config, _db: &LocalDb, _json: bool) -> Option<JoinHandle<()>> {
+pub fn spawn_update_check(config: &Config, _db: &LocalDb, json: bool) -> Option<JoinHandle<()>> {
     if !automatic_allowed() {
         return None;
     }
     let store = Store::new(&config.data_dir);
     let state = store.read().ok()?;
-    if !state.auto_update
-        || !check_due(&state, current_epoch_seconds(), CHECK_INTERVAL)
-        || state.launchers.is_empty()
+    if !state.auto_update {
+        return None;
+    }
+    // Homebrew installations have no launchers to replace; the background
+    // check only records the latest release for this notice.
+    let homebrew = homebrew_installation(&store);
+    if homebrew {
+        print_homebrew_notice(&store, &state, json);
+    }
+    if !check_due(&state, current_epoch_seconds(), CHECK_INTERVAL)
+        || (state.launchers.is_empty() && !homebrew)
     {
         return None;
     }
@@ -1284,6 +1366,48 @@ mod tests {
         assert!(!following.channel_override);
         assert_eq!(following.channel, UpdateChannel::Alpha);
         assert!(!following.auto_update);
+    }
+
+    #[test]
+    fn homebrew_notice_names_a_newer_release_for_this_target_once_a_day() {
+        let release = |version: &str, target: &str| -> manifest::Release {
+            serde_json::from_value(serde_json::json!({
+                "formatVersion": 1,
+                "channel": "stable",
+                "generation": 1,
+                "version": version,
+                "sourceSha": "0".repeat(40),
+                "bridgeSchemaVersion": 30,
+                "minimumReaderSchemaVersion": 30,
+                "supervisorProtocol": 1,
+                "requiredBaseline": null,
+                "targets": { target: { "url": "https://example.invalid/a.tar.gz", "sha256": "0".repeat(64), "size": 1 } },
+            }))
+            .unwrap()
+        };
+        let mut state = store::State::default();
+        assert_eq!(homebrew_upgrade_available(&state), None);
+        state.latest = Some(release("999.0.0", current_target()));
+        assert_eq!(homebrew_upgrade_available(&state), Some("999.0.0"));
+        state.latest = Some(release("999.0.0", "other-target"));
+        assert_eq!(homebrew_upgrade_available(&state), None);
+        state.latest = Some(release(env!("CARGO_PKG_VERSION"), current_target()));
+        assert_eq!(homebrew_upgrade_available(&state), None);
+        assert_eq!(
+            homebrew_upgrade_message("1.2.3"),
+            "Inline CLI 1.2.3 is available. Run `brew upgrade --cask inline` to update."
+        );
+
+        assert!(homebrew_notice_due(&state, 1_000));
+        state.homebrew_notice_at = Some(1_000);
+        assert!(!homebrew_notice_due(
+            &state,
+            1_000 + HOMEBREW_NOTICE_INTERVAL - 1
+        ));
+        assert!(homebrew_notice_due(
+            &state,
+            1_000 + HOMEBREW_NOTICE_INTERVAL
+        ));
     }
 
     #[test]

@@ -31,5 +31,11 @@ pub use harness::{OpenCodeHarness, OpenCodeHarnessConfig};
 pub use service::{Endpoint, ServiceConfig, ServiceError};
 pub use version::{CORE_FLOOR, native_supported};
 
+/// Installs the workspace's rustls provider (aws-lc-rs, hybrid X25519MLKEM768
+/// preferred) before a client is built; the first install in a process wins.
+pub(crate) fn ensure_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 /// Provider id shared with the ACP route, so bindings move between routes.
 pub const PROVIDER: &str = "opencode";

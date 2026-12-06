@@ -410,6 +410,7 @@ fn agent(id: &str, text: &str, revision: &str) -> RemoteMessage {
         owner_reaction: None,
         task_id: None,
         confirmation: None,
+        options: Vec::new(),
         revision: revision.into(),
     }
 }
@@ -758,6 +759,130 @@ async fn confirmation_is_answered_once_by_the_owner_only() {
 }
 
 #[tokio::test]
+async fn reply_options_send_the_picked_text_once() {
+    let h = harness();
+    let long = "x".repeat(100);
+    let mut message = agent("m1", "Did you add a passkey?", "r1");
+    message.options = vec![
+        "Yes, that was me".into(),
+        "No, that wasn’t me".into(),
+        long.clone(),
+    ];
+    h.relay
+        .handle_remote(ConnectorEvent::Message(message.clone()))
+        .await
+        .unwrap();
+    let posts = h.inline.posts();
+    assert_eq!(posts.len(), 1);
+    let (card_id, card) = &posts[0];
+    let labels: Vec<_> = card
+        .buttons
+        .iter()
+        .map(|row| row[0].label.clone())
+        .collect();
+    assert_eq!(labels[..2], ["Yes, that was me", "No, that wasn’t me"]);
+    assert!(labels[2].ends_with('…') && labels[2].encode_utf16().count() <= 64);
+
+    let click = |actor, row: usize| InlineEvent::Action {
+        interaction_id: 1,
+        message_id: *card_id,
+        actor_id: actor,
+        data: card.buttons[row][0].data.clone(),
+    };
+    h.relay.handle_inline(click(999, 0)).await.unwrap();
+    assert!(h.connector.sends.lock().unwrap().is_empty());
+    h.relay.handle_inline(click(OWNER, 2)).await.unwrap();
+    h.relay.handle_inline(click(OWNER, 0)).await.unwrap();
+
+    let sends = h.connector.sends.lock().unwrap().clone();
+    assert_eq!(sends.len(), 1);
+    assert_eq!(
+        sends[0].text, long,
+        "the full option is sent, not the label"
+    );
+    let posts = h.inline.posts();
+    assert_eq!(posts.len(), 2);
+    assert!(posts[1].1.as_owner && posts[1].1.text == long);
+    let edits = h.inline.edits.lock().unwrap().clone();
+    assert_eq!(
+        edits,
+        vec![(*card_id, "Did you add a passkey?".to_owned(), 0)]
+    );
+    assert_eq!(
+        h.inline.toasts.lock().unwrap().clone(),
+        vec![
+            "Only the bot owner can answer this.",
+            "",
+            "Already answered."
+        ]
+    );
+
+    // A later edit keeps the buttons off.
+    message.text = "Did you add a Claude passkey?".into();
+    message.revision = "r2".into();
+    h.relay
+        .handle_remote(ConnectorEvent::Message(message))
+        .await
+        .unwrap();
+    let edits = h.inline.edits.lock().unwrap().clone();
+    assert_eq!(edits.last().unwrap().2, usize::MAX, "plain text edit");
+}
+
+#[tokio::test]
+async fn reply_options_follow_edits_and_deletes() {
+    let h = harness();
+    let mut message = agent("m1", "Pick one", "r1");
+    message.options = vec!["A".into(), "B".into()];
+    h.relay
+        .handle_remote(ConnectorEvent::Message(message.clone()))
+        .await
+        .unwrap();
+    let card_id = h.inline.posts()[0].0;
+
+    message.text = "Pick one, please".into();
+    message.revision = "r2".into();
+    h.relay
+        .handle_remote(ConnectorEvent::Message(message.clone()))
+        .await
+        .unwrap();
+    message.text = "Pick one now".into();
+    message.options = vec!["A".into(), "B".into(), "C".into()];
+    message.revision = "r3".into();
+    h.relay
+        .handle_remote(ConnectorEvent::Message(message.clone()))
+        .await
+        .unwrap();
+    message.deleted = true;
+    message.revision = "r4".into();
+    h.relay
+        .handle_remote(ConnectorEvent::Message(message))
+        .await
+        .unwrap();
+
+    let edits: Vec<_> = h
+        .inline
+        .edits
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, _, buttons)| (*id, *buttons))
+        .collect();
+    assert_eq!(
+        edits,
+        vec![(card_id, usize::MAX), (card_id, 3), (card_id, 0)],
+        "kept, replaced, then cleared"
+    );
+    let click = InlineEvent::Action {
+        interaction_id: 1,
+        message_id: card_id,
+        actor_id: OWNER,
+        data: br#"{"v":1,"o":0}"#.to_vec(),
+    };
+    h.relay.handle_inline(click).await.unwrap();
+    assert!(h.connector.sends.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn confirmation_closed_remotely_updates_card() {
     let h = harness();
     let mut message = agent("m1", "ok?", "r1");
@@ -1061,6 +1186,45 @@ async fn inline_edits_and_deletes_of_sent_messages_are_explained() {
     assert_eq!(texts.len(), 2);
     assert!(texts[0].starts_with("Edits stay in Inline"));
     assert!(texts[1].contains("still in ChatGPT"));
+}
+
+#[tokio::test]
+async fn bridge_edit_of_a_mirrored_owner_message_is_not_explained() {
+    let h = harness();
+    // A call in ChatGPT: the card comes first, its summary a few seconds later.
+    let call = RemoteMessage {
+        speaker: Speaker::Owner,
+        ..agent("o1", "📞 **1:23 · Call ended**", "r1")
+    };
+    h.relay
+        .handle_remote(ConnectorEvent::Message(call.clone()))
+        .await
+        .unwrap();
+    let mirrored = h.inline.posts()[0].0;
+    let summarized = RemoteMessage {
+        text: "📞 **1:23 · Call ended**\n\nYou said hi.".into(),
+        revision: "r2".into(),
+        ..call
+    };
+    h.relay
+        .handle_remote(ConnectorEvent::Message(summarized))
+        .await
+        .unwrap();
+    assert_eq!(h.inline.owner_edits.lock().unwrap().len(), 1);
+    // Inline echoes the bridge's own edit as an owner edit.
+    h.relay
+        .handle_inline(InlineEvent::Message {
+            message_id: mirrored,
+            sender_id: OWNER,
+            text: "📞 **1:23 · Call ended**\n\nYou said hi.".into(),
+            reply_to: None,
+            media: None,
+            edited: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(h.inline.posts().len(), 1, "no edit notice for a mirror");
+    assert!(h.connector.sends.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

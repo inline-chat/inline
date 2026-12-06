@@ -16,6 +16,53 @@ public enum FileHelpers {
     !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
   }
 
+  /// Most bytes one path component may take on APFS and HFS+.
+  static let maxFileNameBytes = 255
+
+  /// `prefix + name` as one path component that fits `maxBytes`, shortening the end of the name's
+  /// stem and keeping its extension. Cuts fall between characters, never inside one. Bytes are
+  /// counted decomposed (NFD), the longest form the file system may store, so a name that fits
+  /// here fits on disk. Only the on-disk name changes; callers keep the original for display.
+  /// Without a prefix the result is never empty: when no stem character fits beside the extension,
+  /// the extension is shortened instead.
+  static func fittingFileName(_ name: String, prefix: String = "", maxBytes: Int = maxFileNameBytes) -> String {
+    func bytes(_ text: some StringProtocol) -> Int {
+      String(text).decomposedStringWithCanonicalMapping.utf8.count
+    }
+    func leading(_ text: String, within budget: Int) -> String {
+      var budget = budget
+      var kept = ""
+      for character in text {
+        let size = bytes(String(character))
+        guard size <= budget else { break }
+        kept.append(character)
+        budget -= size
+      }
+      return kept
+    }
+    if bytes(prefix) + bytes(name) <= maxBytes { return prefix + name }
+
+    let ext = (name as NSString).pathExtension
+    var stem = name
+    var suffix = ""
+    // Keep the extension only when it leaves room for part of the stem.
+    if !ext.isEmpty, bytes(prefix) + bytes(ext) + 1 < maxBytes {
+      stem = (name as NSString).deletingPathExtension
+      suffix = "." + ext
+    }
+
+    var kept = leading(stem, within: maxBytes - bytes(prefix) - bytes(suffix))
+    if kept.isEmpty, prefix.isEmpty {
+      // No stem character fits beside the extension. Keep the stem's first character (or "file"
+      // when even that is too big) and shorten the extension to what is left.
+      let first = stem.first.map(String.init) ?? ""
+      kept = !first.isEmpty && bytes(first) <= maxBytes ? first : "file"
+      suffix = leading(suffix, within: maxBytes - bytes(kept))
+      if suffix == "." { suffix = "" }
+    }
+    return prefix + kept + suffix
+  }
+
   public static func getToBeUploadedDirectory() -> URL {
     let fileManager = FileManager.default
     let paths = FileManager.default.urls(

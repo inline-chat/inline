@@ -37,12 +37,6 @@ private struct AllChatsAgentMentionTarget: Equatable {
   let agentID: Int64?
 }
 
-private struct AllChatsComposeAgentConfiguration: Equatable {
-  let projectID: String?
-  let modelID: String?
-  let reasoningID: String?
-}
-
 enum AllChatsNewThreadComposePlacement {
   case top
   case bottom
@@ -67,7 +61,7 @@ private struct AllChatsComposePreferences {
   private let destinationKey: String
   private let visibilityKey: String
   private let sendSilentlyKey: String
-  private let agentConfigurationPrefix: String
+  private let agentChoices: AgentThreadChoiceMemory
   private let agentChoiceKey: String
 
   init(userID: Int64?, defaults: UserDefaults = .standard) {
@@ -76,7 +70,7 @@ private struct AllChatsComposePreferences {
     destinationKey = "macos.allChats.newThread.destination.\(account)"
     visibilityKey = "macos.allChats.newThread.public.\(account)"
     sendSilentlyKey = "macos.allChats.newThread.sendSilently.\(account)"
-    agentConfigurationPrefix = "macos.allChats.newThread.agentConfiguration.\(account)"
+    agentChoices = AgentThreadChoiceMemory(userID: userID, defaults: defaults)
     agentChoiceKey = "macos.allChats.newThread.agentChoice.\(account)"
   }
 
@@ -126,25 +120,12 @@ private struct AllChatsComposePreferences {
     defaults.set(sendSilently, forKey: sendSilentlyKey)
   }
 
-  func agentConfiguration(for choice: AllChatsAgentChoice) -> AllChatsComposeAgentConfiguration {
-    AllChatsComposeAgentConfiguration(
-      projectID: defaults.string(forKey: agentConfigurationKey("project", choice: choice)),
-      modelID: defaults.string(forKey: agentConfigurationKey("model", choice: choice)),
-      reasoningID: defaults.string(forKey: agentConfigurationKey("reasoning", choice: choice))
-    )
+  func agentConfiguration(for choice: AllChatsAgentChoice) -> AgentThreadChoices {
+    agentChoices.choices(botUserID: choice.bot.id, agentID: choice.agent?.id)
   }
 
-  func saveAgentConfiguration(
-    _ configuration: AllChatsComposeAgentConfiguration,
-    for choice: AllChatsAgentChoice
-  ) {
-    save(configuration.projectID, forKey: agentConfigurationKey("project", choice: choice))
-    save(configuration.modelID, forKey: agentConfigurationKey("model", choice: choice))
-    save(configuration.reasoningID, forKey: agentConfigurationKey("reasoning", choice: choice))
-  }
-
-  private func agentConfigurationKey(_ field: String, choice: AllChatsAgentChoice) -> String {
-    "\(agentConfigurationPrefix).\(choice.bot.id).\(choice.agent?.id ?? 0).\(field)"
+  func saveAgentConfiguration(_ configuration: AgentThreadChoices, for choice: AllChatsAgentChoice) {
+    agentChoices.save(configuration, botUserID: choice.bot.id, agentID: choice.agent?.id)
   }
 
   private func save(_ value: String?, forKey key: String) {
@@ -696,7 +677,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
   private func saveCurrentAgentConfiguration() {
     guard let choice = selectedAgentChoice else { return }
     preferences.saveAgentConfiguration(
-      AllChatsComposeAgentConfiguration(
+      AgentThreadChoices(
         projectID: selectedProjectID,
         modelID: selectedModelID,
         reasoningID: selectedReasoningID

@@ -107,6 +107,10 @@ pub(super) fn provider_profile_asset(provider_id: &str) -> Option<ProviderProfil
             "inline-dots-avatar.png",
             include_bytes!("../../assets/provider-avatars/dots.png"),
         ),
+        "muse" => (
+            "inline-muse-avatar.png",
+            include_bytes!("../../assets/provider-avatars/muse.png"),
+        ),
         _ => return None,
     };
     Some(ProviderProfileAsset {
@@ -116,6 +120,7 @@ pub(super) fn provider_profile_asset(provider_id: &str) -> Option<ProviderProfil
             "opencode" => "opencode",
             "amp" => "amp",
             "dots" => "dots",
+            "muse" => "muse",
             _ => unreachable!(),
         },
         file_name,
@@ -155,6 +160,7 @@ pub(super) fn provider_display_name(provider_id: &str) -> Option<&'static str> {
     match provider_id {
         "codex" => Some("Codex"),
         super::dots::DOTS_PROVIDER_ID => Some(super::dots::DOTS_DISPLAY_NAME),
+        super::muse::MUSE_PROVIDER_ID => Some(super::muse::MUSE_DISPLAY_NAME),
         provider_id => provider_support(provider_id).map(|support| support.display_name),
     }
 }
@@ -258,6 +264,18 @@ pub(super) async fn prepare_setup_provider(
         })?;
         debug_assert!(runtime.capabilities().existing_turn_driver);
         return probe_configured_provider_async(provider_id, runtime.executable()).await;
+    }
+    if provider_id == super::muse::MUSE_PROVIDER_ID {
+        // The Muse bridge drives the owner's own Chrome profile; Muse itself
+        // is checked live by the relay and shown in `/status`.
+        let executable = super::muse::runtime_executable()?;
+        return Ok(ProviderProbe {
+            provider_id: super::muse::MUSE_PROVIDER_ID,
+            display_name: super::muse::MUSE_DISPLAY_NAME,
+            executable,
+            provider_runtime: None,
+            version: "web".to_string(),
+        });
     }
     if provider_id == super::dots::DOTS_PROVIDER_ID {
         // The Dots bridge reuses the ChatGPT login held by the Codex
@@ -701,6 +719,18 @@ pub(super) async fn probe_configured_provider_async_with_runtime(
     executable: &std::path::Path,
     configured_runtime: Option<std::path::PathBuf>,
 ) -> Result<ProviderProbe, String> {
+    if provider_id == super::muse::MUSE_PROVIDER_ID {
+        // The Muse bridge drives the owner's own Chrome profile; Muse itself
+        // is checked live by the relay and shown in `/status`.
+        let executable = executable.to_path_buf();
+        return Ok(ProviderProbe {
+            provider_id: super::muse::MUSE_PROVIDER_ID,
+            display_name: super::muse::MUSE_DISPLAY_NAME,
+            executable,
+            provider_runtime: None,
+            version: "web".to_string(),
+        });
+    }
     if provider_id == super::dots::DOTS_PROVIDER_ID {
         // Validates the Codex runtime only; the ChatGPT side is checked live
         // by the running relay and shown in `/status`.

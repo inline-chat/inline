@@ -62,6 +62,8 @@ final class SpikeMetrics {
       rejections.append("\(key) \(method): \(reason)")
     case let .processTerminated(key):
       scriptErrors.append("\(key): web content process terminated")
+    case .windowClosed:
+      break
     }
   }
 

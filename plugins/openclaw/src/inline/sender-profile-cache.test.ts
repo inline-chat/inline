@@ -198,4 +198,37 @@ describe("InlineSenderProfileCache", () => {
     await cache.ensureUsers(["99"])
     expect(fetchUsers).toHaveBeenCalledTimes(3)
   })
+
+  it("leaves out ids GET_USERS rejects, so one stray @digits doesn't fail the batch", async () => {
+    const fetchUsers = vi.fn(async (ids: readonly bigint[]) => ids.map((id) => ({ id, firstName: `User ${id}` })))
+    const cache = new InlineSenderProfileCache({ fetchChatParticipants: vi.fn(async () => []), fetchUsers })
+
+    await cache.ensureUsers([
+      "5",
+      "0",
+      "9007199254740991",
+      "9007199254740992",
+      "9223372036854775807",
+      "99999999999999999999",
+    ])
+
+    expect(fetchUsers).toHaveBeenCalledTimes(1)
+    expect(fetchUsers.mock.calls[0]![0]).toEqual([5n, 9007199254740991n])
+    expect(cache.get("5")).toEqual({ name: "User 5" })
+    expect(cache.get("9007199254740991")).toEqual({ name: "User 9007199254740991" })
+  })
+
+  it("resolves a valid id batched with an out-of-range one", async () => {
+    const fetchUsers = vi.fn(async (ids: readonly bigint[]) => {
+      if (ids.some((id) => id > BigInt(Number.MAX_SAFE_INTEGER))) throw new Error("BAD_REQUEST")
+      return ids.map((id) => ({ id, firstName: "Ada" }))
+    })
+    const cache = new InlineSenderProfileCache({ fetchChatParticipants: vi.fn(async () => []), fetchUsers })
+
+    await cache.ensureUsers(["42", "9007199254740992"])
+
+    expect(fetchUsers).toHaveBeenCalledTimes(1)
+    expect(fetchUsers.mock.calls[0]![0]).toEqual([42n])
+    expect(cache.get("42")).toEqual({ name: "Ada" })
+  })
 })

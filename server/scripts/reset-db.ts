@@ -9,15 +9,20 @@ type ResetEnvironment = {
   ci?: string
 }
 
-export const validateDevelopmentResetTarget = (
+/**
+ * Refuses production, CI and any database not on this machine, for commands that rewrite a
+ * database outside the migrations (`action` names the command in errors). Returns the parsed URL.
+ */
+export const validateLocalDatabaseTarget = (
   databaseUrl: string | undefined,
+  action: string,
   environment: ResetEnvironment = {
     nodeEnv: process.env.NODE_ENV,
     ci: process.env["CI"],
   },
-) => {
+): URL => {
   if (environment.nodeEnv === "production" || environment.ci) {
-    throw new Error("Refusing to reset a database in production or CI.")
+    throw new Error(`Refusing to ${action} a database in production or CI.`)
   }
   if (!databaseUrl) {
     throw new Error("DATABASE_URL is not defined.")
@@ -36,9 +41,26 @@ export const validateDevelopmentResetTarget = (
 
   if (!LOCAL_DATABASE_HOSTS.has(parsed.hostname)) {
     throw new Error(
-      `Refusing to reset a database on non-local host '${parsed.hostname}'.`,
+      `Refusing to ${action} a database on non-local host '${parsed.hostname}'.`,
     )
   }
+  // `pg` connects to a `host` query parameter over the URL's host.
+  for (const param of ["host", "hostaddr"]) {
+    if (parsed.searchParams.has(param)) {
+      throw new Error(`Refusing to ${action} a database chosen by the '${param}' URL parameter.`)
+    }
+  }
+  return parsed
+}
+
+export const validateDevelopmentResetTarget = (
+  databaseUrl: string | undefined,
+  environment: ResetEnvironment = {
+    nodeEnv: process.env.NODE_ENV,
+    ci: process.env["CI"],
+  },
+) => {
+  const parsed = validateLocalDatabaseTarget(databaseUrl, "reset", environment)
 
   const databaseName = decodeURIComponent(parsed.pathname.slice(1))
   if (databaseName !== DEVELOPMENT_DATABASE_NAME) {
@@ -47,7 +69,7 @@ export const validateDevelopmentResetTarget = (
     )
   }
 
-  return databaseUrl
+  return databaseUrl!
 }
 
 export const resetDevelopmentDatabase = async () => {

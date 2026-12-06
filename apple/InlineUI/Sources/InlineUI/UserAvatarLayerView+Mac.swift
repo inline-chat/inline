@@ -248,7 +248,10 @@ public final class UserAvatarLayerView: NSView {
         self.imageLayer.contents = value.image.cgImage(forProposedRect: nil, context: nil, hints: nil)
         self.imageLayer.backgroundColor = nil
         CATransaction.commit()
-        // Peer photo sizes live in the image cache by photo ID; only legacy URLs are mirrored.
+        if case let .peerPhoto(_, photoID, _) = source.origin {
+          UserAvatarMirror.shared.mirrorPeerPhoto(userId: userId, photoID: photoID, localURL: localURL)
+          return
+        }
         guard let sourceURL = source.url, !sourceURL.isFileURL,
               localURL?.lastPathComponent.hasPrefix(User.remoteProfilePhotoCacheFilePrefix) != true
         else { return }

@@ -686,6 +686,7 @@ pub(super) async fn deliver_pending_final_with_attachments_transport<T: StreamMe
             external_id: Some(ExternalId::try_new("agent-bridge", &external_key)?),
             random_id: Some(interaction_random_id("terminal-asset", &external_key)),
             reply_to_message_id: None,
+            details: Default::default(),
         };
         let mut last_error = None;
         for attempt in 0..3 {

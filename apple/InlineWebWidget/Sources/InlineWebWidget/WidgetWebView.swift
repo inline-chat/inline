@@ -8,7 +8,7 @@ import WebKit
 public final class WidgetWebView: WKWebView {
   public internal(set) var widgetKey: String?
   public private(set) var lastUserInteraction: Date?
-  /// In the list, wheel events belong to the message list's scroll view.
+  /// In the list, wheel events belong to the message and the list around it.
   public var forwardsScrollWheel = true
 
   public override func mouseDown(with event: NSEvent) {
@@ -27,8 +27,10 @@ public final class WidgetWebView: WKWebView {
   }
 
   public override func scrollWheel(with event: NSEvent) {
-    if forwardsScrollWheel, let scrollView = enclosingScrollView {
-      scrollView.scrollWheel(with: event)
+    // Up the responder chain, not to `enclosingScrollView`: the timeline list has no
+    // NSScrollView, and the message row on the way handles swipe to reply.
+    if forwardsScrollWheel, let next = nextResponder {
+      next.scrollWheel(with: event)
     } else {
       super.scrollWheel(with: event)
     }

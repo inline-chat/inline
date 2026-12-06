@@ -56,6 +56,8 @@ impl SenderFilter {
 pub(crate) struct WaitPlan {
     pub after_id: i64,
     pub filter: SenderFilter,
+    /// When the command started: `timeout` counts from here, setup included.
+    pub started: Instant,
     pub timeout: Duration,
     /// After the first match, keep collecting until no new match arrives for
     /// this long, so a burst of short messages wakes the agent once.
@@ -146,11 +148,24 @@ impl WaitTarget {
     }
 }
 
+/// A read still running when the wait's time ran out. Like any failed read, it
+/// is reported as an error, never as "no reply".
+#[derive(Debug)]
+pub(crate) struct WaitReadTimedOut;
+
+impl std::fmt::Display for WaitReadTimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Reading the chat did not finish before the wait timed out.")
+    }
+}
+
+impl Error for WaitReadTimedOut {}
+
 pub(crate) async fn wait_for_messages<S: HistorySource>(
     source: &mut S,
     plan: &WaitPlan,
 ) -> Result<WaitResult, Box<dyn Error>> {
-    let deadline = Instant::now() + plan.timeout;
+    let deadline = plan.started + plan.timeout;
     let mut cursor = plan.after_id;
     let mut matched: Vec<proto::Message> = Vec::new();
     let mut settle_until: Option<Instant> = None;
@@ -160,7 +175,15 @@ pub(crate) async fn wait_for_messages<S: HistorySource>(
         let mut drain_more = false;
         let last_failure: Option<Box<dyn Error>>;
         log::debug!("messages wait: reading after {cursor}");
-        match source.fetch_newer(cursor, WAIT_PAGE_LIMIT).await {
+        // A read that hangs must not outlive the wait.
+        let read = tokio::time::timeout_at(deadline, source.fetch_newer(cursor, WAIT_PAGE_LIMIT))
+            .await
+            .unwrap_or_else(|_| Err(Box::new(WaitReadTimedOut)));
+        match read {
+            Err(error) if error.is::<WaitReadTimedOut>() => {
+                log::debug!("messages wait: a read was still running at the deadline");
+                last_failure = Some(error);
+            }
             Ok(mut page) => {
                 last_failure = None;
                 retry_backoff = plan.poll_interval;
@@ -202,24 +225,17 @@ pub(crate) async fn wait_for_messages<S: HistorySource>(
             return Ok(finish(matched, cursor));
         }
         if now >= deadline {
-            if !matched.is_empty() {
-                return Ok(finish(matched, cursor));
-            }
-            // Never report "no reply" when the chat could not be read at all.
-            if let Some(error) = last_failure {
-                return Err(error);
-            }
-            return Ok(WaitResult {
-                messages: matched,
-                cursor,
-                timed_out: true,
-            });
+            return out_of_time(matched, cursor, last_failure);
         }
 
-        if last_failure.is_some() {
+        if let Some(error) = last_failure {
             let delay = retry_backoff;
             retry_backoff = (retry_backoff * 2).min(MAX_RETRY_BACKOFF);
             sleep_until((now + delay).min(deadline)).await;
+            // No time left to retry: report the failure itself.
+            if Instant::now() >= deadline {
+                return out_of_time(matched, cursor, Some(error));
+            }
             continue;
         }
         let delay = if source.receives_pushes() {
@@ -234,7 +250,31 @@ pub(crate) async fn wait_for_messages<S: HistorySource>(
         if source.wait_for_activity(wake).await {
             log::debug!("messages wait: woken by a pushed update");
         }
+        // A read started now would have no time to finish.
+        if Instant::now() >= deadline {
+            return out_of_time(matched, cursor, None);
+        }
     }
+}
+
+/// How a wait ends once its time is up.
+fn out_of_time(
+    matched: Vec<proto::Message>,
+    cursor: i64,
+    last_failure: Option<Box<dyn Error>>,
+) -> Result<WaitResult, Box<dyn Error>> {
+    if !matched.is_empty() {
+        return Ok(finish(matched, cursor));
+    }
+    // Never report "no reply" when the chat could not be read at all.
+    if let Some(error) = last_failure {
+        return Err(error);
+    }
+    Ok(WaitResult {
+        messages: matched,
+        cursor,
+        timed_out: true,
+    })
 }
 
 fn finish(messages: Vec<proto::Message>, cursor: i64) -> WaitResult {
@@ -305,6 +345,8 @@ mod tests {
         Arrive(Vec<proto::Message>),
         Disconnect,
         Deny,
+        /// The read never answers.
+        Hang,
     }
 
     /// Simulated chat: each read first applies the next scripted step, then
@@ -336,6 +378,7 @@ mod tests {
                 Some(Step::Arrive(messages)) => self.history.extend(messages),
                 Some(Step::Disconnect) => return Err(Box::new(FakeDisconnect)),
                 Some(Step::Deny) => return Err(Box::new(FakeDenied)),
+                Some(Step::Hang) => std::future::pending::<()>().await,
                 None => {}
             }
             let mut page: Vec<_> = self
@@ -377,6 +420,7 @@ mod tests {
         WaitPlan {
             after_id,
             filter: SenderFilter::Others,
+            started: Instant::now(),
             timeout: Duration::from_secs(60),
             settle: Duration::ZERO,
             poll_interval: Duration::from_secs(3),
@@ -385,6 +429,29 @@ mod tests {
 
     fn ids(result: &WaitResult) -> Vec<i64> {
         result.messages.iter().map(|message| message.id).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_read_ends_at_the_deadline_as_a_failure() {
+        let mut chat = FakeChat::new(vec![], vec![Step::Hang]);
+        let mut plan = plan(7);
+        plan.timeout = Duration::from_secs(10);
+        let started = Instant::now();
+        let error = wait_for_messages(&mut chat, &plan).await.unwrap_err();
+        assert!(error.is::<WaitReadTimedOut>());
+        assert_eq!(started.elapsed(), Duration::from_secs(10));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn time_spent_before_the_first_read_counts_toward_the_timeout() {
+        let mut chat = FakeChat::new(vec![], vec![Step::Arrive(vec![])]);
+        let mut plan = plan(7);
+        plan.timeout = Duration::from_secs(10);
+        // Connecting and resolving the chat took 8 of the 10 seconds.
+        tokio::time::advance(Duration::from_secs(8)).await;
+        let result = wait_for_messages(&mut chat, &plan).await.unwrap();
+        assert!(result.timed_out);
+        assert_eq!(plan.started.elapsed(), Duration::from_secs(10));
     }
 
     #[tokio::test(start_paused = true)]
@@ -442,8 +509,33 @@ mod tests {
         assert!(result.messages.is_empty());
         assert_eq!(result.cursor, 8);
         assert_eq!(started.elapsed(), Duration::from_secs(10));
-        // Reads at 0s, 3s, 6s, 9s, and a last look at the 10s deadline.
-        assert_eq!(chat.cursors.len(), 5);
+        // Reads at 0s, 3s, 6s, and 9s; none starts at the 10s deadline.
+        assert_eq!(chat.cursors.len(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quiet_chat_times_out_without_a_read_at_the_deadline() {
+        // Any read after the first would hang, like a network read given no time.
+        let mut chat = FakeChat::new(vec![], vec![Step::Arrive(vec![]), Step::Hang]);
+        let mut plan = plan(7);
+        plan.timeout = Duration::from_secs(2);
+        let started = Instant::now();
+        let result = wait_for_messages(&mut chat, &plan).await.unwrap();
+        assert!(result.timed_out);
+        assert!(result.messages.is_empty());
+        assert_eq!(result.cursor, 7);
+        assert_eq!(chat.cursors.len(), 1);
+        assert_eq!(started.elapsed(), Duration::from_secs(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_read_with_no_time_to_retry_reports_that_failure() {
+        let mut chat = FakeChat::new(vec![], vec![Step::Disconnect, Step::Hang]);
+        let mut plan = plan(7);
+        plan.timeout = Duration::from_secs(2);
+        let error = wait_for_messages(&mut chat, &plan).await.unwrap_err();
+        assert!(error.downcast_ref::<FakeDisconnect>().is_some());
+        assert_eq!(chat.cursors.len(), 1);
     }
 
     /// A chat whose server pushes an update at scripted times.
@@ -512,8 +604,8 @@ mod tests {
         };
         let result = wait_for_messages(&mut chat, &plan(7)).await.unwrap();
         assert!(result.timed_out);
-        // 0 s, the 30 s safety read, and the 60 s deadline: 3 reads, not 21.
-        assert_eq!(chat.chat.cursors.len(), 3);
+        // 0 s and the 30 s safety read: 2 reads, not 20.
+        assert_eq!(chat.chat.cursors.len(), 2);
     }
 
     #[tokio::test(start_paused = true)]

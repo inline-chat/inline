@@ -1512,6 +1512,7 @@ mod tests {
 
     #[test]
     fn custom_http_clients_own_their_timeout_policy() {
+        crate::tls::ensure_crypto_provider();
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .build()

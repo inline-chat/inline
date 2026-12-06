@@ -234,7 +234,10 @@ struct ShareView: View {
 
   private func filterChats(_ chats: [SharedChat]) -> [SharedChat] {
     let normalizedQuery = normalizeSearchText(searchText)
-    guard !normalizedQuery.isEmpty else { return chats }
+    // Archived chats stay out of the list until searched for; one already chosen stays visible.
+    guard !normalizedQuery.isEmpty else {
+      return chats.filter { $0.archived != true || selectedChatIDs.contains($0.id) }
+    }
     return chats.filter { chat in
       chat.searchTextForMatching(users: users, locale: locale).contains(normalizedQuery)
     }

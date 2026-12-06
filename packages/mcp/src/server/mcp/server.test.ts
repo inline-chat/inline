@@ -1801,7 +1801,7 @@ describe("mcp tool server", () => {
         const lines = loggedCalls(log)
         expect(lines).toEqual([{
           event: "mcp.tool_call", tool: "messages.list", argKeys: ["chatId", "content", "limit"], grantId: grant.id, clientId: grant.clientId,
-          app: "agent", outcome: "ok", rpcs: { GET_CHAT: 1, GET_CHAT_HISTORY: 1 }, rpcCount: 2, durationMs: expect.any(Number),
+          app: "agent", mcpClient: "test", outcome: "ok", rpcs: { GET_CHAT: 1, GET_CHAT_HISTORY: 1 }, rpcCount: 2, durationMs: expect.any(Number),
         }])
         expect(JSON.stringify(lines)).not.toContain("7123")
       } finally {

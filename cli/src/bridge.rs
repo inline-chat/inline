@@ -70,6 +70,11 @@ mod approval_ui;
 mod copy;
 mod dots;
 mod inline_tools;
+#[cfg(feature = "muse")]
+mod muse;
+#[cfg(not(feature = "muse"))]
+#[path = "bridge/muse_unavailable.rs"]
+mod muse;
 mod provider;
 mod question_ui;
 mod reply_threads;
@@ -86,6 +91,7 @@ use approval_ui::*;
 use copy::{BridgeNotice, failure_message, session_open_notice};
 pub(crate) use dots::{DOTS_DISPLAY_NAME, DOTS_PROVIDER_ID, available as dots_available};
 use inline_tools::*;
+pub(crate) use muse::{MUSE_PROVIDER_ID, MuseLocalSettings, prepare as muse_prepare};
 pub(crate) use provider::bridge_provider_setup_descriptors;
 pub(crate) use provider::opencode_startup_version;
 pub(crate) use provider::opencode_version;
@@ -290,7 +296,7 @@ pub async fn setup_provider(
             "Provider: {} ({})",
             result.provider, result.provider_version
         );
-        if result.provider != dots::DOTS_PROVIDER_ID {
+        if result.provider != dots::DOTS_PROVIDER_ID && result.provider != muse::MUSE_PROVIDER_ID {
             println!("Workspace: {}", workspace_label(&outcome.workspace));
         }
         println!("Background service: {}", result.background_service);
@@ -412,7 +418,7 @@ where
     for grant in options.sharing.grants(bot_user_id)? {
         owner.call(grant).await?;
     }
-    if provider_id == dots::DOTS_PROVIDER_ID {
+    if provider_id == dots::DOTS_PROVIDER_ID || provider_id == muse::MUSE_PROVIDER_ID {
         // A Dot answers only its owner and the people it is shared with, so
         // nobody else should see a composer for it. Other bridges report a
         // runtime, which makes them private on its own; the Dots relay doesn't.
@@ -2197,6 +2203,38 @@ async fn run_provider_installation(
             safe_diagnostic(&error.to_string())
         );
     }
+    #[cfg(not(feature = "muse"))]
+    if installation.provider_id == muse::MUSE_PROVIDER_ID {
+        return Err(muse::UNAVAILABLE.into());
+    }
+    #[cfg(feature = "muse")]
+    if installation.provider_id == muse::MUSE_PROVIDER_ID {
+        // Like Dots: the relay owns the DM; no coding turns.
+        drop(startup_activity);
+        return muse::run_muse_relay(muse::MuseLaunch {
+            installation: &installation,
+            owner_user_id: account.owner_user_id,
+            dm_chat_id,
+            bot,
+            bot_store: bot_store.clone(),
+            inline_events,
+            connection_lease: &connection_lease,
+            readiness: shared_provider_readiness.as_ref(),
+            external_shutdown,
+            standalone_runtime,
+            owner_control: owner_control.clone(),
+            // Muse's portrait (or the stock character) becomes the bot photo.
+            profile: Some(dots::ProfileSync {
+                config: config.clone(),
+                owner_auth: owner_credential(&secrets)?,
+                bot_user_id: installation.bot_user_id,
+                state_dir: installation.state_dir.clone(),
+                bundled_avatar_id: installation.managed_avatar_file_unique_id.clone(),
+                make_private_once: false,
+            }),
+        })
+        .await;
+    }
     if installation.provider_id == dots::DOTS_PROVIDER_ID {
         // A Dot has no coding turns: the relay owns the DM instead of a
         // driver, sharing this service's bot, owner control, and health.
@@ -2219,6 +2257,7 @@ async fn run_provider_installation(
                 bot_user_id: installation.bot_user_id,
                 state_dir: installation.state_dir.clone(),
                 bundled_avatar_id: installation.managed_avatar_file_unique_id.clone(),
+                make_private_once: true,
             }),
         })
         .await;

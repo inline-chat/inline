@@ -79,7 +79,27 @@ final class HarnessUITests: XCTestCase {
   func script(_ item: String) {
     app.buttons["Script"].tap()
     let button = app.buttons[item]
-    if button.waitForExistence(timeout: 3) { button.tap() } else { print("[UITEST] missing menu item \(item)") }
+    // The menu is taller than the SE's screen: the items past its end exist only once it scrolls to them. A fling
+    // inside the menu (from where its first item opened) scrolls it without choosing an item.
+    var found = button.waitForExistence(timeout: 3)
+    let first = app.buttons["Receive"].firstMatch
+    if !found || !button.isHittable, first.exists {
+      let top = first.frame
+      let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: top.midX, dy: top.midY + 320))
+      for _ in 0 ..< 4 where !found || !button.isHittable {
+        start.press(forDuration: 0.01, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -280)), withVelocity: .fast,
+                    thenHoldForDuration: 0)
+        Thread.sleep(forTimeInterval: 0.6)
+        found = button.waitForExistence(timeout: 1)
+      }
+    }
+    if found {
+      button.tap()
+    } else {
+      print("[UITEST] missing menu item \(item)")
+      // Close the menu, or every later step taps into it.
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.95)).tap()
+    }
   }
 
   /// Openings: let the screen settle and record it.
@@ -947,8 +967,9 @@ final class HarnessUITests: XCTestCase {
   /// setting is untouched): at the default size a day's strip keeps the collection view's 44 pt; at an
   /// accessibility size it is taller. Leaves screenshots of the unread opening and the notice at both sizes.
   func testLabelRowsTextSize() {
-    /// Today's day row, a few screens above the newest message (the fixture's three days end now): paged up
-    /// to, with the finger held so the floating date doesn't stand in for it.
+    /// Today's day row, paged up to with the finger held so the floating date doesn't stand in for it. The fixture's
+    /// days end now, so today holds as many messages as hours have passed: 60 messages keep it to ~19 at any time of
+    /// day (the default 420 put it ~120 messages up by late evening, past the drags below).
     func dayStrip(_ name: String) -> CGFloat? {
       let day = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Show first message from'")).firstMatch
       // At an accessibility size the rows are several times taller: up to ~20 screens.
@@ -971,7 +992,7 @@ final class HarnessUITests: XCTestCase {
       shot("\(name)-unread")
       let line = app.staticTexts["Unread messages"]
       print("[UITEST] \(name) unread \(line.exists ? "\(line.frame)" : "none")")
-      launch(size)
+      launch(["--timeline-harness-count", "60"] + size)
       script("Toggle status notice")
       Thread.sleep(forTimeInterval: 1.5)
       // At an accessibility size the harness's own Script menu is taller than the screen and the item can be

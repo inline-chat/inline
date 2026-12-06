@@ -103,3 +103,100 @@ struct WidgetSnapshotPatchTests {
     #expect(WidgetIncomingMessage.chatID(fromThreadIdentifier: nil) == nil)
   }
 }
+
+struct WidgetChatKeyTests {
+  let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+  @Test func notificationAddedChatHasTheKeyTheAppWrites() {
+    var snapshot = WidgetChatsSnapshot.sample(now: now)
+    snapshot.chats.removeAll { $0.peerUserID == 22 }
+    snapshot.applyIncomingMessage(WidgetIncomingMessage(
+      chatID: 102, messageID: 30, isThread: false, senderID: 22, senderName: "Alex",
+      chatTitle: "Alex Kim", text: "hey", threadEmoji: nil, date: now, deepLink: nil
+    ))
+    // The app writes this direct message with its dialog ID (22); the notification with -102.
+    #expect(snapshot.chats[0].id == -102)
+    #expect(snapshot.chats[0].key == WidgetChatsSnapshot.sample(now: now).chat(id: 2)?.key)
+    #expect(snapshot.chat(key: "user:22")?.preview == "hey")
+    #expect(snapshot.chat(key: "chat:101")?.title == "Sidebar redesign")
+  }
+
+  @Test func directMessageWithoutChatIDIsMatchedByPerson() {
+    var snapshot = WidgetChatsSnapshot.sample(now: now)
+    let index = snapshot.chats.firstIndex { $0.peerUserID == 25 }!
+    snapshot.chats[index].chatID = nil
+    let count = snapshot.chats.count
+    snapshot.applyIncomingMessage(WidgetIncomingMessage(
+      chatID: 105, messageID: 30, isThread: false, senderID: 25, senderName: "Jordan",
+      chatTitle: "Jordan Lee", text: "ping", threadEmoji: nil, date: now, deepLink: nil
+    ))
+    #expect(snapshot.chats.count == count)
+    #expect(snapshot.chats[0].id == 5)
+    #expect(snapshot.chats[0].chatID == 105)
+  }
+
+  @Test func newChatsFromNotificationsDropNothing() {
+    var snapshot = WidgetChatsSnapshot.sample(now: now)
+    let filler = snapshot.chats[2]
+    while snapshot.chats.count < WidgetChatsSnapshot.maximumChatCount {
+      var chat = filler
+      chat.id = Int64(1000 + snapshot.chats.count)
+      chat.chatID = chat.id
+      snapshot.chats.insert(chat, at: 0)
+    }
+    snapshot.applyIncomingMessage(WidgetIncomingMessage(
+      chatID: 5000, messageID: 1, isThread: true, senderID: 22, senderName: "Alex",
+      chatTitle: "New", text: "hi", threadEmoji: nil, date: now, deepLink: nil
+    ))
+    #expect(snapshot.chats.count == WidgetChatsSnapshot.maximumChatCount + 1)
+    #expect(snapshot.chat(key: "user:27") != nil)
+    #expect(snapshot.chat(key: "chat:106")?.isPinned == true)
+  }
+}
+
+struct WidgetRetentionTests {
+  private func candidate(
+    _ index: Int,
+    spaceID: Int64? = 1,
+    isDirectMessage: Bool = false,
+    isPinned: Bool = false,
+    isUnread: Bool = false
+  ) -> WidgetSnapshotRetention.Candidate {
+    .init(key: "chat:\(index)", spaceID: spaceID, isDirectMessage: isDirectMessage, isPinned: isPinned, isUnread: isUnread)
+  }
+
+  @Test func keepsRecentPinnedPickedUnreadAndEachListsFirstRows() {
+    var candidates = (0 ..< 60).map { candidate($0) }
+    candidates[45] = candidate(45, isPinned: true)
+    candidates[46] = candidate(46)
+    candidates[47] = candidate(47, isUnread: true)
+    candidates[48] = candidate(48, spaceID: 9)
+    candidates[49] = candidate(49, spaceID: nil, isDirectMessage: true)
+    let kept = WidgetSnapshotRetention.keptIndices(of: candidates, pickedChatKeys: ["chat:46"])
+    #expect(kept == Array(0 ..< 40) + [45, 46, 47, 48, 49])
+  }
+
+  @Test func listsKeepOnlyTheirFirstRows() {
+    let candidates = (0 ..< 60).map { candidate($0, spaceID: nil, isDirectMessage: true) }
+    let kept = WidgetSnapshotRetention.keptIndices(of: candidates, pickedChatKeys: [])
+    #expect(kept == Array(0 ..< 40))
+
+    let quietSpace = (0 ..< 60).map { candidate($0, spaceID: $0 < 50 ? 1 : 2) }
+    #expect(WidgetSnapshotRetention.keptIndices(of: quietSpace, pickedChatKeys: []) == Array(0 ..< 40) + Array(50 ..< 56))
+  }
+
+  @Test func picksRecordNewOnesFirstAndSkipRepeats() {
+    var picks = WidgetPicks()
+    let added = picks.record(chatKeys: ["chat:1"], userIDs: [7])
+    let repeated = picks.record(chatKeys: ["chat:1"], userIDs: [7])
+    let addedAgain = picks.record(chatKeys: ["user:2", "chat:1"], userIDs: [])
+    #expect(added)
+    #expect(!repeated)
+    #expect(addedAgain)
+    #expect(picks.chatKeys == ["user:2", "chat:1"])
+    for index in 0 ..< 40 { picks.record(chatKeys: ["chat:x\(index)"], userIDs: []) }
+    #expect(picks.chatKeys.count == WidgetPicks.maximumCount)
+    #expect(picks.chatKeys.first == "chat:x39")
+    #expect(picks.userIDs == [7])
+  }
+}

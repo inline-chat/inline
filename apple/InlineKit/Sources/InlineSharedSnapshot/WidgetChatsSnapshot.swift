@@ -17,14 +17,22 @@ public struct WidgetChatsSnapshot: SharedSnapshotPayload, Equatable {
   public static let peopleWidgetKind = "chat.inline.widget.people"
   public static let allWidgetKinds = [widgetKind, chatWidgetKind, peopleWidgetKind]
 
-  /// Enough for the large widget under any filter, and for picking a chat in configuration.
+  /// Most recent chats always kept, for the Recent list and for picking a chat in configuration.
+  /// Pinned chats, chats placed widgets chose, and each list's first rows are kept on top of
+  /// these (see `WidgetSnapshotRetention`).
   public static let maximumChatCount = 40
+  /// People and agents kept by recency; people placed widgets chose are kept on top of these.
   public static let maximumPeopleCount = 16
+  /// Rows kept for each list the Inbox widget can show: the large widget's row count.
+  public static let rowsPerList = 6
+  /// Unread chats kept, so the Unread list and reads from other devices find them.
+  public static let maximumUnreadChatCount = 100
 
   /// Unarchived chats, most recent activity first. Pinned chats are not hoisted; widgets that
   /// want them first sort by `pinnedRank`.
   public var chats: [WidgetChat]
-  /// The user's agents first, then people they talk to most recently.
+  /// The user's agents first, then people they talk to most recently, then people placed
+  /// widgets chose.
   public var people: [WidgetPerson]
   /// Spaces that appear in `chats`, for the Inbox widget's space filter.
   public var spaces: [WidgetSpace]
@@ -51,6 +59,10 @@ public struct WidgetChatsSnapshot: SharedSnapshotPayload, Equatable {
     chats.first { $0.id == id }
   }
 
+  public func chat(key: String) -> WidgetChat? {
+    chats.first { $0.key == key }
+  }
+
   public func person(userID: Int64) -> WidgetPerson? {
     people.first { $0.userID == userID }
   }
@@ -59,16 +71,22 @@ public struct WidgetChatsSnapshot: SharedSnapshotPayload, Equatable {
 
   /// A message that arrived while the app was not running. Moves its chat to the top with the new
   /// preview and one more unread. A chat the snapshot doesn't hold yet is added from the
-  /// notification's own title. Returns false when nothing changed.
+  /// notification's own title. Nothing is dropped to make room: a dropped chat could be pinned
+  /// or chosen in a widget, and the app's next full write trims the list again.
+  /// Returns false when nothing changed.
   @discardableResult
   public mutating func applyIncomingMessage(_ message: WidgetIncomingMessage) -> Bool {
-    if let index = chats.firstIndex(where: { $0.chatID == message.chatID }) {
+    let existing = chats.firstIndex { $0.chatID == message.chatID }
+      // A direct message the app wrote before it knew the chat's ID: match it by the person.
+      ?? (message.isThread ? nil : chats.firstIndex { $0.kind == .user && $0.chatID == nil && $0.peerUserID != nil && $0.peerUserID == message.senderID })
+    if let index = existing {
       var chat = chats.remove(at: index)
       if let last = chat.lastMessageID, last >= message.messageID {
         chats.insert(chat, at: index)
         return false
       }
       let wasUnread = chat.isUnread
+      if chat.chatID == nil { chat.chatID = message.chatID }
       chat.preview = message.text
       chat.senderName = chat.kind == .thread ? message.senderName : nil
       chat.isDraft = false
@@ -103,7 +121,6 @@ public struct WidgetChatsSnapshot: SharedSnapshotPayload, Equatable {
       ),
       at: 0
     )
-    if chats.count > Self.maximumChatCount { chats.removeLast(chats.count - Self.maximumChatCount) }
     unreadChatCount += 1
     return true
   }
@@ -329,6 +346,21 @@ public struct WidgetChat: Codable, Hashable, Sendable, Identifiable {
 
   public var avatarURL: URL? {
     SharedSnapshotStore.appGroupFileURL(relativePath: avatarPath)
+  }
+
+  /// Names the chat the same way in the app's writes and the notification extension's patches:
+  /// the other person for a direct message, the server chat for a thread. The Chat widget is
+  /// configured by it.
+  public var key: String {
+    Self.key(kind: kind, peerUserID: peerUserID, chatID: chatID, id: id)
+  }
+
+  public static func key(kind: Kind, peerUserID: Int64?, chatID: Int64?, id: Int64) -> String {
+    switch kind {
+    case .user: if let peerUserID { return "user:\(peerUserID)" }
+    case .thread: if let chatID { return "chat:\(chatID)" }
+    }
+    return "dialog:\(id)"
   }
 
   public var deepLinkURL: URL? {

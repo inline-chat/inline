@@ -1,0 +1,214 @@
+import Foundation
+import GRDB
+import Testing
+
+@testable import InlineKit
+
+/// Observations that declare their region are fetched on a reader after each commit; `tracking { }` would refetch
+/// them on the writer, inside the commit. A declared region has to cover everything its fetch reads, or a change
+/// there never reaches the screen. Each test records the region `tracking { }` tracks for the same fetch, over
+/// fixtures that take each branch, and checks the declared region covers it.
+@Suite("Declared observation regions")
+@MainActor
+struct ObservedRegionTests {
+  @Test("FullChat covers a DM and a subthread")
+  func fullChat() throws {
+    let db = try makeFixture()
+    let peers: [Peer] = [
+      .user(id: F.dmPeer), .thread(id: F.publicRoot), .thread(id: F.subthread), .thread(id: F.privateThread),
+    ]
+    for peer in peers {
+      let recorded = try recordedRegion(db) { try FullChatViewModel.fetchChatItem(peer: peer, db: $0) }
+      try expectDeclared(FullChatViewModel.observedRegion(peer: peer), covers: recorded, in: db, "\(peer)")
+    }
+  }
+
+  @Test("Bot chat settings discovery covers a DM, a public subthread and a private thread")
+  func botChatSettingsDiscovery() throws {
+    let db = try makeFixture()
+    for peer in [Peer.user(id: F.bot), .user(id: F.dmPeer), .thread(id: F.subthread), .thread(id: F.privateThread)] {
+      let recorded = try recordedRegion(db) { try BotChatSettingsDiscoverySnapshot.fetch($0, peer: peer) }
+      let declared = BotChatSettingsDiscoverySnapshot.observedRegion(peer: peer)
+      try expectDeclared(declared, covers: recorded, in: db, "\(peer)")
+    }
+  }
+
+  @Test("Bot chat settings discovery ignores presence and last-message writes")
+  func botChatSettingsDiscoveryIgnoresUnrelatedColumns() throws {
+    let db = try makeFixture()
+    let region = try db.read { db in
+      try BotChatSettingsDiscoverySnapshot.observedRegion(peer: .thread(id: F.subthread)).union(db)
+    }
+    let changed = Changed()
+    let observer = DatabaseRegionObservation(tracking: region)
+    let cancellable = observer.start(in: db, onError: { Issue.record($0) }, onChange: { _ in changed.count += 1 })
+    defer { cancellable.cancel() }
+
+    try db.write { db in
+      try User.filter(id: F.member).updateAll(db, Column("online").set(to: true))
+      try db.execute(sql: "UPDATE chat SET lastMsgId = NULL WHERE id = ?", arguments: [F.publicRoot])
+    }
+    #expect(changed.count == 0)
+
+    try db.write { db in try User.filter(id: F.member).updateAll(db, Column("bot").set(to: true)) }
+    #expect(changed.count == 1)
+  }
+
+  @Test("Chat participants cover a DM, a public subthread and a private thread with a group")
+  func chatParticipants() throws {
+    let db = try makeFixture()
+    for chatId in [F.dmChat, F.subthread, F.privateThread] {
+      let recorded = try recordedRegion(db) {
+        try ChatParticipantsWithMembersViewModel.participantsSnapshot($0, chatId: chatId)
+      }
+      let declared = ChatParticipantsWithMembersViewModel.participantsObservedRegion
+      try expectDeclared(declared, covers: recorded, in: db, "\(chatId)")
+    }
+  }
+
+  // MARK: - Recording
+
+  private final class Recorded: @unchecked Sendable {
+    var region: DatabaseRegion?
+  }
+
+  private final class Changed: @unchecked Sendable {
+    var count = 0
+  }
+
+  /// The region `tracking { fetch }` tracks after its first fetch.
+  private func recordedRegion<Value: Sendable>(
+    _ db: DatabaseQueue,
+    _ fetch: @escaping @Sendable (Database) throws -> Value
+  ) throws -> DatabaseRegion {
+    let recorded = Recorded()
+    let cancellable = ValueObservation
+      .tracking(fetch)
+      .handleEvents(willTrackRegion: { recorded.region = $0 })
+      .start(in: db, scheduling: .immediate, onError: { Issue.record($0) }, onChange: { _ in })
+    cancellable.cancel()
+    let region = try #require(recorded.region)
+    #expect(!region.isEmpty)
+    return region
+  }
+
+  private func expectDeclared(
+    _ declared: [any DatabaseRegionConvertible],
+    covers recorded: DatabaseRegion,
+    in db: DatabaseQueue,
+    _ label: String
+  ) throws {
+    let region = try db.read { try declared.union($0) }
+    #expect(region.union(recorded) == region, "\(label): declared \(region) does not cover recorded \(recorded)")
+  }
+
+  // MARK: - Fixture
+
+  private func makeFixture() throws -> DatabaseQueue {
+    let queue = try DatabaseQueue(configuration: AppDatabase.makeConfiguration(passphrase: "123"))
+    _ = try AppDatabase(queue)
+    try queue.write { db in
+      let date = Date(timeIntervalSince1970: 1_000)
+      for (id, isBot) in [(F.me, false), (F.dmPeer, false), (F.bot, true), (F.member, false), (F.groupMember, false)] {
+        try db.execute(
+          sql: "INSERT INTO user (id, firstName, date, bot) VALUES (?, ?, ?, ?)",
+          arguments: [id, "User \(id)", date, isBot]
+        )
+      }
+      try db.execute(
+        sql: "INSERT INTO file (id, fileType, profileForUserId) VALUES ('f2', 'photo', ?)",
+        arguments: [F.dmPeer]
+      )
+      try db.execute(sql: "INSERT INTO userFocus (userId, focused) VALUES (?, 1)", arguments: [F.dmPeer])
+
+      try db.execute(sql: "INSERT INTO space (id, name, date) VALUES (?, 'Space', ?)", arguments: [F.space, date])
+      for (id, userId) in [(1, F.me), (2, F.member), (3, F.groupMember), (4, F.bot)] {
+        try db.execute(
+          sql: "INSERT INTO member (id, userId, spaceId, date, role) VALUES (?, ?, ?, ?, 'member')",
+          arguments: [id, userId, F.space, date]
+        )
+      }
+      try db.execute(
+        sql: "INSERT INTO userGroup (id, spaceId, name, date) VALUES (?, ?, 'Group', ?)",
+        arguments: [F.group, F.space, date]
+      )
+      try db.execute(
+        sql: "INSERT INTO userGroupMember (groupId, userId) VALUES (?, ?)",
+        arguments: [F.group, F.groupMember]
+      )
+
+      try db.execute(sql: "INSERT INTO photo (id, photoId, date, format) VALUES (1, 300, ?, 'jpeg')", arguments: [date])
+      try db.execute(sql: "INSERT INTO photoSize (photoId, type, width, height) VALUES (1, 'x', 10, 10)")
+      try db.execute(
+        sql: "INSERT INTO document (documentId, date, fileName) VALUES (400, ?, 'a.pdf')",
+        arguments: [date]
+      )
+
+      // chat, peerUserId, type, spaceId, isPublic, parentChatId
+      let chats: [(Int64, Int64?, String, Int64?, Bool?, Int64?)] = [
+        (F.dmChat, F.dmPeer, "private", nil, nil, nil),
+        (F.publicRoot, nil, "thread", F.space, true, nil),
+        (F.subthread, nil, "thread", F.space, nil, F.publicRoot),
+        (F.privateThread, nil, "thread", F.space, false, nil),
+      ]
+      for (id, peerUserId, type, spaceId, isPublic, parentChatId) in chats {
+        try db.execute(
+          sql: """
+          INSERT INTO chat (id, peerUserId, type, spaceId, isPublic, parentChatId, title, date, lastMsgId)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+          """,
+          arguments: [id, peerUserId, type, spaceId, isPublic, parentChatId, "Chat \(id)", date]
+        )
+        try db.execute(
+          sql: """
+          INSERT INTO message (messageId, chatId, fromId, date, text, peerUserId, peerThreadId, photoId, documentId)
+          VALUES (1, ?, ?, ?, 'hello', ?, ?, 300, 400)
+          """,
+          arguments: [id, peerUserId ?? F.member, date, peerUserId, peerUserId == nil ? id : nil]
+        )
+        try db.execute(
+          sql: "INSERT INTO translation (messageId, chatId, translation, language, date) VALUES (1, ?, 'hi', 'de', ?)",
+          arguments: [id, date]
+        )
+        let dialogId = peerUserId.map { Dialog.getDialogId(peerUserId: $0) } ?? Dialog.getDialogId(peerThreadId: id)
+        try db.execute(
+          sql: "INSERT INTO dialog (id, peerUserId, peerThreadId, spaceId, chatId) VALUES (?, ?, ?, ?, ?)",
+          arguments: [dialogId, peerUserId, peerUserId == nil ? id : nil, spaceId, id]
+        )
+      }
+      let participants = [(F.publicRoot, F.me), (F.subthread, F.bot), (F.privateThread, F.me), (F.privateThread, F.bot)]
+      for (chatId, userId) in participants {
+        try db.execute(
+          sql: "INSERT INTO chatParticipant (chatId, userId, date) VALUES (?, ?, ?)",
+          arguments: [chatId, userId, date]
+        )
+      }
+      try db.execute(
+        sql: "INSERT INTO chatParticipantGroup (chatId, groupId, date) VALUES (?, ?, ?)",
+        arguments: [F.privateThread, F.group, date]
+      )
+    }
+    return queue
+  }
+}
+
+/// Fixture ids.
+private enum F {
+  static let me: Int64 = 1
+  static let dmPeer: Int64 = 2
+  static let bot: Int64 = 3
+  static let member: Int64 = 4
+  static let groupMember: Int64 = 5
+  static let space: Int64 = 10
+  static let group: Int64 = 20
+  static let dmChat: Int64 = 100
+  static let publicRoot: Int64 = 200
+  static let subthread: Int64 = 201
+  static let privateThread: Int64 = 300
+}
+
+private extension [any DatabaseRegionConvertible] {
+  func union(_ db: Database) throws -> DatabaseRegion {
+    try reduce(into: DatabaseRegion()) { $0.formUnion(try $1.databaseRegion(db)) }
+  }
+}

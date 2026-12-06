@@ -102,7 +102,6 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
   case newThreadAgentPicker
   case sidebarAgentRowNewThread
   case inlineMathAttachments
-  case messageWidgets
   case quickForward
   case coreTextMessageText
   case timelineMessageList
@@ -169,7 +168,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
       .updates
 #endif
     case .newThreadAgentPicker, .sidebarAgentRowNewThread, .inlineMathAttachments,
-         .messageWidgets, .quickForward, .coreTextMessageText, .timelineMessageList,
+         .quickForward, .coreTextMessageText, .timelineMessageList,
          .fileBrowser, .uploadWhileWriting:
       .experimental
     case .syncEngine, .appPermissions, .connectionSecurity, .macDevtools, .onboarding, .playground,
@@ -252,7 +251,6 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .newThreadAgentPicker: "New Thread Agent Picker"
     case .sidebarAgentRowNewThread: "Agent Row New Thread Button"
     case .inlineMathAttachments: "Inline Math Attachments"
-    case .messageWidgets: "Message Widgets"
     case .quickForward: "Quick Forward"
     case .coreTextMessageText: "Core Text Message Text"
     case .timelineMessageList: "New Message List"
@@ -317,8 +315,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .softwareUpdate: "Status"
     case .automaticUpdates, .updateChannel: "Automatic Updates"
 #endif
-    case .newThreadAgentPicker, .sidebarAgentRowNewThread, .inlineMathAttachments,
-         .messageWidgets:
+    case .newThreadAgentPicker, .sidebarAgentRowNewThread, .inlineMathAttachments:
       "Agents"
     case .quickForward, .coreTextMessageText, .timelineMessageList: "Messages"
     case .fileBrowser, .uploadWhileWriting: "Files"
@@ -404,7 +401,6 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .newThreadAgentPicker: ["agent", "thread", "composer"]
     case .sidebarAgentRowNewThread: ["agent", "thread", "sidebar", "plus"]
     case .inlineMathAttachments: ["latex", "formula", "math"]
-    case .messageWidgets: ["html", "widget", "visualization", "chart"]
     case .quickForward: ["forward"]
     case .coreTextMessageText: ["performance", "renderer", "text", "scroll", "core text"]
     case .timelineMessageList: ["message list", "timeline", "scroll", "performance", "animation"]

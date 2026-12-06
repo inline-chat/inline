@@ -5,26 +5,37 @@ import WidgetKit
 
 /// One chat the user picked: who it is, the latest message and whether it waits on them.
 public struct ChatWidgetView: View {
+  @Environment(\.redactionReasons) private var redactionReasons
   let content: WidgetContent
-  /// The configured chat's dialog ID; nil until the user picks one, which shows the most
-  /// recent chat.
-  let chatID: Int64?
+  /// The configured chat's `WidgetChat.key`; nil until the user picks one.
+  let chatKey: String?
+  /// Shows the most recent chat while no chat is picked, for the widget gallery. A placed widget
+  /// asks for a chat instead of following whichever chat is newest.
+  let showsLatestWhenUnset: Bool
   let layout: WidgetLayout
 
-  public init(content: WidgetContent, chatID: Int64?, layout: WidgetLayout) {
+  public init(content: WidgetContent, chatKey: String?, showsLatestWhenUnset: Bool = false, layout: WidgetLayout) {
     self.content = content
-    self.chatID = chatID
+    self.chatKey = chatKey
+    self.showsLatestWhenUnset = showsLatestWhenUnset
     self.layout = layout
   }
 
   public var body: some View {
     switch content {
     case let .snapshot(snapshot):
-      if let chat = chatID.flatMap(snapshot.chat(id:)) ?? (chatID == nil ? snapshot.chats.first : nil) {
+      if let chatKey {
+        if let chat = snapshot.chat(key: chatKey) {
+          chatBody(chat)
+            .widgetURL(chat.deepLinkURL)
+        } else {
+          WidgetMessageView(text: String(localized: "Chat not found"), systemImage: "bubble.left", layout: layout)
+        }
+      } else if showsLatestWhenUnset, let chat = snapshot.chats.first {
         chatBody(chat)
           .widgetURL(chat.deepLinkURL)
       } else {
-        WidgetMessageView(text: String(localized: "Chat not found"), systemImage: "bubble.left", layout: layout)
+        WidgetMessageView(text: String(localized: "Choose a chat"), systemImage: "bubble.left", layout: layout)
       }
     case .signedOut:
       WidgetMessageView(text: String(localized: "Sign in to Inline"), systemImage: "person.crop.circle", layout: layout)
@@ -53,7 +64,9 @@ public struct ChatWidgetView: View {
     case .rectangular:
       RectangularChatView(chat: chat)
     case .inline:
-      Label(chat.isUnread ? "\(chat.title) · \(chat.preview)" : chat.title, systemImage: chat.kind == .user ? "person.fill" : "number")
+      // One label, so the preview can't be redacted on its own: a locked device shows the title.
+      let showsPreview = chat.isUnread && !chat.preview.isEmpty && !redactionReasons.contains(.privacy)
+      Label(showsPreview ? "\(chat.title) · \(chat.preview)" : chat.title, systemImage: chat.kind == .user ? "person.fill" : "number")
     }
   }
 }

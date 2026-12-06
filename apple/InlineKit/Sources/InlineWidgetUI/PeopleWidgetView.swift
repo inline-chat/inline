@@ -17,6 +17,12 @@ public enum WidgetPersonAction: Sendable {
     }
     return link.flatMap(URL.init(string:))
   }
+
+  /// The app writes new thread links only where it has the composer (iOS 26); elsewhere a tap
+  /// opens the direct message, and the widget says so.
+  func resolved(for people: [WidgetPerson]) -> WidgetPersonAction {
+    self == .newThread && people.contains(where: { $0.newThreadLink == nil }) ? .directMessage : self
+  }
 }
 
 /// One-tap threads with the people and agents the user works with.
@@ -56,6 +62,7 @@ public struct PeopleWidgetView: View {
 
   @ViewBuilder
   private func peopleBody(_ people: [WidgetPerson], snapshot: WidgetChatsSnapshot) -> some View {
+    let action = self.action.resolved(for: people)
     switch layout {
     case .small:
       SmallPersonView(person: people[0], action: action)

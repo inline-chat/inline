@@ -34,7 +34,9 @@ concurrency:
   # A called workflow inherits the caller's github.workflow; keep this namespace
   # distinct from the manual release lock to avoid cancelling its own caller.
   group: server-tests-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Keep the active main run so main commits keep getting a server verdict (deploys
+  # need one); later pushes replace only the pending run. PR runs stay fresh.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   container:

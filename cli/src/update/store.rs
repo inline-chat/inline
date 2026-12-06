@@ -39,6 +39,9 @@ pub struct State {
     /// such as one in a root-owned `/usr/local/bin`. Updates never elevate,
     /// so these wait for the Mac app or a manual replacement.
     pub launchers_needing_administrator: Vec<PathBuf>,
+    /// When a Homebrew installation last said a newer release is out, so the
+    /// reminder to run `brew upgrade` shows at most once a day.
+    pub homebrew_notice_at: Option<i64>,
 }
 
 impl Default for State {
@@ -63,6 +66,7 @@ impl Default for State {
             outcome: "not_checked".into(),
             failure: None,
             launchers_needing_administrator: Vec::new(),
+            homebrew_notice_at: None,
         }
     }
 }

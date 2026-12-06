@@ -13,6 +13,7 @@ public enum WidgetRuntime {
   html{box-sizing:border-box;padding:4px;margin:0;background:transparent;color:var(--foreground);\
   font-family:var(--font-sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;\
   -webkit-text-size-adjust:100%;overflow:hidden}
+  html.inline-expanded{overflow:auto;padding:16px 20px}
   *,*::before,*::after{box-sizing:inherit}
   body{margin:0}
   h1,h2,h3,p{margin:0}
@@ -39,6 +40,16 @@ public enum WidgetRuntime {
   img{max-width:100%}
   """
 
+  /// Removes the WebRTC entry points from a frame. Runs at document start as a user script.
+  public static let withoutPeerConnectionsScript = #"""
+  (function(){
+    var names = ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "RTCSessionDescription", "RTCIceCandidate", "RTCRtpSender", "RTCRtpReceiver"];
+    for (var i = 0; i < names.length; i++) {
+      try { Object.defineProperty(window, names[i], { value: undefined, writable: false, configurable: false }); } catch (e) {}
+    }
+  })();
+  """#
+
   /// Bridge, autosize, link and image interception, error capture.
   /// Native side validates origin and user gesture; this shim is convenience.
   public static let script = #"""
@@ -48,6 +59,8 @@ public enum WidgetRuntime {
     var init = window.__inlineInit || {};
     var seq = 0, pending = {}, state = init.state === undefined ? null : init.state;
     var context = init.context || {};
+    var expanded = context.isExpanded === "true";
+    if (expanded) document.documentElement.classList.add("inline-expanded");
     function post(method, params, id){
       if (!handler) return;
       var msg = {jsonrpc:"2.0", method:method, params:params || {}};
@@ -100,7 +113,7 @@ public enum WidgetRuntime {
         var t = path[i];
         if (t && t.tagName === "A" && t.getAttribute("href")) {
           var u; try { u = new URL(t.getAttribute("href"), document.baseURI); } catch (x) { return; }
-          if (u.protocol === "https:" || u.protocol === "http:") { e.preventDefault(); api.openLink(u.href).catch(function(){}); }
+          if (u.protocol === "https:") { e.preventDefault(); api.openLink(u.href).catch(function(){}); }
           else if (u.href.split("#")[0] !== location.href.split("#")[0]) e.preventDefault();
           return;
         }
@@ -109,6 +122,10 @@ public enum WidgetRuntime {
       var img = path[0];
       if (img && img.tagName === "IMG" && !e.defaultPrevented) api.openImage(img.currentSrc || img.src, img.alt || "").catch(function(){});
     }, true);
+
+    // In a message the web view is exactly as tall as the page, so nothing should
+    // scroll it; focus, scrollIntoView or a drag-select still can, so undo that.
+    if (!expanded) window.addEventListener("scroll", function(){ if (window.scrollX || window.scrollY) window.scrollTo(0, 0); }, {passive: true});
 
     var lastHeight = -1, raf = 0;
     function measure(){

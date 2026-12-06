@@ -39,6 +39,7 @@ pub mod client_info;
 pub mod native_upload;
 pub mod realtime;
 pub mod realtime_v3;
+pub mod tls;
 
 pub use api::{
     ApiClient, ApiClientBuilder, ApiError, CreateLinearIssueInput, CreateLinearIssueResult,

@@ -63,18 +63,43 @@ public final class ChatActivityNavigator {
   /// How long an item must stay on screen before it counts as seen.
   static let visibleDwell: Duration = .milliseconds(200)
 
+  /// Time for the dwell: elapsed time since an arbitrary origin, and a sleep. Injected so tests
+  /// can step through a dwell instead of racing the real clock.
+  struct DwellClock: Sendable {
+    var now: @Sendable () -> Duration
+    var sleep: @Sendable (Duration) async throws -> Void
+
+    static var live: DwellClock {
+      let clock = ContinuousClock()
+      let origin = clock.now
+      return DwellClock(now: { origin.duration(to: clock.now) }, sleep: { try await Task.sleep(for: $0) })
+    }
+  }
+
+  private let clock: DwellClock
+
   private var cancellable: AnyCancellable?
   /// Unread rows known locally, mentions and reactions together (a message is only ever one).
   private var unreadIds: Set<Int64> = []
   private var visibleIds: Set<Int64> = []
+  /// When each unseen item on screen became one, by `clock`: when it appeared, or when its activity
+  /// arrived while it was already on screen. An item is seen once it has stayed so for the dwell.
+  private var unseenSince: [Int64: Duration] = [:]
   private var dwellTask: Task<Void, Never>?
   private var refilledKinds: Set<ChatActivityItem.Kind> = []
   private let log = Log.scoped("ChatActivityNavigator")
 
-  public init(peerId: Peer, chatId: Int64, database: AppDatabase = .shared, send: @escaping Sender = liveSender) {
+  public convenience init(
+    peerId: Peer, chatId: Int64, database: AppDatabase = .shared, send: @escaping Sender = liveSender
+  ) {
+    self.init(peerId: peerId, chatId: chatId, database: database, clock: .live, send: send)
+  }
+
+  init(peerId: Peer, chatId: Int64, database: AppDatabase, clock: DwellClock, send: @escaping Sender) {
     self.peerId = peerId
     self.chatId = chatId
     self.database = database
+    self.clock = clock
     self.send = send
   }
 
@@ -126,6 +151,7 @@ public final class ChatActivityNavigator {
   private func receive(_ snapshot: Snapshot) {
     let state = snapshot.state
     unreadIds = Set(snapshot.items.map(\.messageId))
+    trackUnseen()
     let changed = state != self.state
     self.state = state
     if changed { onChange?(state) }
@@ -205,28 +231,72 @@ public final class ChatActivityNavigator {
   /// Unseen ones that stay visible for `visibleDwell` are marked read.
   public func noteVisible(messageIds: some Sequence<Int64>) {
     visibleIds = Set(messageIds)
+    trackUnseen()
     scheduleDwellIfNeeded()
   }
 
   /// The chat stopped being looked at (scrolled away, window resigned, app backgrounded).
   public func clearVisible() {
     visibleIds = []
+    unseenSince = [:]
     dwellTask?.cancel()
     dwellTask = nil
   }
 
+  /// Starts the dwell of each item that just became an unseen one on screen. An item keeps its start
+  /// while it stays both on screen and unread; one that left, or was read, starts over.
+  private func trackUnseen() {
+    let unseen = visibleIds.intersection(unreadIds)
+    unseenSince = unseenSince.filter { unseen.contains($0.key) }
+    let now = clock.now()
+    for id in unseen where unseenSince[id] == nil {
+      unseenSince[id] = now
+    }
+  }
+
+  /// A dwell is waiting to check the items on screen, for tests.
+  var hasPendingDwell: Bool { dwellTask != nil }
+
+  /// Unseen items on screen that have stayed for the dwell, and when the next one will have.
+  private func dwellDue(at now: Duration) -> (seen: [Int64], next: Duration?) {
+    var seen: [Int64] = []
+    var next: Duration?
+    for id in visibleIds.intersection(unreadIds) {
+      let due = (unseenSince[id] ?? now) + Self.visibleDwell
+      if due <= now {
+        seen.append(id)
+      } else {
+        next = min(next ?? due, due)
+      }
+    }
+    return (seen.sorted(), next)
+  }
+
+  /// One timer, set for the earliest unseen item on screen to finish its own dwell; it marks only
+  /// items that have each stayed `visibleDwell`, then waits for the next one.
   private func scheduleDwellIfNeeded() {
     guard dwellTask == nil else { return }
-    guard !visibleIds.isDisjoint(with: unreadIds) else { return }
+    let now = clock.now()
+    let due = dwellDue(at: now)
+    // Items already due are read on the next turn.
+    guard let wait = due.seen.isEmpty ? due.next.map({ $0 - now }) : .zero else { return }
+    let clock = clock
     dwellTask = Task { [weak self] in
-      try? await Task.sleep(for: Self.visibleDwell)
+      do {
+        try await clock.sleep(wait)
+      } catch {
+        return
+      }
       guard let self, !Task.isCancelled else { return }
       self.dwellTask = nil
-      let seen = self.visibleIds.intersection(self.unreadIds)
-      guard !seen.isEmpty else { return }
-      // Hide them now so a second dwell does not resend while the request is in flight.
-      self.unreadIds.subtract(seen)
-      self.perform(.read(messageIds: seen.sorted()))
+      let seen = self.dwellDue(at: clock.now()).seen
+      if !seen.isEmpty {
+        // Hide them now so a second dwell does not resend while the request is in flight.
+        self.unreadIds.subtract(seen)
+        self.trackUnseen()
+        self.perform(.read(messageIds: seen))
+      }
+      self.scheduleDwellIfNeeded()
     }
   }
 

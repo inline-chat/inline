@@ -201,7 +201,7 @@ public struct GetChatHistoryTransaction: Transaction2 {
     try token.validateSnapshot(db, peer: context.peer, seq: response.hasSeq ? response.seq : nil)
     try HistoryPageReducer.validateMessages(response.messages, chatId: chatID, peer: context.peer)
     guard let ranges = provenCoverages(context: context, messageIDs: response.messages.map(\.id))
-    else { throw HistoryPageAdmissionError.malformedPage }
+    else { throw HistoryPageAdmissionError.rejected("coverage") }
     let savedMessages = try HistoryPageReducer.save(response.messages, db: db)
     try Acknowledgement.save(db, cursors: response.acknowledgements.cursors, chatId: chatID)
     try Chat.updateLastMsgIds(db, messages: savedMessages)

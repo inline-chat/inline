@@ -21,6 +21,11 @@ final class RichBlockTableNodeView: RichBlockRenderableView {
   private var cellViews: [Int: RichBlockTextSurface] = [:]
   private var cells: [RichBlockLayoutPlan.TableNode.Cell] = []
   private var contentWidth: CGFloat = 0
+  /// A table this view hasn't shown yet: a wide right-to-left one starts scrolled to its first
+  /// column, on the right.
+  private var startsAtLeadingEdge = true
+  /// A right-to-left table starts on the right, so across size changes it keeps its distance from the right edge.
+  private var isRTL = false
 
   override var orderedTextSurfaces: [RichBlockTextSurface] {
     cells.indices.compactMap { cellViews[$0] }
@@ -43,7 +48,11 @@ final class RichBlockTableNodeView: RichBlockRenderableView {
 
   override func apply(node: RichBlockLayoutPlan.Node, context: RichBlockRenderContext) {
     guard case let .table(table) = node.kind else { return }
-    let preservedOffset = scrollView.contentView.bounds.minX
+    let preservedOffset = startsAtLeadingEdge && table.isRTL
+      ? CGFloat.greatestFiniteMagnitude
+      : scrollView.contentView.bounds.minX
+    startsAtLeadingEdge = false
+    isRTL = table.isRTL
     cells = table.cells
     contentWidth = table.contentWidth
     canvasView.apply(
@@ -85,7 +94,11 @@ final class RichBlockTableNodeView: RichBlockRenderableView {
 
   override func layout() {
     super.layout()
-    let preservedOffset = scrollView.contentView.bounds.minX
+    let clip = scrollView.contentView.bounds
+    // The distance from the leading edge, measured against the size before this layout: the right edge for a
+    // right-to-left table, so one that starts on its first column stays there when its width changes.
+    let previousMaximum = max(0, canvasView.frame.width - clip.width)
+    let fromLeadingEdge = isRTL ? max(0, previousMaximum - clip.minX) : clip.minX
     scrollView.frame = bounds
     let canvasFrame = CGRect(
       x: 0,
@@ -104,7 +117,7 @@ final class RichBlockTableNodeView: RichBlockRenderableView {
         dy: Self.verticalPadding
       )
     }
-    restoreHorizontalOffset(preservedOffset)
+    restoreHorizontalOffset(isRTL ? max(0, contentWidth - bounds.width) - fromLeadingEdge : fromLeadingEdge)
   }
 
   override func prepareForReuse() {
@@ -115,6 +128,8 @@ final class RichBlockTableNodeView: RichBlockRenderableView {
     }
     cells = []
     contentWidth = 0
+    startsAtLeadingEdge = true
+    isRTL = false
     canvasView.apply(cells: [], separatorColor: .clear, headerFillColor: .clear)
     restoreHorizontalOffset(0)
   }

@@ -742,7 +742,10 @@ async def exercise_exec_approval():
         })
 
     def queue(command):
-        from tools.approval_gateway_wait import _ApprovalEntry
+        try:
+            from approval.gateway_wait import _ApprovalEntry
+        except ImportError:  # Hermes before v0.23.6 kept the gateway wait in tools/.
+            from tools.approval_gateway_wait import _ApprovalEntry
         entry = _ApprovalEntry({"command": command, "description": "host check", "pattern_key": "host-check"})
         # Hermes main creates requests Deny-only; its own send_exec_approval lifts the mark.
         if "card_deny_only" in getattr(_ApprovalEntry, "__slots__", ()):

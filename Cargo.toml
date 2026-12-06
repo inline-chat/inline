@@ -9,6 +9,7 @@ members = [
   "crates/client",
   "crates/computer-use",
   "crates/dots",
+  "crates/muse",
   "crates/protocol",
   "crates/relay",
   "crates/sdk",
@@ -36,10 +37,19 @@ prost-build = "0.12.6"
 reqwest = { version = "0.12.12", default-features = false, features = [
   "json",
   "multipart",
-  "rustls-tls",
+  "rustls-tls-webpki-roots-no-provider",
   "stream",
 ] }
 rusqlite = { version = "0.40.1", features = ["backup", "bundled"] }
+# The only rustls crypto provider in the graph: aws-lc-rs, offering the hybrid
+# X25519MLKEM768 key exchange first. Clients install it through
+# inline_sdk::tls::ensure_crypto_provider().
+rustls = { version = "0.23", default-features = false, features = [
+  "aws_lc_rs",
+  "prefer-post-quantum",
+  "std",
+  "tls12",
+] }
 serde = { version = "1.0.217", features = ["derive"] }
 serde_json = "1.0.135"
 thiserror = "1.0.69"

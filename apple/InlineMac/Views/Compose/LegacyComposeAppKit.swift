@@ -1719,7 +1719,9 @@ class LegacyComposeAppKit: NSView {
     state.clearReplyingToMsgId()
     state.clearEditingMsgId()
     state.clearForwarding()
-    clearDraft(flush: true)
+    // The draft's cache clears now (what the app reads); the empty row is written on the drafts queue, not with a
+    // blocking flush on the main thread.
+    clearDraft()
 
     // Views
     attachments.clearViews()

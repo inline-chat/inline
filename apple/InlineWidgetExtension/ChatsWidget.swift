@@ -11,6 +11,8 @@ struct SnapshotEntry<Configuration: Sendable>: TimelineEntry {
   let date: Date
   let content: WidgetContent
   let configuration: Configuration
+  /// The widget gallery or configuration preview, not a placed widget.
+  var isPreview = false
 }
 
 /// One entry now, and a refresh after midnight so "today" times turn into weekdays.
@@ -118,15 +120,16 @@ struct ChatProvider: AppIntentTimelineProvider {
   typealias Entry = SnapshotEntry<ChatWidgetIntent>
 
   func placeholder(in _: Context) -> Entry {
-    Entry(date: Date(), content: .snapshot(.sample()), configuration: ChatWidgetIntent())
+    Entry(date: Date(), content: .snapshot(.sample()), configuration: ChatWidgetIntent(), isPreview: true)
   }
 
   func snapshot(for configuration: ChatWidgetIntent, in context: Context) async -> Entry {
-    Entry(date: Date(), content: previewContent(context), configuration: configuration)
+    Entry(date: Date(), content: previewContent(context), configuration: configuration, isPreview: context.isPreview)
   }
 
   func timeline(for configuration: ChatWidgetIntent, in _: Context) async -> Timeline<Entry> {
-    makeTimeline(Entry(date: Date(), content: WidgetSnapshotSource.read(), configuration: configuration))
+    if let chat = configuration.chat { WidgetSnapshotSource.recordPicks(chatKeys: [chat.id]) }
+    return makeTimeline(Entry(date: Date(), content: WidgetSnapshotSource.read(), configuration: configuration))
   }
 }
 
@@ -135,7 +138,12 @@ struct ChatEntryView: View {
   let entry: SnapshotEntry<ChatWidgetIntent>
 
   var body: some View {
-    ChatWidgetView(content: entry.content, chatID: entry.configuration.chat.map { Int64($0.id) }, layout: WidgetLayout(family))
+    ChatWidgetView(
+      content: entry.content,
+      chatKey: entry.configuration.chat?.id,
+      showsLatestWhenUnset: entry.isPreview,
+      layout: WidgetLayout(family)
+    )
       .containerBackground(.background, for: .widget)
   }
 }
@@ -171,7 +179,8 @@ struct PeopleProvider: AppIntentTimelineProvider {
   }
 
   func timeline(for configuration: PeopleWidgetIntent, in _: Context) async -> Timeline<Entry> {
-    makeTimeline(Entry(date: Date(), content: WidgetSnapshotSource.read(), configuration: configuration))
+    WidgetSnapshotSource.recordPicks(userIDs: configuration.people?.map { Int64($0.id) } ?? [])
+    return makeTimeline(Entry(date: Date(), content: WidgetSnapshotSource.read(), configuration: configuration))
   }
 }
 

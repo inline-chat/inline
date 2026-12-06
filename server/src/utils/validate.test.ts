@@ -96,3 +96,23 @@ describe("validate email", () => {
     expect(isValidEmail(input)).toBe(expected)
   })
 })
+
+describe("validate email", () => {
+  test.each([
+    ["a@b.co", true],
+    ["first.last+tag@sub.example.com", true],
+    ["ünï@exämple.de", true],
+    ["a@b .co", false],
+    ["a @b.co", false],
+    [" a@b.co", false],
+    ["a@b.co\t", false],
+    ["a@b.co\u00a0", false],
+    ["a@b\u0007.co", false],
+    ["a@b.co\n", false],
+    ["a@", false],
+    ["@b.co", false],
+    ["", false],
+  ])("%j is %s", (input: string, expected: boolean) => {
+    expect(isValidEmail(input)).toBe(expected)
+  })
+})

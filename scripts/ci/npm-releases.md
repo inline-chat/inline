@@ -21,6 +21,13 @@ then creates and pushes an annotated `<package>-vX.Y.Z` tag. It never force-push
 or moves a tag. Existing repository tag rules prevent release-tag deletion and
 updates; use a new version for a different release.
 
+Before any commit, including `--dry-run`, the command builds and packs the
+candidate the way the publish workflow does: outside the workspace, against the
+exact dependency versions declared for the registry. A package that imports an
+unpublished workspace change stops here instead of after its tag exists, so
+release that dependency first and pin the new version. Hermes keeps its own
+staging helper.
+
 If CI or a push fails, the version commit remains available. Rerun the same
 command to resume without another version commit. If main advances while CI is
 running, the tag still targets the selected version commit. Do not manually edit

@@ -16,7 +16,22 @@ final class SpikeAppDelegate: NSObject, NSApplicationDelegate {
   var list: SpikeListController!
   let metrics = SpikeMetrics()
 
+  var heightLab: HeightLab?
+
   func applicationDidFinishLaunching(_ notification: Notification) {
+    if arguments.contains("--height-lab") {
+      // Off screen and never activated: it doesn't take focus.
+      let lab = HeightLab(viewport: HeightLab.Viewport(rawValue: argument("--viewport") ?? "page") ?? .page, outDir: outDir)
+      heightLab = lab
+      Task {
+        await lab.run()
+        if let data = try? JSONSerialization.data(withJSONObject: lab.results, options: [.prettyPrinted, .sortedKeys]) {
+          print(String(decoding: data, as: UTF8.self))
+        }
+        NSApp.terminate(nil)
+      }
+      return
+    }
     var config = WidgetCoordinator.Configuration()
     config.originMode = mode
     let window = NSWindow(contentRect: NSRect(x: 120, y: 80, width: 760, height: 900), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -271,7 +286,7 @@ final class SpikeAppDelegate: NSObject, NSApplicationDelegate {
 typealias WKWebViewLike = WidgetWebView
 
 let app = NSApplication.shared
-app.setActivationPolicy(.regular)
+app.setActivationPolicy(arguments.contains("--height-lab") ? .prohibited : .regular)
 let delegate = SpikeAppDelegate()
 app.delegate = delegate
 app.run()

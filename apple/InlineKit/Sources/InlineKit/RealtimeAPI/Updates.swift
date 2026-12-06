@@ -3681,7 +3681,7 @@ extension InlineProtocol.UpdateDialogFolder {
     switch folderChange {
       case let .folder(folder):
         try folder.saveFull(db)
-        for dialog in dialogs {
+        for dialog in dialogs where dialog.hasKnownPeer {
           try dialog.saveFull(db)
           try DialogCatalogStore.include(
             dialogID: Dialog.getDialogId(peerId: dialog.peer.toPeer()),
@@ -3689,7 +3689,7 @@ extension InlineProtocol.UpdateDialogFolder {
           )
         }
       case let .deletedFolderID(folderID):
-        for dialog in dialogs {
+        for dialog in dialogs where dialog.hasKnownPeer {
           try dialog.saveFull(db)
           try DialogCatalogStore.include(
             dialogID: Dialog.getDialogId(peerId: dialog.peer.toPeer()),
@@ -3699,7 +3699,7 @@ extension InlineProtocol.UpdateDialogFolder {
         try DialogFolder.deleteOne(db, key: folderID)
       case .none:
         // Membership-only moves still carry complete changed dialogs.
-        for dialog in dialogs {
+        for dialog in dialogs where dialog.hasKnownPeer {
           try dialog.saveFull(db)
           try DialogCatalogStore.include(
             dialogID: Dialog.getDialogId(peerId: dialog.peer.toPeer()),

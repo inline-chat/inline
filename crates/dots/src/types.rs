@@ -186,6 +186,9 @@ pub struct Message {
     /// Body.
     #[serde(default, deserialize_with = "null_as_default")]
     pub content: Content,
+    /// Extras, raw. Read with [`Message::reply_options`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_metadata: Option<Value>,
 }
 
 /// Treats JSON `null` like a missing field.
@@ -201,6 +204,28 @@ impl Message {
     /// Parsed creation time; messages with an unparseable time sort first.
     pub fn created(&self) -> Option<DateTime<FixedOffset>> {
         DateTime::parse_from_rfc3339(&self.created_at).ok()
+    }
+
+    /// Answers ChatGPT offers as buttons under the message
+    /// (`message_metadata.option_picker.options`). Picking one sends its
+    /// text. Blank and repeated entries are dropped.
+    pub fn reply_options(&self) -> Vec<String> {
+        let mut options: Vec<String> = Vec::new();
+        let raw = self
+            .message_metadata
+            .as_ref()
+            .and_then(|meta| meta.get("option_picker"))
+            .and_then(|picker| picker.get("options"))
+            .and_then(Value::as_array);
+        for option in raw.into_iter().flatten() {
+            let Some(text) = option.as_str().map(str::trim) else {
+                continue;
+            };
+            if !text.is_empty() && !options.iter().any(|known| known == text) {
+                options.push(text.to_owned());
+            }
+        }
+        options
     }
 }
 
@@ -229,9 +254,9 @@ pub struct Content {
 }
 
 /// Message attachment.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Attachment {
-    /// `file`, `thread`, `link`, or something new.
+    /// `file`, `thread`, `link`, `call`, or something new.
     #[serde(rename = "type")]
     pub kind: String,
     /// For `file`.
@@ -246,6 +271,12 @@ pub struct Attachment {
     /// File name, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// For `call`: how long it lasted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// For `call`: `ended`, or another way it finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
 }
 
 /// Outgoing message body for `POST /messaging/rooms/{room}/messages`.

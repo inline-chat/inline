@@ -1239,7 +1239,10 @@ class MinimalMessageViewAppKit: NSView {
     if let acknowledgementView, !acknowledgementView.isHidden, reactionsView?.isHidden != false {
       trailing = min(trailing, acknowledgementView.frame.minX - 8)
     }
-    let width = min(ceil(label.intrinsicContentSize.width), max(0, trailing - content.minX))
+    // The cell's size, not intrinsicContentSize: a truncating label's intrinsic width leaves out the cell's
+    // 2pt side insets, so a frame that wide cuts the last letters ("Sent via an AI ag…").
+    let textWidth = ceil(label.cell?.cellSize.width ?? label.intrinsicContentSize.width)
+    let width = min(textWidth, max(0, trailing - content.minX))
     // Bottom row of the wrapper, the same row a standalone Ack pill uses.
     let top = props.layout.wrapper.spacing.top + props.layout.wrapper.size.height - height
     let y = isFlipped ? top : bounds.height - top - height

@@ -2699,7 +2699,9 @@ class GlassComposeAppKit: NSView {
         state.clearReplyingToMsgId()
         state.clearEditingMsgId()
         state.clearForwarding()
-        clearDraft(flush: true)
+        // The draft's cache clears now (what the app reads); the empty row is written on the drafts queue. A blocking
+        // flush here held the main thread 4-5 ms of every send, behind the send's own database write.
+        clearDraft()
       case let .newThread(context):
         attachmentItems.removeAll()
         context.attachmentStore.clear()
@@ -2877,7 +2879,7 @@ class GlassComposeAppKit: NSView {
 
     // Send message
     else if attachmentItemsSnapshot.isEmpty {
-      keepCurrentChatInSidebar()
+      // Keeping the chat in the sidebar runs with the send's other bookkeeping (`afterSend`, below).
 
       mentionedParticipants.promptForLinkedThreadAccess(text: text, entities: entities, peer: destinationPeerId)
       mentionedParticipants.handle(entities: entities, peer: destinationPeerId, chat: chat) {
@@ -2906,6 +2908,20 @@ class GlassComposeAppKit: NSView {
       }
     }
 
+    // Bookkeeping a send wakes other views with (the sidebar keeps the chat, typing stops). It must not run ahead of
+    // the sent message: queued before it on the main thread, the sidebar's refresh held the message's row 10 ms or
+    // more. A send that lands with its arrival runs it once the message shows.
+    let peer = destinationPeerId
+    let isTextSend = editingMessageId == nil && forwardContext == nil && attachmentItemsSnapshot.isEmpty
+    let afterSend: @MainActor () -> Void = {
+      if isTextSend {
+        SidebarState.shared.keepInSidebar(peer)
+      } else {
+        // A text send's transaction stops typing itself, after its message.
+        Task { await ComposeActions.shared.stoppedTyping(for: peer) }
+      }
+    }
+
     // The sent message's arrival starts on the text it was typed as (text sends only: with attachments the row is
     // media first). The composer keeps its height until the message shows, then changes it with the list on the send
     // motion.
@@ -2918,6 +2934,8 @@ class GlassComposeAppKit: NSView {
         land: { [weak self] in
           self?.updateHeight(animate: true, motion: .send)
           self?.textEditor.releaseAfterSend()
+          // After the message's first frame.
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { afterSend() }
         }
       )
     }
@@ -2926,14 +2944,12 @@ class GlassComposeAppKit: NSView {
     if landsWithArrival { textEditor.holdForSend() }
     clear(animateHeight: animatesEditHeightChanges, updatesHeight: !landsWithArrival)
 
-    // Cancel typing
-    Task {
-      await ComposeActions.shared.stoppedTyping(for: self.peerId)
-    }
-
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-      // Scroll to new message
-      self.state.scrollToBottom()
+    if !landsWithArrival {
+      afterSend()
+      // To the new message (a send that lands with its arrival is already there: this jump came mid-arrival).
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+        self.state.scrollToBottom()
+      }
     }
 
     ignoreNextHeightChange = false

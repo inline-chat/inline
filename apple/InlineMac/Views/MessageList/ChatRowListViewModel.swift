@@ -22,6 +22,11 @@ final class ChatRowListViewModel {
     case insert(IndexSet)
     case remove(IndexSet)
     case reloadRows(IndexSet)
+    /// The same window with rows moved, or inserted inside it: a message took its place in the
+    /// timeline after its date or ID changed, or arrived after newer ones. `rows` is the new
+    /// order; the given rows (new indices) changed content or grouping. Lists that take the
+    /// whole row order (the timeline) move rows natively; others reload.
+    case restructure(reload: IndexSet)
     case reloadAll
   }
 
@@ -29,6 +34,9 @@ final class ChatRowListViewModel {
     case none
     case append
     case prepend
+    /// Every old message kept in order, with new ones inside the window (one that arrived after
+    /// newer ones).
+    case insertInside
     case reloadAll
   }
 
@@ -178,6 +186,7 @@ final class ChatRowListViewModel {
     switch kind {
       case .none: return .reloadRows(changed)
       case let .reloadRows(rows): return .reloadRows(rows.union(changed))
+      case let .restructure(rows): return .restructure(reload: rows.union(changed))
       case .insert, .remove, .reloadAll: return .reloadAll
     }
   }
@@ -364,6 +373,8 @@ final class ChatRowListViewModel {
     messages = visibleMessages
     let anchorId = threadAnchor?.id
 
+    // A new date or server ID can move the message among the others, or to another day.
+    var keyChanged = false
     for msg in updated {
       guard let prevIdx = prevMsgIdxById[msg.id], prevMessages.indices.contains(prevIdx) else {
         if anchorId == msg.id {
@@ -374,9 +385,14 @@ final class ChatRowListViewModel {
       }
 
       let prevMsg = prevMessages[prevIdx]
-      if Self.dayStart(for: prevMsg.message.date) != Self.dayStart(for: msg.message.date) {
-        rebuildRows()
-        return .reloadAll
+      if prevMsg.message.date != msg.message.date || prevMsg.message.messageId != msg.message.messageId {
+        keyChanged = true
+      }
+    }
+    if keyChanged {
+      let newRows = makeRows(for: messages)
+      if newRows != rows || !sameMsgIds(prevMessages, messages) {
+        return restructure(from: prevMessages, changedIDs: Set(updated.map(\.id)), newRows: newRows)
       }
     }
 
@@ -395,8 +411,23 @@ final class ChatRowListViewModel {
 
     indexMsgs()
     renderedThreadAnchor = threadAnchor
-    let rowsToReload = rowIdxs(forMsgIds: updated.map(\.id))
+    // A new time in place can still join or split the neighbours' groups (five minutes apart).
+    let rowsToReload = keyChanged
+      ? rowIdxsWithMessageNeighbors(forMsgIds: Set(updated.map(\.id)))
+      : rowIdxs(forMsgIds: updated.map(\.id))
     return rowsToReload.isEmpty ? .none : .reloadRows(rowsToReload)
+  }
+
+  /// The rows for `messages` (the window after a change from `oldMessages`), as a restructure:
+  /// rows moved or inserted inside the window, with the rows to redraw. Those are the messages
+  /// named changed and every kept message whose neighbours changed, since grouping (first or
+  /// last in a run, the avatar) follows the neighbours. Rows new to the window are not listed.
+  private func restructure(
+    from oldMessages: [FullMessage], changedIDs: Set<Int64>, newRows: [Row]
+  ) -> UpdateKind {
+    let redraw = MessageWindowDiff.messagesToRedraw(from: oldMessages, to: messages, changedIDs: changedIDs)
+    setRows(newRows)
+    return .restructure(reload: rowIdxs(forMsgIds: redraw))
   }
 
   private func mutationTransition(from old: [FullMessage], to new: [FullMessage]) -> MutationTransition {
@@ -414,6 +445,10 @@ final class ChatRowListViewModel {
 
     if sameMsgIds(new.suffix(old.count), old) {
       return .prepend
+    }
+
+    if !old.isEmpty, MessageWindowDiff.keepsOrder(of: old, in: new) {
+      return .insertInside
     }
 
     return .reloadAll
@@ -473,6 +508,9 @@ final class ChatRowListViewModel {
         let inserted = IndexSet(integersIn: commonPrefix ..< (commonPrefix + insertedCount))
         setRows(newRows)
         return inserted.isEmpty ? .none : .insert(inserted)
+
+      case .insertInside:
+        return restructure(from: old, changedIDs: [], newRows: newRows)
 
       case .reloadAll:
         setRows(newRows)
@@ -534,6 +572,15 @@ final class ChatRowListViewModel {
         return removed.isEmpty ? .none : .remove(removed)
 
       case .replaced:
+        // The same messages reread in another order (a date the server corrected while the
+        // window was read): the rows move in place instead of the list opening a new window.
+        if threadAnchor == oldThreadAnchor, !oldMessages.isEmpty, oldMessages.count == messages.count,
+           Set(oldMessages.map(\.id)) == Set(messages.map(\.id))
+        {
+          let previous = Dictionary(oldMessages.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+          let changed = Set(messages.lazy.filter { previous[$0.id] != $0 }.map(\.id))
+          return restructure(from: oldMessages, changedIDs: changed, newRows: makeRows(for: messages))
+        }
         rebuildRows()
         return .reloadAll
     }

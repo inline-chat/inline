@@ -172,7 +172,7 @@ private func saveThreadRelationshipSidecars(
       try Chat.saveSidecar(chat, in: db)
     }
 
-    for dialog in dialogs {
+    for dialog in dialogs where dialog.hasKnownPeer {
       _ = try dialog.saveFull(db)
     }
   }

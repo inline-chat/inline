@@ -1,9 +1,11 @@
 import { db } from "@in/server/db"
 import { billingSubscriptions, billingWalletEntries, type DbBillingSubscription } from "@in/server/db/schema"
 import type { Transaction } from "@in/server/db/types"
-import { and, eq, isNotNull, isNull, lte, sql } from "drizzle-orm"
+import { and, eq, isNotNull, isNull, lte } from "drizzle-orm"
 import { btcUsdForPeriod } from "./btcPrice"
-import { subjectOf, type Subject } from "./entitlements"
+import { creditBalance, subjectOf } from "./entitlements"
+
+export { creditBalance }
 
 /** Renew a day before the paid period ends so access never gaps. */
 export const RENEW_AHEAD_MS = 24 * 60 * 60 * 1000
@@ -29,16 +31,6 @@ export const periodEnd = (from: Date, interval: ChargeInterval, fraction = 1): D
   const whole = addWhole(from, interval)
   if (fraction >= 1) return whole
   return new Date(from.getTime() + Math.floor((whole.getTime() - from.getTime()) * fraction))
-}
-
-const subjectWhere = (subject: Subject) =>
-  subject.userId !== undefined ? eq(billingWalletEntries.userId, subject.userId) : eq(billingWalletEntries.spaceId, subject.spaceId!)
-
-export const creditBalance = async (tx: Transaction | typeof db, subject: Subject, currency: string): Promise<number> => {
-  const [row] = await tx.select({ balance: sql<string | null>`sum(${billingWalletEntries.amount})` })
-    .from(billingWalletEntries)
-    .where(and(subjectWhere(subject), eq(billingWalletEntries.currency, currency)))
-  return Number(row?.balance ?? 0)
 }
 
 const isCreditPlan = (sub: DbBillingSubscription) =>
@@ -94,13 +86,22 @@ export const prefetchRates = async (sub: Pick<DbBillingSubscription, "chargeCurr
 }
 
 /**
+ * What a renewal run did: charges written, and whether it stopped on credit it couldn't price.
+ * `paidThrough` is the plan's paid-through date when it stopped waiting, after any charges.
+ */
+export type CreditRenewal = { charged: number; waitingForRate: boolean; paidThrough: Date | null }
+
+/**
  * Draws due periods from credit for one credit plan, inside the caller's transaction.
  * Each period is charged once (unique per plan and period start). When credit can't cover a
  * whole period, it charges what's left and extends by that fraction; with no credit it stops
- * and the plan lapses at `paid_through`. Returns how many charges were written.
+ * and the plan lapses at `paid_through`. With credit but no BTC rate for the period, it stops
+ * with `waitingForRate`, so the sweep keeps the plan for the next run instead of ending it.
  */
-export const renewCreditPlan = async (tx: Transaction, subscriptionId: number, now = new Date(), rateFor: RateFor = () => null): Promise<number> => {
+export const renewCreditPlan = async (tx: Transaction, subscriptionId: number, now = new Date(), rateFor: RateFor = () => null): Promise<CreditRenewal> => {
   let charged = 0
+  let waitingForRate = false
+  let paidThrough: Date | null = null
   for (let i = 0; i < MAX_PERIODS_PER_RUN; i++) {
     const [sub] = await tx.select().from(billingSubscriptions).where(eq(billingSubscriptions.id, subscriptionId)).for("update")
     if (!sub || !isCreditPlan(sub)) break
@@ -111,7 +112,11 @@ export const renewCreditPlan = async (tx: Transaction, subscriptionId: number, n
     if (balance <= 0) break
     // Without the period's BTC rate, wait for the next sweep (renewal starts a day early).
     const full = periodCharge(sub, periodStart, rateFor)
-    if (!full) break
+    if (!full) {
+      waitingForRate = true
+      paidThrough = periodStart
+      break
+    }
     const amount = Math.min(full.amount, balance)
     const fraction = amount / full.amount
     const inserted = await tx.insert(billingWalletEntries).values({
@@ -133,7 +138,7 @@ export const renewCreditPlan = async (tx: Transaction, subscriptionId: number, n
     charged += 1
     if (fraction < 1) break
   }
-  return charged
+  return { charged, waitingForRate, paidThrough }
 }
 
 /** Live credit plans whose paid period ends within the renewal window. */

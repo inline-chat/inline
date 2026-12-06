@@ -153,7 +153,6 @@ final class AppSettings: ObservableObject {
   static let sidebarModeKey = "sidebarMode"
   static let showGridInSidebarKey = "showGridInSidebar"
   static let richTextInlineMathEnabledKey = "experimental.richTextInlineMathEnabled"
-  static let messageWidgetsEnabledKey = "experimental.messageWidgetsEnabled"
   static let coreTextMessageTextEnabledKey = CoreTextMessageText.defaultsKey
   static let timelineMessageListEnabledKey = "experimental.macTimelineList"
 
@@ -559,13 +558,6 @@ final class AppSettings: ObservableObject {
 
   // MARK: - Experimental Settings
 
-  /// Live HTML widgets that bots send in messages. Off until the host is ready.
-  @Published var messageWidgetsEnabled: Bool {
-    didSet {
-      UserDefaults.standard.set(messageWidgetsEnabled, forKey: Self.messageWidgetsEnabledKey)
-    }
-  }
-
   /// Draws message text (plain messages and rich paragraphs) with Inline's Core Text renderer instead of
   /// NSTextView. Default per `newMessageRenderingDefault`.
   @Published var coreTextMessageTextEnabled: Bool {
@@ -675,7 +667,6 @@ final class AppSettings: ObservableObject {
     } else {
       unreadBadgeStyle = .defaultValue
     }
-    messageWidgetsEnabled = UserDefaults.standard.object(forKey: Self.messageWidgetsEnabledKey) as? Bool ?? false
     coreTextMessageTextEnabled = Self.newMessageRenderingFlag(Self.coreTextMessageTextEnabledKey)
     timelineMessageListEnabled = Self.newMessageRenderingFlag(Self.timelineMessageListEnabledKey)
     richTextInlineMathEnabled = UserDefaults.standard.object(

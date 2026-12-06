@@ -24,6 +24,12 @@ describe("public CI contracts", () => {
     }
   })
 
+  it("never cancels an in-progress Apple or server run on main", () => {
+    for (const name of ["apple-validation.yml", "server-test.yml"]) {
+      expect((workflow(name) as unknown as { concurrency: Record<string, string> }).concurrency["cancel-in-progress"], name).toBe("${{ github.event_name == 'pull_request' }}")
+    }
+  })
+
   it("keeps integration, server, and Apple PR jobs read-only", () => {
     for (const name of ["integrations.yml", "apple-validation.yml", "server-test.yml"]) {
       const parsed = workflow(name)

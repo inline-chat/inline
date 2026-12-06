@@ -9892,7 +9892,8 @@ class MessageActionResponseUi$Type extends import_runtime4.MessageType {
   constructor() {
     super("MessageActionResponseUi", [
       { no: 1, name: "toast", kind: "message", oneof: "kind", T: () => MessageActionToast },
-      { no: 2, name: "alert", kind: "message", oneof: "kind", T: () => MessageActionAlert }
+      { no: 2, name: "alert", kind: "message", oneof: "kind", T: () => MessageActionAlert },
+      { no: 3, name: "open_url", kind: "message", oneof: "kind", T: () => MessageActionResponseOpenUrl }
     ]);
   }
   create(value) {
@@ -9919,6 +9920,12 @@ class MessageActionResponseUi$Type extends import_runtime4.MessageType {
             alert: MessageActionAlert.internalBinaryRead(reader, reader.uint32(), options, message.kind.alert)
           };
           break;
+        case 3:
+          message.kind = {
+            oneofKind: "openUrl",
+            openUrl: MessageActionResponseOpenUrl.internalBinaryRead(reader, reader.uint32(), options, message.kind.openUrl)
+          };
+          break;
         default:
           let u = options.readUnknownField;
           if (u === "throw")
@@ -9935,6 +9942,8 @@ class MessageActionResponseUi$Type extends import_runtime4.MessageType {
       MessageActionToast.internalBinaryWrite(message.kind.toast, writer.tag(1, import_runtime.WireType.LengthDelimited).fork(), options).join();
     if (message.kind.oneofKind === "alert")
       MessageActionAlert.internalBinaryWrite(message.kind.alert, writer.tag(2, import_runtime.WireType.LengthDelimited).fork(), options).join();
+    if (message.kind.oneofKind === "openUrl")
+      MessageActionResponseOpenUrl.internalBinaryWrite(message.kind.openUrl, writer.tag(3, import_runtime.WireType.LengthDelimited).fork(), options).join();
     let u = options.writeUnknownFields;
     if (u !== false)
       (u == true ? import_runtime2.UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -9942,6 +9951,68 @@ class MessageActionResponseUi$Type extends import_runtime4.MessageType {
   }
 }
 var MessageActionResponseUi = new MessageActionResponseUi$Type;
+
+class MessageActionResponseOpenUrl$Type extends import_runtime4.MessageType {
+  constructor() {
+    super("MessageActionResponseOpenUrl", [
+      { no: 1, name: "url", kind: "scalar", T: 9 },
+      { no: 2, name: "sensitive", kind: "scalar", T: 8 },
+      { no: 3, name: "host_label", kind: "scalar", opt: true, T: 9 },
+      { no: 4, name: "unreachable_text", kind: "scalar", opt: true, T: 9 }
+    ]);
+  }
+  create(value) {
+    const message = globalThis.Object.create(this.messagePrototype);
+    message.url = "";
+    message.sensitive = false;
+    if (value !== undefined)
+      import_runtime3.reflectionMergePartial(this, message, value);
+    return message;
+  }
+  internalBinaryRead(reader, length, options, target) {
+    let message = target ?? this.create(), end = reader.pos + length;
+    while (reader.pos < end) {
+      let [fieldNo, wireType] = reader.tag();
+      switch (fieldNo) {
+        case 1:
+          message.url = reader.string();
+          break;
+        case 2:
+          message.sensitive = reader.bool();
+          break;
+        case 3:
+          message.hostLabel = reader.string();
+          break;
+        case 4:
+          message.unreachableText = reader.string();
+          break;
+        default:
+          let u = options.readUnknownField;
+          if (u === "throw")
+            throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+          let d = reader.skip(wireType);
+          if (u !== false)
+            (u === true ? import_runtime2.UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+      }
+    }
+    return message;
+  }
+  internalBinaryWrite(message, writer, options) {
+    if (message.url !== "")
+      writer.tag(1, import_runtime.WireType.LengthDelimited).string(message.url);
+    if (message.sensitive !== false)
+      writer.tag(2, import_runtime.WireType.Varint).bool(message.sensitive);
+    if (message.hostLabel !== undefined)
+      writer.tag(3, import_runtime.WireType.LengthDelimited).string(message.hostLabel);
+    if (message.unreachableText !== undefined)
+      writer.tag(4, import_runtime.WireType.LengthDelimited).string(message.unreachableText);
+    let u = options.writeUnknownFields;
+    if (u !== false)
+      (u == true ? import_runtime2.UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+    return writer;
+  }
+}
+var MessageActionResponseOpenUrl = new MessageActionResponseOpenUrl$Type;
 
 class MessageActionToast$Type extends import_runtime4.MessageType {
   constructor() {
@@ -10378,7 +10449,8 @@ class Block$Type extends import_runtime4.MessageType {
       { no: 22, name: "review", kind: "message", oneof: "kind", T: () => BlockReview },
       { no: 23, name: "task_suggestion", kind: "message", oneof: "kind", T: () => BlockTaskSuggestion },
       { no: 24, name: "next_step", kind: "message", oneof: "kind", T: () => BlockNextStep },
-      { no: 25, name: "prompt_suggestions", kind: "message", oneof: "kind", T: () => BlockPromptSuggestions }
+      { no: 25, name: "prompt_suggestions", kind: "message", oneof: "kind", T: () => BlockPromptSuggestions },
+      { no: 26, name: "embed", kind: "message", oneof: "kind", T: () => BlockEmbed }
     ]);
   }
   create(value) {
@@ -10543,6 +10615,12 @@ class Block$Type extends import_runtime4.MessageType {
             promptSuggestions: BlockPromptSuggestions.internalBinaryRead(reader, reader.uint32(), options, message.kind.promptSuggestions)
           };
           break;
+        case 26:
+          message.kind = {
+            oneofKind: "embed",
+            embed: BlockEmbed.internalBinaryRead(reader, reader.uint32(), options, message.kind.embed)
+          };
+          break;
         default:
           let u = options.readUnknownField;
           if (u === "throw")
@@ -10605,6 +10683,8 @@ class Block$Type extends import_runtime4.MessageType {
       BlockNextStep.internalBinaryWrite(message.kind.nextStep, writer.tag(24, import_runtime.WireType.LengthDelimited).fork(), options).join();
     if (message.kind.oneofKind === "promptSuggestions")
       BlockPromptSuggestions.internalBinaryWrite(message.kind.promptSuggestions, writer.tag(25, import_runtime.WireType.LengthDelimited).fork(), options).join();
+    if (message.kind.oneofKind === "embed")
+      BlockEmbed.internalBinaryWrite(message.kind.embed, writer.tag(26, import_runtime.WireType.LengthDelimited).fork(), options).join();
     let u = options.writeUnknownFields;
     if (u !== false)
       (u == true ? import_runtime2.UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -13151,6 +13231,101 @@ class BlockPromptSuggestion$Type extends import_runtime4.MessageType {
   }
 }
 var BlockPromptSuggestion = new BlockPromptSuggestion$Type;
+
+class BlockEmbed$Type extends import_runtime4.MessageType {
+  constructor() {
+    super("BlockEmbed", [
+      { no: 1, name: "text", kind: "message", T: () => BlockText },
+      { no: 2, name: "thread", kind: "message", oneof: "target", T: () => BlockEmbedThread }
+    ]);
+  }
+  create(value) {
+    const message = globalThis.Object.create(this.messagePrototype);
+    message.target = { oneofKind: undefined };
+    if (value !== undefined)
+      import_runtime3.reflectionMergePartial(this, message, value);
+    return message;
+  }
+  internalBinaryRead(reader, length, options, target) {
+    let message = target ?? this.create(), end = reader.pos + length;
+    while (reader.pos < end) {
+      let [fieldNo, wireType] = reader.tag();
+      switch (fieldNo) {
+        case 1:
+          message.text = BlockText.internalBinaryRead(reader, reader.uint32(), options, message.text);
+          break;
+        case 2:
+          message.target = {
+            oneofKind: "thread",
+            thread: BlockEmbedThread.internalBinaryRead(reader, reader.uint32(), options, message.target.thread)
+          };
+          break;
+        default:
+          let u = options.readUnknownField;
+          if (u === "throw")
+            throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+          let d = reader.skip(wireType);
+          if (u !== false)
+            (u === true ? import_runtime2.UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+      }
+    }
+    return message;
+  }
+  internalBinaryWrite(message, writer, options) {
+    if (message.text)
+      BlockText.internalBinaryWrite(message.text, writer.tag(1, import_runtime.WireType.LengthDelimited).fork(), options).join();
+    if (message.target.oneofKind === "thread")
+      BlockEmbedThread.internalBinaryWrite(message.target.thread, writer.tag(2, import_runtime.WireType.LengthDelimited).fork(), options).join();
+    let u = options.writeUnknownFields;
+    if (u !== false)
+      (u == true ? import_runtime2.UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+    return writer;
+  }
+}
+var BlockEmbed = new BlockEmbed$Type;
+
+class BlockEmbedThread$Type extends import_runtime4.MessageType {
+  constructor() {
+    super("BlockEmbedThread", [
+      { no: 1, name: "chat_id", kind: "scalar", T: 3, L: 0 }
+    ]);
+  }
+  create(value) {
+    const message = globalThis.Object.create(this.messagePrototype);
+    message.chatId = 0n;
+    if (value !== undefined)
+      import_runtime3.reflectionMergePartial(this, message, value);
+    return message;
+  }
+  internalBinaryRead(reader, length, options, target) {
+    let message = target ?? this.create(), end = reader.pos + length;
+    while (reader.pos < end) {
+      let [fieldNo, wireType] = reader.tag();
+      switch (fieldNo) {
+        case 1:
+          message.chatId = reader.int64().toBigInt();
+          break;
+        default:
+          let u = options.readUnknownField;
+          if (u === "throw")
+            throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+          let d = reader.skip(wireType);
+          if (u !== false)
+            (u === true ? import_runtime2.UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+      }
+    }
+    return message;
+  }
+  internalBinaryWrite(message, writer, options) {
+    if (message.chatId !== 0n)
+      writer.tag(1, import_runtime.WireType.Varint).int64(message.chatId);
+    let u = options.writeUnknownFields;
+    if (u !== false)
+      (u == true ? import_runtime2.UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+    return writer;
+  }
+}
+var BlockEmbedThread = new BlockEmbedThread$Type;
 
 class Message$Type extends import_runtime4.MessageType {
   constructor() {
@@ -29911,7 +30086,8 @@ class BotCommand$Type extends import_runtime4.MessageType {
     super("BotCommand", [
       { no: 1, name: "command", kind: "scalar", T: 9 },
       { no: 2, name: "description", kind: "scalar", T: 9 },
-      { no: 3, name: "sort_order", kind: "scalar", opt: true, T: 5 }
+      { no: 3, name: "sort_order", kind: "scalar", opt: true, T: 5 },
+      { no: 4, name: "args_hint", kind: "scalar", opt: true, T: 9 }
     ]);
   }
   create(value) {
@@ -29936,6 +30112,9 @@ class BotCommand$Type extends import_runtime4.MessageType {
         case 3:
           message.sortOrder = reader.int32();
           break;
+        case 4:
+          message.argsHint = reader.string();
+          break;
         default:
           let u = options.readUnknownField;
           if (u === "throw")
@@ -29954,6 +30133,8 @@ class BotCommand$Type extends import_runtime4.MessageType {
       writer.tag(2, import_runtime.WireType.LengthDelimited).string(message.description);
     if (message.sortOrder !== undefined)
       writer.tag(3, import_runtime.WireType.Varint).int32(message.sortOrder);
+    if (message.argsHint !== undefined)
+      writer.tag(4, import_runtime.WireType.LengthDelimited).string(message.argsHint);
     let u = options.writeUnknownFields;
     if (u !== false)
       (u == true ? import_runtime2.UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -45597,18 +45778,39 @@ var BotChatSettingsInfo = new BotChatSettingsInfo$Type;
 
 class BotChatSettingsButton$Type extends import_runtime4.MessageType {
   constructor() {
-    super("BotChatSettingsButton", []);
+    super("BotChatSettingsButton", [
+      { no: 1, name: "opens_url", kind: "scalar", T: 8 }
+    ]);
   }
   create(value) {
     const message = globalThis.Object.create(this.messagePrototype);
+    message.opensUrl = false;
     if (value !== undefined)
       import_runtime3.reflectionMergePartial(this, message, value);
     return message;
   }
   internalBinaryRead(reader, length, options, target) {
-    return target ?? this.create();
+    let message = target ?? this.create(), end = reader.pos + length;
+    while (reader.pos < end) {
+      let [fieldNo, wireType] = reader.tag();
+      switch (fieldNo) {
+        case 1:
+          message.opensUrl = reader.bool();
+          break;
+        default:
+          let u = options.readUnknownField;
+          if (u === "throw")
+            throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+          let d = reader.skip(wireType);
+          if (u !== false)
+            (u === true ? import_runtime2.UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+      }
+    }
+    return message;
   }
   internalBinaryWrite(message, writer, options) {
+    if (message.opensUrl !== false)
+      writer.tag(1, import_runtime.WireType.Varint).bool(message.opensUrl);
     let u = options.writeUnknownFields;
     if (u !== false)
       (u == true ? import_runtime2.UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -45884,7 +46086,8 @@ class BotChatSettingsResponse$Type extends import_runtime4.MessageType {
   constructor() {
     super("BotChatSettingsResponse", [
       { no: 1, name: "document", kind: "message", oneof: "result", T: () => BotChatSettingsDocument },
-      { no: 2, name: "problem", kind: "message", oneof: "result", T: () => BotChatSettingsProblem }
+      { no: 2, name: "problem", kind: "message", oneof: "result", T: () => BotChatSettingsProblem },
+      { no: 3, name: "ui", kind: "message", T: () => MessageActionResponseUi }
     ]);
   }
   create(value) {
@@ -45911,6 +46114,9 @@ class BotChatSettingsResponse$Type extends import_runtime4.MessageType {
             problem: BotChatSettingsProblem.internalBinaryRead(reader, reader.uint32(), options, message.result.problem)
           };
           break;
+        case 3:
+          message.ui = MessageActionResponseUi.internalBinaryRead(reader, reader.uint32(), options, message.ui);
+          break;
         default:
           let u = options.readUnknownField;
           if (u === "throw")
@@ -45927,6 +46133,8 @@ class BotChatSettingsResponse$Type extends import_runtime4.MessageType {
       BotChatSettingsDocument.internalBinaryWrite(message.result.document, writer.tag(1, import_runtime.WireType.LengthDelimited).fork(), options).join();
     if (message.result.oneofKind === "problem")
       BotChatSettingsProblem.internalBinaryWrite(message.result.problem, writer.tag(2, import_runtime.WireType.LengthDelimited).fork(), options).join();
+    if (message.ui)
+      MessageActionResponseUi.internalBinaryWrite(message.ui, writer.tag(3, import_runtime.WireType.LengthDelimited).fork(), options).join();
     let u = options.writeUnknownFields;
     if (u !== false)
       (u == true ? import_runtime2.UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -47915,7 +48123,8 @@ class CreateUploadInput$Type extends import_runtime4.MessageType {
       { no: 7, name: "thumbnail_file_unique_id", kind: "scalar", opt: true, T: 9 },
       { no: 8, name: "video", kind: "message", oneof: "metadata", T: () => UploadVideoMetadata },
       { no: 9, name: "voice", kind: "message", oneof: "metadata", T: () => UploadVoiceMetadata },
-      { no: 10, name: "inline_data", kind: "scalar", opt: true, T: 12 }
+      { no: 10, name: "inline_data", kind: "scalar", opt: true, T: 12 },
+      { no: 11, name: "upload_id", kind: "scalar", opt: true, T: 12 }
     ]);
   }
   create(value) {
@@ -47972,6 +48181,9 @@ class CreateUploadInput$Type extends import_runtime4.MessageType {
         case 10:
           message.inlineData = reader.bytes();
           break;
+        case 11:
+          message.uploadId = reader.bytes();
+          break;
         default:
           let u = options.readUnknownField;
           if (u === "throw")
@@ -48004,6 +48216,8 @@ class CreateUploadInput$Type extends import_runtime4.MessageType {
       UploadVoiceMetadata.internalBinaryWrite(message.metadata.voice, writer.tag(9, import_runtime.WireType.LengthDelimited).fork(), options).join();
     if (message.inlineData !== undefined)
       writer.tag(10, import_runtime.WireType.LengthDelimited).bytes(message.inlineData);
+    if (message.uploadId !== undefined)
+      writer.tag(11, import_runtime.WireType.LengthDelimited).bytes(message.uploadId);
     let u = options.writeUnknownFields;
     if (u !== false)
       (u == true ? import_runtime2.UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -48020,7 +48234,9 @@ class CreateUploadResult$Type extends import_runtime4.MessageType {
       { no: 3, name: "part_count", kind: "scalar", T: 13 },
       { no: 4, name: "expires_at", kind: "scalar", T: 3, L: 0 },
       { no: 5, name: "accepted_parts", kind: "scalar", repeat: 1, T: 13 },
-      { no: 6, name: "complete", kind: "message", T: () => UploadComplete }
+      { no: 6, name: "complete", kind: "message", T: () => UploadComplete },
+      { no: 7, name: "piece_granularity", kind: "scalar", opt: true, T: 13 },
+      { no: 8, name: "size_at_finish", kind: "scalar", opt: true, T: 8 }
     ]);
   }
   create(value) {
@@ -48061,6 +48277,12 @@ class CreateUploadResult$Type extends import_runtime4.MessageType {
         case 6:
           message.complete = UploadComplete.internalBinaryRead(reader, reader.uint32(), options, message.complete);
           break;
+        case 7:
+          message.pieceGranularity = reader.uint32();
+          break;
+        case 8:
+          message.sizeAtFinish = reader.bool();
+          break;
         default:
           let u = options.readUnknownField;
           if (u === "throw")
@@ -48089,6 +48311,10 @@ class CreateUploadResult$Type extends import_runtime4.MessageType {
     }
     if (message.complete)
       UploadComplete.internalBinaryWrite(message.complete, writer.tag(6, import_runtime.WireType.LengthDelimited).fork(), options).join();
+    if (message.pieceGranularity !== undefined)
+      writer.tag(7, import_runtime.WireType.Varint).uint32(message.pieceGranularity);
+    if (message.sizeAtFinish !== undefined)
+      writer.tag(8, import_runtime.WireType.Varint).bool(message.sizeAtFinish);
     let u = options.writeUnknownFields;
     if (u !== false)
       (u == true ? import_runtime2.UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -48102,7 +48328,8 @@ class SaveUploadPartInput$Type extends import_runtime4.MessageType {
     super("SaveUploadPartInput", [
       { no: 1, name: "upload_id", kind: "scalar", T: 12 },
       { no: 2, name: "part_index", kind: "scalar", T: 13 },
-      { no: 3, name: "data", kind: "scalar", T: 12 }
+      { no: 3, name: "data", kind: "scalar", T: 12 },
+      { no: 4, name: "offset", kind: "scalar", opt: true, T: 13 }
     ]);
   }
   create(value) {
@@ -48128,6 +48355,9 @@ class SaveUploadPartInput$Type extends import_runtime4.MessageType {
         case 3:
           message.data = reader.bytes();
           break;
+        case 4:
+          message.offset = reader.uint32();
+          break;
         default:
           let u = options.readUnknownField;
           if (u === "throw")
@@ -48146,6 +48376,8 @@ class SaveUploadPartInput$Type extends import_runtime4.MessageType {
       writer.tag(2, import_runtime.WireType.Varint).uint32(message.partIndex);
     if (message.data.length)
       writer.tag(3, import_runtime.WireType.LengthDelimited).bytes(message.data);
+    if (message.offset !== undefined)
+      writer.tag(4, import_runtime.WireType.Varint).uint32(message.offset);
     let u = options.writeUnknownFields;
     if (u !== false)
       (u == true ? import_runtime2.UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -48239,6 +48471,7 @@ class GetUploadStateInput$Type extends import_runtime4.MessageType {
   }
 }
 var GetUploadStateInput = new GetUploadStateInput$Type;
+
 class UploadComplete$Type extends import_runtime4.MessageType {
   constructor() {
     super("UploadComplete", [
@@ -48442,7 +48675,9 @@ var GetUploadStateResult = new GetUploadStateResult$Type;
 class FinishUploadInput$Type extends import_runtime4.MessageType {
   constructor() {
     super("FinishUploadInput", [
-      { no: 1, name: "upload_id", kind: "scalar", T: 12 }
+      { no: 1, name: "upload_id", kind: "scalar", T: 12 },
+      { no: 2, name: "thumbnail_file_unique_id", kind: "scalar", opt: true, T: 9 },
+      { no: 3, name: "byte_count", kind: "scalar", opt: true, T: 4, L: 0 }
     ]);
   }
   create(value) {
@@ -48460,6 +48695,12 @@ class FinishUploadInput$Type extends import_runtime4.MessageType {
         case 1:
           message.uploadId = reader.bytes();
           break;
+        case 2:
+          message.thumbnailFileUniqueId = reader.string();
+          break;
+        case 3:
+          message.byteCount = reader.uint64().toBigInt();
+          break;
         default:
           let u = options.readUnknownField;
           if (u === "throw")
@@ -48474,6 +48715,10 @@ class FinishUploadInput$Type extends import_runtime4.MessageType {
   internalBinaryWrite(message, writer, options) {
     if (message.uploadId.length)
       writer.tag(1, import_runtime.WireType.LengthDelimited).bytes(message.uploadId);
+    if (message.thumbnailFileUniqueId !== undefined)
+      writer.tag(2, import_runtime.WireType.LengthDelimited).string(message.thumbnailFileUniqueId);
+    if (message.byteCount !== undefined)
+      writer.tag(3, import_runtime.WireType.Varint).uint64(message.byteCount);
     let u = options.writeUnknownFields;
     if (u !== false)
       (u == true ? import_runtime2.UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -48792,13 +49037,70 @@ class FileMessageLocation$Type extends import_runtime4.MessageType {
 }
 var FileMessageLocation = new FileMessageLocation$Type;
 
+class FilePeerPhotoLocation$Type extends import_runtime4.MessageType {
+  constructor() {
+    super("FilePeerPhotoLocation", [
+      { no: 1, name: "peer_id", kind: "message", T: () => InputPeer },
+      { no: 2, name: "photo_id", kind: "scalar", T: 3, L: 0 },
+      { no: 3, name: "size", kind: "scalar", T: 9 }
+    ]);
+  }
+  create(value) {
+    const message = globalThis.Object.create(this.messagePrototype);
+    message.photoId = 0n;
+    message.size = "";
+    if (value !== undefined)
+      import_runtime3.reflectionMergePartial(this, message, value);
+    return message;
+  }
+  internalBinaryRead(reader, length, options, target) {
+    let message = target ?? this.create(), end = reader.pos + length;
+    while (reader.pos < end) {
+      let [fieldNo, wireType] = reader.tag();
+      switch (fieldNo) {
+        case 1:
+          message.peerId = InputPeer.internalBinaryRead(reader, reader.uint32(), options, message.peerId);
+          break;
+        case 2:
+          message.photoId = reader.int64().toBigInt();
+          break;
+        case 3:
+          message.size = reader.string();
+          break;
+        default:
+          let u = options.readUnknownField;
+          if (u === "throw")
+            throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+          let d = reader.skip(wireType);
+          if (u !== false)
+            (u === true ? import_runtime2.UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+      }
+    }
+    return message;
+  }
+  internalBinaryWrite(message, writer, options) {
+    if (message.peerId)
+      InputPeer.internalBinaryWrite(message.peerId, writer.tag(1, import_runtime.WireType.LengthDelimited).fork(), options).join();
+    if (message.photoId !== 0n)
+      writer.tag(2, import_runtime.WireType.Varint).int64(message.photoId);
+    if (message.size !== "")
+      writer.tag(3, import_runtime.WireType.LengthDelimited).string(message.size);
+    let u = options.writeUnknownFields;
+    if (u !== false)
+      (u == true ? import_runtime2.UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+    return writer;
+  }
+}
+var FilePeerPhotoLocation = new FilePeerPhotoLocation$Type;
+
 class GetFilePartInput$Type extends import_runtime4.MessageType {
   constructor() {
     super("GetFilePartInput", [
       { no: 1, name: "file_unique_id", kind: "scalar", T: 9 },
       { no: 2, name: "offset", kind: "scalar", T: 4, L: 0 },
       { no: 3, name: "limit", kind: "scalar", T: 13 },
-      { no: 4, name: "message", kind: "message", T: () => FileMessageLocation }
+      { no: 4, name: "message", kind: "message", T: () => FileMessageLocation },
+      { no: 5, name: "peer_photo", kind: "message", T: () => FilePeerPhotoLocation }
     ]);
   }
   create(value) {
@@ -48827,6 +49129,9 @@ class GetFilePartInput$Type extends import_runtime4.MessageType {
         case 4:
           message.message = FileMessageLocation.internalBinaryRead(reader, reader.uint32(), options, message.message);
           break;
+        case 5:
+          message.peerPhoto = FilePeerPhotoLocation.internalBinaryRead(reader, reader.uint32(), options, message.peerPhoto);
+          break;
         default:
           let u = options.readUnknownField;
           if (u === "throw")
@@ -48847,6 +49152,8 @@ class GetFilePartInput$Type extends import_runtime4.MessageType {
       writer.tag(3, import_runtime.WireType.Varint).uint32(message.limit);
     if (message.message)
       FileMessageLocation.internalBinaryWrite(message.message, writer.tag(4, import_runtime.WireType.LengthDelimited).fork(), options).join();
+    if (message.peerPhoto)
+      FilePeerPhotoLocation.internalBinaryWrite(message.peerPhoto, writer.tag(5, import_runtime.WireType.LengthDelimited).fork(), options).join();
     let u = options.writeUnknownFields;
     if (u !== false)
       (u == true ? import_runtime2.UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -52429,14 +52736,41 @@ class SHA1 extends HashMD {
 }
 var sha1 = /* @__PURE__ */ createHasher(() => new SHA1);
 
+// node_modules/@inline-chat/protocol/dist/secure/digest.js
+var portableDigest = (algorithm, parts) => (algorithm === "sha1" ? sha1 : sha256)(concatBytes2(...parts));
+var makeNativeDigest = (createHash) => (algorithm, parts) => {
+  const hash = createHash(algorithm);
+  for (const part of parts)
+    hash.update(part);
+  return new Uint8Array(hash.digest());
+};
+var SELF_TEST_PARTS = [Uint8Array.of(97, 98), new Uint8Array(0), Uint8Array.of(99)];
+var loadNativeDigest = () => {
+  try {
+    const createHash = globalThis.process?.getBuiltinModule?.("node:crypto")?.createHash;
+    if (typeof createHash !== "function")
+      return;
+    const native = makeNativeDigest(createHash);
+    for (const algorithm of ["sha1", "sha256"]) {
+      if (!equalBytes2(native(algorithm, SELF_TEST_PARTS), portableDigest(algorithm, SELF_TEST_PARTS)))
+        return;
+    }
+    return native;
+  } catch {
+    return;
+  }
+};
+var nativeDigest = loadNativeDigest();
+var digest = nativeDigest ?? portableDigest;
+
 // node_modules/@inline-chat/protocol/dist/secure/crypto.js
 var BLOCK_BYTES3 = 16;
 var assertLength = (name, bytes, length) => {
   if (bytes.length !== length)
     throw new RangeError(`${name} must be ${length} bytes`);
 };
-var sha1Digest = (...parts) => sha1(concatBytes2(...parts));
-var sha256Digest = (...parts) => sha256(concatBytes2(...parts));
+var sha1Digest = (...parts) => digest("sha1", parts);
+var sha256Digest = (...parts) => digest("sha256", parts);
 var authKeyId = (authKey) => {
   assertLength("auth_key", authKey, 256);
   return sha1Digest(authKey).slice(12, 20);
@@ -55189,27 +55523,28 @@ var noopLogger = {};
 
 // node_modules/@inline-chat/realtime-sdk/dist/sdk/sdk-version.js
 import { readFileSync } from "node:fs";
+
+// node_modules/@inline-chat/realtime-sdk/dist/sdk/build-version.js
+var BUILD_VERSION = "0.0.29";
+
+// node_modules/@inline-chat/realtime-sdk/dist/sdk/sdk-version.js
 var cached = null;
 var getSdkVersion = () => {
   if (cached !== null)
     return cached;
-  try {
-    const pkgUrl = new URL("../../package.json", import.meta.url);
-    const raw = readFileSync(pkgUrl, "utf8");
-    const parsed = JSON.parse(raw);
-    if (typeof parsed === "object" && parsed !== null && "version" in parsed && typeof parsed.version === "string") {
-      const version = parsed.version.trim();
-      if (!version) {
-        cached = undefined;
-        return cached;
-      }
-      cached = version;
-      return version;
-    }
-  } catch {}
-  cached = undefined;
+  cached = BUILD_VERSION ?? readSourcePackageVersion();
   return cached;
 };
+function readSourcePackageVersion() {
+  try {
+    const raw = readFileSync(new URL("../../package.json", import.meta.url), "utf8");
+    const parsed = JSON.parse(raw);
+    if (typeof parsed === "object" && parsed !== null && "version" in parsed && typeof parsed.version === "string") {
+      return parsed.version.trim() || undefined;
+    }
+  } catch {}
+  return;
+}
 
 // node_modules/@inline-chat/realtime-sdk/dist/sdk/inline-sdk-client.js
 var nowSeconds = () => BigInt(Math.floor(Date.now() / 1000));

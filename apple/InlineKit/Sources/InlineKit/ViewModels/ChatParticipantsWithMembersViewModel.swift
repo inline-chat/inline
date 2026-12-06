@@ -212,6 +212,14 @@ public final class ChatParticipantsWithMembersViewModel: ObservableObject {
     return chain
   }
 
+  /// Everything `participantsSnapshot` reads, as whole tables: the rows it reads follow the data (the parent chain,
+  /// participant, group and member ids). Declared, so it is fetched on a reader (see `wholeTables`); recorded by
+  /// `tracking { }`, it cost about 3 ms of each sent message on the writer.
+  static let participantsObservedRegion = wholeTables(
+    Chat.self, ChatParticipant.self, ChatParticipantGroup.self, UserGroup.self, UserGroupMember.self,
+    Member.self, User.self, File.self
+  )
+
   /// The toolbar's participants of `chatId`, read for its observation.
   static func participantsSnapshot(_ db: Database, chatId: Int64) throws -> ParticipantsSnapshot {
     let requestedChat = try Chat.fetchOne(db, id: chatId)
@@ -258,7 +266,7 @@ public final class ChatParticipantsWithMembersViewModel: ObservableObject {
     db.warnIfInMemoryDatabaseForObservation("ChatParticipantsWithMembersViewModel.participants")
 
     participantsCancellable = ValueObservation
-      .tracking { db in
+      .tracking(regions: Self.participantsObservedRegion) { db in
         try Self.participantsSnapshot(db, chatId: chatId)
       }
       // Unchanged values (a write to a tracked table that left this list as it was) stop here, off

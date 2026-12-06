@@ -1,0 +1,30 @@
+name: TLS Posture
+
+# Daily check that each public host still has the key exchange and certificate chain we
+# expect (scripts/ci/tls-posture.mjs). Any drift fails the run; Main Health posts it.
+on:
+  schedule:
+    - cron: '37 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tls-posture
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: Probe TLS posture
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: scripts/ci
+      # Node on the runner cannot offer X25519MLKEM768 yet; Bun can.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - run: bun scripts/ci/tls-posture.mjs

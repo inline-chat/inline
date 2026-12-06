@@ -339,6 +339,11 @@ final class SidebarViewModel {
     // Rows show neither openedDate nor a timestamp. The first value is read synchronously, as with
     // `.immediate` scheduling, so the first frame has rows.
     let chatsSubject = CurrentValueSubject<[ChatListItemSnapshot]?, any Error>(nil)
+    // Later changes wait for the frame being built to commit, the latest per sidebar: a send's message and composer
+    // make their frame without the sidebar's update (a SwiftUI pass and a column layout, 3 ms and more, inside the
+    // frame the message arrived in), and a burst of sends refreshes the sidebar once.
+    let deliveryKey = ObjectIdentifier(self)
+    var deliversNow = true
     let liveChats = ChatListLiveQuery(
       writer: db.dbWriter,
       parameters: ChatListLiveQuery.Parameters(
@@ -354,8 +359,15 @@ final class SidebarViewModel {
       immediate: true,
       deliveryQueue: .main,
       onError: { chatsSubject.send(completion: .failure($0)) },
-      onChange: { chatsSubject.send($0) }
+      onChange: { chats in
+        // The first value is read in `start`, synchronously, for the first frame.
+        if deliversNow { return chatsSubject.send(chats) }
+        MainActor.assumeIsolated { // delivered on `.main`
+          AfterCommit.run(key: deliveryKey) { chatsSubject.send(chats) }
+        }
+      }
     )
+    deliversNow = false
     let foldersPublisher: AnyPublisher<[Folder], any Error> = source.spaceId == nil
       ? ValueObservation
       .trackingConstantRegion { db in

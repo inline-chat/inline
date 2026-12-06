@@ -13,9 +13,13 @@ public final class UserAvatarMirror {
 
   private struct Key: Hashable {
     let userId: Int64
-    let sourceURL: URL
-    let avatarIdentity: String?
+    var sourceURL: URL?
+    var avatarIdentity: String?
+    var photoID: Int64?
   }
+
+  /// The size kept for a peer photo: enough for notifications, intents, widgets and the share sheet.
+  static let peerPhotoSize = ProfilePhotoSize.medium
 
   private enum State {
     case running
@@ -45,6 +49,42 @@ public final class UserAvatarMirror {
     expectedAvatarIdentity: String?,
     fetchOriginal: @escaping @MainActor @Sendable () async throws -> Data
   ) -> Task<Void, Never>? {
+    start(
+      Key(userId: userId, sourceURL: sourceURL, avatarIdentity: expectedAvatarIdentity),
+      fetch: fetchOriginal
+    )
+  }
+
+  /// Mirrors a user's current peer photo. Views load sizes into the image cache by photo ID; the
+  /// profile file is what notifications, intents, widgets and the share sheet read, so it has to
+  /// follow the photo too. `localURL` is the user's current profile file, if it exists.
+  @discardableResult
+  public func mirrorPeerPhoto(
+    userId: Int64,
+    photoID: Int64,
+    localURL: URL?,
+    fetch: (@MainActor @Sendable () async throws -> Data)? = nil
+  ) -> Task<Void, Never>? {
+    if localURL?.lastPathComponent.hasPrefix(User.peerPhotoCacheFilePrefix(photoID: photoID)) == true {
+      return nil
+    }
+    let auth = auth
+    return start(Key(userId: userId, photoID: photoID)) {
+      if let fetch { return try await fetch() }
+      return try await PeerPhotoDownload.data(
+        userID: userId,
+        photoID: photoID,
+        size: Self.peerPhotoSize,
+        priority: .background,
+        auth: auth
+      )
+    }
+  }
+
+  private func start(
+    _ key: Key,
+    fetch fetchOriginal: @escaping @MainActor @Sendable () async throws -> Data
+  ) -> Task<Void, Never>? {
     guard let account = try? auth.beginAccountMutation() else { return nil }
     if account != self.account {
       // Progress belongs to the account it was made under.
@@ -52,7 +92,7 @@ public final class UserAvatarMirror {
       states = [:]
     }
 
-    let key = Key(userId: userId, sourceURL: sourceURL, avatarIdentity: expectedAvatarIdentity)
+    let userId = key.userId
     switch states[key] {
       case .running, .mirrored:
         return nil
@@ -71,8 +111,9 @@ public final class UserAvatarMirror {
         try await User.cacheImageData(
           userId: userId,
           data: data,
-          expectedSourceURL: sourceURL,
-          expectedAvatarIdentity: expectedAvatarIdentity,
+          expectedSourceURL: key.sourceURL,
+          expectedAvatarIdentity: key.avatarIdentity,
+          expectedPhotoID: key.photoID,
           accountToken: account,
           auth: auth,
           database: database,

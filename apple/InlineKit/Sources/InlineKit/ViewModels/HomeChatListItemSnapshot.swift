@@ -114,7 +114,7 @@ public extension AppDatabase {
     warnIfInMemoryDatabaseForObservation("HomeChatListItemSnapshot.publisher")
 
     return ValueObservation
-      .tracking { db in
+      .tracking(regions: ChatDestinationCatalogSnapshotQuery.observedRegion) { db in
         try ChatDestinationCatalogSnapshotQuery.fetchAll(db)
       }
       .publisher(in: reader, scheduling: .immediate)

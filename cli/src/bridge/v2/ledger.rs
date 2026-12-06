@@ -183,6 +183,17 @@ impl Ledger {
                  key TEXT PRIMARY KEY,
                  value TEXT NOT NULL,
                  updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS v2_voice_holds (
+                 input_id TEXT PRIMARY KEY,
+                 chat_id INTEGER NOT NULL,
+                 message_id INTEGER NOT NULL,
+                 duration_ms INTEGER,
+                 deadline_at INTEGER NOT NULL,
+                 state TEXT NOT NULL DEFAULT 'waiting',
+                 held TEXT NOT NULL,
+                 text TEXT,
+                 created_at INTEGER NOT NULL
              );",
         )?;
         Ok(Self {
@@ -232,12 +243,41 @@ impl Ledger {
     }
 
     pub(crate) fn set(&self, input_id: &str, state: InputState) -> rusqlite::Result<()> {
-        let connection = self.connection.lock().expect("ledger poisoned");
-        connection.execute(
+        let mut connection = self.connection.lock().expect("ledger poisoned");
+        let tx = connection.transaction()?;
+        tx.execute(
             "UPDATE v2_inputs SET state = ?2, updated_at = ?3 WHERE input_id = ?1",
             params![input_id, state.as_str(), now_seconds()],
         )?;
-        Ok(())
+        // A voice input handed to the work stays the hold's to deliver until
+        // the work writes it or settles it, in this same transaction: a
+        // restart before then delivers it again, one after never does.
+        match state {
+            InputState::Received | InputState::Pending => {}
+            InputState::Failed | InputState::Discarded => {
+                tx.execute(
+                    "DELETE FROM v2_voice_holds WHERE input_id = ?1
+                     AND state IN ('transcript', 'audio', 'follow_up')",
+                    [input_id],
+                )?;
+            }
+            InputState::Sent
+            | InputState::Accepted
+            | InputState::Consumed
+            | InputState::Unknown => {
+                tx.execute(
+                    "DELETE FROM v2_voice_holds WHERE input_id = ?1
+                     AND state IN ('transcript', 'follow_up')",
+                    [input_id],
+                )?;
+                // The audio went out: a late transcript still follows it.
+                tx.execute(
+                    "UPDATE v2_voice_holds SET state = 'late' WHERE input_id = ?1 AND state = 'audio'",
+                    [input_id],
+                )?;
+            }
+        }
+        tx.commit()
     }
 
     pub(crate) fn get(&self, input_id: &str) -> rusqlite::Result<Option<InputRecord>> {
@@ -586,6 +626,132 @@ impl Ledger {
         Ok(())
     }
 
+    /// Holds a recorded voice message until its transcript arrives: the
+    /// input becomes `pending` and its hold is saved, in one transaction.
+    pub(crate) fn hold_voice(&self, hold: &VoiceHoldRecord) -> rusqlite::Result<()> {
+        let mut connection = self.connection.lock().expect("ledger poisoned");
+        let tx = connection.transaction()?;
+        tx.execute(
+            "UPDATE v2_inputs SET state = ?2, updated_at = ?3 WHERE input_id = ?1",
+            params![hold.input_id, InputState::Pending.as_str(), now_seconds()],
+        )?;
+        insert_voice_hold(&tx, hold)?;
+        tx.commit()
+    }
+
+    /// Every saved voice hold, oldest first.
+    pub(crate) fn voice_holds(&self) -> rusqlite::Result<Vec<VoiceHoldRecord>> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        let mut statement = connection.prepare(
+            "SELECT input_id, chat_id, message_id, duration_ms, deadline_at, state, held, text
+             FROM v2_voice_holds ORDER BY created_at, rowid",
+        )?;
+        statement
+            .query_map([], |row| {
+                let state: String = row.get(5)?;
+                Ok(VoiceHoldRecord {
+                    input_id: row.get(0)?,
+                    chat_id: row.get(1)?,
+                    message_id: row.get(2)?,
+                    duration_ms: row.get(3)?,
+                    deadline_at_ms: row.get(4)?,
+                    state: VoiceHoldState::parse(&state).unwrap_or(VoiceHoldState::Waiting),
+                    held: row.get(6)?,
+                    text: row.get(7)?,
+                })
+            })?
+            .collect()
+    }
+
+    /// A waiting voice message goes to the work: with its transcript as
+    /// `text`, or with its audio when `text` is `None`. The hold keeps it
+    /// until the work writes it ([`Self::set`]). False when it no longer
+    /// waits (stopped, or already going).
+    pub(crate) fn voice_handoff(
+        &self,
+        input_id: &str,
+        text: Option<&str>,
+    ) -> rusqlite::Result<bool> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        let state = if text.is_some() {
+            VoiceHoldState::Transcript
+        } else {
+            VoiceHoldState::Audio
+        };
+        // `audio`: its audio never reached the work before a restart, so it
+        // waited again.
+        let changed = connection.execute(
+            "UPDATE v2_voice_holds SET state = ?2, text = ?3
+             WHERE input_id = ?1 AND state IN ('waiting', 'audio')",
+            params![input_id, state.as_str(), text],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// A late transcript becomes its own input, recorded with its own hold
+    /// in one transaction, which ends the audio's hold once the work wrote
+    /// the audio. False when it was taken already or the audio's hold is
+    /// gone (stopped, or the audio failed).
+    pub(crate) fn voice_follow_up(
+        &self,
+        audio_input_id: &str,
+        follow_up: &VoiceHoldRecord,
+        sender_user_id: i64,
+    ) -> rusqlite::Result<bool> {
+        let mut connection = self.connection.lock().expect("ledger poisoned");
+        let tx = connection.transaction()?;
+        let audio_held = tx
+            .query_row(
+                "SELECT 1 FROM v2_voice_holds WHERE input_id = ?1 AND state IN ('audio', 'late')",
+                [audio_input_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        let taken = record(&tx, &follow_up.input_id)?.is_some();
+        if audio_held && !taken {
+            let now = now_seconds();
+            tx.execute(
+                "INSERT INTO v2_inputs (input_id, chat_id, message_id, sender_user_id, state, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                params![
+                    follow_up.input_id,
+                    follow_up.chat_id,
+                    follow_up.message_id,
+                    sender_user_id,
+                    InputState::Received.as_str(),
+                    now
+                ],
+            )?;
+            insert_voice_hold(&tx, follow_up)?;
+        }
+        // An audio the work has not written yet keeps its hold, so a restart
+        // still delivers it.
+        tx.execute(
+            "DELETE FROM v2_voice_holds WHERE input_id = ?1 AND state = 'late'",
+            [audio_input_id],
+        )?;
+        tx.commit()?;
+        Ok(audio_held && !taken)
+    }
+
+    pub(crate) fn remove_voice_hold(&self, input_id: &str) -> rusqlite::Result<()> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        connection.execute("DELETE FROM v2_voice_holds WHERE input_id = ?1", [input_id])?;
+        Ok(())
+    }
+
+    /// A late transcript's window ended. An audio the work has not written
+    /// yet keeps its hold, so a restart still delivers it.
+    pub(crate) fn end_voice_window(&self, input_id: &str) -> rusqlite::Result<()> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        connection.execute(
+            "DELETE FROM v2_voice_holds WHERE input_id = ?1 AND state = 'late'",
+            [input_id],
+        )?;
+        Ok(())
+    }
+
     /// Drops settled records older than `max_age_secs`.
     pub(crate) fn prune(&self, max_age_secs: i64) -> rusqlite::Result<usize> {
         let connection = self.connection.lock().expect("ledger poisoned");
@@ -618,6 +784,82 @@ fn row_child(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChildRecord> {
         card_message_id: row.get(3)?,
         status: row.get(4)?,
     })
+}
+
+fn insert_voice_hold(connection: &Connection, hold: &VoiceHoldRecord) -> rusqlite::Result<()> {
+    connection.execute(
+        "INSERT INTO v2_voice_holds (input_id, chat_id, message_id, duration_ms, deadline_at, state, held, text, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (input_id) DO NOTHING",
+        params![
+            hold.input_id,
+            hold.chat_id,
+            hold.message_id,
+            hold.duration_ms,
+            hold.deadline_at_ms,
+            hold.state.as_str(),
+            hold.held,
+            hold.text,
+            now_seconds()
+        ],
+    )?;
+    Ok(())
+}
+
+/// Where a voice hold stands (`runtime/voice.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VoiceHoldState {
+    /// Waiting for the transcript or the deadline.
+    Waiting,
+    /// Going to the work with its transcript; the hold ends once the work
+    /// writes it.
+    Transcript,
+    /// Going to the work with its audio; `Late` once the work writes it.
+    Audio,
+    /// The audio went out; a late transcript still follows it.
+    Late,
+    /// A late transcript's own input, keyed by its ID, going to the work;
+    /// the hold ends once the work writes it.
+    FollowUp,
+}
+
+impl VoiceHoldState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Transcript => "transcript",
+            Self::Audio => "audio",
+            Self::Late => "late",
+            Self::FollowUp => "follow_up",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "waiting" => Self::Waiting,
+            "transcript" => Self::Transcript,
+            "audio" => Self::Audio,
+            "late" => Self::Late,
+            "follow_up" => Self::FollowUp,
+            _ => return None,
+        })
+    }
+}
+
+/// A voice message waiting for Inline's transcript, or going to the work
+/// once it stopped waiting (`runtime/voice.rs`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VoiceHoldRecord {
+    pub input_id: String,
+    pub chat_id: i64,
+    pub message_id: i64,
+    pub duration_ms: Option<i64>,
+    /// Unix milliseconds: past it, the audio goes out without a transcript.
+    pub deadline_at_ms: i64,
+    pub state: VoiceHoldState,
+    /// The held input and its routing, as JSON.
+    pub held: String,
+    /// The input's text once known: the transcript, or the follow-up.
+    pub text: Option<String>,
 }
 
 /// A task's report waiting for its lead.
@@ -811,6 +1053,122 @@ mod tests {
             ledger.outputs(11).unwrap(),
             vec!["closed card with the same ID"]
         );
+    }
+
+    #[test]
+    fn a_voice_hold_survives_reopening_and_keeps_its_input_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.sqlite");
+        let hold = VoiceHoldRecord {
+            input_id: "voice".to_owned(),
+            chat_id: 5,
+            message_id: 10,
+            duration_ms: Some(42_000),
+            deadline_at_ms: 1_700_000_036_000,
+            state: VoiceHoldState::Waiting,
+            held: r#"{"input":{}}"#.to_owned(),
+            text: None,
+        };
+        {
+            let ledger = Ledger::open(&path).unwrap();
+            ledger.begin("voice", 5, 10, 7).unwrap();
+            ledger.hold_voice(&hold).unwrap();
+            // A replayed hold keeps the first one.
+            ledger
+                .hold_voice(&VoiceHoldRecord {
+                    deadline_at_ms: 1,
+                    ..hold.clone()
+                })
+                .unwrap();
+        }
+        let ledger = Ledger::open(&path).unwrap();
+        assert_eq!(ledger.voice_holds().unwrap(), vec![hold.clone()]);
+        assert_eq!(
+            ledger.get("voice").unwrap().unwrap().state,
+            InputState::Pending
+        );
+        ledger.remove_voice_hold("voice").unwrap();
+        assert!(ledger.voice_holds().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_voice_hold_keeps_its_input_until_the_work_writes_it() {
+        let ledger = Ledger::in_memory().unwrap();
+        let hold = |id: &str| VoiceHoldRecord {
+            input_id: id.to_owned(),
+            chat_id: 5,
+            message_id: 10,
+            duration_ms: None,
+            deadline_at_ms: 1,
+            state: VoiceHoldState::Waiting,
+            held: "{}".to_owned(),
+            text: None,
+        };
+        let states = |ledger: &Ledger| -> Vec<(String, VoiceHoldState)> {
+            ledger
+                .voice_holds()
+                .unwrap()
+                .into_iter()
+                .map(|hold| (hold.input_id, hold.state))
+                .collect()
+        };
+        // The transcript: the hold stays through `pending`, and ends with
+        // the write.
+        ledger.begin("spoken", 5, 10, 7).unwrap();
+        ledger.hold_voice(&hold("spoken")).unwrap();
+        assert!(ledger.voice_handoff("spoken", Some("words")).unwrap());
+        assert!(!ledger.voice_handoff("spoken", Some("words")).unwrap());
+        assert_eq!(
+            ledger.voice_holds().unwrap()[0].text.as_deref(),
+            Some("words")
+        );
+        ledger.set("spoken", InputState::Pending).unwrap();
+        assert_eq!(
+            states(&ledger),
+            [("spoken".into(), VoiceHoldState::Transcript)]
+        );
+        ledger.set("spoken", InputState::Sent).unwrap();
+        assert!(states(&ledger).is_empty());
+        // The audio: written, it waits for a late transcript.
+        ledger.begin("heard", 5, 11, 7).unwrap();
+        ledger.hold_voice(&hold("heard")).unwrap();
+        assert!(ledger.voice_handoff("heard", None).unwrap());
+        let follow_up = VoiceHoldRecord {
+            state: VoiceHoldState::FollowUp,
+            text: Some("late".into()),
+            ..hold("heard-late")
+        };
+        // Taken before the work wrote the audio: the audio keeps its hold.
+        assert!(ledger.voice_follow_up("heard", &follow_up, 7).unwrap());
+        assert!(!ledger.voice_follow_up("heard", &follow_up, 7).unwrap());
+        assert_eq!(
+            states(&ledger),
+            [
+                ("heard".into(), VoiceHoldState::Audio),
+                ("heard-late".into(), VoiceHoldState::FollowUp)
+            ]
+        );
+        assert_eq!(
+            ledger.get("heard-late").unwrap().unwrap().state,
+            InputState::Received
+        );
+        ledger.set("heard", InputState::Sent).unwrap();
+        ledger.set("heard-late", InputState::Sent).unwrap();
+        assert_eq!(states(&ledger), [("heard".into(), VoiceHoldState::Late)]);
+        ledger.end_voice_window("heard").unwrap();
+        assert!(states(&ledger).is_empty());
+        // A failed audio takes no late transcript.
+        ledger.begin("lost", 5, 12, 7).unwrap();
+        ledger.hold_voice(&hold("lost")).unwrap();
+        assert!(ledger.voice_handoff("lost", None).unwrap());
+        ledger.set("lost", InputState::Failed).unwrap();
+        assert!(states(&ledger).is_empty());
+        assert!(
+            !ledger
+                .voice_follow_up("lost", &hold("lost-late"), 7)
+                .unwrap()
+        );
+        assert_eq!(ledger.get("lost-late").unwrap(), None);
     }
 
     #[test]

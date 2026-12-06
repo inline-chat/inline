@@ -46,7 +46,7 @@ public struct CreateDialogFolderTransaction: Transaction2 {
     do {
       try await AppDatabase.shared.dbWriter.write { db in
         try response.folder.saveFull(db)
-        for dialog in response.dialogs { try dialog.saveFull(db) }
+        for dialog in response.dialogs where dialog.hasKnownPeer { try dialog.saveFull(db) }
       }
     } catch {
       Log.scoped("Transactions/CreateDialogFolder").error("Failed to save dialog folder", error: error)
@@ -137,7 +137,7 @@ public struct UpdateDialogFolderTransaction: Transaction2 {
     do {
       try await AppDatabase.shared.dbWriter.write { db in
         try response.folder.saveFull(db)
-        for dialog in response.dialogs { try dialog.saveFull(db) }
+        for dialog in response.dialogs where dialog.hasKnownPeer { try dialog.saveFull(db) }
       }
     } catch {
       Log.scoped("Transactions/UpdateDialogFolder").error("Failed to save dialog folder", error: error)
@@ -182,7 +182,7 @@ public struct DeleteDialogFolderTransaction: Transaction2 {
     }
     do {
       try await AppDatabase.shared.dbWriter.write { db in
-        for dialog in response.dialogs { try dialog.saveFull(db) }
+        for dialog in response.dialogs where dialog.hasKnownPeer { try dialog.saveFull(db) }
         try DialogFolder.deleteOne(db, key: response.folderID)
       }
     } catch {

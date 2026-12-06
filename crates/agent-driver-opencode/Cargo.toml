@@ -19,6 +19,7 @@ inline-agent-bridge = { version = "0.7.26", path = "../agent-bridge" }
 inline-agent-driver-acp = { version = "0.7.26", path = "../agent-driver-acp" }
 log.workspace = true
 reqwest.workspace = true
+rustls.workspace = true
 semver = "1"
 serde.workspace = true
 serde_json.workspace = true

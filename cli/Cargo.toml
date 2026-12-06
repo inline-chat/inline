@@ -22,6 +22,7 @@ inline-agent-driver-codex = { path = "../crates/agent-driver-codex" }
 inline-agent-driver-opencode = { path = "../crates/agent-driver-opencode" }
 inline-agent-driver-claude = { path = "../crates/agent-driver-claude" }
 inline-dots = { path = "../crates/dots" }
+inline-muse = { path = "../crates/muse", optional = true }
 inline-relay = { path = "../crates/relay" }
 inline-client = { path = "../crates/client" }
 inline-computer-use = { path = "../crates/computer-use" }
@@ -38,17 +39,18 @@ ring = "0.17"
 reqwest = { version = "0.12.12", default-features = false, features = [
   "json",
   "multipart",
-  "rustls-tls",
+  "rustls-tls-webpki-roots-no-provider",
   "stream",
 ] }
 serde = { version = "1.0.217", features = ["derive"] }
 serde_json = "1.0.135"
 sha2 = "0.10.8"
 semver = "1.0.25"
-# Reuse the workspace's ring crypto provider; a second provider makes rustls
-# default selection ambiguous for existing API/realtime clients.
+# Every TLS client uses the workspace's single rustls provider (aws-lc-rs, hybrid
+# X25519MLKEM768 preferred). Sentry's reqwest never picks a provider itself;
+# main() installs it first through inline_sdk::tls::ensure_crypto_provider().
 sentry = { version = "0.49.2", default-features = false, features = ["reqwest", "rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls.workspace = true
 thiserror = "1.0.69"
 toml = { workspace = true }
 tar = "0.4.41"
@@ -68,6 +70,11 @@ unicode-width = "0.1.11"
 url = { workspace = true }
 walkdir = "2.5.0"
 zip = "0.6.6"
+
+[features]
+# Personal Muse bridge (`inline setup muse`). Off in released builds: it adds
+# a Noise/WebSocket stack the other providers don't need.
+muse = ["dep:inline-muse"]
 
 [dev-dependencies]
 prost.workspace = true

@@ -487,6 +487,25 @@ public extension Chat {
     return newLastMsgId > currentLastMsgId
   }
 
+  /// The date for a message this device is sending now: `proposed` (the device's clock), but never
+  /// before the chat's newest message. The server stamps messages with its own clock, so a device
+  /// clock a few seconds behind would date a reply before the message it answers: the row would
+  /// sort above it until the acknowledgement brings the server's date, and the chat would not take
+  /// the send as its last message. Two primary-key reads through a cached statement.
+  static func optimisticSendDate(_ db: Database, chatId: Int64, proposed: Date) throws -> Date {
+    let newest = try Date.fetchOne(
+      db.cachedStatement(sql: """
+      SELECT message.date
+      FROM chat
+      JOIN message ON message.chatId = chat.id AND message.messageId = chat.lastMsgId
+      WHERE chat.id = ?
+      """),
+      arguments: [chatId]
+    )
+    guard let newest, newest > proposed else { return proposed }
+    return newest
+  }
+
   static func updateLastMsgId(_ db: Database, chatId: Int64, lastMsgId: Int64, date: Date) throws {
 //    _ = try Chat
 //      .filter(Column("id") == chatId)

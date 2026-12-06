@@ -752,6 +752,7 @@ impl RealtimeClientBuilder {
             realtime_header_value("user_agent", &client_info::user_agent_for(&self.identity))?,
         );
 
+        crate::tls::ensure_crypto_provider();
         let (ws, _) =
             with_optional_timeout("connect", self.connect_timeout, connect_async(request)).await?;
         log::debug!(target: "inline_sdk::realtime", "websocket connected");

@@ -1,6 +1,9 @@
 import { existsSync } from "node:fs"
+import { mkdtemp, rm } from "node:fs/promises"
+import os from "node:os"
 import path from "node:path"
 import { PACKAGE_CONFIGS as RELEASE_PACKAGES, parseReleaseTag } from "./ci/release-tag.mjs"
+import { stageNpmRelease } from "./ci/stage-npm-release.mjs"
 import { prepareReleaseTag } from "./prepare-release"
 
 const REPOSITORY = "inline-chat/inline"
@@ -218,6 +221,33 @@ async function assertWorkflowAvailable(repoRoot: string): Promise<void> {
   )
 }
 
+/**
+ * Build and pack the candidate exactly as the publish workflow does, against
+ * the declared registry dependencies instead of workspace source. The workflow
+ * only reaches this step after the immutable tag exists, so a package that
+ * uses an unpublished workspace change would otherwise burn its version.
+ */
+export async function stageAgainstRegistry(
+  repoRoot: string,
+  packageKey: string,
+  version: string,
+  sha: string,
+  stage: typeof stageNpmRelease = stageNpmRelease,
+): Promise<void> {
+  // Hermes stages through its own release helper and real-host gates.
+  if (packageKey === "hermes-agent") return
+  const outputDir = await mkdtemp(path.join(os.tmpdir(), "inline-npm-preflight-"))
+  try {
+    await stage({ packageKey, version, tag: `${packageKey}-v${version}`, sha, outputDir }, { repoRoot })
+  } catch (error) {
+    throw new Error(
+      `${packageKey}@${version} does not build against its published dependencies; release those first. ${error instanceof Error ? error.message : String(error)}`,
+    )
+  } finally {
+    await rm(outputDir, { recursive: true, force: true })
+  }
+}
+
 async function readRegistryState(
   repoRoot: string,
   packageName: string,
@@ -331,6 +361,8 @@ async function main(): Promise<void> {
   console.log(`Package: ${config.name}`)
   console.log(`Version: ${version}; npm channel: ${tag} (currently ${currentTags[tag] ?? "unset"})`)
   console.log(`Workflow: ${WORKFLOW_FILE}, environment ${WORKFLOW_ENVIRONMENT}`)
+  console.log("Building the candidate against its published dependencies")
+  await stageAgainstRegistry(repoRoot, config.key, version, sourceHead)
   const dispatchedAfter = Date.now()
   const prepared = await prepareReleaseTag(repoRoot, releaseTag, { dryRun: parsed.dryRun, yes: parsed.yes })
   if (parsed.dryRun) return

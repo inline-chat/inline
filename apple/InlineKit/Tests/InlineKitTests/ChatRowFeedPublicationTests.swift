@@ -93,10 +93,11 @@ struct ChatRowFeedPublicationTests {
     let model = fixture.model(rows: Array(fixture.messages[89 ... 99]))
     defer { model.dispose() }
     let recorder = Recorder(model)
-    // Arrives after newer messages; the view model appends it at the end.
+    // Arrives after newer messages; it takes its place in the timeline, in the view model as in the rows.
     let late = try fixture.insert(messageId: 102, date: 95.5)
     fixture.publisher.publisher.send(.add(.init(messages: [late], peer: fixture.peer)))
-    #expect(model.messages.last?.id == late.id)
+    let modelIDs = model.messages.map(\.message.messageId)
+    #expect(modelIDs.firstIndex(of: 102) == modelIDs.firstIndex(of: 95)! + 1)
     let ids = Self.messageIDs(recorder.last?.snapshot)
     #expect(ids.firstIndex(of: 102) == ids.firstIndex(of: 95)! + 1)
   }

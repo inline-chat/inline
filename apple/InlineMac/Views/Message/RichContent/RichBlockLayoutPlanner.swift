@@ -1280,10 +1280,12 @@ final class RichBlockLayoutPlanner {
         }
         var cellX: CGFloat = 0
         for (column, cell) in row.cells.enumerated() {
+          // Right-to-left tables put the first column on the right, as on iOS.
+          let x = isRTL ? contentWidth - cellX - columnWidths[column] : cellX
           cells.append(.init(
             rangeOffset: Int(cell.offset),
             rangeLength: Int(cell.length),
-            frame: CGRect(x: cellX, y: rowY, width: columnWidths[column], height: ceil(rowHeight)),
+            frame: CGRect(x: x, y: rowY, width: columnWidths[column], height: ceil(rowHeight)),
             alignment: alignments[column],
             isHeader: isHeader
           ))

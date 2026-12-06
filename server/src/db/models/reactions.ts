@@ -1,6 +1,6 @@
 import { and, eq, isNull, or, sql } from "drizzle-orm"
 import { db } from ".."
-import { chats, reactions, type DbNewReaction } from "../schema"
+import { chats, reactions, type DbNewReaction, type DbReaction } from "../schema"
 import type { Transaction } from "../types"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
@@ -13,6 +13,7 @@ export const reactionEmojiHash = (reaction: Pick<DbNewReaction, "chatId" | "mess
 
 export const ReactionModel = {
   insertReaction: insertReaction,
+  storeReaction: storeReaction,
   getReactions: getReactions,
   deleteReaction: deleteReaction,
 }
@@ -26,6 +27,12 @@ async function lockReactionChat(tx: Transaction, chatId: number, userId: number)
 }
 
 async function insertReaction(reaction: DbNewReaction) {
+  const stored = await storeReaction(reaction)
+  return stored.added ? stored.reaction : undefined
+}
+
+/** Adds the reaction, or returns the stored one when it is already there (`added` is false). */
+async function storeReaction(reaction: DbNewReaction): Promise<{ reaction: DbReaction; added: boolean }> {
   const emojiHash = reactionEmojiHash(reaction)
   return db.transaction(async (tx) => {
     const chat = await lockReactionChat(tx, reaction.chatId, reaction.userId)
@@ -40,8 +47,16 @@ async function insertReaction(reaction: DbNewReaction) {
     if (inserted) {
       await appendReactionEvent(tx, inserted, true)
       await recordReactionActivity(tx, { chat, messageId: inserted.messageId, reactorUserId: inserted.userId, date: inserted.date })
+      return { reaction: inserted, added: true }
     }
-    return inserted
+    // The chat lock keeps a concurrent remove from deleting the conflicting row before this read.
+    const [existing] = await tx.select().from(reactions).where(and(
+      eq(reactions.chatId, reaction.chatId), eq(reactions.messageId, reaction.messageId),
+      eq(reactions.userId, reaction.userId),
+      or(eq(reactions.emojiHash, emojiHash), and(isNull(reactions.emojiHash), sql`${reactions.emoji} = ${reaction.emoji}`)),
+    )).limit(1)
+    if (!existing) throw new Error("Reaction insert conflicted without a stored reaction")
+    return { reaction: existing, added: false }
   })
 }
 

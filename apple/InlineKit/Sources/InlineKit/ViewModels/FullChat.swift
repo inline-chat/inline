@@ -464,9 +464,11 @@ public final class FullChatViewModel: ObservableObject, @unchecked Sendable {
     db.warnIfInMemoryDatabaseForObservation("FullChatViewModel.chatItem")
     chatCancellable =
       ValueObservation
-        .tracking { db in
+        .tracking(regions: Self.observedRegion(peer: peerId)) { db in
           try Self.fetchChatItem(peer: peerId, db: db)
         }
+        // A presence update or a message elsewhere leaves the item as it was; drop those off the main thread.
+        .removeDuplicates()
         .publisher(in: db.dbWriter, scheduling: .immediate)
         .sink(
           receiveCompletion: { [log] in log.error("Failed to get full chat \($0)") },
@@ -568,7 +570,17 @@ public final class FullChatViewModel: ObservableObject, @unchecked Sendable {
     }
   }
 
-  private static func fetchChatItem(peer: Peer, db: Database) throws -> SpaceChatItem? {
+  /// Everything `fetchChatItem` reads: the peer's dialog row and the tables its item joins. Declared, so it is
+  /// fetched on a reader (see `wholeTables`); recorded by `tracking { }`, it cost about 3 ms of each sent message,
+  /// and a fetch in every presence update, on the writer.
+  static func observedRegion(peer: Peer) -> [any DatabaseRegionConvertible] {
+    [Dialog.filter(id: Dialog.getDialogId(peerId: peer))] + wholeTables(
+      Chat.self, User.self, UserFocus.self, File.self,
+      Message.self, Translation.self, Photo.self, PhotoSize.self, Document.self
+    )
+  }
+
+  static func fetchChatItem(peer: Peer, db: Database) throws -> SpaceChatItem? {
     let item: SpaceChatItem?
     switch peer {
       case .user:

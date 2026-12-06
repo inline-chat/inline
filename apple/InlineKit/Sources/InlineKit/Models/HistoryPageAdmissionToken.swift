@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import InlineProtocol
+import Logger
 
 /// Captured before a request; the upper bound prevents a snapshot's absence
 /// proof from deleting messages first learned after it was dispatched.
@@ -91,6 +92,15 @@ public struct HistoryPageAdmissionToken: Codable, Sendable, Equatable {
 
 public enum HistoryPageAdmissionError: Error, Sendable {
   case missingChat, stale, unavailable, malformedPage
+
+  private static let log = Log.scoped("HistoryPage")
+
+  /// A page is dropped whole when one message breaks a rule, and `malformedPage` alone doesn't
+  /// say which. Logs the rule's name (never content) and returns the error to throw.
+  static func rejected(_ rule: StaticString) -> HistoryPageAdmissionError {
+    log.error("History page rejected: \(rule)")
+    return .malformedPage
+  }
 }
 
 extension Peer {
