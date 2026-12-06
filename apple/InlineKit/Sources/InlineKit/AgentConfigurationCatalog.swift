@@ -221,7 +221,7 @@ public enum AgentConfigurationCatalogError: Error {
   case invalidResponse
 }
 
-private struct StoredAgentConfigurationCatalog: Codable, FetchableRecord, PersistableRecord {
+struct StoredAgentConfigurationCatalog: Codable, FetchableRecord, PersistableRecord {
   static let databaseTableName = "agentConfigurationCatalog"
 
   let botUserId: Int64
