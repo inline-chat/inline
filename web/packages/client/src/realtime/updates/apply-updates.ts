@@ -1067,6 +1067,9 @@ const applyUpdate = (
     case "agentRuntime":
     case "agentSettings":
     case "agentSessionControl":
+    // Scheduled messages: the web client does not show them yet.
+    case "schedule":
+    case "scheduleDeleted":
       deferUpdate(db, update)
       return "deferred"
 

@@ -146,6 +146,8 @@ const inferredUpdateBucketKey = (
     case "userRemovedFromChat":
     case "dialogFolder":
     case "unreadActivity":
+    case "schedule":
+    case "scheduleDeleted":
       return { kind: "user" }
     case "messageActionInvoked":
       return chatKey(
