@@ -33,15 +33,10 @@ const createGrant = async (input: { userId: number; clientName: string; redirect
 }
 
 describe("OAuth client labels", () => {
-  test("name verified assistants by callback, and self-named clients as other:<name>", () => {
-    expect(oauthClientLabel({ redirectUris: ["https://chatgpt.com/connector_platform_oauth_redirect"], clientName: "ChatGPT" }))
-      .toEqual({ app: "chatgpt", name: "chatgpt", label: "chatgpt" })
-    expect(oauthClientLabel({ redirectUris: ["http://127.0.0.1:8089/callback"], clientName: "msgvault" }))
-      .toEqual({ app: "agent", name: "msgvault", label: "other:msgvault" })
-    // A web client calling itself ChatGPT never merges with the verified one.
-    expect(oauthClientLabel({ redirectUris: ["https://evil.example/cb"], clientName: "ChatGPT" }).label).toBe("other:chatgpt")
-    // A local agent known by name keeps its agent id, like "Sent via".
-    expect(oauthClientLabel({ redirectUris: ["http://localhost:3000/cb"], clientName: "Claude Code" }).label).toBe("claude-code")
+  test("name known agents by their registered name, and others as other:<name>", () => {
+    expect(oauthClientLabel({ clientName: "ChatGPT" })).toEqual({ app: "chatgpt", name: "chatgpt", label: "chatgpt" })
+    expect(oauthClientLabel({ clientName: "msgvault" })).toEqual({ app: "agent", name: "msgvault", label: "other:msgvault" })
+    expect(oauthClientLabel({ clientName: "Claude Code" }).label).toBe("claude-code")
   })
 
   test("normalize registration names into bounded labels", () => {

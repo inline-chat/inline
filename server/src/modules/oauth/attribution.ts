@@ -6,13 +6,11 @@ import { oauthClientViaApp } from "@in/server/modules/oauth/clientTrust"
  * Who an OAuth connection is, for telemetry: Sentry span attributes and
  * PlanetScale Insights query tags. Never an authorization input.
  *
- * - `app` is the verified identity `oauthClientViaApp` derives from redirect
- *   URIs (chatgpt, claude, a known local agent) or "agent".
- * - `name` is the self-reported registration name, normalized. Anyone can
- *   register any name, so it is only shown next to an unverified app.
- * - `label` is the one bounded value to group by: the verified app, or
- *   `other:<name>` so a client calling itself "ChatGPT" never merges with the
- *   real one.
+ * - `app` is the known agent `oauthClientViaApp` reads from the registered
+ *   name (chatgpt, claude, claude-code, ...) or "agent".
+ * - `name` is the registered name, normalized.
+ * - `label` is the one bounded value to group by: the known app, or
+ *   `other:<name>` for everything else.
  */
 export type OAuthClientLabel = { app: string; name: string; label: string }
 
@@ -33,7 +31,7 @@ export const normalizeOAuthClientName = (name: string | null | undefined): strin
   return normalized || "unnamed"
 }
 
-export const oauthClientLabel = (client: { redirectUris: string[]; clientName: string | null }): OAuthClientLabel => {
+export const oauthClientLabel = (client: { clientName: string | null }): OAuthClientLabel => {
   const app = oauthClientViaApp(client)
   const name = normalizeOAuthClientName(client.clientName)
   return { app, name, label: app === GENERIC_VIA_AGENT ? `other:${name}` : app }

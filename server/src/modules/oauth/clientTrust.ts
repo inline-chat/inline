@@ -16,9 +16,6 @@ const VERIFIED_REDIRECT_URIS = new Set([
   "https://chatgpt.com/connector/oauth/88ba_DMdKte-",
   "https://claude.ai/api/mcp/auth_callback",
   "https://claude.com/api/mcp/auth_callback",
-  // Grok's published client metadata (grok.com/oauth/mcp-client.json).
-  "https://grok.com/connectors-oauth-exchange-code/",
-  "https://console.x.ai/connectors-oauth-exchange-code/",
 ])
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"])
 
@@ -49,77 +46,18 @@ function isVerifiedRedirect(url: URL): boolean {
   return VERIFIED_REDIRECT_URIS.has(`https://${url.hostname.toLowerCase()}${url.pathname}`)
 }
 
-/** Hosted assistants by the host of their verified callback. */
-const VIA_APP_BY_VERIFIED_HOST: Readonly<Record<string, string>> = {
-  "chatgpt.com": "chatgpt",
-  "claude.ai": "claude",
-  "claude.com": "claude",
-  "grok.com": "grok",
-  "console.x.ai": "grok",
-}
-
-/** Local clients whose registered name is a hosted assistant's: Grok Build registers as "Grok". */
-const LOCAL_NAME_ALIASES: Readonly<Record<string, string>> = {
-  grok: "grok-build",
-}
-
-/** Named only by a verified callback, never by the name a client registers. */
-const HOSTED_VIA_APPS: ReadonlySet<string> = new Set(Object.values(VIA_APP_BY_VERIFIED_HOST))
-
 /**
- * Agents people run on their own server, with no shared host to verify. Their
- * registered name is all there is, so it names them from any callback.
+ * The agent an OAuth client sends as, for "Sent via <name>". It is a hint for
+ * readers, not a guarantee, so it comes straight from the name the client
+ * registered. MCP clients append the server's label in parentheses
+ * ("Claude Code (Inline)"), which is dropped. Unknown names are an unnamed agent.
  */
-const SELF_HOSTED_VIA_APPS: ReadonlySet<string> = new Set(["executor"])
-
-/**
- * The agent an OAuth client sends messages as, for "Sent via <name>". A hosted
- * assistant is named only when every callback it registered is that
- * assistant's verified one, since a client could use any of them. A local
- * client is named by the name it registered with, like the CLI naming the
- * agent running it; a self-hosted agent likewise from its own server. Anything
- * else is an unnamed agent.
- */
-export function oauthClientViaApp(client: { redirectUris: string[]; clientName: string | null }): string {
-  const apps = new Set<string>()
-  for (const redirectUri of client.redirectUris) {
-    const trust = oauthClientTrust(redirectUri)
-    if (trust.loopback) apps.add("local")
-    else if (trust.verified) apps.add(VIA_APP_BY_VERIFIED_HOST[trust.host] ?? GENERIC_VIA_AGENT)
-    else apps.add("remote")
-  }
-  if (apps.size !== 1) return GENERIC_VIA_AGENT
-  const [app] = apps
-  if (app === "local") return viaAppForName(client.clientName)
-  if (app === "remote") {
-    const named = viaAppForName(client.clientName)
-    return SELF_HOSTED_VIA_APPS.has(named) ? named : GENERIC_VIA_AGENT
-  }
-  return app ?? GENERIC_VIA_AGENT
-}
-
-/**
- * A known agent by its registered name. MCP clients add the server's label in
- * parentheses ("Claude Code (Inline)"), so that suffix is ignored. Hosted
- * assistants never match: a name alone can't claim ChatGPT or Claude.
- */
-function viaAppForName(name: string | null): string {
-  const normalized = name?.trim().toLowerCase()
-  if (!normalized) return GENERIC_VIA_AGENT
-  const base = normalized.replace(/\s*\([^()]*\)$/, "").trim()
-  for (const candidate of new Set([normalized, base])) {
-    if (!candidate) continue
-    const app = LOCAL_NAME_ALIASES[candidate] ?? knownAgentForName(candidate)
-    if (app !== GENERIC_VIA_AGENT && !HOSTED_VIA_APPS.has(app)) return app
-  }
-  return GENERIC_VIA_AGENT
-}
-
-function knownAgentForName(normalized: string): string {
-  const byId = knownViaApp(normalized.replaceAll(" ", "-"))
+export function oauthClientViaApp(client: { clientName: string | null }): string {
+  const name = client.clientName?.trim().toLowerCase().replace(/\s*\([^()]*\)$/, "")
+  if (!name) return GENERIC_VIA_AGENT
+  const byId = knownViaApp(name.replaceAll(" ", "-"))
   if (byId !== GENERIC_VIA_AGENT) return byId
-  const byName = Object.entries(VIA_AGENTS).find(([, displayName]) => displayName.toLowerCase() === normalized)
-  return byName?.[0] ?? GENERIC_VIA_AGENT
+  return Object.keys(VIA_AGENTS).find((id) => VIA_AGENTS[id]!.toLowerCase() === name) ?? GENERIC_VIA_AGENT
 }
 
 const SCOPE_DESCRIPTIONS: Record<string, string> = {
