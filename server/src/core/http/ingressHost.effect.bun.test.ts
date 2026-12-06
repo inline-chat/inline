@@ -59,6 +59,8 @@ test(`the ${mode} listener with ${proof}/${directIpSource ?? "strict"} identity 
       enabled: true, requireCanonicalPublicRing: false, rsaPrivateKeysJson,
       authKeyKekRing: ring, authCodePepperRing: ring, encryptReplayResults: false,
     },
+    // This host runs without a database; the handshake v2 key store needs one.
+    loadInlineProtocolHandshakeV2Keys: async () => undefined,
   })
   const base = `http://127.0.0.1:${handle.port}`
   const headers = {

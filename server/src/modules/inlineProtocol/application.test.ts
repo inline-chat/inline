@@ -52,6 +52,7 @@ describe("Inline Protocol application ordering", () => {
       onAuthorized: () => admitted,
       operations: {
         authUpgradeSession: async () => { throw new Error("unexpected auth") },
+        authMoveKey: async () => { throw new Error("unexpected auth") },
         authBegin: async () => { throw new Error("unexpected auth") },
         authComplete: async () => { throw new Error("unexpected auth") },
         authBeginBrowser: async () => { throw new Error("unexpected auth") },
@@ -124,6 +125,7 @@ describe("Inline Protocol application ordering", () => {
       authorizationKeys: { load: async () => stale ? undefined : active },
       operations: {
         authUpgradeSession: async () => { throw new Error("unexpected auth") },
+        authMoveKey: async () => { throw new Error("unexpected auth") },
         authBegin: async () => { throw new Error("unexpected auth") },
         authComplete: async () => { throw new Error("unexpected auth") },
         authBeginBrowser: async () => { throw new Error("unexpected auth") },
@@ -188,6 +190,7 @@ describe("Inline Protocol application ordering", () => {
       authorizationKeys: { load: async () => undefined },
       operations: {
         authUpgradeSession: async () => { throw new Error("unexpected auth") },
+        authMoveKey: async () => { throw new Error("unexpected auth") },
         authBegin: async () => { throw new Error("unexpected auth") },
         authComplete: async () => { throw new Error("unexpected auth") },
         authBeginBrowser: async () => { throw new Error("unexpected auth") },
@@ -263,6 +266,7 @@ describe("Inline Protocol application ordering", () => {
         authorizationKeys: { load: async () => active },
         operations: {
           authUpgradeSession: async () => { throw new Error("unexpected auth") },
+        authMoveKey: async () => { throw new Error("unexpected auth") },
           authBegin: async () => { throw new Error("unexpected auth") },
           authComplete: async () => { throw new Error("unexpected auth") },
           authBeginBrowser: async () => { throw new Error("unexpected auth") },
@@ -350,6 +354,7 @@ describe("Inline Protocol application ordering", () => {
         onAuthorized: () => { registrations++; return true },
         operations: {
           authUpgradeSession: async () => { throw new Error("unexpected auth") },
+        authMoveKey: async () => { throw new Error("unexpected auth") },
           authBegin: async () => { throw new Error("unexpected auth") },
           authComplete: async () => { throw new Error("unexpected auth") },
           authBeginBrowser: async () => { throw new Error("unexpected auth") },
@@ -439,6 +444,7 @@ describe("Inline Protocol application ordering", () => {
         onAuthorized: () => false,
         operations: {
           authUpgradeSession: async () => { throw new Error("unexpected auth") },
+        authMoveKey: async () => { throw new Error("unexpected auth") },
           authBegin: async () => { throw new Error("unexpected auth") },
           authComplete: async () => { throw new Error("unexpected auth") },
           authBeginBrowser: async () => { throw new Error("unexpected auth") },
@@ -476,6 +482,7 @@ describe("Inline Protocol application ordering", () => {
       authorizationKeys: { load: async () => undefined },
       operations: {
         authUpgradeSession: async () => { throw new Error("unexpected auth") },
+        authMoveKey: async () => { throw new Error("unexpected auth") },
         authBegin: async () => { throw new InlineProtocolApplicationOutputOverloaded() },
         authComplete: async () => ({ state: { oneofKind: undefined } }),
         authBeginBrowser: async () => ({ loginTransactionId: "", browserUrl: "", verificationCode: "", expiresAt: 0n }),
@@ -514,6 +521,7 @@ describe("Inline Protocol application ordering", () => {
       authorizationKeys: { load: async () => undefined },
       operations: {
         authUpgradeSession: async () => { throw new Error("unexpected auth") },
+        authMoveKey: async () => { throw new Error("unexpected auth") },
         authBegin: async () => {
           controller.abort(reason)
           throw reason
@@ -773,6 +781,7 @@ describe("Inline Protocol transfer-only sockets", () => {
         },
         operations: {
           authUpgradeSession: async () => { throw new Error("unexpected auth") },
+        authMoveKey: async () => { throw new Error("unexpected auth") },
           authBegin: async () => { throw new Error("unexpected auth") },
           authComplete: async () => { throw new Error("unexpected auth") },
           authBeginBrowser: async () => { throw new Error("unexpected auth") },

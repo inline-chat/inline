@@ -7,6 +7,8 @@ import type {
   AuthBrowserStatusResult,
   AuthCompleteRequest,
   AuthCompleteResult,
+  AuthMoveKeyRequest,
+  AuthMoveKeyResult,
   AuthUpgradeSessionRequest,
   AuthUpgradeSessionResult,
 } from "@inline-chat/protocol/core"
@@ -15,9 +17,13 @@ import type {
   InlineProtocolApplicationOperations,
 } from "./application"
 import { InlineProtocolAuthOperations } from "./auth"
+import { moveInlineProtocolKey, type InlineProtocolKeyMoveDependencies } from "./moveKey"
 
 export class InlineProtocolOperations implements InlineProtocolApplicationOperations {
-  constructor(private readonly auth: InlineProtocolAuthOperations) {}
+  constructor(
+    private readonly auth: InlineProtocolAuthOperations,
+    private readonly keyMove: InlineProtocolKeyMoveDependencies,
+  ) {}
 
   authBegin(input: AuthBeginRequest, context: InlineProtocolApplicationContext): Promise<AuthBeginResult> {
     return this.auth.begin(input, context)
@@ -37,5 +43,9 @@ export class InlineProtocolOperations implements InlineProtocolApplicationOperat
 
   authUpgradeSession(input: AuthUpgradeSessionRequest, context: InlineProtocolApplicationContext): Promise<AuthUpgradeSessionResult> {
     return this.auth.upgradeSession(input, context)
+  }
+
+  authMoveKey(input: AuthMoveKeyRequest, context: InlineProtocolApplicationContext): Promise<AuthMoveKeyResult> {
+    return moveInlineProtocolKey(input, context, this.keyMove)
   }
 }

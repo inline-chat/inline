@@ -12,6 +12,8 @@ import {
   type AuthBrowserStatusResult,
   type AuthCompleteRequest,
   type AuthCompleteResult,
+  type AuthMoveKeyRequest,
+  type AuthMoveKeyResult,
   type AuthUpgradeSessionRequest,
   type AuthUpgradeSessionResult,
   type InputPeer,
@@ -60,6 +62,7 @@ export interface InlineProtocolApplicationOperations {
   authBeginBrowser(input: AuthBeginBrowserRequest, context: InlineProtocolApplicationContext): Promise<AuthBeginBrowserResult>
   authBrowserStatus(input: AuthBrowserStatusRequest, context: InlineProtocolApplicationContext): Promise<AuthBrowserStatusResult>
   authUpgradeSession(input: AuthUpgradeSessionRequest, context: InlineProtocolApplicationContext): Promise<AuthUpgradeSessionResult>
+  authMoveKey(input: AuthMoveKeyRequest, context: InlineProtocolApplicationContext): Promise<AuthMoveKeyResult>
 }
 
 const unauthorizedResponse = (): Uint8Array => RealtimeV3Response.toBinary({
@@ -270,6 +273,18 @@ export const makeInlineProtocolApplicationDispatcher = (input: {
             kind: "result",
             payload: RealtimeV3Response.toBinary({
               body: { oneofKind: "authUpgradeSession", authUpgradeSession: result },
+            }),
+          }
+        }
+        // A key move is sent on the destination permanent key, unbound the first time and
+        // bound on a retry after a lost reply, so it is reachable in both states.
+        if (authorization.permanent && request.body.oneofKind === "authMoveKey") {
+          markExecutionStarted()
+          const result = await input.operations.authMoveKey(request.body.authMoveKey, context)
+          return {
+            kind: "result",
+            payload: RealtimeV3Response.toBinary({
+              body: { oneofKind: "authMoveKey", authMoveKey: result },
             }),
           }
         }

@@ -15,6 +15,7 @@ class CountingPermanentRepository {
     userId: 11,
     accountSessionId: 22,
     createdAt: new Date(0),
+    suite: 0,
   }
   lastReturnedKey: Uint8Array | undefined
   /** While set, lookups wait for `release()`, like a slow Postgres round trip. */

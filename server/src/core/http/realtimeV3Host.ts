@@ -7,6 +7,7 @@ import {
   encodeAbridgedPacket,
   encodeAbridgedQuickAck,
   type HandshakeRsaServerKey,
+  type HandshakeV2ServerEvent,
   type InlineProtocolServerApplicationTask,
   type ObfuscatedServerHeader,
   type ServerApplicationAuthorization,
@@ -33,6 +34,11 @@ import { makeReplayResultCipher } from "@in/server/modules/inlineProtocol/replay
 import { makeInlineProtocolRsaSigner } from "@in/server/modules/inlineProtocol/rsaSigner"
 import { InlineProtocolAuthOperations } from "@in/server/modules/inlineProtocol/auth"
 import { InlineProtocolOperations } from "@in/server/modules/inlineProtocol/operations"
+import {
+  loadInlineProtocolHandshakeV2Keys,
+  type InlineProtocolHandshakeV2Keys,
+} from "@in/server/modules/inlineProtocol/serverKeys"
+import { HandshakeV2Stats } from "@in/server/modules/inlineProtocol/handshakeV2Stats"
 import { makeInlineProtocolApplicationDispatcher } from "@in/server/modules/inlineProtocol/application"
 import {
   inlineProtocolReplayPolicy,
@@ -52,7 +58,7 @@ import {
 import { sessionAuthority } from "@in/server/modules/auth/sessionAuthority"
 import type { RealtimeRequestMetadata } from "@in/server/realtime/types"
 import type { TrustedClientIpHeader } from "./middleware"
-import { Log } from "@in/server/utils/log"
+import { Log, LogLevel } from "@in/server/utils/log"
 import { BoundedLogAggregator } from "@in/server/utils/logging/boundedLogAggregator"
 
 // Record and carrier AES through node:crypto, with IGE decryption in OpenSSL when it loads and
@@ -101,7 +107,10 @@ const MAX_CONCURRENT_APPLICATIONS = 512
 const MAX_CONCURRENT_APPLICATIONS_PER_AUTHORITY = 64
 const MAX_BUFFERED_APPLICATION_UPDATE_BYTES = 256 * 1024 * 1024
 const OVERLOAD_LOG_WINDOW_MS = 60_000
+const HANDSHAKE_V2_STATS_WINDOW_MS = 60_000
 export const realtimeV3Log = new Log("InlineProtocol.V3")
+// Rollout counts must survive the production default of WARN.
+const handshakeV2Log = new Log("InlineProtocol.V3.HandshakeV2", LogLevel.INFO)
 if (aesBackendStatus.kind === "native") {
   realtimeV3Log.info("Native AES-IGE decryption enabled", { library: aesBackendStatus.library })
 } else {
@@ -110,6 +119,8 @@ if (aesBackendStatus.kind === "native") {
 
 export type InlineProtocolRuntime = {
   rsaKeys: readonly HandshakeRsaServerKey[]
+  /** Static keys for handshake v2. Without them the server answers only the v1 handshake. */
+  handshakeV2?: InlineProtocolHandshakeV2Keys
   authorizationKeys: ServerAuthorizationKeyRepository & {
     invalidateAccountSession?: (userId: number, accountSessionId: number) => void
   }
@@ -223,8 +234,22 @@ export const inlineProtocolApplicationAuthorityKey = (authorization: ServerAppli
     ? `auth:${Buffer.from(authorization.authKeyId).toString("hex")}`
     : `account:${authorization.accountSessionId}`
 
+/**
+ * Reads the handshake v2 static keys this server holds, making and retiring keys as the bundled
+ * trust roots require. It needs the database, so it runs before the listener starts and a failure
+ * stops the start: a build that carries handshake v2 never serves without it.
+ */
+export const loadInlineProtocolRuntimeHandshakeV2Keys = (
+  configuration: InlineProtocolEnabledConfiguration,
+): Promise<InlineProtocolHandshakeV2Keys> => loadInlineProtocolHandshakeV2Keys({
+  keyEncryptionRing: configuration.authKeyKekRing,
+  trustRoots: productionTrustRoots,
+  requirePinnedKeys: configuration.requireCanonicalPublicRing,
+})
+
 export const makeInlineProtocolRuntime = (
   configuration: InlineProtocolEnabledConfiguration,
+  { handshakeV2 }: { handshakeV2?: InlineProtocolHandshakeV2Keys } = {},
 ): InlineProtocolRuntime => {
   const nowSeconds = () => Math.floor(Date.now() / 1_000)
   const signer = makeInlineProtocolRsaSigner(configuration.rsaPrivateKeysJson, {
@@ -232,9 +257,8 @@ export const makeInlineProtocolRuntime = (
       ? productionTrustRoots.rsaPublicKeyRing
       : undefined,
   })
-  const permanent = new PermanentAuthorizationKeyRepository(
-    makeAuthorizationKeyCipher(configuration.authKeyKekRing),
-  )
+  const keyCipher = makeAuthorizationKeyCipher(configuration.authKeyKekRing)
+  const permanent = new PermanentAuthorizationKeyRepository(keyCipher)
   const temporary = new TemporaryAuthorizationKeyStore(nowSeconds)
   const replay = makeInlineProtocolReplayRepository(new InlineProtocolReplayRepository({
     ...(configuration.replayResultKeyRing ? { cipher: makeReplayResultCipher(configuration.replayResultKeyRing) } : {}),
@@ -248,16 +272,27 @@ export const makeInlineProtocolRuntime = (
   })
   return {
     rsaKeys: signer.handshakeKeys,
+    ...(handshakeV2 ? { handshakeV2 } : {}),
     authorizationKeys,
     replay,
     operations: new InlineProtocolOperations(
       new InlineProtocolAuthOperations(configuration.authCodePepperRing),
+      {
+        cipher: keyCipher,
+        // No session was revoked, so no revocation event reaches other processes: they notice
+        // within the authority cache's bound.
+        onMoved: (source, destination) => {
+          authorizationKeys.retireMovedPermanent(source)
+          authorizationKeys.invalidatePermanent(destination)
+        },
+      },
     ),
     clock: inlineProtocolClock,
     close: () => {
       stopAuthorityInvalidation()
       replay.close()
       authorizationKeys.clearTemporary()
+      for (const key of handshakeV2?.staticKeys ?? []) key.key.erase()
     },
   }
 }
@@ -308,6 +343,22 @@ export const makeInlineProtocolRealtimeTransport = (
   const transferSockets = new Map<string, Set<ServerWebSocket<InlineProtocolWebSocketData>>>()
   const transferKey = (userId: number, accountSessionId: number) => `${userId}:${accountSessionId}`
   const overloadLogs = new BoundedLogAggregator(OVERLOAD_LOG_WINDOW_MS, 8)
+  const handshakeV2Stats = new HandshakeV2Stats(HANDSHAKE_V2_STATS_WINDOW_MS, (counts, windowMs) => {
+    handshakeV2Log.info("handshake_v2", { window_ms: windowMs, ...counts })
+  })
+  const recordHandshakeV2 = (event: HandshakeV2ServerEvent): void => {
+    try {
+      handshakeV2Stats.record(event)
+      if (event.kind === "client_finished" && event.outcome === "store_failed") {
+        // Key-store errors can carry SQL parameters; only the error's name is reported.
+        handshakeV2Log.warn("handshake_v2 key store failed", {
+          errorName: event.error instanceof Error ? event.error.name : "collision",
+        })
+      }
+    } catch {
+      // Telemetry never decides a handshake.
+    }
+  }
 
   const warnOverload = (
     key: string,
@@ -844,6 +895,11 @@ export const makeInlineProtocolRealtimeTransport = (
   const open = (socket: ServerWebSocket<InlineProtocolWebSocketData>): void => {
     const session = new InlineProtocolServerSession({
       rsaKeys: runtime.rsaKeys,
+      ...(runtime.handshakeV2 ? { handshakeV2: {
+        staticKeys: runtime.handshakeV2.staticKeys,
+        acceptedSuites: runtime.handshakeV2.acceptedSuites,
+        onEvent: recordHandshakeV2,
+      } } : {}),
       authorizationKeys: runtime.authorizationKeys,
       replay: runtime.replay,
       application: applicationDispatcherFactory({
@@ -1032,6 +1088,7 @@ export const makeInlineProtocolRealtimeTransport = (
           exponent: Buffer.from(key.exponent).toString("base64url"),
           fingerprint: key.fingerprint.toString(),
         })),
+        ...(runtime.handshakeV2 ? { handshakeV2ServerKeys: runtime.handshakeV2.published } : {}),
       }, {
         status: ready ? 200 : 503,
         headers: {
@@ -1091,6 +1148,7 @@ export const makeInlineProtocolRealtimeTransport = (
     },
     shutdown: async () => {
       accepting = false
+      try { handshakeV2Stats.flush() } catch { /* Best-effort. */ }
       stopTransferInvalidation()
       stopTransferAuthorityHolder()
       const active = [...sockets]

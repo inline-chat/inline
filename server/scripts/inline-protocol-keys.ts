@@ -299,7 +299,11 @@ const main = async (): Promise<void> => {
     const limit = args[0] === undefined ? 100 : Number(args[0])
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("Rewrap limit must be a positive integer")
     const result = await repository.rewrapBatch(limit)
-    console.log(JSON.stringify(result))
+    // Handshake v2 server-key seeds are wrapped under the same ring. Left behind, retiring an
+    // old key-encryption key would make them unreadable.
+    const { rewrapInlineProtocolServerKeys } = await import("../src/modules/inlineProtocol/serverKeys")
+    const serverKeys = await rewrapInlineProtocolServerKeys(configuration.authKeyKekRing)
+    console.log(JSON.stringify({ ...result, serverKeys }))
     return
   }
   if (command === "check-retirement" && args.length === 2 && (args[0] === "kek" || args[0] === "pepper")) {
@@ -314,7 +318,9 @@ const main = async (): Promise<void> => {
       const configuration = loadInlineProtocolConfiguration()
       if (!configuration.enabled) throw new Error("Inline Protocol credentials are not configured")
       const repository = new PermanentAuthorizationKeyRepository(makeAuthorizationKeyCipher(configuration.authKeyKekRing))
-      const blockingRows = await repository.countUsingKeyEncryptionKey(keyId)
+      const { countInlineProtocolServerKeysUsingKeyEncryptionKey } = await import("../src/modules/inlineProtocol/serverKeys")
+      const blockingRows = await repository.countUsingKeyEncryptionKey(keyId) +
+        await countInlineProtocolServerKeysUsingKeyEncryptionKey(keyId)
       console.log(JSON.stringify({ kind, keyId, blockingRows, safeToRetire: blockingRows === 0 }))
       return
     }
