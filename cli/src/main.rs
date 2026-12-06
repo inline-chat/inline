@@ -3388,8 +3388,8 @@ async fn run_until_terminated(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut termination =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    // A closed terminal or SSH session used to kill a foreground bridge with
-    // no trace; end it as a reported failure that says how to keep it running.
+    // A closed terminal or SSH session ends a foreground bridge as a reported
+    // failure that says how to keep it running.
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
     tokio::select! {
         result = run(cli, started_at) => result,

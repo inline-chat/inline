@@ -2891,12 +2891,9 @@ async fn sync_agent_session_snapshot(
             && item.confirmed_inline_echo().is_some()
             && known_inline_history.is_none()
         {
-            // A confirmed Inline echo is never safe to re-import from its
-            // provider-facing text. The local source row is authoritative and
-            // may contain a bridge envelope or private specialization. If the
-            // local bridge store was lost, the original Inline message remains
-            // visible and the server's correlation ledger still deduplicates
-            // future delivery; omit the echo rather than duplicate or expose it.
+            // Without its local source row, a confirmed Inline echo is never
+            // re-imported from provider-facing text, which may hold a bridge
+            // envelope or private specialization. The original message stays.
             continue;
         }
         let text = bounded_agent_message_text(
