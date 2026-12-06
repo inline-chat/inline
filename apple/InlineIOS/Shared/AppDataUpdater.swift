@@ -1,5 +1,4 @@
 import Auth
-import Combine
 import Foundation
 import GRDB
 import ImageIO
@@ -669,23 +668,7 @@ extension UIApplicationDelegate {
       }
     }
 
-    // While the app is open, chat list changes reach the widgets within a few seconds, so
-    // leaving the app never shows an older list than the one on screen.
-    NotificationCenter.default.addObserver(
-      forName: UIApplication.didBecomeActiveNotification,
-      object: nil,
-      queue: .main
-    ) { _ in
-      MainActor.assumeIsolated { WidgetForegroundRefresh.shared.start() }
-    }
-    NotificationCenter.default.addObserver(
-      forName: UIApplication.willResignActiveNotification,
-      object: nil,
-      queue: .main
-    ) { _ in
-      MainActor.assumeIsolated { WidgetForegroundRefresh.shared.stop() }
-    }
-
+    // Widgets aren't on screen while the app is, so they refresh as it leaves rather than after every change.
     NotificationCenter.default.addObserver(
       forName: UIApplication.didEnterBackgroundNotification,
       object: nil,
@@ -695,28 +678,6 @@ extension UIApplicationDelegate {
         SharedDataBackgroundRefresh(application: UIApplication.shared).start()
       }
     }
-  }
-}
-
-/// Refreshes the shared snapshot after chat list changes while the app is active.
-@MainActor
-private final class WidgetForegroundRefresh {
-  static let shared = WidgetForegroundRefresh()
-
-  private var cancellable: AnyCancellable?
-
-  func start() {
-    guard cancellable == nil, AppDatabase.shared.isPersistent else { return }
-    cancellable = AppDatabase.shared.homeChatListItemSnapshotsPublisher()
-      .dropFirst()
-      .debounce(for: .seconds(3), scheduler: DispatchQueue.main)
-      .sink { _ in
-        Task { await AppDataUpdater.shared.updateSharedData() }
-      }
-  }
-
-  func stop() {
-    cancellable = nil
   }
 }
 
