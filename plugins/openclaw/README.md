@@ -54,7 +54,7 @@ Install the plugin version for your OpenClaw release line. The stable release is
 
 | OpenClaw line | Inline plugin | Exact install |
 | --- | --- | --- |
-| `2026.11.1` and newer | `1.0.0-alpha.4` | `openclaw plugins install npm:@inline-openclaw/inline@1.0.0-alpha.4 --force --accept-capabilities` |
+| `2026.11.1` and newer | `1.0.0-alpha.6` | `openclaw plugins install npm:@inline-openclaw/inline@1.0.0-alpha.6 --force --accept-capabilities` |
 | `2026.8.2` through `2026.10.x` | `0.0.72` | `openclaw plugins install npm:@inline-openclaw/inline@0.0.72 --force --accept-capabilities` |
 | `2026.7.x` (`>=2026.7.1`) | `0.0.63` | `openclaw plugins install @inline-openclaw/inline@0.0.63 --force` |
 | `2026.6.x` (`>=2026.6.11`, including extended-stable `2026.6.34`) | `0.0.63` | `openclaw plugins install @inline-openclaw/inline@0.0.63 --force` |
@@ -67,12 +67,20 @@ on the 24.x line or Node 26.1+; Node 26 is recommended.
 
 | Plugin version | OpenClaw host | Inline realtime SDK | Status | Notes |
 | --- | --- | --- | --- | --- |
-| `1.0.0-alpha.6` | `>=2026.11.1` | `0.0.28` | Prerelease | Friendly updates post as quiet messages above the answer, and other agents' progress stays out of the agent's context. Agent settings answer in time on OpenClaw `2026.11.8`. |
-| `1.0.0-alpha.5` | `>=2026.11.1` | `0.0.28` | Prerelease | Friendly updates post as quiet messages above the answer, and other agents' progress stays out of the agent's context. Agent settings answer in time on OpenClaw `2026.11.8`. |
-| `1.0.0-alpha.4` | `>=2026.11.1` | `0.0.28` | Prerelease | Friendly updates post as quiet messages above the answer, and other agents' progress stays out of the agent's context. Agent settings answer in time on OpenClaw `2026.11.8`. |
+| `1.0.0-alpha.6` | `>=2026.11.1` | `0.0.29` | Prerelease | Menus and agent settings work when the host sets no default model (OpenClaw `2026.12.1`). Public chats stay closed to members without public-chat access, and tools read only what the requester can read. Name lookups skip ids past the server's integer limit. Protocol `0.0.19` and SDK `0.0.29` releases come first; `1.0.0-alpha.5` was tagged but never published. |
+| `1.0.0-alpha.4` | `>=2026.11.1` | `0.0.28` | Previous | Friendly updates post as quiet messages above the answer, and other agents' progress stays out of the agent's context. Agent settings answer in time on OpenClaw `2026.11.8`. |
 | `1.0.0-alpha.3` | `>=2026.11.1` | `0.0.26` | Previous | Chat-scoped user updates preserve ordering while independent chats continue receiving messages. |
 | `1.0.0-alpha.2` | `>=2026.11.1` | `0.0.24` | Previous | Detailed and Friendly output modes; an authorized `/stop` retires queued input. Protocol `0.0.16` and SDK `0.0.24` releases come first. |
 | `1.0.0-alpha.1` | `>=2026.11.1` | `0.0.22` | Previous | First major. Async host SDK and `MessagePresentation` only; see Upgrading to 1.0. Carries widget calls and submitted forms, so the protocol `0.0.14` and SDK `0.0.22` releases come first. |
+| `0.0.72` | `>=2026.8.2` | `0.0.19` | Stable | Last line for OpenClaw `2026.8.2`–`2026.10.x`; 1.0 requires `2026.11.1`. Loads on OpenClaw `2026.10.5` and newer, which removed `readJsonFileWithFallback`; `0.0.71` and older fail to register the channel there. Matches `toolsBySender` on numeric sender ids only. |
+
+### Release 1.0.0-alpha.6
+
+- Menus, `/think` and agent settings work when the host configures no default model, which OpenClaw `2026.12.1` no longer supplies.
+- Public chats stay closed to members without public-chat access. Tools read and forward only what the requester can read, act only through the turn's account, and approvals show the whole command.
+- Name lookups use one `GET_USERS` call before history loads, and skip ids or `@digits` past the server's safe-integer limit instead of failing the page.
+- Agent settings open the dashboard with a one-time Control UI login, and bot commands publish argument hints from their typed arguments.
+- Needs protocol `0.0.19` and realtime SDK `0.0.29`. `1.0.0-alpha.5` was tagged but never published: it imported an SDK change that wasn't released yet.
 
 ### Release 1.0.0-alpha.2
 
@@ -122,7 +130,7 @@ bun run --cwd plugins/openclaw check:host /path/to/node_modules/openclaw
 To install this release from npm:
 
 ```sh
-openclaw plugins install npm:@inline-openclaw/inline@1.0.0-alpha.4 --force --accept-capabilities
+openclaw plugins install npm:@inline-openclaw/inline@1.0.0-alpha.6 --force --accept-capabilities
 ```
 
 If the plugin is already installed, update in place:
