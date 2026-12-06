@@ -416,7 +416,7 @@ message AuthMoveKeyResult {
 
 Additive: two messages and two oneof arms, no new enum. Old clients never send it.
 
-### 12.2 Database (`server/drizzle/0187_handshake-v2-keys.sql`)
+### 12.2 Database (`server/drizzle/0188_handshake-v2-keys.sql`)
 
 ```sql
 create table inline_protocol_server_keys (
