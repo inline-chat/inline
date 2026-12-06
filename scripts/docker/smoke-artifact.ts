@@ -72,6 +72,7 @@ if (target === "server") {
     !Buffer.from(opened).equals(Buffer.from(sealed.sharedSecret))
   ) throw new Error("Native MLKEM1024-P384 round trip failed")
   kemKey.erase()
+  console.info("Native MLKEM1024-P384 round trip passed on backend:", kem.getKemBackend().name)
   // V3 record decryption loads OpenSSL's AES-IGE (server/src/modules/inlineProtocol/nativeAes.ts).
   // Without it the server still runs, at ~10x the event-loop cost per file part, so fail the image.
   const { dlopen, FFIType } = await import("bun:ffi")
