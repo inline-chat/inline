@@ -84,9 +84,8 @@ for (const size of [1, 10, 100, 1000]) {
       expect(individualCaptures).toBeLessThanOrEqual(size - Math.min(8, size) + Math.min(2, size))
       expect(shared.sql.commands).toBe(4 + (dirty ? 7 : 5) * size)
       expect(batched.sql.commands).toBe(4 + (dirty ? 5 : 3) * size + Math.ceil(size / 512))
-      // Regression gate: idle cost scales with bounded batches, not accounts.
-      // Changed accounts retain the authoritative path; prefilter overhead is
-      // at most one extra statement per batch compared with the old strategy.
+      // Idle cost scales with bounded batches, not accounts. Changed accounts
+      // retain the authoritative path.
       expect(prefiltered.sql.commands).toBe(4 + (dirty ? 5 : 0) * size + 2 * Math.ceil(size / 512))
       expect(prefiltered.settledMs).toBeLessThan(10_000)
       console.info(JSON.stringify({

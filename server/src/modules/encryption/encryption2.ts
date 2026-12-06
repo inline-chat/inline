@@ -2,17 +2,8 @@ import { Log } from "@in/server/utils/log"
 import { createCipheriv, createDecipheriv, randomBytes } from "crypto"
 import { MAX_ENCRYPTED_DATA_LENGTH } from "./limits"
 
-// -----------------------------------------------------------------------------
-// Encryption-2: single-column binary encryption utilities
-// -----------------------------------------------------------------------------
-// This module provides helper functions for encrypting and decrypting arbitrary
-// binary payloads.  Unlike the first version (encryption.ts) which returns the
-// IV, authTag, and ciphertext as separate properties, this implementation
-// concatenates them into a single Buffer so the value can be stored in a single
-// database column (e.g. Postgres `bytea`).
-//
-//  Buffer layout: [ IV (12 bytes) | AuthTag (16 bytes) | Ciphertext (n bytes) ]
-// -----------------------------------------------------------------------------
+// Binary encryption into one Buffer, for a single `bytea` column.
+// Layout: [ IV (12 bytes) | AuthTag (16 bytes) | Ciphertext (n bytes) ]
 
 const log = new Log("encryption2")
 

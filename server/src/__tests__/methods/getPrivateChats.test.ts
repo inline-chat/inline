@@ -23,12 +23,6 @@ describe("getPrivateChats", () => {
     // Call getPrivateChats
     const result = await handler({}, makeTestContext(user.id))
 
-    // Verify empty results
-    // expect(result.chats).toEqual([])
-    // expect(result.dialogs).toEqual([])
-    // expect(result.messages).toEqual([])
-    // expect(result.peerUsers).toEqual([])
-
     // with saved message
     expect(result.chats.length).toEqual(1)
     // @ts-ignore
@@ -179,9 +173,7 @@ describe("getPrivateChats", () => {
 
     // Chat should still be returned
     expect(result.chats.some((c) => c.id === chat.id)).toBe(true)
-    // Dialog should still exist
-    //expect(result.dialogs.length).toBe(1)
-    // with saved message
+    // Dialog should still exist, plus the saved-messages dialog
     expect(result.dialogs.length).toBe(2)
     // Peer user should still be in the result even though they are marked as deleted
     expect(result.peerUsers.some((u) => u.id === userB.id)).toBe(true)

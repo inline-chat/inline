@@ -189,7 +189,6 @@ class ConnectionManager {
 
   addConnection(ws: WS, version: ConnVersion): string {
     log.debug("Adding new connection")
-    //const id = nanoid()
     const id = this.getConnectionIdFromWs(ws)
     const connection: Connection = { connectionId: id, ws, version }
     this.connections.set(id, connection)

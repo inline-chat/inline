@@ -209,8 +209,8 @@ describe("update discovery commit barrier", () => {
       await tx.select().from(chats).where(eq(chats.id, chat.id)).for("update")
       rowLocked.resolve()
       await secondFence.promise
-      // An exclusive queued waiter used to prevent this shared acquisition,
-      // while the already-fenced writer below was waiting for our row.
+      // An exclusive queued waiter must not block this shared acquisition
+      // while the already-fenced writer below waits for our row.
       await tx.execute(sql`select set_config('lock_timeout', '500ms', true)`)
       await acquireUpdateDiscoveryWriterFence(tx)
     })

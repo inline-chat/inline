@@ -696,10 +696,9 @@ export class NativeUploadOperations {
       // Unknown, foreign, expired, or no longer uploading; the cache may be stale.
       this.#geometry.drop(input.uploadId)
       if (accepted.durableObjectKey !== objectKey) return badRequest()
-      // A stale cache let a late resend of an accepted part rewrite its content-addressed staging
-      // object. Answer as the cache-miss path does. Staging cleanup runs when an upload completes,
-      // fails or is canceled and may already be done, so remove the rewrite then; while processing
-      // the worker may still read it, and an expired upload's reaper has yet to remove it.
+      // A late resend through a stale cache rewrote its staging object; answer as the cache-miss
+      // path does. Staging cleanup may already be done, so remove the rewrite unless the worker may
+      // still read it (processing) or the reaper will (uploading).
       const upload = await this.repository.getPartGeometry(input.uploadId, owner)
       if (upload?.status !== "processing" && upload?.status !== "uploading") {
         await this.partStore.remove(objectKey).catch((error) => {

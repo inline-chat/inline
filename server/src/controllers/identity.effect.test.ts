@@ -399,8 +399,6 @@ describe("Effect identity routes", () => {
   })
 
   it("keeps the legacy sendEmailCode body parsing before stateful email work", async () => {
-    // Expected values were captured from the retired Elysia route
-    // (`makeUnauthApiRoute` + `handleError`) before it was deleted.
     const invalidArgs = {
       status: 400,
       body: '{"ok":false,"error":"INVALID_ARGS","errorCode":400,"description":"Validation error"}',

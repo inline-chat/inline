@@ -954,24 +954,6 @@ async function insertMessage(
   return transaction ? insert(transaction) : db.transaction(insert)
 }
 
-// /** Deletes a message from a chat */
-// async function deleteMessage(messageId: number, chatId: number) {
-//   log.trace("deleteMessage", { messageId, chatId })
-
-//   let deleted = await db
-//     .delete(messages)
-//     .where(and(eq(messages.chatId, chatId), eq(messages.messageId, messageId)))
-//     .returning()
-
-//   if (deleted.length === 0) {
-//     log.trace("message not found", { messageId, chatId })
-//     throw ModelError.MessageInvalid
-//   }
-
-//   await ChatModel.refreshLastMessageId(chatId)
-//   log.trace("refreshed last message id after deletion")
-// }
-
 /**
  * Deletes multiple messages from a chat
  **/

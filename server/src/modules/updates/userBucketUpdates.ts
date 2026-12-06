@@ -106,9 +106,8 @@ const allocateNextSeq = async (tx: Transaction, userId: number): Promise<UpdateS
   const databaseDate = await acquireUpdateDiscoveryWriterFence(tx)
   // Use the query builder so Postgres doesn't see a qualified SET target like `"users"."update_seq"`,
   // which is invalid syntax in UPDATE SET lists.
-  // BAND-AID: We defensively reconcile against the latest persisted user-bucket seq in `updates`.
-  // `users.update_seq` should be the source of truth, but if it drifts behind in production data,
-  // trusting it alone can re-emit an already used seq and hit `updates_unique`.
+  // Reconcile against the latest persisted user-bucket seq: if `users.update_seq` drifts behind,
+  // trusting it alone can re-emit a used seq and hit `updates_unique`.
   const nextSeqExpr = sql<number>`
     GREATEST(
       COALESCE(${users.updateSeq}, 0),
@@ -125,8 +124,7 @@ const allocateNextSeq = async (tx: Transaction, userId: number): Promise<UpdateS
       )
     ) + 1
   `
-  // The application clock used to be sampled before this UPDATE acquired the
-  // user-row lock. The fenced database sample establishes commit discovery;
+  // The fenced database sample establishes commit discovery;
   // GREATEST with the persisted row keeps dates monotonic across allocators.
   const nextDateExpr = sql<Date>`
     GREATEST(

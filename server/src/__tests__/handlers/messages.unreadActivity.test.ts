@@ -66,7 +66,7 @@ describe("messages.unreadActivity handlers", () => {
     const { alice, chat } = await dmFixture()
     const context = contextFor(alice.id)
     const peerId = chatPeer(chat.id)
-    // Message ids are Postgres integers: past int32 used to reach the query and fail as an internal error.
+    // Message ids are Postgres integers: anything past int32 is a bad request.
     const maxId = 2_147_483_647n
     for (const bad of [-1n, maxId + 1n, BigInt(Number.MAX_SAFE_INTEGER) + 1n]) {
       await rejectsWith(readActivity(readInput({ peerId, messageIds: [1n, bad] }), context), RpcError_Code.BAD_REQUEST)

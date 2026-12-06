@@ -361,12 +361,6 @@ async function refreshLastMessageIdTransaction(chatId: number, transaction: (tx:
   })
 }
 
-// type DrizzleTx = PgTransaction<
-//   PostgresJsQueryResultHKT,
-//   typeof import("../schema/index"),
-//   ExtractTablesWithRelations<typeof import("../schema/index")>
-// >
-
 type GetUserChatsInput = {
   userId: number
   where?: {

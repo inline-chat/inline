@@ -319,7 +319,7 @@ describe("SessionsModel push sessions", () => {
     await legacyToken(sharedNew!.session.id, "shared-token")
     await legacyToken(legacyClaimer!.session.id, "claimed-token")
     await legacyToken(unique!.session.id, "unique-token")
-    // A registration through the new server after deploy owns its token over any legacy row.
+    // A fresh registration owns its token over any legacy row.
     await SessionsModel.updatePushNotificationDetails(registered!.session.id, { applePushToken: "claimed-token" })
 
     expect(await SessionsModel.backfillPushTokenFingerprints()).toEqual({ filled: 2, released: 2 })

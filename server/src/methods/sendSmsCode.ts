@@ -35,11 +35,6 @@ export const handler = async (
   try {
     const clientType = normalizeAuthClientType(input.clientType, "sendSmsCode")
 
-    // verify formatting
-    // if (isValidPhoneNumber(input.phoneNumber) === false) {
-    //   throw new InlineError(InlineError.ApiError.PHONE_INVALID)
-    // }
-
     // parse phone number
     const phoneNumber = parsePhoneNumber(input.phoneNumber)
     if (!phoneNumber?.isValid()) {

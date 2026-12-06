@@ -120,9 +120,7 @@ async function getChatAndDialogForDM(
   })
 
   // Only the caller's dialog. The peer's dialog is created by the first send
-  // (setDialogOpenForUsers), which also tells the peer about the new chat; a
-  // pre-created open dialog made that send look like a no-op, so the peer got
-  // the message but never the chat.
+  // (setDialogOpenForUsers), which also tells the peer about the new chat.
   return ChatModel.createUserChatAndDialog({
     peerUserId,
     currentUserId,
