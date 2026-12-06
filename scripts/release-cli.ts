@@ -491,13 +491,22 @@ export async function buildArgsForTarget(
   return ["zigbuild", "--release", "--locked", "--target", gnuLinux ? `${target}.2.28` : target];
 }
 
+// Alphas carry the personal Muse bridge (`inline setup muse`); stable builds
+// leave it out.
+export function releaseFeatureArgs(version: string): string[] {
+  return isPrereleaseVersion(version) ? ["--features", "muse"] : [];
+}
+
 async function runBuild(context: ReleaseContext) {
   await ensureRustTargetsInstalled(context.targets);
   const canZigbuild = await hasCargoZigbuild();
   const hostTarget = await rustHostTarget();
 
   for (const target of context.targets) {
-    const args = await buildArgsForTarget(target, canZigbuild, hostTarget);
+    const args = [
+      ...await buildArgsForTarget(target, canZigbuild, hostTarget),
+      ...releaseFeatureArgs(context.version),
+    ];
     await runCommand("cargo", args, { cwd: cliDir });
   }
   console.log("Build complete.");

@@ -90,6 +90,11 @@ jobs:
         working-directory: cli
         run: cargo build --locked --target "${{ matrix.target }}"
 
+      # Alpha releases add the Muse bridge (scripts/release-cli.ts).
+      - name: Check Linux musl with alpha features
+        working-directory: cli
+        run: cargo check --locked --target "${{ matrix.target }}" --features muse
+
       - name: Smoke static Linux CLI
         run: |
           target/${{ matrix.target }}/debug/inline --version
