@@ -181,13 +181,19 @@ public final class WidgetCoordinator: NSObject {
         let pixels = image.representations.map { $0.pixelsWide * $0.pixelsHigh }.max() ?? 0
         self.snapshots.setObject(image, forKey: self.snapshotKey(key, width: host.contentWidth) as NSString, cost: pixels * 4)
       }
-      if let host = entry.host, host.content?.key == key {
+      // The same widget can be mounted again while the snapshot is taken (a row scrolled back
+      // within the settle delay). The host's web view and the document registration then belong
+      // to that mount: only this mount's own web view goes away.
+      let remounted = self.live[key] != nil
+      if !remounted, let host = entry.host, host.content?.key == key {
         host.detach(showing: image)
       } else {
         entry.webView.removeFromSuperview()
       }
       self.recycle(entry.webView)
-      self.schemeHandler.unregister(key: key, mode: self.configuration.originMode)
+      if !remounted {
+        self.schemeHandler.unregister(key: key, mode: self.configuration.originMode)
+      }
       self.delegate?.widgetCoordinator(self, didEmit: .unmounted(key: key, snapshotted: image != nil))
       completion?()
     }
@@ -251,6 +257,13 @@ public final class WidgetCoordinator: NSObject {
     config.websiteDataStore = .nonPersistent()
     config.setURLSchemeHandler(schemeHandler, forURLScheme: WidgetURL.scheme)
     config.userContentController.add(WeakScriptHandler(self), contentWorld: .page, name: WidgetRuntime.messageHandlerName)
+    // The content policy does not govern WebRTC: a peer connection's STUN request to a server the
+    // widget names would reveal the viewer's address and carry data out with no gesture. The
+    // constructors are removed before any page script runs, in every frame (a blank child frame
+    // would otherwise hand them back).
+    config.userContentController.addUserScript(WKUserScript(
+      source: WidgetRuntime.withoutPeerConnectionsScript, injectionTime: .atDocumentStart, forMainFrameOnly: false
+    ))
     config.preferences.javaScriptCanOpenWindowsAutomatically = false
     config.preferences.isElementFullscreenEnabled = false
     config.mediaTypesRequiringUserActionForPlayback = .all
@@ -354,7 +367,7 @@ public final class WidgetCoordinator: NSObject {
       guard let data = try? JSONSerialization.data(withJSONObject: ["name": name, "payload": payload]), data.count <= 4 * 1024 else { return nil }
       return .action(name: name, payloadJSON: String(decoding: data, as: UTF8.self))
     case "ui/open-link":
-      guard let string = params["url"] as? String, let url = URL(string: string), url.scheme == "https" || url.scheme == "http" else { return nil }
+      guard let string = params["url"] as? String, let url = URL(string: string), url.scheme == "https" else { return nil }
       return .openLink(url)
     case "inline/open-image":
       guard let src = params["src"] as? String, src.count <= 2_000_000 else { return nil }

@@ -39,6 +39,16 @@ public enum WidgetRuntime {
   img{max-width:100%}
   """
 
+  /// Removes the WebRTC entry points from a frame. Runs at document start as a user script.
+  public static let withoutPeerConnectionsScript = #"""
+  (function(){
+    var names = ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "RTCSessionDescription", "RTCIceCandidate", "RTCRtpSender", "RTCRtpReceiver"];
+    for (var i = 0; i < names.length; i++) {
+      try { Object.defineProperty(window, names[i], { value: undefined, writable: false, configurable: false }); } catch (e) {}
+    }
+  })();
+  """#
+
   /// Bridge, autosize, link and image interception, error capture.
   /// Native side validates origin and user gesture; this shim is convenience.
   public static let script = #"""
@@ -100,7 +110,7 @@ public enum WidgetRuntime {
         var t = path[i];
         if (t && t.tagName === "A" && t.getAttribute("href")) {
           var u; try { u = new URL(t.getAttribute("href"), document.baseURI); } catch (x) { return; }
-          if (u.protocol === "https:" || u.protocol === "http:") { e.preventDefault(); api.openLink(u.href).catch(function(){}); }
+          if (u.protocol === "https:") { e.preventDefault(); api.openLink(u.href).catch(function(){}); }
           else if (u.href.split("#")[0] !== location.href.split("#")[0]) e.preventDefault();
           return;
         }
