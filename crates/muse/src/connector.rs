@@ -224,6 +224,7 @@ impl MuseConnector {
                     owner_reaction: reaction_of(event),
                     task_id: None,
                     confirmation: None,
+                    options: Vec::new(),
                     revision: String::new(),
                 };
                 self.emit(state, message, event, events).await;
@@ -440,6 +441,7 @@ fn agent_message(
         owner_reaction: reaction,
         task_id: None,
         confirmation: None,
+        options: Vec::new(),
         revision: String::new(),
     }
 }

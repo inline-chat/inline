@@ -34,6 +34,11 @@ const MAX_FILE_ATTEMPTS: u32 = 6;
 const OWNER_TYPING_INTERVAL: Duration = Duration::from_secs(4);
 const MAX_SEND_ATTEMPTS: u32 = 8;
 const CONFIRMATION_CALLBACK_VERSION: u32 = 1;
+const OPTION_CALLBACK_VERSION: u32 = 1;
+/// Inline allows 8 button rows; each option takes one.
+const MAX_REPLY_OPTIONS: usize = 8;
+/// Inline's button label limit, in UTF-16 units.
+const MAX_BUTTON_LABEL: usize = 64;
 const MAX_APPLY_ATTEMPTS: u32 = 5;
 /// The guest whose request went to the agent last.
 const GUEST_ROUTE_KEY: &str = "guest.route";
@@ -104,6 +109,23 @@ struct ConfirmationCallback {
     v: u32,
     k: String,
     a: String,
+}
+
+/// Payload of a reply option button: its position on the message.
+#[derive(Serialize, Deserialize)]
+struct OptionCallback {
+    v: u32,
+    o: usize,
+}
+
+/// Reply options shown on an agent message, keyed by its Inline id.
+#[derive(Serialize, Deserialize)]
+struct ReplyOptions {
+    options: Vec<String>,
+    /// The message text as last posted, to clear the buttons with.
+    text: String,
+    /// One was picked, or the message went away; the buttons are gone.
+    closed: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -505,30 +527,46 @@ impl Relay {
                 let rendered = text_hash(&text);
                 if link.rendered.as_deref() != Some(&rendered) {
                     let as_owner = message.speaker == Speaker::Owner;
+                    let options = if message.speaker == Speaker::Agent && !message.deleted {
+                        &message.options[..message.options.len().min(MAX_REPLY_OPTIONS)]
+                    } else {
+                        &[]
+                    };
                     match link.inline_id {
                         Some(inline_id) if as_owner => {
                             self.inline.edit_as_owner(inline_id, &text).await?
                         }
-                        Some(inline_id) => self.inline.edit(inline_id, &text, None).await?,
+                        Some(inline_id) => {
+                            self.edit_with_options(inline_id, &text, options).await?
+                        }
                         None => {
-                            link.inline_id = Some(
-                                self.inline
-                                    .post(&InlinePost {
-                                        text,
-                                        reply_to: if message.deleted {
-                                            existing.or(reply_to)
-                                        } else {
-                                            reply_to
-                                        },
-                                        key: format!("remote:{}:text", message.id),
-                                        file: None,
-                                        buttons: Vec::new(),
-                                        silent: message.speaker != Speaker::Agent
-                                            || message.deleted,
-                                        as_owner,
-                                    })
-                                    .await?,
-                            );
+                            let posted = self
+                                .inline
+                                .post(&InlinePost {
+                                    text: text.clone(),
+                                    reply_to: if message.deleted {
+                                        existing.or(reply_to)
+                                    } else {
+                                        reply_to
+                                    },
+                                    key: format!("remote:{}:text", message.id),
+                                    file: None,
+                                    buttons: option_buttons(options),
+                                    silent: message.speaker != Speaker::Agent || message.deleted,
+                                    as_owner,
+                                })
+                                .await?;
+                            if !options.is_empty() {
+                                self.save_reply_options(
+                                    posted,
+                                    &ReplyOptions {
+                                        options: options.to_vec(),
+                                        text: text.clone(),
+                                        closed: false,
+                                    },
+                                )?;
+                            }
+                            link.inline_id = Some(posted);
                             if as_owner && let Some(inline_id) = link.inline_id {
                                 // The bot sees this as a new owner message;
                                 // it came from the remote, so never send it back.
@@ -1460,6 +1498,14 @@ impl Relay {
             self.inline_soft(self.inline.answer_action(interaction_id, Some(toast)).await);
             Ok::<(), RelayError>(())
         };
+        if let Ok(callback) = serde_json::from_slice::<OptionCallback>(data) {
+            if callback.v != OPTION_CALLBACK_VERSION {
+                return answer("This button is no longer active.").await;
+            }
+            return self
+                .reply_option(interaction_id, message_id, actor_id, callback.o)
+                .await;
+        }
         let Ok(callback) = serde_json::from_slice::<ConfirmationCallback>(data) else {
             return answer("This button is no longer active.").await;
         };
@@ -1534,6 +1580,108 @@ impl Relay {
             ConfirmationState::Done,
         )?;
         Ok(())
+    }
+
+    /// Sends a picked reply option as the owner's own message, the way the
+    /// remote app does, then takes the buttons off. A redelivered click finds
+    /// the post by its key and the send already reserved, so nothing doubles.
+    async fn reply_option(
+        &self,
+        interaction_id: i64,
+        message_id: i64,
+        actor_id: i64,
+        index: usize,
+    ) -> RelayResult<()> {
+        let answer = |toast: &'static str| async move {
+            self.inline_soft(self.inline.answer_action(interaction_id, Some(toast)).await);
+            Ok::<(), RelayError>(())
+        };
+        if actor_id != self.config.owner_user_id {
+            return answer("Only the bot owner can answer this.").await;
+        }
+        let Some(mut record) = self.reply_options(message_id)? else {
+            return answer("This button is no longer active.").await;
+        };
+        if record.closed {
+            return answer("Already answered.").await;
+        }
+        let Some(option) = record.options.get(index).cloned() else {
+            return answer("This button is no longer active.").await;
+        };
+        self.inline_soft(self.inline.answer_action(interaction_id, None).await);
+        let posted = self
+            .inline
+            .post(&InlinePost {
+                text: option.clone(),
+                reply_to: None,
+                key: format!("reply_option:{message_id}"),
+                file: None,
+                buttons: Vec::new(),
+                silent: true,
+                as_owner: true,
+            })
+            .await?;
+        self.owner_message(posted, option, None, None).await?;
+        self.inline
+            .edit(message_id, &record.text, Some(&[]))
+            .await?;
+        record.closed = true;
+        self.save_reply_options(message_id, &record)
+    }
+
+    fn reply_options(&self, inline_id: i64) -> RelayResult<Option<ReplyOptions>> {
+        Ok(self
+            .store
+            .kv_get(&format!("reply_options:{inline_id}"))?
+            .and_then(|raw| serde_json::from_str(&raw).ok()))
+    }
+
+    fn save_reply_options(&self, inline_id: i64, record: &ReplyOptions) -> RelayResult<()> {
+        self.store.kv_set(
+            &format!("reply_options:{inline_id}"),
+            &serde_json::to_string(record).expect("reply options serialize"),
+        )?;
+        Ok(())
+    }
+
+    /// Edits an agent message's text. Open reply options stay; options that
+    /// appear in a later revision are added; a deleted message loses them.
+    async fn edit_with_options(
+        &self,
+        inline_id: i64,
+        text: &str,
+        options: &[String],
+    ) -> RelayResult<()> {
+        let record = self.reply_options(inline_id)?;
+        let buttons = match &record {
+            None if !options.is_empty() => Some(option_buttons(options)),
+            Some(record) if !record.closed && record.options != options => {
+                Some(option_buttons(options))
+            }
+            _ => None,
+        };
+        self.inline
+            .edit(inline_id, text, buttons.as_deref())
+            .await?;
+        match record {
+            Some(mut record) => {
+                record.text = text.to_owned();
+                if !record.closed {
+                    record.options = options.to_vec();
+                    record.closed = options.is_empty();
+                }
+                self.save_reply_options(inline_id, &record)
+            }
+            None if !options.is_empty() => self.save_reply_options(
+                inline_id,
+                &ReplyOptions {
+                    options: options.to_vec(),
+                    text: text.to_owned(),
+                    closed: false,
+                },
+            ),
+            None => Ok(()),
+        }
     }
 
     // ---------------------------------------------------------------- guests
@@ -1639,6 +1787,12 @@ impl Relay {
             render::deleted(&self.config.network_name)
         } else {
             let mut text = render::agent_text(&message.text);
+            if !message.options.is_empty() {
+                text.push('\n');
+                for option in &message.options {
+                    text.push_str(&format!("\n• {option}"));
+                }
+            }
             if !message.files.is_empty() {
                 text.push_str(&format!(
                     "\n\n_Files from {} aren't shared here._",
@@ -1766,6 +1920,45 @@ impl Relay {
             }
         }))
     }
+}
+
+/// One row per option, as the remote app lists them.
+fn option_buttons(options: &[String]) -> Vec<Vec<Button>> {
+    options
+        .iter()
+        .take(MAX_REPLY_OPTIONS)
+        .enumerate()
+        .map(|(index, option)| {
+            vec![Button {
+                id: format!("relay_option_{index}"),
+                label: button_label(option),
+                data: serde_json::to_vec(&OptionCallback {
+                    v: OPTION_CALLBACK_VERSION,
+                    o: index,
+                })
+                .expect("callback serializes"),
+            }]
+        })
+        .collect()
+}
+
+/// Fits a label to Inline's limit; the full text is still what gets sent.
+fn button_label(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.encode_utf16().count() <= MAX_BUTTON_LABEL {
+        return text;
+    }
+    let mut label = String::new();
+    let mut units = 0;
+    for character in text.chars() {
+        units += character.len_utf16();
+        if units > MAX_BUTTON_LABEL - 1 {
+            break;
+        }
+        label.push(character);
+    }
+    label.push('…');
+    label
 }
 
 fn confirmation_buttons(key: &str) -> Vec<Vec<Button>> {

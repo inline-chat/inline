@@ -85,6 +85,9 @@ pub struct RemoteMessage {
     pub task_id: Option<String>,
     /// Confirmation request carried by this message.
     pub confirmation: Option<Confirmation>,
+    /// Answers the agent offers as buttons. Picking one sends its text as
+    /// the owner's message.
+    pub options: Vec<String>,
     /// Changes whenever rendered content changes.
     pub revision: String,
 }
