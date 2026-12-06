@@ -1627,6 +1627,13 @@ public extension AppDatabase {
       }
     }
 
+    migrator.registerMigration("chat auto delete period") { db in
+      // Seconds; nil when off. Existing rows fill in from the next chat fetch or chat info update.
+      try db.alter(table: "chat") { table in
+        table.add(column: "autoDeletePeriod", .integer)
+      }
+    }
+
     return migrator
   }
 }

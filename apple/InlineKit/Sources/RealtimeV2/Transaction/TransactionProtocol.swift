@@ -177,7 +177,7 @@ public extension Transaction {
 
   var invalidatesHistory: Bool {
     switch method {
-      case .deleteMessages, .editMessage, .clearChatHistory, .deleteMessageAttachment: true
+      case .deleteMessages, .editMessage, .clearChatHistory, .setChatAutoDelete, .deleteMessageAttachment: true
       default: false
     }
   }
