@@ -25,10 +25,9 @@ use futures_util::future::BoxFuture;
 use inline_sdk::{
     ApiClient, ApiError, AuthMetadata, ClientIdentity, InlineProtocolAuthorization,
     InlineProtocolPublicKey, InlineProtocolV3Connection, InlineProtocolV3Error,
-    InlineProtocolV3Options, NativeUploadError, NativeUploadInput,
-    RealtimeError, RealtimeEvent, RealtimeEventReceiver, RealtimeSession, RpcRequest,
-    UploadFileBytesInput, UploadFileResult, UploadFileType, UploadThumbnailBytesInput,
-    UploadVideoMetadata, proto, upload_file_session,
+    InlineProtocolV3Options, NativeUploadError, NativeUploadInput, RealtimeError, RealtimeEvent,
+    RealtimeEventReceiver, RealtimeSession, RpcRequest, UploadFileBytesInput, UploadFileResult,
+    UploadFileType, UploadThumbnailBytesInput, UploadVideoMetadata, proto, upload_file_session,
 };
 use prost::Message as _;
 use serde_json::Value;
@@ -1232,13 +1231,11 @@ impl SdkBackend {
         keys: &[InlineProtocolPublicKey],
     ) -> BackendResult<AuthStartResult> {
         let url = inline_protocol_v3_url(&self.realtime_url);
-        let mut connection =
-            InlineProtocolV3Connection::connect(InlineProtocolV3Options::permanent(
-                &url,
-                inline_protocol_rsa_keys(keys)?,
-            ))
-            .await
-            .map_err(inline_protocol_v3_error_to_backend)?;
+        let mut connection = InlineProtocolV3Connection::connect(
+            InlineProtocolV3Options::permanent(&url, inline_protocol_rsa_keys(keys)?),
+        )
+        .await
+        .map_err(inline_protocol_v3_error_to_backend)?;
         let identifier = match kind {
             AuthContactKind::Email => proto::auth_begin_request::Identifier::Email(contact.clone()),
             AuthContactKind::Phone => {
@@ -1334,7 +1331,8 @@ impl SdkBackend {
                     ));
                 }
             };
-            let mut options = InlineProtocolV3Options::permanent(&url, inline_protocol_rsa_keys(keys)?);
+            let mut options =
+                InlineProtocolV3Options::permanent(&url, inline_protocol_rsa_keys(keys)?);
             options.temporary = true;
             let mut temporary = InlineProtocolV3Connection::connect(options)
                 .await
@@ -1345,18 +1343,20 @@ impl SdkBackend {
                 .map_err(inline_protocol_v3_error_to_backend)?;
             let user_id = match authorized.user {
                 Some(user) => user.id,
-                None => temporary
-                    .call(proto::GetMeInput {})
-                    .await
-                    .map_err(inline_protocol_v3_error_to_backend)?
-                    .user
-                    .ok_or_else(|| {
-                        BackendError::new(
-                            ClientErrorCategory::ProtocolMismatch,
-                            "getMe returned no user",
-                        )
-                    })?
-                    .id,
+                None => {
+                    temporary
+                        .call(proto::GetMeInput {})
+                        .await
+                        .map_err(inline_protocol_v3_error_to_backend)?
+                        .user
+                        .ok_or_else(|| {
+                            BackendError::new(
+                                ClientErrorCategory::ProtocolMismatch,
+                                "getMe returned no user",
+                            )
+                        })?
+                        .id
+                }
             };
             let credential = AuthCredential::InlineProtocolV3 {
                 permanent: pending.permanent.clone(),
@@ -2013,11 +2013,28 @@ impl ClientBackend for SdkBackend {
                 request.before_message_id,
                 request.after_message_id,
             );
+            if request.after_message_id.is_none() {
+                let oldest = records
+                    .iter()
+                    .map(|m| m.message_id)
+                    .min_by_key(|id| id.get());
+                backend
+                    .store
+                    .record_history_fetch(
+                        request.chat_id,
+                        request.before_message_id,
+                        oldest,
+                        !has_more,
+                    )
+                    .await
+                    .map_err(store_error_to_backend)?;
+            }
             Ok(HistoryPage {
                 messages: records,
                 users: Vec::new(),
                 has_more,
                 next_cursor: None,
+                complete: false,
             })
         })
     }
@@ -3774,12 +3791,22 @@ impl SdkBackend {
             let record = self.record_proto_message(message, None, None).await?;
             events.push(ClientEvent::MessageStored { message: record });
         }
+        let mut oldest: Option<InlineId> = None;
         for message in history {
             let record = self
                 .record_proto_message(message, Some(chat_id), None)
                 .await?;
+            if oldest.is_none_or(|id| record.message_id.get() < id.get()) {
+                oldest = Some(record.message_id);
+            }
             events.push(ClientEvent::MessageStored { message: record });
         }
+        // The bucket fell too far behind, so what is stored below this page
+        // may have gaps: the floor restarts at the page.
+        self.store
+            .record_history_fetch(chat_id, None, oldest, false)
+            .await
+            .map_err(store_error_to_backend)?;
         if let Some(read_state) = read_state {
             self.store
                 .record_read_state(read_state)

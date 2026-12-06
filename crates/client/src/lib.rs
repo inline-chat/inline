@@ -29,6 +29,7 @@ pub mod sync;
 
 /// Durable store boundary.
 pub mod store;
+mod store_schema;
 
 /// Native Inline client request and record types.
 pub mod types;

@@ -433,7 +433,7 @@ async fn stale_workspace_detail_cannot_undo_a_confirmed_removal_after_sqlite_reo
     assert!(state.snapshot.spaces.is_empty());
     assert_eq!(state.snapshot.removed_space_ids, vec![InlineId::new(5)]);
     drop(store);
-    std::fs::remove_file(path).unwrap();
+    crate::store_schema::remove_store_files(&path);
 }
 
 #[tokio::test]
@@ -544,7 +544,7 @@ async fn logout_discards_a_delayed_dialog_snapshot_and_does_not_repopulate_sqlit
             .is_empty()
     );
     drop(store);
-    std::fs::remove_file(path).unwrap();
+    crate::store_schema::remove_store_files(&path);
 }
 
 #[tokio::test]

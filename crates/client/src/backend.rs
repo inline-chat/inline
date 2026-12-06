@@ -843,6 +843,7 @@ impl InMemoryBackend {
             users: Vec::new(),
             has_more,
             next_cursor: None,
+            complete: false,
         })
     }
 

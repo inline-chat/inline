@@ -1486,6 +1486,10 @@ pub struct HistoryPage {
     pub has_more: bool,
     /// Opaque cursor for the next page, when available.
     pub next_cursor: Option<String>,
+    /// Whether a cached page is known to have no gaps, so a host can show it
+    /// without asking the server. Always false for pages from the server.
+    #[serde(default)]
+    pub complete: bool,
 }
 
 /// Chat participant returned by the client.

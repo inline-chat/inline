@@ -92,6 +92,23 @@ impl SyncConfig {
     }
 }
 
+/// Rolls back an open sync step if its future is dropped before it commits.
+struct AbandonOnDrop(Option<Arc<dyn ClientStore>>);
+
+impl AbandonOnDrop {
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for AbandonOnDrop {
+    fn drop(&mut self) {
+        if let Some(store) = self.0.take() {
+            store.abandon_sync_batch();
+        }
+    }
+}
+
 pub(crate) trait SyncHost: Clone + Send + Sync + 'static {
     /// Pins the source account while committing local snapshots/cursors.
     /// Hosts without account switching need no lease.
@@ -511,14 +528,20 @@ impl SyncManager {
                     })
                     .await
                     .map_err(store_error)?;
-                match host.apply_sync_batch(updates, sidecars).await {
+                // The step's writes, cursor and events commit together; if this
+                // future is dropped before the commit, the step rolls back.
+                let open_step = AbandonOnDrop(Some(self.store.clone()));
+                let applied = crate::store::IN_SYNC_BATCH
+                    .scope((), host.apply_sync_batch(updates, sidecars))
+                    .await;
+                match applied {
                     Ok(events) => {
-                        deliveries.extend(
-                            self.store
-                                .commit_pending_sync_batch_with_events(key, committed, events)
-                                .await
-                                .map_err(store_error)?,
-                        );
+                        let committed = self
+                            .store
+                            .commit_pending_sync_batch_with_events(key, committed, events)
+                            .await;
+                        open_step.disarm();
+                        deliveries.extend(committed.map_err(store_error)?);
                         let mut marked = self.applied_echoes.lock().expect("applied echoes lock");
                         for echo in &echoes {
                             marked.remove(&(bucket, i64::from(echo.seq.unwrap_or_default())));
@@ -529,6 +552,7 @@ impl SyncManager {
                         })
                     }
                     Err(error) => {
+                        open_step.disarm();
                         // The engine refetches from the unchanged cursor.
                         self.store
                             .discard_pending_sync_batch(key)

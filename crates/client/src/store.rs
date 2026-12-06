@@ -79,7 +79,7 @@ impl StoreError {
         }
     }
 
-    fn internal(message: impl Into<String>) -> Self {
+    pub(crate) fn internal(message: impl Into<String>) -> Self {
         Self::new(ClientErrorCategory::Internal, message)
     }
 }
@@ -381,6 +381,10 @@ pub trait ClientStore: fmt::Debug + Send + Sync + 'static {
         batch: PendingSyncBatch,
     ) -> BoxFuture<'static, StoreResult<()>>;
 
+    /// Rolls back a sync step that will not commit (its future was dropped).
+    /// Stores without a transaction per step need nothing.
+    fn abandon_sync_batch(&self) {}
+
     /// Lists write-ahead batches that were not fully committed.
     fn pending_sync_batches(&self) -> BoxFuture<'static, StoreResult<Vec<PendingSyncBatch>>>;
 
@@ -589,6 +593,20 @@ pub trait ClientStore: fmt::Debug + Send + Sync + 'static {
         &self,
         chat_id: InlineId,
     ) -> BoxFuture<'static, StoreResult<()>>;
+
+    /// Moves a chat's history floor after a history page from the server was
+    /// stored. `before` is the page's cursor (`None` for the newest page),
+    /// `oldest` its oldest message, and `reached_start` whether the server had
+    /// nothing older. Stores without a floor ignore it.
+    fn record_history_fetch(
+        &self,
+        _chat_id: InlineId,
+        _before: Option<InlineId>,
+        _oldest: Option<InlineId>,
+        _reached_start: bool,
+    ) -> BoxFuture<'static, StoreResult<()>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
 
     /// Inserts or replaces one durable chat participant.
     fn record_chat_participant(
@@ -1705,6 +1723,7 @@ impl ClientStore for InMemoryStore {
                 users,
                 has_more,
                 next_cursor: None,
+                complete: false,
             })
         })
     }
@@ -2059,6 +2078,19 @@ impl ClientStore for InMemoryStore {
 #[derive(Clone)]
 pub struct SqliteStore {
     connection: Arc<Mutex<Connection>>,
+    /// Read-only connection for host readers (WAL): they never see a sync
+    /// step half applied. `None` for in-memory stores.
+    reader: Option<Arc<Mutex<Connection>>>,
+    /// Serializes writers while a sync step's transaction is open.
+    gate: Arc<tokio::sync::Mutex<()>>,
+    /// The gate, held by the open sync step.
+    batch: Arc<Mutex<Option<tokio::sync::OwnedMutexGuard<()>>>>,
+}
+
+tokio::task_local! {
+    /// Set while a sync step applies its updates, so the reducer's own
+    /// writes join the open transaction instead of waiting for the gate.
+    pub(crate) static IN_SYNC_BATCH: ();
 }
 
 impl fmt::Debug for SqliteStore {
@@ -2081,46 +2113,70 @@ impl SqliteStore {
                 StoreError::internal(format!("create store directory: {error}"))
             })?;
         }
-        prepare_private_sqlite_file(path)?;
-        let connection = Connection::open(path).map_err(sqlite_error)?;
-        Self::from_connection(connection)
+        let connection = crate::store_schema::open_file(path, prepare_private_sqlite_file)?;
+        let reader = Connection::open_with_flags(
+            crate::store_schema::v1_path(path),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(sqlite_error)?;
+        crate::store_schema::configure(&reader, false)?;
+        Ok(Self::from_connections(connection, Some(reader)))
     }
 
     /// Opens an in-memory SQLite store.
     pub fn open_in_memory() -> StoreResult<Self> {
         let connection = Connection::open_in_memory().map_err(sqlite_error)?;
-        Self::from_connection(connection)
+        crate::store_schema::configure(&connection, false)?;
+        crate::store_schema::migrate(&connection)?;
+        Ok(Self::from_connections(connection, None))
+    }
+
+    fn from_connections(connection: Connection, reader: Option<Connection>) -> Self {
+        Self {
+            connection: Arc::new(Mutex::new(connection)),
+            reader: reader.map(|reader| Arc::new(Mutex::new(reader))),
+            gate: Arc::new(tokio::sync::Mutex::new(())),
+            batch: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Waits for the write gate unless this task is the open sync step.
+    async fn gate(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        if IN_SYNC_BATCH.try_with(|_| ()).is_ok() {
+            return None;
+        }
+        Some(self.gate.clone().lock_owned().await)
+    }
+
+    fn read_connection(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.reader
+            .as_ref()
+            .unwrap_or(&self.connection)
+            .lock()
+            .expect("sqlite store poisoned")
     }
 
     /// Reads cached dialogs without a runtime round trip, for a host's first
-    /// frame. Shares the store's connection, so it waits out an open write.
+    /// frame. Uses its own read-only connection, so it never waits on a sync
+    /// step and never sees one half applied.
     pub fn read_dialogs(&self, request: DialogsRequest) -> StoreResult<DialogsPage> {
-        self.dialogs_sync(request)
+        Self::dialogs_on(&self.read_connection(), request)
     }
 
     /// Reads cached history without a runtime round trip.
     pub fn read_history(&self, request: HistoryRequest) -> StoreResult<HistoryPage> {
-        self.history_sync(request)
+        Self::history_on(&self.read_connection(), request)
     }
 
     /// Reads one cached user without a runtime round trip.
     pub fn read_user(&self, user_id: InlineId) -> StoreResult<Option<UserRecord>> {
-        self.user_sync(user_id)
-    }
-
-    fn from_connection(connection: Connection) -> StoreResult<Self> {
-        migrate_sqlite(&connection)?;
-        Ok(Self {
-            connection: Arc::new(Mutex::new(connection)),
-        })
+        Self::user_on(&self.read_connection(), user_id)
     }
 
     /// Inserts or replaces a dialog.
     pub fn upsert_dialog(&self, dialog: DialogRecord) -> StoreResult<()> {
         let mut connection = self.connection.lock().expect("sqlite store poisoned");
-        let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(sqlite_error)?;
+        let transaction = connection.savepoint().map_err(sqlite_error)?;
         upsert_sqlite_dialog(&transaction, dialog)?;
         transaction.commit().map_err(sqlite_error)
     }
@@ -2142,7 +2198,7 @@ impl SqliteStore {
         let connection = self.connection.lock().expect("sqlite store poisoned");
         let logout_in_progress = connection
             .query_row(
-                "SELECT COALESCE(logout_in_progress, 0) FROM sessions WHERE id = 1",
+                "SELECT COALESCE(logout_in_progress, 0) FROM account WHERE id = 1",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -2157,7 +2213,7 @@ impl SqliteStore {
         }
         connection
             .execute(
-                "INSERT INTO sessions (id, auth_json, account_namespace, updated_at)
+                "INSERT INTO account (id, auth_json, account_namespace, updated_at)
                  VALUES (1, ?1, ?2, ?3)
                  ON CONFLICT(id) DO UPDATE SET
                    auth_json = excluded.auth_json,
@@ -2173,7 +2229,7 @@ impl SqliteStore {
         let connection = self.connection.lock().expect("sqlite store poisoned");
         connection
             .execute(
-                "UPDATE sessions SET logout_in_progress = 1, updated_at = ?1 WHERE id = 1",
+                "UPDATE account SET logout_in_progress = 1, updated_at = ?1 WHERE id = 1",
                 params![now_seconds()],
             )
             .map_err(sqlite_error)?;
@@ -2184,7 +2240,7 @@ impl SqliteStore {
         let connection = self.connection.lock().expect("sqlite store poisoned");
         connection
             .query_row(
-                "SELECT COALESCE(logout_in_progress, 0) FROM sessions WHERE id = 1",
+                "SELECT COALESCE(logout_in_progress, 0) FROM account WHERE id = 1",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -2198,7 +2254,7 @@ impl SqliteStore {
         let row = connection
             .query_row(
                 "SELECT auth_json, account_namespace, COALESCE(logout_in_progress, 0)
-                 FROM sessions WHERE id = 1",
+                 FROM account WHERE id = 1",
                 [],
                 |row| {
                     Ok((
@@ -2227,14 +2283,14 @@ impl SqliteStore {
     fn clear_session_sync(&self) -> StoreResult<()> {
         let connection = self.connection.lock().expect("sqlite store poisoned");
         connection
-            .execute("DELETE FROM sessions WHERE id = 1", [])
+            .execute("DELETE FROM account WHERE id = 1", [])
             .map_err(sqlite_error)?;
         Ok(())
     }
 
     fn clear_account_data_sync(&self) -> StoreResult<()> {
         let mut connection = self.connection.lock().expect("sqlite store poisoned");
-        let transaction = connection.transaction().map_err(sqlite_error)?;
+        let transaction = connection.savepoint().map_err(sqlite_error)?;
         let previous_revision = transaction
             .query_row(
                 "SELECT revision FROM account_directory WHERE id = 1",
@@ -2258,21 +2314,19 @@ impl SqliteStore {
         for table in [
             "sync_state",
             "sync_buckets",
-            "pending_sync_batches",
-            "client_event_outbox",
+            "events",
+            "chats",
             "dialogs",
+            "drafts",
             "chat_tombstones",
             "users",
             "spaces",
             "space_members",
             "user_settings",
             "chat_participants",
-            "chat_participant_snapshots",
             "messages",
             "message_tombstones",
             "reactions",
-            "reaction_snapshots",
-            "read_states",
             "transactions",
         ] {
             transaction
@@ -2314,7 +2368,7 @@ impl SqliteStore {
 
     fn clear_sync_state_sync(&self) -> StoreResult<()> {
         let mut connection = self.connection.lock().expect("sqlite store poisoned");
-        let transaction = connection.transaction().map_err(sqlite_error)?;
+        let transaction = connection.savepoint().map_err(sqlite_error)?;
         transaction
             .execute("DELETE FROM sync_state", [])
             .map_err(sqlite_error)?;
@@ -2391,7 +2445,7 @@ impl SqliteStore {
         states: Vec<(SyncBucketKey, SyncBucketState)>,
     ) -> StoreResult<()> {
         let mut connection = self.connection.lock().expect("sqlite store poisoned");
-        let transaction = connection.transaction().map_err(sqlite_error)?;
+        let transaction = connection.savepoint().map_err(sqlite_error)?;
         for (key, state) in states {
             let (kind, entity_id) = sync_bucket_key_parts(key);
             upsert_sync_bucket(&transaction, kind, entity_id, state)?;
@@ -2412,93 +2466,55 @@ impl SqliteStore {
         Ok(())
     }
 
-    fn save_pending_sync_batch_sync(&self, batch: PendingSyncBatch) -> StoreResult<()> {
-        let (kind, entity_id) = sync_bucket_key_parts(batch.key);
-        let connection = self.connection.lock().expect("sqlite store poisoned");
-        connection
-            .execute(
-                "INSERT INTO pending_sync_batches (
-                   bucket_kind, entity_id, seq, date, payload, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(bucket_kind, entity_id) DO UPDATE SET
-                   seq = excluded.seq,
-                   date = excluded.date,
-                   payload = excluded.payload,
-                   updated_at = excluded.updated_at",
-                params![
-                    kind,
-                    entity_id,
-                    batch.committed_state.seq,
-                    batch.committed_state.date,
-                    batch.payload,
-                    now_seconds(),
-                ],
-            )
+    /// Opens the sync step's transaction and holds the write gate until it
+    /// commits or rolls back.
+    async fn begin_sync_batch(&self) -> StoreResult<()> {
+        ClientStore::abandon_sync_batch(self);
+        let gate = self.gate.clone().lock_owned().await;
+        self.connection
+            .lock()
+            .expect("sqlite store poisoned")
+            .execute_batch("BEGIN IMMEDIATE")
             .map_err(sqlite_error)?;
+        *self.batch.lock().expect("sqlite batch poisoned") = Some(gate);
         Ok(())
     }
 
-    fn pending_sync_batches_sync(&self) -> StoreResult<Vec<PendingSyncBatch>> {
-        let connection = self.connection.lock().expect("sqlite store poisoned");
-        let mut statement = connection
-            .prepare(
-                "SELECT bucket_kind, entity_id, seq, date, payload
-                 FROM pending_sync_batches
-                 ORDER BY bucket_kind ASC, entity_id ASC",
-            )
-            .map_err(sqlite_error)?;
-        statement
-            .query_map([], |row| {
-                let kind = row.get::<_, String>(0)?;
-                let entity_id = row.get::<_, i64>(1)?;
-                let key = sync_bucket_key_from_parts(&kind, entity_id).map_err(|error| {
-                    rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(error))
-                })?;
-                Ok(PendingSyncBatch {
-                    key,
-                    committed_state: SyncBucketState {
-                        seq: row.get(2)?,
-                        date: row.get(3)?,
-                    },
-                    payload: row.get(4)?,
-                })
-            })
-            .map_err(sqlite_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sqlite_error)
-    }
-
-    fn discard_pending_sync_batch_sync(&self, key: SyncBucketKey) -> StoreResult<()> {
-        let (kind, entity_id) = sync_bucket_key_parts(key);
-        let connection = self.connection.lock().expect("sqlite store poisoned");
-        connection
-            .execute(
-                "DELETE FROM pending_sync_batches
-                 WHERE bucket_kind = ?1 AND entity_id = ?2",
-                params![kind, entity_id],
-            )
-            .map_err(sqlite_error)?;
-        Ok(())
-    }
-
-    fn commit_pending_sync_batch_sync(
+    /// Writes the cursor and lossless events, and commits: the open sync
+    /// step's transaction if there is one, else a transaction of its own.
+    async fn commit_sync_batch(
         &self,
         key: SyncBucketKey,
         state: SyncBucketState,
         events: Vec<ClientEvent>,
     ) -> StoreResult<Vec<ClientEventDelivery>> {
         let (kind, entity_id) = sync_bucket_key_parts(key);
+        let open = self.batch.lock().expect("sqlite batch poisoned").take();
+        let in_batch = open.is_some();
+        let _gate = match open {
+            Some(gate) => Some(gate),
+            None => self.gate().await,
+        };
         let mut connection = self.connection.lock().expect("sqlite store poisoned");
-        let transaction = connection.transaction().map_err(sqlite_error)?;
+        if in_batch {
+            let written = append_sqlite_client_events(&connection, events).and_then(|deliveries| {
+                upsert_sync_bucket(&connection, kind, entity_id, state)?;
+                Ok(deliveries)
+            });
+            return match written.and_then(|deliveries| {
+                connection.execute_batch("COMMIT").map_err(sqlite_error)?;
+                Ok(deliveries)
+            }) {
+                Ok(deliveries) => Ok(deliveries),
+                Err(error) => {
+                    let _ = connection.execute_batch("ROLLBACK");
+                    Err(error)
+                }
+            };
+        }
+        let transaction = connection.savepoint().map_err(sqlite_error)?;
         let deliveries = append_sqlite_client_events(&transaction, events)?;
         upsert_sync_bucket(&transaction, kind, entity_id, state)?;
-        transaction
-            .execute(
-                "DELETE FROM pending_sync_batches
-                 WHERE bucket_kind = ?1 AND entity_id = ?2",
-                params![kind, entity_id],
-            )
-            .map_err(sqlite_error)?;
         transaction.commit().map_err(sqlite_error)?;
         Ok(deliveries)
     }
@@ -2508,7 +2524,7 @@ impl SqliteStore {
         events: Vec<ClientEvent>,
     ) -> StoreResult<Vec<ClientEventDelivery>> {
         let mut connection = self.connection.lock().expect("sqlite store poisoned");
-        let transaction = connection.transaction().map_err(sqlite_error)?;
+        let transaction = connection.savepoint().map_err(sqlite_error)?;
         let deliveries = append_sqlite_client_events(&transaction, events)?;
         transaction.commit().map_err(sqlite_error)?;
         Ok(deliveries)
@@ -2519,7 +2535,7 @@ impl SqliteStore {
         let mut statement = connection
             .prepare(
                 "SELECT delivery_id, event_json
-                 FROM client_event_outbox
+                 FROM events
                  ORDER BY delivery_id ASC",
             )
             .map_err(sqlite_error)?;
@@ -2558,7 +2574,7 @@ impl SqliteStore {
         let mut statement = connection
             .prepare(
                 "SELECT delivery_id, event_json
-                 FROM client_event_outbox
+                 FROM events
                  ORDER BY delivery_id ASC
                  LIMIT ?1",
             )
@@ -2594,7 +2610,7 @@ impl SqliteStore {
         let connection = self.connection.lock().expect("sqlite store poisoned");
         connection
             .execute(
-                "DELETE FROM client_event_outbox WHERE delivery_id = ?1",
+                "DELETE FROM events WHERE delivery_id = ?1",
                 params![delivery_id],
             )
             .map_err(sqlite_error)?;
@@ -2602,20 +2618,24 @@ impl SqliteStore {
     }
 
     fn dialogs_sync(&self, request: DialogsRequest) -> StoreResult<DialogsPage> {
-        let limit = request.limit.unwrap_or(50).max(1) as usize;
         let connection = self.connection.lock().expect("sqlite store poisoned");
+        Self::dialogs_on(&connection, request)
+    }
+
+    fn dialogs_on(connection: &Connection, request: DialogsRequest) -> StoreResult<DialogsPage> {
+        let limit = request.limit.unwrap_or(50).max(1) as usize;
         let rows = match request.order {
             DialogsOrder::RecentActivity => {
                 let start = parse_cursor(request.cursor.as_deref())?;
                 let mut stmt = connection.prepare(
-                    "SELECT d.chat_id, d.peer_user_id, d.title, d.emoji, d.last_message_id,
-                            (SELECT MAX(m.message_id) FROM messages m WHERE m.chat_id = d.chat_id) AS synced_through_message_id,
-                            d.unread_count, d.space_id, d.is_public, d.archived, d.pinned,
+                    "SELECT c.chat_id, c.peer_user_id, c.title, c.emoji, c.last_message_id,
+                            (SELECT MAX(m.message_id) FROM messages m WHERE m.chat_id = c.chat_id) AS synced_through_message_id,
+                            d.unread_count, c.space_id, c.is_public, d.archived, d.pinned,
                             d.open, d.chat_list_hidden, d.list_order, d.pinned_order,
-                            d.notification_mode, d.follow_mode, d.pinned_message_ids_json,
-                            d.parent_chat_id, d.parent_message_id, d.agent_context_json, d.structure_json
-                     FROM dialogs d
-                     ORDER BY COALESCE(last_message_id, 0) DESC, chat_id ASC
+                            d.notification_mode, d.follow_mode, c.pinned_message_ids_json,
+                            c.parent_chat_id, c.parent_message_id, c.agent_context_json, c.structure_json
+                     FROM chats c LEFT JOIN dialogs d ON d.chat_id = c.chat_id
+                     ORDER BY c.last_activity_date DESC, c.chat_id ASC
                      LIMIT ?1 OFFSET ?2",
                 ).map_err(sqlite_error)?;
                 stmt.query_map(
@@ -2629,15 +2649,15 @@ impl SqliteStore {
             DialogsOrder::StableChatId => {
                 let after = parse_stable_dialog_cursor(request.cursor.as_deref())?;
                 let mut stmt = connection.prepare(
-                    "SELECT d.chat_id, d.peer_user_id, d.title, d.emoji, d.last_message_id,
-                            (SELECT MAX(m.message_id) FROM messages m WHERE m.chat_id = d.chat_id) AS synced_through_message_id,
-                            d.unread_count, d.space_id, d.is_public, d.archived, d.pinned,
+                    "SELECT c.chat_id, c.peer_user_id, c.title, c.emoji, c.last_message_id,
+                            (SELECT MAX(m.message_id) FROM messages m WHERE m.chat_id = c.chat_id) AS synced_through_message_id,
+                            d.unread_count, c.space_id, c.is_public, d.archived, d.pinned,
                             d.open, d.chat_list_hidden, d.list_order, d.pinned_order,
-                            d.notification_mode, d.follow_mode, d.pinned_message_ids_json,
-                            d.parent_chat_id, d.parent_message_id, d.agent_context_json, d.structure_json
-                     FROM dialogs d
-                     WHERE d.chat_id > ?1
-                     ORDER BY d.chat_id ASC
+                            d.notification_mode, d.follow_mode, c.pinned_message_ids_json,
+                            c.parent_chat_id, c.parent_message_id, c.agent_context_json, c.structure_json
+                     FROM chats c LEFT JOIN dialogs d ON d.chat_id = c.chat_id
+                     WHERE c.chat_id > ?1
+                     ORDER BY c.chat_id ASC
                      LIMIT ?2",
                 ).map_err(sqlite_error)?;
                 stmt.query_map(params![after, (limit + 1) as i64], sqlite_dialog_from_row)
@@ -2649,7 +2669,7 @@ impl SqliteStore {
 
         let has_more = rows.len() > limit;
         let dialogs = rows.into_iter().take(limit).collect::<Vec<_>>();
-        let users = all_sqlite_users(&connection)?;
+        let users = all_sqlite_users(connection)?;
         let next_cursor = match request.order {
             DialogsOrder::RecentActivity => {
                 let start = parse_cursor(request.cursor.as_deref())?;
@@ -2674,13 +2694,14 @@ impl SqliteStore {
         let connection = self.connection.lock().expect("sqlite store poisoned");
         connection
             .query_row(
-                "SELECT d.chat_id, d.peer_user_id, d.title, d.emoji, d.last_message_id,
-                        (SELECT MAX(m.message_id) FROM messages m WHERE m.chat_id = d.chat_id),
-                        d.unread_count, d.space_id, d.is_public, d.archived, d.pinned,
+                "SELECT c.chat_id, c.peer_user_id, c.title, c.emoji, c.last_message_id,
+                        (SELECT MAX(m.message_id) FROM messages m WHERE m.chat_id = c.chat_id),
+                        d.unread_count, c.space_id, c.is_public, d.archived, d.pinned,
                         d.open, d.chat_list_hidden, d.list_order, d.pinned_order,
-                        d.notification_mode, d.follow_mode, d.pinned_message_ids_json,
-                        d.parent_chat_id, d.parent_message_id, d.agent_context_json, d.structure_json
-                 FROM dialogs d WHERE d.chat_id = ?1",
+                        d.notification_mode, d.follow_mode, c.pinned_message_ids_json,
+                        c.parent_chat_id, c.parent_message_id, c.agent_context_json, c.structure_json
+                 FROM chats c LEFT JOIN dialogs d ON d.chat_id = c.chat_id
+                 WHERE c.chat_id = ?1",
                 params![chat_id.get()],
                 sqlite_dialog_from_row,
             )
@@ -2690,7 +2711,7 @@ impl SqliteStore {
 
     fn remove_dialog_sync(&self, chat_id: InlineId) -> StoreResult<()> {
         let mut connection = self.connection.lock().expect("sqlite store poisoned");
-        let transaction = connection.transaction().map_err(sqlite_error)?;
+        let transaction = connection.savepoint().map_err(sqlite_error)?;
         transaction
             .execute(
                 "INSERT INTO chat_tombstones (chat_id, deleted_at)
@@ -2708,13 +2729,12 @@ impl SqliteStore {
             )
             .map_err(sqlite_error)?;
         for table in [
+            "chats",
             "dialogs",
             "messages",
             "chat_participants",
-            "chat_participant_snapshots",
             "reactions",
-            "reaction_snapshots",
-            "read_states",
+            "drafts",
         ] {
             transaction
                 .execute(
@@ -2740,8 +2760,12 @@ impl SqliteStore {
     }
 
     fn history_sync(&self, request: HistoryRequest) -> StoreResult<HistoryPage> {
-        let limit = request.limit.unwrap_or(50).max(1) as usize;
         let connection = self.connection.lock().expect("sqlite store poisoned");
+        Self::history_on(&connection, request)
+    }
+
+    fn history_on(connection: &Connection, request: HistoryRequest) -> StoreResult<HistoryPage> {
+        let limit = request.limit.unwrap_or(50).max(1) as usize;
         let rows = if request.before_message_id.is_some() && request.after_message_id.is_some() {
             return Err(StoreError::new(
                 ClientErrorCategory::InvalidInput,
@@ -2804,12 +2828,29 @@ impl SqliteStore {
             request.before_message_id,
             request.after_message_id,
         );
-        let users = sqlite_users_for_messages(&connection, &messages)?;
+        let floor: Option<i64> = connection
+            .query_row(
+                "SELECT history_floor_id FROM chats WHERE chat_id = ?1",
+                params![request.chat_id.get()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sqlite_error)?
+            .flatten();
+        let complete = floor.is_some_and(|floor| {
+            if let Some(after) = request.after_message_id {
+                return after.get() >= floor;
+            }
+            let oldest = messages.iter().map(|m| m.message_id.get()).min();
+            floor == 0 || (messages.len() == limit && oldest.is_some_and(|id| id >= floor))
+        });
+        let users = sqlite_users_for_messages(connection, &messages)?;
         Ok(HistoryPage {
             messages,
             users,
             has_more,
             next_cursor: None,
+            complete,
         })
     }
 
@@ -2845,6 +2886,10 @@ impl SqliteStore {
 
     fn user_sync(&self, user_id: InlineId) -> StoreResult<Option<UserRecord>> {
         let connection = self.connection.lock().expect("sqlite store poisoned");
+        Self::user_on(&connection, user_id)
+    }
+
+    fn user_on(connection: &Connection, user_id: InlineId) -> StoreResult<Option<UserRecord>> {
         connection
             .query_row(
                 "SELECT user_id, display_name, username, first_name, last_name, avatar_url, is_bot
@@ -2930,7 +2975,7 @@ impl SqliteStore {
             encoded.push((member, payload));
         }
         let mut connection = self.connection.lock().expect("sqlite store poisoned");
-        let transaction = connection.transaction().map_err(sqlite_error)?;
+        let transaction = connection.savepoint().map_err(sqlite_error)?;
         transaction
             .execute(
                 "DELETE FROM space_members WHERE space_id = ?1",
@@ -3028,7 +3073,7 @@ impl SqliteStore {
         participants: Vec<ChatParticipantRecord>,
     ) -> StoreResult<()> {
         let mut connection = self.connection.lock().expect("sqlite store poisoned");
-        let transaction = connection.transaction().map_err(sqlite_error)?;
+        let transaction = connection.savepoint().map_err(sqlite_error)?;
         transaction
             .execute(
                 "DELETE FROM chat_participants WHERE chat_id = ?1",
@@ -3040,9 +3085,7 @@ impl SqliteStore {
         }
         transaction
             .execute(
-                "INSERT INTO chat_participant_snapshots (chat_id, updated_at)
-                 VALUES (?1, ?2)
-                 ON CONFLICT(chat_id) DO UPDATE SET updated_at = excluded.updated_at",
+                "UPDATE chats SET participants_complete = 1, updated_at = ?2 WHERE chat_id = ?1",
                 params![chat_id.get(), now_seconds()],
             )
             .map_err(sqlite_error)?;
@@ -3050,11 +3093,49 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// The floor means "the local copy has no gaps from here up to the newest
+    /// message". The newest page resets it; an older page lowers it only when
+    /// it starts at or above the floor, so the two stretches touch. Zero means
+    /// complete to the chat's first message.
+    fn record_history_fetch_sync(
+        &self,
+        chat_id: InlineId,
+        before: Option<InlineId>,
+        oldest: Option<InlineId>,
+        reached_start: bool,
+    ) -> StoreResult<()> {
+        let floor = if reached_start {
+            Some(0)
+        } else {
+            oldest.map(InlineId::get)
+        };
+        let connection = self.connection.lock().expect("sqlite store poisoned");
+        match before {
+            None => connection.execute(
+                "UPDATE chats SET history_floor_id = ?2 WHERE chat_id = ?1",
+                params![chat_id.get(), floor],
+            ),
+            Some(before) => {
+                let Some(floor) = floor else {
+                    return Ok(());
+                };
+                connection.execute(
+                    "UPDATE chats SET history_floor_id = MIN(history_floor_id, ?2)
+                     WHERE chat_id = ?1 AND history_floor_id IS NOT NULL
+                       AND history_floor_id <= ?3",
+                    params![chat_id.get(), floor, before.get()],
+                )
+            }
+        }
+        .map_err(sqlite_error)?;
+        Ok(())
+    }
+
     fn mark_chat_participants_incomplete_sync(&self, chat_id: InlineId) -> StoreResult<()> {
         let connection = self.connection.lock().expect("sqlite store poisoned");
         connection
             .execute(
-                "DELETE FROM chat_participant_snapshots WHERE chat_id = ?1",
+                "UPDATE chats SET participants_complete = 0 WHERE chat_id = ?1",
                 params![chat_id.get()],
             )
             .map_err(sqlite_error)?;
@@ -3109,7 +3190,7 @@ impl SqliteStore {
         let connection = self.connection.lock().expect("sqlite store poisoned");
         connection
             .query_row(
-                "SELECT 1 FROM chat_participant_snapshots WHERE chat_id = ?1",
+                "SELECT 1 FROM chats WHERE chat_id = ?1 AND participants_complete = 1",
                 params![chat_id.get()],
                 |_| Ok(()),
             )
@@ -3136,9 +3217,10 @@ impl SqliteStore {
             .execute(
                 "INSERT INTO messages (
                    chat_id, message_id, sender_id, timestamp, is_outgoing,
-                   content_json, reply_to_message_id, transaction_json, metadata_json
+                   content_json, reply_to_message_id, transaction_json, metadata_json,
+                   edit_date, kind, text, random_id
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT(chat_id, message_id) DO UPDATE SET
                    sender_id = excluded.sender_id,
                    timestamp = excluded.timestamp,
@@ -3146,7 +3228,11 @@ impl SqliteStore {
                    content_json = excluded.content_json,
                    reply_to_message_id = excluded.reply_to_message_id,
                    transaction_json = excluded.transaction_json,
-                   metadata_json = excluded.metadata_json",
+                   metadata_json = excluded.metadata_json,
+                   edit_date = excluded.edit_date,
+                   kind = excluded.kind,
+                   text = excluded.text,
+                   random_id = excluded.random_id",
                 params![
                     message.chat_id.get(),
                     message.message_id.get(),
@@ -3157,6 +3243,13 @@ impl SqliteStore {
                     message.reply_to_message_id.map(InlineId::get),
                     transaction_json,
                     metadata_json,
+                    message.metadata.edit_timestamp,
+                    message_kind_for_store(&message.content),
+                    message_text_for_store(&message.content),
+                    message
+                        .transaction
+                        .as_ref()
+                        .map(|transaction| transaction.random_id.get()),
                 ],
             )
             .map_err(sqlite_error)?;
@@ -3166,7 +3259,12 @@ impl SqliteStore {
                 params![message.chat_id.get(), message.message_id.get()],
             )
             .map_err(sqlite_error)?;
-        upsert_sqlite_dialog_last_message(&connection, message.chat_id, message.message_id)?;
+        upsert_sqlite_dialog_last_message(
+            &connection,
+            message.chat_id,
+            message.message_id,
+            message.timestamp,
+        )?;
         Ok(())
     }
 
@@ -3176,13 +3274,14 @@ impl SqliteStore {
         message_id: InlineId,
     ) -> StoreResult<()> {
         let mut connection = self.connection.lock().expect("sqlite store poisoned");
-        let transaction = connection.transaction().map_err(sqlite_error)?;
+        let transaction = connection.savepoint().map_err(sqlite_error)?;
         transaction
             .execute(
                 "DELETE FROM messages WHERE chat_id = ?1 AND message_id = ?2",
                 params![chat_id.get(), message_id.get()],
             )
             .map_err(sqlite_error)?;
+        lower_chat_last_message(&transaction, chat_id)?;
         transaction
             .execute(
                 "DELETE FROM reactions WHERE chat_id = ?1 AND message_id = ?2",
@@ -3191,7 +3290,7 @@ impl SqliteStore {
             .map_err(sqlite_error)?;
         transaction
             .execute(
-                "DELETE FROM reaction_snapshots WHERE chat_id = ?1 AND message_id = ?2",
+                "UPDATE messages SET reactions_complete = 0 WHERE chat_id = ?1 AND message_id = ?2",
                 params![chat_id.get(), message_id.get()],
             )
             .map_err(sqlite_error)?;
@@ -3244,7 +3343,7 @@ impl SqliteStore {
         before_date: Option<i64>,
     ) -> StoreResult<Vec<InlineId>> {
         let mut connection = self.connection.lock().expect("sqlite store poisoned");
-        let transaction = connection.transaction().map_err(sqlite_error)?;
+        let transaction = connection.savepoint().map_err(sqlite_error)?;
         let removed = {
             let (query, parameters): (&str, Vec<i64>) = match before_date {
                 Some(date) => (
@@ -3276,7 +3375,7 @@ impl SqliteStore {
                 .map_err(sqlite_error)?;
             transaction
                 .execute(
-                    "DELETE FROM reaction_snapshots WHERE chat_id = ?1 AND message_id = ?2",
+                    "UPDATE messages SET reactions_complete = 0 WHERE chat_id = ?1 AND message_id = ?2",
                     params![chat_id.get(), message_id.get()],
                 )
                 .map_err(sqlite_error)?;
@@ -3305,7 +3404,7 @@ impl SqliteStore {
         };
         transaction
             .execute(
-                "UPDATE dialogs SET
+                "UPDATE chats SET
                    last_message_id = (SELECT MAX(message_id) FROM messages WHERE chat_id = ?1),
                    updated_at = ?2
                  WHERE chat_id = ?1",
@@ -3319,7 +3418,7 @@ impl SqliteStore {
     fn chat_ids_in_space_sync(&self, space_id: InlineId) -> StoreResult<Vec<InlineId>> {
         let connection = self.connection.lock().expect("sqlite store poisoned");
         let mut statement = connection
-            .prepare("SELECT chat_id FROM dialogs WHERE space_id = ?1 ORDER BY chat_id ASC")
+            .prepare("SELECT chat_id FROM chats WHERE space_id = ?1 ORDER BY chat_id ASC")
             .map_err(sqlite_error)?;
         statement
             .query_map(params![space_id.get()], |row| {
@@ -3374,7 +3473,7 @@ impl SqliteStore {
         reactions: Vec<StoredReaction>,
     ) -> StoreResult<()> {
         let mut connection = self.connection.lock().expect("sqlite store poisoned");
-        let transaction = connection.transaction().map_err(sqlite_error)?;
+        let transaction = connection.savepoint().map_err(sqlite_error)?;
         transaction
             .execute(
                 "DELETE FROM reactions WHERE chat_id = ?1 AND message_id = ?2",
@@ -3398,10 +3497,8 @@ impl SqliteStore {
         }
         transaction
             .execute(
-                "INSERT INTO reaction_snapshots (chat_id, message_id, updated_at)
-                 VALUES (?1, ?2, ?3)
-                 ON CONFLICT(chat_id, message_id) DO UPDATE SET updated_at = excluded.updated_at",
-                params![chat_id.get(), message_id.get(), now_seconds()],
+                "UPDATE messages SET reactions_complete = 1 WHERE chat_id = ?1 AND message_id = ?2",
+                params![chat_id.get(), message_id.get()],
             )
             .map_err(sqlite_error)?;
         transaction.commit().map_err(sqlite_error)?;
@@ -3462,8 +3559,8 @@ impl SqliteStore {
         let connection = self.connection.lock().expect("sqlite store poisoned");
         let mut statement = connection
             .prepare(
-                "SELECT message_id FROM reaction_snapshots
-                 WHERE chat_id = ?1 ORDER BY message_id ASC",
+                "SELECT message_id FROM messages
+                 WHERE chat_id = ?1 AND reactions_complete = 1 ORDER BY message_id ASC",
             )
             .map_err(sqlite_error)?;
         statement
@@ -3479,12 +3576,12 @@ impl SqliteStore {
         let connection = self.connection.lock().expect("sqlite store poisoned");
         connection
             .execute(
-                "INSERT INTO read_states (
-                   chat_id, read_max_id, unread_count, marked_unread, updated_at
+                "INSERT INTO dialogs (
+                   chat_id, read_max_id, read_unread_count, marked_unread, updated_at
                  ) VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(chat_id) DO UPDATE SET
                    read_max_id = excluded.read_max_id,
-                   unread_count = excluded.unread_count,
+                   read_unread_count = excluded.read_unread_count,
                    marked_unread = excluded.marked_unread,
                    updated_at = excluded.updated_at",
                 params![
@@ -3503,8 +3600,8 @@ impl SqliteStore {
         let connection = self.connection.lock().expect("sqlite store poisoned");
         connection
             .query_row(
-                "SELECT read_max_id, unread_count, marked_unread
-                 FROM read_states WHERE chat_id = ?1",
+                "SELECT read_max_id, read_unread_count, marked_unread
+                 FROM dialogs WHERE chat_id = ?1 AND marked_unread IS NOT NULL",
                 params![chat_id.get()],
                 |row| {
                     Ok(StoredReadState {
@@ -3624,7 +3721,7 @@ fn append_sqlite_client_events(
                 .map_err(|error| StoreError::internal(format!("encode client event: {error}")))?;
             connection
                 .execute(
-                    "INSERT INTO client_event_outbox (event_json, created_at) VALUES (?1, ?2)",
+                    "INSERT INTO events (event_json, created_at) VALUES (?1, ?2)",
                     params![event_json, now_seconds()],
                 )
                 .map_err(sqlite_error)?;
@@ -3662,47 +3759,74 @@ fn prepare_private_sqlite_file(path: &Path) -> StoreResult<()> {
 impl ClientStore for SqliteStore {
     fn save_session(&self, session: StoredSession) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.save_session_sync(session) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.save_session_sync(session)
+        })
     }
 
     fn load_session(&self) -> BoxFuture<'static, StoreResult<Option<StoredSession>>> {
         let store = self.clone();
-        Box::pin(async move { store.load_session_sync() })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.load_session_sync()
+        })
     }
 
     fn begin_logout(&self) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.begin_logout_sync() })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.begin_logout_sync()
+        })
     }
 
     fn logout_pending(&self) -> BoxFuture<'static, StoreResult<bool>> {
         let store = self.clone();
-        Box::pin(async move { store.logout_pending_sync() })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.logout_pending_sync()
+        })
     }
 
     fn clear_session(&self) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.clear_session_sync() })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.clear_session_sync()
+        })
     }
 
     fn clear_account_data(&self) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.clear_account_data_sync() })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.clear_account_data_sync()
+        })
     }
 
     fn sync_state(&self) -> BoxFuture<'static, StoreResult<SyncState>> {
         let store = self.clone();
-        Box::pin(async move { store.sync_state_sync() })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.sync_state_sync()
+        })
     }
 
     fn save_sync_state(&self, state: SyncState) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.save_sync_state_sync(state) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.save_sync_state_sync(state)
+        })
     }
 
     fn clear_sync_state(&self) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.clear_sync_state_sync() })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.clear_sync_state_sync()
+        })
     }
 
     fn sync_bucket_state(
@@ -3710,14 +3834,20 @@ impl ClientStore for SqliteStore {
         key: SyncBucketKey,
     ) -> BoxFuture<'static, StoreResult<SyncBucketState>> {
         let store = self.clone();
-        Box::pin(async move { store.sync_bucket_state_sync(key) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.sync_bucket_state_sync(key)
+        })
     }
 
     fn sync_bucket_states(
         &self,
     ) -> BoxFuture<'static, StoreResult<Vec<(SyncBucketKey, SyncBucketState)>>> {
         let store = self.clone();
-        Box::pin(async move { store.sync_bucket_states_sync() })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.sync_bucket_states_sync()
+        })
     }
 
     fn save_sync_bucket_state(
@@ -3726,7 +3856,10 @@ impl ClientStore for SqliteStore {
         state: SyncBucketState,
     ) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.save_sync_bucket_state_sync(key, state) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.save_sync_bucket_state_sync(key, state)
+        })
     }
 
     fn save_sync_bucket_states(
@@ -3734,33 +3867,52 @@ impl ClientStore for SqliteStore {
         states: Vec<(SyncBucketKey, SyncBucketState)>,
     ) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.save_sync_bucket_states_sync(states) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.save_sync_bucket_states_sync(states)
+        })
     }
 
     fn remove_sync_bucket_state(&self, key: SyncBucketKey) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.remove_sync_bucket_state_sync(key) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.remove_sync_bucket_state_sync(key)
+        })
     }
 
     fn save_pending_sync_batch(
         &self,
-        batch: PendingSyncBatch,
+        _batch: PendingSyncBatch,
     ) -> BoxFuture<'static, StoreResult<()>> {
+        // No journal row: the sync step's writes, cursor and events commit in
+        // one transaction, so a crash leaves the cursor where it was.
         let store = self.clone();
-        Box::pin(async move { store.save_pending_sync_batch_sync(batch) })
+        Box::pin(async move { store.begin_sync_batch().await })
     }
 
     fn pending_sync_batches(&self) -> BoxFuture<'static, StoreResult<Vec<PendingSyncBatch>>> {
-        let store = self.clone();
-        Box::pin(async move { store.pending_sync_batches_sync() })
+        Box::pin(std::future::ready(Ok(Vec::new())))
     }
 
     fn discard_pending_sync_batch(
         &self,
-        key: SyncBucketKey,
+        _key: SyncBucketKey,
     ) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.discard_pending_sync_batch_sync(key) })
+        Box::pin(async move {
+            store.abandon_sync_batch();
+            Ok(())
+        })
+    }
+
+    fn abandon_sync_batch(&self) {
+        if let Some(_gate) = self.batch.lock().expect("sqlite batch poisoned").take() {
+            let connection = self.connection.lock().expect("sqlite store poisoned");
+            if let Err(error) = connection.execute_batch("ROLLBACK") {
+                log::warn!("rolling back an Inline sync step failed: {error}");
+            }
+        }
     }
 
     fn commit_pending_sync_batch(
@@ -3771,7 +3923,8 @@ impl ClientStore for SqliteStore {
         let store = self.clone();
         Box::pin(async move {
             store
-                .commit_pending_sync_batch_sync(key, state, Vec::new())
+                .commit_sync_batch(key, state, Vec::new())
+                .await
                 .map(|_| ())
         })
     }
@@ -3783,7 +3936,7 @@ impl ClientStore for SqliteStore {
         events: Vec<ClientEvent>,
     ) -> BoxFuture<'static, StoreResult<Vec<ClientEventDelivery>>> {
         let store = self.clone();
-        Box::pin(async move { store.commit_pending_sync_batch_sync(key, state, events) })
+        Box::pin(async move { store.commit_sync_batch(key, state, events).await })
     }
 
     fn append_client_events(
@@ -3791,12 +3944,18 @@ impl ClientStore for SqliteStore {
         events: Vec<ClientEvent>,
     ) -> BoxFuture<'static, StoreResult<Vec<ClientEventDelivery>>> {
         let store = self.clone();
-        Box::pin(async move { store.append_client_events_sync(events) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.append_client_events_sync(events)
+        })
     }
 
     fn pending_client_events(&self) -> BoxFuture<'static, StoreResult<Vec<ClientEventDelivery>>> {
         let store = self.clone();
-        Box::pin(async move { store.pending_client_events_sync() })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.pending_client_events_sync()
+        })
     }
 
     fn pending_client_events_page(
@@ -3805,42 +3964,64 @@ impl ClientStore for SqliteStore {
         max_bytes: usize,
     ) -> BoxFuture<'static, StoreResult<Vec<ClientEventDelivery>>> {
         let store = self.clone();
-        Box::pin(async move { store.pending_client_events_page_sync(limit, max_bytes) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.pending_client_events_page_sync(limit, max_bytes)
+        })
     }
 
     fn acknowledge_client_event(&self, delivery_id: u64) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.acknowledge_client_event_sync(delivery_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.acknowledge_client_event_sync(delivery_id)
+        })
     }
 
     fn dialogs(&self, request: DialogsRequest) -> BoxFuture<'static, StoreResult<DialogsPage>> {
         let store = self.clone();
-        Box::pin(async move { store.dialogs_sync(request) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.dialogs_sync(request)
+        })
     }
 
     fn dialog(&self, chat_id: InlineId) -> BoxFuture<'static, StoreResult<Option<DialogRecord>>> {
         let store = self.clone();
-        Box::pin(async move { store.dialog_sync(chat_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.dialog_sync(chat_id)
+        })
     }
 
     fn record_dialog(&self, dialog: DialogRecord) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.upsert_dialog(dialog) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.upsert_dialog(dialog)
+        })
     }
 
     fn remove_dialog(&self, chat_id: InlineId) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.remove_dialog_sync(chat_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.remove_dialog_sync(chat_id)
+        })
     }
 
     fn deleted_chat_ids(&self) -> BoxFuture<'static, StoreResult<Vec<InlineId>>> {
         let store = self.clone();
-        Box::pin(async move { store.deleted_chat_ids_sync() })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.deleted_chat_ids_sync()
+        })
     }
 
     fn account_directory(&self) -> BoxFuture<'static, StoreResult<AccountDirectoryState>> {
         let store = self.clone();
         Box::pin(async move {
+            let _gate = store.gate().await;
             let connection = store.connection.lock().expect("sqlite store poisoned");
             let value = connection
                 .query_row(
@@ -3881,6 +4062,7 @@ impl ClientStore for SqliteStore {
     ) -> BoxFuture<'static, StoreResult<bool>> {
         let store = self.clone();
         Box::pin(async move {
+            let _gate = store.gate().await;
             directory.revision = expected_revision
                 .checked_add(1)
                 .ok_or_else(|| StoreError::internal("directory revision overflow"))?;
@@ -3888,7 +4070,7 @@ impl ClientStore for SqliteStore {
                 StoreError::internal(format!("encode account directory: {error}"))
             })?;
             let mut connection = store.connection.lock().expect("sqlite store poisoned");
-            let transaction = connection.transaction().map_err(sqlite_error)?;
+            let transaction = connection.savepoint().map_err(sqlite_error)?;
             let current: Option<i64> = transaction
                 .query_row(
                     "SELECT revision FROM account_directory WHERE id = 1",
@@ -3945,22 +4127,34 @@ impl ClientStore for SqliteStore {
 
     fn record_users(&self, users: Vec<UserRecord>) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.record_users_sync(users) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.record_users_sync(users)
+        })
     }
 
     fn user(&self, user_id: InlineId) -> BoxFuture<'static, StoreResult<Option<UserRecord>>> {
         let store = self.clone();
-        Box::pin(async move { store.user_sync(user_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.user_sync(user_id)
+        })
     }
 
     fn record_space(&self, space: SpaceRecord) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.record_space_sync(space) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.record_space_sync(space)
+        })
     }
 
     fn space(&self, space_id: InlineId) -> BoxFuture<'static, StoreResult<Option<SpaceRecord>>> {
         let store = self.clone();
-        Box::pin(async move { store.space_sync(space_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.space_sync(space_id)
+        })
     }
 
     fn record_space_member(
@@ -3968,7 +4162,10 @@ impl ClientStore for SqliteStore {
         member: SpaceMemberRecord,
     ) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.record_space_member_sync(member) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.record_space_member_sync(member)
+        })
     }
 
     fn record_space_members(
@@ -3977,7 +4174,10 @@ impl ClientStore for SqliteStore {
         members: Vec<SpaceMemberRecord>,
     ) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.record_space_members_sync(space_id, members) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.record_space_members_sync(space_id, members)
+        })
     }
 
     fn remove_space_member(
@@ -3986,7 +4186,10 @@ impl ClientStore for SqliteStore {
         user_id: InlineId,
     ) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.remove_space_member_sync(space_id, user_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.remove_space_member_sync(space_id, user_id)
+        })
     }
 
     fn space_members(
@@ -3994,7 +4197,10 @@ impl ClientStore for SqliteStore {
         space_id: InlineId,
     ) -> BoxFuture<'static, StoreResult<Vec<SpaceMemberRecord>>> {
         let store = self.clone();
-        Box::pin(async move { store.space_members_sync(space_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.space_members_sync(space_id)
+        })
     }
 
     fn record_user_settings(
@@ -4002,12 +4208,18 @@ impl ClientStore for SqliteStore {
         settings: UserSettingsRecord,
     ) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.record_user_settings_sync(settings) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.record_user_settings_sync(settings)
+        })
     }
 
     fn user_settings(&self) -> BoxFuture<'static, StoreResult<Option<UserSettingsRecord>>> {
         let store = self.clone();
-        Box::pin(async move { store.user_settings_sync() })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.user_settings_sync()
+        })
     }
 
     fn record_chat_participants(
@@ -4016,7 +4228,10 @@ impl ClientStore for SqliteStore {
         participants: Vec<ChatParticipantRecord>,
     ) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.record_chat_participants_sync(chat_id, participants) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.record_chat_participants_sync(chat_id, participants)
+        })
     }
 
     fn mark_chat_participants_incomplete(
@@ -4024,7 +4239,24 @@ impl ClientStore for SqliteStore {
         chat_id: InlineId,
     ) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.mark_chat_participants_incomplete_sync(chat_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.mark_chat_participants_incomplete_sync(chat_id)
+        })
+    }
+
+    fn record_history_fetch(
+        &self,
+        chat_id: InlineId,
+        before: Option<InlineId>,
+        oldest: Option<InlineId>,
+        reached_start: bool,
+    ) -> BoxFuture<'static, StoreResult<()>> {
+        let store = self.clone();
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.record_history_fetch_sync(chat_id, before, oldest, reached_start)
+        })
     }
 
     fn record_chat_participant(
@@ -4033,7 +4265,10 @@ impl ClientStore for SqliteStore {
         participant: ChatParticipantRecord,
     ) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.record_chat_participant_sync(chat_id, participant) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.record_chat_participant_sync(chat_id, participant)
+        })
     }
 
     fn remove_chat_participant(
@@ -4042,7 +4277,10 @@ impl ClientStore for SqliteStore {
         user_id: InlineId,
     ) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.remove_chat_participant_sync(chat_id, user_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.remove_chat_participant_sync(chat_id, user_id)
+        })
     }
 
     fn chat_participants(
@@ -4050,7 +4288,10 @@ impl ClientStore for SqliteStore {
         chat_id: InlineId,
     ) -> BoxFuture<'static, StoreResult<Vec<ChatParticipantRecord>>> {
         let store = self.clone();
-        Box::pin(async move { store.chat_participants_sync(chat_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.chat_participants_sync(chat_id)
+        })
     }
 
     fn chat_participants_complete(
@@ -4058,12 +4299,18 @@ impl ClientStore for SqliteStore {
         chat_id: InlineId,
     ) -> BoxFuture<'static, StoreResult<bool>> {
         let store = self.clone();
-        Box::pin(async move { store.chat_participants_complete_sync(chat_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.chat_participants_complete_sync(chat_id)
+        })
     }
 
     fn history(&self, request: HistoryRequest) -> BoxFuture<'static, StoreResult<HistoryPage>> {
         let store = self.clone();
-        Box::pin(async move { store.history_sync(request) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.history_sync(request)
+        })
     }
 
     fn message(
@@ -4072,12 +4319,18 @@ impl ClientStore for SqliteStore {
         message_id: InlineId,
     ) -> BoxFuture<'static, StoreResult<Option<MessageRecord>>> {
         let store = self.clone();
-        Box::pin(async move { store.message_sync(chat_id, message_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.message_sync(chat_id, message_id)
+        })
     }
 
     fn record_message(&self, message: MessageRecord) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.record_message_sync(message) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.record_message_sync(message)
+        })
     }
 
     fn record_message_deleted(
@@ -4086,7 +4339,10 @@ impl ClientStore for SqliteStore {
         message_id: InlineId,
     ) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.record_message_deleted_sync(chat_id, message_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.record_message_deleted_sync(chat_id, message_id)
+        })
     }
 
     fn message_deleted(
@@ -4095,7 +4351,10 @@ impl ClientStore for SqliteStore {
         message_id: InlineId,
     ) -> BoxFuture<'static, StoreResult<bool>> {
         let store = self.clone();
-        Box::pin(async move { store.message_deleted_sync(chat_id, message_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.message_deleted_sync(chat_id, message_id)
+        })
     }
 
     fn deleted_message_ids(
@@ -4103,7 +4362,10 @@ impl ClientStore for SqliteStore {
         chat_id: InlineId,
     ) -> BoxFuture<'static, StoreResult<Vec<InlineId>>> {
         let store = self.clone();
-        Box::pin(async move { store.deleted_message_ids_sync(chat_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.deleted_message_ids_sync(chat_id)
+        })
     }
 
     fn clear_chat_messages(
@@ -4112,7 +4374,10 @@ impl ClientStore for SqliteStore {
         before_date: Option<i64>,
     ) -> BoxFuture<'static, StoreResult<Vec<InlineId>>> {
         let store = self.clone();
-        Box::pin(async move { store.clear_chat_messages_sync(chat_id, before_date) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.clear_chat_messages_sync(chat_id, before_date)
+        })
     }
 
     fn chat_ids_in_space(
@@ -4120,17 +4385,26 @@ impl ClientStore for SqliteStore {
         space_id: InlineId,
     ) -> BoxFuture<'static, StoreResult<Vec<InlineId>>> {
         let store = self.clone();
-        Box::pin(async move { store.chat_ids_in_space_sync(space_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.chat_ids_in_space_sync(space_id)
+        })
     }
 
     fn record_reaction(&self, reaction: StoredReaction) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.record_reaction_sync(reaction) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.record_reaction_sync(reaction)
+        })
     }
 
     fn remove_reaction(&self, reaction: StoredReaction) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.remove_reaction_sync(reaction) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.remove_reaction_sync(reaction)
+        })
     }
 
     fn replace_message_reactions(
@@ -4151,7 +4425,10 @@ impl ClientStore for SqliteStore {
         message_id: InlineId,
     ) -> BoxFuture<'static, StoreResult<Vec<StoredReaction>>> {
         let store = self.clone();
-        Box::pin(async move { store.reactions_sync(chat_id, message_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.reactions_sync(chat_id, message_id)
+        })
     }
 
     fn reactions_for_chat(
@@ -4159,7 +4436,10 @@ impl ClientStore for SqliteStore {
         chat_id: InlineId,
     ) -> BoxFuture<'static, StoreResult<Vec<StoredReaction>>> {
         let store = self.clone();
-        Box::pin(async move { store.reactions_for_chat_sync(chat_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.reactions_for_chat_sync(chat_id)
+        })
     }
 
     fn reaction_snapshot_message_ids(
@@ -4167,12 +4447,18 @@ impl ClientStore for SqliteStore {
         chat_id: InlineId,
     ) -> BoxFuture<'static, StoreResult<Vec<InlineId>>> {
         let store = self.clone();
-        Box::pin(async move { store.reaction_snapshot_message_ids_sync(chat_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.reaction_snapshot_message_ids_sync(chat_id)
+        })
     }
 
     fn record_read_state(&self, state: StoredReadState) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.record_read_state_sync(state) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.record_read_state_sync(state)
+        })
     }
 
     fn read_state(
@@ -4180,7 +4466,10 @@ impl ClientStore for SqliteStore {
         chat_id: InlineId,
     ) -> BoxFuture<'static, StoreResult<Option<StoredReadState>>> {
         let store = self.clone();
-        Box::pin(async move { store.read_state_sync(chat_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.read_state_sync(chat_id)
+        })
     }
 
     fn record_transaction(
@@ -4188,7 +4477,10 @@ impl ClientStore for SqliteStore {
         transaction: StoredTransaction,
     ) -> BoxFuture<'static, StoreResult<()>> {
         let store = self.clone();
-        Box::pin(async move { store.record_transaction_sync(transaction) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.record_transaction_sync(transaction)
+        })
     }
 
     fn transaction(
@@ -4196,7 +4488,10 @@ impl ClientStore for SqliteStore {
         transaction_id: TransactionId,
     ) -> BoxFuture<'static, StoreResult<Option<StoredTransaction>>> {
         let store = self.clone();
-        Box::pin(async move { store.transaction_sync(transaction_id) })
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.transaction_sync(transaction_id)
+        })
     }
 }
 
@@ -4233,7 +4528,9 @@ fn parse_stable_dialog_cursor(cursor: Option<&str>) -> StoreResult<i64> {
     }
 }
 
-fn migrate_sqlite(connection: &Connection) -> StoreResult<()> {
+/// The last unversioned (legacy) schema, kept so a legacy file can be
+/// brought up to date before it is converted to schema v1.
+pub(crate) fn upgrade_legacy_sqlite(connection: &Connection) -> StoreResult<()> {
     connection
         .execute_batch(
             "
@@ -4673,7 +4970,7 @@ fn sqlite_dialog_from_row(row: &Row<'_>) -> rusqlite::Result<DialogRecord> {
 fn upsert_sqlite_dialog(connection: &Connection, dialog: DialogRecord) -> StoreResult<()> {
     let structure_json = connection
         .query_row(
-            "SELECT structure_json FROM dialogs WHERE chat_id = ?1",
+            "SELECT structure_json FROM chats WHERE chat_id = ?1",
             params![dialog.chat_id.get()],
             |row| row.get::<_, String>(0),
         )
@@ -4688,7 +4985,7 @@ fn upsert_sqlite_dialog(connection: &Connection, dialog: DialogRecord) -> StoreR
         if stale || !dialog.structure_known {
             let fields = connection
                 .query_row(
-                    "SELECT title, emoji, last_message_id FROM dialogs WHERE chat_id = ?1",
+                    "SELECT title, emoji, last_message_id FROM chats WHERE chat_id = ?1",
                     params![dialog.chat_id.get()],
                     |row| {
                         Ok((
@@ -4710,7 +5007,7 @@ fn upsert_sqlite_dialog(connection: &Connection, dialog: DialogRecord) -> StoreR
             }
         }
         if preserve_structure(&existing, &dialog) {
-            let fields = connection.query_row("SELECT peer_user_id, space_id, parent_chat_id, parent_message_id, is_public, agent_context_json FROM dialogs WHERE chat_id = ?1", params![dialog.chat_id.get()], |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?, row.get::<_, Option<i64>>(2)?, row.get::<_, Option<i64>>(3)?, row.get::<_, Option<bool>>(4)?, row.get::<_, Option<String>>(5)?))).map_err(sqlite_error)?;
+            let fields = connection.query_row("SELECT peer_user_id, space_id, parent_chat_id, parent_message_id, is_public, agent_context_json FROM chats WHERE chat_id = ?1", params![dialog.chat_id.get()], |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?, row.get::<_, Option<i64>>(2)?, row.get::<_, Option<i64>>(3)?, row.get::<_, Option<bool>>(4)?, row.get::<_, Option<String>>(5)?))).map_err(sqlite_error)?;
             dialog.kind = existing.kind;
             dialog.structure_known = existing.known;
             dialog.structure_seq = existing.seq;
@@ -4743,32 +5040,18 @@ fn upsert_sqlite_dialog(connection: &Connection, dialog: DialogRecord) -> StoreR
         .map_err(|error| StoreError::internal(format!("encode Agent thread context: {error}")))?;
     connection
         .execute(
-            "INSERT INTO dialogs (
-               chat_id, peer_user_id, title, emoji, last_message_id, unread_count,
-               space_id, is_public, archived, pinned, open, chat_list_hidden,
-               list_order, pinned_order, notification_mode, follow_mode,
+            "INSERT INTO chats (
+               chat_id, peer_user_id, title, emoji, last_message_id, space_id, is_public,
                pinned_message_ids_json, parent_chat_id, parent_message_id,
-               agent_context_json, updated_at, structure_json
-             ) VALUES (
-               ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-               ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
-             )
+               agent_context_json, structure_json, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(chat_id) DO UPDATE SET
                peer_user_id = excluded.peer_user_id,
                title = excluded.title,
                emoji = excluded.emoji,
-               last_message_id = excluded.last_message_id,
-               unread_count = excluded.unread_count,
+               last_message_id = COALESCE(excluded.last_message_id, chats.last_message_id),
                space_id = excluded.space_id,
                is_public = excluded.is_public,
-               archived = excluded.archived,
-               pinned = excluded.pinned,
-               open = excluded.open,
-               chat_list_hidden = excluded.chat_list_hidden,
-               list_order = excluded.list_order,
-               pinned_order = excluded.pinned_order,
-               notification_mode = excluded.notification_mode,
-               follow_mode = excluded.follow_mode,
                pinned_message_ids_json = excluded.pinned_message_ids_json,
                parent_chat_id = excluded.parent_chat_id,
                parent_message_id = excluded.parent_message_id,
@@ -4781,9 +5064,40 @@ fn upsert_sqlite_dialog(connection: &Connection, dialog: DialogRecord) -> StoreR
                 dialog.title,
                 dialog.emoji,
                 dialog.last_message_id.map(InlineId::get),
-                dialog.unread_count.map(i64::from),
                 dialog.space_id.map(InlineId::get),
                 dialog.is_public.map(i64::from),
+                pinned_message_ids_json,
+                dialog.parent_chat_id.map(InlineId::get),
+                dialog.parent_message_id.map(InlineId::get),
+                agent_context_json,
+                structure_json,
+                now_seconds(),
+            ],
+        )
+        .map_err(sqlite_error)?;
+    // A chat row created after its messages (a chat bucket can apply before
+    // the user bucket's NewChat) takes its activity from what is stored.
+    refresh_chat_activity(connection, chat_id)?;
+    connection
+        .execute(
+            "INSERT INTO dialogs (
+               chat_id, unread_count, archived, pinned, open, chat_list_hidden,
+               list_order, pinned_order, notification_mode, follow_mode, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(chat_id) DO UPDATE SET
+               unread_count = excluded.unread_count,
+               archived = excluded.archived,
+               pinned = excluded.pinned,
+               open = excluded.open,
+               chat_list_hidden = excluded.chat_list_hidden,
+               list_order = excluded.list_order,
+               pinned_order = excluded.pinned_order,
+               notification_mode = excluded.notification_mode,
+               follow_mode = excluded.follow_mode,
+               updated_at = excluded.updated_at",
+            params![
+                dialog.chat_id.get(),
+                dialog.unread_count.map(i64::from),
                 dialog.archived.map(i64::from),
                 dialog.pinned.map(i64::from),
                 dialog.open.map(i64::from),
@@ -4794,12 +5108,7 @@ fn upsert_sqlite_dialog(connection: &Connection, dialog: DialogRecord) -> StoreR
                     .notification_mode
                     .map(dialog_notification_mode_for_store),
                 dialog.follow_mode.map(dialog_follow_mode_for_store),
-                pinned_message_ids_json,
-                dialog.parent_chat_id.map(InlineId::get),
-                dialog.parent_message_id.map(InlineId::get),
-                agent_context_json,
                 now_seconds(),
-                structure_json,
             ],
         )
         .map_err(sqlite_error)?;
@@ -4844,31 +5153,81 @@ fn dialog_follow_mode_from_store(value: &str) -> Option<DialogFollowMode> {
     }
 }
 
+/// Raises the chat's last message and activity date for a newly stored
+/// message. Edits and older history pages never lower or move them.
 fn upsert_sqlite_dialog_last_message(
     connection: &Connection,
     chat_id: InlineId,
     message_id: InlineId,
+    date: i64,
 ) -> StoreResult<()> {
-    let updated = connection
+    connection
         .execute(
-            "UPDATE dialogs
-             SET last_message_id = ?1, updated_at = ?2
-             WHERE chat_id = ?3",
-            params![message_id.get(), now_seconds(), chat_id.get()],
+            "INSERT INTO chats (chat_id, last_message_id, last_activity_date, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(chat_id) DO UPDATE SET
+               last_message_id = MAX(COALESCE(chats.last_message_id, 0), excluded.last_message_id),
+               last_activity_date = MAX(chats.last_activity_date, excluded.last_activity_date)",
+            params![chat_id.get(), message_id.get(), date, now_seconds()],
         )
         .map_err(sqlite_error)?;
-    if updated == 0 {
-        connection
-            .execute(
-                "INSERT INTO dialogs (chat_id, title, last_message_id, unread_count, updated_at)
-                 VALUES (?1, NULL, ?2, 0, ?3)",
-                params![chat_id.get(), message_id.get(), now_seconds()],
-            )
-            .map_err(sqlite_error)?;
-    }
     connection
         .execute(
             "DELETE FROM chat_tombstones WHERE chat_id = ?1",
+            params![chat_id.get()],
+        )
+        .map_err(sqlite_error)?;
+    Ok(())
+}
+
+/// Short kind name stored beside the JSON content, for list previews.
+fn message_kind_for_store(content: &MessageContent) -> Option<String> {
+    serde_json::to_value(content).ok().and_then(|value| {
+        value
+            .get("type")
+            .and_then(|kind| kind.as_str())
+            .map(str::to_owned)
+    })
+}
+
+/// Plain text (or caption) stored beside the JSON content, for previews and
+/// a later full-text index.
+fn message_text_for_store(content: &MessageContent) -> Option<String> {
+    match content {
+        MessageContent::Text { text } => Some(text.clone()),
+        MessageContent::Media { caption, .. } => caption.clone(),
+        _ => None,
+    }
+}
+
+/// Lifts a chat's activity date to its newest stored message.
+fn refresh_chat_activity(connection: &Connection, chat_id: InlineId) -> StoreResult<()> {
+    connection
+        .execute(
+            "UPDATE chats SET last_activity_date = MAX(
+               last_activity_date,
+               COALESCE((SELECT MAX(timestamp) FROM messages WHERE chat_id = ?1), 0)
+             ) WHERE chat_id = ?1",
+            params![chat_id.get()],
+        )
+        .map_err(sqlite_error)?;
+    Ok(())
+}
+
+/// After the newest message is deleted, points the chat at the newest one
+/// still stored.
+fn lower_chat_last_message(connection: &Connection, chat_id: InlineId) -> StoreResult<()> {
+    connection
+        .execute(
+            "UPDATE chats SET
+                 last_message_id = (SELECT MAX(message_id) FROM messages WHERE chat_id = ?1),
+                 last_activity_date = COALESCE(
+                     (SELECT timestamp FROM messages WHERE chat_id = ?1
+                      ORDER BY message_id DESC LIMIT 1), 0)
+             WHERE chat_id = ?1
+               AND last_message_id IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM messages
+                               WHERE chat_id = ?1 AND message_id = chats.last_message_id)",
             params![chat_id.get()],
         )
         .map_err(sqlite_error)?;
@@ -5034,7 +5393,7 @@ fn raw_sqlite_transaction_to_record(raw: RawSqliteTransaction) -> StoreResult<St
     })
 }
 
-fn sqlite_error(error: rusqlite::Error) -> StoreError {
+pub(crate) fn sqlite_error(error: rusqlite::Error) -> StoreError {
     StoreError::internal(format!("sqlite store error: {error}"))
 }
 
@@ -5764,7 +6123,7 @@ mod tests {
             Some("https://cdn.inline.test/grace.jpg")
         );
 
-        let _ = std::fs::remove_file(path);
+        crate::store_schema::remove_store_files(&path);
     }
 
     #[tokio::test]
@@ -5787,7 +6146,7 @@ mod tests {
         reopened.clear_session().await.unwrap();
         assert!(!reopened.logout_pending().await.unwrap());
         drop(reopened);
-        let _ = std::fs::remove_file(path);
+        crate::store_schema::remove_store_files(&path);
     }
 
     #[cfg(unix)]
@@ -5799,11 +6158,15 @@ mod tests {
         let store = SqliteStore::open(&path).unwrap();
         store.save_session(session()).await.unwrap();
 
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let mode = std::fs::metadata(crate::store_schema::v1_path(&path))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o600);
 
         drop(store);
-        let _ = std::fs::remove_file(path);
+        crate::store_schema::remove_store_files(&path);
     }
 
     async fn assert_clear_history_store(store: &dyn ClientStore) {
@@ -6029,7 +6392,7 @@ mod tests {
         );
 
         drop(reopened);
-        let _ = std::fs::remove_file(path);
+        crate::store_schema::remove_store_files(&path);
     }
 
     #[tokio::test]
@@ -6169,7 +6532,7 @@ mod tests {
         );
 
         drop(upgraded);
-        let _ = std::fs::remove_file(path);
+        crate::store_schema::remove_store_files(&path);
     }
 
     #[tokio::test]
@@ -6227,7 +6590,7 @@ mod tests {
         );
 
         drop(reopened);
-        let _ = std::fs::remove_file(path);
+        crate::store_schema::remove_store_files(&path);
     }
 
     #[tokio::test]
@@ -6306,38 +6669,71 @@ mod tests {
         );
 
         drop(reopened);
-        let _ = std::fs::remove_file(path);
+        crate::store_schema::remove_store_files(&path);
     }
 
     #[tokio::test]
-    async fn sqlite_store_commits_sync_cursor_and_journal_removal_atomically() {
-        let path = sqlite_temp_path("sync-journal");
+    async fn sqlite_sync_step_commits_or_rolls_back_as_one() {
+        let path = sqlite_temp_path("sync-step");
         let key = SyncBucketKey::Chat {
             peer: SyncBucketPeer::Chat {
                 chat_id: InlineId::new(7),
             },
         };
         let state = SyncBucketState { seq: 9, date: 90 };
+        let message = test_message(12);
+        let batch = PendingSyncBatch {
+            key,
+            committed_state: state,
+            payload: vec![1, 2, 3],
+        };
+
+        // A step that never commits leaves nothing behind, even across a crash.
         let store = SqliteStore::open(&path).unwrap();
-        store
-            .save_pending_sync_batch(PendingSyncBatch {
-                key,
-                committed_state: state,
-                payload: vec![1, 2, 3],
-            })
+        store.save_pending_sync_batch(batch.clone()).await.unwrap();
+        IN_SYNC_BATCH
+            .scope((), store.record_message(message.clone()))
             .await
             .unwrap();
         drop(store);
-
         let reopened = SqliteStore::open(&path).unwrap();
         assert_eq!(
-            reopened.pending_sync_batches().await.unwrap(),
-            vec![PendingSyncBatch {
-                key,
-                committed_state: state,
-                payload: vec![1, 2, 3],
-            }]
+            reopened
+                .message(message.chat_id, message.message_id)
+                .await
+                .unwrap(),
+            None
         );
+        assert_eq!(
+            reopened.sync_bucket_state(key).await.unwrap(),
+            SyncBucketState::default()
+        );
+        assert!(reopened.pending_sync_batches().await.unwrap().is_empty());
+
+        // An abandoned step rolls back and frees the store for other writers.
+        reopened
+            .save_pending_sync_batch(batch.clone())
+            .await
+            .unwrap();
+        IN_SYNC_BATCH
+            .scope((), reopened.record_message(message.clone()))
+            .await
+            .unwrap();
+        reopened.abandon_sync_batch();
+        assert_eq!(
+            reopened
+                .message(message.chat_id, message.message_id)
+                .await
+                .unwrap(),
+            None
+        );
+
+        // A committed step lands entities, cursor and events together.
+        reopened.save_pending_sync_batch(batch).await.unwrap();
+        IN_SYNC_BATCH
+            .scope((), reopened.record_message(message.clone()))
+            .await
+            .unwrap();
         let lossless = ClientEvent::MessageDeleted {
             chat_id: InlineId::new(7),
             message_id: InlineId::new(11),
@@ -6360,10 +6756,17 @@ mod tests {
         assert_eq!(deliveries[0].event, lossless);
         assert_eq!(deliveries[1], ClientEventDelivery::ephemeral(best_effort));
         assert_eq!(reopened.sync_bucket_state(key).await.unwrap(), state);
-        assert!(reopened.pending_sync_batches().await.unwrap().is_empty());
 
         drop(reopened);
         let reopened = SqliteStore::open(&path).unwrap();
+        assert_eq!(reopened.sync_bucket_state(key).await.unwrap(), state);
+        assert!(
+            reopened
+                .message(message.chat_id, message.message_id)
+                .await
+                .unwrap()
+                .is_some()
+        );
         let pending = reopened.pending_client_events().await.unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].event, lossless);
@@ -6374,7 +6777,7 @@ mod tests {
         assert!(reopened.pending_client_events().await.unwrap().is_empty());
 
         drop(reopened);
-        let _ = std::fs::remove_file(path);
+        crate::store_schema::remove_store_files(&path);
     }
 
     #[tokio::test]
@@ -6401,7 +6804,7 @@ mod tests {
         let reopened = SqliteStore::open(&path).unwrap();
         assert!(reopened.pending_client_events().await.unwrap().is_empty());
         drop(reopened);
-        let bytes = std::fs::read(&path).unwrap();
+        let bytes = std::fs::read(crate::store_schema::v1_path(&path)).unwrap();
         assert!(
             !bytes
                 .windows(b"synthetic-secret".len())
@@ -6443,7 +6846,7 @@ mod tests {
         assert_eq!(store.pending_client_events().await.unwrap().len(), 2);
 
         drop(store);
-        let _ = std::fs::remove_file(path);
+        crate::store_schema::remove_store_files(&path);
     }
 
     #[tokio::test]
@@ -6476,7 +6879,7 @@ mod tests {
         assert_eq!(loaded.chat_id, Some(InlineId::new(7)));
         assert_eq!(loaded.message_id, Some(InlineId::new(11)));
 
-        let _ = std::fs::remove_file(path);
+        crate::store_schema::remove_store_files(&path);
     }
 
     #[tokio::test]
@@ -6533,24 +6936,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sqlite_store_round_trips_message_metadata_and_upgrades_legacy_schema() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection
-            .execute_batch(
-                "CREATE TABLE messages (
-                    chat_id INTEGER NOT NULL,
-                    message_id INTEGER NOT NULL,
-                    sender_id INTEGER NOT NULL,
-                    timestamp INTEGER NOT NULL,
-                    is_outgoing INTEGER NOT NULL,
-                    content_json TEXT NOT NULL,
-                    reply_to_message_id INTEGER,
-                    transaction_json TEXT,
-                    PRIMARY KEY (chat_id, message_id)
-                );",
-            )
-            .unwrap();
-        let store = SqliteStore::from_connection(connection).unwrap();
+    async fn sqlite_store_round_trips_message_metadata() {
+        let store = SqliteStore::open_in_memory().unwrap();
         let mut message = test_message(12);
         message.metadata = MessageMetadata {
             mentioned: Some(true),
@@ -6630,7 +7017,7 @@ mod tests {
             assert_eq!(pending.len(), 1);
             assert_eq!(pending[0].event, ClientEvent::MessageStored { message });
         }
-        std::fs::remove_file(path).unwrap();
+        crate::store_schema::remove_store_files(&path);
     }
 
     #[tokio::test]
@@ -6829,7 +7216,7 @@ mod tests {
                 ConversationKind::DirectMessage
             );
         }
-        std::fs::remove_file(path).unwrap();
+        crate::store_schema::remove_store_files(&path);
     }
 
     #[tokio::test]
@@ -6891,7 +7278,7 @@ mod tests {
             assert!(!cleared.snapshot.spaces_complete);
             assert!(!store.record_account_directory(0, active).await.unwrap());
         }
-        std::fs::remove_file(path).unwrap();
+        crate::store_schema::remove_store_files(&path);
     }
 
     fn sqlite_temp_path(label: &str) -> std::path::PathBuf {
@@ -6903,6 +7290,486 @@ mod tests {
             "inline-client-{label}-{}-{unique}.db",
             std::process::id()
         ))
+    }
+
+    #[tokio::test]
+    async fn sqlite_history_floor_marks_gap_free_pages() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let chat_id = InlineId::new(7);
+        store
+            .record_dialog(DialogRecord::new(chat_id))
+            .await
+            .unwrap();
+        for message_id in 1..=10 {
+            store
+                .record_message(test_message(message_id))
+                .await
+                .unwrap();
+        }
+        let page = |before: Option<i64>| {
+            let store = store.clone();
+            async move {
+                store
+                    .history(HistoryRequest {
+                        chat_id,
+                        limit: Some(3),
+                        before_message_id: before.map(InlineId::new),
+                        after_message_id: None,
+                    })
+                    .await
+                    .unwrap()
+                    .complete
+            }
+        };
+
+        // Nothing is known about gaps until the server has been asked.
+        assert!(!page(None).await);
+
+        // The newest page from the server sets the floor at its oldest message.
+        store
+            .record_history_fetch(chat_id, None, Some(InlineId::new(8)), false)
+            .await
+            .unwrap();
+        assert!(page(None).await);
+        assert!(!page(Some(9)).await, "reaches below the floor");
+
+        // An older page that does not touch the floor leaves it alone.
+        store
+            .record_history_fetch(
+                chat_id,
+                Some(InlineId::new(4)),
+                Some(InlineId::new(1)),
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(!page(Some(8)).await);
+
+        // One that does lowers it, and the start of the chat completes it.
+        store
+            .record_history_fetch(
+                chat_id,
+                Some(InlineId::new(8)),
+                Some(InlineId::new(5)),
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(page(Some(8)).await);
+        assert!(!page(Some(6)).await);
+        store
+            .record_history_fetch(
+                chat_id,
+                Some(InlineId::new(5)),
+                Some(InlineId::new(2)),
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(page(Some(3)).await, "short page at the start of the chat");
+
+        // A repair restarts the floor at its recent page.
+        store
+            .record_history_fetch(chat_id, None, Some(InlineId::new(9)), false)
+            .await
+            .unwrap();
+        assert!(!page(Some(9)).await);
+    }
+
+    #[tokio::test]
+    async fn sqlite_chat_list_orders_by_last_activity() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        // Message IDs are per chat: chat 8's newest message has a lower ID
+        // than chat 7's but is more recent.
+        store
+            .record_message(MessageRecord {
+                timestamp: 100,
+                ..test_message(50)
+            })
+            .await
+            .unwrap();
+        store
+            .record_message(MessageRecord {
+                chat_id: InlineId::new(8),
+                timestamp: 200,
+                ..test_message(3)
+            })
+            .await
+            .unwrap();
+        let order = || {
+            let store = store.clone();
+            async move {
+                store
+                    .dialogs(DialogsRequest {
+                        limit: Some(10),
+                        cursor: None,
+                        order: DialogsOrder::RecentActivity,
+                    })
+                    .await
+                    .unwrap()
+                    .dialogs
+                    .into_iter()
+                    .map(|dialog| {
+                        (
+                            dialog.chat_id.get(),
+                            dialog.last_message_id.map(InlineId::get),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(order().await, vec![(8, Some(3)), (7, Some(50))]);
+
+        // An older page or an edit never moves a chat up.
+        store
+            .record_message(MessageRecord {
+                timestamp: 10,
+                ..test_message(20)
+            })
+            .await
+            .unwrap();
+        assert_eq!(order().await, vec![(8, Some(3)), (7, Some(50))]);
+
+        // A dialog from the server without a last message keeps the stored one,
+        // and deleting the last message falls back to the newest left.
+        store
+            .record_dialog(DialogRecord::new(InlineId::new(7)))
+            .await
+            .unwrap();
+        assert_eq!(order().await, vec![(8, Some(3)), (7, Some(50))]);
+        store
+            .record_message_deleted(InlineId::new(8), InlineId::new(3))
+            .await
+            .unwrap();
+        assert_eq!(order().await, vec![(7, Some(50)), (8, None)]);
+    }
+
+    /// Writes a v1 store back out in the legacy layout, as an older binary
+    /// would have stored the same data. The old store overwrote
+    /// `last_message_id` with whichever message it stored last; that is
+    /// imitated with the chat's oldest message.
+    const TO_LEGACY: &str = "
+        INSERT INTO sessions SELECT id, auth_json, account_namespace, logout_in_progress, updated_at
+            FROM src.account;
+        INSERT INTO sync_state SELECT * FROM src.sync_state;
+        INSERT INTO sync_buckets SELECT * FROM src.sync_buckets;
+        INSERT INTO client_event_outbox SELECT delivery_id, event_json, created_at FROM src.events;
+        INSERT INTO transactions SELECT * FROM src.transactions;
+        INSERT INTO account_directory SELECT * FROM src.account_directory;
+        INSERT INTO users SELECT user_id, display_name, username, first_name, last_name,
+            avatar_url, is_bot, updated_at FROM src.users;
+        INSERT INTO spaces SELECT * FROM src.spaces;
+        INSERT INTO space_members SELECT * FROM src.space_members;
+        INSERT INTO user_settings SELECT * FROM src.user_settings;
+        INSERT INTO chat_participants SELECT * FROM src.chat_participants;
+        INSERT INTO chat_participant_snapshots SELECT chat_id, updated_at FROM src.chats
+            WHERE participants_complete = 1;
+        INSERT INTO chat_tombstones SELECT * FROM src.chat_tombstones;
+        INSERT INTO message_tombstones SELECT * FROM src.message_tombstones;
+        INSERT INTO reactions SELECT * FROM src.reactions;
+        INSERT INTO reaction_snapshots SELECT chat_id, message_id, 0 FROM src.messages
+            WHERE reactions_complete = 1;
+        INSERT INTO messages SELECT chat_id, message_id, sender_id, timestamp, is_outgoing,
+            content_json, reply_to_message_id, transaction_json, metadata_json FROM src.messages;
+        INSERT INTO dialogs (chat_id, peer_user_id, title, emoji, last_message_id, unread_count,
+            space_id, is_public, archived, pinned, open, chat_list_hidden, list_order,
+            pinned_order, notification_mode, follow_mode, pinned_message_ids_json,
+            parent_chat_id, parent_message_id, agent_context_json, updated_at, structure_json)
+        SELECT c.chat_id, c.peer_user_id, c.title, c.emoji,
+            (SELECT MIN(m.message_id) FROM src.messages m WHERE m.chat_id = c.chat_id),
+            d.unread_count, c.space_id, c.is_public, d.archived, d.pinned, d.open,
+            d.chat_list_hidden, d.list_order, d.pinned_order, d.notification_mode,
+            d.follow_mode, c.pinned_message_ids_json, c.parent_chat_id, c.parent_message_id,
+            c.agent_context_json, c.updated_at, c.structure_json
+        FROM src.chats c LEFT JOIN src.dialogs d ON d.chat_id = c.chat_id;
+        INSERT INTO read_states SELECT chat_id, read_max_id, read_unread_count, marked_unread,
+            updated_at FROM src.dialogs WHERE marked_unread IS NOT NULL;
+        INSERT INTO pending_sync_batches VALUES ('chat', 7, 99, 990, x'010203', 0);
+    ";
+
+    fn table_rows(path: &std::path::Path, sql: &str) -> Vec<Vec<rusqlite::types::Value>> {
+        let connection = Connection::open(path).unwrap();
+        let mut stmt = connection.prepare(sql).unwrap();
+        let width = stmt.column_count();
+        stmt.query_map([], |row| {
+            (0..width)
+                .map(|index| row.get::<_, rusqlite::types::Value>(index))
+                .collect()
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn legacy_store_converts_to_v1_without_losing_state() {
+        let source_path = sqlite_temp_path("convert-source");
+        let legacy_path = sqlite_temp_path("convert-legacy");
+
+        // A store holding every kind of state the conversion must keep.
+        let source = SqliteStore::open(&source_path).unwrap();
+        source.save_session(session()).await.unwrap();
+        source
+            .save_sync_state(SyncState {
+                last_sync_date: 1_700,
+            })
+            .await
+            .unwrap();
+        let bucket = SyncBucketKey::Chat {
+            peer: SyncBucketPeer::Chat {
+                chat_id: InlineId::new(7),
+            },
+        };
+        source
+            .save_sync_bucket_state(bucket, SyncBucketState { seq: 41, date: 410 })
+            .await
+            .unwrap();
+        source
+            .save_sync_bucket_state(SyncBucketKey::User, SyncBucketState { seq: 5, date: 50 })
+            .await
+            .unwrap();
+        let undelivered = ClientEvent::MessageDeleted {
+            chat_id: InlineId::new(7),
+            message_id: InlineId::new(3),
+        };
+        source
+            .append_client_events(vec![undelivered.clone()])
+            .await
+            .unwrap();
+        source
+            .record_transaction(stored_transaction("txn-convert", TransactionState::Queued))
+            .await
+            .unwrap();
+        source
+            .record_user_settings(UserSettingsRecord {
+                notification_mode: Some(crate::NotificationMode::Mentions),
+                silent: Some(true),
+                zen_mode_requires_mention: None,
+                zen_mode_uses_default_rules: None,
+                zen_mode_custom_rules: Some("only urgent".to_owned()),
+                disable_dm_notifications: Some(false),
+            })
+            .await
+            .unwrap();
+        source
+            .record_users(vec![UserRecord {
+                user_id: InlineId::new(2),
+                display_name: Some("Dena's Codex".to_owned()),
+                username: Some("dena".to_owned()),
+                first_name: Some("Dena".to_owned()),
+                last_name: None,
+                avatar_url: None,
+                is_bot: Some(true),
+            }])
+            .await
+            .unwrap();
+        for (chat_id, title, pinned) in [(7, "general", true), (8, "design", false)] {
+            let mut dialog = DialogRecord::new(InlineId::new(chat_id));
+            dialog.title = Some(title.to_owned());
+            dialog.pinned = Some(pinned);
+            dialog.unread_count = Some(2);
+            source.record_dialog(dialog).await.unwrap();
+        }
+        for message_id in 1..=5 {
+            source
+                .record_message(test_message(message_id))
+                .await
+                .unwrap();
+        }
+        let mut sent = test_message(6);
+        sent.is_outgoing = true;
+        sent.transaction =
+            Some(stored_transaction("txn-convert", TransactionState::Queued).identity);
+        source.record_message(sent.clone()).await.unwrap();
+        source
+            .record_message(MessageRecord {
+                chat_id: InlineId::new(8),
+                timestamp: 3,
+                ..test_message(30)
+            })
+            .await
+            .unwrap();
+        source
+            .record_message_deleted(InlineId::new(7), InlineId::new(3))
+            .await
+            .unwrap();
+        source
+            .replace_message_reactions(
+                InlineId::new(7),
+                InlineId::new(5),
+                vec![StoredReaction {
+                    chat_id: InlineId::new(7),
+                    message_id: InlineId::new(5),
+                    user_id: InlineId::new(2),
+                    reaction: "👍".to_owned(),
+                }],
+            )
+            .await
+            .unwrap();
+        source
+            .record_chat_participants(
+                InlineId::new(7),
+                vec![ChatParticipantRecord {
+                    user_id: InlineId::new(2),
+                    date: Some(10),
+                }],
+            )
+            .await
+            .unwrap();
+        source
+            .record_read_state(StoredReadState {
+                chat_id: InlineId::new(7),
+                read_max_id: Some(InlineId::new(4)),
+                unread_count: Some(2),
+                marked_unread: false,
+            })
+            .await
+            .unwrap();
+        // A read state for a chat the store has no dialog for.
+        source
+            .record_read_state(StoredReadState {
+                chat_id: InlineId::new(9),
+                read_max_id: Some(InlineId::new(1)),
+                unread_count: Some(0),
+                marked_unread: true,
+            })
+            .await
+            .unwrap();
+        drop(source);
+        let source_v1 = crate::store_schema::v1_path(&source_path);
+
+        // The same data in the legacy layout.
+        {
+            let legacy = Connection::open(&legacy_path).unwrap();
+            upgrade_legacy_sqlite(&legacy).unwrap();
+            legacy
+                .execute(
+                    "ATTACH DATABASE ?1 AS src",
+                    params![source_v1.to_string_lossy()],
+                )
+                .unwrap();
+            legacy.execute_batch(TO_LEGACY).unwrap();
+            legacy.execute_batch("DETACH DATABASE src").unwrap();
+        }
+        let legacy_before = std::fs::read(&legacy_path).unwrap();
+
+        let converted = SqliteStore::open(&legacy_path).unwrap();
+        let converted_v1 = crate::store_schema::v1_path(&legacy_path);
+
+        // Every table holds the same rows as the store it came from.
+        for sql in [
+            "SELECT * FROM account",
+            "SELECT * FROM sync_state",
+            "SELECT * FROM sync_buckets ORDER BY 1, 2",
+            "SELECT delivery_id, event_json, created_at FROM events ORDER BY 1",
+            "SELECT * FROM transactions ORDER BY 1",
+            "SELECT user_id, display_name, username, first_name, last_name, avatar_url, is_bot,
+                    updated_at FROM users ORDER BY 1",
+            "SELECT * FROM user_settings",
+            "SELECT * FROM chat_participants ORDER BY 1, 2",
+            "SELECT * FROM message_tombstones ORDER BY 1, 2",
+            "SELECT * FROM reactions ORDER BY 1, 2, 3, 4",
+            "SELECT * FROM messages ORDER BY 1, 2",
+            "SELECT chat_id, peer_user_id, space_id, parent_chat_id, parent_message_id, title,
+                    emoji, is_public, last_message_id, last_activity_date, history_floor_id,
+                    participants_complete, pinned_message_ids_json, agent_context_json,
+                    structure_json FROM chats ORDER BY 1",
+            "SELECT chat_id, unread_count, unread_mentions, archived, pinned, open,
+                    chat_list_hidden, list_order, pinned_order, notification_mode, follow_mode,
+                    read_max_id, read_unread_count, marked_unread FROM dialogs ORDER BY 1",
+        ] {
+            let before = table_rows(&source_v1, sql);
+            assert!(!before.is_empty() || sql.contains("tombstones"), "{sql}");
+            assert_eq!(table_rows(&converted_v1, sql), before, "{sql}");
+        }
+        assert_eq!(
+            table_rows(
+                &converted_v1,
+                "SELECT last_message_id FROM chats WHERE chat_id = 7"
+            ),
+            vec![vec![rusqlite::types::Value::Integer(6)]],
+        );
+
+        // And reads through the store agree.
+        assert!(converted.load_session().await.unwrap().is_some());
+        assert_eq!(
+            converted.sync_bucket_state(bucket).await.unwrap(),
+            SyncBucketState { seq: 41, date: 410 }
+        );
+        let pending = converted.pending_client_events().await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].event, undelivered);
+        assert_eq!(
+            converted
+                .message(sent.chat_id, sent.message_id)
+                .await
+                .unwrap(),
+            Some(sent)
+        );
+        assert_eq!(
+            converted
+                .user(InlineId::new(2))
+                .await
+                .unwrap()
+                .and_then(|user| user.display_name)
+                .as_deref(),
+            Some("Dena's Codex")
+        );
+        assert_eq!(
+            converted
+                .read_state(InlineId::new(9))
+                .await
+                .unwrap()
+                .map(|state| state.marked_unread),
+            Some(true)
+        );
+        let list = converted
+            .dialogs(DialogsRequest {
+                limit: Some(10),
+                cursor: None,
+                order: DialogsOrder::RecentActivity,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            list.dialogs
+                .iter()
+                .map(|dialog| dialog.chat_id.get())
+                .collect::<Vec<_>>(),
+            vec![7, 8]
+        );
+
+        // The legacy file is left as it was, for rollback.
+        drop(converted);
+        assert_eq!(std::fs::read(&legacy_path).unwrap(), legacy_before);
+        crate::store_schema::remove_store_files(&source_path);
+        crate::store_schema::remove_store_files(&legacy_path);
+    }
+
+    /// Times converting a real store. Point INLINE_CONVERT_STORE at a copy:
+    /// `INLINE_CONVERT_STORE=/tmp/copy.sqlite cargo test -p inline-client
+    /// --release time_legacy_conversion -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs a copy of a real store"]
+    fn time_legacy_conversion() {
+        let path = std::path::PathBuf::from(std::env::var("INLINE_CONVERT_STORE").unwrap());
+        let _ = std::fs::remove_file(crate::store_schema::v1_path(&path));
+        let started = std::time::Instant::now();
+        let store = SqliteStore::open(&path).unwrap();
+        let elapsed = started.elapsed();
+        let connection = store.connection.lock().unwrap();
+        let count = |sql: &str| -> i64 { connection.query_row(sql, [], |row| row.get(0)).unwrap() };
+        println!(
+            "converted in {elapsed:?}: {} chats, {} dialogs, {} messages, {} users, {} buckets, {} events, {} transactions, {} messages with a random id",
+            count("SELECT COUNT(*) FROM chats"),
+            count("SELECT COUNT(*) FROM dialogs"),
+            count("SELECT COUNT(*) FROM messages"),
+            count("SELECT COUNT(*) FROM users"),
+            count("SELECT COUNT(*) FROM sync_buckets"),
+            count("SELECT COUNT(*) FROM events"),
+            count("SELECT COUNT(*) FROM transactions"),
+            count("SELECT COUNT(*) FROM messages WHERE random_id IS NOT NULL"),
+        );
     }
 
     fn stored_transaction(id: &str, state: TransactionState) -> StoredTransaction {
