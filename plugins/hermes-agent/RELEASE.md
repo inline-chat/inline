@@ -74,10 +74,12 @@ Catalog source also carries the bundled sidecar. Registry-only checks and npm
 publication run `release-stage.mjs --verify-source-bundle` to compare it with
 the isolated build from pinned registry dependencies. Tagged release preparation
 rejects candidate dependency overrides. To regenerate after an SDK or
-sidecar change, run `release:stage`, copy the sidecar from the reported stage
-into `plugin/inline/sidecar/index.mjs`, then rerun staging with
+sidecar change, run `node scripts/release-stage.mjs --prepare-only
+--write-source-bundle`, which writes the isolated build into
+`plugin/inline/sidecar/index.mjs`, then rerun staging with
 `--verify-source-bundle` and commit the result. A workspace build is not the
-canonical catalog artifact.
+canonical catalog artifact. Staging removes its isolated install tree when it
+finishes; the packed artifact stays at the printed path.
 
 Before the dependency releases are published, source CI and candidate Umbrel
 checks use `node scripts/ci/prepare-hermes-candidate.mjs <artifact-directory>`.

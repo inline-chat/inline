@@ -1,3 +1,4 @@
+import { rmSync } from "node:fs"
 import { appendFile, chmod, cp, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
 import { createHash } from "node:crypto"
 import os from "node:os"
@@ -8,21 +9,25 @@ import { parseReleaseTag } from "../../../scripts/ci/release-tag.mjs"
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const repoRoot = path.resolve(packageRoot, "..", "..")
-const { mode, outputDir: requestedOutputDir, candidateSdkTarball, candidateProtocolTarball, verifySourceBundle, version, tag, sha } = parseArgs(process.argv.slice(2))
+const { mode, outputDir: requestedOutputDir, candidateSdkTarball, candidateProtocolTarball, verifySourceBundle, writeSourceBundle, version, tag, sha } = parseArgs(process.argv.slice(2))
 if (version && (candidateSdkTarball || candidateProtocolTarball)) {
   throw new Error("Tagged releases require registry dependencies; candidate tarball overrides are not allowed")
 }
 const sourceBundle = path.join(packageRoot, "plugin", "inline", "sidecar", "index.mjs")
-if (verifySourceBundle) {
+if (verifySourceBundle || writeSourceBundle) {
   execFileSync("git", ["ls-files", "--error-unmatch", "--", path.relative(repoRoot, sourceBundle)], {
     cwd: repoRoot,
     stdio: "ignore",
   })
 }
+// The isolated install tree is disposable: remove it however the run ends.
+// The artifact lives in the requested output directory, or in its own small
+// temporary directory, so the printed artifact path outlives the stage.
 const stageRoot = await mkdtemp(path.join(os.tmpdir(), "inline-hermes-release-"))
+process.on("exit", () => rmSync(stageRoot, { recursive: true, force: true }))
 const stagePackageRoot = path.join(stageRoot, "plugins", "hermes-agent")
 const outputDir = requestedOutputDir == null
-  ? path.join(stageRoot, "artifact")
+  ? await mkdtemp(path.join(os.tmpdir(), "inline-hermes-artifact-"))
   : path.resolve(requestedOutputDir)
 const packageJson = JSON.parse(await readFile(path.join(packageRoot, "package.json"), "utf8"))
 if (version && (packageJson.name !== parseReleaseTag(tag, "npm").name || packageJson.private === true)) {
@@ -108,6 +113,11 @@ if (verifySourceBundle) {
   }
   console.log(`Hermes source bundle verified (${candidateSdkTarball ? "candidate" : "registry"} dependencies): sha256:${createHash("sha256").update(builtBundle).digest("hex")}`)
 }
+if (writeSourceBundle) {
+  const builtBundle = await readFile(path.join(stagePackageRoot, "plugin", "inline", "sidecar", "index.mjs"))
+  await writeFile(sourceBundle, builtBundle)
+  console.log(`Hermes source bundle written from registry dependencies: sha256:${createHash("sha256").update(builtBundle).digest("hex")}`)
+}
 
 if (version) {
   // Source contracts and the tracked bundle comparison must see the original
@@ -168,7 +178,6 @@ if (mode === "--dry-run") {
   })
 }
 
-console.log(`Hermes release stage: ${stagePackageRoot}`)
 console.log(`Hermes release artifact: ${artifactPath}`)
 console.log(`Hermes release artifact sha256: ${artifactSha256}`)
 console.log(`Hermes release artifact files: ${packed.files.map((file) => file.path).sort().join(",")}`)
@@ -179,6 +188,7 @@ function parseArgs(argv) {
   let candidateSdkTarball
   let candidateProtocolTarball
   let verifySourceBundle = false
+  let writeSourceBundle = false
   const release = {}
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
@@ -197,6 +207,10 @@ function parseArgs(argv) {
       verifySourceBundle = true
       continue
     }
+    if (arg === "--write-source-bundle") {
+      writeSourceBundle = true
+      continue
+    }
     if (arg === "--output-dir") {
       const value = argv[++index]
       if (!value || value.startsWith("--")) throw new Error("--output-dir requires a path")
@@ -212,6 +226,9 @@ function parseArgs(argv) {
     }
     throw new Error(`unknown argument: ${arg}`)
   }
+  if (writeSourceBundle && (verifySourceBundle || candidateSdkTarball || candidateProtocolTarball || Object.keys(release).length)) {
+    throw new Error("--write-source-bundle regenerates the tracked sidecar from registry dependencies only; run it without verification, candidates, or release identity")
+  }
   if (Object.keys(release).length) {
     if (Object.keys(release).length !== 3) throw new Error("--version, --tag, and --sha are required together")
     const parsed = parseReleaseTag(release.tag, "npm")
@@ -220,5 +237,5 @@ function parseArgs(argv) {
     }
     if (outputDir && /[\r\n]/.test(outputDir)) throw new Error("Invalid release output directory")
   }
-  return { mode, outputDir, candidateSdkTarball, candidateProtocolTarball, verifySourceBundle, ...release }
+  return { mode, outputDir, candidateSdkTarball, candidateProtocolTarball, verifySourceBundle, writeSourceBundle, ...release }
 }

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 import { createHash } from "node:crypto"
-import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 
@@ -201,6 +201,27 @@ describe("Hermes tag release staging", () => {
       expect((await operations()).map(({ program, args }) => `${program} ${args[0]}`)).toEqual(["npm install", "bun run"])
       expect(await Bun.file(path.join(outputDir, "release-artifact.json")).exists()).toBe(false)
     }
+  })
+
+  it("removes its isolated install tree whether staging passes or fails", async () => {
+    const stages = async () => (await readdir(directory)).filter((name) => name.startsWith("inline-hermes-release-"))
+    expect(stage(["--prepare-only", "--verify-source-bundle"]).code).toBe(0)
+    expect(await stages()).toEqual([])
+    expect(stage(["--prepare-only", "--verify-source-bundle"], { HERMES_STAGE_FAIL_CHECK: "1" }).code).not.toBe(0)
+    expect(await stages()).toEqual([])
+  })
+
+  it("regenerates the tracked sidecar from the isolated registry build", async () => {
+    const result = stage(["--prepare-only", "--write-source-bundle"], { HERMES_STAGE_BAD_BUNDLE: "1" })
+    expect(result.code, result.error).toBe(0)
+    expect(await readFile(path.join(packageRoot, "plugin/inline/sidecar/index.mjs"), "utf8")).toBe("different")
+    await rm(calls, { force: true })
+    for (const args of [
+      ["--write-source-bundle", "--verify-source-bundle"],
+      ["--write-source-bundle", ...releaseArgs],
+      ["--write-source-bundle", "--candidate-sdk-tarball", "/fixture/sdk.tgz", "--candidate-protocol-tarball", "/fixture/protocol.tgz"],
+    ]) expect(stage(["--prepare-only", ...args]).code).not.toBe(0)
+    expect(await Bun.file(calls).exists()).toBe(false)
   })
 
   it("does not issue a release receipt for corrupt packed integrity", async () => {
