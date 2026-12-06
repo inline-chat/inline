@@ -3313,6 +3313,25 @@ export interface Message {
      * @generated from protobuf field: optional MessageVia via = 30;
      */
     via?: MessageVia;
+    /**
+     * Set when the server posted this message for its sender from a schedule.
+     *
+     * @generated from protobuf field: optional MessageScheduleInfo schedule = 31;
+     */
+    schedule?: MessageScheduleInfo;
+}
+/**
+ * A message posted from a schedule. Apps show a "Scheduled" chip that opens
+ * the schedule only when schedule_id is set (repeating schedules); a one-off
+ * send leaves it unset and looks like any other message.
+ *
+ * @generated from protobuf message MessageScheduleInfo
+ */
+export interface MessageScheduleInfo {
+    /**
+     * @generated from protobuf field: optional int64 schedule_id = 1;
+     */
+    scheduleId?: bigint;
 }
 /**
  * Who sent a message for its sender, shown as "Sent via <name>". Set by the
@@ -7340,6 +7359,42 @@ export interface RpcCall {
          */
         createBillingPortal: CreateBillingPortalInput;
     } | {
+        oneofKind: "createSchedule";
+        /**
+         * @generated from protobuf field: CreateScheduleInput createSchedule = 182;
+         */
+        createSchedule: CreateScheduleInput;
+    } | {
+        oneofKind: "updateSchedule";
+        /**
+         * @generated from protobuf field: UpdateScheduleInput updateSchedule = 183;
+         */
+        updateSchedule: UpdateScheduleInput;
+    } | {
+        oneofKind: "deleteSchedule";
+        /**
+         * @generated from protobuf field: DeleteScheduleInput deleteSchedule = 184;
+         */
+        deleteSchedule: DeleteScheduleInput;
+    } | {
+        oneofKind: "getSchedules";
+        /**
+         * @generated from protobuf field: GetSchedulesInput getSchedules = 185;
+         */
+        getSchedules: GetSchedulesInput;
+    } | {
+        oneofKind: "runScheduleNow";
+        /**
+         * @generated from protobuf field: RunScheduleNowInput runScheduleNow = 186;
+         */
+        runScheduleNow: RunScheduleNowInput;
+    } | {
+        oneofKind: "getScheduleRuns";
+        /**
+         * @generated from protobuf field: GetScheduleRunsInput getScheduleRuns = 187;
+         */
+        getScheduleRuns: GetScheduleRunsInput;
+    } | {
         oneofKind: undefined;
     };
 }
@@ -8404,6 +8459,42 @@ export interface RpcResult {
          * @generated from protobuf field: CreateBillingPortalResult createBillingPortal = 177;
          */
         createBillingPortal: CreateBillingPortalResult;
+    } | {
+        oneofKind: "createSchedule";
+        /**
+         * @generated from protobuf field: CreateScheduleResult createSchedule = 182;
+         */
+        createSchedule: CreateScheduleResult;
+    } | {
+        oneofKind: "updateSchedule";
+        /**
+         * @generated from protobuf field: UpdateScheduleResult updateSchedule = 183;
+         */
+        updateSchedule: UpdateScheduleResult;
+    } | {
+        oneofKind: "deleteSchedule";
+        /**
+         * @generated from protobuf field: DeleteScheduleResult deleteSchedule = 184;
+         */
+        deleteSchedule: DeleteScheduleResult;
+    } | {
+        oneofKind: "getSchedules";
+        /**
+         * @generated from protobuf field: GetSchedulesResult getSchedules = 185;
+         */
+        getSchedules: GetSchedulesResult;
+    } | {
+        oneofKind: "runScheduleNow";
+        /**
+         * @generated from protobuf field: RunScheduleNowResult runScheduleNow = 186;
+         */
+        runScheduleNow: RunScheduleNowResult;
+    } | {
+        oneofKind: "getScheduleRuns";
+        /**
+         * @generated from protobuf field: GetScheduleRunsResult getScheduleRuns = 187;
+         */
+        getScheduleRuns: GetScheduleRunsResult;
     } | {
         oneofKind: undefined;
     };
@@ -12258,6 +12349,557 @@ export interface CreateBillingPortalResult {
      */
     url: string;
 }
+// --- Scheduled messages ---------------------------------------------------
+
+/**
+ * A message the server posts as its owner at a set time, once or on a repeat.
+ * Each run goes through the normal send path, so mentions, bot wake-ups,
+ * notifications and access checks behave as if the owner sent it then.
+ * A reminder is a schedule whose peer is the owner's own chat.
+ *
+ * @generated from protobuf message Schedule
+ */
+export interface Schedule {
+    /**
+     * @generated from protobuf field: int64 id = 1;
+     */
+    id: bigint;
+    /**
+     * Chat each run posts into, or the parent of each run's new thread.
+     *
+     * @generated from protobuf field: Peer peer_id = 2;
+     */
+    peerId?: Peer;
+    /**
+     * Who each run posts as. Only the owner can change the schedule.
+     *
+     * @generated from protobuf field: int64 owner_user_id = 3;
+     */
+    ownerUserId: bigint;
+    /**
+     * @generated from protobuf field: ScheduleScope scope = 4;
+     */
+    scope: ScheduleScope;
+    /**
+     * @generated from protobuf field: ScheduleTiming timing = 5;
+     */
+    timing?: ScheduleTiming;
+    /**
+     * @generated from protobuf field: ScheduleDelivery delivery = 6;
+     */
+    delivery?: ScheduleDelivery;
+    /**
+     * What each run posts: text, or a forward of one message (reminders about
+     * a message). Exactly one is set.
+     *
+     * @generated from protobuf field: optional string text = 7;
+     */
+    text?: string;
+    /**
+     * @generated from protobuf field: optional MessageEntities entities = 8;
+     */
+    entities?: MessageEntities;
+    /**
+     * @generated from protobuf field: optional ScheduleForward forward = 9;
+     */
+    forward?: ScheduleForward;
+    /**
+     * Reply target in peer_id, for "in this chat" runs.
+     *
+     * @generated from protobuf field: optional int64 reply_to_msg_id = 10;
+     */
+    replyToMsgId?: bigint;
+    /**
+     * Runs post without notifying other people.
+     *
+     * @generated from protobuf field: bool silent = 11;
+     */
+    silent: boolean;
+    /**
+     * Optional name, used for new-thread titles and in lists.
+     *
+     * @generated from protobuf field: optional string title = 12;
+     */
+    title?: string;
+    /**
+     * @generated from protobuf field: ScheduleState state = 13;
+     */
+    state: ScheduleState;
+    /**
+     * Why the server paused the schedule. Unset when the owner paused it.
+     *
+     * @generated from protobuf field: optional SchedulePauseReason pause_reason = 14;
+     */
+    pauseReason?: SchedulePauseReason;
+    /**
+     * Unix seconds of the next run. Unset when paused or done.
+     *
+     * @generated from protobuf field: optional int64 next_run_date = 15;
+     */
+    nextRunDate?: bigint;
+    /**
+     * Runs posted so far.
+     *
+     * @generated from protobuf field: int32 run_count = 16;
+     */
+    runCount: number;
+    /**
+     * Agent or owned bot that created it for the owner, as on messages.
+     *
+     * @generated from protobuf field: optional MessageVia created_via = 17;
+     */
+    createdVia?: MessageVia;
+    /**
+     * Bumped on every change. Updates carry it so stale copies are ignored.
+     *
+     * @generated from protobuf field: int32 revision = 18;
+     */
+    revision: number;
+    /**
+     * @generated from protobuf field: int64 date = 19;
+     */
+    date: bigint;
+}
+/**
+ * @generated from protobuf message ScheduleTiming
+ */
+export interface ScheduleTiming {
+    /**
+     * @generated from protobuf oneof: kind
+     */
+    kind: {
+        oneofKind: "at";
+        /**
+         * Unix seconds of a one-off run.
+         *
+         * @generated from protobuf field: int64 at = 1;
+         */
+        at: bigint;
+    } | {
+        oneofKind: "repeat";
+        /**
+         * @generated from protobuf field: Recurrence repeat = 2;
+         */
+        repeat: Recurrence;
+    } | {
+        oneofKind: undefined;
+    };
+}
+/**
+ * A calendar rule in a time zone, so 9:00 stays 9:00 local time across
+ * daylight-saving changes.
+ *
+ * @generated from protobuf message Recurrence
+ */
+export interface Recurrence {
+    /**
+     * @generated from protobuf field: RecurrenceFrequency frequency = 1;
+     */
+    frequency: RecurrenceFrequency;
+    /**
+     * Every N hours, days, weeks or months. At least 1.
+     *
+     * @generated from protobuf field: int32 interval = 2;
+     */
+    interval: number;
+    /**
+     * ISO weekdays (1 = Monday ... 7 = Sunday). WEEKLY: the days it runs.
+     * DAILY: optional filter, such as Monday to Friday for weekdays.
+     *
+     * @generated from protobuf field: repeated int32 weekdays = 3;
+     */
+    weekdays: number[];
+    /**
+     * MONTHLY: days of the month, 1 to 31; -1 is the last day.
+     *
+     * @generated from protobuf field: repeated int32 month_days = 4;
+     */
+    monthDays: number[];
+    /**
+     * Local time of day, minutes after midnight. HOURLY uses only the minute
+     * within the hour.
+     *
+     * @generated from protobuf field: int32 minute_of_day = 5;
+     */
+    minuteOfDay: number;
+    /**
+     * IANA name, such as "America/Toronto".
+     *
+     * @generated from protobuf field: string time_zone = 6;
+     */
+    timeZone: string;
+    /**
+     * Unix seconds. Runs start at or after it; intervals count from it.
+     *
+     * @generated from protobuf field: optional int64 start_date = 7;
+     */
+    startDate?: bigint;
+    /**
+     * Unix seconds. No run after it.
+     *
+     * @generated from protobuf field: optional int64 until = 8;
+     */
+    until?: bigint;
+    /**
+     * Stop after this many runs.
+     *
+     * @generated from protobuf field: optional int32 count = 9;
+     */
+    count?: number;
+}
+/**
+ * @generated from protobuf message ScheduleDelivery
+ */
+export interface ScheduleDelivery {
+    /**
+     * @generated from protobuf oneof: mode
+     */
+    mode: {
+        oneofKind: "sameChat";
+        /**
+         * Every run posts in peer_id.
+         *
+         * @generated from protobuf field: ScheduleSameChat same_chat = 1;
+         */
+        sameChat: ScheduleSameChat;
+    } | {
+        oneofKind: "newThread";
+        /**
+         * Every run opens a new subthread of peer_id.
+         *
+         * @generated from protobuf field: ScheduleNewThread new_thread = 2;
+         */
+        newThread: ScheduleNewThread;
+    } | {
+        oneofKind: undefined;
+    };
+    /**
+     * Bot each run addresses. Unless peer_id is the bot's DM or a thread bound
+     * to it, the server makes each run's text start with its mention.
+     *
+     * @generated from protobuf field: optional int64 bot_user_id = 3;
+     */
+    botUserId?: bigint;
+}
+/**
+ * @generated from protobuf message ScheduleSameChat
+ */
+export interface ScheduleSameChat {
+}
+/**
+ * @generated from protobuf message ScheduleNewThread
+ */
+export interface ScheduleNewThread {
+    /**
+     * Each run's thread is titled "<title> · <date>".
+     *
+     * @generated from protobuf field: string title = 1;
+     */
+    title: string;
+    /**
+     * Binds each run's thread to an Agent, as CreateSubthreadInput does.
+     *
+     * @generated from protobuf field: optional AgentThreadContext agent_context = 2;
+     */
+    agentContext?: AgentThreadContext;
+}
+/**
+ * A message to forward at run time, for reminders about a message.
+ *
+ * @generated from protobuf message ScheduleForward
+ */
+export interface ScheduleForward {
+    /**
+     * @generated from protobuf field: Peer from_peer_id = 1;
+     */
+    fromPeerId?: Peer;
+    /**
+     * @generated from protobuf field: int64 message_id = 2;
+     */
+    messageId: bigint;
+}
+/**
+ * @generated from protobuf message ScheduleRun
+ */
+export interface ScheduleRun {
+    /**
+     * @generated from protobuf field: int64 schedule_id = 1;
+     */
+    scheduleId: bigint;
+    /**
+     * 1 for the first run.
+     *
+     * @generated from protobuf field: int32 occurrence = 2;
+     */
+    occurrence: number;
+    /**
+     * Unix seconds the run was due.
+     *
+     * @generated from protobuf field: int64 due_date = 3;
+     */
+    dueDate: bigint;
+    /**
+     * @generated from protobuf field: ScheduleRunStatus status = 4;
+     */
+    status: ScheduleRunStatus;
+    /**
+     * @generated from protobuf field: optional ScheduleRunReason reason = 5;
+     */
+    reason?: ScheduleRunReason;
+    /**
+     * Unix seconds it posted.
+     *
+     * @generated from protobuf field: optional int64 posted_date = 6;
+     */
+    postedDate?: bigint;
+    /**
+     * Where it posted: peer_id, or the run's new thread.
+     *
+     * @generated from protobuf field: optional Peer peer_id = 7;
+     */
+    peerId?: Peer;
+    /**
+     * @generated from protobuf field: optional int64 message_id = 8;
+     */
+    messageId?: bigint;
+    /**
+     * Due runs folded into this one after downtime.
+     *
+     * @generated from protobuf field: int32 missed_count = 9;
+     */
+    missedCount: number;
+    /**
+     * The addressed bot has posted in the run's chat since it ran.
+     *
+     * @generated from protobuf field: optional bool bot_replied = 10;
+     */
+    botReplied?: boolean;
+}
+/**
+ * @generated from protobuf message CreateScheduleInput
+ */
+export interface CreateScheduleInput {
+    /**
+     * @generated from protobuf field: InputPeer peer_id = 1;
+     */
+    peerId?: InputPeer;
+    /**
+     * @generated from protobuf field: ScheduleTiming timing = 2;
+     */
+    timing?: ScheduleTiming;
+    /**
+     * Defaults to same_chat.
+     *
+     * @generated from protobuf field: optional ScheduleDelivery delivery = 3;
+     */
+    delivery?: ScheduleDelivery;
+    /**
+     * @generated from protobuf field: optional string text = 4;
+     */
+    text?: string;
+    /**
+     * @generated from protobuf field: optional MessageEntities entities = 5;
+     */
+    entities?: MessageEntities;
+    /**
+     * @generated from protobuf field: optional ScheduleForward forward = 6;
+     */
+    forward?: ScheduleForward;
+    /**
+     * @generated from protobuf field: optional int64 reply_to_msg_id = 7;
+     */
+    replyToMsgId?: bigint;
+    /**
+     * @generated from protobuf field: bool silent = 8;
+     */
+    silent: boolean;
+    /**
+     * @generated from protobuf field: optional string title = 9;
+     */
+    title?: string;
+    /**
+     * Retried creates with the same id return the first schedule.
+     *
+     * @generated from protobuf field: int64 random_id = 10;
+     */
+    randomId: bigint;
+    /**
+     * The agent creating it for the caller, as on SendMessageInput.
+     *
+     * @generated from protobuf field: optional InputMessageVia via = 11;
+     */
+    via?: InputMessageVia;
+}
+/**
+ * @generated from protobuf message CreateScheduleResult
+ */
+export interface CreateScheduleResult {
+    /**
+     * @generated from protobuf field: Schedule schedule = 1;
+     */
+    schedule?: Schedule;
+}
+/**
+ * @generated from protobuf message UpdateScheduleInput
+ */
+export interface UpdateScheduleInput {
+    /**
+     * @generated from protobuf field: int64 schedule_id = 1;
+     */
+    scheduleId: bigint;
+    /**
+     * The revision being edited. A stale one is refused.
+     *
+     * @generated from protobuf field: int32 revision = 2;
+     */
+    revision: number;
+    /**
+     * Fields to change. Absent fields keep their value.
+     *
+     * @generated from protobuf field: optional ScheduleTiming timing = 3;
+     */
+    timing?: ScheduleTiming;
+    /**
+     * @generated from protobuf field: optional ScheduleDelivery delivery = 4;
+     */
+    delivery?: ScheduleDelivery;
+    /**
+     * @generated from protobuf field: optional string text = 5;
+     */
+    text?: string;
+    /**
+     * @generated from protobuf field: optional MessageEntities entities = 6;
+     */
+    entities?: MessageEntities;
+    /**
+     * @generated from protobuf field: optional bool silent = 7;
+     */
+    silent?: boolean;
+    /**
+     * @generated from protobuf field: optional string title = 8;
+     */
+    title?: string;
+    /**
+     * @generated from protobuf field: optional ScheduleAction action = 9;
+     */
+    action?: ScheduleAction;
+}
+/**
+ * @generated from protobuf message UpdateScheduleResult
+ */
+export interface UpdateScheduleResult {
+    /**
+     * @generated from protobuf field: Schedule schedule = 1;
+     */
+    schedule?: Schedule;
+}
+/**
+ * @generated from protobuf message DeleteScheduleInput
+ */
+export interface DeleteScheduleInput {
+    /**
+     * @generated from protobuf field: int64 schedule_id = 1;
+     */
+    scheduleId: bigint;
+}
+/**
+ * @generated from protobuf message DeleteScheduleResult
+ */
+export interface DeleteScheduleResult {
+}
+/**
+ * @generated from protobuf message GetSchedulesInput
+ */
+export interface GetSchedulesInput {
+    /**
+     * Unset: the caller's own schedules in every chat. Set: the caller's in
+     * that chat plus others' repeating schedules there.
+     *
+     * @generated from protobuf field: optional InputPeer peer_id = 1;
+     */
+    peerId?: InputPeer;
+    /**
+     * Include one-offs that already posted and finished repeats.
+     *
+     * @generated from protobuf field: bool include_done = 2;
+     */
+    includeDone: boolean;
+}
+/**
+ * @generated from protobuf message GetSchedulesResult
+ */
+export interface GetSchedulesResult {
+    /**
+     * @generated from protobuf field: repeated Schedule schedules = 1;
+     */
+    schedules: Schedule[];
+}
+/**
+ * @generated from protobuf message RunScheduleNowInput
+ */
+export interface RunScheduleNowInput {
+    /**
+     * @generated from protobuf field: int64 schedule_id = 1;
+     */
+    scheduleId: bigint;
+}
+/**
+ * @generated from protobuf message RunScheduleNowResult
+ */
+export interface RunScheduleNowResult {
+    /**
+     * @generated from protobuf field: Schedule schedule = 1;
+     */
+    schedule?: Schedule;
+}
+/**
+ * @generated from protobuf message GetScheduleRunsInput
+ */
+export interface GetScheduleRunsInput {
+    /**
+     * @generated from protobuf field: int64 schedule_id = 1;
+     */
+    scheduleId: bigint;
+    /**
+     * Newest first. Runs older than this occurrence.
+     *
+     * @generated from protobuf field: optional int32 before_occurrence = 2;
+     */
+    beforeOccurrence?: number;
+    /**
+     * Default 20, at most 100.
+     *
+     * @generated from protobuf field: optional int32 limit = 3;
+     */
+    limit?: number;
+}
+/**
+ * @generated from protobuf message GetScheduleRunsResult
+ */
+export interface GetScheduleRunsResult {
+    /**
+     * @generated from protobuf field: repeated ScheduleRun runs = 1;
+     */
+    runs: ScheduleRun[];
+}
+/**
+ * @generated from protobuf message UpdateSchedule
+ */
+export interface UpdateSchedule {
+    /**
+     * @generated from protobuf field: Schedule schedule = 1;
+     */
+    schedule?: Schedule;
+}
+/**
+ * @generated from protobuf message UpdateScheduleDeleted
+ */
+export interface UpdateScheduleDeleted {
+    /**
+     * @generated from protobuf field: int64 schedule_id = 1;
+     */
+    scheduleId: bigint;
+}
 /**
  * @generated from protobuf message TranslateMessagesInput
  */
@@ -14487,6 +15129,18 @@ export interface Update {
          * @generated from protobuf field: UpdateComposeSuggestion compose_suggestion = 60;
          */
         composeSuggestion: UpdateComposeSuggestion;
+    } | {
+        oneofKind: "schedule";
+        /**
+         * @generated from protobuf field: UpdateSchedule schedule = 61;
+         */
+        schedule: UpdateSchedule;
+    } | {
+        oneofKind: "scheduleDeleted";
+        /**
+         * @generated from protobuf field: UpdateScheduleDeleted schedule_deleted = 62;
+         */
+        scheduleDeleted: UpdateScheduleDeleted;
     } | {
         oneofKind: undefined;
     };
@@ -19660,7 +20314,31 @@ export enum Method {
     /**
      * @generated from protobuf enum value: CREATE_BILLING_PORTAL = 176;
      */
-    CREATE_BILLING_PORTAL = 176
+    CREATE_BILLING_PORTAL = 176,
+    /**
+     * @generated from protobuf enum value: CREATE_SCHEDULE = 181;
+     */
+    CREATE_SCHEDULE = 181,
+    /**
+     * @generated from protobuf enum value: UPDATE_SCHEDULE = 182;
+     */
+    UPDATE_SCHEDULE = 182,
+    /**
+     * @generated from protobuf enum value: DELETE_SCHEDULE = 183;
+     */
+    DELETE_SCHEDULE = 183,
+    /**
+     * @generated from protobuf enum value: GET_SCHEDULES = 184;
+     */
+    GET_SCHEDULES = 184,
+    /**
+     * @generated from protobuf enum value: RUN_SCHEDULE_NOW = 185;
+     */
+    RUN_SCHEDULE_NOW = 185,
+    /**
+     * @generated from protobuf enum value: GET_SCHEDULE_RUNS = 186;
+     */
+    GET_SCHEDULE_RUNS = 186
 }
 /**
  * @generated from protobuf enum GridTranscriptionState
@@ -19879,6 +20557,182 @@ export enum ChatListKind {
      * @generated from protobuf enum value: CHAT_LIST_KIND_HOME_THREAD = 3;
      */
     HOME_THREAD = 3
+}
+/**
+ * @generated from protobuf enum ScheduleScope
+ */
+export enum ScheduleScope {
+    /**
+     * @generated from protobuf enum value: SCHEDULE_SCOPE_UNSPECIFIED = 0;
+     */
+    UNSPECIFIED = 0,
+    /**
+     * The owner manages it. A repeating schedule is visible, read-only, to
+     * everyone who can see its chat.
+     *
+     * @generated from protobuf enum value: SCHEDULE_SCOPE_PERSONAL = 1;
+     */
+    PERSONAL = 1
+}
+/**
+ * @generated from protobuf enum ScheduleState
+ */
+export enum ScheduleState {
+    /**
+     * @generated from protobuf enum value: SCHEDULE_STATE_UNSPECIFIED = 0;
+     */
+    UNSPECIFIED = 0,
+    /**
+     * @generated from protobuf enum value: SCHEDULE_STATE_ACTIVE = 1;
+     */
+    ACTIVE = 1,
+    /**
+     * @generated from protobuf enum value: SCHEDULE_STATE_PAUSED = 2;
+     */
+    PAUSED = 2,
+    /**
+     * A one-off that has posted, or a repeat past its end.
+     *
+     * @generated from protobuf enum value: SCHEDULE_STATE_DONE = 3;
+     */
+    DONE = 3
+}
+/**
+ * @generated from protobuf enum SchedulePauseReason
+ */
+export enum SchedulePauseReason {
+    /**
+     * @generated from protobuf enum value: SCHEDULE_PAUSE_REASON_UNSPECIFIED = 0;
+     */
+    UNSPECIFIED = 0,
+    /**
+     * The owner can no longer post in the chat, or it was deleted.
+     *
+     * @generated from protobuf enum value: SCHEDULE_PAUSE_REASON_NO_ACCESS = 1;
+     */
+    NO_ACCESS = 1,
+    /**
+     * The owner can no longer use the bot it addresses, or the bot is gone.
+     *
+     * @generated from protobuf enum value: SCHEDULE_PAUSE_REASON_BOT_UNAVAILABLE = 2;
+     */
+    BOT_UNAVAILABLE = 2,
+    /**
+     * Too many runs in a row failed.
+     *
+     * @generated from protobuf enum value: SCHEDULE_PAUSE_REASON_FAILURES = 3;
+     */
+    FAILURES = 3,
+    /**
+     * The owner's account is no longer active.
+     *
+     * @generated from protobuf enum value: SCHEDULE_PAUSE_REASON_OWNER_INACTIVE = 4;
+     */
+    OWNER_INACTIVE = 4
+}
+/**
+ * @generated from protobuf enum RecurrenceFrequency
+ */
+export enum RecurrenceFrequency {
+    /**
+     * @generated from protobuf enum value: RECURRENCE_FREQUENCY_UNSPECIFIED = 0;
+     */
+    UNSPECIFIED = 0,
+    /**
+     * @generated from protobuf enum value: RECURRENCE_FREQUENCY_HOURLY = 1;
+     */
+    HOURLY = 1,
+    /**
+     * @generated from protobuf enum value: RECURRENCE_FREQUENCY_DAILY = 2;
+     */
+    DAILY = 2,
+    /**
+     * @generated from protobuf enum value: RECURRENCE_FREQUENCY_WEEKLY = 3;
+     */
+    WEEKLY = 3,
+    /**
+     * @generated from protobuf enum value: RECURRENCE_FREQUENCY_MONTHLY = 4;
+     */
+    MONTHLY = 4
+}
+/**
+ * @generated from protobuf enum ScheduleRunStatus
+ */
+export enum ScheduleRunStatus {
+    /**
+     * @generated from protobuf enum value: SCHEDULE_RUN_STATUS_UNSPECIFIED = 0;
+     */
+    UNSPECIFIED = 0,
+    /**
+     * @generated from protobuf enum value: SCHEDULE_RUN_STATUS_POSTED = 1;
+     */
+    POSTED = 1,
+    /**
+     * @generated from protobuf enum value: SCHEDULE_RUN_STATUS_SKIPPED = 2;
+     */
+    SKIPPED = 2,
+    /**
+     * @generated from protobuf enum value: SCHEDULE_RUN_STATUS_FAILED = 3;
+     */
+    FAILED = 3
+}
+/**
+ * @generated from protobuf enum ScheduleRunReason
+ */
+export enum ScheduleRunReason {
+    /**
+     * @generated from protobuf enum value: SCHEDULE_RUN_REASON_UNSPECIFIED = 0;
+     */
+    UNSPECIFIED = 0,
+    /**
+     * The bot was offline and had not answered the previous run.
+     *
+     * @generated from protobuf enum value: SCHEDULE_RUN_REASON_BOT_OFFLINE = 1;
+     */
+    BOT_OFFLINE = 1,
+    /**
+     * @generated from protobuf enum value: SCHEDULE_RUN_REASON_NO_ACCESS = 2;
+     */
+    NO_ACCESS = 2,
+    /**
+     * @generated from protobuf enum value: SCHEDULE_RUN_REASON_BOT_UNAVAILABLE = 3;
+     */
+    BOT_UNAVAILABLE = 3,
+    /**
+     * Posting failed for another reason; it counts toward pausing.
+     *
+     * @generated from protobuf enum value: SCHEDULE_RUN_REASON_ERROR = 4;
+     */
+    ERROR = 4,
+    /**
+     * The owner skipped it.
+     *
+     * @generated from protobuf enum value: SCHEDULE_RUN_REASON_SKIPPED_BY_OWNER = 5;
+     */
+    SKIPPED_BY_OWNER = 5
+}
+/**
+ * @generated from protobuf enum ScheduleAction
+ */
+export enum ScheduleAction {
+    /**
+     * @generated from protobuf enum value: SCHEDULE_ACTION_UNSPECIFIED = 0;
+     */
+    UNSPECIFIED = 0,
+    /**
+     * @generated from protobuf enum value: SCHEDULE_ACTION_PAUSE = 1;
+     */
+    PAUSE = 1,
+    /**
+     * @generated from protobuf enum value: SCHEDULE_ACTION_RESUME = 2;
+     */
+    RESUME = 2,
+    /**
+     * Moves the next run of a repeating schedule to the one after it.
+     *
+     * @generated from protobuf enum value: SCHEDULE_ACTION_SKIP_NEXT = 3;
+     */
+    SKIP_NEXT = 3
 }
 /**
  * @generated from protobuf enum GetChatHistoryMode
@@ -27174,7 +28028,8 @@ class Message$Type extends MessageType<Message> {
             { no: 27, name: "reply_quote", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
             { no: 28, name: "unread_mention", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
             { no: 29, name: "unread_reactions", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
-            { no: 30, name: "via", kind: "message", T: () => MessageVia }
+            { no: 30, name: "via", kind: "message", T: () => MessageVia },
+            { no: 31, name: "schedule", kind: "message", T: () => MessageScheduleInfo }
         ]);
     }
     create(value?: PartialMessage<Message>): Message {
@@ -27286,6 +28141,9 @@ class Message$Type extends MessageType<Message> {
                 case /* optional MessageVia via */ 30:
                     message.via = MessageVia.internalBinaryRead(reader, reader.uint32(), options, message.via);
                     break;
+                case /* optional MessageScheduleInfo schedule */ 31:
+                    message.schedule = MessageScheduleInfo.internalBinaryRead(reader, reader.uint32(), options, message.schedule);
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -27391,6 +28249,9 @@ class Message$Type extends MessageType<Message> {
         /* optional MessageVia via = 30; */
         if (message.via)
             MessageVia.internalBinaryWrite(message.via, writer.tag(30, WireType.LengthDelimited).fork(), options).join();
+        /* optional MessageScheduleInfo schedule = 31; */
+        if (message.schedule)
+            MessageScheduleInfo.internalBinaryWrite(message.schedule, writer.tag(31, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -27401,6 +28262,52 @@ class Message$Type extends MessageType<Message> {
  * @generated MessageType for protobuf message Message
  */
 export const Message = new Message$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class MessageScheduleInfo$Type extends MessageType<MessageScheduleInfo> {
+    constructor() {
+        super("MessageScheduleInfo", [
+            { no: 1, name: "schedule_id", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+    create(value?: PartialMessage<MessageScheduleInfo>): MessageScheduleInfo {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<MessageScheduleInfo>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: MessageScheduleInfo): MessageScheduleInfo {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* optional int64 schedule_id */ 1:
+                    message.scheduleId = reader.int64().toBigInt();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: MessageScheduleInfo, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* optional int64 schedule_id = 1; */
+        if (message.scheduleId !== undefined)
+            writer.tag(1, WireType.Varint).int64(message.scheduleId);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message MessageScheduleInfo
+ */
+export const MessageScheduleInfo = new MessageScheduleInfo$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class MessageVia$Type extends MessageType<MessageVia> {
     constructor() {
@@ -34596,7 +35503,13 @@ class RpcCall$Type extends MessageType<RpcCall> {
             { no: 174, name: "searchMessagesGlobal", kind: "message", oneof: "input", T: () => SearchMessagesGlobalInput },
             { no: 175, name: "getBilling", kind: "message", oneof: "input", T: () => GetBillingInput },
             { no: 176, name: "createBillingCheckout", kind: "message", oneof: "input", T: () => CreateBillingCheckoutInput },
-            { no: 177, name: "createBillingPortal", kind: "message", oneof: "input", T: () => CreateBillingPortalInput }
+            { no: 177, name: "createBillingPortal", kind: "message", oneof: "input", T: () => CreateBillingPortalInput },
+            { no: 182, name: "createSchedule", kind: "message", oneof: "input", T: () => CreateScheduleInput },
+            { no: 183, name: "updateSchedule", kind: "message", oneof: "input", T: () => UpdateScheduleInput },
+            { no: 184, name: "deleteSchedule", kind: "message", oneof: "input", T: () => DeleteScheduleInput },
+            { no: 185, name: "getSchedules", kind: "message", oneof: "input", T: () => GetSchedulesInput },
+            { no: 186, name: "runScheduleNow", kind: "message", oneof: "input", T: () => RunScheduleNowInput },
+            { no: 187, name: "getScheduleRuns", kind: "message", oneof: "input", T: () => GetScheduleRunsInput }
         ]);
     }
     create(value?: PartialMessage<RpcCall>): RpcCall {
@@ -35665,6 +36578,42 @@ class RpcCall$Type extends MessageType<RpcCall> {
                         createBillingPortal: CreateBillingPortalInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).createBillingPortal)
                     };
                     break;
+                case /* CreateScheduleInput createSchedule */ 182:
+                    message.input = {
+                        oneofKind: "createSchedule",
+                        createSchedule: CreateScheduleInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).createSchedule)
+                    };
+                    break;
+                case /* UpdateScheduleInput updateSchedule */ 183:
+                    message.input = {
+                        oneofKind: "updateSchedule",
+                        updateSchedule: UpdateScheduleInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).updateSchedule)
+                    };
+                    break;
+                case /* DeleteScheduleInput deleteSchedule */ 184:
+                    message.input = {
+                        oneofKind: "deleteSchedule",
+                        deleteSchedule: DeleteScheduleInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).deleteSchedule)
+                    };
+                    break;
+                case /* GetSchedulesInput getSchedules */ 185:
+                    message.input = {
+                        oneofKind: "getSchedules",
+                        getSchedules: GetSchedulesInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).getSchedules)
+                    };
+                    break;
+                case /* RunScheduleNowInput runScheduleNow */ 186:
+                    message.input = {
+                        oneofKind: "runScheduleNow",
+                        runScheduleNow: RunScheduleNowInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).runScheduleNow)
+                    };
+                    break;
+                case /* GetScheduleRunsInput getScheduleRuns */ 187:
+                    message.input = {
+                        oneofKind: "getScheduleRuns",
+                        getScheduleRuns: GetScheduleRunsInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).getScheduleRuns)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -36205,6 +37154,24 @@ class RpcCall$Type extends MessageType<RpcCall> {
         /* CreateBillingPortalInput createBillingPortal = 177; */
         if (message.input.oneofKind === "createBillingPortal")
             CreateBillingPortalInput.internalBinaryWrite(message.input.createBillingPortal, writer.tag(177, WireType.LengthDelimited).fork(), options).join();
+        /* CreateScheduleInput createSchedule = 182; */
+        if (message.input.oneofKind === "createSchedule")
+            CreateScheduleInput.internalBinaryWrite(message.input.createSchedule, writer.tag(182, WireType.LengthDelimited).fork(), options).join();
+        /* UpdateScheduleInput updateSchedule = 183; */
+        if (message.input.oneofKind === "updateSchedule")
+            UpdateScheduleInput.internalBinaryWrite(message.input.updateSchedule, writer.tag(183, WireType.LengthDelimited).fork(), options).join();
+        /* DeleteScheduleInput deleteSchedule = 184; */
+        if (message.input.oneofKind === "deleteSchedule")
+            DeleteScheduleInput.internalBinaryWrite(message.input.deleteSchedule, writer.tag(184, WireType.LengthDelimited).fork(), options).join();
+        /* GetSchedulesInput getSchedules = 185; */
+        if (message.input.oneofKind === "getSchedules")
+            GetSchedulesInput.internalBinaryWrite(message.input.getSchedules, writer.tag(185, WireType.LengthDelimited).fork(), options).join();
+        /* RunScheduleNowInput runScheduleNow = 186; */
+        if (message.input.oneofKind === "runScheduleNow")
+            RunScheduleNowInput.internalBinaryWrite(message.input.runScheduleNow, writer.tag(186, WireType.LengthDelimited).fork(), options).join();
+        /* GetScheduleRunsInput getScheduleRuns = 187; */
+        if (message.input.oneofKind === "getScheduleRuns")
+            GetScheduleRunsInput.internalBinaryWrite(message.input.getScheduleRuns, writer.tag(187, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -36394,7 +37361,13 @@ class RpcResult$Type extends MessageType<RpcResult> {
             { no: 174, name: "searchMessagesGlobal", kind: "message", oneof: "result", T: () => SearchMessagesGlobalResult },
             { no: 175, name: "getBilling", kind: "message", oneof: "result", T: () => GetBillingResult },
             { no: 176, name: "createBillingCheckout", kind: "message", oneof: "result", T: () => CreateBillingCheckoutResult },
-            { no: 177, name: "createBillingPortal", kind: "message", oneof: "result", T: () => CreateBillingPortalResult }
+            { no: 177, name: "createBillingPortal", kind: "message", oneof: "result", T: () => CreateBillingPortalResult },
+            { no: 182, name: "createSchedule", kind: "message", oneof: "result", T: () => CreateScheduleResult },
+            { no: 183, name: "updateSchedule", kind: "message", oneof: "result", T: () => UpdateScheduleResult },
+            { no: 184, name: "deleteSchedule", kind: "message", oneof: "result", T: () => DeleteScheduleResult },
+            { no: 185, name: "getSchedules", kind: "message", oneof: "result", T: () => GetSchedulesResult },
+            { no: 186, name: "runScheduleNow", kind: "message", oneof: "result", T: () => RunScheduleNowResult },
+            { no: 187, name: "getScheduleRuns", kind: "message", oneof: "result", T: () => GetScheduleRunsResult }
         ]);
     }
     create(value?: PartialMessage<RpcResult>): RpcResult {
@@ -37463,6 +38436,42 @@ class RpcResult$Type extends MessageType<RpcResult> {
                         createBillingPortal: CreateBillingPortalResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).createBillingPortal)
                     };
                     break;
+                case /* CreateScheduleResult createSchedule */ 182:
+                    message.result = {
+                        oneofKind: "createSchedule",
+                        createSchedule: CreateScheduleResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).createSchedule)
+                    };
+                    break;
+                case /* UpdateScheduleResult updateSchedule */ 183:
+                    message.result = {
+                        oneofKind: "updateSchedule",
+                        updateSchedule: UpdateScheduleResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).updateSchedule)
+                    };
+                    break;
+                case /* DeleteScheduleResult deleteSchedule */ 184:
+                    message.result = {
+                        oneofKind: "deleteSchedule",
+                        deleteSchedule: DeleteScheduleResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).deleteSchedule)
+                    };
+                    break;
+                case /* GetSchedulesResult getSchedules */ 185:
+                    message.result = {
+                        oneofKind: "getSchedules",
+                        getSchedules: GetSchedulesResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).getSchedules)
+                    };
+                    break;
+                case /* RunScheduleNowResult runScheduleNow */ 186:
+                    message.result = {
+                        oneofKind: "runScheduleNow",
+                        runScheduleNow: RunScheduleNowResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).runScheduleNow)
+                    };
+                    break;
+                case /* GetScheduleRunsResult getScheduleRuns */ 187:
+                    message.result = {
+                        oneofKind: "getScheduleRuns",
+                        getScheduleRuns: GetScheduleRunsResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).getScheduleRuns)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -38003,6 +39012,24 @@ class RpcResult$Type extends MessageType<RpcResult> {
         /* CreateBillingPortalResult createBillingPortal = 177; */
         if (message.result.oneofKind === "createBillingPortal")
             CreateBillingPortalResult.internalBinaryWrite(message.result.createBillingPortal, writer.tag(177, WireType.LengthDelimited).fork(), options).join();
+        /* CreateScheduleResult createSchedule = 182; */
+        if (message.result.oneofKind === "createSchedule")
+            CreateScheduleResult.internalBinaryWrite(message.result.createSchedule, writer.tag(182, WireType.LengthDelimited).fork(), options).join();
+        /* UpdateScheduleResult updateSchedule = 183; */
+        if (message.result.oneofKind === "updateSchedule")
+            UpdateScheduleResult.internalBinaryWrite(message.result.updateSchedule, writer.tag(183, WireType.LengthDelimited).fork(), options).join();
+        /* DeleteScheduleResult deleteSchedule = 184; */
+        if (message.result.oneofKind === "deleteSchedule")
+            DeleteScheduleResult.internalBinaryWrite(message.result.deleteSchedule, writer.tag(184, WireType.LengthDelimited).fork(), options).join();
+        /* GetSchedulesResult getSchedules = 185; */
+        if (message.result.oneofKind === "getSchedules")
+            GetSchedulesResult.internalBinaryWrite(message.result.getSchedules, writer.tag(185, WireType.LengthDelimited).fork(), options).join();
+        /* RunScheduleNowResult runScheduleNow = 186; */
+        if (message.result.oneofKind === "runScheduleNow")
+            RunScheduleNowResult.internalBinaryWrite(message.result.runScheduleNow, writer.tag(186, WireType.LengthDelimited).fork(), options).join();
+        /* GetScheduleRunsResult getScheduleRuns = 187; */
+        if (message.result.oneofKind === "getScheduleRuns")
+            GetScheduleRunsResult.internalBinaryWrite(message.result.getScheduleRuns, writer.tag(187, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -50329,6 +51356,1465 @@ class CreateBillingPortalResult$Type extends MessageType<CreateBillingPortalResu
  */
 export const CreateBillingPortalResult = new CreateBillingPortalResult$Type();
 // @generated message type with reflection information, may provide speed optimized methods
+class Schedule$Type extends MessageType<Schedule> {
+    constructor() {
+        super("Schedule", [
+            { no: 1, name: "id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 2, name: "peer_id", kind: "message", T: () => Peer },
+            { no: 3, name: "owner_user_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 4, name: "scope", kind: "enum", T: () => ["ScheduleScope", ScheduleScope, "SCHEDULE_SCOPE_"] },
+            { no: 5, name: "timing", kind: "message", T: () => ScheduleTiming },
+            { no: 6, name: "delivery", kind: "message", T: () => ScheduleDelivery },
+            { no: 7, name: "text", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 8, name: "entities", kind: "message", T: () => MessageEntities },
+            { no: 9, name: "forward", kind: "message", T: () => ScheduleForward },
+            { no: 10, name: "reply_to_msg_id", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 11, name: "silent", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 12, name: "title", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 13, name: "state", kind: "enum", T: () => ["ScheduleState", ScheduleState, "SCHEDULE_STATE_"] },
+            { no: 14, name: "pause_reason", kind: "enum", opt: true, T: () => ["SchedulePauseReason", SchedulePauseReason, "SCHEDULE_PAUSE_REASON_"] },
+            { no: 15, name: "next_run_date", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 16, name: "run_count", kind: "scalar", T: 5 /*ScalarType.INT32*/ },
+            { no: 17, name: "created_via", kind: "message", T: () => MessageVia },
+            { no: 18, name: "revision", kind: "scalar", T: 5 /*ScalarType.INT32*/ },
+            { no: 19, name: "date", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+    create(value?: PartialMessage<Schedule>): Schedule {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.id = 0n;
+        message.ownerUserId = 0n;
+        message.scope = 0;
+        message.silent = false;
+        message.state = 0;
+        message.runCount = 0;
+        message.revision = 0;
+        message.date = 0n;
+        if (value !== undefined)
+            reflectionMergePartial<Schedule>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: Schedule): Schedule {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int64 id */ 1:
+                    message.id = reader.int64().toBigInt();
+                    break;
+                case /* Peer peer_id */ 2:
+                    message.peerId = Peer.internalBinaryRead(reader, reader.uint32(), options, message.peerId);
+                    break;
+                case /* int64 owner_user_id */ 3:
+                    message.ownerUserId = reader.int64().toBigInt();
+                    break;
+                case /* ScheduleScope scope */ 4:
+                    message.scope = reader.int32();
+                    break;
+                case /* ScheduleTiming timing */ 5:
+                    message.timing = ScheduleTiming.internalBinaryRead(reader, reader.uint32(), options, message.timing);
+                    break;
+                case /* ScheduleDelivery delivery */ 6:
+                    message.delivery = ScheduleDelivery.internalBinaryRead(reader, reader.uint32(), options, message.delivery);
+                    break;
+                case /* optional string text */ 7:
+                    message.text = reader.string();
+                    break;
+                case /* optional MessageEntities entities */ 8:
+                    message.entities = MessageEntities.internalBinaryRead(reader, reader.uint32(), options, message.entities);
+                    break;
+                case /* optional ScheduleForward forward */ 9:
+                    message.forward = ScheduleForward.internalBinaryRead(reader, reader.uint32(), options, message.forward);
+                    break;
+                case /* optional int64 reply_to_msg_id */ 10:
+                    message.replyToMsgId = reader.int64().toBigInt();
+                    break;
+                case /* bool silent */ 11:
+                    message.silent = reader.bool();
+                    break;
+                case /* optional string title */ 12:
+                    message.title = reader.string();
+                    break;
+                case /* ScheduleState state */ 13:
+                    message.state = reader.int32();
+                    break;
+                case /* optional SchedulePauseReason pause_reason */ 14:
+                    message.pauseReason = reader.int32();
+                    break;
+                case /* optional int64 next_run_date */ 15:
+                    message.nextRunDate = reader.int64().toBigInt();
+                    break;
+                case /* int32 run_count */ 16:
+                    message.runCount = reader.int32();
+                    break;
+                case /* optional MessageVia created_via */ 17:
+                    message.createdVia = MessageVia.internalBinaryRead(reader, reader.uint32(), options, message.createdVia);
+                    break;
+                case /* int32 revision */ 18:
+                    message.revision = reader.int32();
+                    break;
+                case /* int64 date */ 19:
+                    message.date = reader.int64().toBigInt();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: Schedule, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int64 id = 1; */
+        if (message.id !== 0n)
+            writer.tag(1, WireType.Varint).int64(message.id);
+        /* Peer peer_id = 2; */
+        if (message.peerId)
+            Peer.internalBinaryWrite(message.peerId, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        /* int64 owner_user_id = 3; */
+        if (message.ownerUserId !== 0n)
+            writer.tag(3, WireType.Varint).int64(message.ownerUserId);
+        /* ScheduleScope scope = 4; */
+        if (message.scope !== 0)
+            writer.tag(4, WireType.Varint).int32(message.scope);
+        /* ScheduleTiming timing = 5; */
+        if (message.timing)
+            ScheduleTiming.internalBinaryWrite(message.timing, writer.tag(5, WireType.LengthDelimited).fork(), options).join();
+        /* ScheduleDelivery delivery = 6; */
+        if (message.delivery)
+            ScheduleDelivery.internalBinaryWrite(message.delivery, writer.tag(6, WireType.LengthDelimited).fork(), options).join();
+        /* optional string text = 7; */
+        if (message.text !== undefined)
+            writer.tag(7, WireType.LengthDelimited).string(message.text);
+        /* optional MessageEntities entities = 8; */
+        if (message.entities)
+            MessageEntities.internalBinaryWrite(message.entities, writer.tag(8, WireType.LengthDelimited).fork(), options).join();
+        /* optional ScheduleForward forward = 9; */
+        if (message.forward)
+            ScheduleForward.internalBinaryWrite(message.forward, writer.tag(9, WireType.LengthDelimited).fork(), options).join();
+        /* optional int64 reply_to_msg_id = 10; */
+        if (message.replyToMsgId !== undefined)
+            writer.tag(10, WireType.Varint).int64(message.replyToMsgId);
+        /* bool silent = 11; */
+        if (message.silent !== false)
+            writer.tag(11, WireType.Varint).bool(message.silent);
+        /* optional string title = 12; */
+        if (message.title !== undefined)
+            writer.tag(12, WireType.LengthDelimited).string(message.title);
+        /* ScheduleState state = 13; */
+        if (message.state !== 0)
+            writer.tag(13, WireType.Varint).int32(message.state);
+        /* optional SchedulePauseReason pause_reason = 14; */
+        if (message.pauseReason !== undefined)
+            writer.tag(14, WireType.Varint).int32(message.pauseReason);
+        /* optional int64 next_run_date = 15; */
+        if (message.nextRunDate !== undefined)
+            writer.tag(15, WireType.Varint).int64(message.nextRunDate);
+        /* int32 run_count = 16; */
+        if (message.runCount !== 0)
+            writer.tag(16, WireType.Varint).int32(message.runCount);
+        /* optional MessageVia created_via = 17; */
+        if (message.createdVia)
+            MessageVia.internalBinaryWrite(message.createdVia, writer.tag(17, WireType.LengthDelimited).fork(), options).join();
+        /* int32 revision = 18; */
+        if (message.revision !== 0)
+            writer.tag(18, WireType.Varint).int32(message.revision);
+        /* int64 date = 19; */
+        if (message.date !== 0n)
+            writer.tag(19, WireType.Varint).int64(message.date);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message Schedule
+ */
+export const Schedule = new Schedule$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class ScheduleTiming$Type extends MessageType<ScheduleTiming> {
+    constructor() {
+        super("ScheduleTiming", [
+            { no: 1, name: "at", kind: "scalar", oneof: "kind", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 2, name: "repeat", kind: "message", oneof: "kind", T: () => Recurrence }
+        ]);
+    }
+    create(value?: PartialMessage<ScheduleTiming>): ScheduleTiming {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.kind = { oneofKind: undefined };
+        if (value !== undefined)
+            reflectionMergePartial<ScheduleTiming>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: ScheduleTiming): ScheduleTiming {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int64 at */ 1:
+                    message.kind = {
+                        oneofKind: "at",
+                        at: reader.int64().toBigInt()
+                    };
+                    break;
+                case /* Recurrence repeat */ 2:
+                    message.kind = {
+                        oneofKind: "repeat",
+                        repeat: Recurrence.internalBinaryRead(reader, reader.uint32(), options, (message.kind as any).repeat)
+                    };
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: ScheduleTiming, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int64 at = 1; */
+        if (message.kind.oneofKind === "at")
+            writer.tag(1, WireType.Varint).int64(message.kind.at);
+        /* Recurrence repeat = 2; */
+        if (message.kind.oneofKind === "repeat")
+            Recurrence.internalBinaryWrite(message.kind.repeat, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message ScheduleTiming
+ */
+export const ScheduleTiming = new ScheduleTiming$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class Recurrence$Type extends MessageType<Recurrence> {
+    constructor() {
+        super("Recurrence", [
+            { no: 1, name: "frequency", kind: "enum", T: () => ["RecurrenceFrequency", RecurrenceFrequency, "RECURRENCE_FREQUENCY_"] },
+            { no: 2, name: "interval", kind: "scalar", T: 5 /*ScalarType.INT32*/ },
+            { no: 3, name: "weekdays", kind: "scalar", repeat: 1 /*RepeatType.PACKED*/, T: 5 /*ScalarType.INT32*/ },
+            { no: 4, name: "month_days", kind: "scalar", repeat: 1 /*RepeatType.PACKED*/, T: 5 /*ScalarType.INT32*/ },
+            { no: 5, name: "minute_of_day", kind: "scalar", T: 5 /*ScalarType.INT32*/ },
+            { no: 6, name: "time_zone", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 7, name: "start_date", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 8, name: "until", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 9, name: "count", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ }
+        ]);
+    }
+    create(value?: PartialMessage<Recurrence>): Recurrence {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.frequency = 0;
+        message.interval = 0;
+        message.weekdays = [];
+        message.monthDays = [];
+        message.minuteOfDay = 0;
+        message.timeZone = "";
+        if (value !== undefined)
+            reflectionMergePartial<Recurrence>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: Recurrence): Recurrence {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* RecurrenceFrequency frequency */ 1:
+                    message.frequency = reader.int32();
+                    break;
+                case /* int32 interval */ 2:
+                    message.interval = reader.int32();
+                    break;
+                case /* repeated int32 weekdays */ 3:
+                    if (wireType === WireType.LengthDelimited)
+                        for (let e = reader.int32() + reader.pos; reader.pos < e;)
+                            message.weekdays.push(reader.int32());
+                    else
+                        message.weekdays.push(reader.int32());
+                    break;
+                case /* repeated int32 month_days */ 4:
+                    if (wireType === WireType.LengthDelimited)
+                        for (let e = reader.int32() + reader.pos; reader.pos < e;)
+                            message.monthDays.push(reader.int32());
+                    else
+                        message.monthDays.push(reader.int32());
+                    break;
+                case /* int32 minute_of_day */ 5:
+                    message.minuteOfDay = reader.int32();
+                    break;
+                case /* string time_zone */ 6:
+                    message.timeZone = reader.string();
+                    break;
+                case /* optional int64 start_date */ 7:
+                    message.startDate = reader.int64().toBigInt();
+                    break;
+                case /* optional int64 until */ 8:
+                    message.until = reader.int64().toBigInt();
+                    break;
+                case /* optional int32 count */ 9:
+                    message.count = reader.int32();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: Recurrence, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* RecurrenceFrequency frequency = 1; */
+        if (message.frequency !== 0)
+            writer.tag(1, WireType.Varint).int32(message.frequency);
+        /* int32 interval = 2; */
+        if (message.interval !== 0)
+            writer.tag(2, WireType.Varint).int32(message.interval);
+        /* repeated int32 weekdays = 3; */
+        if (message.weekdays.length) {
+            writer.tag(3, WireType.LengthDelimited).fork();
+            for (let i = 0; i < message.weekdays.length; i++)
+                writer.int32(message.weekdays[i]);
+            writer.join();
+        }
+        /* repeated int32 month_days = 4; */
+        if (message.monthDays.length) {
+            writer.tag(4, WireType.LengthDelimited).fork();
+            for (let i = 0; i < message.monthDays.length; i++)
+                writer.int32(message.monthDays[i]);
+            writer.join();
+        }
+        /* int32 minute_of_day = 5; */
+        if (message.minuteOfDay !== 0)
+            writer.tag(5, WireType.Varint).int32(message.minuteOfDay);
+        /* string time_zone = 6; */
+        if (message.timeZone !== "")
+            writer.tag(6, WireType.LengthDelimited).string(message.timeZone);
+        /* optional int64 start_date = 7; */
+        if (message.startDate !== undefined)
+            writer.tag(7, WireType.Varint).int64(message.startDate);
+        /* optional int64 until = 8; */
+        if (message.until !== undefined)
+            writer.tag(8, WireType.Varint).int64(message.until);
+        /* optional int32 count = 9; */
+        if (message.count !== undefined)
+            writer.tag(9, WireType.Varint).int32(message.count);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message Recurrence
+ */
+export const Recurrence = new Recurrence$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class ScheduleDelivery$Type extends MessageType<ScheduleDelivery> {
+    constructor() {
+        super("ScheduleDelivery", [
+            { no: 1, name: "same_chat", kind: "message", oneof: "mode", T: () => ScheduleSameChat },
+            { no: 2, name: "new_thread", kind: "message", oneof: "mode", T: () => ScheduleNewThread },
+            { no: 3, name: "bot_user_id", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+    create(value?: PartialMessage<ScheduleDelivery>): ScheduleDelivery {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.mode = { oneofKind: undefined };
+        if (value !== undefined)
+            reflectionMergePartial<ScheduleDelivery>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: ScheduleDelivery): ScheduleDelivery {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* ScheduleSameChat same_chat */ 1:
+                    message.mode = {
+                        oneofKind: "sameChat",
+                        sameChat: ScheduleSameChat.internalBinaryRead(reader, reader.uint32(), options, (message.mode as any).sameChat)
+                    };
+                    break;
+                case /* ScheduleNewThread new_thread */ 2:
+                    message.mode = {
+                        oneofKind: "newThread",
+                        newThread: ScheduleNewThread.internalBinaryRead(reader, reader.uint32(), options, (message.mode as any).newThread)
+                    };
+                    break;
+                case /* optional int64 bot_user_id */ 3:
+                    message.botUserId = reader.int64().toBigInt();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: ScheduleDelivery, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* ScheduleSameChat same_chat = 1; */
+        if (message.mode.oneofKind === "sameChat")
+            ScheduleSameChat.internalBinaryWrite(message.mode.sameChat, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        /* ScheduleNewThread new_thread = 2; */
+        if (message.mode.oneofKind === "newThread")
+            ScheduleNewThread.internalBinaryWrite(message.mode.newThread, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        /* optional int64 bot_user_id = 3; */
+        if (message.botUserId !== undefined)
+            writer.tag(3, WireType.Varint).int64(message.botUserId);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message ScheduleDelivery
+ */
+export const ScheduleDelivery = new ScheduleDelivery$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class ScheduleSameChat$Type extends MessageType<ScheduleSameChat> {
+    constructor() {
+        super("ScheduleSameChat", []);
+    }
+    create(value?: PartialMessage<ScheduleSameChat>): ScheduleSameChat {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<ScheduleSameChat>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: ScheduleSameChat): ScheduleSameChat {
+        return target ?? this.create();
+    }
+    internalBinaryWrite(message: ScheduleSameChat, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message ScheduleSameChat
+ */
+export const ScheduleSameChat = new ScheduleSameChat$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class ScheduleNewThread$Type extends MessageType<ScheduleNewThread> {
+    constructor() {
+        super("ScheduleNewThread", [
+            { no: 1, name: "title", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 2, name: "agent_context", kind: "message", T: () => AgentThreadContext }
+        ]);
+    }
+    create(value?: PartialMessage<ScheduleNewThread>): ScheduleNewThread {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.title = "";
+        if (value !== undefined)
+            reflectionMergePartial<ScheduleNewThread>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: ScheduleNewThread): ScheduleNewThread {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string title */ 1:
+                    message.title = reader.string();
+                    break;
+                case /* optional AgentThreadContext agent_context */ 2:
+                    message.agentContext = AgentThreadContext.internalBinaryRead(reader, reader.uint32(), options, message.agentContext);
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: ScheduleNewThread, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string title = 1; */
+        if (message.title !== "")
+            writer.tag(1, WireType.LengthDelimited).string(message.title);
+        /* optional AgentThreadContext agent_context = 2; */
+        if (message.agentContext)
+            AgentThreadContext.internalBinaryWrite(message.agentContext, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message ScheduleNewThread
+ */
+export const ScheduleNewThread = new ScheduleNewThread$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class ScheduleForward$Type extends MessageType<ScheduleForward> {
+    constructor() {
+        super("ScheduleForward", [
+            { no: 1, name: "from_peer_id", kind: "message", T: () => Peer },
+            { no: 2, name: "message_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+    create(value?: PartialMessage<ScheduleForward>): ScheduleForward {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.messageId = 0n;
+        if (value !== undefined)
+            reflectionMergePartial<ScheduleForward>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: ScheduleForward): ScheduleForward {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* Peer from_peer_id */ 1:
+                    message.fromPeerId = Peer.internalBinaryRead(reader, reader.uint32(), options, message.fromPeerId);
+                    break;
+                case /* int64 message_id */ 2:
+                    message.messageId = reader.int64().toBigInt();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: ScheduleForward, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* Peer from_peer_id = 1; */
+        if (message.fromPeerId)
+            Peer.internalBinaryWrite(message.fromPeerId, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        /* int64 message_id = 2; */
+        if (message.messageId !== 0n)
+            writer.tag(2, WireType.Varint).int64(message.messageId);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message ScheduleForward
+ */
+export const ScheduleForward = new ScheduleForward$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class ScheduleRun$Type extends MessageType<ScheduleRun> {
+    constructor() {
+        super("ScheduleRun", [
+            { no: 1, name: "schedule_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 2, name: "occurrence", kind: "scalar", T: 5 /*ScalarType.INT32*/ },
+            { no: 3, name: "due_date", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 4, name: "status", kind: "enum", T: () => ["ScheduleRunStatus", ScheduleRunStatus, "SCHEDULE_RUN_STATUS_"] },
+            { no: 5, name: "reason", kind: "enum", opt: true, T: () => ["ScheduleRunReason", ScheduleRunReason, "SCHEDULE_RUN_REASON_"] },
+            { no: 6, name: "posted_date", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 7, name: "peer_id", kind: "message", T: () => Peer },
+            { no: 8, name: "message_id", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 9, name: "missed_count", kind: "scalar", T: 5 /*ScalarType.INT32*/ },
+            { no: 10, name: "bot_replied", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ }
+        ]);
+    }
+    create(value?: PartialMessage<ScheduleRun>): ScheduleRun {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.scheduleId = 0n;
+        message.occurrence = 0;
+        message.dueDate = 0n;
+        message.status = 0;
+        message.missedCount = 0;
+        if (value !== undefined)
+            reflectionMergePartial<ScheduleRun>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: ScheduleRun): ScheduleRun {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int64 schedule_id */ 1:
+                    message.scheduleId = reader.int64().toBigInt();
+                    break;
+                case /* int32 occurrence */ 2:
+                    message.occurrence = reader.int32();
+                    break;
+                case /* int64 due_date */ 3:
+                    message.dueDate = reader.int64().toBigInt();
+                    break;
+                case /* ScheduleRunStatus status */ 4:
+                    message.status = reader.int32();
+                    break;
+                case /* optional ScheduleRunReason reason */ 5:
+                    message.reason = reader.int32();
+                    break;
+                case /* optional int64 posted_date */ 6:
+                    message.postedDate = reader.int64().toBigInt();
+                    break;
+                case /* optional Peer peer_id */ 7:
+                    message.peerId = Peer.internalBinaryRead(reader, reader.uint32(), options, message.peerId);
+                    break;
+                case /* optional int64 message_id */ 8:
+                    message.messageId = reader.int64().toBigInt();
+                    break;
+                case /* int32 missed_count */ 9:
+                    message.missedCount = reader.int32();
+                    break;
+                case /* optional bool bot_replied */ 10:
+                    message.botReplied = reader.bool();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: ScheduleRun, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int64 schedule_id = 1; */
+        if (message.scheduleId !== 0n)
+            writer.tag(1, WireType.Varint).int64(message.scheduleId);
+        /* int32 occurrence = 2; */
+        if (message.occurrence !== 0)
+            writer.tag(2, WireType.Varint).int32(message.occurrence);
+        /* int64 due_date = 3; */
+        if (message.dueDate !== 0n)
+            writer.tag(3, WireType.Varint).int64(message.dueDate);
+        /* ScheduleRunStatus status = 4; */
+        if (message.status !== 0)
+            writer.tag(4, WireType.Varint).int32(message.status);
+        /* optional ScheduleRunReason reason = 5; */
+        if (message.reason !== undefined)
+            writer.tag(5, WireType.Varint).int32(message.reason);
+        /* optional int64 posted_date = 6; */
+        if (message.postedDate !== undefined)
+            writer.tag(6, WireType.Varint).int64(message.postedDate);
+        /* optional Peer peer_id = 7; */
+        if (message.peerId)
+            Peer.internalBinaryWrite(message.peerId, writer.tag(7, WireType.LengthDelimited).fork(), options).join();
+        /* optional int64 message_id = 8; */
+        if (message.messageId !== undefined)
+            writer.tag(8, WireType.Varint).int64(message.messageId);
+        /* int32 missed_count = 9; */
+        if (message.missedCount !== 0)
+            writer.tag(9, WireType.Varint).int32(message.missedCount);
+        /* optional bool bot_replied = 10; */
+        if (message.botReplied !== undefined)
+            writer.tag(10, WireType.Varint).bool(message.botReplied);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message ScheduleRun
+ */
+export const ScheduleRun = new ScheduleRun$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class CreateScheduleInput$Type extends MessageType<CreateScheduleInput> {
+    constructor() {
+        super("CreateScheduleInput", [
+            { no: 1, name: "peer_id", kind: "message", T: () => InputPeer },
+            { no: 2, name: "timing", kind: "message", T: () => ScheduleTiming },
+            { no: 3, name: "delivery", kind: "message", T: () => ScheduleDelivery },
+            { no: 4, name: "text", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 5, name: "entities", kind: "message", T: () => MessageEntities },
+            { no: 6, name: "forward", kind: "message", T: () => ScheduleForward },
+            { no: 7, name: "reply_to_msg_id", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 8, name: "silent", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 9, name: "title", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 10, name: "random_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 11, name: "via", kind: "message", T: () => InputMessageVia }
+        ]);
+    }
+    create(value?: PartialMessage<CreateScheduleInput>): CreateScheduleInput {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.silent = false;
+        message.randomId = 0n;
+        if (value !== undefined)
+            reflectionMergePartial<CreateScheduleInput>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: CreateScheduleInput): CreateScheduleInput {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* InputPeer peer_id */ 1:
+                    message.peerId = InputPeer.internalBinaryRead(reader, reader.uint32(), options, message.peerId);
+                    break;
+                case /* ScheduleTiming timing */ 2:
+                    message.timing = ScheduleTiming.internalBinaryRead(reader, reader.uint32(), options, message.timing);
+                    break;
+                case /* optional ScheduleDelivery delivery */ 3:
+                    message.delivery = ScheduleDelivery.internalBinaryRead(reader, reader.uint32(), options, message.delivery);
+                    break;
+                case /* optional string text */ 4:
+                    message.text = reader.string();
+                    break;
+                case /* optional MessageEntities entities */ 5:
+                    message.entities = MessageEntities.internalBinaryRead(reader, reader.uint32(), options, message.entities);
+                    break;
+                case /* optional ScheduleForward forward */ 6:
+                    message.forward = ScheduleForward.internalBinaryRead(reader, reader.uint32(), options, message.forward);
+                    break;
+                case /* optional int64 reply_to_msg_id */ 7:
+                    message.replyToMsgId = reader.int64().toBigInt();
+                    break;
+                case /* bool silent */ 8:
+                    message.silent = reader.bool();
+                    break;
+                case /* optional string title */ 9:
+                    message.title = reader.string();
+                    break;
+                case /* int64 random_id */ 10:
+                    message.randomId = reader.int64().toBigInt();
+                    break;
+                case /* optional InputMessageVia via */ 11:
+                    message.via = InputMessageVia.internalBinaryRead(reader, reader.uint32(), options, message.via);
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: CreateScheduleInput, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* InputPeer peer_id = 1; */
+        if (message.peerId)
+            InputPeer.internalBinaryWrite(message.peerId, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        /* ScheduleTiming timing = 2; */
+        if (message.timing)
+            ScheduleTiming.internalBinaryWrite(message.timing, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        /* optional ScheduleDelivery delivery = 3; */
+        if (message.delivery)
+            ScheduleDelivery.internalBinaryWrite(message.delivery, writer.tag(3, WireType.LengthDelimited).fork(), options).join();
+        /* optional string text = 4; */
+        if (message.text !== undefined)
+            writer.tag(4, WireType.LengthDelimited).string(message.text);
+        /* optional MessageEntities entities = 5; */
+        if (message.entities)
+            MessageEntities.internalBinaryWrite(message.entities, writer.tag(5, WireType.LengthDelimited).fork(), options).join();
+        /* optional ScheduleForward forward = 6; */
+        if (message.forward)
+            ScheduleForward.internalBinaryWrite(message.forward, writer.tag(6, WireType.LengthDelimited).fork(), options).join();
+        /* optional int64 reply_to_msg_id = 7; */
+        if (message.replyToMsgId !== undefined)
+            writer.tag(7, WireType.Varint).int64(message.replyToMsgId);
+        /* bool silent = 8; */
+        if (message.silent !== false)
+            writer.tag(8, WireType.Varint).bool(message.silent);
+        /* optional string title = 9; */
+        if (message.title !== undefined)
+            writer.tag(9, WireType.LengthDelimited).string(message.title);
+        /* int64 random_id = 10; */
+        if (message.randomId !== 0n)
+            writer.tag(10, WireType.Varint).int64(message.randomId);
+        /* optional InputMessageVia via = 11; */
+        if (message.via)
+            InputMessageVia.internalBinaryWrite(message.via, writer.tag(11, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message CreateScheduleInput
+ */
+export const CreateScheduleInput = new CreateScheduleInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class CreateScheduleResult$Type extends MessageType<CreateScheduleResult> {
+    constructor() {
+        super("CreateScheduleResult", [
+            { no: 1, name: "schedule", kind: "message", T: () => Schedule }
+        ]);
+    }
+    create(value?: PartialMessage<CreateScheduleResult>): CreateScheduleResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<CreateScheduleResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: CreateScheduleResult): CreateScheduleResult {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* Schedule schedule */ 1:
+                    message.schedule = Schedule.internalBinaryRead(reader, reader.uint32(), options, message.schedule);
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: CreateScheduleResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* Schedule schedule = 1; */
+        if (message.schedule)
+            Schedule.internalBinaryWrite(message.schedule, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message CreateScheduleResult
+ */
+export const CreateScheduleResult = new CreateScheduleResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class UpdateScheduleInput$Type extends MessageType<UpdateScheduleInput> {
+    constructor() {
+        super("UpdateScheduleInput", [
+            { no: 1, name: "schedule_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 2, name: "revision", kind: "scalar", T: 5 /*ScalarType.INT32*/ },
+            { no: 3, name: "timing", kind: "message", T: () => ScheduleTiming },
+            { no: 4, name: "delivery", kind: "message", T: () => ScheduleDelivery },
+            { no: 5, name: "text", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 6, name: "entities", kind: "message", T: () => MessageEntities },
+            { no: 7, name: "silent", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
+            { no: 8, name: "title", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 9, name: "action", kind: "enum", opt: true, T: () => ["ScheduleAction", ScheduleAction, "SCHEDULE_ACTION_"] }
+        ]);
+    }
+    create(value?: PartialMessage<UpdateScheduleInput>): UpdateScheduleInput {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.scheduleId = 0n;
+        message.revision = 0;
+        if (value !== undefined)
+            reflectionMergePartial<UpdateScheduleInput>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: UpdateScheduleInput): UpdateScheduleInput {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int64 schedule_id */ 1:
+                    message.scheduleId = reader.int64().toBigInt();
+                    break;
+                case /* int32 revision */ 2:
+                    message.revision = reader.int32();
+                    break;
+                case /* optional ScheduleTiming timing */ 3:
+                    message.timing = ScheduleTiming.internalBinaryRead(reader, reader.uint32(), options, message.timing);
+                    break;
+                case /* optional ScheduleDelivery delivery */ 4:
+                    message.delivery = ScheduleDelivery.internalBinaryRead(reader, reader.uint32(), options, message.delivery);
+                    break;
+                case /* optional string text */ 5:
+                    message.text = reader.string();
+                    break;
+                case /* optional MessageEntities entities */ 6:
+                    message.entities = MessageEntities.internalBinaryRead(reader, reader.uint32(), options, message.entities);
+                    break;
+                case /* optional bool silent */ 7:
+                    message.silent = reader.bool();
+                    break;
+                case /* optional string title */ 8:
+                    message.title = reader.string();
+                    break;
+                case /* optional ScheduleAction action */ 9:
+                    message.action = reader.int32();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: UpdateScheduleInput, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int64 schedule_id = 1; */
+        if (message.scheduleId !== 0n)
+            writer.tag(1, WireType.Varint).int64(message.scheduleId);
+        /* int32 revision = 2; */
+        if (message.revision !== 0)
+            writer.tag(2, WireType.Varint).int32(message.revision);
+        /* optional ScheduleTiming timing = 3; */
+        if (message.timing)
+            ScheduleTiming.internalBinaryWrite(message.timing, writer.tag(3, WireType.LengthDelimited).fork(), options).join();
+        /* optional ScheduleDelivery delivery = 4; */
+        if (message.delivery)
+            ScheduleDelivery.internalBinaryWrite(message.delivery, writer.tag(4, WireType.LengthDelimited).fork(), options).join();
+        /* optional string text = 5; */
+        if (message.text !== undefined)
+            writer.tag(5, WireType.LengthDelimited).string(message.text);
+        /* optional MessageEntities entities = 6; */
+        if (message.entities)
+            MessageEntities.internalBinaryWrite(message.entities, writer.tag(6, WireType.LengthDelimited).fork(), options).join();
+        /* optional bool silent = 7; */
+        if (message.silent !== undefined)
+            writer.tag(7, WireType.Varint).bool(message.silent);
+        /* optional string title = 8; */
+        if (message.title !== undefined)
+            writer.tag(8, WireType.LengthDelimited).string(message.title);
+        /* optional ScheduleAction action = 9; */
+        if (message.action !== undefined)
+            writer.tag(9, WireType.Varint).int32(message.action);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message UpdateScheduleInput
+ */
+export const UpdateScheduleInput = new UpdateScheduleInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class UpdateScheduleResult$Type extends MessageType<UpdateScheduleResult> {
+    constructor() {
+        super("UpdateScheduleResult", [
+            { no: 1, name: "schedule", kind: "message", T: () => Schedule }
+        ]);
+    }
+    create(value?: PartialMessage<UpdateScheduleResult>): UpdateScheduleResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<UpdateScheduleResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: UpdateScheduleResult): UpdateScheduleResult {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* Schedule schedule */ 1:
+                    message.schedule = Schedule.internalBinaryRead(reader, reader.uint32(), options, message.schedule);
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: UpdateScheduleResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* Schedule schedule = 1; */
+        if (message.schedule)
+            Schedule.internalBinaryWrite(message.schedule, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message UpdateScheduleResult
+ */
+export const UpdateScheduleResult = new UpdateScheduleResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class DeleteScheduleInput$Type extends MessageType<DeleteScheduleInput> {
+    constructor() {
+        super("DeleteScheduleInput", [
+            { no: 1, name: "schedule_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+    create(value?: PartialMessage<DeleteScheduleInput>): DeleteScheduleInput {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.scheduleId = 0n;
+        if (value !== undefined)
+            reflectionMergePartial<DeleteScheduleInput>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: DeleteScheduleInput): DeleteScheduleInput {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int64 schedule_id */ 1:
+                    message.scheduleId = reader.int64().toBigInt();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: DeleteScheduleInput, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int64 schedule_id = 1; */
+        if (message.scheduleId !== 0n)
+            writer.tag(1, WireType.Varint).int64(message.scheduleId);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message DeleteScheduleInput
+ */
+export const DeleteScheduleInput = new DeleteScheduleInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class DeleteScheduleResult$Type extends MessageType<DeleteScheduleResult> {
+    constructor() {
+        super("DeleteScheduleResult", []);
+    }
+    create(value?: PartialMessage<DeleteScheduleResult>): DeleteScheduleResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<DeleteScheduleResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: DeleteScheduleResult): DeleteScheduleResult {
+        return target ?? this.create();
+    }
+    internalBinaryWrite(message: DeleteScheduleResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message DeleteScheduleResult
+ */
+export const DeleteScheduleResult = new DeleteScheduleResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class GetSchedulesInput$Type extends MessageType<GetSchedulesInput> {
+    constructor() {
+        super("GetSchedulesInput", [
+            { no: 1, name: "peer_id", kind: "message", T: () => InputPeer },
+            { no: 2, name: "include_done", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+        ]);
+    }
+    create(value?: PartialMessage<GetSchedulesInput>): GetSchedulesInput {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.includeDone = false;
+        if (value !== undefined)
+            reflectionMergePartial<GetSchedulesInput>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: GetSchedulesInput): GetSchedulesInput {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* optional InputPeer peer_id */ 1:
+                    message.peerId = InputPeer.internalBinaryRead(reader, reader.uint32(), options, message.peerId);
+                    break;
+                case /* bool include_done */ 2:
+                    message.includeDone = reader.bool();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: GetSchedulesInput, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* optional InputPeer peer_id = 1; */
+        if (message.peerId)
+            InputPeer.internalBinaryWrite(message.peerId, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        /* bool include_done = 2; */
+        if (message.includeDone !== false)
+            writer.tag(2, WireType.Varint).bool(message.includeDone);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message GetSchedulesInput
+ */
+export const GetSchedulesInput = new GetSchedulesInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class GetSchedulesResult$Type extends MessageType<GetSchedulesResult> {
+    constructor() {
+        super("GetSchedulesResult", [
+            { no: 1, name: "schedules", kind: "message", repeat: 1 /*RepeatType.PACKED*/, T: () => Schedule }
+        ]);
+    }
+    create(value?: PartialMessage<GetSchedulesResult>): GetSchedulesResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.schedules = [];
+        if (value !== undefined)
+            reflectionMergePartial<GetSchedulesResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: GetSchedulesResult): GetSchedulesResult {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* repeated Schedule schedules */ 1:
+                    message.schedules.push(Schedule.internalBinaryRead(reader, reader.uint32(), options));
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: GetSchedulesResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* repeated Schedule schedules = 1; */
+        for (let i = 0; i < message.schedules.length; i++)
+            Schedule.internalBinaryWrite(message.schedules[i], writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message GetSchedulesResult
+ */
+export const GetSchedulesResult = new GetSchedulesResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class RunScheduleNowInput$Type extends MessageType<RunScheduleNowInput> {
+    constructor() {
+        super("RunScheduleNowInput", [
+            { no: 1, name: "schedule_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+    create(value?: PartialMessage<RunScheduleNowInput>): RunScheduleNowInput {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.scheduleId = 0n;
+        if (value !== undefined)
+            reflectionMergePartial<RunScheduleNowInput>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: RunScheduleNowInput): RunScheduleNowInput {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int64 schedule_id */ 1:
+                    message.scheduleId = reader.int64().toBigInt();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: RunScheduleNowInput, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int64 schedule_id = 1; */
+        if (message.scheduleId !== 0n)
+            writer.tag(1, WireType.Varint).int64(message.scheduleId);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message RunScheduleNowInput
+ */
+export const RunScheduleNowInput = new RunScheduleNowInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class RunScheduleNowResult$Type extends MessageType<RunScheduleNowResult> {
+    constructor() {
+        super("RunScheduleNowResult", [
+            { no: 1, name: "schedule", kind: "message", T: () => Schedule }
+        ]);
+    }
+    create(value?: PartialMessage<RunScheduleNowResult>): RunScheduleNowResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<RunScheduleNowResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: RunScheduleNowResult): RunScheduleNowResult {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* Schedule schedule */ 1:
+                    message.schedule = Schedule.internalBinaryRead(reader, reader.uint32(), options, message.schedule);
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: RunScheduleNowResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* Schedule schedule = 1; */
+        if (message.schedule)
+            Schedule.internalBinaryWrite(message.schedule, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message RunScheduleNowResult
+ */
+export const RunScheduleNowResult = new RunScheduleNowResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class GetScheduleRunsInput$Type extends MessageType<GetScheduleRunsInput> {
+    constructor() {
+        super("GetScheduleRunsInput", [
+            { no: 1, name: "schedule_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 2, name: "before_occurrence", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ },
+            { no: 3, name: "limit", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ }
+        ]);
+    }
+    create(value?: PartialMessage<GetScheduleRunsInput>): GetScheduleRunsInput {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.scheduleId = 0n;
+        if (value !== undefined)
+            reflectionMergePartial<GetScheduleRunsInput>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: GetScheduleRunsInput): GetScheduleRunsInput {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int64 schedule_id */ 1:
+                    message.scheduleId = reader.int64().toBigInt();
+                    break;
+                case /* optional int32 before_occurrence */ 2:
+                    message.beforeOccurrence = reader.int32();
+                    break;
+                case /* optional int32 limit */ 3:
+                    message.limit = reader.int32();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: GetScheduleRunsInput, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int64 schedule_id = 1; */
+        if (message.scheduleId !== 0n)
+            writer.tag(1, WireType.Varint).int64(message.scheduleId);
+        /* optional int32 before_occurrence = 2; */
+        if (message.beforeOccurrence !== undefined)
+            writer.tag(2, WireType.Varint).int32(message.beforeOccurrence);
+        /* optional int32 limit = 3; */
+        if (message.limit !== undefined)
+            writer.tag(3, WireType.Varint).int32(message.limit);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message GetScheduleRunsInput
+ */
+export const GetScheduleRunsInput = new GetScheduleRunsInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class GetScheduleRunsResult$Type extends MessageType<GetScheduleRunsResult> {
+    constructor() {
+        super("GetScheduleRunsResult", [
+            { no: 1, name: "runs", kind: "message", repeat: 1 /*RepeatType.PACKED*/, T: () => ScheduleRun }
+        ]);
+    }
+    create(value?: PartialMessage<GetScheduleRunsResult>): GetScheduleRunsResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.runs = [];
+        if (value !== undefined)
+            reflectionMergePartial<GetScheduleRunsResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: GetScheduleRunsResult): GetScheduleRunsResult {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* repeated ScheduleRun runs */ 1:
+                    message.runs.push(ScheduleRun.internalBinaryRead(reader, reader.uint32(), options));
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: GetScheduleRunsResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* repeated ScheduleRun runs = 1; */
+        for (let i = 0; i < message.runs.length; i++)
+            ScheduleRun.internalBinaryWrite(message.runs[i], writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message GetScheduleRunsResult
+ */
+export const GetScheduleRunsResult = new GetScheduleRunsResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class UpdateSchedule$Type extends MessageType<UpdateSchedule> {
+    constructor() {
+        super("UpdateSchedule", [
+            { no: 1, name: "schedule", kind: "message", T: () => Schedule }
+        ]);
+    }
+    create(value?: PartialMessage<UpdateSchedule>): UpdateSchedule {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<UpdateSchedule>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: UpdateSchedule): UpdateSchedule {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* Schedule schedule */ 1:
+                    message.schedule = Schedule.internalBinaryRead(reader, reader.uint32(), options, message.schedule);
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: UpdateSchedule, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* Schedule schedule = 1; */
+        if (message.schedule)
+            Schedule.internalBinaryWrite(message.schedule, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message UpdateSchedule
+ */
+export const UpdateSchedule = new UpdateSchedule$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class UpdateScheduleDeleted$Type extends MessageType<UpdateScheduleDeleted> {
+    constructor() {
+        super("UpdateScheduleDeleted", [
+            { no: 1, name: "schedule_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+    create(value?: PartialMessage<UpdateScheduleDeleted>): UpdateScheduleDeleted {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.scheduleId = 0n;
+        if (value !== undefined)
+            reflectionMergePartial<UpdateScheduleDeleted>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: UpdateScheduleDeleted): UpdateScheduleDeleted {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int64 schedule_id */ 1:
+                    message.scheduleId = reader.int64().toBigInt();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: UpdateScheduleDeleted, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int64 schedule_id = 1; */
+        if (message.scheduleId !== 0n)
+            writer.tag(1, WireType.Varint).int64(message.scheduleId);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message UpdateScheduleDeleted
+ */
+export const UpdateScheduleDeleted = new UpdateScheduleDeleted$Type();
+// @generated message type with reflection information, may provide speed optimized methods
 class TranslateMessagesInput$Type extends MessageType<TranslateMessagesInput> {
     constructor() {
         super("TranslateMessagesInput", [
@@ -55902,7 +58388,9 @@ class Update$Type extends MessageType<Update> {
             { no: 57, name: "agent_session_control", kind: "message", oneof: "update", T: () => UpdateAgentSessionControl },
             { no: 58, name: "agent_settings", kind: "message", oneof: "update", T: () => UpdateAgentSettings },
             { no: 59, name: "unread_activity", kind: "message", oneof: "update", T: () => UpdateUnreadActivity },
-            { no: 60, name: "compose_suggestion", kind: "message", oneof: "update", T: () => UpdateComposeSuggestion }
+            { no: 60, name: "compose_suggestion", kind: "message", oneof: "update", T: () => UpdateComposeSuggestion },
+            { no: 61, name: "schedule", kind: "message", oneof: "update", T: () => UpdateSchedule },
+            { no: 62, name: "schedule_deleted", kind: "message", oneof: "update", T: () => UpdateScheduleDeleted }
         ]);
     }
     create(value?: PartialMessage<Update>): Update {
@@ -56265,6 +58753,18 @@ class Update$Type extends MessageType<Update> {
                         composeSuggestion: UpdateComposeSuggestion.internalBinaryRead(reader, reader.uint32(), options, (message.update as any).composeSuggestion)
                     };
                     break;
+                case /* UpdateSchedule schedule */ 61:
+                    message.update = {
+                        oneofKind: "schedule",
+                        schedule: UpdateSchedule.internalBinaryRead(reader, reader.uint32(), options, (message.update as any).schedule)
+                    };
+                    break;
+                case /* UpdateScheduleDeleted schedule_deleted */ 62:
+                    message.update = {
+                        oneofKind: "scheduleDeleted",
+                        scheduleDeleted: UpdateScheduleDeleted.internalBinaryRead(reader, reader.uint32(), options, (message.update as any).scheduleDeleted)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -56454,6 +58954,12 @@ class Update$Type extends MessageType<Update> {
         /* UpdateComposeSuggestion compose_suggestion = 60; */
         if (message.update.oneofKind === "composeSuggestion")
             UpdateComposeSuggestion.internalBinaryWrite(message.update.composeSuggestion, writer.tag(60, WireType.LengthDelimited).fork(), options).join();
+        /* UpdateSchedule schedule = 61; */
+        if (message.update.oneofKind === "schedule")
+            UpdateSchedule.internalBinaryWrite(message.update.schedule, writer.tag(61, WireType.LengthDelimited).fork(), options).join();
+        /* UpdateScheduleDeleted schedule_deleted = 62; */
+        if (message.update.oneofKind === "scheduleDeleted")
+            UpdateScheduleDeleted.internalBinaryWrite(message.update.scheduleDeleted, writer.tag(62, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
