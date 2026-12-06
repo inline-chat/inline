@@ -11483,6 +11483,7 @@ mod tests {
                             reasoning_effort_id: Some("high".to_owned()),
                         }),
                     }),
+                    auto_delete_period: None,
                 })),
                 ..Default::default()
             },
@@ -11493,6 +11494,7 @@ mod tests {
                     emoji: Some("✨".to_owned()),
                     untitled: None,
                     agent_context: None,
+                    auto_delete_period: None,
                 })),
                 ..Default::default()
             },
