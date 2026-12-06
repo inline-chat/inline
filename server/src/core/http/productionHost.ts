@@ -82,6 +82,7 @@ import {
   makeCoreRealtimeTransport,
 } from "./realtimeHost"
 import {
+  loadInlineProtocolRuntimeHandshakeV2Keys,
   makeInlineProtocolRealtimeTransport,
   makeInlineProtocolRuntime,
   type InlineProtocolRealtimeTransport,
@@ -89,7 +90,9 @@ import {
 import {
   loadInlineProtocolConfiguration,
   type InlineProtocolConfiguration,
+  type InlineProtocolEnabledConfiguration,
 } from "../../modules/inlineProtocol/config"
+import type { InlineProtocolHandshakeV2Keys } from "../../modules/inlineProtocol/serverKeys"
 
 import { makeCombinedWebsocket, type CoreWebSocketData } from "./combinedWebsocket"
 import { MAX_HTTP_UPLOAD_BYTES } from "../../modules/files/limits"
@@ -237,6 +240,12 @@ export interface StartCoreProductionServerOptions<
   readonly hostname?: string | undefined
   readonly inlineProtocolConfiguration?:
     | InlineProtocolConfiguration
+    | undefined
+  /** Replaces the database-backed handshake v2 key store, for hosts started without one. */
+  readonly loadInlineProtocolHandshakeV2Keys?:
+    | ((
+      configuration: InlineProtocolEnabledConfiguration,
+    ) => Promise<InlineProtocolHandshakeV2Keys | undefined>)
     | undefined
   readonly installSignalHandlers?:
     | boolean
@@ -391,6 +400,8 @@ export const startCoreProductionServer = async <
   hostname = "0.0.0.0",
   inlineProtocolConfiguration:
     providedInlineProtocolConfiguration,
+  loadInlineProtocolHandshakeV2Keys =
+    loadInlineProtocolRuntimeHandshakeV2Keys,
   installSignalHandlers = false,
   markShuttingDown =
     markServerShuttingDown,
@@ -509,6 +520,11 @@ export const startCoreProductionServer = async <
       ? makeInlineProtocolRealtimeTransport(
         makeInlineProtocolRuntime(
           inlineProtocolConfiguration,
+          {
+            handshakeV2: await loadInlineProtocolHandshakeV2Keys(
+              inlineProtocolConfiguration,
+            ),
+          },
         ),
         { clientIpHeader },
       )

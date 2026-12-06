@@ -28431,6 +28431,14 @@ public nonisolated struct RealtimeV3Request: Sendable {
     set {body = .authUpgradeSession(newValue)}
   }
 
+  public var authMoveKey: AuthMoveKeyRequest {
+    get {
+      if case .authMoveKey(let v)? = body {return v}
+      return AuthMoveKeyRequest()
+    }
+    set {body = .authMoveKey(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Body: Equatable, Sendable {
@@ -28445,6 +28453,7 @@ public nonisolated struct RealtimeV3Request: Sendable {
     case authBeginBrowser(AuthBeginBrowserRequest)
     case authBrowserStatus(AuthBrowserStatusRequest)
     case authUpgradeSession(AuthUpgradeSessionRequest)
+    case authMoveKey(AuthMoveKeyRequest)
 
   }
 
@@ -28540,6 +28549,14 @@ public nonisolated struct RealtimeV3Response: Sendable {
     set {body = .authUpgradeSession(newValue)}
   }
 
+  public var authMoveKey: AuthMoveKeyResult {
+    get {
+      if case .authMoveKey(let v)? = body {return v}
+      return AuthMoveKeyResult()
+    }
+    set {body = .authMoveKey(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Body: Equatable, Sendable {
@@ -28555,6 +28572,7 @@ public nonisolated struct RealtimeV3Response: Sendable {
     case authBrowserStatus(AuthBrowserStatusResult)
     case connectionOpen(ConnectionOpen)
     case authUpgradeSession(AuthUpgradeSessionResult)
+    case authMoveKey(AuthMoveKeyResult)
 
   }
 
@@ -28928,6 +28946,61 @@ public nonisolated struct AuthUpgradeDeclined: Sendable {
       .ineligible,
       .sourceRejected,
     ]
+
+  }
+
+  public init() {}
+}
+
+/// Moves an account session from an older permanent key to the permanent key
+/// of this connection, and retires the older key. The caller proves it holds
+/// the older key. The destination is always this connection's key.
+public nonisolated struct AuthMoveKeyRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// 8-byte ID of the key being replaced.
+  public var sourceAuthKeyID: Data = Data()
+
+  /// 48-byte HMAC-SHA-384 proof.
+  public var proof: Data = Data()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct AuthMoveKeyResult: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var state: AuthMoveKeyResult.OneOf_State? = nil
+
+  public var authorized: AuthAuthorized {
+    get {
+      if case .authorized(let v)? = state {return v}
+      return AuthAuthorized()
+    }
+    set {state = .authorized(newValue)}
+  }
+
+  /// Reuses the existing reasons: SOURCE_REJECTED, INELIGIBLE.
+  public var declined: AuthUpgradeDeclined {
+    get {
+      if case .declined(let v)? = state {return v}
+      return AuthUpgradeDeclined()
+    }
+    set {state = .declined(newValue)}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum OneOf_State: Equatable, Sendable {
+    case authorized(AuthAuthorized)
+    /// Reuses the existing reasons: SOURCE_REJECTED, INELIGIBLE.
+    case declined(AuthUpgradeDeclined)
 
   }
 
@@ -67505,7 +67578,7 @@ nonisolated extension BotChatSettingsItemInvoked: SwiftProtobuf.Message, SwiftPr
 
 nonisolated extension RealtimeV3Request: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "RealtimeV3Request"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}rpc\0\u{3}auth_begin\0\u{3}auth_complete\0\u{3}create_http_upload\0\u{3}finish_http_upload\0\u{3}connection_init\0\u{3}auth_begin_browser\0\u{3}auth_browser_status\0\u{4}\u{2}auth_upgrade_session\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}rpc\0\u{3}auth_begin\0\u{3}auth_complete\0\u{3}create_http_upload\0\u{3}finish_http_upload\0\u{3}connection_init\0\u{3}auth_begin_browser\0\u{3}auth_browser_status\0\u{4}\u{2}auth_upgrade_session\0\u{3}auth_move_key\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -67630,6 +67703,19 @@ nonisolated extension RealtimeV3Request: SwiftProtobuf.Message, SwiftProtobuf._M
           self.body = .authUpgradeSession(v)
         }
       }()
+      case 11: try {
+        var v: AuthMoveKeyRequest?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .authMoveKey(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .authMoveKey(v)
+        }
+      }()
       default: break
       }
     }
@@ -67677,6 +67763,10 @@ nonisolated extension RealtimeV3Request: SwiftProtobuf.Message, SwiftProtobuf._M
       guard case .authUpgradeSession(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
     }()
+    case .authMoveKey?: try {
+      guard case .authMoveKey(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
+    }()
     case nil: break
     }
     try unknownFields.traverse(visitor: &visitor)
@@ -67691,7 +67781,7 @@ nonisolated extension RealtimeV3Request: SwiftProtobuf.Message, SwiftProtobuf._M
 
 nonisolated extension RealtimeV3Response: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "RealtimeV3Response"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}rpc_result\0\u{3}rpc_error\0\u{3}auth_begin\0\u{3}auth_complete\0\u{3}create_http_upload\0\u{3}finish_http_upload\0\u{3}auth_begin_browser\0\u{3}auth_browser_status\0\u{3}connection_open\0\u{3}auth_upgrade_session\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}rpc_result\0\u{3}rpc_error\0\u{3}auth_begin\0\u{3}auth_complete\0\u{3}create_http_upload\0\u{3}finish_http_upload\0\u{3}auth_begin_browser\0\u{3}auth_browser_status\0\u{3}connection_open\0\u{3}auth_upgrade_session\0\u{3}auth_move_key\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -67829,6 +67919,19 @@ nonisolated extension RealtimeV3Response: SwiftProtobuf.Message, SwiftProtobuf._
           self.body = .authUpgradeSession(v)
         }
       }()
+      case 11: try {
+        var v: AuthMoveKeyResult?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .authMoveKey(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .authMoveKey(v)
+        }
+      }()
       default: break
       }
     }
@@ -67879,6 +67982,10 @@ nonisolated extension RealtimeV3Response: SwiftProtobuf.Message, SwiftProtobuf._
     case .authUpgradeSession?: try {
       guard case .authUpgradeSession(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
+    }()
+    case .authMoveKey?: try {
+      guard case .authMoveKey(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
     }()
     case nil: break
     }
@@ -68348,6 +68455,108 @@ nonisolated extension AuthUpgradeDeclined: SwiftProtobuf.Message, SwiftProtobuf.
 
 nonisolated extension AuthUpgradeDeclined.Reason: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0REASON_UNSPECIFIED\0\u{1}DISABLED\0\u{1}INELIGIBLE\0\u{1}SOURCE_REJECTED\0")
+}
+
+nonisolated extension AuthMoveKeyRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = "AuthMoveKeyRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}source_auth_key_id\0\u{1}proof\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.sourceAuthKeyID) }()
+      case 2: try { try decoder.decodeSingularBytesField(value: &self.proof) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.sourceAuthKeyID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.sourceAuthKeyID, fieldNumber: 1)
+    }
+    if !self.proof.isEmpty {
+      try visitor.visitSingularBytesField(value: self.proof, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AuthMoveKeyRequest, rhs: AuthMoveKeyRequest) -> Bool {
+    if lhs.sourceAuthKeyID != rhs.sourceAuthKeyID {return false}
+    if lhs.proof != rhs.proof {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension AuthMoveKeyResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = "AuthMoveKeyResult"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}authorized\0\u{1}declined\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try {
+        var v: AuthAuthorized?
+        var hadOneofValue = false
+        if let current = self.state {
+          hadOneofValue = true
+          if case .authorized(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.state = .authorized(v)
+        }
+      }()
+      case 2: try {
+        var v: AuthUpgradeDeclined?
+        var hadOneofValue = false
+        if let current = self.state {
+          hadOneofValue = true
+          if case .declined(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.state = .declined(v)
+        }
+      }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    switch self.state {
+    case .authorized?: try {
+      guard case .authorized(let v)? = self.state else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    }()
+    case .declined?: try {
+      guard case .declined(let v)? = self.state else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    }()
+    case nil: break
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: AuthMoveKeyResult, rhs: AuthMoveKeyResult) -> Bool {
+    if lhs.state != rhs.state {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
 }
 
 nonisolated extension AuthInviteRequired: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {

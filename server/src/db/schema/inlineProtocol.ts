@@ -38,6 +38,10 @@ export const inlineProtocolAuthKeys = pgTable(
     lastUsedAt: protocolTimestamp("last_used_at"),
     expiresAt: protocolTimestamp("expires_at"),
     revokedAt: protocolTimestamp("revoked_at"),
+    // Handshake suite that made the key: 0 is v1 (RSA and Diffie-Hellman).
+    suite: smallint("suite").default(0).notNull(),
+    // Set only by a key move. A moved key is retired, not a revoked session.
+    movedToAuthKeyId: bytea("moved_to_auth_key_id"),
   },
   (table) => ({
     authKeyIdLength: check("inline_protocol_auth_keys_id_length", sql`octet_length(${table.authKeyId}) = 8`),
@@ -48,6 +52,29 @@ export const inlineProtocolAuthKeys = pgTable(
     userIndex: index("inline_protocol_auth_keys_user_idx").on(table.userId),
     sessionIndex: index("inline_protocol_auth_keys_session_idx").on(table.accountSessionId),
     expiryIndex: index("inline_protocol_auth_keys_expiry_idx").on(table.expiresAt),
+  }),
+)
+
+// Server static keys for handshake v2. Clients pin the public half.
+export const inlineProtocolServerKeys = pgTable(
+  "inline_protocol_server_keys",
+  {
+    keyId: bytea("key_id").primaryKey(),
+    suite: smallint("suite").notNull(),
+    publicKey: bytea("public_key").notNull(),
+    // 12-byte IV, 16-byte tag, 32-byte seed.
+    seedEncrypted: bytea("seed_encrypted").notNull(),
+    keyEncryptionKeyId: varchar("key_encryption_key_id", { length: 32 }).notNull(),
+    createdAt: protocolTimestamp("created_at").defaultNow().notNull(),
+    retiredAt: protocolTimestamp("retired_at"),
+  },
+  (table) => ({
+    keyIdLength: check("inline_protocol_server_keys_id_length", sql`octet_length(${table.keyId}) = 8`),
+    seedLength: check("inline_protocol_server_keys_seed_length", sql`octet_length(${table.seedEncrypted}) = 60`),
+    publicLength: check(
+      "inline_protocol_server_keys_public_length",
+      sql`${table.suite} <> 1 or octet_length(${table.publicKey}) = 1665`,
+    ),
   }),
 )
 

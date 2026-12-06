@@ -17007,6 +17007,12 @@ export interface RealtimeV3Request {
          */
         authUpgradeSession: AuthUpgradeSessionRequest;
     } | {
+        oneofKind: "authMoveKey";
+        /**
+         * @generated from protobuf field: AuthMoveKeyRequest auth_move_key = 11;
+         */
+        authMoveKey: AuthMoveKeyRequest;
+    } | {
         oneofKind: undefined;
     };
 }
@@ -17079,6 +17085,12 @@ export interface RealtimeV3Response {
          * @generated from protobuf field: AuthUpgradeSessionResult auth_upgrade_session = 10;
          */
         authUpgradeSession: AuthUpgradeSessionResult;
+    } | {
+        oneofKind: "authMoveKey";
+        /**
+         * @generated from protobuf field: AuthMoveKeyResult auth_move_key = 11;
+         */
+        authMoveKey: AuthMoveKeyResult;
     } | {
         oneofKind: undefined;
     };
@@ -17294,6 +17306,52 @@ export enum AuthUpgradeDeclined_Reason {
      * @generated from protobuf enum value: SOURCE_REJECTED = 3;
      */
     SOURCE_REJECTED = 3
+}
+/**
+ * Moves an account session from an older permanent key to the permanent key
+ * of this connection, and retires the older key. The caller proves it holds
+ * the older key. The destination is always this connection's key.
+ *
+ * @generated from protobuf message AuthMoveKeyRequest
+ */
+export interface AuthMoveKeyRequest {
+    /**
+     * 8-byte ID of the key being replaced.
+     *
+     * @generated from protobuf field: bytes source_auth_key_id = 1;
+     */
+    sourceAuthKeyId: Uint8Array;
+    /**
+     * 48-byte HMAC-SHA-384 proof.
+     *
+     * @generated from protobuf field: bytes proof = 2;
+     */
+    proof: Uint8Array;
+}
+/**
+ * @generated from protobuf message AuthMoveKeyResult
+ */
+export interface AuthMoveKeyResult {
+    /**
+     * @generated from protobuf oneof: state
+     */
+    state: {
+        oneofKind: "authorized";
+        /**
+         * @generated from protobuf field: AuthAuthorized authorized = 1;
+         */
+        authorized: AuthAuthorized;
+    } | {
+        oneofKind: "declined";
+        /**
+         * Reuses the existing reasons: SOURCE_REJECTED, INELIGIBLE.
+         *
+         * @generated from protobuf field: AuthUpgradeDeclined declined = 2;
+         */
+        declined: AuthUpgradeDeclined;
+    } | {
+        oneofKind: undefined;
+    };
 }
 /**
  * @generated from protobuf message AuthInviteRequired
@@ -63963,7 +64021,8 @@ class RealtimeV3Request$Type extends MessageType<RealtimeV3Request> {
             { no: 6, name: "connection_init", kind: "message", oneof: "body", T: () => ConnectionInit },
             { no: 7, name: "auth_begin_browser", kind: "message", oneof: "body", T: () => AuthBeginBrowserRequest },
             { no: 8, name: "auth_browser_status", kind: "message", oneof: "body", T: () => AuthBrowserStatusRequest },
-            { no: 10, name: "auth_upgrade_session", kind: "message", oneof: "body", T: () => AuthUpgradeSessionRequest }
+            { no: 10, name: "auth_upgrade_session", kind: "message", oneof: "body", T: () => AuthUpgradeSessionRequest },
+            { no: 11, name: "auth_move_key", kind: "message", oneof: "body", T: () => AuthMoveKeyRequest }
         ]);
     }
     create(value?: PartialMessage<RealtimeV3Request>): RealtimeV3Request {
@@ -64032,6 +64091,12 @@ class RealtimeV3Request$Type extends MessageType<RealtimeV3Request> {
                         authUpgradeSession: AuthUpgradeSessionRequest.internalBinaryRead(reader, reader.uint32(), options, (message.body as any).authUpgradeSession)
                     };
                     break;
+                case /* AuthMoveKeyRequest auth_move_key */ 11:
+                    message.body = {
+                        oneofKind: "authMoveKey",
+                        authMoveKey: AuthMoveKeyRequest.internalBinaryRead(reader, reader.uint32(), options, (message.body as any).authMoveKey)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -64071,6 +64136,9 @@ class RealtimeV3Request$Type extends MessageType<RealtimeV3Request> {
         /* AuthUpgradeSessionRequest auth_upgrade_session = 10; */
         if (message.body.oneofKind === "authUpgradeSession")
             AuthUpgradeSessionRequest.internalBinaryWrite(message.body.authUpgradeSession, writer.tag(10, WireType.LengthDelimited).fork(), options).join();
+        /* AuthMoveKeyRequest auth_move_key = 11; */
+        if (message.body.oneofKind === "authMoveKey")
+            AuthMoveKeyRequest.internalBinaryWrite(message.body.authMoveKey, writer.tag(11, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -64094,7 +64162,8 @@ class RealtimeV3Response$Type extends MessageType<RealtimeV3Response> {
             { no: 7, name: "auth_begin_browser", kind: "message", oneof: "body", T: () => AuthBeginBrowserResult },
             { no: 8, name: "auth_browser_status", kind: "message", oneof: "body", T: () => AuthBrowserStatusResult },
             { no: 9, name: "connection_open", kind: "message", oneof: "body", T: () => ConnectionOpen },
-            { no: 10, name: "auth_upgrade_session", kind: "message", oneof: "body", T: () => AuthUpgradeSessionResult }
+            { no: 10, name: "auth_upgrade_session", kind: "message", oneof: "body", T: () => AuthUpgradeSessionResult },
+            { no: 11, name: "auth_move_key", kind: "message", oneof: "body", T: () => AuthMoveKeyResult }
         ]);
     }
     create(value?: PartialMessage<RealtimeV3Response>): RealtimeV3Response {
@@ -64169,6 +64238,12 @@ class RealtimeV3Response$Type extends MessageType<RealtimeV3Response> {
                         authUpgradeSession: AuthUpgradeSessionResult.internalBinaryRead(reader, reader.uint32(), options, (message.body as any).authUpgradeSession)
                     };
                     break;
+                case /* AuthMoveKeyResult auth_move_key */ 11:
+                    message.body = {
+                        oneofKind: "authMoveKey",
+                        authMoveKey: AuthMoveKeyResult.internalBinaryRead(reader, reader.uint32(), options, (message.body as any).authMoveKey)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -64211,6 +64286,9 @@ class RealtimeV3Response$Type extends MessageType<RealtimeV3Response> {
         /* AuthUpgradeSessionResult auth_upgrade_session = 10; */
         if (message.body.oneofKind === "authUpgradeSession")
             AuthUpgradeSessionResult.internalBinaryWrite(message.body.authUpgradeSession, writer.tag(10, WireType.LengthDelimited).fork(), options).join();
+        /* AuthMoveKeyResult auth_move_key = 11; */
+        if (message.body.oneofKind === "authMoveKey")
+            AuthMoveKeyResult.internalBinaryWrite(message.body.authMoveKey, writer.tag(11, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -64790,6 +64868,121 @@ class AuthUpgradeDeclined$Type extends MessageType<AuthUpgradeDeclined> {
  * @generated MessageType for protobuf message AuthUpgradeDeclined
  */
 export const AuthUpgradeDeclined = new AuthUpgradeDeclined$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class AuthMoveKeyRequest$Type extends MessageType<AuthMoveKeyRequest> {
+    constructor() {
+        super("AuthMoveKeyRequest", [
+            { no: 1, name: "source_auth_key_id", kind: "scalar", T: 12 /*ScalarType.BYTES*/ },
+            { no: 2, name: "proof", kind: "scalar", T: 12 /*ScalarType.BYTES*/ }
+        ]);
+    }
+    create(value?: PartialMessage<AuthMoveKeyRequest>): AuthMoveKeyRequest {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.sourceAuthKeyId = new Uint8Array(0);
+        message.proof = new Uint8Array(0);
+        if (value !== undefined)
+            reflectionMergePartial<AuthMoveKeyRequest>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: AuthMoveKeyRequest): AuthMoveKeyRequest {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* bytes source_auth_key_id */ 1:
+                    message.sourceAuthKeyId = reader.bytes();
+                    break;
+                case /* bytes proof */ 2:
+                    message.proof = reader.bytes();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: AuthMoveKeyRequest, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* bytes source_auth_key_id = 1; */
+        if (message.sourceAuthKeyId.length)
+            writer.tag(1, WireType.LengthDelimited).bytes(message.sourceAuthKeyId);
+        /* bytes proof = 2; */
+        if (message.proof.length)
+            writer.tag(2, WireType.LengthDelimited).bytes(message.proof);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message AuthMoveKeyRequest
+ */
+export const AuthMoveKeyRequest = new AuthMoveKeyRequest$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class AuthMoveKeyResult$Type extends MessageType<AuthMoveKeyResult> {
+    constructor() {
+        super("AuthMoveKeyResult", [
+            { no: 1, name: "authorized", kind: "message", oneof: "state", T: () => AuthAuthorized },
+            { no: 2, name: "declined", kind: "message", oneof: "state", T: () => AuthUpgradeDeclined }
+        ]);
+    }
+    create(value?: PartialMessage<AuthMoveKeyResult>): AuthMoveKeyResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.state = { oneofKind: undefined };
+        if (value !== undefined)
+            reflectionMergePartial<AuthMoveKeyResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: AuthMoveKeyResult): AuthMoveKeyResult {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* AuthAuthorized authorized */ 1:
+                    message.state = {
+                        oneofKind: "authorized",
+                        authorized: AuthAuthorized.internalBinaryRead(reader, reader.uint32(), options, (message.state as any).authorized)
+                    };
+                    break;
+                case /* AuthUpgradeDeclined declined */ 2:
+                    message.state = {
+                        oneofKind: "declined",
+                        declined: AuthUpgradeDeclined.internalBinaryRead(reader, reader.uint32(), options, (message.state as any).declined)
+                    };
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: AuthMoveKeyResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* AuthAuthorized authorized = 1; */
+        if (message.state.oneofKind === "authorized")
+            AuthAuthorized.internalBinaryWrite(message.state.authorized, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        /* AuthUpgradeDeclined declined = 2; */
+        if (message.state.oneofKind === "declined")
+            AuthUpgradeDeclined.internalBinaryWrite(message.state.declined, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message AuthMoveKeyResult
+ */
+export const AuthMoveKeyResult = new AuthMoveKeyResult$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class AuthInviteRequired$Type extends MessageType<AuthInviteRequired> {
     constructor() {

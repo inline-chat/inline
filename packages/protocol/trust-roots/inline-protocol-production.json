@@ -10,5 +10,7 @@
       "exponent": "AQAB",
       "fingerprint": "-3957383261870667958"
     }
-  ]
+  ],
+  "handshakeV2ServerKeys": [],
+  "retiredServerKeyIds": []
 }
