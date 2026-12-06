@@ -43,6 +43,11 @@ jobs:
           # it works back to the 200 kB budget (web/docs/performance.md). Lower it, never raise it.
           bun run --cwd web size dist --check --budget 208
 
+      # The browser checks run the development server, which has no content policy. This boots the
+      # build above under the deployed headers (Trusted Types enforced) and fails if it renders nothing.
+      - name: Production boot
+        run: bun run --cwd web check:production
+
       # Headless Google Chrome (preinstalled on ubuntu-latest): the Solid binding tests in a real
       # browser, the timeline lab, and every page free of errors and Solid's development warnings.
       - name: Browser checks
