@@ -341,6 +341,48 @@ for voice_host_path in \
     'return mediaItem'
 done
 
+# GRDB's `ValueObservation.tracking { }` (and `.tracking(fetch)`) records its region from each fetch, so GRDB
+# refetches it on the writer, inside every commit that touches a tracked table, and every write waits for it.
+# Observations declare their region (`.tracking(regions: ...)` on the same line) or use `.trackingConstantRegion`
+# and are fetched on a reader. The files in the allowlist predate this check: a file may lower its count, not raise it.
+writer_observation_allowlist_path="apple/writer-observations.allowlist"
+writer_observation_counts="$(
+  git_grep -n -E '\.tracking[[:space:]]*[({]' \
+    -- 'apple/**/*.swift' ':(exclude)apple/**/Tests/**' ':(exclude)apple/**/UITests/**' 2>/dev/null |
+    sed "s|^$treeish:||" |
+    grep -v -E '\.tracking\((regions?|region):|\.tracking\([0-9.]' |
+    cut -d: -f1 | LC_ALL=C sort | uniq -c | awk '{ print $1, $2 }' || true
+)"
+writer_observation_allowlist="$(read_source "$writer_observation_allowlist_path" 2>/dev/null || true)"
+if [[ -z "$writer_observation_allowlist" ]]; then
+  printf 'error: %s is missing\n' "$writer_observation_allowlist_path" >&2
+  failures=1
+fi
+writer_observation_report="$(
+  awk -v allowlist="$writer_observation_allowlist_path" '
+    FNR == NR { if ($0 !~ /^#/ && NF >= 2) allowed[$2] = $1; next }
+    NF >= 2 { seen[$2] = $1 }
+    END {
+      hint = "declare its region with .tracking(regions:fetch:) or use .trackingConstantRegion"
+      for (path in seen) {
+        if (!(path in allowed)) {
+          printf "error: %s observes with tracking { } (%d), which refetches on the writer inside every commit: %s\n", path, seen[path], hint
+        } else if (seen[path] + 0 > allowed[path] + 0) {
+          printf "error: %s has %d tracking { } observations, %d allowed: %s\n", path, seen[path], allowed[path], hint
+        } else if (seen[path] + 0 < allowed[path] + 0) {
+          printf "error: %s has %d tracking { } observations; lower its count in %s to %d\n", path, seen[path], allowlist, seen[path]
+        }
+      }
+      for (path in allowed) {
+        if (!(path in seen)) printf "error: %s no longer observes with tracking { }; remove it from %s\n", path, allowlist
+      }
+    }' <(printf '%s\n' "$writer_observation_allowlist") <(printf '%s\n' "$writer_observation_counts")
+)"
+if [[ -n "$writer_observation_report" ]]; then
+  printf '%s\n' "$writer_observation_report" | LC_ALL=C sort >&2
+  failures=1
+fi
+
 if [[ "$failures" -ne 0 ]]; then
   exit 1
 fi
