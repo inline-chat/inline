@@ -157,10 +157,19 @@ mod tests {
 
     #[test]
     fn names_known_ai_agent_values() {
-        assert_eq!(detect_with(&[("AI_AGENT", "claude-code_2-1-0_agent")]), Some("claude-code"));
+        assert_eq!(
+            detect_with(&[("AI_AGENT", "claude-code_2-1-0_agent")]),
+            Some("claude-code")
+        );
         assert_eq!(detect_with(&[("AI_AGENT", "pi")]), Some("pi"));
-        assert_eq!(detect_with(&[("AI_AGENT", "Hermes-Agent")]), Some("hermes-agent"));
-        assert_eq!(detect_with(&[("AI_AGENT", "Inline Support")]), Some("agent"));
+        assert_eq!(
+            detect_with(&[("AI_AGENT", "Hermes-Agent")]),
+            Some("hermes-agent")
+        );
+        assert_eq!(
+            detect_with(&[("AI_AGENT", "Inline Support")]),
+            Some("agent")
+        );
     }
 
     #[test]
