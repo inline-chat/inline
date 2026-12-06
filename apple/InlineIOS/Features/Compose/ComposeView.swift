@@ -297,11 +297,15 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
   var textViewTrailingToSendConstraint: NSLayoutConstraint?
   var textViewTrailingToContentConstraint: NSLayoutConstraint?
   let agentPopoverDelegate = ComposeAgentPopoverDelegate()
-  lazy var agentRunButton = makeAgentRunButton()
+  /// Stop or resume while an Agent works: its own circle just left of send,
+  /// never in send's place.
+  lazy var agentStopHostingController = makeAgentStopHostingController()
+  var agentStopView: UIView { agentStopHostingController.view }
+  var textViewTrailingToStopConstraint: NSLayoutConstraint?
+  var agentRowTrailingToSendConstraint: NSLayoutConstraint?
+  var agentRowTrailingToStopConstraint: NSLayoutConstraint?
   /// The run state last delivered by the model's publisher.
   var agentRunWork: AgentWorkState?
-  var composeTrailingToEdgeConstraint: NSLayoutConstraint?
-  var composeTrailingToRunConstraint: NSLayoutConstraint?
 
   // MARK: - Initialization
 
@@ -456,7 +460,6 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     let glassContent = composeGlassContentView()
     glassContent.addSubview(plusButton)
     glassContent.addSubview(composeAndButtonContainer)
-    glassContent.addSubview(agentRunButton)
 
     let composeContent = composeContentView()
 
@@ -469,6 +472,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     composeContent.addSubview(voiceButton)
     composeContent.addSubview(voiceInputView)
     composeContent.addSubview(agentRowView)
+    composeContent.addSubview(agentStopView)
     addGestureRecognizer(voiceHoldGesture)
 
     setupInitialHeight()
@@ -515,6 +519,9 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     let textViewBottomToContent = textView.bottomAnchor.constraint(equalTo: composeContent.bottomAnchor)
     let textViewBottomToAgentRow = textView.bottomAnchor.constraint(equalTo: agentRowView.topAnchor)
     let textViewTrailingToSend = textView.trailingAnchor.constraint(equalTo: sendButton.leadingAnchor, constant: -12)
+    let textViewTrailingToStop = textView.trailingAnchor.constraint(equalTo: agentStopView.leadingAnchor, constant: -8)
+    let agentRowTrailingToSend = agentRowView.trailingAnchor.constraint(equalTo: sendButton.leadingAnchor, constant: -2)
+    let agentRowTrailingToStop = agentRowView.trailingAnchor.constraint(equalTo: agentStopView.leadingAnchor, constant: -2)
     let textViewTrailingToContent = textView.trailingAnchor.constraint(
       equalTo: composeContent.trailingAnchor,
       constant: -composeHorizontalInset
@@ -523,15 +530,13 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     textViewTrailingToContent.isActive = false
     let composeTrailingToEdge = composeAndButtonContainer.trailingAnchor
       .constraint(equalTo: glassContent.trailingAnchor, constant: -composeEdgeInset)
-    let composeTrailingToRun = composeAndButtonContainer.trailingAnchor
-      .constraint(equalTo: agentRunButton.leadingAnchor, constant: -composePlusSpacing)
-    composeTrailingToRun.isActive = false
-    composeTrailingToEdgeConstraint = composeTrailingToEdge
-    composeTrailingToRunConstraint = composeTrailingToRun
     textViewBottomToContentConstraint = textViewBottomToContent
     textViewBottomToAgentRowConstraint = textViewBottomToAgentRow
     textViewTrailingToSendConstraint = textViewTrailingToSend
     textViewTrailingToContentConstraint = textViewTrailingToContent
+    textViewTrailingToStopConstraint = textViewTrailingToStop
+    agentRowTrailingToSendConstraint = agentRowTrailingToSend
+    agentRowTrailingToStopConstraint = agentRowTrailingToStop
 
     NSLayoutConstraint.activate([
       composeHeightConstraint,
@@ -552,13 +557,6 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
       // Container constraints
       composeLeadingToPlusConstraint,
       composeTrailingToEdge,
-      agentRunButton.trailingAnchor.constraint(equalTo: glassContent.trailingAnchor, constant: -composeEdgeInset),
-      agentRunButton.bottomAnchor.constraint(
-        equalTo: glassContent.bottomAnchor,
-        constant: -composePlusButtonBottomInset
-      ),
-      agentRunButton.widthAnchor.constraint(equalToConstant: composePlusButtonVisualSize),
-      agentRunButton.heightAnchor.constraint(equalToConstant: composePlusButtonVisualSize),
       composeAndButtonContainer.topAnchor.constraint(equalTo: glassContent.topAnchor),
       composeAndButtonContainer.bottomAnchor.constraint(
         equalTo: glassContent.bottomAnchor,
@@ -592,7 +590,12 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
       // Agent row: from the leading edge to the send button, on the send
       // button's baseline. Hidden outside the agent layout.
       agentRowView.leadingAnchor.constraint(equalTo: composeContent.leadingAnchor, constant: 4),
-      agentRowView.trailingAnchor.constraint(equalTo: sendButton.leadingAnchor, constant: -2),
+      agentRowTrailingToSend,
+      // Stop sits just left of send, apart from it, in both layouts.
+      agentStopView.trailingAnchor.constraint(equalTo: sendButton.leadingAnchor, constant: -Self.agentStopSendGap),
+      agentStopView.centerYAnchor.constraint(equalTo: sendButton.centerYAnchor),
+      agentStopView.widthAnchor.constraint(equalToConstant: Self.agentStopSize),
+      agentStopView.heightAnchor.constraint(equalToConstant: Self.agentStopSize),
       agentRowView.centerYAnchor.constraint(equalTo: sendButton.centerYAnchor),
       agentRowView.heightAnchor.constraint(equalToConstant: Self.agentRowHeight),
 
@@ -949,7 +952,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     textView.isHidden = voiceActive
     applyAgentLayout(agentLayoutIsWanted, animated: animated)
     updateComposeWidth(showsSideButton: showsOutsidePlusButton, animated: animated)
-    updateAgentRunCircle(animated: animated)
+    updateAgentStopButton(animated: animated)
     updateTrailingControlVisibility(controlState, animated: animated)
 
     if voiceActive {
@@ -3363,5 +3366,8 @@ enum ComposeDebugOverrides {
   }
 
   static var send: ((Send) -> Void)?
+  /// Text the agent card starts with, and whether its settings sheet opens.
+  static var agentDraft: String?
+  static var opensAgentSettings = false
 }
 #endif

@@ -8,10 +8,12 @@ import UIKit
 ///
 /// While the draft would reach an Agent in Detailed mode, Compose becomes a
 /// card: the plus moves inside, the text spans the card, and a row under it
-/// shows the Agent, its folder before the first turn, model, reasoning,
-/// context and a stop or resume circle. Chats with people, Friendly mode and
-/// hidden controls keep the bar, with a stop circle beside it while a turn
-/// runs. The shared `ComposeAgentChainModel` decides all of it, as on the Mac.
+/// shows the Agent's avatar and one chip for its model and reasoning (a tap
+/// opens the settings sheet), the permissions shield and context. Chats with
+/// people, Friendly mode and hidden controls keep the bar. While a turn runs,
+/// Stop (or Resume) is its own circle just left of send, in both layouts:
+/// send never moves or changes. The shared `ComposeAgentChainModel` decides
+/// all of it, as on the Mac.
 extension ComposeView {
   /// Height the agent row adds under the text.
   static let agentRowExtraHeight: CGFloat = 34
@@ -25,17 +27,33 @@ extension ComposeView {
     agentRowState.isAvailable && !isVoiceActive
   }
 
-  /// Inside the card the row has its own circle.
-  var showsAgentRunCircle: Bool {
-    agentRunWork != nil && !isAgentLayout && !isVoiceActive
+  /// The Stop circle and the gap that keeps it apart from send.
+  static let agentStopSize: CGFloat = 32
+  static let agentStopSendGap: CGFloat = 8
+
+  var showsAgentStop: Bool {
+    agentRunWork != nil && !isVoiceActive
   }
 
   func makeAgentRowHostingController() -> UIHostingController<ComposeAgentRowHost> {
     let controller = UIHostingController(rootView: ComposeAgentRowHost(
       state: agentRowState,
       onAttach: { [weak self] in self?.plusTapped() },
+      onSettings: { [weak self] frame in self?.presentAgentSettings(from: frame) },
       onUsage: { [weak self] frame in self?.presentAgentUsage(from: frame) }
     ))
+    controller.safeAreaRegions = []
+    controller.sizingOptions = []
+    let view = controller.view!
+    view.translatesAutoresizingMaskIntoConstraints = false
+    view.backgroundColor = .clear
+    view.isHidden = true
+    view.alpha = 0
+    return controller
+  }
+
+  func makeAgentStopHostingController() -> UIHostingController<ComposeAgentStopHost> {
+    let controller = UIHostingController(rootView: ComposeAgentStopHost(state: agentRowState))
     controller.safeAreaRegions = []
     controller.sizingOptions = []
     let view = controller.view!
@@ -85,6 +103,9 @@ extension ComposeView {
         guard let self else { return }
         agentRowState.isAvailable = available
         applyAgentLayout(agentLayoutIsWanted, animated: window != nil)
+        #if DEBUG
+        if available { applyAgentHarnessOverrides() }
+        #endif
       }
       .store(in: &agentCancellables)
     model.$runWork
@@ -92,12 +113,7 @@ extension ComposeView {
       .sink { [weak self] work in
         guard let self else { return }
         agentRunWork = work
-        updateAgentRunCircle(animated: window != nil)
-      }
-      .store(in: &agentCancellables)
-    model.objectWillChange
-      .sink { [weak self] in
-        Task { @MainActor [weak self] in self?.agentModelDidChange() }
+        updateAgentStopButton(animated: window != nil)
       }
       .store(in: &agentCancellables)
     model.start()
@@ -118,7 +134,7 @@ extension ComposeView {
     agentRowState.isAvailable = false
     agentRunWork = nil
     applyAgentLayout(false, animated: false)
-    updateAgentRunCircle(animated: false)
+    updateAgentStopButton(animated: false)
   }
 
   /// Leading mentions decide the addressee; only the start of the draft is read.
@@ -143,20 +159,14 @@ extension ComposeView {
     return try? AppDatabase.shared.reader.read { db in try User.fetchOne(db, id: id) }
   }
 
-  /// Grants and controlling state changed; the UIKit stop circle reads them.
-  private func agentModelDidChange() {
-    updateAgentRunCircle(animated: window != nil)
-  }
-
   // MARK: Layout
 
   func applyAgentLayout(_ shown: Bool, animated: Bool) {
     guard shown != isAgentLayout else { return }
     isAgentLayout = shown
 
-    // The side circles first; each flushes layout before its own change.
+    // The side plus first; it flushes layout before its own change.
     updateComposeWidth(showsSideButton: showsOutsidePlusButton, animated: animated)
-    updateAgentRunCircle(animated: animated)
 
     // Then the text, the row and the card height in one pass, so the text
     // never squeezes against a row the card has not grown for yet.
@@ -164,15 +174,12 @@ extension ComposeView {
     let change = {
       if shown {
         self.textViewBottomToContentConstraint?.isActive = false
-        self.textViewTrailingToSendConstraint?.isActive = false
         self.textViewBottomToAgentRowConstraint?.isActive = true
-        self.textViewTrailingToContentConstraint?.isActive = true
       } else {
         self.textViewBottomToAgentRowConstraint?.isActive = false
-        self.textViewTrailingToContentConstraint?.isActive = false
         self.textViewBottomToContentConstraint?.isActive = true
-        self.textViewTrailingToSendConstraint?.isActive = true
       }
+      self.applyTrailingConstraints()
       self.agentRowView.alpha = shown ? 1 : 0
       // Measure the text at its new width before sizing the card.
       self.layoutIfNeeded()
@@ -197,63 +204,126 @@ extension ComposeView {
     }
   }
 
-  /// The glass stop or resume circle beside the bar, mirroring the plus.
-  func updateAgentRunCircle(animated: Bool) {
-    let shown = showsAgentRunCircle
-    var isEnabled = false
-    if let work = agentRunWork, let agentChain {
-      let paused = work.runState == .paused
-      let name = agentChain.runWorkName(work)
-      agentRunButton.setSymbol(
-        paused ? "play.fill" : "stop.fill",
-        pointSize: 13,
-        accessibilityLabel: paused ? "Resume \(name)" : "Stop \(name)"
-      )
-      isEnabled = agentChain.controlDisabledReason(work) == nil
-        && !agentChain.isControlling
-        && work.runState != .stopping
-    }
-    let visibleAlpha: CGFloat = isEnabled ? 1 : 0.45
-    agentRunButton.isUserInteractionEnabled = shown && isEnabled
+  /// The text (bar) or the row (card) ends at send, or at Stop while it
+  /// shows. Deactivates before activating so no two ever conflict.
+  func applyTrailingConstraints() {
+    let stop = showsAgentStop
+    let card = isAgentLayout
+    let off = [
+      card || stop ? textViewTrailingToSendConstraint : nil,
+      card || !stop ? textViewTrailingToStopConstraint : nil,
+      card ? nil : textViewTrailingToContentConstraint,
+      stop ? agentRowTrailingToSendConstraint : nil,
+      stop ? nil : agentRowTrailingToStopConstraint,
+    ]
+    let on = [
+      !card && !stop ? textViewTrailingToSendConstraint : nil,
+      !card && stop ? textViewTrailingToStopConstraint : nil,
+      card ? textViewTrailingToContentConstraint : nil,
+      stop ? agentRowTrailingToStopConstraint : agentRowTrailingToSendConstraint,
+    ]
+    for constraint in off.compactMap({ $0 }) where constraint.isActive { constraint.isActive = false }
+    for constraint in on.compactMap({ $0 }) where !constraint.isActive { constraint.isActive = true }
+  }
 
-    let isShowing = composeTrailingToRunConstraint?.isActive == true
+  /// Shows Stop beside send while the chat has Agent work; the text or the
+  /// row makes room for it in the same pass.
+  func updateAgentStopButton(animated: Bool) {
+    let shown = showsAgentStop
+    let isShowing = !agentStopView.isHidden && agentStopView.alpha > 0
     guard shown != isShowing else {
-      if shown { agentRunButton.alpha = visibleAlpha }
+      applyTrailingConstraints()
       return
     }
-
-    layoutIfNeeded()
     if shown {
-      agentRunButton.isHidden = false
-      agentRunButton.alpha = 0
-      composeTrailingToEdgeConstraint?.isActive = false
-      composeTrailingToRunConstraint?.isActive = true
-    } else {
-      composeTrailingToRunConstraint?.isActive = false
-      composeTrailingToEdgeConstraint?.isActive = true
+      agentStopView.isHidden = false
+      agentStopView.transform = CGAffineTransform(scaleX: 0.6, y: 0.6)
     }
-
+    let change = {
+      self.applyTrailingConstraints()
+      self.agentStopView.alpha = shown ? 1 : 0
+      self.agentStopView.transform = shown ? .identity : CGAffineTransform(scaleX: 0.6, y: 0.6)
+      // In the bar the text narrows for Stop and may wrap: measure, then size.
+      self.layoutIfNeeded()
+      self.updateHeight(animated: animated)
+    }
     let finish = { [weak self] in
       guard let self else { return }
-      agentRunButton.isHidden = composeTrailingToRunConstraint?.isActive != true
+      agentStopView.isHidden = !showsAgentStop
+      agentStopView.transform = .identity
     }
     guard animated else {
-      agentRunButton.alpha = shown ? visibleAlpha : 0
-      layoutIfNeeded()
+      change()
       finish()
       return
     }
     UIView.animate(
-      withDuration: 0.22,
+      withDuration: 0.32,
       delay: 0,
-      options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseInOut]
-    ) {
-      self.agentRunButton.alpha = shown ? visibleAlpha : 0
-      self.layoutIfNeeded()
-    } completion: { _ in
+      usingSpringWithDamping: 0.82,
+      initialSpringVelocity: 0,
+      options: [.allowUserInteraction, .beginFromCurrentState],
+      animations: change
+    ) { _ in
       finish()
     }
   }
+
+  // MARK: Settings
+
+  /// The chip's sheet: model, reasoning, permissions and, before the first
+  /// turn, the folder. A half-height sheet on iPhone, a popover on iPad.
+  func presentAgentSettings(from globalFrame: CGRect) {
+    guard let agentChain, let presenter = attachmentPickerPresenter() else { return }
+    agentChain.prepareUsage()
+    let controller = UIHostingController(rootView: ComposeAgentSettingsSheet(model: agentChain))
+    if traitCollection.horizontalSizeClass == .regular {
+      controller.modalPresentationStyle = .popover
+      controller.preferredContentSize = CGSize(width: 360, height: 460)
+      if let popover = controller.popoverPresentationController {
+        popover.sourceView = agentRowView
+        popover.sourceRect = agentRowView.convert(globalFrame, from: nil)
+        popover.permittedArrowDirections = [.down]
+      }
+    } else {
+      controller.modalPresentationStyle = .pageSheet
+      if let sheet = controller.sheetPresentationController {
+        sheet.detents = [.medium(), .large()]
+        sheet.prefersGrabberVisible = true
+        sheet.prefersScrollingExpandsWhenScrolledToEdge = false
+      }
+    }
+    presenter.present(controller, animated: true)
+  }
+
+  #if DEBUG
+  /// The timeline harness's draft and open sheet, for screenshots.
+  private func applyAgentHarnessOverrides() {
+    if let draft = ComposeDebugOverrides.agentDraft, textView.text.isEmpty {
+      ComposeDebugOverrides.agentDraft = nil
+      textView.text = draft
+      textViewDidChange(textView)
+    }
+    guard ComposeDebugOverrides.opensAgentSettings else { return }
+    ComposeDebugOverrides.opensAgentSettings = false
+    presentHarnessSettings(attempt: 0)
+  }
+
+  /// Waits until the card is on screen with nothing presented, then opens.
+  private func presentHarnessSettings(attempt: Int) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+      guard let self else { return }
+      let presenter = attachmentPickerPresenter()
+      let ready = window != nil && isAgentLayout && agentRowView.bounds.width > 0
+        && presenter != nil && presenter?.presentedViewController == nil
+      guard ready else {
+        if attempt < 30 { presentHarnessSettings(attempt: attempt + 1) }
+        return
+      }
+      presentAgentSettings(from: agentRowView.convert(CGRect(x: 38, y: 0, width: 160, height: 32), to: nil))
+    }
+  }
+  #endif
 
   // MARK: Usage
 

@@ -11,7 +11,7 @@ import UIKit
 /// Device lab for the agent compose card. Reads one harness Agent from this
 /// device's local data (read-only) and drives the real ComposeView in a
 /// window: first-frame layout, growth, bar ⇄ card switching sampled frame by
-/// frame, send reset, the outside stop circle, and screenshots.
+/// frame, send reset, Stop beside send, and screenshots.
 @Suite("Agent compose lab", .serialized)
 @MainActor
 struct ComposeAgentDeviceTests {
@@ -24,12 +24,11 @@ struct ComposeAgentDeviceTests {
     #expect(!compose.isAgentLayout)
     #expect(compose.plusButton.alpha == 1 && !compose.plusButton.isHidden)
     #expect(compose.agentRowView.isHidden)
-    #expect(compose.agentRunButton.isHidden)
+    #expect(compose.agentStopView.isHidden)
     #expect(abs(compose.composeHeightConstraint.constant - ComposeView.minHeight) < 1)
     let capsule = compose.composeAndButtonContainer.frame
     #expect(abs(capsule.minX - (compose.plusButton.frame.maxX + 9.5)) < 1, "capsule \(capsule)")
     #expect(abs(capsule.maxX - (compose.bounds.width - 7)) < 1, "capsule \(capsule)")
-    // The hidden stop circle overlaps the mic; taps must still reach it.
     #expect(Self.hits(compose.voiceButton, in: compose), "mic not tappable")
     Attachment.record(host.png(compose), named: "bar.png")
   }
@@ -162,49 +161,63 @@ struct ComposeAgentDeviceTests {
     #expect(compose.plusButton.alpha == 1)
   }
 
-  @Test("Stop circle beside the bar while a turn runs, hidden inside the card")
-  func runCircle() async throws {
+  @Test("Stop sits left of send while a turn runs; send keeps its place")
+  func stopBesideSend() async throws {
     let agent = try await Self.agent()
     let host = try Host()
     defer { host.close() }
     let compose = host.makeCompose(peer: .user(id: Self.personID))
     try await settle()
-    let capsuleBefore = compose.composeAndButtonContainer.frame
+    let sendBefore = compose.sendButton.frame
+    let textBefore = compose.textView.frame
 
     compose.agentRunWork = AgentWorkState(
       key: .init(peer: .user(id: Self.personID), botUserID: agent.id),
       sessionID: 1,
       runState: .working
     )
-    compose.updateAgentRunCircle(animated: true)
+    compose.updateAgentStopButton(animated: true)
     try await settle()
-    #expect(!compose.agentRunButton.isHidden && compose.agentRunButton.alpha > 0.4)
-    let capsule = compose.composeAndButtonContainer.frame
-    #expect(abs(capsule.maxX - (compose.agentRunButton.frame.minX - 9.5)) < 1, "capsule \(capsule)")
-    #expect(abs(compose.agentRunButton.frame.maxX - (compose.bounds.width - 7)) < 1)
-    #expect(capsule.width < capsuleBefore.width - 40)
-    #expect(Self.hits(compose.voiceButton, in: compose), "mic not tappable beside the stop circle")
-    #expect(Self.hits(compose.agentRunButton, in: compose), "stop circle not tappable")
+    let stop = compose.agentStopView
+    #expect(!stop.isHidden && stop.alpha > 0.9)
+    try Self.expectStopBesideSend(compose)
+    #expect(compose.sendButton.frame == sendBefore, "send moved \(compose.sendButton.frame)")
+    // The bar's text makes room for Stop instead of running under it.
+    #expect(compose.textView.frame.maxX <= stop.frame.minX - 7, "text \(compose.textView.frame)")
+    #expect(compose.textView.frame.width < textBefore.width)
     Attachment.record(host.png(compose), named: "bar-stop.png")
 
     if !agent.isFriendly {
+      // The card keeps Stop in the same spot; its row ends before it.
       compose.textView.attributedText = Self.mention(agent)
       compose.textViewDidChange(compose.textView)
       try await settle()
       #expect(compose.isAgentLayout)
-      #expect(compose.agentRunButton.isHidden)
-      #expect(abs(compose.composeAndButtonContainer.frame.maxX - (compose.bounds.width - 7)) < 1)
+      try Self.expectStopBesideSend(compose)
+      #expect(compose.agentRowView.frame.maxX <= stop.frame.minX - 1, "row \(compose.agentRowView.frame)")
+      Attachment.record(host.png(compose), named: "card-stop.png")
       compose.textView.attributedText = NSAttributedString(string: "")
       compose.textViewDidChange(compose.textView)
       try await settle()
-      #expect(!compose.agentRunButton.isHidden)
     }
 
     compose.agentRunWork = nil
-    compose.updateAgentRunCircle(animated: true)
+    compose.updateAgentStopButton(animated: true)
     try await settle()
-    #expect(compose.agentRunButton.isHidden)
-    #expect(abs(compose.composeAndButtonContainer.frame.maxX - capsuleBefore.maxX) < 1)
+    #expect(stop.isHidden)
+    #expect(!Self.hits(stop, in: compose))
+    #expect(abs(compose.textView.frame.maxX - textBefore.maxX) < 1)
+  }
+
+  /// Stop is its own target: left of send with a clear gap, centred on it.
+  static func expectStopBesideSend(_ compose: ComposeView) throws {
+    let stop = compose.agentStopView.frame
+    let send = compose.sendButton.frame
+    #expect(abs(stop.maxX - (send.minX - ComposeView.agentStopSendGap)) < 1, "stop \(stop) send \(send)")
+    #expect(abs(stop.midY - send.midY) < 1, "stop \(stop) send \(send)")
+    #expect(Self.hits(compose.agentStopView, in: compose), "stop not tappable")
+    let trailing = compose.sendButton.alpha > 0.01 ? compose.sendButton : compose.voiceButton
+    #expect(Self.hits(trailing, in: compose), "send or mic not tappable beside stop")
   }
 
   @Test("Review sheet", arguments: [UIUserInterfaceStyle.light, .dark])
@@ -220,7 +233,7 @@ struct ComposeAgentDeviceTests {
     bar.agentRunWork = AgentWorkState(
       key: .init(peer: .user(id: Self.personID), botUserID: agent.id), sessionID: 1, runState: .working
     )
-    bar.updateAgentRunCircle(animated: false)
+    bar.updateAgentStopButton(animated: false)
     try await settle()
     shots.append(host.snapshot(bar))
     bar.removeFromSuperview()
@@ -357,7 +370,7 @@ struct ComposeAgentDeviceTests {
       // Voice takes the whole compose; the card's row and outside plus stay out.
       #expect(!compose.isAgentLayout)
       #expect(compose.agentRowView.isHidden || compose.agentRowView.alpha == 0)
-      #expect(!Self.hits(compose.agentRunButton, in: compose))
+      #expect(!Self.hits(compose.agentStopView, in: compose))
     }
 
     compose.voiceViewModel.cancel()

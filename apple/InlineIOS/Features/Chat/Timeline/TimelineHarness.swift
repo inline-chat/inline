@@ -28,6 +28,9 @@ import UIKit
 /// - `--timeline-harness-focus ID` asks for a message as the chat opens.
 /// - `--timeline-harness-dense` sends the fixture's messages 45 s apart in runs of 12, so long sender groups form.
 /// - `--timeline-harness-preview` shows the chat as the chat list's preview does (no composer, no touches).
+/// - `--compose-agent` makes the chat an Agent thread, so the composer shows the agent card;
+///   `--compose-agent-working`, `--compose-agent-sheet` and `--compose-agent-draft TEXT` add a turn, the
+///   settings sheet and a draft.
 /// - `--timeline-harness-receive-every MS` receives a message every MS milliseconds, so one can arrive
 ///   mid-fling or mid-jump without a touch on the Script menu.
 struct TimelineHarnessRootView: View {
@@ -149,6 +152,15 @@ final class TimelineHarnessModel {
         try fixture.strandSavedPlace(
           rowsAfter: TimelineHarnessRootView.argument("--timeline-harness-rows-after").flatMap(Int64.init)
         )
+      }
+      // `--compose-agent` makes the thread an Agent thread for the agent card; `-working` adds a
+      // running turn (the Stop capsule), `-sheet` opens the settings sheet, `-draft TEXT` types.
+      if arguments.contains("--compose-agent") {
+        try fixture.seedComposeAgent(working: arguments.contains("--compose-agent-working"))
+        // The row reads the Agent's name and avatar from memory on its first frame.
+        _ = ObjectCache.shared.get([.user(DebugChatFixture.composeAgentBotUserID)])
+        ComposeDebugOverrides.agentDraft = TimelineHarnessRootView.argument("--compose-agent-draft")
+        ComposeDebugOverrides.opensAgentSettings = arguments.contains("--compose-agent-sheet")
       }
       initialState = try await fixture.initialState(for: opening)
       self.fixture = fixture

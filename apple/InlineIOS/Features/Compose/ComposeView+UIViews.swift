@@ -42,8 +42,7 @@ private final class ComposeGlassGroupView: UIView {
     guard !isHidden, alpha > 0, isUserInteractionEnabled else { return nil }
 
     for view in contentView.subviews.reversed() {
-      // A hidden side circle (the agent stop circle when idle) overlaps the
-      // send button; it must not swallow touches meant for the capsule.
+      // A hidden side view must not swallow touches meant for the capsule.
       guard !view.isHidden, view.alpha > 0.01 else { continue }
       let convertedPoint = convert(point, to: view)
       guard view.point(inside: convertedPoint, with: event) else { continue }
@@ -112,7 +111,6 @@ final class ComposePlusGlassButton: UIVisualEffectView {
     setup(systemImage: systemImage, pointSize: pointSize, iconColor: iconColor, accessibilityLabel: accessibilityLabel)
   }
 
-  /// Swaps the glyph in place, e.g. stop and resume on the agent run circle.
   func setSymbol(_ systemImage: String, pointSize: CGFloat, accessibilityLabel: String) {
     imageView.image = UIImage(systemName: systemImage)?.withConfiguration(
       UIImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
@@ -299,21 +297,6 @@ extension ComposeView {
     }
     button.onTap = { [weak self] in
       self?.plusTapped()
-    }
-    return button
-  }
-
-  /// Stop or resume beside the bar while an agent's turn runs and the agent
-  /// card is not showing; inside the card the row has its own circle.
-  func makeAgentRunButton() -> ComposePlusGlassButton {
-    let button = ComposePlusGlassButton(systemImage: "stop.fill", pointSize: 13, accessibilityLabel: "Stop")
-    button.isHidden = true
-    button.alpha = 0
-    button.onTouchDown = { [weak self] in
-      self?.buttonTouchDown()
-    }
-    button.onTap = { [weak self] in
-      self?.agentChain?.toggleRun()
     }
     return button
   }
