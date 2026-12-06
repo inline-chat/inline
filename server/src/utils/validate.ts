@@ -4,9 +4,8 @@ export const isValidEmail = (email: string | undefined | null): boolean => {
   if (
     !email ||
     Buffer.byteLength(email, "utf8") > MAX_EMAIL_BYTES ||
-    email.includes("\0") ||
-    email.includes("\r") ||
-    email.includes("\n")
+    // The mail provider rejects whitespace and control characters, which surfaced as an internal error.
+    /[\s\p{Cc}]/u.test(email)
   ) {
     return false
   }
