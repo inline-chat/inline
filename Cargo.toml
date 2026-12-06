@@ -9,6 +9,7 @@ members = [
   "crates/client",
   "crates/computer-use",
   "crates/dots",
+  "crates/muse",
   "crates/protocol",
   "crates/relay",
   "crates/sdk",

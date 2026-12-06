@@ -1,0 +1,915 @@
+//! [`inline_relay::Connector`] for Muse's main chat.
+//!
+//! The owner's Inline bot DM mirrors Muse's main chat: owner messages from
+//! Inline are posted with `/chat/stream`, Muse's replies stream back from
+//! `/chat/subscribe` and are relayed as snapshots (edited in place while
+//! Muse is still writing). Side chats are not relayed yet.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use inline_relay::{
+    AgentProfile, BoxFuture, Capabilities, ConfirmationAnswer, Connector, ConnectorError,
+    ConnectorEvent, ConnectorHealth, ConnectorResult, FailureKind, FileData, OutboundMessage,
+    RemoteFile, RemoteMessage, Speaker,
+};
+use serde_json::Value;
+use tokio::sync::{Mutex, mpsc};
+
+use crate::client::{ChatEvent, MuseClient, SendChat};
+use crate::error::{MuseError, MuseResult};
+use crate::link::{Credentials, LinkOptions};
+
+/// Supplies VM credentials. `refresh: true` asks for new ones (the current
+/// ones were rejected).
+pub trait CredentialSource: Send + Sync + 'static {
+    /// Returns credentials.
+    fn credentials(&self, refresh: bool) -> crate::link::BoxFutureMuse<'_, Credentials>;
+}
+
+/// Reads credentials from a JSON file kept fresh by something else.
+pub struct FileCredentials(pub std::path::PathBuf);
+
+impl CredentialSource for FileCredentials {
+    fn credentials(&self, _refresh: bool) -> BoxFuture<'_, MuseResult<Credentials>> {
+        Box::pin(async move {
+            let text = tokio::fs::read_to_string(&self.0)
+                .await
+                .map_err(|_| MuseError::NeedsLogin("no saved Muse credentials".into()))?;
+            serde_json::from_str(&text)
+                .map_err(|_| MuseError::NeedsLogin("unreadable Muse credentials".into()))
+        })
+    }
+}
+
+/// Tuning.
+#[derive(Clone, Debug)]
+pub struct MuseSettings {
+    /// Network options for the link.
+    pub link: LinkOptions,
+    /// Minimum time between in-progress snapshots of a streaming reply.
+    pub stream_edit_interval: Duration,
+    /// History entries read on start when catching up.
+    pub catch_up_limit: u32,
+}
+
+impl Default for MuseSettings {
+    fn default() -> Self {
+        Self {
+            link: LinkOptions::default(),
+            stream_edit_interval: Duration::from_millis(1500),
+            catch_up_limit: 50,
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, Debug)]
+struct Checkpoint {
+    /// Highest main-chat event seq applied.
+    seq: i64,
+}
+
+/// Muse main-chat connector.
+pub struct MuseConnector {
+    credentials: Arc<dyn CredentialSource>,
+    settings: MuseSettings,
+    client: Mutex<Option<MuseClient>>,
+    /// Recent messages, so reaction changes can be re-sent as snapshots.
+    recent: Mutex<RecentMessages>,
+    name: std::sync::Mutex<Option<String>>,
+}
+
+impl MuseConnector {
+    /// Builds a connector.
+    pub fn new(credentials: Arc<dyn CredentialSource>, settings: MuseSettings) -> Self {
+        Self {
+            credentials,
+            settings,
+            client: Mutex::new(None),
+            recent: Mutex::new(RecentMessages::default()),
+            name: std::sync::Mutex::new(None),
+        }
+    }
+
+    async fn connect(&self) -> MuseResult<MuseClient> {
+        let creds = self.credentials.credentials(false).await?;
+        match MuseClient::connect(&creds, &self.settings.link).await {
+            Ok(client) => Ok(client),
+            Err(error) if error.is_auth() => {
+                log::info!(target: "inline::bridge::muse", "credentials rejected; refreshing");
+                let creds = self.credentials.credentials(true).await?;
+                MuseClient::connect(&creds, &self.settings.link).await
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn current(&self) -> ConnectorResult<MuseClient> {
+        let guard = self.client.lock().await;
+        match guard.as_ref() {
+            Some(client) if client.link().close_reason().is_none() => Ok(client.clone()),
+            _ => Err(ConnectorError::new(
+                FailureKind::Transient,
+                "Muse is reconnecting",
+            )),
+        }
+    }
+
+    async fn sync(
+        &self,
+        checkpoint: Option<String>,
+        events: &mpsc::Sender<ConnectorEvent>,
+    ) -> MuseResult<()> {
+        let client = self.connect().await?;
+        *self.client.lock().await = Some(client.clone());
+
+        if let Ok(identity) = client.identity().await
+            && let Some(name) = identity
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|n| !n.is_empty())
+        {
+            *self.name.lock().expect("name lock") = Some(name.to_string());
+            let _ = events
+                .send(ConnectorEvent::Profile(AgentProfile {
+                    name: name.to_string(),
+                    avatar: None,
+                }))
+                .await;
+        }
+
+        let mut live = client.subscribe(None).await?;
+        let _ = events
+            .send(ConnectorEvent::Health(ConnectorHealth::Ready))
+            .await;
+
+        let mut state = match checkpoint
+            .as_deref()
+            .and_then(|c| serde_json::from_str::<Checkpoint>(c).ok())
+        {
+            Some(cp) => {
+                let (history, _) = client
+                    .history(None, self.settings.catch_up_limit, None)
+                    .await?;
+                let mut state = StreamState::new(cp.seq);
+                for event in history
+                    .iter()
+                    .filter(|e| seq_of(e).is_some_and(|s| s > cp.seq))
+                {
+                    self.apply(&mut state, event, events, true).await;
+                }
+                state
+            }
+            None => {
+                // First link: nothing from before it is relayed.
+                let (history, _) = client.history(None, 1, None).await?;
+                let baseline = history.iter().filter_map(seq_of).max().unwrap_or(0);
+                StreamState::new(baseline)
+            }
+        };
+        let _ = events
+            .send(ConnectorEvent::Checkpoint(
+                serde_json::to_string(&Checkpoint { seq: state.seq }).unwrap_or_default(),
+            ))
+            .await;
+
+        loop {
+            if events.is_closed() {
+                return Ok(());
+            }
+            let next = tokio::time::timeout(Duration::from_secs(90), live.next()).await;
+            let event = match next {
+                Ok(Ok(Some(event))) => event,
+                Ok(Ok(None)) => return Err(MuseError::Closed(Some("subscription ended".into()))),
+                Ok(Err(error)) => return Err(error),
+                Err(_) => {
+                    if let Some(reason) = client.link().close_reason() {
+                        return Err(MuseError::Closed(Some(reason)));
+                    }
+                    self.flush_stale(&mut state, events).await;
+                    continue;
+                }
+            };
+            self.apply(&mut state, &event, events, false).await;
+        }
+    }
+
+    async fn apply(
+        &self,
+        state: &mut StreamState,
+        event: &ChatEvent,
+        events: &mpsc::Sender<ConnectorEvent>,
+        history: bool,
+    ) {
+        if is_side_chat(event) {
+            return;
+        }
+        match event.name.as_str() {
+            "message.user" => {
+                let Some(id) = event.message_id() else { return };
+                let text = event
+                    .str("display_text")
+                    .or_else(|| event.str("content"))
+                    .unwrap_or("");
+                let message = RemoteMessage {
+                    id: id.to_string(),
+                    speaker: Speaker::Owner,
+                    client_request_id: client_request_id(event),
+                    text: text.to_string(),
+                    files: files_of(event),
+                    reply_to: parent_of(event, id),
+                    deleted: false,
+                    agent_reaction: None,
+                    owner_reaction: reaction_of(event),
+                    task_id: None,
+                    confirmation: None,
+                    revision: String::new(),
+                };
+                self.emit(state, message, event, events).await;
+            }
+            "message.assistant" => {
+                let Some(id) = event.message_id() else { return };
+                let text = assistant_text(&event.payload).unwrap_or_default();
+                state.streaming.remove(id);
+                let message = agent_message(id, text, files_of(event), reaction_of(event));
+                self.emit(state, message, event, events).await;
+                let _ = events.send(ConnectorEvent::Typing(false)).await;
+            }
+            "delta.message_start" if !history => {
+                if let Some(id) = event.message_id() {
+                    state
+                        .streaming
+                        .entry(id.to_string())
+                        .or_insert_with(Streaming::new);
+                }
+            }
+            "delta.text_append" if !history => {
+                let Some(id) = event.message_id() else { return };
+                let text = event.str("text").unwrap_or("");
+                let interval = self.settings.stream_edit_interval;
+                let entry = state
+                    .streaming
+                    .entry(id.to_string())
+                    .or_insert_with(Streaming::new);
+                entry.text.push_str(text);
+                entry.updated = Instant::now();
+                if entry.last_emit.is_none_or(|t| t.elapsed() >= interval)
+                    && !entry.text.trim().is_empty()
+                {
+                    entry.last_emit = Some(Instant::now());
+                    let snapshot = format!("{}…", entry.text.trim_end());
+                    let message = agent_message(id, snapshot, Vec::new(), None);
+                    self.emit_snapshot(message, events).await;
+                }
+            }
+            "delta.message_done" if !history => {
+                let Some(id) = event.message_id() else { return };
+                let streamed = state
+                    .streaming
+                    .remove(id)
+                    .map(|s| s.text)
+                    .unwrap_or_default();
+                let text = assistant_text(&event.payload)
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or(streamed);
+                let message = agent_message(id, text, files_of(event), None);
+                self.emit(state, message, event, events).await;
+            }
+            "agent.status" if !history => {
+                let code = event.str("activity_code").unwrap_or("");
+                let busy = matches!(
+                    code,
+                    "working"
+                        | "responding"
+                        | "thinking"
+                        | "researching"
+                        | "planning"
+                        | "processing"
+                        | "generating"
+                        | "executing"
+                );
+                if busy != state.typing {
+                    state.typing = busy;
+                    let _ = events.send(ConnectorEvent::Typing(busy)).await;
+                }
+            }
+            "reactions.updated" => {
+                let Some(id) = event.message_id() else { return };
+                let emoji = event
+                    .payload
+                    .get("reactions")
+                    .and_then(Value::as_array)
+                    .and_then(|r| r.first())
+                    .and_then(|r| r.get("emoji"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let cached = self.recent.lock().await.get(id);
+                if let Some(mut message) = cached {
+                    message.owner_reaction = emoji;
+                    self.emit_snapshot(message, events).await;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    async fn emit(
+        &self,
+        state: &mut StreamState,
+        mut message: RemoteMessage,
+        event: &ChatEvent,
+        events: &mpsc::Sender<ConnectorEvent>,
+    ) {
+        message.revision = revision(&message);
+        self.recent.lock().await.put(message.clone());
+        let _ = events.send(ConnectorEvent::Message(message)).await;
+        if let Some(seq) = seq_of(event)
+            && seq > state.seq
+        {
+            state.seq = seq;
+            let _ = events
+                .send(ConnectorEvent::Checkpoint(
+                    serde_json::to_string(&Checkpoint { seq }).unwrap_or_default(),
+                ))
+                .await;
+        }
+    }
+
+    async fn emit_snapshot(
+        &self,
+        mut message: RemoteMessage,
+        events: &mpsc::Sender<ConnectorEvent>,
+    ) {
+        message.revision = revision(&message);
+        self.recent.lock().await.put(message.clone());
+        let _ = events.send(ConnectorEvent::Message(message)).await;
+    }
+
+    /// Replies whose stream went quiet without a `message_done` are relayed
+    /// as they stand, so nothing stays with a trailing ellipsis forever.
+    async fn flush_stale(&self, state: &mut StreamState, events: &mpsc::Sender<ConnectorEvent>) {
+        let stale: Vec<String> = state
+            .streaming
+            .iter()
+            .filter(|(_, s)| s.updated.elapsed() > Duration::from_secs(60))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in stale {
+            if let Some(s) = state.streaming.remove(&id) {
+                self.emit_snapshot(agent_message(&id, s.text, Vec::new(), None), events)
+                    .await;
+            }
+        }
+    }
+}
+
+struct Streaming {
+    text: String,
+    updated: Instant,
+    last_emit: Option<Instant>,
+}
+
+impl Streaming {
+    fn new() -> Self {
+        Self {
+            text: String::new(),
+            updated: Instant::now(),
+            last_emit: None,
+        }
+    }
+}
+
+struct StreamState {
+    seq: i64,
+    typing: bool,
+    streaming: HashMap<String, Streaming>,
+}
+
+impl StreamState {
+    fn new(seq: i64) -> Self {
+        Self {
+            seq,
+            typing: false,
+            streaming: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct RecentMessages {
+    order: VecDeque<String>,
+    by_id: HashMap<String, RemoteMessage>,
+}
+
+impl RecentMessages {
+    const LIMIT: usize = 200;
+
+    fn put(&mut self, message: RemoteMessage) {
+        if !self.by_id.contains_key(&message.id) {
+            self.order.push_back(message.id.clone());
+            if self.order.len() > Self::LIMIT
+                && let Some(old) = self.order.pop_front()
+            {
+                self.by_id.remove(&old);
+            }
+        }
+        self.by_id.insert(message.id.clone(), message);
+    }
+
+    fn get(&self, id: &str) -> Option<RemoteMessage> {
+        self.by_id.get(id).cloned()
+    }
+}
+
+fn agent_message(
+    id: &str,
+    text: String,
+    files: Vec<RemoteFile>,
+    reaction: Option<String>,
+) -> RemoteMessage {
+    RemoteMessage {
+        id: id.to_string(),
+        speaker: Speaker::Agent,
+        client_request_id: None,
+        text,
+        files,
+        reply_to: None,
+        deleted: false,
+        agent_reaction: None,
+        owner_reaction: reaction,
+        task_id: None,
+        confirmation: None,
+        revision: String::new(),
+    }
+}
+
+fn is_side_chat(event: &ChatEvent) -> bool {
+    event
+        .payload
+        .get("is_thread")
+        .or_else(|| event.raw.get("is_thread"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn seq_of(event: &ChatEvent) -> Option<i64> {
+    ["chat_event_seq", "seq"].iter().find_map(|key| {
+        event
+            .raw
+            .get(*key)
+            .or_else(|| event.payload.get(*key))
+            .and_then(Value::as_i64)
+    })
+}
+
+fn parent_of(event: &ChatEvent, id: &str) -> Option<String> {
+    ["in_reply_to", "reply_to_message_id", "parent_message_id"]
+        .iter()
+        .find_map(|key| event.str(key))
+        .filter(|parent| *parent != id)
+        .map(str::to_string)
+}
+
+fn client_request_id(event: &ChatEvent) -> Option<String> {
+    event
+        .payload
+        .get("metadata")
+        .and_then(|m| m.get("client_request_id"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+fn reaction_of(event: &ChatEvent) -> Option<String> {
+    event
+        .raw
+        .get("reaction_emoji")
+        .or_else(|| event.payload.get("reaction_emoji"))
+        .and_then(Value::as_str)
+        .filter(|e| !e.is_empty())
+        .map(str::to_string)
+}
+
+fn files_of(_event: &ChatEvent) -> Vec<RemoteFile> {
+    // Muse images and files are not relayed in the alpha.
+    Vec::new()
+}
+
+/// Final assistant text: `display_text`, else `transcript` (string or
+/// structured), else `content`.
+fn assistant_text(payload: &Value) -> Option<String> {
+    if let Some(text) = payload
+        .get("display_text")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+    {
+        return Some(text.to_string());
+    }
+    match payload.get("transcript") {
+        Some(Value::String(text)) if !text.is_empty() => return Some(text.clone()),
+        Some(value @ (Value::Array(_) | Value::Object(_))) => {
+            let mut out = String::new();
+            collect_text(value, &mut out);
+            if !out.trim().is_empty() {
+                return Some(out);
+            }
+        }
+        _ => {}
+    }
+    payload
+        .get("content")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+}
+
+fn collect_text(value: &Value, out: &mut String) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|v| collect_text(v, out)),
+        Value::Object(map) => {
+            if let Some(Value::String(text)) = map.get("text") {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str(text);
+            } else {
+                map.values().for_each(|v| collect_text(v, out));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn revision(message: &RemoteMessage) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    message.text.hash(&mut hasher);
+    message.reply_to.hash(&mut hasher);
+    message.owner_reaction.hash(&mut hasher);
+    message.deleted.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+fn map_error(error: MuseError, sending: bool) -> ConnectorError {
+    let kind = match &error {
+        MuseError::NeedsLogin(_) | MuseError::Upgrade(401 | 403) => FailureKind::NeedsLogin,
+        MuseError::Unavailable(_) => FailureKind::Unavailable,
+        MuseError::Http { status, .. }
+            if (400..500).contains(status) && *status != 408 && *status != 429 =>
+        {
+            FailureKind::Rejected
+        }
+        MuseError::Timeout(_) | MuseError::Closed(_) | MuseError::Reset { .. } if sending => {
+            FailureKind::Uncertain
+        }
+        _ => FailureKind::Transient,
+    };
+    ConnectorError::new(kind, error.to_string())
+}
+
+impl Connector for MuseConnector {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            reactions: true,
+            send_files: false,
+            max_file_bytes: 2 * 1024 * 1024,
+            edits: false,
+        }
+    }
+
+    fn run<'a>(
+        &'a self,
+        checkpoint: Option<String>,
+        events: mpsc::Sender<ConnectorEvent>,
+    ) -> BoxFuture<'a, ConnectorResult<()>> {
+        Box::pin(async move {
+            let result = self.sync(checkpoint, &events).await;
+            *self.client.lock().await = None;
+            match result {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    let mapped = map_error(error, false);
+                    if mapped.kind == FailureKind::NeedsLogin {
+                        let _ = events
+                            .send(ConnectorEvent::Health(ConnectorHealth::NeedsLogin(
+                                mapped.message.clone(),
+                            )))
+                            .await;
+                    } else {
+                        let _ = events
+                            .send(ConnectorEvent::Health(ConnectorHealth::Degraded(
+                                mapped.message.clone(),
+                            )))
+                            .await;
+                    }
+                    Err(mapped)
+                }
+            }
+        })
+    }
+
+    fn send<'a>(&'a self, message: &'a OutboundMessage) -> BoxFuture<'a, ConnectorResult<String>> {
+        Box::pin(async move {
+            if message.file.is_some() && message.text.trim().is_empty() {
+                return Err(ConnectorError::new(
+                    FailureKind::Rejected,
+                    "files can't be sent to Muse from Inline yet",
+                ));
+            }
+            let client = self.current().await?;
+            let ack = client
+                .send(&SendChat {
+                    text: message.text.clone(),
+                    session_id: None,
+                    in_reply_to: message.reply_to.clone(),
+                    request_id: Some(message.request_id.clone()),
+                })
+                .await
+                .map_err(|e| map_error(e, true))?;
+            Ok(ack.message_id)
+        })
+    }
+
+    fn find_sent<'a>(
+        &'a self,
+        request_id: &'a str,
+        _reply_to: Option<&'a str>,
+    ) -> BoxFuture<'a, ConnectorResult<Option<String>>> {
+        Box::pin(async move {
+            let client = self.current().await?;
+            let (history, _) = client
+                .history(None, 30, None)
+                .await
+                .map_err(|e| map_error(e, false))?;
+            Ok(history
+                .iter()
+                .filter(|e| e.name == "message.user")
+                .find(|e| client_request_id(e).as_deref() == Some(request_id))
+                .and_then(|e| e.message_id().map(str::to_string)))
+        })
+    }
+
+    fn set_reaction<'a>(
+        &'a self,
+        message_id: &'a str,
+        emoji: Option<&'a str>,
+    ) -> BoxFuture<'a, ConnectorResult<()>> {
+        Box::pin(async move {
+            let client = self.current().await?;
+            let current = self
+                .recent
+                .lock()
+                .await
+                .get(message_id)
+                .and_then(|m| m.owner_reaction);
+            if current.as_deref() == emoji {
+                return Ok(());
+            }
+            if let Some(old) = current.as_deref() {
+                client
+                    .toggle_reaction(message_id, old)
+                    .await
+                    .map_err(|e| map_error(e, false))?;
+            }
+            let now = match emoji {
+                Some(new) => client
+                    .toggle_reaction(message_id, new)
+                    .await
+                    .map_err(|e| map_error(e, false))?,
+                None => Vec::new(),
+            };
+            let mut recent = self.recent.lock().await;
+            if let Some(mut message) = recent.get(message_id) {
+                message.owner_reaction = now.into_iter().next();
+                message.revision = revision(&message);
+                recent.put(message);
+            }
+            Ok(())
+        })
+    }
+
+    fn fetch_file<'a>(
+        &'a self,
+        _message_id: &'a str,
+        _file: &'a RemoteFile,
+    ) -> BoxFuture<'a, ConnectorResult<Option<FileData>>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn answer_confirmation<'a>(
+        &'a self,
+        _message_id: &'a str,
+        _key: &'a str,
+        _accept: bool,
+    ) -> BoxFuture<'a, ConnectorResult<ConfirmationAnswer>> {
+        Box::pin(async {
+            Ok(ConfirmationAnswer::NotApplied(
+                "Open Muse to answer this".into(),
+            ))
+        })
+    }
+
+    fn describe(&self) -> BoxFuture<'_, String> {
+        Box::pin(async move {
+            let connected = self
+                .client
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|c| c.link().close_reason().is_none());
+            let name = self
+                .name
+                .lock()
+                .expect("name lock")
+                .clone()
+                .unwrap_or_else(|| "Muse".into());
+            if connected {
+                format!("{name}: connected to Muse (main chat)")
+            } else {
+                format!("{name}: reconnecting to Muse")
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn event(name: &str, payload: Value) -> ChatEvent {
+        ChatEvent {
+            name: name.into(),
+            payload: payload.clone(),
+            raw: json!({"type": "event", "event": name, "payload": payload}),
+        }
+    }
+
+    struct NoCreds;
+    impl CredentialSource for NoCreds {
+        fn credentials(&self, _: bool) -> BoxFuture<'_, MuseResult<Credentials>> {
+            Box::pin(async { Err(MuseError::NeedsLogin("test".into())) })
+        }
+    }
+
+    fn connector() -> MuseConnector {
+        MuseConnector::new(
+            Arc::new(NoCreds),
+            MuseSettings {
+                stream_edit_interval: Duration::ZERO,
+                ..Default::default()
+            },
+        )
+    }
+
+    async fn drain(rx: &mut mpsc::Receiver<ConnectorEvent>) -> Vec<ConnectorEvent> {
+        let mut out = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            out.push(e);
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn streams_reply_then_final_text() {
+        let c = connector();
+        let (tx, mut rx) = mpsc::channel(64);
+        let mut state = StreamState::new(0);
+        c.apply(
+            &mut state,
+            &event("agent.status", json!({"activity_code": "working"})),
+            &tx,
+            false,
+        )
+        .await;
+        c.apply(
+            &mut state,
+            &event("delta.message_start", json!({"message_id": "a1"})),
+            &tx,
+            false,
+        )
+        .await;
+        c.apply(
+            &mut state,
+            &event(
+                "delta.text_append",
+                json!({"message_id": "a1", "text": "PO"}),
+            ),
+            &tx,
+            false,
+        )
+        .await;
+        c.apply(
+            &mut state,
+            &event(
+                "delta.message_done",
+                json!({"message_id": "a1", "transcript": [{"text": "PONG"}], "seq": 9}),
+            ),
+            &tx,
+            false,
+        )
+        .await;
+        c.apply(
+            &mut state,
+            &event("agent.status", json!({"activity_code": "online"})),
+            &tx,
+            false,
+        )
+        .await;
+        let out = drain(&mut rx).await;
+        let texts: Vec<_> = out
+            .iter()
+            .filter_map(|e| match e {
+                ConnectorEvent::Message(m) => Some((m.speaker, m.text.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                (Speaker::Agent, "PO…".to_string()),
+                (Speaker::Agent, "PONG".to_string())
+            ]
+        );
+        assert!(out.contains(&ConnectorEvent::Typing(true)));
+        assert!(out.contains(&ConnectorEvent::Typing(false)));
+        assert!(
+            out.iter()
+                .any(|e| matches!(e, ConnectorEvent::Checkpoint(c) if c.contains("9")))
+        );
+    }
+
+    #[tokio::test]
+    async fn owner_message_and_side_chats() {
+        let c = connector();
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut state = StreamState::new(0);
+        c.apply(&mut state, &event("message.user", json!({"message_id": "u1", "display_text": "hi", "reply_to_message_id": "u1", "metadata": {"client_request_id": "r1"}})), &tx, false).await;
+        c.apply(
+            &mut state,
+            &event(
+                "message.user",
+                json!({"message_id": "u2", "display_text": "side", "is_thread": true}),
+            ),
+            &tx,
+            false,
+        )
+        .await;
+        let out = drain(&mut rx).await;
+        let messages: Vec<_> = out
+            .iter()
+            .filter_map(|e| match e {
+                ConnectorEvent::Message(m) => Some(m.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].speaker, Speaker::Owner);
+        assert_eq!(messages[0].reply_to, None);
+        assert_eq!(messages[0].client_request_id.as_deref(), Some("r1"));
+    }
+
+    #[test]
+    fn assistant_text_fallbacks() {
+        assert_eq!(
+            assistant_text(&json!({"display_text": "a"})).as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            assistant_text(&json!({"transcript": "b"})).as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            assistant_text(&json!({"content": "c"})).as_deref(),
+            Some("c")
+        );
+        assert_eq!(assistant_text(&json!({})), None);
+    }
+
+    #[test]
+    fn errors_map_to_delivery_classes() {
+        assert_eq!(
+            map_error(MuseError::Upgrade(401), true).kind,
+            FailureKind::NeedsLogin
+        );
+        assert_eq!(
+            map_error(MuseError::Timeout("x"), true).kind,
+            FailureKind::Uncertain
+        );
+        assert_eq!(
+            map_error(
+                MuseError::Http {
+                    status: 400,
+                    endpoint: "x"
+                },
+                true
+            )
+            .kind,
+            FailureKind::Rejected
+        );
+        assert_eq!(
+            map_error(MuseError::Connect("x".into()), true).kind,
+            FailureKind::Transient
+        );
+    }
+}
