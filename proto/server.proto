@@ -181,6 +181,8 @@ message ServerChatUpdateInfo {
   optional string title = 2;
   optional string emoji = 3;
   optional AgentThreadContext agent_context = 4;
+  // Auto-delete period in seconds when it changed; 0 when it was turned off.
+  optional int32 auto_delete_period = 5;
 }
 
 // Update for a chat when the thread moves between home and a space.
@@ -412,6 +414,7 @@ message SystemMessage {
     ThreadBacklinkSystemMessage thread_backlink = 1;
     PinnedMessageSystemMessage pinned_message = 2;
     MessageServiceGridTranscript grid_transcript = 3;
+    MessageServiceAutoDelete auto_delete = 4;
   }
 }
 
