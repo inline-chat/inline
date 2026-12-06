@@ -1,29 +1,13 @@
 #!/usr/bin/env bun
-// Soft deploy gate: the server-relevant checks of the commit being released
-// must be green. There is no branch protection; this only stops an ordinary
-// dispatch of a red commit, and skip_gate (with a recorded reason) always
-// bypasses it in the workflow without running this script.
+// Soft deploy gate: the server-relevant checks (GATES) of the commit being
+// released must be green on its push runs. There is no branch protection;
+// skip_gate (with a recorded reason) bypasses this in the workflow.
 //
-// It gates on these jobs only, read from the push runs of the exact commit
-// (jobs API, latest attempt of each run):
-//
-//   Server Tests (server-test.yml), deferrable:
-//     - Server Typecheck, Lint, and Tests
-//     - Server Linux image and migration commands
-//     - Server ARM64 Coolify image and runtime
-//   CI (integrations.yml), required:
-//     - Shared TypeScript packages            (protocol, oauth-core, bot-api-types the server imports)
-//     - Packed adapters with local Inline server  (source server end to end with Bot HTTP, SDK and MCP clients)
-//
-// The rest of CI (Apple, Rust, OpenClaw/Hermes hosts, catalog parity, workflow
-// contracts) does not gate server deploys. A failed gated job fails the gate
-// immediately; a queued or running one is awaited for at most WAIT_MINUTES,
-// about qualify's duration, because the deploy run holds the production lock
-// while it waits and an incident dispatch queues behind it. A Server Tests job that was
-// cancelled (main pushes cancel superseded runs), is missing or still running
-// is deferred: this deploy's qualify job reruns Server Tests on the same
-// commit before any production job. A skipped CI job means its dependency
-// failed, so it fails the gate.
+// A failed gated job fails the gate; a queued or running one is awaited for at
+// most WAIT_MINUTES, because the deploy run holds the production lock while it
+// waits. A cancelled, missing or running Server Tests job is deferred, since
+// qualify reruns Server Tests on the same commit. A skipped CI job means its
+// dependency failed, so it fails the gate.
 //
 // Env: GITHUB_REPOSITORY, RELEASE_SHA, GH_TOKEN; ROLLBACK and PUBLISH_ONLY
 // ("true"/"false").

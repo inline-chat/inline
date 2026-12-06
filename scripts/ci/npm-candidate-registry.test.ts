@@ -64,7 +64,7 @@ describe("OpenClaw candidate npm admission", () => {
         cwd: consumer, timeout: 30_000, env: { ...process.env, NPM_CONFIG_USERCONFIG: userconfig, npm_config_userconfig: userconfig,
           NPM_CONFIG_CACHE: path.join(directory, "cache"), ...env },
       })
-      // The regression: a normal host install cannot resolve the unpublished SDK.
+      // A normal host install cannot resolve the unpublished SDK.
       await expect(install({})).rejects.toThrow()
       expect(requests.some(url => decodeURIComponent(url).includes(sdk.pkg.name))).toBe(true)
       requests.length = 0

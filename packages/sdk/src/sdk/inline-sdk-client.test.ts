@@ -6538,9 +6538,8 @@ describe("InlineSdkClient", () => {
       expect(client.exportState().lastUserSeq).toBe(0)
       expect((client as any).userCatchUpRequested).toMatchObject({ endSeq: 3, toLatest: false })
 
-      // The retained bounded target must start from the actual retry timer.
-      // An earlier version returned early for an already-recorded target after
-      // the first task stopped, leaving this bucket degraded forever.
+      // The retained bounded target must start from the actual retry timer, or
+      // this bucket stays degraded forever.
       await vi.advanceTimersByTimeAsync(1_000)
       const retries = transport.sent.filter((message) =>
         message.body.oneofKind === "rpcCall" &&
