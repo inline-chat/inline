@@ -80,6 +80,35 @@ struct ObservedRegionTests {
     }
   }
 
+  @Test("Forward and widget catalog covers an excluded dialog and a reply thread titled by a document")
+  func destinationCatalog() throws {
+    let db = try makeFixture()
+    try db.write { db in
+      try db.execute(
+        sql: "INSERT INTO dialogCatalogExclusion (dialogId) VALUES (?)",
+        arguments: [Dialog.getDialogId(peerThreadId: F.privateThread)]
+      )
+      // An untitled reply thread takes its title from the message it hangs off: the public root's first message,
+      // which carries document 400.
+      try db.execute(
+        sql: """
+        INSERT INTO chat (id, type, spaceId, parentChatId, parentMessageId, date)
+        VALUES (?, 'thread', ?, ?, 1, ?)
+        """,
+        arguments: [F.replyThread, F.space, F.publicRoot, Date(timeIntervalSince1970: 1_000)]
+      )
+      try db.execute(
+        sql: "INSERT INTO dialog (id, peerThreadId, spaceId, chatId) VALUES (?, ?, ?, ?)",
+        arguments: [Dialog.getDialogId(peerThreadId: F.replyThread), F.replyThread, F.space, F.replyThread]
+      )
+    }
+    let recorded = try recordedRegion(db) { try ChatDestinationCatalogSnapshotQuery.fetchAll($0).count }
+    for table in ["dialogCatalogExclusion", "document"] {
+      #expect(recorded.isModified(byEventsOfKind: .insert(tableName: table)), "the fixture reaches \(table)")
+    }
+    try expectDeclared(ChatDestinationCatalogSnapshotQuery.observedRegion, covers: recorded, in: db, "catalog")
+  }
+
   // MARK: - Recording
 
   private final class Recorded: @unchecked Sendable {
@@ -275,6 +304,7 @@ private enum F {
   static let publicRoot: Int64 = 200
   static let subthread: Int64 = 201
   static let privateThread: Int64 = 300
+  static let replyThread: Int64 = 202
 }
 
 private extension [any DatabaseRegionConvertible] {

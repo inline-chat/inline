@@ -48,9 +48,10 @@ public extension AppDatabase {
 enum ChatDestinationCatalogSnapshotQuery {
   /// Every table `fetchAll` reads, whole. Declared so an observation fetches on a reader after each commit;
   /// `tracking { }` would refetch the whole catalog on the writer, inside every commit (about 1 s per write on a
-  /// 1,280-chat phone). `ObservedRegionTests` checks it covers what the fetch reads.
+  /// 1,280-chat phone). `Document` titles an untitled reply thread whose anchor message is a document.
+  /// `ObservedRegionTests` checks it covers what the fetch reads.
   static let observedRegion: [any DatabaseRegionConvertible] = wholeTables(
-    Dialog.self, DialogCatalogExclusion.self, Chat.self, User.self, Space.self, Message.self
+    Dialog.self, DialogCatalogExclusion.self, Chat.self, User.self, Space.self, Message.self, Document.self
   )
 
   static func fetchAll(_ db: Database) throws -> [HomeChatListItemSnapshot] {
