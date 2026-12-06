@@ -5,7 +5,7 @@ import { and, desc, eq, isNull, sql } from "drizzle-orm"
 import { listMonthlyUsdCents, listPeriodUsdCents, plansBySubject, type BillingPlan } from "./catalog"
 import { btcUsdSpot } from "./btcPrice"
 import { creditRunsOutAt, prefetchRates, renewCreditPlan, satsForUsdCents, type RateFor } from "./credit"
-import { grantsAccess, liveSubscription, refreshProFlag, subjectKey, subjectOf, type Subject } from "./entitlements"
+import { grantsAccess, liveGrantsAccess, liveSubscription, refreshProFlag, subjectKey, subjectOf, type Subject } from "./entitlements"
 import { runProPushes, type ProPush } from "./notify"
 import { walletBalances } from "./service"
 
@@ -32,7 +32,7 @@ export const adminBillingDetail = async (subject: Subject) => {
     subject.userId !== undefined ? eq(table.userId, subject.userId) : eq(table.spaceId, subject.spaceId!)
   const live = await liveSubscription(db, subject)
   return {
-    isPro: live ? grantsAccess(live) : false,
+    isPro: await liveGrantsAccess(db, subject, live),
     live,
     subscriptions: await db.select().from(billingSubscriptions).where(filter(billingSubscriptions))
       .orderBy(desc(billingSubscriptions.createdAt)).limit(50),
@@ -378,7 +378,7 @@ export const adminFinancialsOverview = async () => {
     const balance = sub.chargeCurrency ? creditBalances.get(`${subjectKey(subjectOf(sub))}:${sub.chargeCurrency}`) ?? 0 : null
     return {
       ...sub,
-      isPro: grantsAccess(sub, now),
+      isPro: grantsAccess(sub, now, balance ?? 0),
       creditBalance: balance,
       creditRunsOutAt: balance === null ? null : creditRunsOutAt(sub, balance, btcUsd),
       monthlyUsdCents: monthlyRevenueUsdCents(sub),

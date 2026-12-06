@@ -352,6 +352,95 @@ describe("billing credit plans", () => {
     expect(await currentMrrUsd()).toBe(Math.round(after.mrr.mrrUsdCents / 100))
   })
 
+  test("a funded plan past its period waits for a BTC rate instead of lapsing, and one without credit lapses", async () => {
+    const { adminAddWalletEntry, adminStartCreditPlan } = await import("../../modules/billing/admin")
+    const { setBtcUsdForTests } = await import("../../modules/billing/btcPrice")
+    const funded = (await testUtils.createSpace("Rate Outage Space"))!
+    const empty = (await testUtils.createSpace("Empty Credit Space"))!
+    await adminAddWalletEntry({ spaceId: funded.id }, { currency: "btc", amount: 1_000_000, kind: "btc_topup", reference: "fake" }, null)
+    await adminAddWalletEntry({ spaceId: empty.id }, { currency: "btc", amount: 80_000, kind: "btc_topup", reference: "fake" }, null)
+    setBtcUsdForTests(() => 50_000)
+    try {
+      const plan = { plan: "team" as const, seats: 2, chargeCurrency: "btc" as const, chargeInterval: "month" as const }
+      const sub = await adminStartCreditPlan({ spaceId: funded.id }, plan, null)
+      const emptySub = await adminStartCreditPlan({ spaceId: empty.id }, plan, null)
+      const firstEnd = sub.paidThrough!.getTime()
+      const row = async (id: number) => (await db.select().from(billingSubscriptions).where(eq(billingSubscriptions.id, id)))[0]!
+
+      // The price source is down across the period end: the funded plan stays live, uncharged;
+      // the plan with no credit left lapses as before.
+      setBtcUsdForTests(() => null)
+      await sweepBilling(new Date(firstEnd + 60_000))
+      expect((await row(sub.id)).endedAt).toBeNull()
+      expect((await row(sub.id)).paidThrough!.getTime()).toBe(firstEnd)
+      expect((await row(emptySub.id)).endedAt).not.toBeNull()
+      // A held plan keeps access while it waits.
+      const isPro = async (id: number) => (await db.select({ isPro: spaces.isPro }).from(spaces).where(eq(spaces.id, id)))[0]!.isPro
+      expect(await isPro(funded.id)).toBe(true)
+
+      // Once a rate is back, the next sweep charges the period and the plan carries on.
+      setBtcUsdForTests(() => 50_000)
+      await sweepBilling(new Date(firstEnd + 120_000))
+      const renewed = await row(sub.id)
+      expect(renewed.endedAt).toBeNull()
+      expect(renewed.paidThrough!.getTime()).toBeGreaterThan(firstEnd)
+      const charges = (await db.select().from(billingWalletEntries).where(eq(billingWalletEntries.spaceId, funded.id)))
+        .filter((e) => e.kind === "plan_charge")
+      expect(charges.map((e) => e.amount)).toEqual([-80_000, -80_000])
+      expect(await isPro(funded.id)).toBe(true)
+    } finally {
+      setBtcUsdForTests(null)
+    }
+  })
+
+  test("a credit plan held past the renewal grace window lapses", async () => {
+    const { adminAddWalletEntry, adminStartCreditPlan } = await import("../../modules/billing/admin")
+    const { setBtcUsdForTests } = await import("../../modules/billing/btcPrice")
+    const { CREDIT_RENEWAL_GRACE_MS } = await import("../../modules/billing/entitlements")
+    const space = (await testUtils.createSpace("Long Outage Space"))!
+    await adminAddWalletEntry({ spaceId: space.id }, { currency: "btc", amount: 1_000_000, kind: "btc_topup", reference: "fake" }, null)
+    setBtcUsdForTests(() => 50_000)
+    try {
+      const sub = await adminStartCreditPlan({ spaceId: space.id }, { plan: "team", seats: 2, chargeCurrency: "btc", chargeInterval: "month" }, null)
+      const firstEnd = sub.paidThrough!.getTime()
+      const row = async () => (await db.select().from(billingSubscriptions).where(eq(billingSubscriptions.id, sub.id)))[0]!
+      setBtcUsdForTests(() => null)
+      await sweepBilling(new Date(firstEnd + CREDIT_RENEWAL_GRACE_MS - 60_000))
+      expect((await row()).endedAt).toBeNull()
+      await sweepBilling(new Date(firstEnd + CREDIT_RENEWAL_GRACE_MS + 60_000))
+      expect((await row()).endedAt).not.toBeNull()
+      const [flag] = await db.select({ isPro: spaces.isPro }).from(spaces).where(eq(spaces.id, space.id))
+      expect(flag!.isPro).toBe(false)
+    } finally {
+      setBtcUsdForTests(null)
+    }
+  })
+
+  test("a late sweep that charges a past period, then waits for a rate, holds the plan from its new paid-through", async () => {
+    const { adminAddWalletEntry, adminStartCreditPlan } = await import("../../modules/billing/admin")
+    const { setBtcUsdForTests } = await import("../../modules/billing/btcPrice")
+    const { periodEnd } = await import("../../modules/billing/credit")
+    const space = (await testUtils.createSpace("Late Sweep Space"))!
+    await adminAddWalletEntry({ spaceId: space.id }, { currency: "btc", amount: 1_000_000, kind: "btc_topup", reference: "fake" }, null)
+    setBtcUsdForTests(() => 50_000)
+    try {
+      const sub = await adminStartCreditPlan({ spaceId: space.id }, { plan: "team", seats: 2, chargeCurrency: "btc", chargeInterval: "month" }, null)
+      const firstEnd = sub.paidThrough!
+      const secondEnd = periodEnd(firstEnd, "month")
+      const row = async () => (await db.select().from(billingSubscriptions).where(eq(billingSubscriptions.id, sub.id)))[0]!
+      // No sweep ran for a month: the first missed period has a rate, the current one doesn't.
+      setBtcUsdForTests((date) => date && date.getTime() <= firstEnd.getTime() ? 50_000 : null)
+      await sweepBilling(new Date(secondEnd.getTime() + 60 * 60_000))
+      const held = await row()
+      expect(held.endedAt).toBeNull()
+      expect(held.paidThrough!.getTime()).toBe(secondEnd.getTime())
+      const [flag] = await db.select({ isPro: spaces.isPro }).from(spaces).where(eq(spaces.id, space.id))
+      expect(flag!.isPro).toBe(true)
+    } finally {
+      setBtcUsdForTests(null)
+    }
+  })
+
   test("a top-up lets a live credit plan keep renewing, and MRR counts Stripe and credit plans", async () => {
     const { adminAddWalletEntry, adminFinancialsOverview, adminRecordPayment, adminStartCreditPlan } = await import("../../modules/billing/admin")
     const { sweepBilling } = await import("../../modules/billing/service")
