@@ -1510,8 +1510,7 @@ extension FileDownloader: URLSessionDownloadDelegate {
 
     log.debug("Download finished for task \(taskId)")
 
-    // Important: We need to move the file immediately, before this method returns
-    // Create a copy of the file in a more persistent temporary location
+    // The system deletes the file when this method returns, so move it now.
     do {
       try DownloadedFileValidation.validateHTTPResponse(downloadTask.response)
       let placedURL: URL

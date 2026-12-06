@@ -7,12 +7,10 @@ import TimelineCore
 // Telegram's lists move. Each frame realises and draws the rows it brings in before the frame shows them, so the
 // screen never shows a row that is not ready: a slow frame shows late, never blank.
 //
-// On a real trackpad the system's momentum events drive it: NSScrollView follows them, so their travel is the native
-// feel. They come at 60 Hz (merged into fewer, larger ones when the main thread is busy) and decay by about 5% each
-// (measured from real gestures: a time constant near 0.3 s). So each event resets where the system is and how fast,
-// and every display frame (120 Hz on ProMotion) shows that motion decaying until the next event: smooth between
-// events, the system's travel at each. Without momentum events (synthetic input) the coast falls back to AppKit's own
-// deceleration from the release velocity. Into an end, the coast hands over to the bounce.
+// On a trackpad the system's momentum events drive it, as they drive NSScrollView. They come at 60 Hz (merged when the
+// main thread is busy) and decay by about 5% each (a time constant near 0.3 s): each event resets position and speed,
+// and every display frame shows that motion decaying until the next one. Without momentum events (synthetic input) it
+// falls back to AppKit's deceleration from the release velocity. Into an end, the coast hands over to the bounce.
 
 extension TimelineListView {
   struct Coast {
@@ -45,7 +43,7 @@ extension TimelineListView {
   func beginCoast(velocity: CGFloat) {
     pulled = 0
     let shown = -state.layout.restShift
-    // Past an end, or too slow to coast: the release returns or rests as before.
+    // Past an end, or too slow to coast: the plain release returns or rests.
     guard abs(shown) <= 0.25, abs(Double(velocity)) >= NativeScrolling.minimumFlingVelocity else {
       release(velocity: velocity)
       return

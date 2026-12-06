@@ -500,14 +500,6 @@ public final class ApiClient: ObservableObject, @unchecked Sendable {
     )
   }
 
-  //    public func getFullSpace(spaceId: Int64) async throws -> FullSpacePayload {
-  //        try await request(
-  //            .getFullSpace,
-  //            queryItems: [URLQueryItem(name: "spaceId", value: "\(spaceId)")],
-  //            includeToken: true
-  //        )
-  //    }
-
   public func logout(
     bearerToken: String,
     timeoutInterval: TimeInterval = 2

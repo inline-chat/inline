@@ -152,9 +152,9 @@ public struct TimelineState<ID: Hashable & Sendable>: Sendable {
     }
     let resized = abs(viewport.width - previous.viewport.width) > 0.01
       || abs(viewport.height - previous.viewport.height) > 0.01
-    // A new width inside a message taller than the screen (Mo, 2026-09-26: "preserving a row's pixel offset does not
-    // necessarily preserve the passage being read inside a huge message"): the passage at the usable top stays there,
-    // its new place in the row from the host (`passage`), anchored at the top rather than from the bottom.
+    // A new width inside a message taller than the screen (a row's pixel offset does not preserve the passage being
+    // read inside it): the passage at the usable top stays there, its new place in the row from the host (`passage`),
+    // anchored at the top rather than from the bottom.
     var keepsPassage = false
     let widthChanged = abs(viewport.width - previous.viewport.width) > 0.01
     if passageAnchor.map({ index[$0.id] == nil || previous.placement(for: $0.id) == nil }) ?? false { passageAnchor = nil }

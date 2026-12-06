@@ -228,7 +228,7 @@ extension TextLayout {
     let string = text.attributedString.string as NSString
     let length = string.length
     guard length > 0, !lines.isEmpty else { return 0 }
-    // Run number per UTF-16 index, split exactly where the old per-word measuring split.
+    // Run number per UTF-16 index, split at whitespace.
     var runOfIndex = [Int32](repeating: -1, count: length)
     var runCount: Int32 = 0
     var location = 0

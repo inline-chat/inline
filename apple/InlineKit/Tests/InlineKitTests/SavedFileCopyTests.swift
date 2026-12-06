@@ -69,7 +69,7 @@ struct SavedFileCopyTests {
     let lastByteDiffers = try file("last.bin", bytes)
     let shorter = try file("shorter.bin", bytes.prefix(9_999))
 
-    // Same size and timestamp used to count as a match for large files.
+    // Same size and timestamp must not count as a match.
     let date = Date(timeIntervalSince1970: 1_700_000_000)
     for url in [first, lastByteDiffers] {
       try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)

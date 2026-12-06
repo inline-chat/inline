@@ -56,7 +56,6 @@ public actor UpdatesEngine: Sendable {
     deferredEffects: inout [DeferredUpdateEffect]
   ) -> Bool {
     log.trace("apply realtime update")
-    // log.debug("Received update type: \(update.update)")
 
     do {
       switch update.update {
@@ -1737,12 +1736,9 @@ public actor UpdatesEngine: Sendable {
     for dialog in sidecars.dialogs {
       guard let peer = validatedPeer(dialog.peer),
             var existing = try Dialog.get(peerId: peer).fetchOne(db) else { continue }
-      // Enrichment has no User-bucket sequence. Never let a delayed Chat page
-      // undo newer archive/read/open/folder state owned by that bucket. Its
-      // count is usable only for the same read frontier and exact Chat
-      // sequence covered by this page. A future count would include messages
-      // that are still buffered and would be counted again on live delivery.
-      // A read made here and not pushed yet puts the local cursor ahead, so its count stays.
+      // Enrichment has no User-bucket sequence, so a delayed Chat page must not undo newer
+      // archive/read/open/folder state. Its count applies only at the same read frontier and
+      // exact Chat sequence; an unpushed local read puts the cursor ahead, so its count stays.
       guard dialog.hasUnreadCount, dialog.unreadCount >= 0,
             dialog.hasReadMaxID, dialog.readMaxID >= 0,
             dialog.readMaxID == max(0, existing.readInboxMaxId ?? 0),
@@ -2650,10 +2646,8 @@ extension InlineProtocol.UpdateNewMessage {
     }
 
     // Increase unread count only when this message is newly inserted, not ours,
-    // and newer than the dialog's read cursor. Catch-up applies dialog sidecars
-    // before updates, and those sidecars already include server-computed unread
-    // totals for delivered messages; applying this local delta too would double
-    // count missed messages.
+    // and newer than the read cursor. Catch-up sidecars already carry server
+    // unread totals, so adding a local delta there would double count.
     if msg.out == false {
       // Runs for every incoming message: cached statements over the two counters, no record decode.
       let dialogID = Dialog.getDialogId(peerId: msg.peerId)

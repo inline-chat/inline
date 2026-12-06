@@ -201,8 +201,7 @@ public enum ChatOpening {
   ) throws -> Resolution {
     let boundary = ChatUnreadOpening.boundary(unreadCount: unreadCount, readInboxMaxId: readInboxMaxId)
 
-    // Unread messages win over a saved place (Mo, 2026-11-27, both platforms; the place won from 2026-11-25). The
-    // place is kept for an open with nothing unread.
+    // Unread messages win over a saved place; the place is kept for an open with nothing unread.
     if let boundary {
       if let window = try ChatUnreadOpening.localOpeningWindow(
         db, peer: peer, chatId: chatId, boundary: boundary, latest: latest

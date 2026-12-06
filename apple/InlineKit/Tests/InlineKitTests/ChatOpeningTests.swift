@@ -204,7 +204,7 @@ struct ChatOpeningTests {
     let place = ChatReadingPlace(messageId: 1_000, offset: 30)
     let opening = try await fixture.resolve(saved: place)
 
-    // Mo, 2026-11-27: the unread position wins over the saved one, on both platforms.
+    // The unread position wins over the saved one, on both platforms.
     #expect(opening.anchor == .unread(boundary: 2_000))
     #expect(opening.unreadBoundary == 2_000)
     #expect(opening.uncachedUnreadBoundary == nil)

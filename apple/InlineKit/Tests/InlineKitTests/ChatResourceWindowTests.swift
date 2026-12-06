@@ -15,7 +15,7 @@ struct ChatResourceWindowTests {
     await withCheckedContinuation { (ready: CheckedContinuation<Void, Never>) in
       queue.asyncWriteWithoutTransaction { _ in
         ready.resume()
-        // Bound a regression so a synchronous observer fails without hanging.
+        // Bounded so a synchronous observer fails without hanging.
         _ = gate.wait(timeout: .now() + 2)
       }
     }

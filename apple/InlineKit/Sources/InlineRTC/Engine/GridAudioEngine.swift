@@ -1126,12 +1126,8 @@ actor GridAudioEngine {
             restartPreparedAudio: restartPreparedAudio
           )
         }
-        // A macOS route transaction owns a complete recording transition: it
-        // may start the ADM before the engine has committed `appliedPrepared`.
-        // Preserve that physical ownership as a future stop obligation even
-        // when logout timed out while the transaction was in flight. The late
-        // completion will then reconcile to `setPrepared(false)` after capture
-        // demand has been cleared instead of falsely settling cold.
+        // A macOS route transaction may start the ADM before `appliedPrepared` is committed.
+        // Keep that as a stop obligation even if logout timed out mid-transaction.
         let postMutationHealth = await driver.runtimeHealth()
         observeRuntimeHealth(postMutationHealth)
         if postMutationHealth.isRecording {

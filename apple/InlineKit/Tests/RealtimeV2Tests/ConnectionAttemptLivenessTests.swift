@@ -59,7 +59,7 @@ struct ConnectionLivenessTests {
     #expect(await eventually { await session.startedSessions == [1] })
 
     await manager.dropPendingDeadlinesForTesting()
-    // What a click into the Mac app sends. Before the check it found "already connecting".
+    // What a click into the Mac app sends.
     await manager.applicationBecameActive(transportWasRetained: true)
 
     _ = await eventually { await manager.currentSnapshot().state == .open }

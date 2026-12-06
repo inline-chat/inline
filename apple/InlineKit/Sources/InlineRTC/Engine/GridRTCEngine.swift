@@ -388,10 +388,8 @@ actor GridRTCEngine {
 
   private func runReconcileLoop() async {
     while !Task.isCancelled {
-      // A watchdog may have detached a stuck LiveKit room and installed a
-      // recovery delay while the original connect call is still unwinding.
-      // Do not let that stale call bypass the delay by falling through into a
-      // fresh room attempt.
+      // A watchdog may have detached a stuck room and installed a recovery delay
+      // while the original connect call unwinds; that stale call must not bypass it.
       guard backoffTask == nil else { return }
       let desiredTarget = demand.target
 
@@ -1610,12 +1608,9 @@ actor GridRTCEngine {
           screenShareRepublishExpectations.removeValue(forKey: room) != nil
     else { return }
 
-    // LiveKit owns full-reconnect republishing in a detached task. Once that
-    // transaction exceeds our bound, an app-level publish or unpublish cannot
-    // safely cancel it: the retained track could still appear afterward and
-    // resurrect a stopped share (or duplicate a restarted one). Retire the
-    // entire provider room so late SDK work is fenced by the room handle, then
-    // reconcile the latest product intent in a fresh room.
+    // LiveKit republishes in a detached task we can't cancel; a late track could
+    // resurrect a stopped share. Retire the whole room so late SDK work is fenced
+    // by the room handle, then reconcile intent in a fresh room.
     let requested = demand.screenCaptureSource != nil
     cancelReconcile()
     detach(room)

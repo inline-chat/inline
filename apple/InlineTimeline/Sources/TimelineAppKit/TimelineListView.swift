@@ -579,7 +579,7 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
 
     // A row for accessibility: a group holding the host's row. Scroll to visible goes to the list, which is not a
     // scroll view (and does not take `scrollRectToVisible` from its rows: a text view inside a row calls that on
-    // selection and hover, which is how the old list leapt).
+    // selection and hover).
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .group }
     /// The row view's label (the host says what the row is: a message's sender and time), read before its contents.
@@ -792,8 +792,7 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
     )
     // A reorder that moves the reading row itself (a pending message confirmed past its neighbour): the place goes to
     // the nearest row that kept its order, newer first, as a deleted reading row's does (Telegram's moves are a delete
-    // and an insert). Anchored on the moved row, everything else shifted by the row it passed: 42 pt in one frame
-    // mid-bounce (`update.reorderPending`).
+    // and an insert). Anchored on the moved row, everything else would shift by the row it passed.
     var reorders = false
     if transaction.scroll == .preserve, jumpTarget == nil, let newRows = transaction.rows {
       var newIndex: [ID: Int] = [:]
@@ -840,11 +839,9 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
       case .preserve, .by: jump = nil
     }
     var timing = reducesMotion && transaction.scroll != .preserve ? .none : transaction.timing
-    // Arrivals at the newest end keep their rise: a fling heading there shows them (unanimated, the rows a reorder
-    // brought in jumped 2,700 pt/s mid-fling in the update lab).
+    // Arrivals at the newest end keep their rise: a fling heading there shows them.
     let arrivesAtNewest = transaction.rows.map { rows in rows.last.map { state.index[$0] == nil } ?? false } ?? false
-    // Reorders too: a row changing place is something to follow, not a height to absorb (unanimated mid-fling, the rows
-    // around it jumped by the height of the row it passed, 42 pt).
+    // Reorders too: a row changing place is something to follow, not a height to absorb.
     if !TimelineListOptions.animatesUpdatesWhileScrolling, transaction.scroll == .preserve,
        transaction.topInset == nil, transaction.bottomInset == nil, !arrivesAtNewest, !reorders,
        isTracking || ((flight != nil || coast != nil) && abs(state.layout.restShift) <= 0.25)
@@ -1146,12 +1143,11 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
         let resized = abs(slot.height - placement.height) > 0.01 || abs(slot.width - width) > 0.01
         // A reorder is a delete and an insert, as Telegram's are: the old place keeps a picture of the row, fading out as
         // its neighbours close over it, while the row lands at its new place fading in (without it, the old place
-        // showed blank until they closed it: 50–81 pt in `update.reorderAdjacent`, 22–25 pt in `reorderPending`).
+        // shows blank until they close it).
         if movedRows.contains(placement.id) {
           if let previous = previousY[placement.id] { leaveGhost(placement.id, of: slot, at: previous + origin, timing: timing) }
-          // The row itself lands as a new one would: its running motion stays with the picture (a row still rising from
-          // its arrival kept rising at its new place, a 7.5–21 pt gap above it in `update.reorderPending`), and its pin
-          // starts fresh there.
+          // The row itself lands as a new one would: its running motion stays with the picture, and its pin starts
+          // fresh there.
           if let layer = slot.view.layer {
             for key in layer.animationKeys() ?? [] where key.hasPrefix("timeline.track.") { layer.removeAnimation(forKey: key) }
           }
@@ -1164,7 +1160,7 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
         }
         // A row about to be updated that has no pin may get one in this change (a regroup handing it the avatar): where
         // that pin rested in the row's old layout, asked of the host before the update (a guess from the row's height
-        // was off by the bottom spacing the regroup changed: 5.8 pt in `update.batch` pinned).
+        // misses the bottom spacing the regroup changed).
         if animates, carousel == nil, slot.pin == nil, resized || changed.contains(placement.id),
            let before = rows.pin(placement.id, slot.row)
         {
@@ -1303,7 +1299,7 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
     if let carousel { for placement in layout.placements { rowStarts[placement.id] = carousel } }
     updatePins(timing: animates ? timing : .none)
     // An update during a flight (rows in or out, heights) changes the layout the header's path was baked on: bake it
-    // again (a page landing mid-fling left the date wrong for 10 frames in the update lab). Scrolls alone keep it.
+    // again. Scrolls alone keep it.
     if flight != nil, !change.previousHeights.isEmpty || !change.inserted.isEmpty || !change.removed.isEmpty {
       headerFlightStart = nil
     }
@@ -1511,8 +1507,8 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
       for key in from.animationKeys() ?? [] where key.hasPrefix("timeline.track.") {
         if let track = from.animation(forKey: key) { layer.add(track, forKey: key) }
       }
-      // Joined to the row above's presented bottom, which also moves with that row's height still animating (a regroup
-      // grows it: 5.8 pt apart in `update.reorderAdjacent` pinned); to the row below's top, less its own.
+      // Joined to the row above's presented bottom, which also moves with that row's height still animating; to the
+      // row below's top, less its own.
       let now = CACurrentMediaTime()
       let heights = above != nil ? slots[neighbour.id]?.heightTracks ?? [] : (slots[placement.id]?.heightTracks ?? []).map { ($0.start, $0.timing, -$0.from) }
       var start = rowStarts[neighbour.id] ?? 0

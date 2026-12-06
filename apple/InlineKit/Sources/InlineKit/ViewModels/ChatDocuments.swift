@@ -4,10 +4,7 @@ import InlineProtocol
 import Logger
 import SwiftUI
 
-// View model that publishes all **documents** that were shared inside a chat.
-//
-// A *document* here refers to any `InlineProtocol.Document` (files, PDFs, etc.)
-// that was attached to a message. We expose them as an array of `DocumentInfo`
+// View model that publishes the documents (files attached to messages) shared in a chat.
 
 // MARK: - DocumentMessage
 

@@ -138,14 +138,12 @@ public final class KeyboardCoordinator: NSObject, UIGestureRecognizerDelegate {
     keyboardScreen = posted
     guard !isSuspended, !isInteractive else { return }
     // A frame for the other orientation: on iPhone the keyboard posts its new one just before the screen turns.
-    // Measured against the screen as it is, it read as floating and the composer dropped to the bottom; it is
-    // measured when the view takes the new size, inside the turn, so the composer moves straight to it.
+    // It is measured when the view takes the new size, inside the turn.
     if let posted, posted != current { return }
     let duration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0
     if turn != nil {
-      // Mid-turn the keyboard posts the frames of its rotating snapshot, unanimated: empty, then shrunk in the
-      // middle of the screen (iPad). Followed, the composer dropped to the bottom and jumped halfway up the
-      // screen. Only its real frame, docked across the new screen, ends the turn.
+      // Mid-turn the keyboard posts the frames of its rotating snapshot (empty, then shrunk mid-screen on iPad).
+      // Only its real frame, docked across the new screen, ends the turn.
       guard let screen = keyboardScreen, end.height >= 1, end.maxY >= screen.maxY - 1,
             abs(end.width - screen.width) < 1 else { return }
       // Posted with animations off: the composer's spring would land in one frame while the list's
@@ -177,8 +175,7 @@ public final class KeyboardCoordinator: NSObject, UIGestureRecognizerDelegate {
     }
     let screen = window.screen.coordinateSpace.bounds
     guard keyboardScreen.map({ $0 != screen }) != true else {
-      // A frame posted for the other orientation says nothing about this one: measured against it, the
-      // landscape keyboard read as one floating 804 pt up a portrait iPad. Inside a rotation the keyboard
+      // A frame posted for the other orientation says nothing about this one. Inside a rotation the keyboard
       // turns with the screen and posts its new frame after the turn.
       measuredSize = view.bounds.size
       if height > 0, UIView.inheritedAnimationDuration > 0 { beginTurn(in: view) }

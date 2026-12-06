@@ -171,24 +171,10 @@ public struct HomeChatItem: Codable, FetchableRecord, PersistableRecord, Hashabl
       )
   }
 
-  // Add a static method to create the request
   public static func all() -> QueryInterfaceRequest<HomeChatItem> {
     var request = baseRequest()
     request = Dialog.applyingChatListVisibilityFilter(request)
 
-//      .including(
-//        optional: Dialog.peerThread
-//          .forKey(CodingKeys.chat)
-//          .including(
-//            optional: Chat.lastMessage
-//              .forKey(CodingKeys.message)
-//              .including(
-//                optional: Message.from
-//                  .forKey(CodingKeys.from)
-//                  .including(all: User.photos.forKey(UserInfo.CodingKeys.profilePhoto))
-//              )
-//          )
-//      )
     return request.asRequest(of: HomeChatItem.self)
   }
 
