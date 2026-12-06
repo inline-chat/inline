@@ -36,6 +36,28 @@ public enum InlineProtocolNativeLoginError: Error, Equatable, LocalizedError, Se
   }
 }
 
+/// A code another signed-in device scans to sign this one in.
+public struct InlineProtocolDeviceLinkCode: Sendable, Equatable {
+  /// The server's login link. The QR code carries exactly this.
+  public let link: String
+  /// The code the browser path asks for if the link is opened outside the app.
+  public let verificationCode: String
+  public let expiresAt: Date
+
+  public init(link: String, verificationCode: String, expiresAt: Date) {
+    self.link = link
+    self.verificationCode = verificationCode
+    self.expiresAt = expiresAt
+  }
+}
+
+public enum InlineProtocolDeviceLinkEvent: Sendable, Equatable {
+  /// Show this code. Each one replaces the last.
+  case code(InlineProtocolDeviceLinkCode)
+  /// The other device chose Don't Allow. A fresh code follows.
+  case declined
+}
+
 public struct InlineProtocolNativeLoginResult: Sendable {
   public let user: InlineProtocol.User
   public let userId: Int64
@@ -46,10 +68,22 @@ public struct InlineProtocolNativeLoginResult: Sendable {
 protocol InlineProtocolNativeLoginConnection: Sendable {
   func authBegin(_ request: AuthBeginRequest) async throws -> AuthBeginResult
   func authComplete(_ request: AuthCompleteRequest) async throws -> AuthCompleteResult
+  func authBeginBrowser(_ request: AuthBeginBrowserRequest) async throws -> AuthBeginBrowserResult
+  func authBrowserStatus(_ request: AuthBrowserStatusRequest) async throws -> AuthBrowserStatusResult
   func nativeLoginAuthorization() async -> InlineProtocolAuthorization
   func bindNativeLoginTemporary(to permanent: InlineProtocolAuthorization) async throws
   func verifyNativeLoginAuthorization() async throws
   func close() async
+}
+
+extension InlineProtocolNativeLoginConnection {
+  func authBeginBrowser(_: AuthBeginBrowserRequest) async throws -> AuthBeginBrowserResult {
+    throw InlineProtocolNativeLoginError.unavailable
+  }
+
+  func authBrowserStatus(_: AuthBrowserStatusRequest) async throws -> AuthBrowserStatusResult {
+    throw InlineProtocolNativeLoginError.unavailable
+  }
 }
 
 extension InlineProtocolV3Connection: InlineProtocolNativeLoginConnection {
@@ -107,6 +141,8 @@ public actor InlineProtocolNativeLogin {
     let connection: any InlineProtocolNativeLoginConnection
     let loginAttempt: AuthLoginAttempt
     let existingAuthenticatedUserID: Int64?
+    /// Waiting for another device to approve; there is no code to complete.
+    var isDeviceLink = false
   }
 
   private struct CompletionTask {
@@ -204,7 +240,7 @@ public actor InlineProtocolNativeLogin {
     inviteCode: String? = nil,
     timeZone: String? = nil
   ) async throws -> InlineProtocolNativeLoginResult {
-    guard let pending else { throw InlineProtocolNativeLoginError.noPendingChallenge }
+    guard let pending, !pending.isDeviceLink else { throw InlineProtocolNativeLoginError.noPendingChallenge }
     guard completionTask == nil else { throw InlineProtocolNativeLoginError.invalidResponse }
     var request = AuthCompleteRequest()
     request.challengeID = pending.challengeID
@@ -244,6 +280,15 @@ public actor InlineProtocolNativeLogin {
       throw InlineProtocolNativeLoginError.inviteRequired
     }
     log.info("Native login challenge authorized")
+    return try await finishAuthorized(authorized, pending: pending, generation: generation)
+  }
+
+  /// Binds a temporary key to the now-authorized permanent key and commits the account locally.
+  private func finishAuthorized(
+    _ authorized: AuthAuthorized,
+    pending: Pending,
+    generation: UInt64
+  ) async throws -> InlineProtocolNativeLoginResult {
     let permanent = await pending.connection.nativeLoginAuthorization()
     try requireCurrent(generation)
     log.info("Creating temporary application authorization")
@@ -337,14 +382,57 @@ public actor InlineProtocolNativeLogin {
     identifier: AuthBeginRequest.OneOf_Identifier,
     client: ClientInfo
   ) async throws -> AuthBeginResult {
+    let opened = try await openPermanentConnection()
+    let generation = opened.generation
+    let connection = opened.connection
+    do {
+      var request = AuthBeginRequest()
+      request.identifier = identifier
+      request.client = client
+      let result = try await connection.authBegin(request)
+      try requireGeneration(generation)
+      pending = Pending(
+        generation: generation,
+        challengeID: result.challengeID,
+        rsaPublicKeys: opened.rsaPublicKeys,
+        connection: connection,
+        loginAttempt: opened.loginAttempt,
+        existingAuthenticatedUserID: opened.existingAuthenticatedUserID
+      )
+      log.info("Native login challenge accepted")
+      return result
+    } catch {
+      _ = auth.cancelLoginAttempt(opened.loginAttempt)
+      log.error("Native login challenge start failed", error: error)
+      await connection.close()
+      throw Self.presentationError(error)
+    }
+  }
+
+  private struct OpenedConnection {
+    let generation: UInt64
+    let connection: any InlineProtocolNativeLoginConnection
+    let rsaPublicKeys: [InlineProtocolRSAPublicKey]
+    let loginAttempt: AuthLoginAttempt
+    let existingAuthenticatedUserID: Int64?
+  }
+
+  /// Cancels any pending login, then opens a fresh permanent key for a new one.
+  private func openPermanentConnection() async throws -> OpenedConnection {
     guard isAvailable else { throw InlineProtocolNativeLoginError.unavailable }
     await cancel()
     let existingAuthenticatedUserID = auth.isLoggedIn() ? auth.userId() : nil
     let loginAttempt = try await auth.beginLoginAttempt(allowAuthenticated: true)
     let generation = self.generation
-    try requireGeneration(generation)
-    let resolvedRsaPublicKeys = try await resolveRsaPublicKeys()
-    try requireGeneration(generation)
+    let resolvedRsaPublicKeys: [InlineProtocolRSAPublicKey]
+    do {
+      try requireGeneration(generation)
+      resolvedRsaPublicKeys = try await resolveRsaPublicKeys()
+      try requireGeneration(generation)
+    } catch {
+      _ = auth.cancelLoginAttempt(loginAttempt)
+      throw error
+    }
     let fingerprints = resolvedRsaPublicKeys.map { String($0.fingerprint) }.joined(separator: ",")
     log.info(
       "Native login permanent authorization handshake started " +
@@ -370,28 +458,152 @@ public actor InlineProtocolNativeLogin {
       throw error
     }
     log.info("Native login permanent authorization handshake completed")
+    return OpenedConnection(
+      generation: generation,
+      connection: connection,
+      rsaPublicKeys: resolvedRsaPublicKeys,
+      loginAttempt: loginAttempt,
+      existingAuthenticatedUserID: existingAuthenticatedUserID
+    )
+  }
+
+  // MARK: Device link (scan to sign in)
+
+  /// A scanned code must be under 2 minutes old on the server. Rotate a little
+  /// sooner so the code on screen is always one the server still accepts.
+  static let deviceLinkCodeLifetime: Duration = .seconds(110)
+  static let deviceLinkPollInterval: Duration = .seconds(1)
+  public static let deviceLinkCodeLifetimeSeconds = TimeInterval(deviceLinkCodeLifetime.components.seconds)
+
+  /// Shows codes another signed-in device can scan, and signs this device in
+  /// when one approves. Codes rotate every `deviceLinkCodeLifetime`. Returns
+  /// once signed in; cancel the calling task to stop.
+  public func signInWithDeviceLink(
+    client: ClientInfo,
+    onEvent: @escaping @Sendable (InlineProtocolDeviceLinkEvent) async -> Void
+  ) async throws -> InlineProtocolNativeLoginResult {
+    try await signInWithDeviceLink(
+      client: client,
+      codeLifetime: Self.deviceLinkCodeLifetime,
+      pollInterval: Self.deviceLinkPollInterval,
+      onEvent: onEvent
+    )
+  }
+
+  func signInWithDeviceLink(
+    client: ClientInfo,
+    codeLifetime: Duration,
+    pollInterval: Duration,
+    onEvent: @escaping @Sendable (InlineProtocolDeviceLinkEvent) async -> Void
+  ) async throws -> InlineProtocolNativeLoginResult {
+    let opened = try await openPermanentConnection()
+    let generation = opened.generation
+    var linkPending = Pending(
+      generation: generation,
+      challengeID: Data(),
+      rsaPublicKeys: opened.rsaPublicKeys,
+      connection: opened.connection,
+      loginAttempt: opened.loginAttempt,
+      existingAuthenticatedUserID: opened.existingAuthenticatedUserID
+    )
+    linkPending.isDeviceLink = true
+    pending = linkPending
+    let authorized: AuthAuthorized
     do {
-      var request = AuthBeginRequest()
-      request.identifier = identifier
-      request.client = client
-      let result = try await connection.authBegin(request)
-      try requireGeneration(generation)
-      pending = Pending(
-        generation: generation,
-        challengeID: result.challengeID,
-        rsaPublicKeys: resolvedRsaPublicKeys,
-        connection: connection,
-        loginAttempt: loginAttempt,
-        existingAuthenticatedUserID: existingAuthenticatedUserID
+      authorized = try await waitForDeviceLinkApproval(
+        pending: linkPending,
+        client: client,
+        codeLifetime: codeLifetime,
+        pollInterval: pollInterval,
+        onEvent: onEvent
       )
-      log.info("Native login challenge accepted")
-      return result
     } catch {
-      _ = auth.cancelLoginAttempt(loginAttempt)
-      log.error("Native login challenge start failed", error: error)
-      await connection.close()
+      if pending?.generation == generation {
+        pending = nil
+        _ = auth.cancelLoginAttempt(linkPending.loginAttempt)
+        await linkPending.connection.close()
+      }
+      if !(error is CancellationError) {
+        log.error("Device link sign-in stopped", error: error)
+      }
       throw Self.presentationError(error)
     }
+    log.info("Device link approved")
+    // The approving device already sees this sign-in; finish it even if the
+    // screen that started it goes away.
+    let finish = Task { [self] in
+      try await finishAuthorized(authorized, pending: linkPending, generation: generation)
+    }
+    return try await finish.value
+  }
+
+  private func waitForDeviceLinkApproval(
+    pending: Pending,
+    client: ClientInfo,
+    codeLifetime: Duration,
+    pollInterval: Duration,
+    onEvent: @Sendable (InlineProtocolDeviceLinkEvent) async -> Void
+  ) async throws -> AuthAuthorized {
+    let clock = ContinuousClock()
+    // The code a rotation replaced. An approval can land between its last poll
+    // and the rotation, so it gets one more look.
+    var replaced: AuthBrowserStatusRequest?
+    while true {
+      try requireCurrent(pending.generation)
+      var begin = AuthBeginBrowserRequest()
+      begin.client = client
+      let begun: AuthBeginBrowserResult
+      do {
+        begun = try await pending.connection.authBeginBrowser(begin)
+      } catch {
+        // The server refuses a new code once this key is signed in.
+        if let replaced, let authorized = try? await authorizedResult(replaced, pending: pending) {
+          return authorized
+        }
+        throw error
+      }
+      if let replaced, let authorized = try await authorizedResult(replaced, pending: pending) {
+        return authorized
+      }
+      replaced = nil
+      try requireCurrent(pending.generation)
+      let rotateAt = clock.now.advanced(by: codeLifetime)
+      await onEvent(.code(InlineProtocolDeviceLinkCode(
+        link: begun.browserURL,
+        verificationCode: begun.verificationCode,
+        expiresAt: Date(timeIntervalSince1970: TimeInterval(begun.expiresAt))
+      )))
+
+      var status = AuthBrowserStatusRequest()
+      status.loginTransactionID = begun.loginTransactionID
+      var declined = false
+      // Always check a code at least once before replacing it.
+      polling: repeat {
+        try await Task.sleep(for: pollInterval)
+        try requireCurrent(pending.generation)
+        let result = try await pending.connection.authBrowserStatus(status)
+        try requireCurrent(pending.generation)
+        switch result.state {
+        case let .authorized(authorized)?:
+          return authorized
+        case .cancelled?:
+          await onEvent(.declined)
+          declined = true
+          break polling
+        case .pending?, nil:
+          continue
+        }
+      } while clock.now < rotateAt
+      replaced = declined ? nil : status
+    }
+  }
+
+  private func authorizedResult(_ status: AuthBrowserStatusRequest, pending: Pending) async throws -> AuthAuthorized? {
+    try requireCurrent(pending.generation)
+    let result = try await pending.connection.authBrowserStatus(status)
+    try requireCurrent(pending.generation)
+    if case let .authorized(authorized)? = result.state { return authorized }
+    return nil
   }
 
   private func resolveRsaPublicKeys() async throws -> [InlineProtocolRSAPublicKey] {

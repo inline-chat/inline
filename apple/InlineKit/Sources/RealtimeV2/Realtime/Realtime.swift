@@ -1953,6 +1953,39 @@ public actor RealtimeV2 {
     return revokeResult
   }
 
+  /// Looks up a sign-in another device started, from the login link in its QR code.
+  public func getLoginRequest(link: String) async throws -> InlineProtocol.LoginRequest {
+    let result = try await callRpcDirect(
+      method: .getLoginRequest,
+      input: .getLoginRequest(.with {
+        $0.link = link
+      })
+    )
+
+    guard case let .getLoginRequest(found)? = result, found.hasRequest else {
+      throw RealtimeDirectRpcError.rpcError(errorCode: .internalError, message: nil, code: 500)
+    }
+
+    return found.request
+  }
+
+  /// Signs the other device in to this account and returns its new session.
+  /// Nothing is sent to decline: an unaccepted request expires.
+  public func acceptLoginRequest(link: String) async throws -> InlineProtocol.AccountSession {
+    let result = try await callRpcDirect(
+      method: .acceptLoginRequest,
+      input: .acceptLoginRequest(.with {
+        $0.link = link
+      })
+    )
+
+    guard case let .acceptLoginRequest(accepted)? = result, accepted.hasSession else {
+      throw RealtimeDirectRpcError.rpcError(errorCode: .internalError, message: nil, code: 500)
+    }
+
+    return accepted.session
+  }
+
   public func getSessions() async throws -> InlineProtocol.GetSessionsResult {
     let result = try await callRpcDirect(
       method: .getSessions,
