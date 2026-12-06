@@ -97,10 +97,7 @@ public struct InviteToSpaceTransaction: Transaction2 {
   // MARK: - Transaction Methods
 
   public func optimistic() async {
-    // log.debug("Optimistic invite to space")
-    // For invite operations, we could show a pending invitation UI state
-    // This is left minimal as the actual invitation UI feedback
-    // should be handled by the UI layer showing loading states
+    // Pending invite state is shown by the UI layer.
   }
 
   public func apply(_ result: RpcResult.OneOf_Result?) async throws(TransactionExecutionError) {

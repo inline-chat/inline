@@ -21,11 +21,9 @@ actor TranslationManager {
   ///   - chatId: ID of the chat containing the messages
   ///   - peerId: Peer ID for the chat
   func requestTranslations(messages: [InlineKit.Message], chatId: Int64, peerId: InlineKit.Peer) async throws {
-    // Get user's preferred language
     let targetLanguage = UserLocale.getCurrentLanguage()
     log.debug("Requesting translations for \(messages.count) messages in \(targetLanguage)")
 
-    // Call translation API
     try await realtimeV2.send(.translateMessages(
       peerId: peerId,
       messageIds: messages.map(\.messageId),
@@ -46,19 +44,14 @@ actor TranslationManager {
     for fullMessage in messages {
       let message = fullMessage.message
 
-      // Skip if no text content
       guard let text = message.text, !text.isEmpty else { continue }
 
-      // Check if translation already exists using FullMessage's translations
       if let translation = fullMessage.translation(for: targetLanguage) {
         let messageRevision = message.rev
         let translationMsgRevision = translation.msgRev
-        // Check if it's stale
         if messageRevision > translationMsgRevision {
-          // Translation is older than message, so we should translate and update it
           log.trace("Translation is older than message edit, translating message \(message.messageId)")
         } else {
-          // Translation exists and is up-to-date
           log.trace("Translation already exists for message \(message.messageId), skipping")
           continue
         }

@@ -560,11 +560,8 @@ actor LiveKitGridRTCDriver: GridRTCDriver {
       context.configuration.makeAudioProcessingOptions()
     )
     #if os(macOS)
-    // A muted or not-yet-negotiated track has no active audio sender. WebRTC
-    // accepts and stores the policy on the source, then reapplies it when the
-    // sender becomes active. Treating that documented success as an immediate
-    // effective-state failure prevents the later unmute that activates both
-    // the sender and the native audio-device recording gate.
+    // A muted or not-yet-negotiated track has no active sender; WebRTC stores the
+    // policy and reapplies it on activation. Failing here would block the later unmute.
     if case .stored = result {
       log.info(
         "GRID_ENGINE phase=livekit_audio_processing_deferred reason=sender_not_active"

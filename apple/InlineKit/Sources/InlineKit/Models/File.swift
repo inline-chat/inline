@@ -53,13 +53,6 @@ public struct File: FetchableRecord, Identifiable, Codable, Hashable, Persistabl
   // Local path
   public var localPath: String?
 
-  // For a message
-//  public var messageLocalId: Int64?
-//  public static let message = belongsTo(
-//    Message.self,
-//    using: ForeignKey(["messageLocalId"], to: ["id"])
-//  )
-
   // For a profile photo
   public var profileForUserId: Int64?
   public static let profileForUser = belongsTo(

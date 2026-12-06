@@ -269,8 +269,7 @@ struct GridAudioRuntimeHealth: Equatable, Sendable {
     processing: InlineRTCAudioProcessingState? = nil
   ) {
     self.isEngineRunning = isEngineRunning
-    // Test and alternate drivers that only expose the legacy aggregate fact
-    // retain their previous semantics. LiveKit supplies the concrete ADM facts.
+    // Drivers without per-direction facts fall back to the engine state; LiveKit supplies them.
     self.isRecording = isRecording ?? isEngineRunning
     self.isRecordingExpected = isRecordingExpected
     self.isPlaying = isPlaying ?? isEngineRunning

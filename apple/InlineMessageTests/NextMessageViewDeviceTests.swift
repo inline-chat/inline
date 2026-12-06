@@ -473,7 +473,7 @@ struct NextMessageViewDeviceTests {
 
   @Test("Voice messages keep their first width; nothing resizes after the first frame")
   func voiceWidth() async throws {
-    // Voice rows draw with the next view now; this guards the current view's fix.
+    // Covers the legacy view; voice rows draw with the next view.
     let fixture = try await ListFixture(count: 12, implementation: .legacy) { index, message in
       guard index.isMultiple(of: 2) else { return }
       var voice = Client_MessageVoiceContent()

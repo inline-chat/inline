@@ -848,9 +848,8 @@ actor AuthStore {
       }
     }
 
-    // Refresh is deliberately read-only. Opportunistic keychain migration used to write old
-    // fallback credentials after this read, which could resurrect authority across a concurrent
-    // synchronous logout fence. Authority changes now happen only in the staged login/logout paths.
+    // Refresh is deliberately read-only: a write here could resurrect authority across a
+    // concurrent synchronous logout fence. Authority changes only in the staged login/logout paths.
     await update(snapshot)
   }
 

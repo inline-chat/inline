@@ -145,7 +145,7 @@ extension TimelineListView {
       viewportHeight: Double(state.viewport.height)
     )
     // From the fling as it moves now to the system's curve over a few frames, so the speed changes smoothly (a single
-    // switch showed as a dip in the app's captures). A path into an end keeps the calculator's bounce as it is.
+    // switch shows as a dip). A path into an end keeps the calculator's bounce as it is.
     if !path.touchesUpper, !path.touchesLower {
       path = Self.crossfade(from: flight.path, at: time, into: path, over: 0.08)
     }
@@ -264,8 +264,7 @@ extension TimelineListView {
     perform(update, timing: .none, changed: [])
     if let first = state.layout.placements.first {
       let scale = max(1, window?.backingScaleFactor ?? 2)
-      // At an end the end is the rest: on with the motion would carry the content past it (1 pt past the oldest end) or
-      // short of it (1 pt short of the newest, which then glided on: `fling.bounce-oldest`, `input.rubber-band-newest`).
+      // At an end the end is the rest: on with the motion would carry the content just past it or just short of it.
       let layout = state.layout
       let atEnd = (layout.distanceToOldest ?? .infinity) < 1.5 || (layout.distanceToNewest ?? .infinity) < 1.5
       let rule: FloatingPointRoundingRule = atEnd ? .toNearestOrAwayFromZero

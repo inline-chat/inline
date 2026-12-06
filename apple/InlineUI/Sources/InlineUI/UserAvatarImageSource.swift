@@ -64,7 +64,7 @@ public struct UserAvatarImageSource: Sendable {
       return
     }
 
-    // Legacy local files may contain a previous photo or a processed thumbnail.
+    // Local files may hold a previous photo or a processed thumbnail.
     // The server's photo reference is authoritative; Kingfisher retains its original for offline use.
     let localURL = localURL.flatMap { url in
       FileManager.default.fileExists(atPath: url.path) ? url : nil

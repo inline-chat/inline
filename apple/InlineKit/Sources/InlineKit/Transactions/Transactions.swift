@@ -299,10 +299,6 @@ public enum TransactionType: Codable, Sendable {
 
   var id: String {
     transaction.id
-    //    switch self {
-    //    case .sendMessage(let transaction):
-    //      return transaction.id
-    //    }
   }
 
   var transaction: any Transaction {
@@ -323,15 +319,6 @@ public enum TransactionType: Codable, Sendable {
         t
     }
   }
-
-  // Hmm
-  //  var transaction: any Transaction {
-  //    let mirror = Mirror(reflecting: self)
-  //    guard let associated = mirror.children.first?.value as? any Transaction else {
-  //      fatalError("Invalid state")
-  //    }
-  //    return associated
-  //  }
 
   // MARK: - Codable Implementation
 
