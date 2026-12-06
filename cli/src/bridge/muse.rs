@@ -156,6 +156,7 @@ pub(crate) struct MuseLaunch<'a> {
     pub(crate) external_shutdown: Option<tokio::sync::watch::Receiver<bool>>,
     pub(crate) standalone_runtime: bool,
     pub(crate) owner_control: Option<Arc<super::owner_control::OwnerControl>>,
+    pub(crate) profile: Option<super::dots::ProfileSync>,
 }
 
 /// Serves the Muse relay until shutdown.
@@ -174,6 +175,7 @@ pub(crate) async fn run_muse_relay(
         mut external_shutdown,
         standalone_runtime,
         owner_control,
+        profile,
     } = launch;
     let mut best_effort = bot.subscribe();
     let settings = load_settings();
@@ -194,7 +196,7 @@ pub(crate) async fn run_muse_relay(
         bot.clone(),
         bot_store.clone(),
         dm_chat_id,
-        None,
+        profile,
         owner_control,
     )?);
     let relay = Arc::new(Relay::new(

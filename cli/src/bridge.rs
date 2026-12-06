@@ -2214,6 +2214,15 @@ async fn run_provider_installation(
             external_shutdown,
             standalone_runtime,
             owner_control: owner_control.clone(),
+            // Muse's portrait (or the stock character) becomes the bot photo.
+            profile: Some(dots::ProfileSync {
+                config: config.clone(),
+                owner_auth: owner_credential(&secrets)?,
+                bot_user_id: installation.bot_user_id,
+                state_dir: installation.state_dir.clone(),
+                bundled_avatar_id: installation.managed_avatar_file_unique_id.clone(),
+                make_private_once: false,
+            }),
         })
         .await;
     }
@@ -2239,6 +2248,7 @@ async fn run_provider_installation(
                 bot_user_id: installation.bot_user_id,
                 state_dir: installation.state_dir.clone(),
                 bundled_avatar_id: installation.managed_avatar_file_unique_id.clone(),
+                make_private_once: true,
             }),
         })
         .await;
