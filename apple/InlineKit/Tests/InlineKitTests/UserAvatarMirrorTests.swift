@@ -61,6 +61,61 @@ struct UserAvatarMirrorTests {
     #expect(fetch.calls == 2)
     #expect(try await fixture.localPath() != nil)
   }
+
+  @Test("a peer photo is mirrored once into a file that names it")
+  func mirrorsPeerPhoto() async throws {
+    let fixture = try await MirrorFixture()
+    defer { fixture.cleanUp() }
+    try await fixture.setPhotoID(42)
+    let fetch = ControlledFetch()
+    fetch.complete(.success(Data([0xFF, 0xD8, 0xFF])))
+
+    let task = try #require(fixture.mirrorPeerPhoto(42, fetch))
+    #expect(fixture.mirrorPeerPhoto(42, fetch) == nil)
+    await task.value
+
+    let localPath = try #require(try await fixture.localPath())
+    #expect(localPath.hasPrefix(User.peerPhotoCacheFilePrefix(photoID: 42)))
+    #expect(fetch.calls == 1)
+    // A view that already has the file for this photo starts nothing, even on a new mirror.
+    let fresh = fixture.makeMirror()
+    let localURL = fixture.directory.appendingPathComponent(localPath)
+    #expect(fresh.mirrorPeerPhoto(userId: 1, photoID: 42, localURL: localURL) { try await fetch.fetch() } == nil)
+    #expect(fetch.calls == 1)
+  }
+
+  @Test("a new peer photo replaces the file kept from the previous one")
+  func replacesPreviousPeerPhoto() async throws {
+    let fixture = try await MirrorFixture()
+    defer { fixture.cleanUp() }
+    try await fixture.setPhotoID(42)
+    let fetch = ControlledFetch()
+    fetch.complete(.success(Data([0xFF, 0xD8, 0xFF])))
+    await fixture.mirrorPeerPhoto(42, fetch)?.value
+    let first = try #require(try await fixture.localPath())
+
+    try await fixture.setPhotoID(43)
+    let localURL = fixture.directory.appendingPathComponent(first)
+    await fixture.mirrorPeerPhoto(43, fetch, localURL: localURL)?.value
+
+    let second = try #require(try await fixture.localPath())
+    #expect(second.hasPrefix(User.peerPhotoCacheFilePrefix(photoID: 43)))
+    #expect(try fixture.mirroredFiles() == [second])
+  }
+
+  @Test("a download for a photo the user no longer has is dropped")
+  func dropsSupersededPeerPhoto() async throws {
+    let fixture = try await MirrorFixture()
+    defer { fixture.cleanUp() }
+    try await fixture.setPhotoID(43)
+    let fetch = ControlledFetch()
+    fetch.complete(.success(Data([0xFF, 0xD8, 0xFF])))
+
+    await fixture.mirrorPeerPhoto(42, fetch)?.value
+
+    #expect(try await fixture.localPath() == nil)
+    #expect(try fixture.mirroredFiles().isEmpty)
+  }
 }
 
 @MainActor
@@ -91,6 +146,7 @@ private final class MirrorFixture {
   let database = AppDatabase.empty()
   let directory: URL
   let mirror: UserAvatarMirror
+  let auth: AuthHandle
   let photoURL = URL(string: "https://example.com/current.jpg")!
 
   init(storedPhotoURL: String = "https://example.com/current.jpg") async throws {
@@ -108,7 +164,8 @@ private final class MirrorFixture {
     directory = FileManager.default.temporaryDirectory
       .appendingPathComponent("avatar-mirror-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    mirror = UserAvatarMirror(auth: AuthHandle(cache: cache, store: store), database: database, directory: directory)
+    auth = AuthHandle(cache: cache, store: store)
+    mirror = UserAvatarMirror(auth: auth, database: database, directory: directory)
 
     try await database.dbWriter.write { db in
       var user = User(id: 1, email: nil, firstName: "User")
@@ -121,6 +178,23 @@ private final class MirrorFixture {
   func mirror(_ fetch: ControlledFetch) -> Task<Void, Never>? {
     mirror.mirror(userId: 1, sourceURL: photoURL, expectedAvatarIdentity: "unique:current-photo") {
       try await fetch.fetch()
+    }
+  }
+
+  func makeMirror() -> UserAvatarMirror {
+    UserAvatarMirror(auth: auth, database: database, directory: directory)
+  }
+
+  @discardableResult
+  func mirrorPeerPhoto(_ photoID: Int64, _ fetch: ControlledFetch, localURL: URL? = nil) -> Task<Void, Never>? {
+    mirror.mirrorPeerPhoto(userId: 1, photoID: photoID, localURL: localURL) {
+      try await fetch.fetch()
+    }
+  }
+
+  func setPhotoID(_ photoID: Int64) async throws {
+    try await database.dbWriter.write { db in
+      try User.filter(id: 1).updateAll(db, [Column("profilePhotoId").set(to: photoID)])
     }
   }
 

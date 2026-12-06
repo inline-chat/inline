@@ -203,7 +203,10 @@ public final class UserAvatarLayerView: UIView {
       // Kingfisher calls back on the main queue.
       MainActor.assumeIsolated {
         self?.imageView.backgroundColor = nil
-        // Peer photo sizes live in the image cache by photo ID; only legacy URLs are mirrored.
+        if case let .peerPhoto(_, photoID, _) = source.origin {
+          UserAvatarMirror.shared.mirrorPeerPhoto(userId: userId, photoID: photoID, localURL: localURL)
+          return
+        }
         guard let sourceURL = source.url, !sourceURL.isFileURL,
               localURL?.lastPathComponent.hasPrefix(User.remoteProfilePhotoCacheFilePrefix) != true
         else { return }

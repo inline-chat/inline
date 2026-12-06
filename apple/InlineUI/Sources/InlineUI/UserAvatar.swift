@@ -348,7 +348,10 @@ public struct UserAvatar: View, Equatable {
 
   private func cacheRemoteAvatarIfNeeded(source: UserAvatarImageSource) {
     guard cacheRemoteAvatar else { return }
-    // Peer photo sizes live in the image cache by photo ID; only legacy URLs are mirrored.
+    if case let .peerPhoto(_, photoID, _) = source.origin {
+      UserAvatarMirror.shared.mirrorPeerPhoto(userId: userId, photoID: photoID, localURL: localUrl)
+      return
+    }
     guard let sourceUrl = source.url, sourceUrl.isFileURL == false else { return }
     guard localUrl?.lastPathComponent.hasPrefix(User.remoteProfilePhotoCacheFilePrefix) != true else { return }
 

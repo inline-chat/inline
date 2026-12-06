@@ -540,6 +540,12 @@ public extension User {
   /// Files written from an unprocessed, identity-checked remote photo request.
   static let remoteProfilePhotoCacheFilePrefix = "RemoteUserAvatar-v1-"
 
+  /// Files written from a peer photo download name their photo, so a file left from an earlier
+  /// photo is replaced the next time the user's avatar shows.
+  static func peerPhotoCacheFilePrefix(photoID: Int64) -> String {
+    "\(remoteProfilePhotoCacheFilePrefix)p\(photoID)-"
+  }
+
   private static func getProfileCacheDirectory() -> URL {
     FileHelpers.getLocalCacheDirectory(for: .photos)
   }
@@ -565,6 +571,7 @@ public extension User {
     data: Data,
     expectedSourceURL: URL? = nil,
     expectedAvatarIdentity: String? = nil,
+    expectedPhotoID: Int64? = nil,
     accountToken: AuthAccountMutationToken? = nil,
     auth: AuthHandle = Auth.shared.handle,
     database: AppDatabase = .shared,
@@ -574,7 +581,11 @@ public extension User {
 
     let directory = directory ?? User.getProfileCacheDirectory()
     let format = imageFormat(for: data)
-    let prefix = expectedSourceURL == nil ? "User" : Self.remoteProfilePhotoCacheFilePrefix
+    let prefix = if let expectedPhotoID {
+      Self.peerPhotoCacheFilePrefix(photoID: expectedPhotoID)
+    } else {
+      expectedSourceURL == nil ? "User" : Self.remoteProfilePhotoCacheFilePrefix
+    }
     let localPath = "\(prefix)\(UUID().uuidString).\(format.fileExtension)"
     let localUrl = directory.appendingPathComponent(localPath)
 
@@ -590,7 +601,8 @@ public extension User {
           userId: userId,
           localPath: localPath,
           expectedSourceURL: expectedSourceURL,
-          expectedAvatarIdentity: expectedAvatarIdentity
+          expectedAvatarIdentity: expectedAvatarIdentity,
+          expectedPhotoID: expectedPhotoID
         )
 
         guard let oldLocalPath, oldLocalPath != localPath else { return nil }
@@ -612,10 +624,14 @@ public extension User {
     userId: Int64,
     localPath: String,
     expectedSourceURL: URL?,
-    expectedAvatarIdentity: String?
+    expectedAvatarIdentity: String?,
+    expectedPhotoID: Int64? = nil
   ) throws -> String? {
     guard let user = try User.fetchOne(db, id: userId) else {
       throw UserAvatarCacheError.userNotFound(userId)
+    }
+    if let expectedPhotoID, user.profilePhotoId != expectedPhotoID {
+      throw UserAvatarCacheError.stalePhoto
     }
     if let expectedSourceURL {
       // Views resolve a missing User photo identity through the photo File, as `UserInfo` does.
