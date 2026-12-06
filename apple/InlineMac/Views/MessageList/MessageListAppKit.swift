@@ -384,7 +384,7 @@ class MessageListAppKit: NSViewController {
         case let .remove(rows): tableView.removeRows(at: rows, withAnimation: animation)
         case let .reloadRows(rows):
           tableView.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(integer: 0))
-        case .reloadAll, .none:
+        case .reloadAll, .restructure, .none:
           tableView.reloadData()
           tableView.layoutSubtreeIfNeeded()
           if let anchor = anchors.first(where: { viewport.index(of: $0) != nil }) {
@@ -3738,7 +3738,7 @@ class MessageListAppKit: NSViewController {
               scrollToBottom(animated: true)
             }
             endTableUpdate()
-          case .reloadAll, .remove(_), .reloadRows:
+          case .reloadAll, .restructure, .remove(_), .reloadRows:
             reloadAll(animated: true, preserving: updateAnchor)
         }
         updateScrollToBottomCount()
@@ -3762,7 +3762,7 @@ class MessageListAppKit: NSViewController {
               scrollToBottom(animated: true)
             }
             endTableUpdate()
-          case .reloadAll, .insert(_), .reloadRows:
+          case .reloadAll, .restructure, .insert(_), .reloadRows:
             reloadAll(animated: true, preserving: updateAnchor)
         }
 
@@ -3777,7 +3777,7 @@ class MessageListAppKit: NSViewController {
           case .none:
             endTableUpdate()
 
-          case .reloadAll, .insert(_), .remove:
+          case .reloadAll, .restructure, .insert(_), .remove:
             reloadAll(animated: animated == true, preserving: updateAnchor)
         }
 
@@ -3794,7 +3794,7 @@ class MessageListAppKit: NSViewController {
             applyStructuralInsert(animated: false, inserted: inserted)
           case let .remove(removed):
             applyStructuralRemove(animated: false, removed: removed)
-          case .reloadAll:
+          case .reloadAll, .restructure:
             log.trace("reloading data")
             reloadAll(animated: false, preserving: updateAnchor)
         }

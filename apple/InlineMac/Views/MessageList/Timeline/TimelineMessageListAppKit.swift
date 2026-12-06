@@ -2113,6 +2113,17 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
         timing = .standard
         if case .added = update { arrives = true }
         if followsNewest(kind, update) { scroll = .latest }
+      case let .restructure(indexes):
+        // Rows moved (a send's server date, a message that arrived after newer ones): the list takes the new order and
+        // moves them itself; rows whose content or neighbours changed are redrawn. The window and its heights stay.
+        for index in indexes {
+          guard let row = chatRows.row(at: index) else { continue }
+          changed.insert(row)
+          if let id = chatRows.messageStableId(forRow: index) { revisions[id, default: 0] += 1 }
+        }
+        timing = .standard
+        if case .added = update { arrives = true }
+        if followsNewest(kind, update) { scroll = .latest }
       case .reloadAll:
         heights.removeAll(keepingCapacity: true)
         newWindow()
@@ -2156,9 +2167,10 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
   /// pins a list resting there again only at the certified live end (a loaded end's newest row must not be pulled to
   /// the end of a page landing below it), so between the open and the server's latest page, or offline, an arrival
   /// landed under the composer. The window's newest row there is still the newest message we have, and an arrival
-  /// is new, not a page: the view model appends a realtime arrival only to a window that ends at the newest local
-  /// message (`applyChanges`). So: an arrival that becomes the newest row is followed from the 44 pt follow zone (as
-  /// the table list and the iOS timeline follow); a row changing or leaving keeps a list resting exactly on the
+  /// is new, not a page: the view model takes a realtime arrival into a window only when it ends at the newest local
+  /// message, or when the arrival falls inside it (`applyChanges`). So: an arrival that becomes the newest row is
+  /// followed from the 44 pt follow zone (as the table list and the iOS timeline follow); a row changing, moving or
+  /// leaving keeps a list resting exactly on the
   /// newest row. History pages and reloads (`.reload`) never move it; at the certified live end, exactly on the newest
   /// row, the engine's own pin does it.
   private func followsNewest(
@@ -2177,6 +2189,18 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
         else { return false }
         if layout.isAtBottom { return !certified }
         return layout.distanceToNewest.map { $0 <= 44 } ?? false
+      case .restructure:
+        // An arrival that became the newest row is followed as one inserted there; a row moving keeps a list resting
+        // on the newest row, as a change does.
+        if case let .added(added, _) = update {
+          guard let newest = chatRows.rows.last(where: { if case .message = $0 { true } else { false } }),
+                case let .message(newestID) = newest,
+                added.contains(where: { $0.id == newestID })
+          else { return false }
+          if layout.isAtBottom { return !certified }
+          return layout.distanceToNewest.map { $0 <= 44 } ?? false
+        }
+        return !certified && layout.isAtBottom
       case .reloadRows, .remove:
         return !certified && layout.isAtBottom
       case .none, .reloadAll:
