@@ -4100,6 +4100,122 @@ fn which(name: &str, override_variable: &str) -> std::path::PathBuf {
     panic!("{name} is not installed");
 }
 
+/// The owner opens a subthread from the bot DM, as the app's "New
+/// subthread" does (no anchor message), and writes in it. The server then
+/// posts its "Started a subthread" card in the DM as the owner. Only the
+/// subthread's message is input: the card must not start a second turn in
+/// the DM.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the server side of the bridge v2 end-to-end test"]
+async fn codex_subthread_card_starts_no_turn() {
+    let _ = env_logger::builder()
+        .is_test(true)
+        .parse_filters("inline::bridge::v2=debug,inline_client=info")
+        .try_init();
+    let bot_user_id: i64 = env("INLINE_V2_E2E_BOT_USER_ID").parse().unwrap();
+    let owner_user_id: i64 = env("INLINE_V2_E2E_OWNER_USER_ID").parse().unwrap();
+    let dm_chat_id: i64 = env("INLINE_V2_E2E_DM_CHAT_ID").parse().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("project");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(dir.path().join("other-project")).unwrap();
+    let (model, base_url) = FakeModel::start(vec![
+        json!({"type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "E2E_SUBTHREAD_ANSWER"}]}),
+        json!({"type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "E2E_CARD_TURN"}]}),
+    ])
+    .await;
+    let codex_home = dir.path().join("codex-home");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    std::fs::write(
+        codex_home.join("config.toml"),
+        format!(
+            "model_provider = \"inline_e2e\"\nmodel = \"gpt-5\"\napproval_policy = \"on-request\"\n\
+             sandbox_mode = \"read-only\"\n\n[model_providers.inline_e2e]\nname = \"Inline E2E\"\n\
+             base_url = \"{base_url}\"\nwire_api = \"responses\"\nrequires_openai_auth = false\n\
+             supports_websockets = false\n"
+        ),
+    )
+    .unwrap();
+    // SAFETY: set before Codex starts.
+    unsafe { isolate_codex(&codex_home) };
+    let owner = client(dir.path(), "owner", &env("INLINE_V2_E2E_OWNER_TOKEN")).await;
+    let bridge = CodexBridge {
+        dir: dir.path().to_path_buf(),
+        folder: folder.clone(),
+        owner: owner.clone(),
+        owner_user_id,
+        bot_user_id,
+        dm_chat_id,
+    };
+    let (stop, running, _bot) = bridge.start().await;
+
+    let subthread = owner
+        .create_reply_thread(inline_client::CreateReplyThreadRequest {
+            parent_chat_id: InlineId::new(dm_chat_id),
+            parent_message_id: None,
+            title: None,
+            description: None,
+            emoji: None,
+            participants: Vec::new(),
+            agent_context: None,
+        })
+        .await
+        .unwrap()
+        .chat_id
+        .get();
+    send(&owner, subthread, "look into the flaky test").await;
+    wait_for(
+        &model,
+        &owner,
+        subthread,
+        bot_user_id,
+        "the answer in the subthread",
+        |texts| {
+            texts
+                .iter()
+                .any(|(_, text)| text.contains("E2E_SUBTHREAD_ANSWER"))
+        },
+    )
+    .await;
+    // The server's card reaches the DM.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let card = chat_messages(&owner, dm_chat_id)
+            .await
+            .into_iter()
+            .any(|(_, sender, _, text)| {
+                sender == owner_user_id && text.starts_with("Started a subthread: ")
+            });
+        if card {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the server never posted the subthread card in the DM"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    settle(&model).await;
+    assert_eq!(
+        model.request_count(),
+        1,
+        "only the subthread's message reached the model: {}",
+        model.seen()
+    );
+    let in_dm = bot_texts(&owner, dm_chat_id, bot_user_id).await;
+    assert!(
+        !in_dm
+            .iter()
+            .any(|(_, text)| text.contains("E2E_CARD_TURN") || text.starts_with("Worked for")),
+        "the DM got no turn: {in_dm:#?}"
+    );
+
+    let _ = stop.send(());
+    running.await.unwrap().unwrap();
+}
+
 /// Codex and the fake model alone, without Inline: isolates model wiring.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "runs the installed Codex against a local fake model"]

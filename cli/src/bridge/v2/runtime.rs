@@ -3065,6 +3065,9 @@ impl Runtime {
             // from that person, including in a followed or owned thread.
             || message.metadata.is_service
             || message.metadata.agent_session.is_some()
+            // The subthread's first message is the input; its card in the
+            // parent chat would start the same work a second time there.
+            || super::super::routing::is_subthread_parent_card(message)
         {
             return Ok(None);
         }

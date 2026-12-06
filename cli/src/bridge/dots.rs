@@ -767,7 +767,11 @@ pub(crate) fn guest_candidate(
     let ClientEvent::MessageStored { message } = event else {
         return None;
     };
-    if message.chat_id == dm_chat_id || message.is_outgoing || message.metadata.is_service {
+    if message.chat_id == dm_chat_id
+        || message.is_outgoing
+        || message.metadata.is_service
+        || super::routing::is_subthread_parent_card(message)
+    {
         return None;
     }
     let MessageContent::Text { text } = &message.content else {
@@ -783,12 +787,84 @@ pub(crate) fn guest_candidate(
     })
 }
 
+/// Whether `dialog` is a subthread of the owner's DM with the bot, at any
+/// depth.
+async fn is_dm_subthread(
+    bot: &InlineClient,
+    store: &SqliteStore,
+    chat_id: InlineId,
+    dialog: Option<&inline_client::DialogRecord>,
+    dm_chat_id: InlineId,
+) -> bool {
+    if chat_id == dm_chat_id || dialog.is_some_and(|dialog| dialog.peer_user_id.is_some()) {
+        return false;
+    }
+    let mut parent = match dialog.and_then(|dialog| dialog.parent_chat_id) {
+        Some(parent) => Some(parent),
+        None => server_chat_parent(bot, chat_id).await,
+    };
+    for _ in 0..8 {
+        match parent {
+            Some(chat_id) if chat_id == dm_chat_id => return true,
+            Some(chat_id) => {
+                let local = store.dialog(chat_id).await.ok().flatten();
+                if local
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.peer_user_id.is_some())
+                {
+                    return false;
+                }
+                parent = match local.and_then(|dialog| dialog.parent_chat_id) {
+                    Some(parent) => Some(parent),
+                    None => server_chat_parent(bot, chat_id).await,
+                };
+            }
+            None => return false,
+        }
+    }
+    false
+}
+
+/// A chat's parent as the server has it, remembered for the life of the
+/// process (a chat never changes parent). The local copy is not enough: a
+/// subthread opened without a parent message sends the bot no chat update, so
+/// its first message leaves a local row with no parent, and the title update
+/// that follows carries none either. A failed lookup is not remembered.
+async fn server_chat_parent(bot: &InlineClient, chat_id: InlineId) -> Option<InlineId> {
+    static PARENTS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<i64, Option<i64>>>,
+    > = std::sync::OnceLock::new();
+    let parents = PARENTS.get_or_init(Default::default);
+    if let Some(known) = parents
+        .lock()
+        .ok()
+        .and_then(|parents| parents.get(&chat_id.get()).copied())
+    {
+        return known.map(InlineId::new);
+    }
+    match super::v2::api::get_chat(bot, chat_id.get()).await {
+        Ok(result) => {
+            let parent = result.chat.and_then(|chat| chat.parent_chat_id);
+            if let Ok(mut parents) = parents.lock() {
+                parents.insert(chat_id.get(), parent);
+            }
+            parent.map(InlineId::new)
+        }
+        Err(error) => {
+            log::warn!(target: "inline::bridge::dots", "chat {} parent lookup failed: {error}", chat_id.get());
+            None
+        }
+    }
+}
+
 /// Turns a candidate into a relay event when the sender may use the Dot.
 /// People need it shared with them; any chat but their own DM with the bot
-/// also needs a mention. The owner can mention it anywhere.
+/// also needs a mention. The owner can mention it anywhere, and needs none in
+/// a subthread of their DM, which gets its own thread with the Dot.
 async fn admit_guest(
     bot: &InlineClient,
     store: &SqliteStore,
+    dm_chat_id: InlineId,
     candidate: GuestCandidate,
 ) -> Option<InlineEvent> {
     let dialog = store
@@ -796,6 +872,25 @@ async fn admit_guest(
         .await
         .ok()
         .flatten();
+    if candidate.from_owner
+        && is_dm_subthread(
+            bot,
+            store,
+            InlineId::new(candidate.chat_id),
+            dialog.as_ref(),
+            dm_chat_id,
+        )
+        .await
+    {
+        return Some(InlineEvent::Guest {
+            chat_id: candidate.chat_id,
+            message_id: candidate.message_id,
+            sender_name: None,
+            chat_title: dialog.and_then(|dialog| dialog.title),
+            threaded: true,
+            text: candidate.text,
+        });
+    }
     let direct = dialog
         .as_ref()
         .and_then(|dialog| dialog.peer_user_id)
@@ -812,6 +907,7 @@ async fn admit_guest(
             message_id: candidate.message_id,
             sender_name: None,
             chat_title,
+            threaded: false,
             text: candidate.text,
         });
     }
@@ -853,6 +949,7 @@ async fn admit_guest(
         message_id: candidate.message_id,
         sender_name: Some(user_display_name(bot, store, candidate.sender_id).await),
         chat_title,
+        threaded: false,
         text: candidate.text,
     })
 }
@@ -862,7 +959,12 @@ async fn admit_guest(
 pub(crate) fn relay_event(event: &ClientEvent, dm_chat_id: InlineId) -> Option<InlineEvent> {
     match event {
         ClientEvent::MessageStored { message } => {
-            if message.chat_id != dm_chat_id || message.is_outgoing || message.metadata.is_service {
+            if message.chat_id != dm_chat_id
+                || message.is_outgoing
+                || message.metadata.is_service
+                // The subthread's own message goes to the Dot, in a thread.
+                || super::routing::is_subthread_parent_card(message)
+            {
                 return None;
             }
             let edited = message.metadata.edit_timestamp.is_some();
@@ -1111,7 +1213,7 @@ pub(crate) async fn run_dots_relay(
                 };
                 connection_lease.observe(delivery.event(), &bot);
                 let event = match guest_candidate(delivery.event(), dm_chat_id, owner_user_id) {
-                    Some(candidate) => admit_guest(&bot, &bot_store, candidate).await,
+                    Some(candidate) => admit_guest(&bot, &bot_store, dm_chat_id, candidate).await,
                     None => relay_event(delivery.event(), dm_chat_id),
                 };
                 if let Some(event) = event
@@ -1192,6 +1294,38 @@ mod tests {
             relay_event(&stored(42, false, text, true), dm),
             Some(InlineEvent::Message { message_id: 9, .. })
         ));
+    }
+
+    #[test]
+    fn a_subthread_card_never_reaches_the_dot() {
+        let dm = InlineId::new(42);
+        let ClientEvent::MessageStored { mut message } = stored(
+            42,
+            false,
+            MessageContent::Text {
+                text: "Started a subthread: hi".into(),
+            },
+            false,
+        ) else {
+            unreachable!();
+        };
+        message.metadata.entities = vec![inline_client::MessageEntityRecord {
+            kind: "TYPE_THREAD".into(),
+            offset: 21,
+            length: 2,
+            user_id: None,
+            agent_id: None,
+            group_id: None,
+            chat_id: Some(InlineId::new(57)),
+            value: None,
+        }];
+        let in_dm = ClientEvent::MessageStored {
+            message: message.clone(),
+        };
+        assert_eq!(relay_event(&in_dm, dm), None);
+        message.chat_id = InlineId::new(43);
+        let elsewhere = ClientEvent::MessageStored { message };
+        assert!(guest_candidate(&elsewhere, dm, 100).is_none());
     }
 
     #[test]

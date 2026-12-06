@@ -75,6 +75,14 @@ pub(super) async fn resolve_message_route(
         });
     }
 
+    if is_subthread_parent_card(message) {
+        return Ok(MessageRoute {
+            addressing: Addressing::None,
+            bot_authored: false,
+            command_target_bot_user_id: None,
+        });
+    }
+
     let sender_is_bot = message_sender_is_bot(bot_store, message).await?;
     let owner_dm_conversation =
         is_owner_dm_conversation(bot_store, message.chat_id.get(), owner_dm_chat_id).await?;
@@ -156,6 +164,28 @@ async fn is_owner_dm_conversation(
     Ok(false)
 }
 
+/// The server's "Started a subthread: <title>" card. Once a new subthread
+/// gets its first message, the server posts this in the parent chat as the
+/// subthread's creator. It only announces the subthread: the message itself
+/// arrives in the subthread, which is where it is answered.
+pub(super) fn is_subthread_parent_card(message: &MessageRecord) -> bool {
+    const PREFIX: &str = "Started a subthread: ";
+    let MessageContent::Text { text } = &message.content else {
+        return false;
+    };
+    let Some(title) = text.strip_prefix(PREFIX) else {
+        return false;
+    };
+    let offset = PREFIX.encode_utf16().count() as i64;
+    let length = title.encode_utf16().count() as i64;
+    message.metadata.entities.iter().any(|entity| {
+        entity.kind == "TYPE_THREAD"
+            && entity.chat_id.is_some()
+            && entity.offset == offset
+            && entity.length == length
+    })
+}
+
 pub(super) fn starts_with_other_user_mention(message: &MessageRecord, bot_user_id: i64) -> bool {
     let Some(entity) = message
         .metadata
@@ -202,6 +232,46 @@ mod tests {
             metadata: MessageMetadata::default(),
             transaction: None,
         }
+    }
+
+    fn card(text: &str, offset: i64, length: i64) -> MessageRecord {
+        let mut card = message(11, 7);
+        card.content = MessageContent::Text {
+            text: text.to_owned(),
+        };
+        card.metadata.entities = vec![MessageEntityRecord {
+            kind: "TYPE_THREAD".into(),
+            offset,
+            length,
+            user_id: None,
+            agent_id: None,
+            group_id: None,
+            chat_id: Some(InlineId::new(57)),
+            value: None,
+        }];
+        card
+    }
+
+    #[tokio::test]
+    async fn a_subthread_card_in_the_owner_dm_is_not_addressed() {
+        let store = SqliteStore::open_in_memory().expect("store");
+        let started = card("Started a subthread: Launch 🚀", 21, 9);
+        assert!(is_subthread_parent_card(&started));
+        let route = resolve_message_route(&started, 11, 99, &store, None)
+            .await
+            .expect("route");
+        assert_eq!(route.addressing, Addressing::None);
+
+        // Text that only looks like a card, or a thread link the owner wrote.
+        let mut typed = started.clone();
+        typed.metadata.entities.clear();
+        assert!(!is_subthread_parent_card(&typed));
+        assert!(!is_subthread_parent_card(&card(
+            "Started a subthread: Launch, see this",
+            21,
+            6
+        )));
+        assert!(!is_subthread_parent_card(&card("See Launch", 4, 6)));
     }
 
     #[tokio::test]
