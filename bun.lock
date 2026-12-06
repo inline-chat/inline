@@ -208,9 +208,9 @@
     },
     "packages/sdk": {
       "name": "@inline-chat/realtime-sdk",
-      "version": "0.0.28",
+      "version": "0.0.29",
       "dependencies": {
-        "@inline-chat/protocol": "0.0.18",
+        "@inline-chat/protocol": "0.0.19",
         "ws": "^8.18.3",
       },
       "devDependencies": {
@@ -262,7 +262,7 @@
         "inline-hermes": "dist/install.js",
       },
       "dependencies": {
-        "@inline-chat/realtime-sdk": "0.0.28",
+        "@inline-chat/realtime-sdk": "0.0.29",
         "yaml": "2.9.0",
       },
       "devDependencies": {
@@ -276,7 +276,7 @@
       "name": "@inline-openclaw/inline",
       "version": "1.0.0-alpha.5",
       "dependencies": {
-        "@inline-chat/realtime-sdk": "0.0.28",
+        "@inline-chat/realtime-sdk": "0.0.29",
         "zod": "4.6.7",
       },
       "devDependencies": {
