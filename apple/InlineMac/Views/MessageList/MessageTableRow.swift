@@ -209,10 +209,6 @@ class MessageTableCell: NSView {
        // And same translation
        wasTranslated == message.isTranslated
     {
-      // layoutSubtreeIfNeeded()
-      // added this to solve the clipping issue in scroll view on last message when it was multiline and initial height
-      // was calculated with a wider width during the table view setup
-      // Update: commented when I was debugging slow message sending
       PerformanceTrace.event("CellUnchanged", category: .messages)
       #if DEBUG
       MessageListPerfCounters.noteCell(.unchanged)
@@ -275,10 +271,6 @@ class MessageTableCell: NSView {
          ? currentContent.props.equalExceptSizeAndAnyGroupPosition(props)
          : currentContent.props.equalExceptSize(props),
        Self.reusesShape(from: currentContent.props.layout, to: props.layout)
-    // For now, recreate if moving from single line to multi line
-    // , currentContent.props.layout.isSingleLine == props.layout.isSingleLine
-    // different text
-    // currentContent.message.message.text != message.message.text
     {
       let span = PerformanceTrace.begin("CellReconfigure", category: .messages)
       defer { span.end() }
@@ -294,14 +286,6 @@ class MessageTableCell: NSView {
 
       return
     }
-
-    // Too expensive.
-//    log.trace("""
-//    recreating message view for \(message.message.id)
-//
-//    previous: \(currentContent?.message.debugDescription ?? "nil")
-//    new: \(message.debugDescription)
-//    """)
 
     let span = PerformanceTrace.begin("CellBuild", category: .messages)
     defer { span.end() }

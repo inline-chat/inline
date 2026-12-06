@@ -5,7 +5,7 @@ import TimelineCore
 // AppKit's drawing gate in the app's own window structure. Inline's main window is a SwiftUI NavigationSplitView: the
 // chat pane sits in `_NSSplitViewItemViewWrapper` inside `NSSplitView`, and both clip (`clipsToBounds`). Does that
 // clipping keep rows the list places beyond the pane's edges (its margins, and up to a screen ahead of a fling) from
-// drawing until they come inside (design doc pitfall 11)? Measured 2026-11-26: no. Rows beyond the pane's edge draw
+// drawing until they come inside (design doc pitfall 11)? No. Rows beyond the pane's edge draw
 // when placed under the split view's own clipping, as with it off; the gate `Cases9` found needs a clipping view
 // close to the rows (the content view or the rows themselves). Kept as a guard: if it fails, the split view started
 // gating and the list's ahead rows can show blank.

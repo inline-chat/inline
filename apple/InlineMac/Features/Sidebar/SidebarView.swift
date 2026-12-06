@@ -431,9 +431,8 @@ struct SidebarView: View {
       || configuration.sectionHeaders.pinned == false
       || collapsedAppKitSections.contains(.pinned) == false
     let presentsOpenSeparator = settings.sidebarAsInbox && isArchiveVisible == false
-    // Open is intentionally non-collapsible in the current presentation. Keep
-    // the stored disclosure state intact so the old behavior can be restored
-    // without a migration or a second source of truth.
+    // Open is intentionally non-collapsible. Its stored disclosure state is kept
+    // so collapsing can return without a migration or a second source of truth.
     let contentExpanded = presentsOpenSeparator
       || configuration.sectionHeaders.content == false
       || collapsedAppKitSections.contains(.content) == false
@@ -2601,9 +2600,8 @@ struct SidebarView: View {
       return
     }
 
-    // The dialog model remains authoritative, but waiting for its realtime
-    // observation kept a successfully clicked row fully interactive for
-    // several seconds. Project the pending mutation immediately so the first
+    // The dialog model remains authoritative, but its realtime observation can
+    // lag by seconds. Project the pending mutation immediately so the first
     // click owns one close animation and cannot enqueue duplicate requests.
     pendingClosedSidebarItemIDs.formUnion(itemIDsToClose)
     for itemToClose in itemsToClose {

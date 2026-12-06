@@ -138,8 +138,8 @@ extension RichBlockLayoutPlan {
     result.nodes = kept
     // The room below the content, as the planner leaves it when the last block shown is the last block: the whole
     // plan's room when it is (it may be cut short), otherwise the edge room a filled block (code, quote) closing the
-    // message gets, or none. Taking the whole plan's room for an earlier block shrank the row by that room when a
-    // later block (a table after code) arrived still hidden.
+    // message gets, or none. Taking the whole plan's room for an earlier block would shrink the row by that room when
+    // a later block (a table after code) arrives still hidden.
     let rootPath = { (node: Node) in Array(node.path.components.prefix(1)) }
     let trailing: CGFloat
     if let last = kept.last, let wholeLast = nodes.last, rootPath(last) == rootPath(wholeLast) {

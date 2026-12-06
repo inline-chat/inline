@@ -70,17 +70,6 @@ struct ChatIcon: View {
         shape: .circle
       )
 
-      // raw icon
-//        HStack {
-//          Image(systemName: "bubble.fill")
-//            .resizable()
-//            .scaledToFit()
-//            .frame(width: size - 6.0, height: size - 6.0)
-//            .fixedSize()
-//        }
-//        .frame(width: size, height: size)
-//        .fixedSize()
-
     case let .user(userInfo):
       UserAvatar(userInfo: userInfo, size: size, backgroundOpacity: backgroundOpacity)
     }

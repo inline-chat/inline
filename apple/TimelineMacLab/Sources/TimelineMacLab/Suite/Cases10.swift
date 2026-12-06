@@ -5,9 +5,7 @@ import TimelineCore
 
 // The lift's own cost. Until a fling's animation reaches the render server the main thread drives the motion, so
 // whatever the lift does (and the re-bake at the system's first momentum event, ~5 ms later in real gestures) delays
-// the first frame of the fling. In the app the same refresh also carries the last finger frame's rows, and captures
-// showed one refresh lost there. The floating date's bake once scanned every placed row three times per path sample
-// (1.5 ms of a 3.6 ms start).
+// the first frame of the fling. In the app the same refresh also carries the last finger frame's rows.
 
 extension SuiteCases {
   static var lift: [BehaviourCase] {

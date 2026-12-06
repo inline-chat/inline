@@ -161,11 +161,6 @@ extension Nav {
     reflectHistoryChange()
   }
 
-//  public func openEntry(_ entry: NavEntry) {
-//    history.append(entry)
-//    reflectHistoryChange()
-//  }
-
   func open(_ route: NavEntry.Route) {
     // optimistic
     upcomingRoute = route

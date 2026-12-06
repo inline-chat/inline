@@ -3746,7 +3746,7 @@ final class SidebarCollectionBodyController: NSViewController {
       finalRows,
       // The panel owns the moved row until settlement, so diffable can safely
       // animate every other structural change underneath it. In particular,
-      // populating an empty Pinned lane now fades/collapses the teaching guide
+      // populating an empty Pinned lane fades/collapses the teaching guide
       // instead of replacing it with the real row in one unanimated frame.
       animatingDifferences: true,
       reason: "optimistic-drop"
@@ -4163,9 +4163,8 @@ final class SidebarCollectionBodyController: NSViewController {
       }
     }
     if animated {
-      // Return the one hole to the source before the lifted preview settles.
-      // Keeping the previous destination open until the preview arrives was a
-      // two-step cancellation: destination closed, then source reappeared.
+      // Return the one hole to the source before the lifted preview settles,
+      // so cancelling is one step, not destination closing then source reopening.
       if let originalProposal = session.originalProposal,
          session.proposal?.slot != originalProposal.slot {
         let hierarchyChanged = session.proposal?.slot.parentID
