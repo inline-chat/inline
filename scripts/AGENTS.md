@@ -1,12 +1,8 @@
 # Instructions for scripts
 
-## Scope
-
-- `scripts/` contains build, protocol generation, release, and repository helpers. Prefer existing scripts to one-off shell commands.
-- Use `bun run typecheck`, `bun run lint`, or `bun run test` from `scripts/` when relevant; check `package.json` for each entry point.
-
-## Release work
-
-- Never print secrets, tokens, OTPs, or environment-file values. Release scripts use authenticated tools and may publish artifacts; run them only with authorization for the exact release.
-- CLI release: `cd scripts && bun run release:cli`. macOS direct release: `cd scripts && bun run macos:release-app -- --channel <stable|beta|tip>`.
-
+- `scripts/` holds build, proto generation, release and repo helpers; prefer them over one-off shell commands. Entry points are in `package.json` here and at the root.
+- Checks from `scripts/`: `bun run typecheck`, `bun run lint`, `bun run test`.
+- Never print secrets, tokens, OTPs or env-file values. Release scripts use authenticated tools and publish; run them only with authorization for that exact release.
+- CLI release: from the root, `bun run release:cli --version <v> [--dry-run]` pushes the `cli-v<v>` tag and `cli-release.yml` publishes.
+- npm packages: from the root, `bun run release:npm <package> --version <v> [--dry-run]`.
+- macOS direct (Sparkle/DMG) release: `cd scripts && bun run macos:release-app -- --channel <stable|beta|tip>`.

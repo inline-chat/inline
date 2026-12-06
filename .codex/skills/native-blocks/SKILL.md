@@ -5,58 +5,37 @@ description: Add or change a native message block (agent cards such as plans, ap
 
 # Native message blocks
 
-Inline draws agent surfaces (plans, approvals, review notes, task suggestions, next steps, prompt chips, questionnaires) as typed protocol blocks with native views on macOS and iOS. HTML widgets are not a substitute. Each upstream surface gets its own block kind when it has its own look or behaviour.
+Agent surfaces are typed `Block` kinds in `proto/core.proto` with native views on macOS and iOS. A surface with its own look or behaviour gets its own kind; HTML widgets are not a substitute.
 
-## Contract every block keeps
+## Invariants
 
-- Every user-visible string in a block is a `BlockText` UTF-16 range into `Message.message`. That text is the complete readable fallback for older clients, notifications, search and copy. Machine strings (ids, composer text, categories) are plain fields.
-- Ranges of top-level blocks are ascending and don't overlap. The server enforces this.
-- A client that can't draw a block shows the text it covers and draws everything else (`BlockContentSpan` in InlineKit). A kind newer than the build shows the text between its neighbours; inside a container, `BlockContentSpan.childBounds` stands in for missing neighbours, so pass it to nested layouts of any new container kind (and add the kind there). List items get theirs from `BlockContentSpan.itemBounds`. Never fail a whole message because of one block.
-- Buttons are ordinary `Message.actions` referenced by id (`action_ids`). Clients draw them inside the block and drop them from the action rows (`BlockInlineActions`). Older clients keep them in the rows, still working.
-- State that changes (decision state, step status, who decided) lives in the block. The sender edits the message. Edits are realtime-only: no push, and "edited" shows only in the context menu. `BLOCK_DECISION_STATE_UNSPECIFIED` means "no state to show": no chip or note, buttons stay live. Bridges close a card answered outside Inline this way, so never draw it as pending.
-- A closed card keeps what it showed: a question keeps its prompts and the answers sent (secrets never), not just "Answered by X". Clients keep a submitted form's non-secret answers (`MessageFormDraftStore.markSubmitted`) until the sender closes it.
-- Composer text goes through `MessageActionCompose` / `MessageComposeRequests`. It is appended to the draft and never sent by itself. Post it with `post(_:from:isThreadAnchor:)`: a message shown as a thread's anchor fills that thread's composer, not the parent chat's.
+- Every user-visible string is a `BlockText` UTF-16 range into `Message.message`, which stays the complete fallback (older clients, notifications, search, copy). Machine strings (ids, composer text, categories) are plain fields.
+- Top-level block ranges ascend and don't overlap (`validateTopLevelSpanOrder` on the server).
+- Clients that can't draw a block show the text it covers and draw the rest (`BlockContentSpan`). Nested layouts of a container kind take bounds from `BlockContentSpan.childBounds` (list items: `itemBounds`); add any new container kind there. Never fail a whole message for one block.
+- Buttons are `Message.actions` named by `action_ids`. Clients draw them in the block and drop them from the action rows (`BlockInlineActions`); older clients keep them in the rows.
+- Changing state (decision, step status, who decided) lives in the block; the sender edits the message. `BLOCK_DECISION_STATE_UNSPECIFIED` means no state to show: no chip, buttons stay live. Never draw it as pending.
+- A closed card keeps what it showed (a question keeps prompts and non-secret answers). Clients keep a submitted form's non-secret answers (`MessageFormDraftStore.markSubmitted`).
+- Forwarding closes decisions and clears `action_ids` (`server/src/functions/messages.forwardMessages.ts`); handle new kinds there.
+- Composer text goes through `MessageActionCompose` / `MessageComposeRequests.post(_:from:isThreadAnchor:)`: appended to the draft, never sent by itself; a thread-anchor message fills that thread's composer.
 
-## Adding a surface: the order of work
+## Steps
 
-1. **Is it a recipe or a new kind?** If an existing block draws it faithfully, add only a bridge recipe (step 7). Otherwise add a kind.
-2. **Proto**: add the kind to `Block.kind` in `proto/core.proto` (next free number), with its message and a comment saying what its fallback text carries. Run `bun run generate:proto`, then `bun run proto:sync-rust`. Call out the proto change before committing.
-3. **InlineKit** (every switch is exhaustive, so the build lists each place):
-   - `BlockContentSpan.span(of:)`: every text range of the kind.
-   - `BlockContentReconciler`: a `BlockContentNodeKind` case; flatten children.
-   - `BlockContentDirection`: `declaredDirection` and `resolve` if it has `is_rtl`.
-   - `Message.materializeBlockPhotos` if it can hold images.
-   - `BlockInlineActions.collect` if it has `action_ids`.
+1. **Recipe or new kind?** If an existing block draws the surface faithfully, add only a bridge recipe (step 6).
+2. **Proto**: add the kind to `Block.kind` in `proto/core.proto` (next free number) with a comment on what its fallback text carries. Run `bun run generate:proto` and `bun run proto:sync-rust`, then `cargo check` the Rust crates. Flag the proto change before committing.
+3. **InlineKit** (`apple/InlineKit/Sources/InlineKit/`; switches are exhaustive, so the build lists every site):
+   - `RichContent/BlockContentSpan.swift` `span(of:)`: every text range.
+   - `RichContent/BlockContentReconciler.swift`: a `BlockContentNodeKind` case; flatten children.
+   - `RichContent/BlockContentDirection.swift` if it has `is_rtl`.
+   - `Message.materializeBlockPhotos` (`Models/Message.swift`) if it can hold images.
+   - `RichContent/BlockInlineActions.swift` if it has `action_ids`.
    - Tests in `apple/InlineKit/Tests/InlineKitTests/BlockContentSpanTests.swift`.
-4. **Server**: validation (ranges, caps, `action_ids` exist, span order) and the bot API encode/decode in `server/src/controllers/bot/richContent.ts` and `packages/bot-api-types`. TS switches end in `satisfies never`.
-5. **macOS**:
-   - A plan node in `RichBlockAgentPlan.swift` plus `RichBlockLayoutPlan.NodeKind` and `RichBlockRenderKind`.
-   - Layout in `RichBlockLayoutPlanner+AgentCards.swift` (or `+Agent.swift`) with manual measured layout. Card-shaped blocks reuse `beginCard`/`appendActions`/`endCard`.
-   - A node view in `RichBlockAgentCardNodeViews.swift`, registered in `RichBlockViewFactory`.
-   - Text parts are `RichBlockTextSurface`s listed in `orderedTextSurfaces`, so selection and copy work.
-6. **iOS**: the builder in `apple/InlineIOS/Features/MessageView/MessageRichContent.swift`, the `RichBlock` node in `apple/InlineMessageLayout`, and the view in `MessageRichView.swift`. Match macOS: light and dark, RTL, Dynamic Type, VoiceOver. Interactive state that isn't in the message (expansion, form answers) lives in a store the builder reads; a tap updates the store and rebuilds the message (`onContentStateChange`). Forms work this way: card rows for choices, an editor sheet for typed answers (`MessageFormController`), answers in `MessageFormDraftStore` via `MessageFormAnswers`.
-7. **Bridge recipe**: `cli/src/bridge/v2/blocks/<surface>.rs` maps the native tool call or item to the block. Add a native sample in `blocks/fixtures/<surface>/` and a golden test of blocks plus fallback text. Register it in the table in `blocks/mod.rs`. If the surface is a host tool in Claude or ChatGPT desktop, add an Inline tool in `cli/src/bridge/v2/tools.rs`.
-8. **Check**:
-   - `swift test` in InlineKit and InlineMessageLayout.
-   - Server tests for the validation.
-   - `cargo test` for the recipe.
-   - One macOS build and one iOS build.
-   - Look at the block in light, dark and RTL, at a narrow width, and as fallback text:
-     - **macOS:** add a fixture to the Developer Playground ("Rich content blocks", in `DeveloperPlaygroundMessageCatalog.swift`); Window > Open Playground (⌥⌘P) in a debug build.
-     - **iOS:** add the block to `apple/InlineMessageTests/AgentBlocksCatalogTests.swift`. Run `xcodebuild test -scheme "Inline Message Tests" -only-testing:InlineMessageTests/AgentBlocksCatalogTests` on one simulator, with `TEST_RUNNER_AGENT_BLOCKS_SNAPSHOT_DIR=<dir>` to get light and dark PNG sheets.
+4. **Server**: `server/src/modules/message/blockContent.ts` (`validateBlockContent`, `blockTextSpan`, `blockChildren`, `collectBlockActionIds`), `blockDirection.ts`, and the bot API encode/decode in `server/src/controllers/bot/richContent.ts`, `types.effect.ts` and `packages/bot-api-types/src/index.ts`. TS switches end in `satisfies never`.
+5. **Clients**:
+   - macOS (`apple/InlineMac/Views/Message/RichContent/`): plan node in `RichBlockAgentPlan.swift` plus `RichBlockLayoutPlan.NodeKind` and `RichBlockRenderKind`; layout in `RichBlockLayoutPlanner+AgentCards.swift` or `+Agent.swift` (cards use `beginCard`/`appendActions`/`endCard`); view in `RichBlockAgentCardNodeViews.swift`, registered in `RichBlockViewFactory`. Text parts are `RichBlockTextSurface`s listed in `orderedTextSurfaces` so selection and copy work.
+   - iOS: builder in `apple/InlineIOS/Features/MessageView/MessageRichContent+Agent.swift`, node and layout in `apple/InlineMessageLayout/Sources/InlineMessageLayout/RichAgentContent.swift` / `RichLayoutPlanner+Agent.swift`, view in `MessageRichAgentViews.swift`. Match macOS in light/dark, RTL, Dynamic Type, VoiceOver. State not in the message (expansion, form answers) lives in a store the builder reads; a tap updates it and rebuilds via `onContentStateChange`. Forms: `MessageFormController` editor sheet, answers in `MessageFormDraftStore` via `MessageFormAnswers`.
+6. **Bridge recipe** (`cli/src/bridge/v2/blocks/`): `<surface>.rs` is a pure function from the harness item or tool arguments to a `Doc`, built with `DocBuilder`; decision buttons use `action_id`, decisions edit via `resolve`/`Resolution`. Add the row to the recipe table in `blocks/mod.rs`, a sample at `fixtures/<recipe>/<case>.json`, and register it in `golden::RECIPES`. `INLINE_BLOCK_GOLDENS=update cargo test -p inline-cli --bin inline blocks::` writes `<case>.golden.json`; read and commit both. Wire it into the renderer, or for an Inline tool into `cli/src/bridge/v2/tools.rs` plus the tool catalog and agent guide, and the runtime for its buttons.
+7. **Check**: `bun run check --only package:InlineKit,package:InlineMessageLayout,app:macos,app:ios`, server tests for validation, the `cargo test` above. Look at the block in light, dark, RTL, narrow width and as fallback text:
+   - macOS: add a fixture under "Rich content blocks" in `apple/InlineMac/Features/Playground/DeveloperPlaygroundMessageCatalog.swift`; Window > Open Playground (⌥⌘P) in a debug build.
+   - iOS: add it to `apple/InlineMessageTests/AgentBlocksCatalogTests.swift`; run `xcodebuild test -scheme "Inline Message Tests" -only-testing:InlineMessageTests/AgentBlocksCatalogTests` on one simulator with `TEST_RUNNER_AGENT_BLOCKS_SNAPSHOT_DIR=<dir>` for light and dark PNG sheets.
 
-## Log of upstream surfaces
-
-| Surface | Source | Block | Since |
-|---|---|---|---|
-| Task list / plan | Claude TodoWrite, desktop task list; Codex update_plan | `steps` (pinned at bottom of progress) | 2026-11-15 |
-| Questionnaire | AskUserQuestion; request_user_input | `form` + header, preview, recommended | 2026-11-15 |
-| Plan approval | ExitPlanMode; Codex proposed plan | `plan_proposal` | 2026-11-15 |
-| Approval | permission / exec / patch approvals | `approval` | 2026-11-15 |
-| Review notes | ReportFindings; Codex review mode | `review` | 2026-11-15 |
-| New task card | desktop start_session | `task_suggestion` (Inline tool `suggest_thread`) | 2026-11-15 |
-| Next step box | desktop wrap_up | `next_step` (Inline tool `ask_next_step`) | 2026-11-15 |
-| Prompt chips | suggested prompts | `prompt_suggestions` (Inline tool `suggest_prompts`) | 2026-11-15 |
-| Queued | file-change summary, sources, chapter, artifact card | — | |
-
-Spec and product ground truth: `../secret-sauce/.context/2026-11-15-native-agent-blocks.md`.
+The current surface-to-block mapping is the recipe table in `cli/src/bridge/v2/blocks/mod.rs`. Spec: `../secret-sauce/.context/2026-11-15-native-agent-blocks.md`.
