@@ -6429,6 +6429,7 @@ message RealtimeV3Request {
     AuthBeginBrowserRequest auth_begin_browser = 7;
     AuthBrowserStatusRequest auth_browser_status = 8;
     AuthUpgradeSessionRequest auth_upgrade_session = 10;
+    AuthMoveKeyRequest auth_move_key = 11;
   }
 }
 
@@ -6444,6 +6445,7 @@ message RealtimeV3Response {
     AuthBrowserStatusResult auth_browser_status = 8;
     ConnectionOpen connection_open = 9;
     AuthUpgradeSessionResult auth_upgrade_session = 10;
+    AuthMoveKeyResult auth_move_key = 11;
   }
 }
 
@@ -6515,6 +6517,24 @@ message AuthUpgradeDeclined {
     SOURCE_REJECTED = 3;
   }
   Reason reason = 1;
+}
+
+// Moves an account session from an older permanent key to the permanent key
+// of this connection, and retires the older key. The caller proves it holds
+// the older key. The destination is always this connection's key.
+message AuthMoveKeyRequest {
+  // 8-byte ID of the key being replaced.
+  bytes source_auth_key_id = 1;
+  // 48-byte HMAC-SHA-384 proof.
+  bytes proof = 2;
+}
+
+message AuthMoveKeyResult {
+  oneof state {
+    AuthAuthorized authorized = 1;
+    // Reuses the existing reasons: SOURCE_REJECTED, INELIGIBLE.
+    AuthUpgradeDeclined declined = 2;
+  }
 }
 
 message AuthInviteRequired {}
