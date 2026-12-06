@@ -129,10 +129,8 @@ actor MacGridAudioIOController {
     }
     try replacement.start()
     let previous = input
-    // The replacement proves physical PCM before the old route retires, but
-    // only one capture is ever allowed to feed LiveKit. Stopping the previous
-    // AUHAL before opening this forwarding gate avoids a transient doubled
-    // microphone stream during route handoff.
+    // Only one capture may feed LiveKit: stop the previous AUHAL before opening
+    // this forwarding gate so a route handoff never doubles the microphone stream.
     previous?.stop()
     input = replacement
     inputProgress.reset()

@@ -89,9 +89,8 @@ extension TimelineListView {
       slot.row.layoutSubtreeIfNeeded()
       place(pin.view, in: slot.row, rest: next.rest, lift: next.geometry.lift * mirror)
       // The pin's place in its row moved (the row grew or shrank under it): it starts where it rested and moves on the
-      // change's timing, as the row's insides do (the host animates them on it). Placed at its new rest at once, an
-      // avatar sat up to 46 pt below its growing bubble (update lab, `update.growAbove`). Its place on screen can stay
-      // the same (the row's top moved up as much), so this comes before the geometry check.
+      // change's timing, as the row's insides do (the host animates them on it). Its place on screen can stay the same
+      // (the row's top moved up as much), so this comes before the geometry check.
       var restMoved: CGFloat = 0
       if timing.isAnimated, let old = slot.pin, old.view === next.view {
         restMoved = next.rest.minY - old.rest.minY
@@ -103,14 +102,11 @@ extension TimelineListView {
         // where it would have rested in the row's old layout (the host's answer, asked before the update).
         restMoved = next.rest.minY - before.top
       } else if timing.isAnimated, avatarArrivals[placement.id] == nil, let grown = contentResized[placement.id] {
-        // The host gave no pin for the row's old layout: a guess, the rest kept its distance from the row's bottom (47 pt
-        // below the bubble without it, `update.batch` pinned). Rows only regrouped are left out: guessing their pin's
-        // old rest from the row's bottom broke four delete and reorder cases.
+        // The host gave no pin for the row's old layout: a guess, the rest kept its distance from the row's bottom. Rows
+        // only regrouped are left out: their pin's old rest can't be guessed from the row's bottom.
         restMoved = grown
       }
-      // A pin new to a row the change resized (a regroup handed it the avatar) is not started from a guessed rest:
-      // assuming it sat on the row's old bottom fixed one batch case (46 → 8 pt) and broke four delete and reorder cases
-      // (0 → 6–52 pt) in the update lab, 2026-11-27.
+      // A pin new to a row the change resized (a regroup handed it the avatar) is not started from a guessed rest.
       if abs(restMoved) > 0.01 {
         if let track = timing.track(keyPath: "position.y", from: -restMoved * downward(in: pin.view)) {
           pinTrackCount &+= 1
@@ -137,8 +133,7 @@ extension TimelineListView {
       // The lift follows everything moving it at once: a running flight's path and each animated change still under
       // way (its row, less what the pin's rest moved in the row, its span's top and the edge, each `start × q(t)`).
       // Baked again from now whenever any of them changes, so a change landing mid-flight (an arrival or a growing
-      // row during a bounce) or an inset change during a drag or a jump is in the bake (they were baked along the
-      // flight only, or against a settled state the next update replaced: 4.8–64 pt off in the update lab).
+      // row during a bounce) or an inset change during a drag or a jump is in the bake.
       // Changes from an earlier pass: their tracks have committed, and so has the bake that began with them.
       if slot.pinChanges.contains(where: { !$0.resolved }), let begun = layer.animation(forKey: Self.pinKey), begun.beginTime > 0 {
         let start = layer.convertTime(begun.beginTime, to: nil)
@@ -163,16 +158,14 @@ extension TimelineListView {
       }
       // A change added now: the bake begins with its tracks, when the transaction commits (on `commitTime`'s clock).
       if slot.pinChanges.isEmpty, let flight {
-        // Only the flight moves it: its own path's samples and exact crossings (the cheaper bake: the lift's cost
-        // went 0.40 → 0.70 ms when every pin took the combined one).
+        // Only the flight moves it: its own path's samples and exact crossings (cheaper than the combined bake).
         bake(layer, next, flight: flight, sign: sign)
       } else {
         bakeLift(layer, next, slot.pinChanges, now: added ? commitTime : now, sign: sign)
       }
       // An animated change that moves nothing the lift depends on but still changes it (a span that regrouped): from
       // where it showed, on the change's timing. Not for a row a reorder landed somewhere else: its lift there starts
-      // fresh (eased from its old place's, an arriving row's avatar sat 3.9 pt lifted off its bubble at its new place,
-      // `update.reorderPending` pinned).
+      // fresh.
       if timing.isAnimated, !added, !handedOver, !landedMoves.contains(placement.id), let previousGeometry {
         let before = liftAt(previousGeometry, previousChanges, time: now, mirror: mirror)
         let after = liftAt(next.geometry, slot.pinChanges, time: now, mirror: mirror)
@@ -440,12 +433,8 @@ extension TimelineListView {
   func updateFloatingHeader(timing: TimelineTiming, from: CGFloat? = nil, slides: Bool = false) {
     guard let header = floatingHeader, let layer = header.view.layer else { return }
     defer { syncSectionRows(timing: slides ? .none : timing) }
-    // A far jump's slide: the screen sliding out and the destination sliding in move as one strip; the header follows
-    // the rows of both as they show (placed at the destination's settled place, it showed over the destination's own
-    // day row mid-slide, `update.deleteAbove` mid-jump, 6 frames). Not bakeable: as before, at once.
     // A far jump's slide: the date hides while the two strips slide and shows again, for the destination, as the
-    // slide ends (Telegram shows the target alone, then fills history; decided 2026-11-27, reversible). One date view
-    // can show one title, and a slide across two days showed the destination's 4–6 frames early.
+    // slide ends (as Telegram shows the target alone, then fills history). One date view can show one title.
     if slides {
       updateFloatingHeader(timing: .none, from: from)
       guard timing.isAnimated, headerShown != nil else { return }
@@ -460,8 +449,7 @@ extension TimelineListView {
       return
     }
     // An animated change that moves rows (a delete closing, a growth, an update that waited out a slide): where the
-    // header goes, and whether it shows, follow the rows as they move, not their settled places (decided on those, it
-    // showed or hid 4–6 frames early, `update.deleteAbove` mid-jump).
+    // header goes, and whether it shows, follow the rows as they move, not their settled places.
     if timing.isAnimated, flight == nil, !rowStarts.isEmpty, bakeHeaderAlongChange(header, layer: layer, timing: timing) {
       return
     }
@@ -484,7 +472,7 @@ extension TimelineListView {
     }
     // Along a flight the section on screen now leads: where it is not the one the flight ends in, the header shows it,
     // baked from here (title, place, fade), and each frame follows into the next (`followHeaderSection`). Baked for the
-    // end alone, the day at the top went untitled for ~300 ms of a fling into an older day (`day-pill` journey).
+    // end alone, the day at the top would go untitled for most of a fling into an older day.
     if let flight, let current = currentHeaderPlace(header, flight: flight), current.section != place.section {
       headerShown = place
       if headerBakedSection != current.section || headerFlightStart != flight.start {
@@ -570,7 +558,7 @@ extension TimelineListView {
     let frame = NSRect(x: 0, y: anchor.y, width: bounds.width, height: header.height)
     if header.view.frame != frame { header.view.frame = frame }
     // A far jump's slide still hiding the date (an inset change lands mid-slide, it does not wait): the hold stays, and
-    // being the earlier of two opacity animations it is what shows (22 frames shown mid-slide when removed here).
+    // being the earlier of two opacity animations it is what shows.
     for key in layer.animationKeys() ?? [] where key.hasPrefix(Self.headerKey) && key != "\(Self.headerKey).slide" {
       layer.removeAnimation(forKey: key)
     }

@@ -811,10 +811,8 @@ public actor FileUploader {
     switch media {
     case .photo:
       publishProgress(uploadId: uploadId, progress: .processing(id: uploadId))
-      // A retry or resume reuses the body staged by the first attempt, so compressing again
-      // would only burn CPU and battery on output that is thrown away. The staging key is
-      // owner-scoped like the coordinator's, and the upload reads the staged (compressed) body,
-      // so its size checks measure what is sent, not the original.
+      // A retry or resume reuses the body staged by the first attempt instead of compressing
+      // again. The key is owner-scoped like the coordinator's, and size checks read the staged body.
       if let owner = Auth.shared.getCurrentUserId() {
         let logicalID = "\(owner):\(uploadId)"
         if let staged = await FileNativeUploadStagingStore.shared.stagedBody(logicalID: logicalID) {

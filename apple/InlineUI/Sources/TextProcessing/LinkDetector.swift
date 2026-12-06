@@ -22,9 +22,6 @@ public final class LinkDetector: Sendable {
   /// Shared instance for performance
   public static let shared = LinkDetector()
 
-  // We removed the built-in `NSDataDetector` to rely fully on our own regular-expression-based detectors for
-  // both performance and flexibility.
-
   /// Generic regex for detecting URLs with an explicit scheme (supports app deep links).
   /// RFC 3986 unreserved + reserved characters are allowed after the scheme delimiter until a whitespace
   private static let explicitSchemeURLRegex: NSRegularExpression = {
@@ -33,7 +30,7 @@ public final class LinkDetector: Sendable {
     // a whitespace character. This intentionally excludes angle brackets and other punctuation
     // that typically terminates URLs in plain text. Parentheses are allowed within URLs.
     // Anchor once per scheme-shaped token so a failed match cannot retry every suffix. Group 1
-    // excludes any leading digits/punctuation and preserves the range returned by the old pattern.
+    // excludes any leading digits/punctuation.
     let pattern = "(?<![A-Za-z0-9+.-])[0-9+.-]*([A-Za-z][A-Za-z0-9+.-]*://[^\\s<>\\[\\]{}\"']+)"
     return try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
   }()
@@ -104,9 +101,6 @@ public final class LinkDetector: Sendable {
     "cc", "ml", "mm", "pl", "pm", "ps", "py", "rs", "sh", "tf",
     "as", "id",
   ]
-
-  // Note: With the introduction of `fullURLRegex`, we no longer need a dedicated whitelisted TLD
-  // regex for URLs that already include a protocol. We still keep bare-domain detection below.
 
   /// Regex pattern for detecting bare domains with whitelisted TLDs (without protocol)
   /// This pattern matches domains like "shopline.shop" or "inline.chat" or "x.ai"
@@ -283,10 +277,8 @@ public final class LinkDetector: Sendable {
     }
   }
 
-  // Removed `detectStandardLinks` because we no longer rely on `NSDataDetector`.
-
   /// Detects URLs with whitelisted TLDs that might have been missed by NSDataDetector
-  // NOTE: Obsolete – kept for potential future specialised handling. Currently unused.
+  // Unused.
   private func detectWhitelistedTLDLinks(in text: String, excluding handledRanges: Set<NSRange>) -> [LinkMatch] { [] }
 
   /// Detects bare domains with whitelisted TLDs (without protocol)
@@ -323,7 +315,7 @@ public final class LinkDetector: Sendable {
         }
       }
 
-      // NEW: Skip domains that are immediately preceded by a protocol delimiter (e.g. "://")
+      // Skip domains that are immediately preceded by a protocol delimiter (e.g. "://")
       if match.range.location >= 3 {
         let protocolCheckRange = NSRange(location: match.range.location - 3, length: 3)
         let precedingThree = (text as NSString).substring(with: protocolCheckRange)
@@ -333,7 +325,7 @@ public final class LinkDetector: Sendable {
         }
       }
 
-      // NEW: Ensure the character right before the match is either whitespace/newline or opening punctuation.
+      // Ensure the character right before the match is either whitespace/newline or opening punctuation.
       if match.range.location > 0 {
         let precedingRange = NSRange(location: match.range.location - 1, length: 1)
         let precedingScalar = (text as NSString).substring(with: precedingRange).unicodeScalars.first!

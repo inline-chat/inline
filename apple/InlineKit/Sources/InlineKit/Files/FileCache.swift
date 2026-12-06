@@ -823,7 +823,6 @@ public actor FileCache: Sendable {
     let asset = assetBox.asset
     try Task.checkCancellation()
 
-    // Persist the video to app cache.
     // Keep cache-time work minimal for a faster compose/send path.
     // Upload preprocessing is responsible for any required normalization/transcode.
     let directory = FileHelpers.getLocalCacheDirectory(for: .videos)

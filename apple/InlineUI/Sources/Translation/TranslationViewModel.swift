@@ -17,7 +17,6 @@ public actor TranslationViewModel {
   private let peerId: Peer
   private let subscriptionKey = "translationViewModel_\(UUID().uuidString)"
 
-  // Combined state management
   private var processedMessages: [TranslationMessageKey: String] = [:] // messageKey -> targetLanguage
   private var inProgressRequests = Set<InProgressRequest>()
 
@@ -31,7 +30,6 @@ public actor TranslationViewModel {
     self.peerId = peerId
     let subscriptionKey = self.subscriptionKey
 
-    // Subscribe to translation state changes
     Task { @MainActor in
       TranslationState.shared.subscribe(peerId: peerId, key: subscriptionKey) { [weak self] enabled in
         Task {
@@ -65,17 +63,14 @@ public actor TranslationViewModel {
   public nonisolated func messagesDisplayed(messages: [FullMessage]) {
     log.trace("Processing \(messages.count) messages for translation, peer: \(peerId)")
 
-    // Check if translation is enabled for this peer
     guard TranslationState.shared.isTranslationEnabled(for: peerId) else {
       log.trace("Translation disabled for peer \(peerId)")
       return
     }
 
-    // Get user's preferred language
     let targetLanguage = UserLocale.getCurrentLanguage()
     log.trace("Target language: \(targetLanguage)")
 
-    // Create a copy of messages to avoid data races
     let messagesCopy = messages
 
     // Do everything on a background thread to avoid impacting UI
@@ -84,7 +79,6 @@ public actor TranslationViewModel {
         // Filter out messages we've already processed for this language
         var newMessages: [FullMessage] = []
         for message in messagesCopy {
-          // Skip sending/failed messages
           if message.message.status == .sending || message.message.status == .failed {
             continue
           }
@@ -131,7 +125,6 @@ public actor TranslationViewModel {
 
         log.trace("Found \(bookkeeping.requestMessageIds.count) messages needing translation")
 
-        // Mark this request as in progress
         await addRequest(request)
 
         // 2. Mark messages as being translated (batch operation)
@@ -207,13 +200,11 @@ public actor TranslationViewModel {
 
     log.trace("Processing \(messages.count) messages for translation, peer: \(peerId)")
 
-    // Check if translation is enabled for this peer
     guard TranslationState.shared.isTranslationEnabled(for: peerId) else {
       log.trace("Translation disabled for peer \(peerId)")
       return .cancelled
     }
 
-    // Get user's preferred language
     let targetLanguage = UserLocale.getCurrentLanguage()
     log.trace("Target language: \(targetLanguage)")
 
@@ -453,7 +444,6 @@ public final class TranslatingStatePublisher {
     }
   }
 
-  // Keep individual methods for backward compatibility
   public func add(messageId: Int64, peerId: Peer) {
     addBatch(messageIds: [messageId], peerId: peerId)
   }

@@ -293,14 +293,10 @@ public class AttributedStringHelpers {
 
   // MARK: - Combined Entity Processing
 
-  // Note: For extracting/applying all entities (mentions, bold, etc.), use:
-  // - ProcessEntities.fromAttributedString() to extract entities
-  // - ProcessEntities.toAttributedString() to apply entities to text
-  // These methods are in the TextProcessing module and provide centralized entity handling.
+  // For all entities (mentions, bold, etc.) use ProcessEntities in TextProcessing.
 
   /// Process all rich text patterns (bold, etc.) in attributed string
   public static func processRichText(in attributedString: NSAttributedString) -> NSAttributedString {
-    // Process bold text patterns first
     processBoldText(in: attributedString)
   }
 }

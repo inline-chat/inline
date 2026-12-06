@@ -24,15 +24,8 @@ import SwiftUI
 
   /// The underlying object.
   public var wrappedValue: ObjectType {
-    // If `core.object` is nil, this means that `wrappedValue` is accessed
-    // before `update()` was called, and SwiftUI would provide the expected
-    // context in the environment.
-    //
-    // This is a programmer error. We count on SwiftUI to emit a
-    // runtime warning:
-    //
-    // > Accessing StateObject's object without being installed on a
-    // > View. This will create a new instance each time.
+    // `core.object` is nil only when accessed before `update()`: a programmer error that
+    // SwiftUI reports with its own StateObject runtime warning.
     core.object ?? makeObject(environmentValues)
   }
 

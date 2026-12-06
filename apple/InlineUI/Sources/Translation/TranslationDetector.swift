@@ -39,7 +39,6 @@ public final class TranslationDetector: @unchecked Sendable {
   /// Analyze messages to detect if translation is needed
   /// - Parameter messages: Array of messages to analyze
   public func analyzeMessages(peer: Peer, messages: [FullMessage]) async {
-    // Check if translation alert is dismissed for this peer
     let isDismissed = await MainActor.run {
       TranslationAlertDismiss.shared.isDismissedForPeer(peer)
     }
@@ -69,7 +68,6 @@ public final class TranslationDetector: @unchecked Sendable {
         let cleanedText = LanguageDetector.cleanText(text)
         recognizer.processString(cleanedText)
 
-        // Get language hypotheses for current message
         let hypotheses = recognizer.languageHypotheses(withMaximum: 2)
           .filter { $0.value >= confidenceThreshold }
           .map { (language: $0.key.rawValue, confidence: $0.value) }

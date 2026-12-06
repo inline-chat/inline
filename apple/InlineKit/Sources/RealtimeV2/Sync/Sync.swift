@@ -2186,12 +2186,9 @@ actor Sync {
               category: "sync.lifecycle",
               data: ["target_seq": payload.seq]
             )
-            // A zero global date is a normal empty-store bootstrap, not a
-            // reason to seed only cursors. Install the authoritative account
-            // projection at the captured P0 checkpoint, capture P1 after the
-            // snapshot, and let the existing repair owner replay (P0, P1].
-            // The app remains mounted against its usable local store while the
-            // projection fills in.
+            // A zero global date is an empty-store bootstrap: install the account
+            // projection at checkpoint P0, capture P1 after the snapshot, and let
+            // the repair owner replay (P0, P1].
             let checkpoint = BucketState(date: payload.date, seq: Int64(payload.seq))
             guard let outcome = await repairUserBucket(
               targetState: existingUser,
@@ -2381,11 +2378,9 @@ actor Sync {
               into: &round.pendingTargets
             )
           } else {
-            // Keep the response's explicit zero cursor in the same dependency
-            // set as every other warm response. It is already satisfied by any
-            // non-negative local cursor, and therefore does not launch a
-            // seqEnd=0 request, but it must not disappear before checkpoint
-            // staging (especially when a queued user target is being merged).
+            // Keep the explicit zero cursor in the dependency set. Any local cursor
+            // satisfies it (no seqEnd=0 request), but it must survive until
+            // checkpoint staging, especially when merging a queued user target.
             mergeDiscoveryTarget(
               .through(0),
               for: .user,
@@ -3551,11 +3546,9 @@ actor BucketActor {
       case .chatSkipPts:
         true
       case nil:
-        // SwiftProtobuf preserves fields that this client does not know, but an
-        // older generated oneof has no typed case for them. The server page
-        // envelope still accounts for the sequence, so accepting this as a
-        // forward-compatible no-op lets older clients make progress. A known
-        // constructor that lacks an owner continues to fail closed below.
+        // An update type this client doesn't know has no oneof case. The page
+        // envelope still accounts for its sequence, so treat it as a no-op; a known
+        // constructor without an owner still fails closed below.
         true
       default:
         // Only live-only/transient updates are excluded here. Every durable update

@@ -5,13 +5,11 @@ public protocol InlineGlobalUserSearching: Sendable {
 }
 
 public struct InlineApiGlobalUserSearchClient: InlineGlobalUserSearching {
-  // Retain the old initializer shape for source compatibility while the implementation migrates
-  // from bearer REST to the account-owned realtime RPC.
+  // The ApiClient parameter is unused; it is kept for source compatibility.
   public init(api _: ApiClient = .shared) {}
 
   public func searchUsers(query: String) async throws -> [ApiUser] {
-    // Keep the source-compatible client name, but use the account-owned realtime
-    // RPC so V3-native sessions do not depend on a legacy bearer credential.
+    // Realtime RPC, so V3-native sessions need no bearer credential.
     try await InlineRPCClient.shared.searchContacts(query: query).users
   }
 }

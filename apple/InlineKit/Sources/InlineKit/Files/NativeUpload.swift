@@ -831,11 +831,8 @@ public actor DurableUploadCoordinator: MediaUploading {
       // Picked here, so the first part can go right behind the create (see sendsAhead below).
       let proposedUploadID = Self.proposedUploadID(clientUploadID: create.clientUploadID)
       create.uploadID = proposedUploadID
-      // A file that fits in one part and uploads quickly rides along with create, which stores and
-      // finishes it in the same call: one round trip instead of create, part and finish. Older
-      // servers ignore it and the part uploads as usual. A slower one goes in pieces instead, so
-      // progress starts after the first 16 KiB rather than at the end. It takes a part slot like
-      // any part, waiting its turn when the window is full (an album).
+      // A small, fast file rides along with create, which stores and finishes it in one round trip;
+      // servers that ignore it get the part as usual. It takes a part slot like any part.
       // Inline data finishes in create, which a held finish must not do.
       let holdsInlineSlot = request.finishGate == nil && request.thumbnailAtFinish == nil && live == nil &&
         NativeUploadPieces.sendsInline(

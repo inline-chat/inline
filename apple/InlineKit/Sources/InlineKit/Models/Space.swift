@@ -51,9 +51,6 @@ Sendable {
     public static let memberRosterComplete = Column(CodingKeys.memberRosterComplete)
   }
 
-  // Based on https://github.com/groue/GRDB.swift/discussions/1492, GRDB models can't be marked as sendable in GRDB < 6
-  // so we should use  . This issue was fixed in GRDB 7, but because we use GRDB + SQLCipher from Duck Duck Go, we can't
-  // upgrade GRDB from v 6 to 7, and the discussions and issues are not open.
   public static let members = hasMany(Member.self)
   public static let users = hasMany(User.self, through: members, using: Member.user)
 

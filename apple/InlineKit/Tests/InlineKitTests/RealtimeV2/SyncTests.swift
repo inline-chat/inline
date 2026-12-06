@@ -449,10 +449,8 @@ final class SyncTests {
     #expect(reported == [true, false, false, false, false, true, false, true])
   }
 
-  // Quarantined on CI (timing flake): intermittently logs a sync_state error for
-  // the single teardown on loaded runners while passing on reruns of the same
-  // commit. Failed in Apple Validation runs 43637693545 (.stopped) and
-  // 44493924773 (.notConnected). Runs locally and with INLINE_RUN_QUARANTINED_TESTS=1.
+  // Quarantined on CI (timing flake): loaded runners intermittently log a sync_state
+  // error for the teardown. Runs locally and with INLINE_RUN_QUARANTINED_TESTS=1.
   @Test(
     "one transport teardown before a successful state check is not an error",
     .disabled(
