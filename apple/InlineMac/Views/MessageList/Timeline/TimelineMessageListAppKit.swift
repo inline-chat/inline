@@ -1103,6 +1103,8 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     // under a second of a fast fling, less than a page from the server takes.
     list.demandThreshold = 80
     list.onLayout = { [weak self] _ in
+      // Widgets mount into rows that show once the list rests (it has no NSScrollView to tell them).
+      MessageWidgetHost.shared.listLaidOut()
       self?.updateUnreadIfNeeded()
       self?.reportPlace()
       self?.updateScrollToBottomButton()
@@ -1110,6 +1112,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       self?.schedulePlanPrefetch()
     }
     list.onScrollEnded = { [weak self] in
+      MessageWidgetHost.shared.listScrollEnded()
       self?.updateCellScrollState(.idle)
       self?.updateUnreadIfNeeded()
       self?.saveReadingPlace()
@@ -1123,6 +1126,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     }
     list.onScrollBegan = { [weak self] in
       guard let self else { return }
+      MessageWidgetHost.shared.listScrollBegan()
       updateCellScrollState(.scrolling)
       clearHoveredMessage()
       // The reader moving again retries edges that gave nothing (the table list retried on every scroll near an end).

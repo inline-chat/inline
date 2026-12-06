@@ -280,6 +280,7 @@ extension AppDelegate {
       AgentWorkStateStore.shared.removeAll()
       AgentGrantStore.shared.removeAll()
       MessageFormDraftStore.shared.reset()
+      MessageWidgetHost.shared.reset()
       if let logoutAccountID {
         NewThreadComposeDraftStore(userID: logoutAccountID).clear()
       }

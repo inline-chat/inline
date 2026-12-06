@@ -53,13 +53,6 @@ struct ExperimentalSettingsDetailView: View {
         )
       }
       .settingsSearchAnchor(.inlineMathAttachments)
-      Toggle(isOn: $settings.messageWidgetsEnabled) {
-        SettingsRowLabel(
-          .messageWidgets,
-          description: "Show charts, mockups and other HTML that agents send as live widgets in messages, sandboxed with no network access."
-        )
-      }
-      .settingsSearchAnchor(.messageWidgets)
     } header: {
       SettingsSectionHeader("Agents", subtitle: "Prompt workflows, agent controls, and rich responses.")
     }

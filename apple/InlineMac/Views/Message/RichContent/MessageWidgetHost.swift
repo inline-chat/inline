@@ -3,6 +3,7 @@ import InlineKit
 import InlineProtocol
 import InlineWebWidget
 import Logger
+import TimelineAppKit
 
 /// Measured widget heights, readable from layout on any thread. Keys are a
 /// message revision's widget key, so an edit starts from the sender's hint again.
@@ -17,9 +18,9 @@ final class MessageWidgetHeights: @unchecked Sendable {
 
   private init() {}
 
-  /// Planner input for a message, or nil while widgets are off (flat fallback).
+  /// Planner input for a message with block content.
   func layout(for message: InlineKit.Message) -> RichBlockWidgetLayout? {
-    guard AppSettings.shared.messageWidgetsEnabled, let payload = message.blockContentPayload else { return nil }
+    guard let payload = message.blockContentPayload else { return nil }
     let key = MessageWidgetKey.make(message: message, payload: payload)
     lock.lock()
     defer { lock.unlock() }
@@ -115,6 +116,20 @@ enum MessageWidgetKey {
   }
 }
 
+/// A list that moves its rows without an NSScrollView (the timeline list), so a
+/// view's `visibleRect` doesn't say what shows: it answers from what's presented.
+@MainActor
+protocol MessageWidgetViewport: AnyObject {
+  func widgetVisibleHeight(of view: NSView) -> CGFloat
+}
+
+extension TimelineListView: MessageWidgetViewport {
+  func widgetVisibleHeight(of view: NSView) -> CGFloat {
+    guard let frame = presentedFrame(of: view) else { return 0 }
+    return max(0, frame.intersection(bounds).height)
+  }
+}
+
 /// The app's one widget coordinator: mounts live web views into settled,
 /// visible rows within the live budget, feeds measured heights back into
 /// layout, and carries out bridge requests.
@@ -129,11 +144,16 @@ final class MessageWidgetHost: NSObject, WidgetCoordinatorDelegate {
 
   private let log = Log.scoped("MessageWidgets")
   private var registrations: [String: Registration] = [:]
+  /// Messages of widgets open in their own window, which outlive their rows.
+  private var windowMessages: [String: InlineKit.Message] = [:]
   private var isLiveScrolling = false
   private var evaluation: DispatchWorkItem?
   private var appearanceObservation: NSKeyValueObservation?
 
+  private var hasCoordinator = false
+
   private(set) lazy var coordinator: WidgetCoordinator = {
+    hasCoordinator = true
     let coordinator = WidgetCoordinator(theme: WidgetTheme.current(for: NSApp.effectiveAppearance))
     coordinator.delegate = self
     appearanceObservation = NSApp.observe(\.effectiveAppearance) { _, _ in
@@ -144,7 +164,7 @@ final class MessageWidgetHost: NSObject, WidgetCoordinatorDelegate {
     let center = NotificationCenter.default
     center.addObserver(self, selector: #selector(liveScrollStarted), name: NSScrollView.willStartLiveScrollNotification, object: nil)
     center.addObserver(self, selector: #selector(liveScrollEnded), name: NSScrollView.didEndLiveScrollNotification, object: nil)
-    center.addObserver(self, selector: #selector(viewportChanged), name: NSView.boundsDidChangeNotification, object: nil)
+    center.addObserver(self, selector: #selector(viewportChanged(_:)), name: NSView.boundsDidChangeNotification, object: nil)
     return coordinator
   }()
 
@@ -163,6 +183,25 @@ final class MessageWidgetHost: NSObject, WidgetCoordinatorDelegate {
     if coordinator.isHosting(view.host) { coordinator.unmount(key: key) }
   }
 
+  /// The header's expand icon: the widget in its own window, at full height.
+  func openWindow(_ view: RichBlockWidgetNodeView, content: WidgetContent, message: InlineKit.Message) {
+    windowMessages[content.key] = message
+    coordinator.openWindow(
+      for: content,
+      inlineWidth: view.host.contentWidth,
+      inlineHeight: CGFloat(MessageWidgetHeights.shared.height(forKey: content.key) ?? Int(view.host.visibleContentHeight)),
+      from: view.window
+    )
+  }
+
+  /// Sign-out: closes widget windows, drops live views and per-viewer widget state.
+  /// Only touches the coordinator if one was ever made.
+  func reset() {
+    windowMessages.removeAll()
+    guard hasCoordinator else { return }
+    coordinator.reset()
+  }
+
   /// Show all / Show less: relayout the row with the other height cap.
   func toggleExpanded(key: String, message: InlineKit.Message) {
     MessageWidgetHeights.shared.toggleExpanded(forKey: key)
@@ -175,6 +214,24 @@ final class MessageWidgetHost: NSObject, WidgetCoordinatorDelegate {
 
   // MARK: Mounting
 
+  // The table list reports scrolling through NSScrollView; the timeline list calls these.
+
+  func listScrollBegan() {
+    guard !registrations.isEmpty else { return }
+    isLiveScrolling = true
+  }
+
+  func listScrollEnded() {
+    isLiveScrolling = false
+    guard !registrations.isEmpty else { return }
+    scheduleEvaluation()
+  }
+
+  func listLaidOut() {
+    guard !registrations.isEmpty else { return }
+    scheduleEvaluation()
+  }
+
   @objc private func liveScrollStarted() { isLiveScrolling = true }
 
   @objc private func liveScrollEnded() {
@@ -182,8 +239,9 @@ final class MessageWidgetHost: NSObject, WidgetCoordinatorDelegate {
     scheduleEvaluation()
   }
 
-  @objc private func viewportChanged() {
-    guard !registrations.isEmpty else { return }
+  @objc private func viewportChanged(_ notification: Notification) {
+    // Only a scroll view's clip moving; every other view's bounds change is noise.
+    guard !registrations.isEmpty, notification.object is NSClipView else { return }
     scheduleEvaluation()
   }
 
@@ -203,7 +261,7 @@ final class MessageWidgetHost: NSObject, WidgetCoordinatorDelegate {
     for (key, registration) in registrations {
       guard let view = registration.view, view.window != nil, !view.isHiddenOrHasHiddenAncestor else { continue }
       let host = view.host
-      let shown = host.visibleRect.height
+      let shown = Self.visibleHeight(of: host)
       guard host.bounds.height > 0, shown >= min(host.bounds.height, 200) * 0.5 else { continue }
       visible.append((key, host, shown))
     }
@@ -220,6 +278,15 @@ final class MessageWidgetHost: NSObject, WidgetCoordinatorDelegate {
         coordinator.mount(entry.host, keep: keep)
       }
     }
+  }
+
+  private static func visibleHeight(of view: NSView) -> CGFloat {
+    var ancestor = view.superview
+    while let current = ancestor {
+      if let viewport = current as? MessageWidgetViewport { return viewport.widgetVisibleHeight(of: view) }
+      ancestor = current.superview
+    }
+    return view.visibleRect.height
   }
 
   // MARK: WidgetCoordinatorDelegate
@@ -243,13 +310,15 @@ final class MessageWidgetHost: NSObject, WidgetCoordinatorDelegate {
       log.debug("Widget \(key) script error: \(message)")
     case let .processTerminated(key):
       log.warning("Widget \(key) web content process terminated")
+    case let .windowClosed(key):
+      windowMessages[key] = nil
     case .mountStarted, .rendered, .unmounted:
       break
     }
   }
 
   func widgetCoordinator(_ coordinator: WidgetCoordinator, perform request: WidgetRequest, for key: String) -> String? {
-    guard let message = registrations[key]?.message else { return "Widget is not visible" }
+    guard let message = registrations[key]?.message ?? windowMessages[key] else { return "Widget is not visible" }
     switch request {
     case let .copy(text):
       NSPasteboard.general.clearContents()

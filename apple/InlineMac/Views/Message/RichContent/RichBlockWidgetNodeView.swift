@@ -14,6 +14,10 @@ final class RichBlockWidgetNodeView: RichBlockRenderableView {
     super.init(reuseKind: .widget)
     host.showsOpenButton = false
     host.onOpen = { [weak self] _ in self?.toggleExpanded() }
+    host.onExpand = { [weak self] content in
+      guard let self, let message else { return }
+      MessageWidgetHost.shared.openWindow(self, content: content, message: message)
+    }
     addSubview(host)
   }
 
@@ -48,20 +52,27 @@ final class RichBlockWidgetNodeView: RichBlockRenderableView {
       heightHint: widget.hasHeight ? Int(widget.height) : nil
     )
     let coordinator = MessageWidgetHost.shared.coordinator
-    // The page lays out at its measured height; the row clips it at the inline cap.
-    let pageHeight = MessageWidgetHeights.shared.height(forKey: key).map { CGFloat($0) } ?? widgetNode.contentHeight
+    // The page lays out at its own measured height; the row clips it at the inline cap.
     host.configure(
       content: content,
       snapshot: coordinator.snapshot(for: content, width: node.frame.width),
-      contentHeight: max(pageHeight, widgetNode.contentHeight),
+      contentHeight: pageHeight(key: key, node: widgetNode),
       isClipped: widgetNode.isClipped
     )
     applyExpansion(widgetNode)
     MessageWidgetHost.shared.register(self, key: key, message: message)
   }
 
+  /// The page's measured height, else what the row plans (hint or default).
+  private func pageHeight(key: String, node: RichBlockWidgetNode) -> CGFloat {
+    MessageWidgetHeights.shared.height(forKey: key).map { CGFloat(min($0, WidgetDocument.maxHeight)) } ?? node.contentHeight
+  }
+
   override func updateLayout(node: RichBlockLayoutPlan.Node) {
     guard case let .widget(widgetNode) = node.kind else { return }
+    // A relayout after a height change lands here, not in `apply`: keep the page's viewport current
+    // (the live page already set it; a snapshot row needs it for the next mount).
+    if let key { host.contentHeight = pageHeight(key: key, node: widgetNode) }
     host.isClipped = widgetNode.isClipped
     applyExpansion(widgetNode)
   }
