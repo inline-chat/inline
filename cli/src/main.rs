@@ -20,6 +20,7 @@ mod forward_output;
 mod identity;
 mod intro;
 mod listen;
+mod login_qr;
 mod mac_app_auth;
 mod media;
 mod message_export;
@@ -1101,6 +1102,12 @@ pub(crate) struct AuthLoginArgs {
         requires = "browser"
     )]
     no_open: bool,
+
+    #[arg(
+        long,
+        help = "Don't show a QR code to scan with Inline on your phone during browser sign-in"
+    )]
+    no_qr: bool,
 
     #[arg(
         long,
@@ -3627,6 +3634,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                                     AuthLoginArgs {
                                         browser: false,
                                         no_open: false,
+                                        no_qr: false,
                                         email: None,
                                         phone: None,
                                         send_code: false,
@@ -6583,6 +6591,7 @@ async fn run_agents_setup_command(
                     AuthLoginArgs {
                         browser: false,
                         no_open: false,
+                        no_qr: false,
                         email: None,
                         phone: None,
                         send_code: false,
@@ -8493,6 +8502,7 @@ mod cli_parsing_tests {
             AuthLoginArgs {
                 browser: false,
                 no_open: false,
+                no_qr: false,
                 email: Some("agent@example.com".to_string()),
                 phone: None,
                 send_code: false,
@@ -8524,6 +8534,7 @@ mod cli_parsing_tests {
         let args = AuthLoginArgs {
             browser: false,
             no_open: false,
+            no_qr: false,
             email: Some("a@example.com".to_string()),
             phone: Some("+15551234567".to_string()),
             send_code: false,

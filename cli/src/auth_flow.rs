@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::auth::AuthStore;
 use crate::errors::CliError;
 use crate::identity as client_info;
+use crate::login_qr;
 use crate::mac_app_auth::{self, LoginOutcome};
 use crate::output::{self, JsonFormat};
 use crate::state::LocalDb;
@@ -350,15 +351,30 @@ async fn handle_browser_login(
         .await?;
 
     if json {
-        eprintln!("Open this URL to sign in:\n{}", login.browser_url);
+        eprintln!("Open this link to sign in:\n{}", login.browser_url);
         eprintln!(
-            "After signing in, enter this code in the browser: {}",
+            "If your browser asks for a code: {}",
             login.verification_code
         );
     } else {
-        println!("Open this URL to sign in:\n{}", login.browser_url);
+        // A phone with Inline approves without the browser. The server only
+        // accepts a scan in the first 2 minutes; the link works for 10.
+        if !args.no_qr
+            && io::stdout().is_terminal()
+            && let Some(qr) = login_qr::render(&login.browser_url)
+        {
+            println!(
+                "Scan with Inline on your phone (Settings › Devices › Link a Device) within 2 minutes:"
+            );
+            print!("{qr}");
+            println!("Or open this link to sign in:\n{}", login.browser_url);
+        } else {
+            println!("Open this link to sign in:\n{}", login.browser_url);
+        }
+        // Only a browser on another network asks for it (say, this CLI runs on
+        // a server); on this computer's network sign-in needs no code.
         println!(
-            "After signing in, enter this code in the browser: {}",
+            "If your browser asks for a code: {}",
             login.verification_code
         );
     }

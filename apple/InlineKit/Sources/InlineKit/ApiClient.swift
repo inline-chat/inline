@@ -410,6 +410,23 @@ public final class ApiClient: ObservableObject, @unchecked Sendable {
     try await completeNativeLogin(code: code, inviteCode: inviteCode)
   }
 
+  /// Scan to sign in: shows codes a signed-in device can scan (`onEvent`) and
+  /// returns once one approves. Cancel the calling task to stop.
+  public func signInWithDeviceLink(
+    onEvent: @escaping @Sendable (InlineProtocolDeviceLinkEvent) async -> Void
+  ) async throws -> VerifyCode {
+    try await auth.requireLoginAllowed()
+    try requireNativeLogin()
+    let result = try await InlineProtocolNativeLogin.shared.signInWithDeviceLink(
+      client: try await Self.inlineProtocolClientInfo(),
+      onEvent: onEvent
+    )
+    return VerifyCode(
+      user: ApiUser(from: result.user),
+      accountMutationToken: result.accountMutationToken
+    )
+  }
+
   private func requireNativeLogin() throws {
     guard nativeLoginAvailable else { throw InlineProtocolNativeLoginError.unavailable }
   }

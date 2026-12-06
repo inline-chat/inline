@@ -30,6 +30,8 @@ export type HandlerContext = {
   sessionId: number
   isBot?: boolean
   connectionId: string
+  /** The caller's network address when the transport knows it. Never stored by handlers. */
+  ip?: string | undefined
   /** V3 application deadline. Handlers should forward this to cancellable downstream work. */
   signal?: AbortSignal
   sendRaw: (message: ServerProtocolMessage) => void

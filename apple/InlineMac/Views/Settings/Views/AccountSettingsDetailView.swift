@@ -505,9 +505,22 @@ struct AccountSessionsSettingsDetailView: View {
   @Environment(\.realtimeV2) private var realtimeV2
   @StateObject private var viewModel = AccountSettingsViewModel()
   @State private var sessionToRevoke: InlineProtocol.AccountSession?
+  @State private var isLinkingDevice = false
 
   var body: some View {
     Form {
+      Section {
+        LabeledContent {
+          Button("Link a Device...") { isLinkingDevice = true }
+        } label: {
+          SettingsRowLabel(
+            .linkDevice,
+            description: "Sign in the Inline CLI or another device by pasting its sign-in link."
+          )
+        }
+        .settingsSearchAnchor(.linkDevice)
+      }
+
       Section {
         if let errorState = viewModel.errorState {
           if viewModel.sessions.isEmpty {
@@ -596,6 +609,11 @@ struct AccountSessionsSettingsDetailView: View {
     }
     .task {
       await viewModel.loadSessions(realtimeV2: realtimeV2)
+    }
+    .sheet(isPresented: $isLinkingDevice) {
+      LinkDeviceSheet {
+        Task { await viewModel.loadSessions(realtimeV2: realtimeV2) }
+      }
     }
   }
 }

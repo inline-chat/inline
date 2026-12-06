@@ -89,6 +89,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
   case skilledAgents
 
   // Active Sessions
+  case linkDevice
   case signedInDevices
 
 #if SPARKLE
@@ -161,7 +162,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
       .hotkeys
     case .agentSetup, .createBot, .yourBots, .skilledAgents:
       .bots
-    case .signedInDevices:
+    case .linkDevice, .signedInDevices:
       .activeSessions
 #if SPARKLE
     case .softwareUpdate, .automaticUpdates, .updateChannel:
@@ -242,6 +243,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .createBot: "Create Bot"
     case .yourBots: "Your Bots"
     case .skilledAgents: "Skilled Agents"
+    case .linkDevice: "Link a Device"
     case .signedInDevices: "Signed-In Devices"
 #if SPARKLE
     case .softwareUpdate: "Software Update"
@@ -310,6 +312,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .createBot: "Create Bot"
     case .yourBots: "Your Bots"
     case .skilledAgents: "Skilled Agents"
+    case .linkDevice: "Link a Device"
     case .signedInDevices: "Signed-In Devices"
 #if SPARKLE
     case .softwareUpdate: "Status"
@@ -392,6 +395,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .createBot: ["new bot", "token"]
     case .yourBots: ["manage", "token"]
     case .skilledAgents: ["agents", "mention", "roles"]
+    case .linkDevice: ["qr", "scan", "sign in", "login", "cli", "approve", "new device"]
     case .signedInDevices: ["sessions", "devices", "revoke", "log out", "security"]
 #if SPARKLE
     case .softwareUpdate: ["check for updates", "install", "version"]

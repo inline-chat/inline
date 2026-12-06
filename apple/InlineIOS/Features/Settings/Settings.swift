@@ -75,7 +75,7 @@ struct SettingsView: View {
           destination: ConnectorsView()
         )
         SettingsNavigationRow(
-          title: "Active Sessions",
+          title: "Devices",
           systemImage: "laptopcomputer.and.iphone",
           color: .blue,
           destination: AccountSessionsSettingsView()

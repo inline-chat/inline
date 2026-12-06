@@ -103,9 +103,10 @@ export const loginTransactions = pgTable(
       "login_transactions_status_valid",
       sql`${table.status} in ('pending', 'claimed', 'complete', 'cancelled')`,
     ),
+    // "app_approval": approved from an already signed-in first-party app (scan to sign in).
     methodValid: check(
       "login_transactions_method_valid",
-      sql`${table.authMethod} is null or ${table.authMethod} in ('email', 'phone', 'google', 'apple')`,
+      sql`${table.authMethod} is null or ${table.authMethod} in ('email', 'phone', 'google', 'apple', 'app_approval')`,
     ),
     typedTarget: check(
       "login_transactions_typed_target",

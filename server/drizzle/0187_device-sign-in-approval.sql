@@ -1,0 +1,2 @@
+ALTER TABLE "login_transactions" DROP CONSTRAINT "login_transactions_method_valid";--> statement-breakpoint
+ALTER TABLE "login_transactions" ADD CONSTRAINT "login_transactions_method_valid" CHECK ("login_transactions"."auth_method" is null or "login_transactions"."auth_method" in ('email', 'phone', 'google', 'apple', 'app_approval'));

@@ -1,10 +1,27 @@
+import Auth
 import InlineKit
+import InlineUI
 import SwiftUI
 
 struct OnboardingGetStarted: View {
   @EnvironmentObject var onboardingViewModel: OnboardingViewModel
 
   var body: some View {
+    HStack(spacing: 0) {
+      methods
+        .frame(maxWidth: .infinity)
+
+      // Scan to sign in sits beside the methods, as in Telegram Desktop and WhatsApp.
+      Divider()
+        .padding(.vertical, 80)
+
+      DeviceLinkSignInPanel(onSignedIn: signedIn)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24)
+    }
+  }
+
+  private var methods: some View {
     VStack {
       Spacer()
 
@@ -48,6 +65,23 @@ struct OnboardingGetStarted: View {
       Spacer()
     }
     .padding()
+  }
+
+  /// Same finish as a code sign-in in OnboardingEnterCode.
+  private func signedIn(_ result: VerifyCode) {
+    guard let accountMutationToken = result.accountMutationToken,
+          (try? Auth.shared.handle.validateAccountMutation(accountMutationToken)) != nil
+    else { return }
+    Analytics.identify(
+      userId: result.userId,
+      email: result.user.email,
+      name: result.user.anyName,
+      username: result.user.username
+    )
+    AppSettings.shared.resolveSidebarModeForAccount(
+      createdAt: Date(timeIntervalSince1970: TimeInterval(result.user.date))
+    )
+    onboardingViewModel.navigateAfterLogin(pendingSetup: result.user.pendingSetup == true)
   }
 
   private func providerButton(_ provider: ProviderSignInProvider) -> some View {

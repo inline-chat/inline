@@ -16,6 +16,10 @@ enum PeerInfoMacHarness {
     if CommandLine.arguments.contains("--peerinfo-harness-dark") {
       NSApp.appearance = NSAppearance(named: .darkAqua)
     }
+    if let path = DeviceLinkMacSnapshot.path {
+      DeviceLinkMacSnapshot.run(to: path, dependencies: dependencies)
+      return
+    }
     PeerInfoDebugFixture.seed(dependencies.database)
     PeerInfoDebugFixture.seedAgents()
     BotsSettingsDebugFixture.seed()
@@ -57,10 +61,16 @@ private struct PeerInfoMacHarnessView: View {
         ForEach(BotsSettingsDebugFixture.Case.allCases, id: \.rawValue) { item in
           Text(item.title).tag(item.rawValue)
         }
+        ForEach(DeviceLinkDebugFixture.Case.allCases, id: \.rawValue) { item in
+          Text(item.title).tag(item.rawValue)
+        }
       }
       .navigationSplitViewColumnWidth(200)
     } detail: {
-      if let selection, let botsCase = BotsSettingsDebugFixture.Case(rawValue: selection) {
+      if let selection, let deviceLinkCase = DeviceLinkDebugFixture.Case(rawValue: selection) {
+        DeviceLinkMacHarnessCase(harnessCase: deviceLinkCase)
+          .id(selection)
+      } else if let selection, let botsCase = BotsSettingsDebugFixture.Case(rawValue: selection) {
         BotsSettingsHarnessCase(harnessCase: botsCase)
           .id(selection)
       } else if let item = PeerInfoDebugFixture.cases.first(where: { $0.id == selection }) {

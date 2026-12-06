@@ -1,5 +1,5 @@
 import { and, eq, gt, isNull, or } from "drizzle-orm"
-import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto"
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import { isIP } from "node:net"
 import { db } from "@in/server/db"
 import {
@@ -23,7 +23,8 @@ const LOGIN_TTL_MS = 10 * 60 * 1_000
 
 export type AuthenticatedAccount = {
   userId: number
-  method: "email" | "phone" | "google" | "apple"
+  /** "app_approval": approved from an already signed-in first-party app (scan to sign in). */
+  method: "email" | "phone" | "google" | "apple" | "app_approval"
 }
 
 const digest = (value: string): Buffer => createHash("sha256").update(value).digest()
@@ -31,6 +32,13 @@ const randomCapability = (): string => randomBytes(32).toString("base64url")
 const verificationCode = (): string => {
   const value = randomBytes(3).readUIntBE(0, 3) % 1_000_000
   return value.toString().padStart(6, "0")
+}
+
+/** Whether a typed code matches a login's 6-digit code, in constant time. */
+export const sameVerificationCode = (provided: string, expected: string): boolean => {
+  const left = Buffer.from(provided.trim())
+  const right = Buffer.from(expected)
+  return left.length === right.length && timingSafeEqual(left, right)
 }
 
 export async function beginInlineProtocolBrowserLogin(input: {
@@ -192,14 +200,29 @@ export async function completeHostedLogin(input: {
   account: AuthenticatedAccount
   ip?: string
   now?: Date
-}): Promise<{ targetKind: "inline_protocol_key" | "oauth_authorization" | "native_app" }> {
+  /**
+   * Device approval: under the row lock, the request must still be the scanned
+   * one, started after `startedAfter`, with no other account proved in a browser.
+   */
+  approval?: { capability: string; startedAfter: Date }
+}): Promise<{
+  targetKind: "inline_protocol_key" | "oauth_authorization" | "native_app"
+  /** The new account session, for inline_protocol_key targets. */
+  accountSessionId?: number
+}> {
   const now = input.now ?? new Date()
+  const approval = input.approval
   const completed = await db.transaction(async (tx) => {
     const transaction = (await tx.select().from(loginTransactions).where(and(
       eq(loginTransactions.id, input.transactionId),
       eq(loginTransactions.status, "pending"),
       gt(loginTransactions.expiresAt, now),
       isNull(loginTransactions.cancelledAt),
+      approval ? eq(loginTransactions.capabilityHash, digest(approval.capability)) : undefined,
+      approval ? gt(loginTransactions.createdAt, approval.startedAfter) : undefined,
+      approval
+        ? or(isNull(loginTransactions.userId), eq(loginTransactions.userId, input.account.userId))
+        : undefined,
     )).for("update").limit(1))[0]
     if (!transaction) throw new InlineError(InlineError.ApiError.UNAUTHORIZED)
 
@@ -215,6 +238,7 @@ export async function completeHostedLogin(input: {
     if (claimed.length !== 1) throw new InlineError(InlineError.ApiError.UNAUTHORIZED)
 
     let replacement: SessionReplacement | undefined
+    let accountSessionId: number | undefined
     if (transaction.targetKind === "inline_protocol_key" && transaction.inlineProtocolAuthKeyId) {
       const authorized = await authorizeInlineProtocolKey({
         tx,
@@ -227,6 +251,7 @@ export async function completeHostedLogin(input: {
         now,
       })
       replacement = authorized.replacement
+      accountSessionId = authorized.accountSessionId
     } else if (transaction.targetKind === "oauth_authorization" && transaction.oauthAuthRequestId) {
       // Transitional MCP bridge: the OAuth target, not the authentication
       // method, owns this backing session until MCP executes grant-aware calls.
@@ -274,10 +299,17 @@ export async function completeHostedLogin(input: {
       eq(loginTransactions.id, transaction.id),
       eq(loginTransactions.status, "claimed"),
     ))
-    return { targetKind: transaction.targetKind as "inline_protocol_key" | "oauth_authorization" | "native_app", replacement }
+    return {
+      targetKind: transaction.targetKind as "inline_protocol_key" | "oauth_authorization" | "native_app",
+      replacement,
+      accountSessionId,
+    }
   })
   await finishInlineProtocolSessionReplacement(completed.replacement)
-  return { targetKind: completed.targetKind }
+  return {
+    targetKind: completed.targetKind,
+    ...(completed.accountSessionId !== undefined ? { accountSessionId: completed.accountSessionId } : {}),
+  }
 }
 
 export async function inlineProtocolBrowserLoginStatus(input: {

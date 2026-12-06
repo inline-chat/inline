@@ -183,6 +183,7 @@ export const handleMessage = async (message: ClientMessage, rootContext: RootCon
     sessionId: conn?.sessionId ?? 0,
     isBot: conn?.isBot ?? false,
     connectionId,
+    ip: rootContext.requestMetadata?.ip,
     sendRaw,
     sendRpcReply,
   }
