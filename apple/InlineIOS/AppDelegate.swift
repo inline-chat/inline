@@ -351,10 +351,25 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
   ) {
     MainActor.assumeIsolated { BackgroundSends.shared.pushReceived() }
-    guard let account = MessageNotificationAccount.capture(userInfo: userInfo),
-          NotificationSyncCleaner.isSyncPush(userInfo)
-    else {
+    guard let account = MessageNotificationAccount.capture(userInfo: userInfo) else {
       completionHandler(.noData)
+      return
+    }
+    guard NotificationSyncCleaner.isSyncPush(userInfo) else {
+      // A message push woke the suspended app: store the new messages before the user taps.
+      // While on screen the live connection delivers them already.
+      let threadIdentifier = (userInfo["aps"] as? [String: Any])?["thread-id"] as? String ?? ""
+      guard application.applicationState == .background,
+            let target = MessageNotificationTarget(userInfo: userInfo, threadIdentifier: threadIdentifier)
+      else {
+        completionHandler(.noData)
+        return
+      }
+      MainActor.assumeIsolated {
+        PushWakeCatchUp.shared.handle(.init(target: target, account: account)) { finished in
+          completionHandler(finished ? .newData : .noData)
+        }
+      }
       return
     }
     let readOps = NotificationSyncOps(syncPushUserInfo: userInfo)
