@@ -92,11 +92,79 @@ struct ChatSpotlightIndexTests {
     #expect(switched.deleteEverything)
     #expect(switched.upserts == ["chat1:6:t1", "chat1:6:t2"])
 
-    let stale = ChatSpotlightIndex.plan(
-      entries: entries, accountID: 5, previous: first.state,
-      now: now.addingTimeInterval(ChatSpotlightIndex.fullReindexInterval + 1)
+    #expect(first.start.fingerprints.isEmpty)
+    #expect(first.state.fingerprints.count == 2)
+  }
+
+  @Test("the weekly pass writes everything again in place and drops removed chats")
+  func weeklyPlan() {
+    let now = Date(timeIntervalSince1970: 10_000_000)
+    let first = ChatSpotlightIndex.plan(
+      entries: [entry(1, title: "A", day: 2), entry(2, title: "B", day: 1)],
+      accountID: 5, previous: nil, now: now
     )
-    #expect(stale.deleteEverything)
+    let later = now.addingTimeInterval(ChatSpotlightIndex.fullReindexInterval + 1)
+    let weekly = ChatSpotlightIndex.plan(
+      entries: [entry(1, title: "A", day: 2), entry(3, title: "C", day: 3)],
+      accountID: 5, previous: first.state, now: later
+    )
+    #expect(!weekly.deleteEverything)
+    #expect(weekly.upserts == ["chat1:5:t3", "chat1:5:t1"])
+    #expect(weekly.deletions == ["chat1:5:t2"])
+    #expect(weekly.start.pending == ["chat1:5:t1"])
+    #expect(weekly.start.fullIndexDate == later)
+    #expect(weekly.state.pending == nil)
+  }
+
+  @Test("a long pass stops at its time budget and later updates continue it")
+  func resumesAcrossUpdates() async throws {
+    let stateURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("spotlight-test-\(UUID().uuidString).plist")
+    defer { try? FileManager.default.removeItem(at: stateURL) }
+    let writer = RecordingSpotlightWriter()
+    let count = ChatSpotlightIndex.batchSize * 2 + 7
+    let entries = (1 ... count).map { entry(Int64($0), title: "T\($0)", day: $0) }
+
+    let index = ChatSpotlightIndex(profile: "test", stateURL: stateURL, writer: writer, budget: .zero)
+    await index.update(entries: entries, accountID: 1)
+    #expect(await writer.domainDeletes == 1)
+    #expect(await writer.batches.map(\.count) == [ChatSpotlightIndex.batchSize])
+    #expect(await writer.batches.first?.first == "chat1:1:t\(count)")
+
+    // A fresh instance reads the saved progress, as after a relaunch.
+    let relaunched = ChatSpotlightIndex(profile: "test", stateURL: stateURL, writer: writer, budget: .zero)
+    await relaunched.update(entries: entries, accountID: 1)
+    await relaunched.update(entries: entries, accountID: 1)
+    await relaunched.update(entries: entries, accountID: 1)
+    #expect(await writer.domainDeletes == 1)
+    #expect(await writer.batches.map(\.count) == [ChatSpotlightIndex.batchSize, ChatSpotlightIndex.batchSize, 7])
+    #expect(Set(await writer.batches.joined()).count == count)
+  }
+
+  @Test("a cancelled update keeps what it wrote")
+  func cancelledUpdate() async throws {
+    let stateURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("spotlight-test-\(UUID().uuidString).plist")
+    defer { try? FileManager.default.removeItem(at: stateURL) }
+    let writer = RecordingSpotlightWriter(cancelAfterBatches: 1)
+    let count = ChatSpotlightIndex.batchSize * 3
+    let entries = (1 ... count).map { entry(Int64($0), title: "T\($0)", day: $0) }
+
+    let index = ChatSpotlightIndex(profile: "test", stateURL: stateURL, writer: writer, budget: .seconds(60))
+    let (started, start) = AsyncStream<Void>.makeStream()
+    let task = Task {
+      for await _ in started { break }
+      await index.update(entries: entries, accountID: 1)
+    }
+    await writer.setCancel { task.cancel() }
+    start.yield()
+    await task.value
+    #expect(await writer.batches.count == 1)
+
+    await index.update(entries: entries, accountID: 1)
+    #expect(await writer.domainDeletes == 1)
+    #expect(await writer.batches.count == 3)
+    #expect(Set(await writer.batches.joined()).count == count)
   }
 
   @Test("later updates send only changed and removed chats")
@@ -280,5 +348,33 @@ struct ChatSpotlightIndexTests {
       ),
       sortDateOverride: Date(timeIntervalSince1970: date)
     )
+  }
+}
+
+private actor RecordingSpotlightWriter: ChatSpotlightWriter {
+  private(set) var domainDeletes = 0
+  private(set) var batches: [[String]] = []
+  private let cancelAfterBatches: Int?
+  private var cancel: (@Sendable () -> Void)?
+
+  init(cancelAfterBatches: Int? = nil) {
+    self.cancelAfterBatches = cancelAfterBatches
+  }
+
+  nonisolated var isAvailable: Bool { true }
+
+  func setCancel(_ cancel: @escaping @Sendable () -> Void) {
+    self.cancel = cancel
+  }
+
+  func deleteItems(inDomains domains: [String]) async throws {
+    domainDeletes += 1
+  }
+
+  func deleteItems(_ identifiers: [String]) async throws {}
+
+  func index(_ items: sending [CSSearchableItem]) async throws {
+    batches.append(items.map(\.uniqueIdentifier))
+    if batches.count == cancelAfterBatches { cancel?() }
   }
 }

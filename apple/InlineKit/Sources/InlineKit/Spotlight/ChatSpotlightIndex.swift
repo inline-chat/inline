@@ -205,18 +205,50 @@ public enum ChatSpotlightID {
   }
 }
 
+/// Where Spotlight items go: the system index in the app, a recorder in tests.
+protocol ChatSpotlightWriter: Sendable {
+  var isAvailable: Bool { get }
+  func deleteItems(inDomains domains: [String]) async throws
+  func deleteItems(_ identifiers: [String]) async throws
+  func index(_ items: sending [CSSearchableItem]) async throws
+}
+
+struct SystemChatSpotlightWriter: ChatSpotlightWriter, @unchecked Sendable {
+  let index: CSSearchableIndex
+
+  var isAvailable: Bool { CSSearchableIndex.isIndexingAvailable() }
+
+  func deleteItems(inDomains domains: [String]) async throws {
+    try await index.deleteSearchableItems(withDomainIdentifiers: domains)
+  }
+
+  func deleteItems(_ identifiers: [String]) async throws {
+    try await index.deleteSearchableItems(withIdentifiers: identifiers)
+  }
+
+  func index(_ items: sending [CSSearchableItem]) async throws {
+    try await index.indexSearchableItems(items)
+  }
+}
+
 /// Keeps the signed-in account's chats in Spotlight.
 ///
 /// Each update compares the chats with what was last indexed (kept in a small file next to the app's
-/// data) and sends only the changed and removed items. Everything is indexed again once a week, which
-/// also brings back items the system dropped. Calls run one after another, so a logout's `removeAll`
-/// always lands after an update that was already running.
+/// data) and sends only the changed and removed items. Everything is written again once a week, in
+/// place, which also brings back items the system dropped. Calls run one after another, so a logout's
+/// `removeAll` always lands after an update that was already running.
+///
+/// Updates run inside the app's short background refresh, and a full pass (first sign-in, the weekly
+/// pass) can take many seconds on a large account, mostly drawing thumbnails. So an update writes for
+/// at most `budget`, records progress after every batch, and stops when cancelled; the next update
+/// continues from there, most recent chats first.
 public actor ChatSpotlightIndex {
   public static let shared = ChatSpotlightIndex()
 
   static let maximumItems = 4000
   static let fullReindexInterval: TimeInterval = 7 * 24 * 60 * 60
-  private static let batchSize = 500
+  static let batchSize = 50
+  static let defaultBudget: Duration = .seconds(2)
   /// A failed write (the index is unavailable before first unlock, or Spotlight is busy) waits this long.
   static let retryDelay: TimeInterval = 10 * 60
   private static let log = Log.scoped("ChatSpotlight")
@@ -224,18 +256,26 @@ public actor ChatSpotlightIndex {
   struct State: Codable, Equatable {
     var accountID: Int64
     var fullIndexDate: Date
+    /// What each indexed item looked like when written.
     var fingerprints: [String: UInt64]
+    /// Items the weekly pass has yet to write again.
+    var pending: Set<String>?
   }
 
   struct Plan: Equatable {
     var deleteEverything: Bool
     var upserts: [String]
     var deletions: [String]
+    /// The state once the deletions are done; each written batch then moves it toward `state`.
+    var start: State
+    /// The state once every upsert is written.
     var state: State
   }
 
   private let profile: String
   private let stateURL: URL?
+  private let injectedWriter: (any ChatSpotlightWriter)?
+  private let budget: Duration
   private var state: State?
   private var didLoadState = false
   private var tail: Task<Void, Never>?
@@ -243,39 +283,57 @@ public actor ChatSpotlightIndex {
   /// was queued, while the account was still signed in) must not index after it: the removal is
   /// a logout, and the update would put the old account's chats back.
   private var removals = 0
-  /// After a failed write, when to try again. Until then updates are skipped: a failure forgets
-  /// what was indexed, so each retry deletes and rewrites every chat.
+  /// After a failed write (the index is unavailable before first unlock, or Spotlight is busy),
+  /// when to try again. Until then updates are skipped.
   private var retryAfter: Date?
 
-  init(profile: String? = ProjectConfig.userProfile, stateURL: URL? = nil) {
+  init(
+    profile: String? = ProjectConfig.userProfile,
+    stateURL: URL? = nil,
+    writer: (any ChatSpotlightWriter)? = nil,
+    budget: Duration = ChatSpotlightIndex.defaultBudget
+  ) {
     let profile = (profile?.isEmpty == false ? profile : nil) ?? "default"
     self.profile = profile
     self.stateURL = stateURL ?? Self.defaultStateURL(profile: profile)
+    injectedWriter = writer
+    self.budget = budget
   }
 
   private var rootDomain: String { "chats.\(profile)" }
   private func domain(accountID: Int64) -> String { "\(rootDomain).\(accountID)" }
 
-  private lazy var index: CSSearchableIndex = {
+  private lazy var writer: any ChatSpotlightWriter = injectedWriter ?? {
     #if os(iOS)
-    CSSearchableIndex(name: "chats-\(profile)", protectionClass: .completeUntilFirstUserAuthentication)
+    SystemChatSpotlightWriter(index: CSSearchableIndex(
+      name: "chats-\(profile)",
+      protectionClass: .completeUntilFirstUserAuthentication
+    ))
     #else
-    CSSearchableIndex(name: "chats-\(profile)")
+    SystemChatSpotlightWriter(index: CSSearchableIndex(name: "chats-\(profile)"))
     #endif
   }()
 
   // MARK: Public
 
   /// Indexes `snapshots` for `accountID`, the home list's chats. `renderAvatar` draws initials and
-  /// thread avatars; without it those results show the app icon.
+  /// thread avatars; without it those results show the app icon. Cancelling the caller stops the
+  /// update after the batch being written; what was written is kept.
   public func update(
     snapshots: [HomeChatListItemSnapshot],
     accountID: Int64,
     renderAvatar: ChatSpotlightAvatarRenderer? = nil
   ) async {
-    let entries = ChatSpotlightEntry.entries(from: snapshots)
+    await update(entries: ChatSpotlightEntry.entries(from: snapshots), accountID: accountID, renderAvatar: renderAvatar)
+  }
+
+  func update(
+    entries: [ChatSpotlightEntry],
+    accountID: Int64,
+    renderAvatar: ChatSpotlightAvatarRenderer? = nil
+  ) async {
     let removals = removals
-    await enqueue {
+    await enqueue(cancellable: true) {
       await $0.apply(entries: entries, accountID: accountID, renderAvatar: renderAvatar, plannedAtRemovals: removals)
     }
   }
@@ -323,39 +381,56 @@ public actor ChatSpotlightIndex {
       order.append(id)
     }
 
-    let reuse = previous.flatMap { previous in
-      previous.accountID == accountID && now.timeIntervalSince(previous.fullIndexDate) < fullReindexInterval
-        ? previous : nil
-    }
-    guard let reuse else {
+    guard let previous, previous.accountID == accountID else {
       return Plan(
         deleteEverything: true,
         upserts: order,
         deletions: [],
+        start: State(accountID: accountID, fullIndexDate: now, fingerprints: [:]),
         state: State(accountID: accountID, fullIndexDate: now, fingerprints: fingerprints)
       )
     }
 
-    let upserts = order.filter { reuse.fingerprints[$0] != fingerprints[$0] }
-    let deletions = reuse.fingerprints.keys.filter { fingerprints[$0] == nil }.sorted()
+    var start = previous
+    if now.timeIntervalSince(previous.fullIndexDate) >= fullReindexInterval {
+      // Written again in place rather than cleared first, so results stay up while the pass runs.
+      start.fullIndexDate = now
+      start.pending = Set(previous.fingerprints.keys)
+    }
+    let deletions = previous.fingerprints.keys.filter { fingerprints[$0] == nil }.sorted()
+    for id in deletions {
+      start.fingerprints[id] = nil
+      start.pending?.remove(id)
+    }
+    let pending = start.pending ?? []
+    if pending.isEmpty { start.pending = nil }
+    let upserts = order.filter { start.fingerprints[$0] != fingerprints[$0] || pending.contains($0) }
     return Plan(
       deleteEverything: false,
       upserts: upserts,
       deletions: deletions,
-      state: State(accountID: accountID, fullIndexDate: reuse.fullIndexDate, fingerprints: fingerprints)
+      start: start,
+      state: State(accountID: accountID, fullIndexDate: start.fullIndexDate, fingerprints: fingerprints)
     )
   }
 
   // MARK: Work
 
-  private func enqueue(_ operation: @escaping @Sendable (isolated ChatSpotlightIndex) async -> Void) async {
+  private func enqueue(
+    cancellable: Bool = false,
+    _ operation: @escaping @Sendable (isolated ChatSpotlightIndex) async -> Void
+  ) async {
     let previous = tail
     let task = Task {
       await previous?.value
       await operation(self)
     }
     tail = task
-    await task.value
+    if cancellable {
+      await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    } else {
+      await task.value
+    }
   }
 
   private func apply(
@@ -364,8 +439,7 @@ public actor ChatSpotlightIndex {
     renderAvatar: ChatSpotlightAvatarRenderer?,
     plannedAtRemovals: Int
   ) async {
-    guard plannedAtRemovals == removals else { return }
-    guard CSSearchableIndex.isIndexingAvailable() else { return }
+    guard plannedAtRemovals == removals, !Task.isCancelled, writer.isAvailable else { return }
     if let retryAfter, Date() < retryAfter { return }
     loadStateIfNeeded()
     let plan = Self.plan(entries: entries, accountID: accountID, previous: state, now: Date())
@@ -375,32 +449,44 @@ public actor ChatSpotlightIndex {
       entries.map { (ChatSpotlightID.make(accountID: accountID, peer: $0.peer), $0) },
       uniquingKeysWith: { first, _ in first }
     )
+    let deadline = ContinuousClock.now + budget
+    var written = 0
     do {
       if plan.deleteEverything {
-        try await index.deleteSearchableItems(withDomainIdentifiers: [rootDomain])
+        try await writer.deleteItems(inDomains: [rootDomain])
       }
       if !plan.deletions.isEmpty {
-        try await index.deleteSearchableItems(withIdentifiers: plan.deletions)
+        try await writer.deleteItems(plan.deletions)
       }
-      // Items are built a batch at a time so only one batch of thumbnails is in memory.
-      for start in stride(from: 0, to: plan.upserts.count, by: Self.batchSize) {
+      // From here the stored state follows the index batch by batch, so an update that runs out of
+      // time, is cancelled or fails leaves a state the next update continues from.
+      state = plan.start
+      saveState()
+      // Items are built a batch at a time so only one batch of thumbnails is in memory. Every update
+      // writes at least one batch, so a long pass always moves forward.
+      while written < plan.upserts.count, written == 0 || ContinuousClock.now < deadline {
         try Task.checkCancellation()
-        let items = plan.upserts[start ..< min(start + Self.batchSize, plan.upserts.count)].compactMap { id in
-          byID[id].map { searchableItem(id: id, entry: $0, accountID: accountID, renderAvatar: renderAvatar) }
+        let ids = plan.upserts[written ..< min(written + Self.batchSize, plan.upserts.count)]
+        let items = Self.searchableItems(
+          ids: ids, entries: byID, domain: domain(accountID: accountID), renderAvatar: renderAvatar
+        )
+        try await writer.index(items)
+        for id in ids {
+          state?.fingerprints[id] = plan.state.fingerprints[id]
+          state?.pending?.remove(id)
         }
-        try await index.indexSearchableItems(items)
+        if state?.pending?.isEmpty == true { state?.pending = nil }
+        saveState()
+        written += ids.count
       }
-      state = plan.state
       retryAfter = nil
-      saveState()
       Self.log.debug(
-        "Spotlight chats: \(plan.upserts.count) indexed, \(plan.deletions.count) removed, full=\(plan.deleteEverything)"
+        "Spotlight chats: \(written)/\(plan.upserts.count) indexed, \(plan.deletions.count) removed, full=\(plan.deleteEverything)"
       )
+    } catch is CancellationError {
+      Self.log.debug("Spotlight chats: stopped after \(written)/\(plan.upserts.count)")
     } catch {
-      // Forget what was indexed so the next update starts over instead of trusting a partial write.
-      state = nil
       retryAfter = Date().addingTimeInterval(Self.retryDelay)
-      saveState()
       Self.log.error("Failed to update Spotlight chats", error: error)
     }
   }
@@ -410,16 +496,28 @@ public actor ChatSpotlightIndex {
     didLoadState = true
     saveState()
     do {
-      try await index.deleteSearchableItems(withDomainIdentifiers: [rootDomain])
+      try await writer.deleteItems(inDomains: [rootDomain])
     } catch {
       Self.log.error("Failed to remove Spotlight chats", error: error)
     }
   }
 
-  private func searchableItem(
+  /// Static, so the items belong to no isolation domain and can be handed to the writer.
+  private static func searchableItems(
+    ids: ArraySlice<String>,
+    entries: [String: ChatSpotlightEntry],
+    domain: String,
+    renderAvatar: ChatSpotlightAvatarRenderer?
+  ) -> [CSSearchableItem] {
+    ids.compactMap { id in
+      entries[id].map { searchableItem(id: id, entry: $0, domain: domain, renderAvatar: renderAvatar) }
+    }
+  }
+
+  private static func searchableItem(
     id: String,
     entry: ChatSpotlightEntry,
-    accountID: Int64,
+    domain: String,
     renderAvatar: ChatSpotlightAvatarRenderer?
   ) -> CSSearchableItem {
     let attributes = CSSearchableItemAttributeSet(contentType: .message)
@@ -431,7 +529,7 @@ public actor ChatSpotlightIndex {
     attributes.thumbnailData = Self.thumbnail(for: entry.avatar, renderAvatar: renderAvatar)
     let item = CSSearchableItem(
       uniqueIdentifier: id,
-      domainIdentifier: domain(accountID: accountID),
+      domainIdentifier: domain,
       attributeSet: attributes
     )
     // Items otherwise expire 30 days after indexing; the weekly full pass keeps them current.
