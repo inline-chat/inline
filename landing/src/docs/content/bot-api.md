@@ -165,7 +165,7 @@ Revenue grew 18% this quarter.
 - A malformed widget fails the send with a `description` that names the rule to fix.
 - Buttons call `inline.action(name, payload)`. The bot then gets a `message_action` update with `widget_call: {name, payload}`, and `action.action_id` is the widget's `id`. Treat it as user input. `inline.sendPrompt(text)`, `inline.copy(text)` and `inline.openLink(url)` stay in the viewer's app.
 
-Received messages show a widget as a `{type: "widget"}` block in `rich_message.blocks`. People see widgets in the Inline Mac app with Settings › Experimental › Message Widgets on; other clients show the title.
+Received messages show a widget as a `{type: "widget"}` block in `rich_message.blocks`. People see widgets in the Inline Mac app, inline in the message and in their own window from the widget's expand button; other clients show the title.
 
 ## Updates
 
