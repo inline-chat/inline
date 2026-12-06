@@ -236,9 +236,11 @@ fn inline_error(error: impl std::fmt::Display) -> InlineError {
     InlineError(super::safe_diagnostic(&error.to_string()))
 }
 
+/// Inline's uploads take photos as JPEG or PNG only; other images (GIF,
+/// WebP) still arrive, as files.
 fn media_kind(mime: &str) -> MediaKind {
     match mime.split(';').next().unwrap_or("").trim() {
-        "image/jpeg" | "image/png" | "image/gif" | "image/webp" => MediaKind::Photo,
+        "image/jpeg" | "image/png" => MediaKind::Photo,
         _ => MediaKind::Document,
     }
 }
@@ -1518,6 +1520,7 @@ mod tests {
         assert_eq!(media_kind("image/png; charset=binary"), MediaKind::Photo);
         assert_eq!(media_kind("image/png"), MediaKind::Photo);
         assert_eq!(media_kind("application/pdf"), MediaKind::Document);
+        assert_eq!(media_kind("image/webp"), MediaKind::Document);
     }
 }
 
