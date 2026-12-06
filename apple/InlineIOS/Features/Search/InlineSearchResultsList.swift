@@ -41,8 +41,8 @@ struct InlineSearchResultsList: View {
 
         ForEach(showsAllChats ? chats : Array(chats.prefix(Self.collapsedChatCount))) { result in
           searchChatRow(for: result)
-            // Match the polished Home rows: spacing belongs inside the
-            // interactive source so hold highlighting lifts the whole cell.
+            // Spacing belongs inside the interactive source so hold
+            // highlighting lifts the whole cell.
             .listRowInsets(EdgeInsets())
         }
       }

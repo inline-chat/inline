@@ -240,7 +240,6 @@ public class ProcessEntities {
 
       switch entity.type {
         case .url:
-          // URL is the text itself
           let urlText = (text as NSString).substring(with: range)
           if isValidPhoneNumberCandidate(urlText) {
             guard configuration.renderPhoneNumbers else { break }
@@ -1008,7 +1007,7 @@ public class ProcessEntities {
       entities = extractMathFromMarkdown(text: &text, existingEntities: entities, opaqueRanges: &opaqueMathRanges)
 
       // Extract pre code entities from ```text``` markdown syntax and update all entity offsets
-      // The math scan already honors code precedence; TeX itself now shields code-like syntax.
+      // The math scan already honors code precedence; TeX itself shields code-like syntax.
       entities = extractPreFromMarkdown(text: &text, existingEntities: entities, opaqueRanges: &opaqueMathRanges)
 
       // Quote lines are found after code blocks so a "> " inside a fence stays literal code.
@@ -1062,7 +1061,6 @@ public class ProcessEntities {
     entities = extractEmailEntities(text: text, existingEntities: entities, opaqueRanges: opaqueMathRanges)
     entities = extractPhoneNumberEntities(text: text, existingEntities: entities, opaqueRanges: opaqueMathRanges)
 
-    // Sort entities by offset
     entities.sort { $0.offset < $1.offset }
 
     var messageEntities = MessageEntities()
@@ -1381,7 +1379,6 @@ public class ProcessEntities {
   public static func isMonospaceFont(_ font: PlatformFont) -> Bool {
     let fontName = font.fontName
 
-    // Check cache first for performance
     if let cached = getCachedMonospaceResult(for: fontName) {
       return cached
     }
@@ -1395,7 +1392,6 @@ public class ProcessEntities {
       monospacePatterns.contains { fontName.contains($0) }
     #endif
 
-    // Cache the result for performance
     setCachedMonospaceResult(for: fontName, result: isMonospace)
     return isMonospace
   }
@@ -1903,7 +1899,6 @@ public class ProcessEntities {
     var removals: [OffsetRemoval] = []
 
     for match in matches.reversed() {
-      // Get the full match range (including **)
       let fullRange = match.range(at: 0)
 
       // Skip if this match is within a code block
@@ -1911,22 +1906,18 @@ public class ProcessEntities {
         continue
       }
 
-      // Get the content range (excluding **)
       if match.numberOfRanges > 1 {
         let contentRange = match.range(at: 1)
 
         if fullRange.location != NSNotFound, contentRange.location != NSNotFound {
-          // Convert NSRange to Range<String.Index> safely
           guard let swiftFullRange = Range(fullRange, in: text),
                 let swiftContentRange = Range(contentRange, in: text)
           else {
             continue // Skip this match if range conversion fails
           }
 
-          // Extract content text
           let contentText = String(text[swiftContentRange])
 
-          // Replace the full match with just the content
           text.replaceSubrange(swiftFullRange, with: contentText)
 
           let openMarkerLength = 2
@@ -1949,7 +1940,6 @@ public class ProcessEntities {
     applyOffsetRemovals(&opaqueRanges, removals: removals)
     applyOffsetRemovals(&boldEntities, removals: removals)
 
-    // Add bold entities to the list
     allEntities.append(contentsOf: boldEntities)
 
     return allEntities
@@ -1973,7 +1963,6 @@ public class ProcessEntities {
     var removals: [OffsetRemoval] = []
 
     for match in matches.reversed() {
-      // Get the full match range (including `)
       let fullRange = match.range(at: 0)
 
       // Skip if this match is within a code block (prevents nested code blocks)
@@ -1981,7 +1970,6 @@ public class ProcessEntities {
         continue
       }
 
-      // Get the content range (excluding `)
       if match.numberOfRanges > 2 {
         var contentRange = match.range(at: 2)
         let rawContent = nsText.substring(with: contentRange)
@@ -1993,17 +1981,14 @@ public class ProcessEntities {
         }
 
         if fullRange.location != NSNotFound, contentRange.location != NSNotFound {
-          // Convert NSRange to Range<String.Index> safely
           guard let swiftFullRange = Range(fullRange, in: text),
                 let swiftContentRange = Range(contentRange, in: text)
           else {
             continue // Skip this match if range conversion fails
           }
 
-          // Extract content text
           let contentText = String(text[swiftContentRange])
 
-          // Replace the full match with just the content
           text.replaceSubrange(swiftFullRange, with: contentText)
 
           let openMarkerLength = contentRange.location - fullRange.location
@@ -2026,7 +2011,6 @@ public class ProcessEntities {
     applyOffsetRemovals(&opaqueRanges, removals: removals)
     applyOffsetRemovals(&inlineCodeEntities, removals: removals)
 
-    // Add inline code entities to the list
     allEntities.append(contentsOf: inlineCodeEntities)
 
     return allEntities
@@ -2444,7 +2428,6 @@ public class ProcessEntities {
       }
 
       if fullRange.location != NSNotFound, contentRange.location != NSNotFound {
-        // Convert NSRange to Range<String.Index> safely
         guard let swiftContentRange = Range(contentRange, in: text)
         else {
           continue // Skip this match if range conversion fails
@@ -2549,7 +2532,6 @@ public class ProcessEntities {
     applyOffsetAdjustments(&opaqueRanges, adjustments: adjustments)
     applyOffsetAdjustments(&preEntities, adjustments: adjustments)
 
-    // Add pre entities to the list
     allEntities.append(contentsOf: preEntities)
 
     return allEntities
@@ -2572,7 +2554,6 @@ public class ProcessEntities {
     var removals: [OffsetRemoval] = []
 
     for match in matches.reversed() {
-      // Get the full match range (including surrounding whitespace/boundaries and _)
       let fullRange = match.range(at: 0)
 
       // Skip if this match is within a code block
@@ -2580,35 +2561,29 @@ public class ProcessEntities {
         continue
       }
 
-      // Get the content range (excluding _ and whitespace) - now in group 2
+      // The content range (excluding _ and whitespace) is group 2
       if match.numberOfRanges > 2 {
         let contentRange = match.range(at: 2)
         let leadingWhitespace = match.range(at: 1) // First capture group (^|\\s)
         let trailingWhitespace = match.range(at: 3) // Third capture group (\\s|$)
 
         if fullRange.location != NSNotFound, contentRange.location != NSNotFound {
-          // Convert NSRange to Range<String.Index> safely
           guard let swiftFullRange = Range(fullRange, in: text),
                 let swiftContentRange = Range(contentRange, in: text)
           else {
             continue // Skip this match if range conversion fails
           }
 
-          // Extract content text
           let contentText = String(text[swiftContentRange])
 
-          // Calculate the leading whitespace length
           let leadingLength = leadingWhitespace.location != NSNotFound ? leadingWhitespace.length : 0
 
-          // Calculate the trailing whitespace length
           let trailingLength = trailingWhitespace.location != NSNotFound ? trailingWhitespace.length : 0
 
-          // Create replacement text: leading whitespace + content + trailing whitespace
           let leadingText = leadingLength > 0 ? String(text[Range(leadingWhitespace, in: text)!]) : ""
           let trailingText = trailingLength > 0 ? String(text[Range(trailingWhitespace, in: text)!]) : ""
           let replacementText = leadingText + contentText + trailingText
 
-          // Replace the full match with the replacement text
           text.replaceSubrange(swiftFullRange, with: replacementText)
 
           let openMarkerPosition = contentRange.location - 1
@@ -2630,7 +2605,6 @@ public class ProcessEntities {
     applyOffsetRemovals(&opaqueRanges, removals: removals)
     applyOffsetRemovals(&italicEntities, removals: removals)
 
-    // Add italic entities to the list
     allEntities.append(contentsOf: italicEntities)
 
     return allEntities

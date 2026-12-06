@@ -43,7 +43,6 @@ extension ComposeView {
       draftManager.markLoaded(text: draft, entities: entities)
 
       if let entities {
-        // Use ProcessEntities to apply entities to text
         let attributedText = ProcessEntities.toAttributedString(
           text: draft,
           entities: entities,

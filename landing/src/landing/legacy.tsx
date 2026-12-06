@@ -28,9 +28,6 @@ const COPY = {
       after: "",
     },
     { text: "Work chat built for collective thinking" },
-    // { text: "Where work happens" },
-    // { text: "iMessage, but for teams" },
-    // { text: "Messaging for focused work" },
   ],
   description: "A fast, lightweight and powerful chat app for teams that makes sharing ideas an absolute joy.",
   cta: "Download Inline",
@@ -200,11 +197,6 @@ export function LegacyLanding() {
 
         <div
           {...stylex.props(styles.content)}
-          // style={{
-          //   transform: `translate(${parallaxOffset.x * 0.1}px, ${
-          //     parallaxOffset.y * 0.1
-          //   }px)`,
-          // }}
         >
           <h1 {...stylex.props(styles.logotype)}>
             <motion.div
@@ -317,8 +309,6 @@ export function LegacyLanding() {
               animate={{ opacity: 1, y: 0 }}
               transition={{
                 delay: 1 + index * 0.05,
-                // duration: 0.2,
-                // ease: "easeOut",
               }}
             >
               <h3 {...stylex.props(styles.cardHeading)}>{title}</h3>

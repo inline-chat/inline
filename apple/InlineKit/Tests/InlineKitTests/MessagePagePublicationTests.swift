@@ -75,7 +75,6 @@ struct MessagePagePublicationTests {
     // list pages older before the reader scrolls away from the latest row.
     #expect(await model.loadBatchAsync(at: .older))
     let loaded = model.messages.map(\.message.messageId)
-    // More than the latest screenful a reload at the bottom used to keep.
     #expect(loaded.count > MessagesProgressiveViewModel.defaultInitialLimit())
     #expect(loaded.contains(300))
 

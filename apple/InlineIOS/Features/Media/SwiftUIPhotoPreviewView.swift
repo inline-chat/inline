@@ -110,7 +110,7 @@ struct SwiftUIPhotoPreviewView: View {
   let onSave: ((UIImage) -> Void)? = nil
   let onShare: ((UIImage) -> Void)? = nil
 
-  // Legacy single photo constructor
+  // Single photo constructor
   init(
     image: UIImage,
     caption: Binding<String>,
@@ -168,7 +168,6 @@ struct SwiftUIPhotoPreviewView: View {
   private let thumbnailSpacing: CGFloat = 4
   private let previewStripHeight: CGFloat = 58
 
-  // Computed properties for consistent sizing
   private var sendButtonSize: CGFloat {
     44
   }
@@ -176,7 +175,6 @@ struct SwiftUIPhotoPreviewView: View {
   var body: some View {
     GeometryReader { geometry in
       ZStack {
-        // Background
         Color(.systemBackground)
           .ignoresSafeArea()
 
@@ -481,7 +479,6 @@ struct SwiftUIPhotoPreviewView: View {
 
   private func finishEditingCaption() {
     isCaptionFocused = false
-    // Update the caption for the current photo
     viewModel.updateCaption(at: viewModel.currentIndex, caption: viewModel.caption)
   }
 
@@ -491,7 +488,6 @@ struct SwiftUIPhotoPreviewView: View {
       viewModel.updateCaption(at: oldValue, caption: viewModel.caption)
     }
 
-    // Load caption for new photo
     viewModel.updateCaptionForCurrentPhoto()
 
     // Exit caption editing mode when switching photos
@@ -501,7 +497,6 @@ struct SwiftUIPhotoPreviewView: View {
   }
 
   private func sendPhotos() {
-    // Update current photo's caption before sending
     viewModel.updateCaption(at: viewModel.currentIndex, caption: viewModel.caption)
     onSend(viewModel.photoItems)
     isPresented = false
@@ -586,11 +581,9 @@ struct SwiftUIPhotoPreviewView: View {
     guard let currentPhoto = viewModel.currentPhoto else { return }
     UIImageWriteToSavedPhotosAlbum(currentPhoto.image, nil, nil, nil)
 
-    // Show success feedback
     let impactFeedback = UIImpactFeedbackGenerator(style: .medium)
     impactFeedback.impactOccurred()
 
-    // Optional callback
     onSave?(currentPhoto.image)
   }
 
@@ -603,7 +596,6 @@ struct SwiftUIPhotoPreviewView: View {
 
     guard let presenter = activeTopViewController() else { return }
 
-    // Handle iPad popover presentation
     if let popoverController = activityViewController.popoverPresentationController {
       popoverController.sourceView = presenter.view
       popoverController.sourceRect = CGRect(
@@ -617,7 +609,6 @@ struct SwiftUIPhotoPreviewView: View {
 
     presenter.present(activityViewController, animated: true)
 
-    // Optional callback
     onShare?(currentPhoto.image)
   }
 

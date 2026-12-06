@@ -291,12 +291,10 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
   private var fileSizeMinWidthConstraint: NSLayoutConstraint?
 
   func setupContent() {
-    // Colors
     fileNameLabel.textColor = textColor
     fileSizeLabel.textColor = labelColor
     configureThumbnail()
 
-    // Data
     fileNameLabel.text = document?.fileName ?? "Unknown File"
     fileSizeLabel.text = FileHelpers.formatFileSize(UInt64(document?.size ?? 0))
 
@@ -714,7 +712,6 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
     syncUploadProgressBinding()
   }
 
-  // Public method to be called when document upload begins
   public func setUploadingState() {
     startUpload()
   }

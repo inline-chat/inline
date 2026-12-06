@@ -358,9 +358,9 @@ impl Renderer {
                     self.shown_errors.clear();
                     self.awaiting_card = false;
                     self.live_status = None;
-                    // Detailed shows "Working" from the start, as v1 did,
-                    // even for a turn that only answers. A starting progress
-                    // becomes the turn's.
+                    // Detailed shows "Working" from the start, even for a
+                    // turn that only answers. A starting progress becomes the
+                    // turn's.
                     self.start_lead_ms = 0;
                     if self.mode == OutputMode::Detailed {
                         if let Some(slot) = &self.slot {
@@ -1061,8 +1061,8 @@ impl Renderer {
         };
         let mut rows = DocBuilder::new();
         self.write_slot(&mut rows, &slot);
-        // Nothing but the answer happened: a quiet "Worked for 2s" line, as
-        // v1 left it, and the answer follows.
+        // Nothing but the answer happened: a quiet "Worked for 2s" line, and
+        // the answer follows.
         let doc = if rows.is_empty() {
             self.ended_doc(
                 &Slot {
@@ -1511,7 +1511,7 @@ impl Renderer {
             return;
         };
         let (title, meta, activity) = row_title(self.vocabulary, self.folder.as_deref(), &body);
-        // Claude's own words for a command are its title (Oct 31 rule 5).
+        // Claude's own words for a command are its title.
         let title = match (&body, &row.description) {
             (ItemBody::Command { .. }, Some(description))
                 if self.vocabulary == Vocabulary::Claude =>
@@ -2934,7 +2934,7 @@ mod tests {
             done.kind,
             inline_protocol::proto::block_disclosure::Kind::Default as i32
         );
-        // The turn's work stays open after it (Oct 31 rule 1).
+        // The turn's work stays open after it.
         assert_eq!(done.initially_open, Some(true));
         assert_eq!(done.children.len(), 1);
     }

@@ -144,7 +144,7 @@ describe("ConnectionManager", () => {
         await started.promise
         gate.resolve(false)
         // Runs after the owner's await resumes, before its outer promise has
-        // propagated completion. Deferred map cleanup used to lose this call.
+        // propagated completion.
         await gate.promise
         const second = manager.refreshSpaceMembership(175, 8, async () => { newerReads += 1; return true })
         await Promise.all([first, second])

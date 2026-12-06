@@ -93,11 +93,6 @@ public struct InitialsCircle: View, Equatable {
       }
       .frame(width: size, height: size)
       .fixedSize()
-    // Looks better without these
-    // but performance is better with them
-    // .drawingGroup(opaque: true)
-    // .clipShape(Circle())
-    // .fixedSize()
   }
 }
 
@@ -171,15 +166,12 @@ extension Color {
 }
 
 extension Color {
-  // Use a proper cache key that includes all relevant components
   private struct ColorAdjustmentKey: Hashable {
     let colorHash: Int
     let amount: Double
     let colorScheme: ColorScheme
 
-    // Round amount to reduce cache variations
     init(color: Color, amount: Double, colorScheme: ColorScheme) {
-      // Create a consistent hash for the color
       #if os(iOS)
       colorHash = UIColor(color).hashValue
       #else
@@ -191,15 +183,13 @@ extension Color {
     }
   }
 
-  // Use NSCache instead of Dictionary for better memory management
   @MainActor private static let adjustmentCache: NSCache<NSString, AnyObject> = {
     let cache = NSCache<NSString, AnyObject>()
-    cache.countLimit = 200 // Limit cache size
+    cache.countLimit = 200
     return cache
   }()
 
    @MainActor  public func adjustLuminosity(by amount: Double, colorScheme: ColorScheme? = nil) -> Color {
-    // Get the current color scheme from the environment or parameter
     let currentColorScheme: ColorScheme
     if let providedColorScheme = colorScheme {
       currentColorScheme = providedColorScheme
@@ -221,7 +211,6 @@ extension Color {
 
     let key = ColorAdjustmentKey(color: self, amount: amount, colorScheme: currentColorScheme)
     let cacheKey = NSString(string: "\(key.colorHash):\(key.amount):\(key.colorScheme.hashValue)")
-    // Try to get from cache
     #if os(iOS)
     if let cachedColor = Self.adjustmentCache.object(forKey: cacheKey) as? UIColor {
       return Color(uiColor: cachedColor)
@@ -232,10 +221,8 @@ extension Color {
     }
     #endif
 
-    // If not in cache, compute new color
     let adjustedColor = performLuminosityAdjustment(by: amount)
 
-    // Store in cache
     #if os(iOS)
     Self.adjustmentCache.setObject(UIColor(adjustedColor), forKey: cacheKey)
     #else

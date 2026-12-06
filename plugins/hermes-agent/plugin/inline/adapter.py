@@ -93,9 +93,9 @@ _INBOUND_DISPATCH_TIMEOUT_SECONDS = 300.0
 # Uploads of up to the 300 MB cap run inside one sidecar call; wait for them past the RPC timeout.
 _ATTACHMENT_SIDECAR_TIMEOUT_SECONDS = 10 * 60.0
 _SIDECAR_AUTH_EXIT = 78
-# Telegram's drop_pending_on_cold_boot, for Inline: updates the server recorded
-# before this gateway process started are acknowledged without waking the agent.
-# A lost or fresh SDK cursor otherwise replays chat history as new messages.
+# Updates the server recorded before this gateway process started are acknowledged
+# without waking the agent; a lost or fresh SDK cursor would otherwise replay chat
+# history as new messages.
 _PROCESS_STARTED_AT = time.time()
 _COLD_BOOT_CLOCK_SKEW_SECONDS = 60
 _COLD_BOOT_DROP_LOG_INTERVAL_SECONDS = 60.0
@@ -3669,11 +3669,9 @@ class InlineAdapter(BasePlatformAdapter):
     async def _dispatch_inbound(self, event: Dict[str, Any]) -> None:
         self._me_id = str(event.get("meId") or self._me_id or "") or None
         self._me_username = _normalize_inline_username(event.get("meUsername") or self._me_username)
-        # Chat snapshots include mutable dialog and routing fields such as
-        # followMode and lastMsgId. Invalidating here intentionally makes the
-        # next group-message dispatch perform an extra GET_CHAT; correctness
-        # across missed/reordered updates is worth that fetch until the sidecar
-        # owns a coherent client-state cache.
+        # Chat snapshots include mutable fields (followMode, lastMsgId), so the next
+        # group-message dispatch refetches GET_CHAT to stay correct across missed or
+        # reordered updates.
         self._invalidate_chat_info(event.get("chatId"))
         kind = event.get("kind")
         if kind in _COLD_BOOT_GATED_KINDS and self._recorded_before_cold_boot(event):
@@ -7358,10 +7356,8 @@ class InlineAdapter(BasePlatformAdapter):
     def _typing_target_key(self, chat_id: str, metadata: Optional[Dict[str, Any]] = None) -> str:
         return f"{self._chat_key(chat_id)}:{self._chat_key((metadata or {}).get('thread_id'))}"
 
-    # First auto-created reply-thread turns need parent-chat typing. When Hermes
-    # is replying as the first message in a brand-new Inline reply thread, there
-    # is not yet a thread view for users to watch, so typing should remain on
-    # the parent message's chat until the assistant's first child-thread reply lands.
+    # In a brand-new reply thread nobody is watching the thread view yet, so typing
+    # stays on the parent chat until the first child-thread reply lands.
     def _typing_target_for(self, chat_id: str, metadata: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
         thread_id = self._chat_key((metadata or {}).get("thread_id"))
         chat_key = self._chat_key(chat_id)

@@ -105,8 +105,6 @@ public struct UpdateUserSettingsTransaction: Transaction2 {
 
     log.trace("updateUserSettings result: \(result)")
 
-    // Note(@mo): Should we keep this? Legacy calls to this method used plain invoke not invokeWithHandler
-    // Apply to database/UI
     await Api.realtime.applyUpdatesAndWait(result.updates)
   }
 }

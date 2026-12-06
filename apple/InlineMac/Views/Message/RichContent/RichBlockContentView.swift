@@ -70,10 +70,9 @@ final class RichBlockContentView: NSView {
 
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
-    // No clipping: AppKit doesn't draw a view nested in a clipping view while it is outside the window, so in the
-    // message list a rich message placed ahead of a fling came on screen with its bubble but without its text for a
-    // few frames (the Dev app; lab `draw.margin-rows-redraw`: 0 of 6 nested fields drew, 6 of 6 without the clip).
-    // Nodes that can overflow clip themselves (code and table scrollers, images, quotes).
+    // No clipping: AppKit doesn't draw a view nested in a clipping view while it is outside the window, so a rich
+    // message placed ahead of a fling would come on screen without its text for a few frames (lab
+    // `draw.margin-rows-redraw`). Nodes that can overflow clip themselves (code and table scrollers, images, quotes).
     setAccessibilityElement(true)
     setAccessibilityRole(.group)
   }

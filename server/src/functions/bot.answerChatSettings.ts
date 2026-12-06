@@ -32,8 +32,8 @@ export async function answerBotChatSettings(
     throw RealtimeRpcError.BadRequestWithReason("settings_request_other_bot")
   }
   if (outcome === "missing") {
-    // An already-expired local request historically accepts a late valid
-    // answer. Only a live directed request needs exact connection matching.
+    // An already-expired local request accepts a late valid answer. Only a
+    // live directed request needs exact connection matching.
     if (!internalMessaging.hasInboundPrivate("botSettings", input.requestId)) return {}
     if (!context.currentConnectionId || !await internalMessaging.replyInboundPrivate({
       kind: "botSettings", requestId: input.requestId, actualConnectionId: context.currentConnectionId,

@@ -73,8 +73,7 @@ public enum TimelineHeaderFloat {
     let topRow = placements[topIndex]
     guard let current = section(topRow.id) else { return nil }
     // The section's own row in sight shows the title itself. When that row is the top row (it crosses the header's
-    // line, its title still below), it pushes the section before it, shown until pushed wholly out (it vanished 9 pt
-    // early: the `day-pill` journey).
+    // line, its title still below), it pushes the section before it, shown until pushed wholly out.
     if let own = placements.first(where: { $0.id == current }), own.y + ownInset + shift >= top - 0.5 {
       guard own.id == topRow.id, topIndex > 0, let previous = section(placements[topIndex - 1].id), previous != current
       else { return nil }

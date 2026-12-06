@@ -32,21 +32,6 @@ struct KeyPressHandler: NSViewRepresentable {
           return event
         }
 
-        // Check if the first responder is a text input field
-//        if let firstResponder = event.window?.firstResponder as? NSTextInputClient {
-//          return event
-//        }
-
-        // Check if the event has already been handled by the responder chain
-//        let handled = event.window?.firstResponder?.tryToPerform(
-//          #selector(NSResponder.keyDown(with:)),
-//          with: event
-//        ) ?? false
-
-//        if handled {
-//          return event
-//        }
-
         return handler?(event)
       }
     }

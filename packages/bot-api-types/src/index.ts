@@ -64,10 +64,10 @@ export type BotMessageEntityType =
 export type BotTargetInput = {
   chat_id?: BotInputId
   user_id?: BotInputId
-  // 2026-06-03: Deprecated compatibility for production bot clients; prefer `chat_id`.
+  // Deprecated compatibility for production bot clients; prefer `chat_id`.
   // Remove after confirming no production use in the previous month.
   peer_thread_id?: BotInputId
-  // 2026-06-03: Deprecated compatibility for production bot clients; prefer `user_id`.
+  // Deprecated compatibility for production bot clients; prefer `user_id`.
   // Remove after confirming no production use in the previous month.
   peer_user_id?: BotInputId
 }
@@ -833,7 +833,7 @@ export type SendMessageParams = BotTargetInput & {
   source_chat_id?: BotInputId
   /** Add mentioned users who can't see this private thread yet, when the bot may add them. */
   add_mentioned_users?: boolean
-  // 2026-06-03: Deprecated compatibility for production bot clients; prefer `parse_markdown`.
+  // Deprecated compatibility for production bot clients; prefer `parse_markdown`.
   // Remove after confirming no production use in the previous month.
   parseMarkdown?: boolean
 }
@@ -845,7 +845,7 @@ export type EditMessageTextParams = BotTargetInput & {
   /** Parse Inline's supported Markdown surface. Defaults to true; false preserves literal syntax. */
   parse_markdown?: boolean
   actions?: BotMessageAction[][]
-  // 2026-06-03: Deprecated compatibility for production bot clients; prefer `parse_markdown`.
+  // Deprecated compatibility for production bot clients; prefer `parse_markdown`.
   // Remove after confirming no production use in the previous month.
   parseMarkdown?: boolean
 }

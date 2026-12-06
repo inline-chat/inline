@@ -403,7 +403,7 @@ final class MediaGalleryViewController: UIViewController {
     suppress(sourceView)
 
     // A fixed-length spring: it ends on time instead of settling for another few hundred
-    // milliseconds, which made the open feel slow.
+    // milliseconds.
     let animator = UIViewPropertyAnimator(duration: Self.openDuration, dampingRatio: 0.9) {
       hero.frame = to
       hero.layer.cornerRadius = 0

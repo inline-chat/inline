@@ -58,8 +58,8 @@ export const handler = async (input: Static<typeof Input>, context: HandlerConte
     if (RealtimeRpcError.is(error, RealtimeRpcError.Code.SPACE_ADMIN_REQUIRED)) {
       throw new InlineError(InlineError.ApiError.SPACE_ADMIN_REQUIRED)
     }
-    // The legacy API has no USER_ALREADY_MEMBER error. Preserve its historical
-    // compatibility by mapping the unique-membership conflict to INTERNAL.
+    // The legacy API has no USER_ALREADY_MEMBER error, so map the
+    // unique-membership conflict to INTERNAL.
     if (RealtimeRpcError.is(error, RealtimeRpcError.Code.USER_ALREADY_MEMBER)) {
       throw new InlineError(InlineError.ApiError.INTERNAL)
     }

@@ -7,24 +7,19 @@ import { Log } from "@in/server/utils/log"
 const log = new Log("cloudSearch.worker")
 
 const LIVE_BATCH = 12
-// History (a backfill or a reindex after a profile change) is paced. An
-// unpaced backfill of 300k messages held the PS-40 primary at 60-100% CPU,
-// mostly in vacuum and GIN maintenance behind about 60 publishes a second.
-// Each process indexes at most HISTORY_MAX_ROWS_PER_SECOND, and spends at most
-// HISTORY_DUTY of its time on history, so a busy database, which slows the
-// batches, lengthens the pauses after them. Every `all` process runs a worker
-// (two today), so the fleet rate is a multiple of these.
+// History (a backfill or a reindex after a profile change) is paced: an unpaced
+// backfill saturates the primary with vacuum and GIN maintenance. Each process
+// indexes at most HISTORY_MAX_ROWS_PER_SECOND and spends at most HISTORY_DUTY of
+// its time on history, so a slow database lengthens the pauses. Every `all`
+// process runs a worker, so the fleet rate is a multiple of these.
 export const HISTORY_BATCH = 16
 const HISTORY_MAX_ROWS_PER_SECOND = 8
 const HISTORY_DUTY = 0.2
 const HISTORY_MAX_PAUSE_MS = 30_000
 
-// An idle worker used to ask the database four questions every second per
-// process (the capture switch twice, an empty live lease, an empty history
-// lease): about 8 queries/s fleet-wide, all day. Live work still runs back to
-// back; an idle worker now backs off to IDLE_MAX_DELAY_MS, re-reads the capture
-// switch at most every CAPTURE_RECHECK_MS, and leaves an empty history queue
-// alone until the next backfill check.
+// Live work runs back to back; an idle worker backs off to IDLE_MAX_DELAY_MS,
+// re-reads the capture switch at most every CAPTURE_RECHECK_MS, and leaves an
+// empty history queue alone until the next backfill check.
 export const IDLE_MAX_DELAY_MS = 5_000
 export const CAPTURE_RECHECK_MS = 30_000
 export const HISTORY_IDLE_RECHECK_MS = 60_000

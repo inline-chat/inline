@@ -26,8 +26,8 @@ public final class NavigationModel<Tab: TabType, Destination: DestinationType, S
   private var paths: [Tab: [Destination]] = [:] {
     didSet {
       // Any navigation supersedes one still waiting for its destination's preparation. A
-      // write-back of the same path (a stack settling as a sheet closes) is not one: it
-      // dropped the chat a sheet had just asked to open.
+      // write-back of the same path (a stack settling as a sheet closes) is not one, or it
+      // would drop the chat a sheet just asked to open.
       if paths != oldValue { cancelPendingNavigation() }
       recordNavigation(from: HistoryEntry(tab: selectedTab, path: oldValue[selectedTab] ?? []))
       navigationStateDidChange()
@@ -181,7 +181,6 @@ public final class NavigationModel<Tab: TabType, Destination: DestinationType, S
     isApplyingHistory = false
   }
 
-  // Store the initial tab for proper reset behavior
   @ObservationIgnored private let initialTab: Tab
 
   // Persistence keys
@@ -445,7 +444,6 @@ public final class NavigationModel<Tab: TabType, Destination: DestinationType, S
     presentedSheet = nil
     isRestoring = false
 
-    // Clear persisted data
     defaults.removeObject(forKey: stateKey)
     defaults.removeObject(forKey: pathsKey)
     defaults.removeObject(forKey: selectedTabKey)

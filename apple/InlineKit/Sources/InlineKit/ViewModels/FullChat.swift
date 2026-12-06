@@ -140,15 +140,6 @@ public struct FullMessage: FetchableRecord, Identifiable, Codable, Hashable, Per
     self.repliedToMessage = repliedToMessage
     self.attachments = attachments
     self.translations = translations
-
-    // Group reactions and store on a property
-//    if reactions.count > 0 {
-//      let groupedDictionary = Dictionary(grouping: reactions, by: { $0.emoji })
-//      groupedReactions = groupedDictionary.enumerated().map { _, item in
-//        let (emoji, reactions) = item
-//        return GroupedReaction(emoji: emoji, reactions: reactions)
-//      }
-//    }
   }
 
   public init(from embeddedMessage: EmbeddedMessage) {

@@ -233,7 +233,6 @@ function parseMarkdownAtDepth(input: string, depth: number, references: Markdown
 
   for (const match of filteredMatches) {
     mathRanges.push(...(match.mathRanges ?? []))
-    // Add text before this match
     mapLiteralBoundaries(sourceToOutput, lastIndex, match.start, result.length)
     result += input.slice(lastIndex, match.start)
 

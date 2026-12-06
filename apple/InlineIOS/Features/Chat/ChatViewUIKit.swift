@@ -304,7 +304,6 @@ public class ChatContainerView: UIView {
   private lazy var borderView: UIView = {
     let view = UIView()
     view.backgroundColor = .clear
-//    view.backgroundColor = .systemGray5
     view.translatesAutoresizingMaskIntoConstraints = false
     return view
   }()
@@ -407,9 +406,7 @@ public class ChatContainerView: UIView {
     reportComposeBottomOffsetIfNeeded()
     if usesTimeline, !isApplyingKeyboard {
       // The composer grew or the size changed: the list follows inside whatever animation this
-      // layout pass belongs to, on the composer's own curve. Its height changes (the reply and edit
-      // bars, a new line) run in `UIView.animate`, ease-in-out; on another curve the newest row
-      // strayed up to 20 pt from the composer while the reply bar came and went.
+      // layout pass belongs to, on the composer's own curve (`UIView.animate`, ease-in-out).
       reportComposeArea(.inherited(by: composeContainerView.layer))
     }
   }
@@ -897,8 +894,7 @@ public class ChatContainerView: UIView {
   private func keyboardOverlap(with keyboardFrame: CGRect) -> CGFloat? {
     guard isFinite(keyboardFrame) else { return nil }
     // Keyboard notification frames are in screen coordinates. Converting from the window
-    // (`from: nil`) only matches full screen; an iPad window offset on screen read the
-    // keyboard too low and parked the compose under the hardware keyboard shortcut bar.
+    // (`from: nil`) only matches a full-screen window.
     let keyboardFrameInView = if let screen = window?.windowScene?.screen {
       convert(keyboardFrame, from: screen.coordinateSpace)
     } else {
@@ -1047,12 +1043,10 @@ public class ChatContainerView: UIView {
   }
 
   public func showMentionCompletion(_ completionView: MentionCompletionView, with height: CGFloat) {
-    // Remove existing mention completion view if different
     if mentionCompletionView != completionView {
       mentionCompletionView?.removeFromSuperview()
       mentionCompletionView = completionView
 
-      // Add the new completion view to wrapper
       completionView.translatesAutoresizingMaskIntoConstraints = false
       mentionCompletionViewWrapper.clipsToBounds = true
       mentionCompletionViewWrapper.addSubview(completionView)
@@ -1163,7 +1157,7 @@ public class ChatContainerView: UIView {
 
     case .ended, .cancelled, .failed:
       // Briefly disable editing so the system doesn't restore the first responder on cancellation.
-      // Important note: Less than 0.3s would not work
+      // Less than 0.3 s does not work.
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
         guard let self else { return }
         composeView.textView.isEditable = true

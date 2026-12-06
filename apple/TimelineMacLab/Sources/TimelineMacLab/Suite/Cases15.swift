@@ -2,8 +2,8 @@ import AppKit
 import TimelineAppKit
 import TimelineCore
 
-// Mo (2026-09-26): "preserving a row's pixel offset does not necessarily preserve the passage being read inside a
-// huge message". A message taller than the screen, read mid-way, through live-resize steps narrower and wider: the
+// A row's pixel offset does not preserve the passage being read inside a huge message.
+// A message taller than the screen, read mid-way, through live-resize steps narrower and wider: the
 // passage at the usable top stays there (the host maps offsets across widths: `TimelineRows.passage`).
 
 extension SuiteCases {

@@ -148,8 +148,8 @@ final class MessageContextMenuController: NSObject, UIGestureRecognizerDelegate,
     scrollView.showsVerticalScrollIndicator = false
     scrollView.delaysContentTouches = false
     scrollView.canCancelContentTouches = true
-    // The menu draws its own backdrop. The automatic edge effects blurred the strip under the status bar
-    // on their own: at once as the menu opened, and until its window went as it closed.
+    // The menu draws its own backdrop. The automatic edge effects would blur the strip under the status bar
+    // on their own: at once as the menu opens, and until its window goes as it closes.
     if #available(iOS 26.0, *) {
       scrollView.topEdgeEffect.isHidden = true
       scrollView.bottomEdgeEffect.isHidden = true
@@ -435,7 +435,7 @@ final class MessageContextMenuController: NSObject, UIGestureRecognizerDelegate,
       guard target != nil else { return finish() }
       // The row shows again under the landed bubble, which then fades, before the overlay goes. The menu's
       // own window leaves the screen ahead of the commit that shows the row, so taking both down in one
-      // turn left a frame with neither: the row blinked as a menu without the keyboard closed.
+      // turn would leave a frame with neither.
       source.setHidden(false)
       UIView.animate(withDuration: fadesPreviewOnLanding ? 0.16 : 0.05, delay: 0, options: [.curveEaseOut]) { [self] in
         previewHost.alpha = 0

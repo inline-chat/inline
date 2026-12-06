@@ -146,7 +146,7 @@ enum StickyRules {
       // inside a faded-out container shows nothing, and is not judged here (it read as "shown" mid-slide while
       // invisible: `update.deleteAbove` mid-jump, 4–6 frames).
       if frame.header != nil, frame.headerAlpha < 0.01 { continue }
-      // During a far jump's slide the date is hidden (decided 2026-11-27, as Telegram shows the target alone): shown
+      // During a far jump's slide the date is hidden (as Telegram, which shows the target alone): shown
       // there is wrong, hidden is right, whatever the rows say.
       if frame.sliding {
         checked += 1

@@ -208,9 +208,8 @@ export const makeDatabaseClients = (databaseUrl: string, environment: DatabaseEn
   const close = () => Promise.all([queryClient.end({ timeout: 5 }), healthClient.end({ timeout: 5 })]).then(() => {})
   // Readiness runs this through the pool on every probe, so it must stay
   // cheap: current_setting() reads four GUCs directly, whereas the pg_settings
-  // view materializes every setting first (about 1.2 ms per probe in
-  // production, 8% of all measured query time). Timeouts are normalized to
-  // the millisecond shape pg_settings reports so assertQueryTimeouts is unchanged.
+  // view materializes every setting first. Timeouts are normalized to the
+  // millisecond shape pg_settings reports so assertQueryTimeouts is unchanged.
   const queryTimeoutSettings = () => queryClient<TimeoutRow[]>`
     select name, setting, unit from (values
       ('statement_timeout', (extract(epoch from current_setting('statement_timeout')::interval) * 1000)::bigint::text, 'ms'),

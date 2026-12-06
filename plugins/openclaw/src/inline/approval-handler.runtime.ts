@@ -286,9 +286,8 @@ const INLINE_APPROVAL_DECISION_LABELS: Record<string, string> = {
   deny: "❌ Denied",
 }
 
-// Slack, Discord and Telegram all say who answered. OpenClaw records an Inline
-// answer as "Chat approval (inline:<userId>)", so look up the person's name; a
-// bare id or a failed lookup shows no name rather than noise.
+// OpenClaw records an Inline answer as "Chat approval (inline:<userId>)", so look up
+// the person's name; a bare id or a failed lookup shows no name rather than noise.
 async function resolveInlineApprovalResolverName(
   resolvedBy: unknown,
   client: InlineSdkClient | undefined,

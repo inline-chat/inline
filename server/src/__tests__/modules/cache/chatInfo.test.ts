@@ -143,18 +143,6 @@ describe("Chat Info Cache", () => {
     expect(result!.public).toBe(true)
   })
 
-  // test("should handle public thread in space with no members", async () => {
-  //   const space = await testUtils.createSpace("Empty Space")
-  //   const chat = await testUtils.createChat(space!.id, "Empty Thread", "thread", true)
-
-  //   const result = await getCachedChatInfo(chat!.id)
-
-  //   expect(result).toBeDefined()
-  //   expect(result!.type).toBe("thread")
-  //   expect(result!.public).toBe(true)
-  //   expect(result!.participantUserIds).toHaveLength(0) // No space members
-  // })
-
   test("should handle private thread with no participants", async () => {
     const { space, users } = await testUtils.createSpaceWithMembers("Test Space", ["user@test.com"])
     const chat = await testUtils.createChat(space.id, "Private Thread", "thread", false)

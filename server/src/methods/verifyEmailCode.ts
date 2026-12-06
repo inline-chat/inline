@@ -67,9 +67,7 @@ export const handler = async (
     },
   })
 
-  // make session
-  //let ipInfo = requestIp ? await ipinfo(requestIp) : undefined
-  // Note(@mo): diable  for now it's so slow and adds false negatives
+  // IP lookup is disabled: it is slow and adds false negatives.
   let ipInfo = undefined as IPInfoResponse | undefined
   let ip = requestIp ?? undefined
   let country = ipInfo?.country ?? undefined

@@ -341,9 +341,8 @@ const pushUpdates = async ({
     }
   }))
 
-  // Send to deleted user.
-  // Because they're no longer in the chat topic we still need to deliver the realtime
-  // event directly (the user-bucket update handles offline sync).
+  // They left the chat topic, so deliver the realtime event directly
+  // (the user-bucket update handles offline sync).
   await RealtimeUpdates.pushToUser(userId, [chatParticipantDelete])
 
   return { selfUpdates, updateGroup }
