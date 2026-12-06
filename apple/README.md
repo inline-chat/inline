@@ -1,38 +1,35 @@
 # Apple clients
 
-Open `Inline.xcodeproj` in this directory. Shared schemes include `Inline (macOS)`
-and `Inline (iOS)`. Build and run the selected scheme with Xcode.
+Native iOS and macOS apps, plus shared Swift packages, in `Inline.xcodeproj`.
 
-Use `Local.xcconfig.sample` as a reference for a gitignored `Local.xcconfig`. Review the API host and profile
-before running. Physical iOS devices need a reachable host, not the Mac's localhost.
+## Run
 
-Select your development signing team in Xcode. Signing credentials and personal
-Xcode settings are not distributed with this repository.
+- Open `apple/Inline.xcodeproj`; schemes `Inline (macOS)` and `Inline (iOS)`.
+- Copy `Local.xcconfig.sample` to the gitignored `Local.xcconfig` and review the API
+  host and profile. Physical iOS devices need a reachable host, not `localhost`.
+- Select your own signing team in Xcode; signing credentials are not in the repo.
+- From the repository root: `bun run macos:debug`, `bun run ios:debug`,
+  `bun run ios:dev` (see [scripts/ios](../scripts/ios/README.md)).
 
-Run the macOS app first, then test on a physical iOS device. Check login,
-send/receive, attachments, threads and reconnect after a network interruption.
-Avoid running both builds concurrently on a resource-constrained machine.
+## Check
 
-Fast source checks, from the repository root:
+From the repository root:
 
-```sh
-bash scripts/apple/check-source-contracts.sh
-```
+- `bun run check`: builds and tests only the affected packages and apps
+  (`--only package:InlineKit,app:macos`, `--filter <swift test filter>`, `--dry-run`).
+- `bun run check:apple`: source contracts and SwiftLint, no build.
+- Package test details: [TESTING.md](TESTING.md).
 
-These checks do not replace a build or signed-in device testing.
+These do not replace a signed-in run on a device: check login, send/receive,
+attachments, threads and reconnect after a network drop.
 
-## Releases
+## Releases (GitHub workflows, main only)
 
-`macOS Tip` and `iOS Early Testers` automatically select green Apple commits on
-main. To publish Beta, run `macOS Beta` on main; it builds, signs and notarizes
-the newest qualified source using the same publisher as Tip. Each channel has
-its own build and feed. Beta retries allocate an unused build number so a
-partial upload never requires overwriting a DMG.
-
-Run `iOS TestFlight` on main to distribute the latest verified internal build to
-the existing External Early Users group. It reuses the Xcode Cloud archive,
-handles beta review and starts testing when approved. Pending Apple review is
-reported as deferred; App Store submission remains in App Store Connect.
-
-Apple publishing jobs use the main-only `apple` GitHub environment. Signing and
-upload credentials shared with the CLI also live in its `cli` environment.
+- `macOS Tip` and `iOS Early Testers` pick up green Apple commits on main automatically.
+- `macOS Beta`: run manually; builds, signs and notarizes the newest qualified source.
+  Each channel has its own build and feed; retries take a fresh build number.
+- `iOS TestFlight`: run manually; sends the latest verified Xcode Cloud build to the
+  External Early Users group and handles beta review. App Store submission stays in
+  App Store Connect.
+- Publishing jobs use the main-only `apple` GitHub environment; credentials shared with
+  the CLI also live in its `cli` environment.

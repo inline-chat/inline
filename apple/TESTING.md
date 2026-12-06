@@ -1,70 +1,43 @@
 # Apple package tests
 
-Use the selected Xcode toolchain (`xcode-select -p`, `xcrun swift --version`).
-The package lanes run on macOS; they do not need a simulator, app signing,
-login credentials, or an unlocked developer Keychain.
+Package tests run on macOS with the selected Xcode toolchain. They need no simulator, signing, login or unlocked Keychain.
+
+## Run
+
+- Day to day: `bun run check` from the root (picks affected packages/apps; `--only`, `--filter`, `--dry-run`).
+- CI lanes (`.github/workflows/apple-validation.yml`):
 
 ```sh
-scripts/apple/run-ci-checks.sh InlineKit InlineUI InlineIOSUI InlineMacUI
+scripts/apple/run-ci-checks.sh --lint-only                              # source contracts + SwiftLint
+scripts/apple/run-ci-checks.sh InlineKit InlineUI InlineIOSUI InlineMacUI   # default when no args
+scripts/apple/run-ci-checks.sh InlineRealtimeCore InlineMacSidebarModel ...  # other packages, see workflow
 ```
 
-For a focused run, preserve the same dependency and execution settings:
+  Package runs do the source checks first unless `APPLE_CI_SKIP_SOURCE_CHECKS=1`.
+- Focused, with the same settings:
 
 ```sh
 xcrun swift test --package-path apple/InlineKit --disable-automatic-resolution --no-parallel --filter InlineSearchViewModelTests
 xcrun swift build --package-path apple/InlineIOSUI --disable-automatic-resolution
 ```
 
-Pass `--no-parallel` explicitly. Swift Testing otherwise starts independent
-suites concurrently, despite SwiftPM's displayed default. Hundreds of database
-migrations and main-actor fixtures can starve short polling deadlines. The CI
-runner executes package lanes sequentially as well. Use parallel focused runs
-to stress isolated fixtures, rather than relying on the whole UI suite to be
-safe against shared AppKit services.
+## Gotchas
 
-Builds default to two compiler jobs to avoid memory pressure on 8 GB machines.
-Set `SWIFT_BUILD_JOBS` to a higher positive integer on larger CI hosts. Avoid
-launching several cold package builds at once: each root builds its own copy
-of the dependency graph.
-
-Dependency changes require `swift package --package-path apple/<package> resolve`
-for each affected root and review of its `Package.resolved`. Normal checks use
-`--disable-automatic-resolution` so stale lockfiles fail instead of silently
-selecting new versions. A first checkout may still download pinned dependencies
-and binary artifacts; this is separate from test execution time.
+- Always pass `--no-parallel`: Swift Testing otherwise runs suites concurrently despite SwiftPM's help text, and DB migrations and main-actor fixtures then miss polling deadlines.
+- `run-ci-checks.sh` builds with 2 jobs (`SWIFT_BUILD_JOBS` to raise). Don't start several cold package builds at once; each root builds its own dependency graph.
+- `--disable-automatic-resolution` makes stale lockfiles fail. After a dependency change, run `swift package --package-path apple/<package> resolve` for each affected root and review its `Package.resolved`.
+- Live CLI installer, device, microphone and real Keychain checks are opt-in and separate from these lanes.
 
 ## Isolation
 
-- Inject `Auth.mocked(authenticated:)` or its handle. Pass explicit user IDs to
-  query/projection helpers. Each auth fixture receives a unique namespace.
-- Mock credential bytes live in a locked process-local store, never persistent
-  preferences or Security.framework. Tests can reopen the same namespace to
-  exercise recovery. Keychain status/fallback tests inject `KeychainClient`.
-- Package test processes receive a logged-out shared auth fallback and an
-  in-memory shared database. These protect legacy singleton consumers; new
-  tests should inject their own database and authentication. The low-level
-  Keychain wrapper traps before any read, write, or delete during tests.
-- Use real in-memory GRDB writers for queries, transactions, migrations, and
-  observations. Use a unique temporary directory when persistence is the subject
-  of the test. Avoid application directories and shared preference keys.
+- Inject `Auth.mocked(authenticated:)` (or its handle) and pass explicit user IDs to query/projection helpers. Each auth fixture gets a unique namespace; mock credentials stay in a process-local store, never preferences or Security.framework. Keychain status/fallback tests inject `KeychainClient`.
+- The process-wide auth fallback (logged out) and shared in-memory DB exist only for legacy singletons; new tests inject their own DB and auth. The low-level Keychain wrapper traps on any access during tests.
+- Use real in-memory GRDB writers for queries, transactions, migrations and observations; a unique temp directory when persistence is under test. Never use app directories or shared preference keys.
 
-## Async work and time
+## Async and time
 
-- Await the task or an explicit fixture event that proves the operation reached
-  the required phase. A fixed sleep does not prove a request started or a stale
-  result was processed. Search tests retain and await the actual task, including
-  cancelled requests that deliberately finish late.
-- Keep real timer tests focused on scheduling/cancellation. Test policy decisions
-  with explicit times; do not wait seconds to exercise arithmetic or backoff rules.
-- Where polling is necessary, use `ContinuousClock`, a bounded deadline, and an
-  assertion on the observable result. A test timeout is a deadlock watchdog,
-  not synchronization. Add suite time limits for fixtures that suspend on events.
-- Model faults explicitly: hold a failure until the test releases it. A fake
-  that fails exactly once can race an unrelated reconciliation or retry.
-- Every suspended fake must have a teardown path that finishes its streams or
-  resumes its continuations. Register before notifying waiters and buffer events
-  so subscribing after an operation starts does not lose the notification.
-
-Live CLI installer checks remain explicitly opt-in and are not part of the
-headless package acceptance lane. Device, microphone, and real Keychain integration
-checks are separate from these tests.
+- Await the task or a fixture event that proves the phase was reached; never a fixed sleep. Search tests await the actual task, including late-finishing cancelled ones.
+- Test timing policy with explicit times; keep real-timer tests to scheduling/cancellation.
+- If polling is unavoidable: `ContinuousClock`, bounded deadline, assert the observable result. Timeouts are deadlock watchdogs, not synchronization; add suite time limits for fixtures that suspend on events.
+- Hold injected faults until the test releases them; a fake that fails exactly once can race an unrelated retry.
+- Every suspending fake needs a teardown that finishes streams or resumes continuations. Register before notifying and buffer events so late subscribers don't miss them.
