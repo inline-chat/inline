@@ -1310,6 +1310,13 @@
       "when": 1796036993432,
       "tag": "0186_profile-photo-graph",
       "breakpoints": true
+    },
+    {
+      "idx": 187,
+      "version": "7",
+      "when": 1796554400142,
+      "tag": "0187_device-sign-in-approval",
+      "breakpoints": true
     }
   ]
 }

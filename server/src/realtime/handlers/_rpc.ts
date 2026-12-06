@@ -38,6 +38,7 @@ import { handleGetChats } from "./messages.getChats"
 import { handleGetSpaces } from "./space.getSpaces"
 import { getCommonChatsHandler } from "./messages.getCommonChats"
 import { createBillingCheckoutHandler, createBillingPortalHandler, getBillingHandler } from "@in/server/realtime/handlers/billing"
+import { acceptLoginRequestHandler, getLoginRequestHandler } from "@in/server/realtime/handlers/auth.loginRequests"
 import { getUserSettingsHandler } from "./user.getUserSettings"
 import { updateUserSettingsHandler } from "./user.updateUserSettings"
 import { sendComposeActionHandler } from "./messages.sendComposeAction"
@@ -1293,6 +1294,18 @@ export const handleRpcCall = async (call: RpcCall, handlerContext: HandlerContex
       }
       const result = await revokeSessionHandler(call.input.revokeSession, handlerContext)
       return { oneofKind: "revokeSession", revokeSession: result }
+    }
+
+    case Method.GET_LOGIN_REQUEST: {
+      if (call.input.oneofKind !== "getLoginRequest") throw RealtimeRpcError.BadRequest()
+      const result = await getLoginRequestHandler(call.input.getLoginRequest, handlerContext)
+      return { oneofKind: "getLoginRequest", getLoginRequest: result }
+    }
+
+    case Method.ACCEPT_LOGIN_REQUEST: {
+      if (call.input.oneofKind !== "acceptLoginRequest") throw RealtimeRpcError.BadRequest()
+      const result = await acceptLoginRequestHandler(call.input.acceptLoginRequest, handlerContext)
+      return { oneofKind: "acceptLoginRequest", acceptLoginRequest: result }
     }
 
     case Method.GET_SESSIONS: {

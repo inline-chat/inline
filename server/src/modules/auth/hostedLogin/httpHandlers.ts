@@ -18,6 +18,7 @@ import {
   issueHostedLoginCsrf,
   markHostedLoginProven,
   networkFingerprint,
+  sameVerificationCode,
   type AuthenticatedAccount,
 } from "./service"
 
@@ -62,12 +63,6 @@ const bodyValue = (body: unknown, key: string): string => {
   if (body instanceof FormData) return String(body.get(key) ?? "")
   if (body && typeof body === "object") return String((body as Record<string, unknown>)[key] ?? "")
   return ""
-}
-
-const sameCode = (provided: string, expected: string): boolean => {
-  const left = Buffer.from(provided.trim())
-  const right = Buffer.from(expected)
-  return left.length === right.length && timingSafeEqual(left, right)
 }
 
 export const requireHostedLoginTransaction = async (request: Request, body?: unknown) => {
@@ -242,10 +237,20 @@ const startedAgo = (createdAt: Date, now = new Date()): string => {
   return minutes === 1 ? "1 minute ago" : `${minutes} minutes ago`
 }
 
+/** True when the browser is on the network the CLI started the sign-in from. */
+export function browserOnLoginNetwork(
+  transaction: Pick<DbLoginTransaction, "client">,
+  browserIp: string | undefined,
+): boolean {
+  const requestNetwork = transaction.client.requestNetwork
+  return requestNetwork !== undefined && requestNetwork === networkFingerprint(browserIp)
+}
+
 /**
- * The CLI login is only authorized after the person who signed in types the
- * code their own terminal shows. A phishing link alone is not enough: the
- * attacker's terminal shows the code, not the victim's.
+ * Confirms a CLI login after the person signed in. From another network the
+ * browser must also enter the code the terminal shows, so a phishing link alone
+ * is not enough: the attacker's terminal shows the code, not the victim's. On
+ * the CLI's own network that proof is already there, so no code is asked.
  */
 export function hostedLoginConfirmPage(input: {
   transaction: Pick<DbLoginTransaction, "client" | "createdAt">
@@ -253,23 +258,25 @@ export function hostedLoginConfirmPage(input: {
   browserIp?: string | undefined
   error?: string
 }): Response {
-  // Only a match is shown: a mismatch is usually a false alarm (IPv4 vs IPv6 on
-  // dual-stack, a remote or agent host), so its absence says nothing either way.
-  const requestNetwork = input.transaction.client.requestNetwork
-  const sameNetwork = requestNetwork !== undefined && requestNetwork === networkFingerprint(input.browserIp)
+  // A mismatch is often a false alarm (IPv4 vs IPv6 on dual-stack, a remote or
+  // agent host), so it only brings back the code; it never blocks.
+  const sameNetwork = browserOnLoginNetwork(input.transaction, input.browserIp)
   const network = sameNetwork ? `<div><dt>Network</dt><dd>Same as this browser</dd></div>` : ""
+  const codeField = sameNetwork
+    ? ""
+    : `<label for="cli-code">Code shown in your terminal</label><p class="hint">Not the email or text code. <strong>inline login</strong> prints it under the link.</p><input id="cli-code" name="code" inputmode="numeric" autocomplete="off" pattern="[0-9]{6}" maxlength="6" placeholder="000000" autofocus>`
   const device = input.transaction.client.deviceName?.trim()
   return authPageResponse(input.error ? 400 : 200, {
     title: "Sign in the Inline CLI?",
     context: { kind: "cli", label: "Inline CLI", ...(device ? { detail: device } : {}) },
     body: `${input.error ? `<div class="error" role="alert">${escapeHtml(input.error)}</div>` : ""}
-<div class="notice warning">Only continue if you, or an agent you run, just started <strong>inline login</strong>. If anyone else sent you this link or code, cancel.</div>
+<div class="notice warning">Only continue if you, or an agent you run, just started <strong>inline login</strong>. If anyone else sent you this link${sameNetwork ? "" : " or code"}, cancel.</div>
 <dl class="facts">
 <div><dt>Device</dt><dd>${escapeHtml(device || "Unknown device")}</dd></div>
 <div><dt>Started</dt><dd>${escapeHtml(startedAgo(input.transaction.createdAt))}</dd></div>
 ${network}
 </dl>
-<form method="post" action="/v1/auth/login/confirm"><input type="hidden" name="csrf" value="${escapeHtml(input.csrf)}"><label for="cli-code">Code shown by inline login</label><input id="cli-code" name="code" inputmode="numeric" autocomplete="off" pattern="[0-9]{6}" maxlength="6" placeholder="000000" autofocus><div class="button-row"><button name="decision" value="confirm">Sign in CLI</button><button name="decision" value="cancel" class="secondary" formnovalidate>Cancel</button></div></form>`,
+<form method="post" action="/v1/auth/login/confirm"><input type="hidden" name="csrf" value="${escapeHtml(input.csrf)}">${codeField}<div class="button-row"><button name="decision" value="confirm">Sign in CLI</button><button name="decision" value="cancel" class="secondary" formnovalidate>Cancel</button></div></form>`,
   })
 }
 
@@ -343,12 +350,13 @@ export async function handleHostedLoginConfirm(request: Request, body: unknown, 
     await cancelHostedLogin(transaction.id)
     return statusPage("Sign-in cancelled", "Too many incorrect codes. Run inline login again to start over.")
   }
-  if (!sameCode(bodyValue(body, "code"), transaction.verificationCode)) {
+  // Checked again on submit: the network the page was shown on proves nothing.
+  if (!browserOnLoginNetwork(transaction, ip) && !sameVerificationCode(bodyValue(body, "code"), transaction.verificationCode)) {
     return hostedLoginConfirmPage({
       transaction,
       csrf: bodyValue(body, "csrf"),
       browserIp: ip,
-      error: "That code doesn’t match. Enter the 6-digit code shown by inline login.",
+      error: "That code doesn’t match. Enter the 6-digit code shown in your terminal.",
     })
   }
   const completed = await completeHostedLogin({

@@ -382,6 +382,7 @@ export const makeInlineProtocolApplicationDispatcher = (input: {
               userId: authorization.userId!,
               sessionId: authorization.accountSessionId!,
               connectionId: input.connectionId,
+              ip: input.metadata?.ip,
               signal,
               sendRaw: (message) => sendV3Update(message, sendUpdate),
               sendRpcReply: () => {},

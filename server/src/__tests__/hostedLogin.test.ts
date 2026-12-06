@@ -107,9 +107,10 @@ describe("hosted login transactions", () => {
     return { authKeyId, begun, capability, transaction }
   }
 
-  const confirm = (capability: string, values: Record<string, string>) => handleHostedLoginConfirm(
+  const confirm = (capability: string, values: Record<string, string>, ip?: string) => handleHostedLoginConfirm(
     new Request("http://localhost/v1/auth/login/confirm", { method: "POST", headers: { cookie: `inline_hl=${capability}` } }),
     values,
+    ip,
   )
 
   /** The capability the proving browser receives; the original link's capability is rotated away. */
@@ -147,6 +148,51 @@ describe("hosted login transactions", () => {
     expect(accepted.status).toBe(200)
     const status = await inlineProtocolBrowserLoginStatus({ transactionId: begun.loginTransactionId, authKeyId })
     expect(status.kind).toBe("authorized")
+  })
+
+  it("on the CLI's own network no terminal code is asked", async () => {
+    const user = await testUtils.createUser("cli-same-network@example.com")
+    const { authKeyId, begun, transaction } = await beginCliLogin(14)
+    await db.update(loginTransactions)
+      .set({ client: { ...transaction.client, requestNetwork: networkFingerprint("203.0.113.5")! } })
+      .where(eq(loginTransactions.id, begun.loginTransactionId))
+    const [onNetwork] = await db.select().from(loginTransactions).where(eq(loginTransactions.id, begun.loginTransactionId))
+    if (!onNetwork) throw new Error("Missing transaction")
+
+    const page = await continueHostedLoginAfterProof({
+      transaction: onNetwork,
+      account: { userId: user.id, method: "email" },
+      ip: "203.0.113.5",
+    })
+    const capability = provenCapability(page)
+    const html = await page.text()
+    expect(html).not.toContain('name="code"')
+    expect(html).toContain("Same as this browser")
+    const csrf = /name="csrf" value="([^"]+)"/.exec(html)?.[1]
+    if (!csrf) throw new Error("Missing csrf")
+
+    // The submit is checked again: from another network the code is still needed.
+    expect((await confirm(capability, { csrf, decision: "confirm" }, "198.51.100.7")).status).toBe(400)
+    expect(await inlineProtocolBrowserLoginStatus({ transactionId: begun.loginTransactionId, authKeyId }))
+      .toEqual({ kind: "pending" })
+
+    expect((await confirm(capability, { csrf, decision: "confirm" }, "203.0.113.5")).status).toBe(200)
+    expect((await inlineProtocolBrowserLoginStatus({ transactionId: begun.loginTransactionId, authKeyId })).kind)
+      .toBe("authorized")
+  })
+
+  it("from another network the page asks for the terminal's code, not the email code", async () => {
+    const html = await hostedLoginConfirmPage({
+      transaction: {
+        client: { clientType: "cli", deviceName: "Build server", requestNetwork: networkFingerprint("198.51.100.4") },
+        createdAt: new Date(),
+      },
+      csrf: "csrf",
+      browserIp: "203.0.113.5",
+    }).text()
+    expect(html).toContain("Code shown in your terminal")
+    expect(html).toContain("Not the email or text code")
+    expect(html).toContain('name="code"')
   })
 
   it("cancelling at the confirmation step leaves the CLI unauthorized", async () => {
