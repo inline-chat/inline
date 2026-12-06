@@ -75,6 +75,10 @@ describe("bridge v2 end to end", () => {
     await runRustSide("codex_round_trip_through_inline")
   }, 30 * 60_000)
 
+  test("Codex: a subthread opened from the DM is answered there, and its card in the DM starts no turn", async () => {
+    await runRustSide("codex_subthread_card_starts_no_turn")
+  }, 30 * 60_000)
+
   test("Codex: a session from the machine opens in a thread with its whole conversation and keeps syncing", async () => {
     await runRustSide("codex_opens_a_session_from_the_machine")
   }, 30 * 60_000)
