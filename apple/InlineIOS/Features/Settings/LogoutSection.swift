@@ -39,17 +39,6 @@ struct LogoutSection: View {
     }
   }
 
-//  private func performLogout() async {
-//    _ = try? await ApiClient.shared.logout()
-//    await Auth.shared.logOut()
-//    webSocket.loggedOut()
-//    try? AppDatabase.loggedOut()
-//    try? AppDatabase.clearDB()
-//    mainRouter.setRoute(route: .onboarding)
-//    navigation.popToRoot()
-//    onboardingNavigation.push(.welcome)
-//  }
-
   private func performLogout() async {
     await LogoutPerformer.perform(
       notifyServer: true,

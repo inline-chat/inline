@@ -152,11 +152,9 @@ final class ExperimentalHomeListStore: ObservableObject {
     database.warnIfInMemoryDatabaseForObservation("ExperimentalHomeListStore")
     #endif
 
-    // A live query refetches only the rows a commit can change (an incoming message, presence write
-    // or draft keystroke elsewhere no longer re-snapshots every row), and every row when the day, time
-    // zone, locale or translation language changes. It retries a failed refresh itself.
-    // `loadLocalState` already read the first frame synchronously; the first value here arrives on
-    // `workerQueue` like the observation it replaces.
+    // A live query refetches only the rows a commit can change, and every row when the day, time
+    // zone, locale or translation language changes. `loadLocalState` already read the first frame
+    // synchronously; the first value here arrives on `workerQueue`.
     let scopeLabel = configuration.spaceID == nil ? "home" : "space"
     let liveQuery = ChatListLiveQuery(
       writer: database.dbWriter,

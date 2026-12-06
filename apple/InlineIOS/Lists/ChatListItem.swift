@@ -39,8 +39,6 @@ struct ChatListItem: View {
   // sizes
   static var avatarAndContentSpacing: CGFloat = 12
   static var textTopOffset: CGFloat = 3
-  // static var verticalPadding: CGFloat = 0
-  // static var horizontalPadding: CGFloat = 16
 
   // colors
   static var titleColor: Color = .primary
@@ -244,12 +242,6 @@ struct ChatListItem: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .frame(height: rowHeight)
-    // .listRowInsets(EdgeInsets(
-    //   top: Self.verticalPadding,
-    //   leading: Self.horizontalPadding,
-    //   bottom: Self.verticalPadding,
-    //   trailing: Self.horizontalPadding
-    // ))
   }
 
   @ViewBuilder
@@ -323,11 +315,6 @@ struct ChatListItem: View {
             unreadCountView
               .padding(.leading, 8)
           }
-          // Text(resolvedLastMessage?.date.formatted() ?? "")
-          //   .font(Self.tertiaryFont)
-          //   .foregroundStyle(Self.tertiaryColor)
-          //   .lineLimit(1)
-          //   .truncationMode(.tail)
         }
     }
   }
@@ -355,7 +342,6 @@ struct ChatListItem: View {
             unreadCountView
           }
         }
-//        .animation(.easeInOut, value: unreadCount)
       case .user:
         HStack(alignment: .top, spacing: 0) {
           if resolvedLastMessage != nil {
@@ -376,7 +362,6 @@ struct ChatListItem: View {
             unreadCountView
           }
         }
-//        .animation(.easeInOut, value: unreadCount)
     }
   }
 

@@ -5,9 +5,7 @@ import SwiftUI
 import UIKit
 
 // One UIKit view per thumbnail: a neutral fill, the stripped blur while loading, the
-// image decoded at the cell's pixel size, and an optional duration badge. It replaces a
-// SwiftUI ZStack of a fill, a `LazyImageView` with a spinning activity indicator per cell,
-// a gradient overlay and two rounded clips, all of which were rebuilt on every cell appear.
+// image decoded at the cell's pixel size, and an optional duration badge.
 
 /// What a thumbnail shows. Equatable so SwiftUI can skip cells whose content didn't change.
 struct ChatInfoResourceThumbnailContent: Equatable {

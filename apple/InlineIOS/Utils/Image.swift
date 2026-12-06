@@ -59,35 +59,6 @@ extension UIImage {
 }
 
 extension UIImage {
-//  func prepareForUpload() -> SendMessageAttachment? {
-//    let maxSize = 5_024 * 1_024
-//
-//    guard let imageData = hasAlpha ? png : jpeg else {
-//      return nil
-//    }
-//
-//    let format: SendMessageAttachment.ImageFormat = hasAlpha ? .png : .jpeg
-//    let fileName = UUID().uuidString + (format == .png ? ".png" : ".jpg")
-//    let temporaryDirectory = FileHelpers.getDocumentsDirectory()
-//    let temporaryFileURL = temporaryDirectory.appendingPathComponent(fileName)
-//    let fileSize = imageData.count
-//
-//    do {
-//      try imageData.write(to: temporaryFileURL)
-//    } catch {
-//      return nil
-//    }
-//
-//    return SendMessageAttachment.photo(
-//      format: format,
-//      width: Int(size.width),
-//      height: Int(size.height),
-//      path: fileName,
-//      fileSize: fileSize,
-//      fileName: fileName
-//    )
-//  }
-
   // Optional: Resize image if needed
   func resized(to newSize: CGSize) -> UIImage? {
     let renderer = UIGraphicsImageRenderer(size: newSize)

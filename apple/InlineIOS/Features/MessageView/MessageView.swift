@@ -300,7 +300,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
           if animated { view.alpha = 0 }
           appearing.append(view)
         }
-        // An agent's run carries its badge on the sender's avatar, as the collection view's overlay drew it.
+        // An agent's run carries its badge on the sender's avatar.
         view.configure(
           with: sender, size: content.input.metrics.avatarSize, viaMark: content.message.viaPresentation?.mark
         )
