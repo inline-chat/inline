@@ -4182,12 +4182,13 @@ async fn codex_subthread_card_starts_no_turn() {
     // The server's card reaches the DM.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
-        let card = chat_messages(&owner, dm_chat_id)
-            .await
-            .into_iter()
-            .any(|(_, sender, _, text)| {
-                sender == owner_user_id && text.starts_with("Started a subthread: ")
-            });
+        let card =
+            chat_messages(&owner, dm_chat_id)
+                .await
+                .into_iter()
+                .any(|(_, sender, _, text)| {
+                    sender == owner_user_id && text.starts_with("Started a subthread: ")
+                });
         if card {
             break;
         }
