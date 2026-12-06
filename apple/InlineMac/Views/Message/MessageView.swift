@@ -1350,7 +1350,6 @@ class MessageViewAppKit: NSView {
       view.onToggle = { [weak self] in
         self?.acknowledgeMessage()
       }
-      // Top-most, where setup used to add it after every other subview.
       addSubview(view, positioned: .above, relativeTo: nil)
       acknowledgementView = view
     }
@@ -1978,13 +1977,6 @@ class MessageViewAppKit: NSView {
     )
     reactionsView = view
 
-    // debug
-//    let view = NSView()
-//    view.translatesAutoresizingMaskIntoConstraints = false
-//    view.wantsLayer = true
-//    view.layer?.backgroundColor = NSColor.red.cgColor
-//    reactionsView = view
-
     if hasText, let textView = attachedTextHost {
       if reactionsOutsideBubble {
         addSubview(reactionsView!)
@@ -2113,8 +2105,6 @@ class MessageViewAppKit: NSView {
     }
     let sender = outgoing ? (dependencies?.rootData?.currentUserInfo?.user ?? from) : from
     let name = sender.shortDisplayName
-    // Previous outgoing label behavior, kept as reference for quick revert.
-    // nameLabel.stringValue = outgoing ? "You" : name
     if nameLabel.stringValue != name || nameLabel.superview == nil {
       nameLabel.stringValue = name
       nameLabel.textColor = NSColor(
@@ -2972,18 +2962,9 @@ class MessageViewAppKit: NSView {
       boundsChangeObserver = nil
     }
 
-    // Experimental in build 66
     // Adjust viewport instead of layouting
     // Only NSTextView needs it: the Core Text view has no viewport to keep laid out.
     if superview != nil, window != nil, !usesCoreText, let clipView = enclosingScrollView?.contentView {
-      // Register for both frame and bounds changes
-//      NotificationCenter.default.addObserver(
-//        self,
-//        selector: #selector(handleBoundsChange),
-//        name: NSView.frameDidChangeNotification,
-//        object: enclosingScrollView?.contentView
-//      )
-
       ////      // Also observe bounds changes
       boundsChangeObserver = NotificationCenter.default.addObserver(
         forName: NSView.boundsDidChangeNotification,
@@ -2992,27 +2973,14 @@ class MessageViewAppKit: NSView {
       ) { [weak self] notification in
         self?.handleBoundsChange(notification)
       }
-
-//      // Observe window resize notifications
-//      NotificationCenter.default.addObserver(
-//        self,
-//        selector: #selector(handleBoundsChange),
-//        name: NSWindow.didResizeNotification,
-//        object: window
-//      )
     }
   }
 
   private var prevWidth: CGFloat = 0
 
-  // Fix a bug that when messages were out of viewport and came back during a live resize
-  // text would not appear until the user ended live resize operation. Seems like in TextKit 2 calling layoutViewport
-  // solves this.
-  // The property `allowsNonContiguousLayout` also seems to fix this issue but it has two other issues:
-  // 1. that forces textkit 1
-  // 2. it adds a scroll jump everytime user resizes the window
-  // which made it unsusable.
-  // This approach still needs further testing.
+  // Text of a row that re-enters the viewport during live resize stays blank until the resize ends unless
+  // TextKit 2's layoutViewport runs. `allowsNonContiguousLayout` avoids it too, but forces TextKit 1 and makes
+  // the scroll jump on every resize.
   @objc private func handleBoundsChange(_ notification: Notification) {
     guard let scrollView = enclosingScrollView,
           let clipView = notification.object as? NSClipView else { return }
@@ -4036,12 +4004,6 @@ class MessageViewAppKit: NSView {
   }
 
   private func setTimeAndStateVisibility(visible _: Bool) {
-//    NSAnimationContext.runAnimationGroup { context in
-//      context.duration = visible ? 0.05 : 0.05
-//      context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-//      context.allowsImplicitAnimation = true
-//      timeAndStateView.layer?.opacity = visible ? 1 : 0
-//    }
   }
 
   // MARK: - Actions
@@ -4721,12 +4683,6 @@ extension MessageViewAppKit: NSTextViewDelegate, RichBlockTextMenuProviding {
     let menu = createMenu(context: .message)
     return menu
   }
-
-  // func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-  //   // Handle our custom detected links
-  //   handleLinkClick(at: charIndex)
-  //   return true
-  // }
 }
 
 extension MessageViewAppKit: NSMenuDelegate {

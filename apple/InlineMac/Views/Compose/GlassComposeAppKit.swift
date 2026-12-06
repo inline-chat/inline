@@ -2223,8 +2223,8 @@ class GlassComposeAppKit: NSView {
     // Glass content can finish layout after the chat's viewDidLayout callback. A width its
     // ancestors resolve later reaches `observeTextLayoutWidth` when the text view's frame
     // changes, so this only forces the compose subtree's layout while the width is still
-    // unresolved (laying out only the editor would leave the glass ancestors behind).
-    // Forcing it on every pass laid the composer out on every live-resize step.
+    // unresolved (laying out only the editor would leave the glass ancestors behind), not on
+    // every live-resize step.
     var textLayoutWidth = textEditor.textView.bounds.width
     if textLayoutWidth <= 1 {
       layoutSubtreeIfNeeded()
@@ -4436,7 +4436,7 @@ extension GlassComposeAppKit {
     draftEntitySaveTask = nil
 
     // Drafts2 skips a draft that did not change, and its writer drains on its own queue (the
-    // app flushes it at quit), so leaving a chat no longer waits on a database write.
+    // app flushes it at quit), so leaving a chat doesn't wait on a database write.
     saveDraft()
   }
 

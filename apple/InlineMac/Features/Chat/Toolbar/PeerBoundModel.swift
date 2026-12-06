@@ -4,8 +4,7 @@ import InlineKit
 
 // Holders for a toolbar view's per-chat model. The chat route is rebuilt per chat, so in practice the peer never
 // changes under a view; the holders still give the model for the peer being rendered, and `PeerBoundBox` makes its
-// model on first read (see below). They came from the stable chat route experiment (removed 2026-11-28); the
-// toolbar is due to be replaced, so they stay until then.
+// model on first read (see below).
 
 /// Holds the current chat's `ObservableObject` model and forwards its changes to the view.
 @MainActor

@@ -2435,47 +2435,6 @@ class MessageSizeCalculator {
     }
   }
 
-//  private func calculateSizeForText(_ text: String, width: CGFloat, message: FullMessage? = nil) -> NSSize {
-//    textContainer.size = NSSize(width: width, height: .greatestFiniteMagnitude)
-
-//    // See if this actually helps performance or not
-//    let attributedString = if let message, let attrs = CacheAttrs.shared.get(message: message) {
-//      attrs
-//    } else {
-//      NSAttributedString(
-//        string: text, // whitespacesAndNewline
-//        attributes: [.font: MessageTextConfiguration.font]
-//      )
-//    }
-
-//  //    let attributedString = NSAttributedString(
-//  //      string: text, // whitespacesAndNewline
-//  //      attributes: [.font: MessageTextConfiguration.font]
-//  //    )
-
-//    // Use separate text storages https://github.com/lordvisionz/cocoa-string-size-performance
-//    let textStorage = NSTextStorage()
-//    textStorage.setAttributedString(attributedString)
-//    textStorage.addLayoutManager(layoutManager)
-//    defer {
-//      textStorage.removeLayoutManager(layoutManager)
-//    }
-//    layoutManager.ensureLayout(for: textContainer)
-//    // Get the glyphRange to ensure we're measuring all content
-//  //    let glyphRange = layoutManager.glyphRange(for: textContainer)
-//  //    let textRect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
-
-//    // Alternative
-//    let textRect = layoutManager.usedRect(for: textContainer)
-
-//    let textHeight = ceil(textRect.height)
-//    let textWidth = ceil(textRect.width) + Self.extraSafeWidth
-
-//    log.trace("calculateSizeForText \(text) width \(width) resulting in rect \(textRect)")
-
-//    return CGSize(width: textWidth, height: textHeight)
-//  }
-
   /// A streaming message (`MessageStreamPacer`) is planned at its revealed lines, as the iOS planner does: the text box
   /// keeps its final width and ends at the line holding the revealed count, so the bubble and row grow a line at a time
   /// as the reveal goes on (the list re-plans the row when the count enters a new line). Core Text text only; text on

@@ -90,26 +90,9 @@ struct SidebarGroup<Content: View>: View {
   @ViewBuilder var contentView: some View {
     ZStack {
       if isExpanded {
-        // ZStack {
         LazyVStack(spacing: 0) {
           content
         }
-        //        GeometryReader { geometry in
-        //          Color.clear
-        //            .preference(key: ContentHeightPreferenceKey.self, value: geometry.size.height)
-        //        }
-        //      }
-        //
-        //      .onPreferenceChange(ContentHeightPreferenceKey.self) { height in
-        //        if height != contentHeight {
-        //          Log.shared.debug("SidebarGroup content height changed: \(height)")
-        //          contentHeight = height
-        //        }
-        //      }
-        //      .offset(y: isExpanded ? 0 : -contentHeight + 20)
-        //      .opacity(isExpanded ? 1 : 0)
-        // .scaleEffect(isExpanded ? 1.0 : 0.9)
-
         .scaleEffect(1.0)
         .transition(
           .asymmetric(

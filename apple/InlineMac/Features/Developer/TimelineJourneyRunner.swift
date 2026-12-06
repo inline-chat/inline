@@ -2195,7 +2195,7 @@ enum TimelineJourneyRunner {
     await key(j, code: 53, characters: "\u{1b}")
 
     // A double click on a word, in the same block found again: after the selections and Escape its text view can be
-    // another one (the original left the window in about half the runs, before tonight's changes too).
+    // another one.
     let blockStillShown = block.window != nil
     j.result["blockReplacedAfterEscape"] = !blockStillShown
     if !blockStillShown { await Journey.sleep(ms: 300) }
@@ -2679,8 +2679,7 @@ final class Journey {
       frameIndex += 1
       if bubbleReference != nil {
         // Changes made this frame and not yet committed show on the model but their animations don't
-        // (`presentation()` ignores uncommitted animations): commit first, so every read below sees what will show
-        // (read before it, the row-bottom drift caught a reaction's new height without its animation: 3 pt).
+        // (`presentation()` ignores uncommitted animations): commit first, so every read below sees what will show.
         CATransaction.flush()
       }
       if undrawnText {
@@ -2709,8 +2708,7 @@ final class Journey {
         var gap: CGFloat = 0
         for (a, b) in zip(frames, frames.dropFirst()) { gap = max(gap, b.minY - a.maxY) }
         // At the newest end nothing lies below the newest row: the composer's inset (and a pull past the end) is the
-        // end, not a hole. There the bottom edge counts only a gap above the usable bottom, at rest within the end
-        // (counted, it read the 50–61 pt inset as uncovered after every drag back to the pinned end).
+        // end, not a hole. There the bottom edge counts only a gap above the usable bottom, at rest within the end.
         let layout = list.timelineLayout
         let bottomEdge = layout.distanceToNewest != nil
           ? (abs(layout.restShift) > 0.5 ? 0 : max(0, list.bounds.height - list.bottomInset - (frames.last?.maxY ?? 0)))

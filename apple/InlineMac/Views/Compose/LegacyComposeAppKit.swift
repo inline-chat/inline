@@ -3234,7 +3234,7 @@ extension LegacyComposeAppKit {
     draftEntitySaveTask = nil
 
     // Drafts2 skips a draft that did not change, and its writer drains on its own queue (the
-    // app flushes it at quit), so leaving a chat no longer waits on a database write.
+    // app flushes it at quit), so leaving a chat doesn't wait on a database write.
     saveDraft()
   }
 

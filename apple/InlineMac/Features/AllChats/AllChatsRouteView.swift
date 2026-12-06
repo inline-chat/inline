@@ -706,7 +706,7 @@ final class AllChatsViewModel: ObservableObject {
     #endif
 
     // A live query refetches only the rows a commit can change: a message, presence write or draft
-    // keystroke elsewhere, or opening a chat, no longer re-snapshots every row. All Chats shows
+    // keystroke elsewhere, or opening a chat, doesn't re-snapshot every row. All Chats shows
     // neither openedDate nor the timestamp text. The first value is read synchronously (first frame).
     let chatsSubject = CurrentValueSubject<[ChatListItemSnapshot]?, any Error>(nil)
     let liveChats = ChatListLiveQuery(

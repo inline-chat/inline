@@ -3,9 +3,7 @@ import QuartzCore
 import TimelineAppKit
 import TimelineCore
 
-// Updates under every kind of motion (Mo, 2026-11-26: "reloads, reorders, deletions, size changes and streaming and
-// such should behave completely well"; "great coordination across insets, message views, scroll position and
-// anchoring, etc in animations and updates").
+// Updates under every kind of motion.
 //
 // A matrix: each change (streaming, edits, deletes, reorders, reloads, batches, inset and width changes with updates)
 // under each motion (at rest mid-history, pinned to the newest, dragged, flinging, mid animated jump, bouncing past the
@@ -240,10 +238,8 @@ extension Recording {
         if spansChange(a.key, b.key) {
           let key = "\(a.key)-\(b.key)"
           let full = Double(b.value.minY - a.value.maxY)
-          // Only a gap opening counts: an overlap resolving (a moved row's slide passing off its neighbour, an arrival
-          // landing) is not one (3.5–4.3 pt "reopening" in `update.reorderPending` was an overlap shrinking).
-          // And only where it shows: two arrivals still rising 215 pt below the screen drifted 2 pt apart (`update.fuzz`
-          // seed 2 step 8).
+          // Only a gap opening counts, not an overlap resolving (a moved row's slide passing off its neighbour, an
+          // arrival landing), and only where it shows: arrivals still rising below the screen can drift apart.
           let shows = b.value.minY > frame.usableTop && a.value.maxY < frame.usableBottom
           if shows, let previous = lastGap[key] { reopen = max(reopen, max(0, full) - max(0, previous)) }
           lastGap[key] = full
@@ -468,11 +464,11 @@ enum UpdateLab {
       if frame.t < settledAfterRemoval { frame.avatars = frame.avatars.filter { !regrouped($0.key) } }
       return frame
     }).avatarWorst(chat: b.chat, edge: SuiteCases.avatarEdge(b), groupsBefore: groupsBefore)
-    // Tolerances, from measurements (2026-11-27), each with its reason:
+    // Tolerances, each with its reason:
     // - bounce with the newest streaming: 1.5 pt. The lift is baked on the fling's samples; on a fast bounce, linear
-    //   interpolation between them is off by up to 1.2 pt (was 4.8–23 pt before the single bake).
+    //   interpolation between them is off by up to 1.2 pt.
     // - an inset change during a far jump's slide: 4 pt avatar, 1.5 pt blank. The composer's spring and the slide's
-    //   strips meet the moving edge at slightly different times (measured 3.2 and 1.2 pt; 28–31 pt before).
+    //   strips meet the moving edge at slightly different times (3.2 and 1.2 pt).
     let avatarLimit: Double = switch (change, motion) {
       case (.streamNewest, .bounce): 1.5
       case (.insetWithDelete, .jump), (.insetWithArrival, .jump): 4
@@ -480,7 +476,7 @@ enum UpdateLab {
     }
     c.atMost("\(name): avatar error, worst frame", avatars.error, avatarLimit)
     if avatars.error > avatarLimit { c.note("\(name): avatar \(avatars.at)") }
-    // The original rule (span walked up through touching rows, rest from the row's frame): with presented heights it
+    // The row-frame rule (span walked up through touching rows, rest from the row's frame): with presented heights it
     // reads rows mid height change right; noted to compare with the bubble-based check above.
     let walked = StickyRules.avatarError(Recording(frames: Array(r.frames.dropFirst())), chat: b.chat, edge: SuiteCases.avatarEdge(b))
     if abs(walked.error - avatars.error) > 1 { c.note("\(name): avatar by row frames \(fmt(walked.error)) pt vs by bubbles \(fmt(avatars.error)) pt") }
