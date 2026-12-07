@@ -4,7 +4,7 @@ import { db } from "@in/server/db"
 import type { Transaction } from "@in/server/db/types"
 import { messages } from "@in/server/db/schema"
 import type { FunctionContext } from "@in/server/functions/_types"
-import { sendMessage } from "@in/server/functions/messages.sendMessage"
+import { InsertRunnerAborted, sendMessage } from "@in/server/functions/messages.sendMessage"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 
 /** The most items one album holds; clients split longer runs. */
@@ -59,11 +59,13 @@ export async function sendMultiMedia(input: Input, context: FunctionContext): Pr
   // A retry of an album that already landed answers with the stored ids, like a
   // single send's retry. Some but not all stored means the items were sent
   // apart, which this call can't complete as one album.
-  const stored = await db
-    .select({ randomId: messages.randomId, messageId: messages.messageId })
-    .from(messages)
-    .where(and(eq(messages.fromId, context.currentUserId), inArray(messages.randomId, randomIds)))
-  if (stored.length === items.length) {
+  const storedAlbum = async (): Promise<{ updates: Update[] } | "none" | "partial"> => {
+    const stored = await db
+      .select({ randomId: messages.randomId, messageId: messages.messageId })
+      .from(messages)
+      .where(and(eq(messages.fromId, context.currentUserId), inArray(messages.randomId, randomIds)))
+    if (stored.length === 0) return "none"
+    if (stored.length !== items.length) return "partial"
     const byRandomId = new Map(stored.map((row) => [row.randomId, row.messageId]))
     return {
       updates: randomIds.map((randomId) => ({
@@ -74,7 +76,9 @@ export async function sendMultiMedia(input: Input, context: FunctionContext): Pr
       })),
     }
   }
-  if (stored.length > 0) throw RealtimeRpcError.BadRequest()
+  const earlier = await storedAlbum()
+  if (earlier === "partial") throw RealtimeRpcError.BadRequest()
+  if (earlier !== "none") return earlier
 
   const waiting: (Waiting | null | undefined)[] = Array.from({ length: items.length })
   let arrived = 0
@@ -93,7 +97,7 @@ export async function sendMultiMedia(input: Input, context: FunctionContext): Pr
     if (failure) return
     failure = { error }
     if (committed) return
-    for (const entry of waiting) entry?.reject(error)
+    for (const entry of waiting) entry?.reject(new InsertRunnerAborted(error))
   }
 
   const sends = items.map((item, index) =>
@@ -113,7 +117,7 @@ export async function sendMultiMedia(input: Input, context: FunctionContext): Pr
         paceBotSender: input.paceBotSender,
         insertRunner: <T>(insert: (tx: Transaction) => Promise<T>) =>
           new Promise<T>((resolve, reject) => {
-            if (failure) return reject(failure.error)
+            if (failure) return reject(new InsertRunnerAborted(failure.error))
             arrive(index, { insert, resolve: resolve as (inserted: unknown) => void, reject })
           }),
       },
@@ -156,6 +160,14 @@ export async function sendMultiMedia(input: Input, context: FunctionContext): Pr
   // After a commit, a failure here was in an item's follow-up work: the album is
   // stored, and the client's retry gets every id back from the stored rows.
   if (failure) {
+    if (!committed) {
+      // Nothing of this call was stored. A concurrent retry of the same album may have
+      // stored it first (this transaction then hit its random ids): answer with those ids.
+      const stored = await storedAlbum()
+      if (stored !== "none" && stored !== "partial") return stored
+      // The item that failed, not the others abandoned because of it.
+      throw failure.error
+    }
     const firstRejected = results.find((result) => result.status === "rejected")
     throw firstRejected?.status === "rejected" ? firstRejected.reason : failure.error
   }

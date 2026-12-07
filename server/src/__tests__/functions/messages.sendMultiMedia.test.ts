@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import { asc, eq } from "drizzle-orm"
-import type { InputMultiMediaItem, InputPeer, SendMultiMediaInput, Update } from "@inline-chat/protocol/core"
+import { RpcError_Code, type InputMultiMediaItem, type InputPeer, type SendMultiMediaInput, type Update } from "@inline-chat/protocol/core"
 import { setupTestLifecycle, testUtils } from "../setup"
 import { db } from "@in/server/db"
 import { files, messages, photoSizes, photos, voices, type DbUser } from "@in/server/db/schema"
 import { sendMessage } from "@in/server/functions/messages.sendMessage"
 import { sendMultiMedia } from "@in/server/realtime/handlers/messages.sendMultiMedia"
+import { RealtimeRpcError } from "@in/server/realtime/errors"
 
 const createUser = (label: string) => testUtils.createUser(`${label}-${crypto.randomUUID()}@example.com`)
 const contextFor = (user: DbUser) => testUtils.functionContext({ userId: user.id, sessionId: 1 })
@@ -94,8 +95,22 @@ describe("sendMultiMedia", () => {
     const input = await album(sender, peerId, 10)
     input.items[6] = await photoItem(other.id)
 
-    await expect(sendMultiMedia(input, handlerContext(sender))).rejects.toThrow()
+    // The caller gets the bad item's error, not an internal error from the items abandoned with it.
+    const error = await sendMultiMedia(input, handlerContext(sender)).catch((error: unknown) => error)
+    expect(RealtimeRpcError.is(error, RpcError_Code.INTERNAL_ERROR)).toBe(false)
+    expect(String(error)).toContain("not uploaded by you")
     expect(await storedIn(chat.id)).toHaveLength(0)
+  })
+
+  test("two concurrent sends of the same album store it once and both get its ids", async () => {
+    const { sender, chat, peerId } = await dm()
+    const input = await album(sender, peerId, 4)
+    const [first, second] = await Promise.all([
+      sendMultiMedia(input, handlerContext(sender)),
+      sendMultiMedia(input, handlerContext(sender)),
+    ])
+    expect(await storedIn(chat.id)).toHaveLength(4)
+    expect(sentIds(second.updates)).toEqual(sentIds(first.updates))
   })
 
   test("another sender's messages never land inside the album", async () => {

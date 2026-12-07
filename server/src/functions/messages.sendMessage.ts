@@ -179,6 +179,17 @@ type Input = {
   insertRunner?: <T>(insert: (tx: Transaction) => Promise<T>) => Promise<T>
 }
 
+/**
+ * Rejects an `insertRunner` insert when the caller abandons the whole batch (another album item
+ * failed). It passes through the insert's error handling untouched: the caller reports the item
+ * that actually failed.
+ */
+export class InsertRunnerAborted extends Error {
+  constructor(readonly reason: unknown) {
+    super("insert abandoned with its batch")
+  }
+}
+
 type Output = {
   updates: Update[]
   /** With addMentionedUsers: who was added, and who can't see the thread and couldn't be. */
@@ -610,6 +621,7 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
       return inserted
     }))
   } catch (error) {
+    if (error instanceof InsertRunnerAborted) throw error
     if (error instanceof ModelError && error.code === ModelError.Codes.AGENT_CONTEXT_ALREADY_SET) {
       if (input.randomId && encodedInitialAgentContext && initialAgentContext) {
         const recovered = await recoverInitialAgentMessageRetry({
