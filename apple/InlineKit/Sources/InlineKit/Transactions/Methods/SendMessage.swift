@@ -63,6 +63,42 @@ public enum FailedMessageResender {
     try await beforeAdmission?()
     try auth.validateAccountMutation(account)
 
+    // An album failed as a whole, so it is resent as a whole: every failed item, in one call.
+    if let resume, let groupedId = message.groupedId, message.messageId < 0 {
+      let items = try await database.dbWriter.read { db in
+        try auth.validateAccountMutation(account)
+        return try FullMessageQuery()
+          .filter(Column("chatId") == message.chatId && Column("groupedId") == groupedId)
+          .filter(Column("fromId") == account.userID && Column("messageId") < 0)
+          .filter(Column("status") == MessageSendingStatus.failed.rawValue)
+          .order(Column("date").asc)
+          .fetchAll(db)
+      }
+      let sends = items.compactMap { item in
+        TransactionSendMessage(recovering: item.message, mediaItems: mediaItems(for: item)).map { (item.message, $0) }
+      }
+      if sends.count > 1 {
+        AlbumSendCoordinator.shared.register(
+          groupedId: groupedId,
+          transactionIds: sends.map(\.1.id),
+          replyToMsgId: sends.first?.1.replyToMsgId,
+          uploads: sends.map { _, send in { _ = try? await send.uploadAttachment() } }
+        )
+        for (item, send) in sends {
+          guard try await setStatus(of: item, from: .failed, to: .sending, database: database, auth: auth, account: account)
+          else {
+            AlbumSendCoordinator.shared.ended(transactionId: send.id, .removed)
+            continue
+          }
+          if !resume(send) {
+            AlbumSendCoordinator.shared.ended(transactionId: send.id, .removed)
+            _ = try? await setStatus(of: item, from: .sending, to: .failed, database: database, auth: auth, account: account)
+          }
+        }
+        return
+      }
+    }
+
     // Resend under the original identity when the row has one. If the last attempt's send
     // actually reached the server (a timeout or lost response), the server's random-id dedupe
     // returns that message instead of creating a second copy.
@@ -469,9 +505,27 @@ public struct TransactionSendMessage: Transaction {
       throw FileUploadError.failedToUpload
     }
 
-    // An album's items wait for all of its uploads, then go out back to back.
-    await AlbumSendBarrier.shared.waitForAlbum(transactionId: id)
-    try Task.checkCancellation()
+    // An album goes out in one call once every item is uploaded.
+    if let groupedId, let inputMedia, AlbumSendCoordinator.shared.isRegistered(transactionId: id) {
+      let item = InputMultiMediaItem.with {
+        $0.randomID = randomId
+        $0.media = inputMedia
+        if let text { $0.message = text }
+        if let entities { $0.entities = entities }
+      }
+      switch try await AlbumSendCoordinator.shared.arrive(transactionId: id, item: item) {
+        case .sent:
+          // The item that sent the album applies its updates.
+          return []
+        case let .send(items, transactionIds, replyToMsgId):
+          return try await sendAlbum(
+            groupedId: groupedId, items: items, transactionIds: transactionIds,
+            replyToMsgId: replyToMsgId, date: date
+          )
+        case .alone:
+          break
+      }
+    }
 
     // Uploads overlap; the final sends in a chat go out in admission order.
     await OutgoingSendOrder.shared.waitForTurn(transactionId: id)
@@ -503,6 +557,35 @@ public struct TransactionSendMessage: Transaction {
     }
 
     return result.updates
+  }
+
+  /// Sends a whole album (`AlbumSendCoordinator`), after every send ahead of it in the chat.
+  private func sendAlbum(
+    groupedId: Int64,
+    items: [InputMultiMediaItem],
+    transactionIds: [String],
+    replyToMsgId: Int64?,
+    date: Date
+  ) async throws -> [InlineProtocol.Update] {
+    do {
+      await OutgoingSendOrder.shared.waitForTurn(anyOf: Set(transactionIds))
+      try Task.checkCancellation()
+      let input = SendMultiMediaInput.with {
+        $0.peerID = peerId.toInputPeer()
+        $0.groupedID = groupedId
+        $0.items = items
+        $0.temporarySendDate = optimisticMessageTimestamp(for: date)
+        if let replyToMsgId { $0.replyToMsgID = replyToMsgId }
+        if let sendMode { $0.sendMode = sendMode }
+      }
+      let result = try await Api.realtime.callRpcDirect(method: .sendMultiMedia, input: .sendMultiMedia(input))
+      guard case let .sendMultiMedia(result) = result else { throw SendMessageError.failed }
+      AlbumSendCoordinator.shared.sendSucceeded(transactionId: id)
+      return result.updates
+    } catch {
+      AlbumSendCoordinator.shared.sendFailed(transactionId: id)
+      throw error
+    }
   }
 
   /// Uploads the attachment, or joins its upload, and returns its server media.
@@ -604,6 +687,9 @@ public struct TransactionSendMessage: Transaction {
   }
 
   public func shouldRetryOnFail(error: Error) -> Bool {
+    // Another item of the album failed for good; the album fails with it.
+    if error is AlbumSendCoordinator.AlbumError { return false }
+
     if let error = error as? FileUploadError {
       switch error {
       case .failedToUpload, .invalidPhoto, .invalidVideo, .invalidDocument, .invalidVoice,
@@ -714,7 +800,7 @@ public struct TransactionSendMessage: Transaction {
 
   public func didSucceed(result: [InlineProtocol.Update]) async {
     // The server already ordered this send; release the next one before the local apply.
-    AlbumSendBarrier.shared.settle(transactionId: id)
+    AlbumSendCoordinator.shared.ended(transactionId: id, .succeeded)
     OutgoingSendOrder.shared.finish(transactionId: id)
     await Api.realtime.applyUpdates(result)
 
@@ -726,11 +812,12 @@ public struct TransactionSendMessage: Transaction {
   }
 
   public func didFail(error: Error?) async {
-    AlbumSendBarrier.shared.settle(transactionId: id)
+    AlbumSendCoordinator.shared.ended(transactionId: id, .failed)
     OutgoingSendOrder.shared.finish(transactionId: id)
     Log.shared.error("Failed to send message", error: error)
 
-    if !attachments.isEmpty {
+    // An album fails as a whole; only the item that failed reports it.
+    if !attachments.isEmpty, !(error is AlbumSendCoordinator.AlbumError) {
       // Observers show a toast (SwiftUI `onReceive` delivers on the posting thread).
       let chatId = chatId, temporaryMessageId = temporaryMessageId
       let description = mediaSendFailureDescription(error: error)
@@ -771,7 +858,7 @@ public struct TransactionSendMessage: Transaction {
   }
 
   public func rollback() async {
-    AlbumSendBarrier.shared.settle(transactionId: id)
+    AlbumSendCoordinator.shared.ended(transactionId: id, .removed)
     OutgoingSendOrder.shared.finish(transactionId: id)
     do {
       // Remove from database and update chat state
