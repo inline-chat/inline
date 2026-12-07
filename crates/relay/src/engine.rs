@@ -40,8 +40,18 @@ const MAX_REPLY_OPTIONS: usize = 8;
 /// Inline's button label limit, in UTF-16 units.
 const MAX_BUTTON_LABEL: usize = 64;
 const MAX_APPLY_ATTEMPTS: u32 = 5;
+/// An event is only given up on after failing this long too, so an Inline
+/// outage (a deploy, a network drop) delays messages instead of losing them.
+const MIN_APPLY_FAILING_FOR: Duration = Duration::from_secs(5 * 60);
 /// The guest whose request went to the agent last.
 const GUEST_ROUTE_KEY: &str = "guest.route";
+/// Set while the owner's latest prompt has no agent answer yet. A guest who
+/// writes meanwhile isn't routed answers: the next one is likely the owner's,
+/// and the owner may see a guest's answer but a guest must never see theirs.
+const OWNER_WAITING_KEY: &str = "owner.waiting";
+/// Set once the owner was told the connector needs sign-in; cleared when it
+/// is ready again, so the next sign-out is told too.
+const SIGNED_OUT_NOTICE_KEY: &str = "notice.signed_out";
 /// How long agent messages that don't reply to anything still go to the last
 /// guest. Later ones (reminders, scheduled updates) stay with the owner.
 const GUEST_ROUTE_SECONDS: i64 = 15 * 60;
@@ -162,6 +172,9 @@ pub struct Relay {
     health: watch::Sender<RelayHealth>,
     /// Last owner typing signal forwarded.
     owner_typing_at: std::sync::Mutex<Option<std::time::Instant>>,
+    /// When set, the owner is told once in the DM that the connector needs
+    /// sign-in, followed by this hint (how to sign in again).
+    sign_out_notice: Option<String>,
 }
 
 impl std::fmt::Debug for Relay {
@@ -191,7 +204,15 @@ impl Relay {
             apply: Mutex::new(()),
             health,
             owner_typing_at: Default::default(),
+            sign_out_notice: None,
         }
+    }
+
+    /// Tells the owner in the DM, once per sign-out, that the connector
+    /// needs sign-in and their messages wait; `hint` says how to sign in.
+    pub fn with_sign_out_notice(mut self, hint: impl Into<String>) -> Self {
+        self.sign_out_notice = Some(hint.into());
+        self
     }
 
     /// Health updates.
@@ -211,7 +232,16 @@ impl Relay {
                 &format!("The bridge restarted while sending your answer. Check {} to see whether it went through.", self.config.network_name),
             ));
             self.store.kv_set(&key, &text)?;
-            self.finish_confirmation(&card, &text).await?;
+            // A card Inline won't update now (deleted, or Inline down at
+            // boot) mustn't keep the whole bridge from starting.
+            match self.finish_confirmation(&card, &text).await {
+                Ok(()) => {}
+                Err(RelayError::Inline(error)) => log::warn!(
+                    target: "inline::bridge::relay",
+                    "couldn't close a confirmation card at startup: {error}"
+                ),
+                Err(error) => return Err(error),
+            }
         }
         self.publish_pending_count()?;
         Ok(())
@@ -305,6 +335,11 @@ impl Relay {
                     }
                     last_stop = Some(error.message.clone());
                     self.set_connector_health(health);
+                    if error.kind == FailureKind::NeedsLogin
+                        && let Err(notice_error) = self.tell_signed_out(&error).await
+                    {
+                        log::warn!(target: "inline::bridge::relay", "sign-in notice not posted: {notice_error}");
+                    }
                     if matches!(
                         error.kind,
                         FailureKind::NeedsLogin | FailureKind::Unavailable
@@ -332,7 +367,7 @@ impl Relay {
     async fn apply_or_defer(
         &self,
         event: &ConnectorEvent,
-        failures: &mut HashMap<String, u32>,
+        failures: &mut HashMap<String, (u32, tokio::time::Instant)>,
     ) -> RelayResult<bool> {
         let key = match event {
             ConnectorEvent::Message(message) => format!("message:{}", message.id),
@@ -353,12 +388,16 @@ impl Relay {
                 Ok(true)
             }
             Err(error) => {
-                let attempts = failures.entry(key.clone()).or_default();
+                let (attempts, since) = failures
+                    .entry(key.clone())
+                    .or_insert((0, tokio::time::Instant::now()));
                 *attempts += 1;
+                let attempts = *attempts;
+                let failing_for = since.elapsed();
                 self.set_connector_health(ConnectorHealth::Degraded(
                     "couldn't update Inline; retrying".into(),
                 ));
-                if *attempts < MAX_APPLY_ATTEMPTS {
+                if attempts < MAX_APPLY_ATTEMPTS || failing_for < MIN_APPLY_FAILING_FOR {
                     log::warn!(target: "inline::bridge::relay", "remote event apply failed (attempt {attempts}): {error}");
                     return Ok(false);
                 }
@@ -421,6 +460,9 @@ impl Relay {
                 Ok(())
             }
             ConnectorEvent::Health(health) => {
+                if health == ConnectorHealth::Ready {
+                    self.store.kv_delete(SIGNED_OUT_NOTICE_KEY)?;
+                }
                 self.set_connector_health(health);
                 Ok(())
             }
@@ -1107,6 +1149,36 @@ impl Relay {
         Ok(())
     }
 
+    /// Tells the owner, once per sign-out, that messages wait for sign-in.
+    async fn tell_signed_out(&self, error: &ConnectorError) -> RelayResult<()> {
+        let Some(hint) = self.sign_out_notice.as_deref() else {
+            return Ok(());
+        };
+        if self.store.kv_get(SIGNED_OUT_NOTICE_KEY)?.is_some() {
+            return Ok(());
+        }
+        let stamp = now();
+        self.inline
+            .post(&InlinePost {
+                text: render::signed_out(
+                    &self.config.agent_name,
+                    &self.config.network_name,
+                    &error.message,
+                    hint,
+                ),
+                reply_to: None,
+                key: format!("signed-out:{stamp}"),
+                file: None,
+                buttons: Vec::new(),
+                silent: false,
+                as_owner: false,
+            })
+            .await?;
+        self.store
+            .kv_set(SIGNED_OUT_NOTICE_KEY, &stamp.to_string())?;
+        Ok(())
+    }
+
     async fn notice(&self, reply_to: i64, key: String, text: String) -> RelayResult<()> {
         self.inline
             .post(&InlinePost {
@@ -1158,6 +1230,7 @@ impl Relay {
         }
         // The owner is talking now; the agent's next answers are theirs.
         self.store.kv_delete(GUEST_ROUTE_KEY)?;
+        self.store.kv_set(OWNER_WAITING_KEY, "1")?;
         let remote_reply_to = match reply_to {
             Some(parent) => self.remote_target(parent)?,
             None => None,
@@ -1740,7 +1813,9 @@ impl Relay {
             Ok(remote_id) => {
                 self.store
                     .kv_set(&format!("guest.remote:{remote_id}"), &target)?;
-                self.store.kv_set(GUEST_ROUTE_KEY, &target)?;
+                if self.store.kv_get(OWNER_WAITING_KEY)?.is_none() {
+                    self.store.kv_set(GUEST_ROUTE_KEY, &target)?;
+                }
                 if threaded && thread_root.is_none() {
                     self.store.kv_set(&thread_key, &remote_id)?;
                 }
@@ -1794,10 +1869,17 @@ impl Relay {
                 // The owner wrote in the remote app; answers are theirs.
                 if self.store.link(&message.id, part::TEXT)?.is_none() {
                     self.store.kv_delete(GUEST_ROUTE_KEY)?;
+                    self.store.kv_set(OWNER_WAITING_KEY, "1")?;
                 }
                 Ok(false)
             }
-            Speaker::Agent => self.route_to_guest(message).await,
+            Speaker::Agent => {
+                let routed = self.route_to_guest(message).await?;
+                if !routed {
+                    self.store.kv_delete(OWNER_WAITING_KEY)?;
+                }
+                Ok(routed)
+            }
             Speaker::System => Ok(false),
         }
     }
