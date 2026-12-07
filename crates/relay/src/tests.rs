@@ -15,6 +15,8 @@ struct FakeInline {
     fail_next_reaction: Mutex<bool>,
     fail_next_button_post: Mutex<bool>,
     fail_post_count: Mutex<u32>,
+    /// Posts with exactly this text always fail (a message Inline rejects).
+    fail_text: Mutex<Option<String>>,
     next_id: Mutex<i64>,
     posts: Mutex<Vec<(i64, InlinePost)>>,
     edits: Mutex<Vec<(i64, String, usize)>>,
@@ -50,6 +52,9 @@ impl InlineSide for FakeInline {
                     *failures -= 1;
                     return Err(InlineError("bad message".into()));
                 }
+            }
+            if self.fail_text.lock().unwrap().as_deref() == Some(post.text.as_str()) {
+                return Err(InlineError("bad message".into()));
             }
             if (!post.buttons.is_empty()
                 && std::mem::take(&mut *self.fail_next_button_post.lock().unwrap()))
@@ -230,6 +235,8 @@ struct FakeConnector {
     file_failures: Mutex<u32>,
     typing: Mutex<u32>,
     read_marks: Mutex<Vec<String>>,
+    /// Runs that fail right away, in order, before runs succeed.
+    run_errors: Mutex<VecDeque<ConnectorError>>,
 }
 
 impl Connector for FakeConnector {
@@ -247,6 +254,9 @@ impl Connector for FakeConnector {
         _events: tokio::sync::mpsc::Sender<ConnectorEvent>,
     ) -> BoxFuture<'a, ConnectorResult<()>> {
         Box::pin(async move {
+            if let Some(error) = self.run_errors.lock().unwrap().pop_front() {
+                return Err(error);
+            }
             let messages = self.run_messages.lock().unwrap().clone();
             _events
                 .send(ConnectorEvent::Health(ConnectorHealth::Ready))
@@ -1452,7 +1462,7 @@ async fn review_owner_file_from_chatgpt_is_mirrored() {
 #[tokio::test(start_paused = true)]
 async fn poison_message_does_not_block_following_events() {
     let h = harness();
-    *h.inline.fail_post_count.lock().unwrap() = 5;
+    *h.inline.fail_text.lock().unwrap() = Some("bad".into());
     h.connector
         .run_messages
         .lock()
@@ -1461,12 +1471,75 @@ async fn poison_message_does_not_block_following_events() {
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let relay = Arc::new(h.relay);
     let worker = tokio::spawn(async move { relay.run_remote(stopped).await });
-    for _ in 0..8 {
-        tokio::task::yield_now().await;
-        tokio::time::advance(std::time::Duration::from_secs(60)).await;
+    // Past both the attempt limit and five minutes of failing.
+    for _ in 0..24 {
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(std::time::Duration::from_secs(30)).await;
     }
     assert_eq!(h.inline.texts(), vec!["good"]);
     assert_eq!(h.store.kv_prefix("apply_skipped:").unwrap().len(), 1);
+    stop.send(true).unwrap();
+    worker.await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_owner_is_told_once_when_the_connector_needs_sign_in() {
+    let h = harness();
+    {
+        let mut errors = h.connector.run_errors.lock().unwrap();
+        for _ in 0..3 {
+            errors.push_back(ConnectorError::new(
+                FailureKind::NeedsLogin,
+                "ChatGPT signed you out.",
+            ));
+        }
+    }
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let relay = Arc::new(h.relay.with_sign_out_notice("Run `codex login`."));
+    let worker = tokio::spawn(async move { relay.run_remote(stopped).await });
+    for _ in 0..60 {
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(std::time::Duration::from_secs(60)).await;
+    }
+    assert_eq!(
+        h.inline.texts(),
+        vec![
+            "Dot can't reach ChatGPT until you sign in again (ChatGPT signed you out). \
+             Messages you send wait here and are delivered once you do. Run `codex login`."
+        ]
+    );
+    // Back to ready: the next sign-out is told again.
+    assert!(h.store.kv_get("notice.signed_out").unwrap().is_none());
+    stop.send(true).unwrap();
+    worker.await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_short_inline_outage_delays_messages_without_losing_them() {
+    let h = harness();
+    // More failures than the attempt limit, but well under five minutes.
+    *h.inline.fail_post_count.lock().unwrap() = 6;
+    h.connector
+        .run_messages
+        .lock()
+        .unwrap()
+        .extend([agent("m1", "first", "r1"), agent("m2", "second", "r1")]);
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let relay = Arc::new(h.relay);
+    let worker = tokio::spawn(async move { relay.run_remote(stopped).await });
+    // Retries back off 3s, 6s, 12s…: the seventh try is about 2½ minutes in.
+    for _ in 0..80 {
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(std::time::Duration::from_secs(3)).await;
+    }
+    assert_eq!(h.inline.texts(), vec!["first", "second"]);
+    assert!(h.store.kv_prefix("apply_skipped:").unwrap().is_empty());
     stop.send(true).unwrap();
     worker.await.unwrap().unwrap();
 }
@@ -2222,6 +2295,35 @@ async fn owner_takes_answers_back_but_replies_still_reach_the_guest() {
         .await
         .unwrap();
     assert_eq!(h.inline.texts(), vec!["for the owner"]);
+    let threaded = RemoteMessage {
+        reply_to: Some(request),
+        ..agent("a2", "for Alice", "r1")
+    };
+    h.relay
+        .handle_remote(ConnectorEvent::Message(threaded))
+        .await
+        .unwrap();
+    let posts = h.inline.guest_posts.lock().unwrap().clone();
+    assert_eq!(posts.len(), 1);
+    assert_eq!((posts[0].0, posts[0].2.text.as_str()), (77, "for Alice"));
+}
+
+#[tokio::test]
+async fn a_guest_writing_while_the_owner_waits_never_gets_the_owners_answer() {
+    let h = harness();
+    h.relay
+        .handle_inline(owner_text(10, "my question"))
+        .await
+        .unwrap();
+    // A guest writes before the agent has answered the owner.
+    let request = send_guest(&h, 77, 5, "hi").await;
+    h.relay
+        .handle_remote(ConnectorEvent::Message(agent("a1", "for the owner", "r1")))
+        .await
+        .unwrap();
+    assert_eq!(h.inline.texts(), vec!["for the owner"]);
+    assert!(h.inline.guest_posts.lock().unwrap().is_empty());
+    // An answer threaded to the guest's request still reaches them.
     let threaded = RemoteMessage {
         reply_to: Some(request),
         ..agent("a2", "for Alice", "r1")

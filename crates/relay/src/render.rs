@@ -68,6 +68,20 @@ pub fn owner_mirror(network: &str, text: &str) -> String {
     format!("_You, in {network}:_\n{quoted}")
 }
 
+/// The connector stopped for sign-in; messages wait. `reason` comes from the
+/// connector and is safe to show; `hint` says how to sign in again.
+pub fn signed_out(agent: &str, network: &str, reason: &str, hint: &str) -> String {
+    let reason = clip(reason.trim().trim_end_matches('.'), "…");
+    let mut text = format!(
+        "{agent} can't reach {network} until you sign in again ({reason}). Messages you send wait here and are delivered once you do."
+    );
+    if !hint.trim().is_empty() {
+        text.push(' ');
+        text.push_str(hint.trim());
+    }
+    text
+}
+
 /// A notice from the network itself.
 pub fn system_notice(text: &str) -> String {
     format!("_{}_", clip(text.trim(), "…"))
