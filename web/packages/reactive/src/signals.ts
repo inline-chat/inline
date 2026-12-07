@@ -221,7 +221,7 @@ export const computed = <T>(fn: () => T, options?: SignalOptions<T>): ReadSignal
     return value
   }
   // The library hands a re-entrant read the unfinished value: refuse it instead.
-  const cycle = () => new ReactiveRuleError("A computed read itself: its value depends on its own value.")
+  const cycle = () => new ReactiveRuleError("A computed read itself.")
   const self: ReadSignal<T> = {
     get: () => {
       if (running) throw cycle()

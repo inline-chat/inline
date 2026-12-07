@@ -45,6 +45,8 @@ export const errorMessage = (error: SignInError, method: SignInMethod | null): s
       return "New accounts can't be created right now."
     case "accountDeactivated":
       return "This account has been deactivated."
+    case "notAdmitted":
+      return "Internal preview: Inline on the web is for the Inline team only."
     case "invalidTicket":
       return "This sign-in has expired. Start again."
     case "providerCancelled":

@@ -639,7 +639,7 @@ const EMPTY_SUBS: readonly SubId[] = Object.freeze([])
 
 export class StoreDisposedError extends Error {
   constructor() {
-    super("The view store was disposed before the intent settled")
+    super("View store disposed")
     this.name = "StoreDisposedError"
   }
 }

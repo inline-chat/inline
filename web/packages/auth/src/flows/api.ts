@@ -40,6 +40,8 @@ export type SignInError =
   | { kind: "invalidPhone" }
   | { kind: "signupsDisabled" }
   | { kind: "accountDeactivated" }
+  /** Signed in, but the app does not admit this account (`admitAccount`); the session was revoked. */
+  | { kind: "notAdmitted" }
   | { kind: "invalidTicket" }
   | { kind: "providerCancelled" }
   | { kind: "providerFailed" }

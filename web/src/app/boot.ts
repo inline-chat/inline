@@ -53,6 +53,7 @@ import { chunkImporters, firstPaint, type ChunkName } from "./view-chunks"
 import { loadable } from "./views"
 import { Warmup } from "./warmup"
 import { readDemoParams, rememberedDemoSearch } from "./demo-params"
+import { previewGate } from "./preview-gate"
 import { takeProviderReturn } from "./provider-return"
 
 /** Where Quick Search keeps an account's usage (`quickSearchUsageStorageKey` in its feature, which loads later). */
@@ -223,12 +224,15 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
       new LazySignIn(() =>
         authFlows().then(({ module, api, device }) => {
           const storage = browserStorage ?? null
+          const admitAccount = previewGate(getApiBaseUrl())
           const model = module.createSignInModel({
             api,
             authStore,
             clock: module.systemClock,
             signOut: deps.signOut,
             timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+            // Inline on the web is an internal preview: against production, team accounts only.
+            ...(admitAccount ? { admitAccount } : {}),
             ...(storage && globalThis.crypto?.subtle
               ? {
                   provider: {

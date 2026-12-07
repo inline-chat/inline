@@ -87,6 +87,11 @@ export type SignInModelOptions = {
   resendCooldownMs?: number
   /** The device's IANA time zone, saved with the new profile. */
   timeZone?: () => string | undefined
+  /**
+   * Accounts this app admits. Another account's new session is revoked before
+   * it is saved, and the step shows `notAdmitted`. Default: every account.
+   */
+  admitAccount?: (userId: UserID) => boolean
 }
 
 export interface SignInModel {
@@ -539,6 +544,10 @@ class SignInModelImpl implements SignInModel {
   }
 
   private async completeLogin(session: LoginSession) {
+    if (this.options.admitAccount && !this.options.admitAccount(session.userId)) {
+      this.discardSession(session.token)
+      return this.fail({ kind: "notAdmitted" })
+    }
     this.sessionToken = session.token
     const saved = this.authStore.login({ token: session.token, userId: session.userId })
     batch(() => {
