@@ -59,4 +59,20 @@ struct ChatOrderingTests {
     )
     #expect(shouldAdvance == false)
   }
+
+  @Test("a pending send advances over a numbered message at the same date")
+  func testPendingSendAdvancesOnSameDate() {
+    #expect(Chat.shouldAdvanceLastMessage(
+      currentLastMsgId: 10,
+      currentLastMsgDate: Date(timeIntervalSince1970: 100),
+      newLastMsgId: -4_000,
+      newDate: Date(timeIntervalSince1970: 100)
+    ))
+    #expect(Chat.shouldAdvanceLastMessage(
+      currentLastMsgId: -4_000,
+      currentLastMsgDate: Date(timeIntervalSince1970: 100),
+      newLastMsgId: 11,
+      newDate: Date(timeIntervalSince1970: 100)
+    ) == false)
+  }
 }
