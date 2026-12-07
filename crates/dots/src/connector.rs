@@ -129,7 +129,14 @@ struct TaskTrack {
     due: Instant,
     interval: Duration,
     failures: u32,
+    /// When the task last changed. One unchanged for long (waiting for
+    /// input for days) is checked rarely instead of every 30 seconds.
+    changed_at: Instant,
 }
+
+/// Unchanged this long, a task is checked every `TASK_IDLE_INTERVAL`.
+const TASK_IDLE_AFTER: Duration = Duration::from_secs(60 * 60);
+const TASK_IDLE_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// ChatGPT Dots connector.
 pub struct DotsConnector {
@@ -277,6 +284,7 @@ impl DotsConnector {
         let mut signals_open = self.settings.realtime;
         let mut failures = 0u32;
         loop {
+            let mut retry_after = None;
             match self.poll(&room, &events, &mut tasks).await {
                 Ok(()) => {
                     if failures > 0 {
@@ -286,6 +294,13 @@ impl DotsConnector {
                 }
                 Err(error) if error.is_transient() && failures < 8 => {
                     failures += 1;
+                    if let DotsError::RateLimited {
+                        retry_after: Some(wait),
+                        ..
+                    } = &error
+                    {
+                        retry_after = Some(*wait);
+                    }
                     log::warn!(target: "inline::bridge::dots", "poll failed: {error}");
                     emit(
                         &events,
@@ -305,7 +320,12 @@ impl DotsConnector {
             }
 
             let interval = if failures > 0 {
-                Duration::from_secs(3u64 << failures.min(4))
+                // Honour ChatGPT's own Retry-After when it is longer.
+                Duration::from_secs(3u64 << failures.min(4)).max(
+                    retry_after
+                        .unwrap_or_default()
+                        .min(Duration::from_secs(600)),
+                )
             } else if subscribed {
                 self.settings.poll_with_socket
             } else {
@@ -554,7 +574,8 @@ impl DotsConnector {
                             Ok(entries) => entries,
                             Err(error) => {
                                 log::warn!(target: "inline::bridge::dots", "task transcript unavailable: {error}");
-                                track.due = now + Duration::from_secs(30);
+                                track.failures += 1;
+                                track.due = now + Duration::from_secs(30 << track.failures.min(4));
                                 continue;
                             }
                         };
@@ -567,10 +588,18 @@ impl DotsConnector {
                     if saved.terminal {
                         tasks.remove(&id);
                     } else {
+                        if changed {
+                            track.changed_at = now;
+                        }
+                        let longest = if now.duration_since(track.changed_at) >= TASK_IDLE_AFTER {
+                            TASK_IDLE_INTERVAL
+                        } else {
+                            Duration::from_secs(30)
+                        };
                         track.interval = if changed {
                             Duration::from_secs(3)
                         } else {
-                            (track.interval * 2).min(Duration::from_secs(30))
+                            (track.interval * 2).min(longest)
                         };
                         track.due = now + track.interval;
                         track.last = Some(summary);
@@ -613,6 +642,7 @@ impl TaskTrack {
             due: Instant::now(),
             interval: Duration::from_secs(3),
             failures: 0,
+            changed_at: Instant::now(),
         }
     }
 }

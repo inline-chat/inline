@@ -902,8 +902,13 @@ pub fn derive_task_status(
         "active" => TaskStatus::InProgress,
         _ => match latest_turn_status {
             None => TaskStatus::Thinking,
-            Some(turn) => TaskStatus::parse(turn)
-                .ok_or_else(|| DotsError::Protocol("unknown task status".into()))?,
+            // A status added after this bridge was written: keep following
+            // the task (it ends when a known final status shows up) instead
+            // of closing its card as unavailable.
+            Some(turn) => TaskStatus::parse(turn).unwrap_or_else(|| {
+                log::debug!(target: "inline::bridge::dots", "unknown task status {turn:?}; treated as in progress");
+                TaskStatus::InProgress
+            }),
         },
     })
 }
@@ -1092,7 +1097,10 @@ mod tests {
             derive_task_status("idle", false, Some("completed")).unwrap(),
             Completed
         );
-        assert!(derive_task_status("idle", false, Some("weird")).is_err());
+        assert_eq!(
+            derive_task_status("idle", false, Some("weird")).unwrap(),
+            InProgress
+        );
     }
 
     #[test]
