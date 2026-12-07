@@ -68,6 +68,7 @@ export const HTTP_RPC_METHODS: ReadonlySet<Method> = new Set<Method>([
   Method.GET_CHAT_HISTORY,
   Method.SEARCH_MESSAGES,
   Method.SEND_MESSAGE,
+  Method.SEND_MULTI_MEDIA,
   Method.FORWARD_MESSAGES,
   Method.CREATE_CHAT,
   Method.CREATE_SUBTHREAD,

@@ -4,6 +4,7 @@ import { deleteMessageAttachment } from "@in/server/functions/messages.deleteMes
 import { clearChatHistory } from "@in/server/functions/messages.clearChatHistory"
 import { setChatAutoDelete } from "@in/server/functions/messages.setChatAutoDelete"
 import { sendMessage } from "@in/server/functions/messages.sendMessage"
+import { sendMultiMedia } from "@in/server/functions/messages.sendMultiMedia"
 import { getChatHistory } from "@in/server/functions/messages.getChatHistory"
 import { getChatTranscript } from "@in/server/functions/messages.getChatTranscript"
 import { getChat } from "@in/server/functions/messages.getChat"
@@ -104,6 +105,7 @@ export const Functions = {
     clearChatHistory: clearChatHistory,
     setChatAutoDelete: setChatAutoDelete,
     sendMessage: sendMessage,
+    sendMultiMedia: sendMultiMedia,
     getChatHistory: getChatHistory,
     getChatTranscript: getChatTranscript,
     getMessages: getMessages,
