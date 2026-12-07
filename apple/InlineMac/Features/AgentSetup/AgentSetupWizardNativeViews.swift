@@ -330,7 +330,7 @@ private struct AgentSetupHarnessRow: View {
         "(Alpha)"
       case "hermes", "opencode", "claude":
         "(Beta)"
-      case "amp":
+      case "amp", "antigravity":
         "(Experimental)"
       default:
         nil
@@ -460,6 +460,7 @@ private struct AgentSetupHarnessIcon: View {
     case "opencode": "AgentHarnessOpenCode"
     case "claude": "AgentHarnessClaude"
     case "amp": "AgentHarnessAmp"
+    case "antigravity": "AgentHarnessAntigravity"
     case "dots": "AgentHarnessDots"
     default: nil
     }
