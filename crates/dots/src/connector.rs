@@ -326,16 +326,30 @@ impl DotsConnector {
                     }
                     Some(Signal::Wake) => {}
                     Some(Signal::MessageChanged { message_id, task_id }) => {
-                        if let Some(mut item) = self.client.message(&room.room_id, &message_id).await
-                            .map_err(|error| map_error(error, false))?
-                        {
+                        // A blip here is covered by the next poll; only a
+                        // lasting failure (left to the poll) restarts.
+                        let fetched = match self.client.message(&room.room_id, &message_id).await {
+                            Ok(fetched) => fetched,
+                            // Deleted before we read it: nothing to relay.
+                            Err(crate::DotsError::Http { status: 404, .. }) => None,
+                            Err(error) if error.is_transient() => {
+                                log::warn!(target: "inline::bridge::dots", "changed message fetch failed: {error}");
+                                None
+                            }
+                            Err(error) => return Err(map_error(error, false)),
+                        };
+                        if let Some(mut item) = fetched {
                             let associated = task_id.is_some();
                             if let Some(task_id) = task_id { item.task_id = Some(task_id); }
                             let mut state = self.sync.lock().await.clone();
                             if eligible(&item, &state) {
-                                self.emit_message(&item, &room, &events, &mut tasks, &mut state, associated).await
-                                    .map_err(|error| map_error(error, false))?;
-                                *self.sync.lock().await = state;
+                                match self.emit_message(&item, &room, &events, &mut tasks, &mut state, associated).await {
+                                    Ok(()) => *self.sync.lock().await = state,
+                                    Err(error) if error.is_transient() => {
+                                        log::warn!(target: "inline::bridge::dots", "changed message relay failed: {error}");
+                                    }
+                                    Err(error) => return Err(map_error(error, false)),
+                                }
                             }
                         }
                     }
@@ -351,7 +365,14 @@ impl DotsConnector {
                         }
                     }
                     Some(Signal::RoomChanged) => {
-                        let fresh = self.discover().await.map_err(|error| map_error(error, false))?;
+                        let fresh = match self.discover().await {
+                            Ok(fresh) => fresh,
+                            Err(error) if error.is_transient() => {
+                                log::warn!(target: "inline::bridge::dots", "room refresh failed: {error}");
+                                continue;
+                            }
+                            Err(error) => return Err(map_error(error, false)),
+                        };
                         if fresh.room_id != room.room_id || fresh.dot_member != room.dot_member {
                             return Err(ConnectorError::new(
                                 FailureKind::Transient,
@@ -1031,7 +1052,9 @@ pub fn map_error(error: DotsError, sending: bool) -> ConnectorError {
     if matches!(error, DotsError::Unavailable) || is_bare_not_found(&error) {
         return ConnectorError::new(FailureKind::Unavailable, DotsError::Unavailable.to_string());
     }
-    let kind = if error.needs_login() || matches!(error, DotsError::NoPrimaryDot) {
+    let codex_missing =
+        matches!(&error, DotsError::Codex(m) if m == crate::auth::CODEX_START_FAILED);
+    let kind = if error.needs_login() || codex_missing || matches!(error, DotsError::NoPrimaryDot) {
         FailureKind::NeedsLogin
     } else {
         match &error {
