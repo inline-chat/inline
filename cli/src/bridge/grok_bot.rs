@@ -115,7 +115,12 @@ fn capture_config(home: &Path) -> Option<CaptureConfig> {
 }
 
 fn avatars(home: &Path) -> Avatars {
-    Avatars::new(home.join("avatar-kit.json"), capture_config(home))
+    let avatars = Avatars::new(home.join("avatar-kit.json"), capture_config(home));
+    // Shown when a bot has no Grok look or its look can't be drawn.
+    match super::provider::provider_profile_asset("grokbot") {
+        Some(asset) => avatars.with_default(asset.bytes.to_vec()),
+        None => avatars,
+    }
 }
 
 fn now_ms() -> i64 {
