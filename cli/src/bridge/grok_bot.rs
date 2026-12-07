@@ -545,6 +545,12 @@ fn adopt_legacy_relay_store(state_dir: &Path, main_agent_id: &str) {
     }
 }
 
+/// An id that names its own state files and username as is: anything else
+/// could share or empty a satellite's folder, so it isn't mirrored.
+fn usable_id(agent_id: &str) -> bool {
+    !agent_id.is_empty() && safe_id(agent_id) == agent_id
+}
+
 fn safe_id(agent_id: &str) -> String {
     agent_id
         .chars()
@@ -815,7 +821,7 @@ impl<'a> Roster<'a> {
         let main = self.main.borrow().clone();
         let wanted: Vec<&Agent> = list
             .iter()
-            .filter(|a| a.is_mirrorable() && a.id != main)
+            .filter(|a| a.is_mirrorable() && a.id != main && usable_id(&a.id))
             .collect();
 
         // Added (or not yet served).
@@ -931,9 +937,10 @@ impl<'a> Roster<'a> {
             .filter(|id| !wanted.iter().any(|a| &a.id == id))
             .collect();
         // `listAgents` isn't paged today. If it ever returns only part of
-        // the bots, those left out mustn't be deleted: a listing that loses
-        // most of the extra bots at once is only trusted for the ones it has.
-        let missing = |id: &String| !list.iter().any(|a| &a.id == id);
+        // the bots, or flags change shape, those it no longer offers mustn't
+        // be deleted: a listing that loses most of the extra bots at once is
+        // only trusted for a bot that became the main one.
+        let missing = |id: &String| *id != main;
         let missing_count = gone.iter().filter(|id| missing(id)).count();
         let partial = listing_looks_partial(missing_count, self.managed.satellites.len());
         if partial {
@@ -1286,6 +1293,9 @@ async fn provision_satellite(
             )
         }
     };
+    // A bot made just now has an empty DM: read it from the start, so a
+    // message the owner sends before its first connect isn't skipped.
+    let created_now = token.is_some();
     let token = match token.filter(|t| !t.trim().is_empty()) {
         Some(token) => token,
         None => {
@@ -1340,7 +1350,7 @@ async fn provision_satellite(
         bot_username: bot.username.unwrap_or(username),
         bot_token: token,
         dm_chat_id,
-        cursor_seeded: false,
+        cursor_seeded: created_now,
     })
 }
 
@@ -1359,7 +1369,11 @@ fn dm_open(bot_user_id: i64, open: bool) -> proto::UpdateDialogOpenInput {
 }
 
 fn satellite_dir(state_dir: &Path, agent_id: &str) -> PathBuf {
-    state_dir.join("grokbot").join(safe_id(agent_id))
+    let id = safe_id(agent_id);
+    // Never the shared `grokbot` folder itself.
+    state_dir
+        .join("grokbot")
+        .join(if id.is_empty() { "-" } else { id.as_str() })
 }
 
 /// The Grok bot's name, for the relay's notices and `/help`.
@@ -1404,7 +1418,8 @@ async fn build_relay(
     let store = Arc::new(RelayStore::open(store_path).map_err(|e| e.to_string())?);
     let side = Arc::new(
         BotDm::new(bot, bot_store, dm_chat_id, profile, owner_control)
-            .map_err(|e| e.to_string())?,
+            .map_err(|e| e.to_string())?
+            .with_network("Grok"),
     );
     let relay = Arc::new(Relay::new(
         connector,
