@@ -211,7 +211,8 @@ def _install_inline_cli(hermes_setup) -> str | None:
             return None
         try:
             result = subprocess.run(
-                [shell_bin, "-s"],
+                # Hermes runs its own setup; never let the installer start `inline setup`.
+                [shell_bin, "-s", "--", "--no-setup"],
                 input=download.stdout,
                 timeout=180,
                 check=False,
