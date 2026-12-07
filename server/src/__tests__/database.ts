@@ -140,8 +140,32 @@ const isDeadlock = (error: unknown): boolean => {
   return "cause" in error && isDeadlock(error.cause)
 }
 
-const truncatePublicTables = () =>
-  db.execute(sql`
+// TRUNCATE rewrites every table's files: ~80 ms per test on ~100 empty tables.
+// DELETE with foreign-key triggers off (replica role, transaction-local) is
+// ~5 ms and leaves sequences alone, as TRUNCATE without RESTART IDENTITY did.
+// Setting the replica role needs superuser, so other roles keep TRUNCATE.
+let deleteCleanup = true
+
+const truncatePublicTables = async () => {
+  if (deleteCleanup) {
+    try {
+      await db.execute(sql`
+        DO $$ DECLARE
+          target RECORD;
+        BEGIN
+          PERFORM set_config('session_replication_role', 'replica', true);
+          FOR target IN SELECT format('%I.%I', schemaname, tablename) AS name FROM pg_tables WHERE schemaname = 'public' LOOP
+            EXECUTE 'DELETE FROM ' || target.name;
+          END LOOP;
+        END $$;
+      `)
+      return
+    } catch (error) {
+      if (!isInsufficientPrivilege(error)) throw error
+      deleteCleanup = false
+    }
+  }
+  await db.execute(sql`
     SET client_min_messages TO WARNING;
     DO $$ DECLARE
       table_list TEXT;
@@ -160,6 +184,13 @@ const truncatePublicTables = () =>
     END $$;
     SET client_min_messages TO NOTICE;
   `)
+}
+
+const isInsufficientPrivilege = (error: unknown): boolean => {
+  if (typeof error !== "object" || error === null) return false
+  if ("code" in error && error.code === "42501") return true
+  return "cause" in error && isInsufficientPrivilege(error.cause)
+}
 
 export const setupTestLifecycle = () => {
   beforeAll(setupTestDatabase)
