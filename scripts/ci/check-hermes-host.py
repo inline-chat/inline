@@ -39,10 +39,24 @@ if importlib.util.find_spec("hermes_cli.plugin_compat"):
         hits = scan_plugin(plugin)
         assert not hits, f"deprecated Hermes imports: {hits}"
 if importlib.util.find_spec("hermes_cli.plugin_validate"):
-    from hermes_cli.plugin_validate import validate_plugin_dir
-    report = validate_plugin_dir(plugin)
-    print(json.dumps(report.to_dict(), indent=2))
-    assert report.ok, report.failures
+    # Validate from an empty HERMES_HOME. Hermes main (2a48d4163c) loads every
+    # enabled plugin while listing built-in tools, so validating from this home,
+    # where Inline is enabled, reports Inline's own tool as a built-in collision.
+    import subprocess
+    with tempfile.TemporaryDirectory() as empty_home:
+        validation = subprocess.run(
+            [sys.executable, "-c", (
+                "import json, sys\n"
+                "from hermes_cli.plugin_validate import validate_plugin_dir\n"
+                "report = validate_plugin_dir(sys.argv[1])\n"
+                "print(json.dumps(report.to_dict(), indent=2))\n"
+                "sys.exit(0 if report.ok else 1)\n"
+            ), str(plugin)],
+            env={**os.environ, "HERMES_HOME": empty_home},
+            capture_output=True, text=True, timeout=120,
+        )
+    print(validation.stdout)
+    assert validation.returncode == 0, validation.stdout + validation.stderr
 
 from hermes_cli.plugins import get_plugin_manager
 from gateway.platform_registry import platform_registry
