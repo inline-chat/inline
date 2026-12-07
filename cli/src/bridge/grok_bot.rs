@@ -952,32 +952,38 @@ impl<'a> Roster<'a> {
             self.leaving.remove(&agent_id);
             return;
         };
+        let mut owner =
+            crate::owner_session::OwnerSession::connect(self.config, self.owner_auth.clone()).await;
         if why != Leaving::DeletedInInline {
-            let deleted = async {
-                let mut owner = crate::owner_session::OwnerSession::connect(
-                    self.config,
-                    self.owner_auth.clone(),
-                )
-                .await?;
-                owner
+            let deleted = match owner.as_mut() {
+                Ok(owner) => owner
                     .call(proto::DeleteBotInput {
                         bot_user_id: satellite.bot_user_id,
                     })
                     .await
-            }
-            .await;
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
             if let Err(error) = deleted {
                 // Kept on record; the next listing that still lacks the
                 // Grok bot tries again.
                 log::warn!(
                     target: LOG,
                     "Inline bot of a removed Grok bot not deleted yet: {}",
-                    super::safe_diagnostic(&error.to_string())
+                    super::safe_diagnostic(&error)
                 );
                 self.leaving.remove(&agent_id);
                 self.gone.insert(agent_id, GONE_CONFIRMATIONS - 1);
                 return;
             }
+        }
+        // The bot's chat can't be used anymore: take it out of the sidebar.
+        // Its history stays and the chat can be reopened.
+        if let Ok(owner) = owner.as_mut()
+            && let Err(error) = owner.call(dm_open(satellite.bot_user_id, false)).await
+        {
+            log::info!(target: LOG, "removed bot's chat not closed: {error}");
         }
         let dir = satellite_dir(self.state_dir(), &agent_id);
         if let Err(error) = std::fs::remove_dir_all(&dir)
@@ -1025,7 +1031,7 @@ impl<'a> Roster<'a> {
                 (
                     format!("excluded:{agent_id}:{}", satellite.bot_user_id),
                     format!(
-                        "@{} was deleted in Inline, so your Grok bot “{name}” isn't mirrored anymore. Run `inline setup grok-bot` to bring it back.",
+                        "@{} was deleted in Inline, so your Grok bot “{name}” isn't mirrored anymore and its old chat was closed. Run `inline setup grok-bot` to bring it back as a new bot.",
                         satellite.bot_username
                     ),
                 )
@@ -1161,6 +1167,10 @@ async fn provision_satellite(
         })
         .await?;
     let dm_chat_id = super::setup::canonical_owner_dm_chat_id(&dm, bot.id)?;
+    // Put the new chat in the owner's sidebar; an empty DM isn't listed.
+    if let Err(error) = owner.call(dm_open(bot.id, true)).await {
+        log::warn!(target: LOG, "new bot's chat not opened: {error}");
+    }
     // The bot's name follows the Grok bot's until the owner renames it.
     let dir = satellite_dir(&installation.state_dir, &agent.id);
     super::ensure_private_dir(&dir)?;
@@ -1174,6 +1184,20 @@ async fn provision_satellite(
         dm_chat_id,
         cursor_seeded: false,
     })
+}
+
+/// Opens or closes the owner's chat with a bot in the sidebar.
+fn dm_open(bot_user_id: i64, open: bool) -> proto::UpdateDialogOpenInput {
+    proto::UpdateDialogOpenInput {
+        peer_id: Some(proto::InputPeer {
+            r#type: Some(proto::input_peer::Type::User(proto::InputPeerUser {
+                user_id: bot_user_id,
+            })),
+        }),
+        open,
+        order: None,
+        folder_id: None,
+    }
 }
 
 fn satellite_dir(state_dir: &Path, agent_id: &str) -> PathBuf {
