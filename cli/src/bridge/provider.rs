@@ -130,6 +130,10 @@ pub(super) fn provider_profile_asset(provider_id: &str) -> Option<ProviderProfil
             "inline-muse-avatar.png",
             include_bytes!("../../assets/provider-avatars/muse.png"),
         ),
+        "grokbot" => (
+            "inline-grokbot-avatar.png",
+            include_bytes!("../../assets/provider-avatars/grokbot.png"),
+        ),
         _ => return None,
     };
     Some(ProviderProfileAsset {
@@ -143,6 +147,7 @@ pub(super) fn provider_profile_asset(provider_id: &str) -> Option<ProviderProfil
             "grok" => "grok",
             "dots" => "dots",
             "muse" => "muse",
+            "grokbot" => "grokbot",
             _ => unreachable!(),
         },
         file_name,
@@ -184,6 +189,7 @@ pub(super) fn provider_display_name(provider_id: &str) -> Option<&'static str> {
         "pi" => Some("Pi"),
         super::dots::DOTS_PROVIDER_ID => Some(super::dots::DOTS_DISPLAY_NAME),
         super::muse::MUSE_PROVIDER_ID => Some(super::muse::MUSE_DISPLAY_NAME),
+        super::grok_bot::GROKBOT_PROVIDER_ID => Some(super::grok_bot::GROKBOT_DISPLAY_NAME),
         provider_id => provider_support(provider_id).map(|support| support.display_name),
     }
 }
@@ -289,6 +295,17 @@ pub(super) async fn prepare_setup_provider(
         })?;
         debug_assert!(runtime.capabilities().existing_turn_driver);
         return probe_configured_provider_async(provider_id, runtime.executable()).await;
+    }
+    if provider_id == super::grok_bot::GROKBOT_PROVIDER_ID {
+        // Grok Bot needs no local runtime once signed in; Grok itself is
+        // checked live by the relays and shown in `/status`.
+        return Ok(ProviderProbe {
+            provider_id: super::grok_bot::GROKBOT_PROVIDER_ID,
+            display_name: super::grok_bot::GROKBOT_DISPLAY_NAME,
+            executable: super::grok_bot::runtime_executable()?,
+            provider_runtime: None,
+            version: "web".to_string(),
+        });
     }
     if provider_id == super::muse::MUSE_PROVIDER_ID {
         // The Muse bridge drives the owner's own Chrome profile; Muse itself
@@ -809,6 +826,15 @@ pub(super) async fn probe_configured_provider_async_with_runtime(
     executable: &std::path::Path,
     configured_runtime: Option<std::path::PathBuf>,
 ) -> Result<ProviderProbe, String> {
+    if provider_id == super::grok_bot::GROKBOT_PROVIDER_ID {
+        return Ok(ProviderProbe {
+            provider_id: super::grok_bot::GROKBOT_PROVIDER_ID,
+            display_name: super::grok_bot::GROKBOT_DISPLAY_NAME,
+            executable: executable.to_path_buf(),
+            provider_runtime: None,
+            version: "web".to_string(),
+        });
+    }
     if provider_id == super::muse::MUSE_PROVIDER_ID {
         // The Muse bridge drives the owner's own Chrome profile; Muse itself
         // is checked live by the relay and shown in `/status`.

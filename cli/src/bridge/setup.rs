@@ -214,7 +214,7 @@ fn select_bridge_bot(
     (selected, replaces_saved_bot)
 }
 
-fn canonical_owner_dm_chat_id(
+pub(super) fn canonical_owner_dm_chat_id(
     result: &proto::GetChatResult,
     bot_user_id: i64,
 ) -> Result<i64, Box<dyn std::error::Error>> {
@@ -675,6 +675,22 @@ pub(super) async fn provision_dev_bot(
 }
 
 pub(super) fn agent_command_catalog(provider_id: &str) -> Vec<proto::BotCommand> {
+    if provider_id == super::grok_bot::GROKBOT_PROVIDER_ID {
+        return [
+            ("help", "What this bridge does"),
+            ("status", "Show the Grok Bot connection"),
+            ("mirror", "Show messages you type in Grok here (on/off)"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (command, description))| proto::BotCommand {
+            command: command.to_string(),
+            description: description.to_string(),
+            sort_order: i32::try_from(index).ok(),
+            args_hint: None,
+        })
+        .collect();
+    }
     if provider_id == super::muse::MUSE_PROVIDER_ID {
         return [
             ("help", "What this bridge does"),

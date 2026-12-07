@@ -445,6 +445,7 @@ pub(super) fn provider_runtime_recovered(installation: &ProviderInstallationConf
     provider_configuration_problem(installation, None).is_none()
         && (installation.provider_id == super::dots::DOTS_PROVIDER_ID
             || installation.provider_id == super::muse::MUSE_PROVIDER_ID
+            || installation.provider_id == super::grok_bot::GROKBOT_PROVIDER_ID
             || ProviderLaunch::from_installation(installation).is_ok())
 }
 

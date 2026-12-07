@@ -69,6 +69,11 @@ mod allowlist_ui;
 mod approval_ui;
 mod copy;
 mod dots;
+#[cfg(feature = "grokbot")]
+mod grok_bot;
+#[cfg(not(feature = "grokbot"))]
+#[path = "bridge/grok_bot_unavailable.rs"]
+mod grok_bot;
 mod inline_tools;
 mod login_path;
 mod machine_setup;
@@ -92,6 +97,7 @@ use allowlist_ui::*;
 use approval_ui::*;
 use copy::{BridgeNotice, failure_message, session_open_notice};
 pub(crate) use dots::{DOTS_DISPLAY_NAME, DOTS_PROVIDER_ID, available as dots_available};
+pub(crate) use grok_bot::{GROKBOT_PROVIDER_ID, GrokBotLocalSettings, prepare as grokbot_prepare};
 use inline_tools::*;
 pub(crate) use machine_setup::{MachineSetupCandidate, setup_machine};
 pub(crate) use muse::{MUSE_PROVIDER_ID, MuseLocalSettings, prepare as muse_prepare};
@@ -299,7 +305,10 @@ pub async fn setup_provider(
             "Provider: {} ({})",
             result.provider, result.provider_version
         );
-        if result.provider != dots::DOTS_PROVIDER_ID && result.provider != muse::MUSE_PROVIDER_ID {
+        if result.provider != dots::DOTS_PROVIDER_ID
+            && result.provider != muse::MUSE_PROVIDER_ID
+            && result.provider != grok_bot::GROKBOT_PROVIDER_ID
+        {
             println!("Workspace: {}", workspace_label(&outcome.workspace));
         }
         println!("Background service: {}", result.background_service);
@@ -421,7 +430,10 @@ where
     for grant in options.sharing.grants(bot_user_id)? {
         owner.call(grant).await?;
     }
-    if provider_id == dots::DOTS_PROVIDER_ID || provider_id == muse::MUSE_PROVIDER_ID {
+    if provider_id == dots::DOTS_PROVIDER_ID
+        || provider_id == muse::MUSE_PROVIDER_ID
+        || provider_id == grok_bot::GROKBOT_PROVIDER_ID
+    {
         // A Dot answers only its owner and the people it is shared with, so
         // nobody else should see a composer for it. Other bridges report a
         // runtime, which makes them private on its own; the Dots relay doesn't.
@@ -2235,6 +2247,31 @@ async fn run_provider_installation(
                 bundled_avatar_id: installation.managed_avatar_file_unique_id.clone(),
                 make_private_once: false,
             }),
+        })
+        .await;
+    }
+    #[cfg(not(feature = "grokbot"))]
+    if installation.provider_id == grok_bot::GROKBOT_PROVIDER_ID {
+        return Err(grok_bot::UNAVAILABLE.into());
+    }
+    #[cfg(feature = "grokbot")]
+    if installation.provider_id == grok_bot::GROKBOT_PROVIDER_ID {
+        // Like Muse: relays own the DMs, one per Grok bot; no coding turns.
+        drop(startup_activity);
+        return grok_bot::run_grokbot_relay(grok_bot::GrokBotLaunch {
+            config,
+            owner_auth: owner_credential(&secrets)?,
+            installation: &installation,
+            owner_user_id: account.owner_user_id,
+            dm_chat_id,
+            bot,
+            bot_store: bot_store.clone(),
+            inline_events,
+            connection_lease: &connection_lease,
+            readiness: shared_provider_readiness.as_ref(),
+            external_shutdown,
+            standalone_runtime,
+            owner_control: owner_control.clone(),
         })
         .await;
     }

@@ -741,6 +741,7 @@ impl Command {
                 Some(SetupCommand::Grok(_)) => "setup_grok",
                 Some(SetupCommand::Dots(_)) => "setup_dots",
                 Some(SetupCommand::Muse(_)) => "setup_muse",
+                Some(SetupCommand::GrokBot(_)) => "setup_grokbot",
                 Some(SetupCommand::Hermes(_)) => "setup_hermes",
                 Some(SetupCommand::Openclaw(_)) => "setup_openclaw",
             },
@@ -811,6 +812,10 @@ enum SetupCommand {
     /// Personal alpha: bridge your Meta Muse main chat into Inline.
     #[command(hide = true)]
     Muse(SetupMuseArgs),
+    /// Experimental and unofficial (not affiliated with xAI; use at your own
+    /// risk): bridge each of your Grok Bots into Inline as its own bot.
+    #[command(hide = true, name = "grok-bot", alias = "grokbot")]
+    GrokBot(SetupGrokBotArgs),
     #[command(about = "Set up Hermes as an Inline bot")]
     Hermes(agents::AgentsSetupArgs),
     #[command(about = "Set up OpenClaw as an Inline bot")]
@@ -902,6 +907,30 @@ struct SetupMachineArgs {
         help = "Set up only these agents, comma-separated (codex, claude, opencode, amp, dots)"
     )]
     only: Vec<agents::AgentTarget>,
+}
+
+#[derive(Args)]
+struct SetupGrokBotArgs {
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Name of the main bot (defaults to your main Grok bot's name)"
+    )]
+    name: Option<String>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Chrome or Chromium executable for sign-in"
+    )]
+    chrome: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Import a grok.com session exported as DevTools cookie JSON instead of signing in"
+    )]
+    import_cookies: Option<PathBuf>,
+    #[arg(long, help = "Configure without installing a launchd/systemd service")]
+    no_service: bool,
 }
 
 #[derive(Args)]
@@ -3682,7 +3711,8 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                     }
                     legacy => {
                         let manage_service = !matches!(&legacy, SetupCommand::Dots(args) if args.no_service)
-                            && !matches!(&legacy, SetupCommand::Muse(args) if args.no_service);
+                            && !matches!(&legacy, SetupCommand::Muse(args) if args.no_service)
+                            && !matches!(&legacy, SetupCommand::GrokBot(args) if args.no_service);
                         let (provider_id, args) = match legacy {
                             SetupCommand::Codex(args) => ("codex", args),
                             SetupCommand::Opencode(args) => ("opencode", args),
@@ -3718,6 +3748,28 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                                     SetupAgentArgs {
                                         folder: None,
                                         name: args.name.or(Some(muse_name)),
+                                        sharing: Default::default(),
+                                    },
+                                )
+                            }
+                            SetupCommand::GrokBot(args) => {
+                                let settings = bridge::GrokBotLocalSettings {
+                                    chrome: args.chrome.clone(),
+                                };
+                                let main_name = bridge::grokbot_prepare(
+                                    &settings,
+                                    args.import_cookies.as_deref(),
+                                    !cli.json,
+                                )
+                                .await
+                                .map_err(|error| -> Box<dyn std::error::Error> {
+                                    format!("Grok Bot sign-in failed: {error}").into()
+                                })?;
+                                (
+                                    bridge::GROKBOT_PROVIDER_ID,
+                                    SetupAgentArgs {
+                                        folder: None,
+                                        name: args.name.or(Some(main_name)),
                                         sharing: Default::default(),
                                     },
                                 )

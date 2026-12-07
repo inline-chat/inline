@@ -144,6 +144,7 @@ pub(crate) fn provider_host_target(provider_id: &str) -> &'static str {
         "grok" => "grok",
         "dots" => "dots",
         "muse" => "muse",
+        "grokbot" => "grokbot",
         _ => "unknown",
     }
 }
