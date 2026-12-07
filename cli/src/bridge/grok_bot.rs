@@ -63,6 +63,8 @@ const SIGN_IN_AGAIN: &str = "sign in again with `inline setup grok-bot`";
 const ROSTER_POLL: Duration = Duration::from_secs(60);
 /// How often the extra Inline bots are checked against the owner's bots.
 const INLINE_BOTS_CHECK: Duration = Duration::from_secs(10 * 60);
+/// How soon a bot found missing in Inline is checked again.
+const INLINE_BOTS_CONFIRM: Duration = Duration::from_secs(60);
 /// Fresh listings that must agree a bot is gone before it is removed.
 const GONE_CONFIRMATIONS: u32 = 2;
 const ADD_RETRY_FIRST: Duration = Duration::from_secs(5 * 60);
@@ -611,7 +613,12 @@ async fn run_roster<'a>(
                 soon = None;
                 roster.refresh(&mut tasks, &mut hub_events).await;
             }
-            _ = inline_check.tick() => roster.check_inline_bots().await,
+            _ = inline_check.tick() => {
+                // A bot just found missing is confirmed in a minute, not ten.
+                if roster.check_inline_bots().await {
+                    inline_check.reset_after(INLINE_BOTS_CONFIRM);
+                }
+            }
             event = async { hub_events.as_mut().expect("guarded").1.recv().await }, if hub_events.is_some() => {
                 match event {
                     Ok(event) => {
@@ -864,10 +871,11 @@ impl<'a> Roster<'a> {
     }
 
     /// Checks that every extra Inline bot still exists; the owner may have
-    /// deleted one in Inline.
-    async fn check_inline_bots(&mut self) {
+    /// deleted one in Inline. Returns whether a missing bot awaits
+    /// confirmation.
+    async fn check_inline_bots(&mut self) -> bool {
         if self.managed.satellites.is_empty() {
-            return;
+            return false;
         }
         let bots = async {
             let mut owner =
@@ -884,9 +892,10 @@ impl<'a> Roster<'a> {
             Ok(result) => result.bots.iter().map(|b| b.id).collect(),
             Err(error) => {
                 log::info!(target: LOG, "Inline bots not checked: {error}");
-                return;
+                return false;
             }
         };
+        let mut unconfirmed = false;
         for satellite in self.managed.satellites.clone() {
             if ids.contains(&satellite.bot_user_id) {
                 self.missing_in_inline.remove(&satellite.bot_user_id);
@@ -900,8 +909,11 @@ impl<'a> Roster<'a> {
             if *count >= GONE_CONFIRMATIONS {
                 self.leave(satellite.agent_id, Leaving::DeletedInInline)
                     .await;
+            } else {
+                unconfirmed = true;
             }
         }
+        unconfirmed
     }
 
     /// Stops an extra bot for good; finishes once it has stopped.
