@@ -178,7 +178,7 @@ export const signal = <T>(initial: T, options?: SignalOptions<T>): Signal<T> => 
 
 // Computeds must be pure: derive the value instead, or write from an effect or an event handler.
 // (Messages stay short: this module is in the app's first-paint JavaScript.)
-const writeInComputed = () => new ReactiveRuleError("A computed wrote a signal (computeds must be pure).")
+const writeInComputed = () => new ReactiveRuleError("A computed wrote a signal.")
 
 /** Holds a thrown error as a computed's value, so every read rethrows it. */
 class Thrown {

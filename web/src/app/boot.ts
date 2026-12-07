@@ -175,7 +175,16 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     : new AuthStore({ storage: new BrowserAuthSessionPersistence(AUTH_STORAGE_KEY) })
   if (demoUserId) await authStore.login({ userId: demoUserId, token: "demo" })
   // The boot sweep (security.md): account storage no session in this browser owns, on the idle lane.
-  queueAccountStorageSweep({ warmup, demo: demoUserId !== undefined, authStore, log })
+  // Inline on the web is an internal preview: against production, team accounts only (preview-gate.ts).
+  const admitAccount = previewGate(getApiBaseUrl())
+  queueAccountStorageSweep({
+    warmup,
+    demo: demoUserId !== undefined,
+    authStore,
+    log,
+    admitAccount,
+    signOut: () => runtime.signOut(),
+  })
 
   // Device-wide preferences (settings/README.md): created before any view reads them.
   const preferences = new PreferencesStore({
@@ -224,14 +233,12 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
       new LazySignIn(() =>
         authFlows().then(({ module, api, device }) => {
           const storage = browserStorage ?? null
-          const admitAccount = previewGate(getApiBaseUrl())
           const model = module.createSignInModel({
             api,
             authStore,
             clock: module.systemClock,
             signOut: deps.signOut,
             timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
-            // Inline on the web is an internal preview: against production, team accounts only.
             ...(admitAccount ? { admitAccount } : {}),
             ...(storage && globalThis.crypto?.subtle
               ? {

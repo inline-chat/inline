@@ -7,6 +7,7 @@
  * not run `boot.ts`).
  */
 
+import type { UserID } from "@inline/ids"
 import type { Log } from "@inline/log"
 import type { BrowserSweepOptions } from "../core/account-storage-sweep"
 import { chunkImporters } from "./view-chunks"
@@ -18,8 +19,13 @@ export type StorageSweepQueue = {
   readonly demo: boolean
   readonly authStore: BrowserSweepOptions["authStore"]
   readonly log?: Log
+  /** The internal preview's accounts (`preview-gate.ts`): a saved session outside them is signed out first. */
+  readonly admitAccount?: ((userId: UserID) => boolean) | undefined
+  readonly signOut?: () => Promise<unknown>
   /** The sweep's module (default: its chunk). */
-  readonly load?: () => Promise<Pick<typeof import("../core/account-storage-sweep"), "sweepBrowserAccountStorage">>
+  readonly load?: () => Promise<
+    Pick<typeof import("../core/account-storage-sweep"), "sweepBrowserAccountStorage" | "releaseUnadmittedSession">
+  >
 }
 
 /** Queue the sweep unless this is the demo. Returns whether it was queued. */
@@ -27,7 +33,8 @@ export const queueAccountStorageSweep = (options: StorageSweepQueue): boolean =>
   if (options.demo) return false
   const load = options.load ?? chunkImporters.storageSweep
   options.warmup.add(async () => {
-    const { sweepBrowserAccountStorage } = await load()
+    const { sweepBrowserAccountStorage, releaseUnadmittedSession } = await load()
+    await releaseUnadmittedSession(options)
     await sweepBrowserAccountStorage({ authStore: options.authStore, ...(options.log ? { log: options.log } : {}) })
   })
   return true
