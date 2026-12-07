@@ -546,7 +546,9 @@ describe("ConnectionManager", () => {
     const guards = manager as unknown as {
       durableRepairCloseGuards: Map<number, { closedAt: number; closedThrough?: number }>
     }
-    const startedAt = performance.now()
+    // An integer start keeps startedAt + 30_000 exactly at the cooldown edge;
+    // a fractional performance.now() can round it to just under 30 seconds.
+    const startedAt = 1_000_000
     let now = startedAt
     const clock = spyOn(performance, "now").mockImplementation(() => now)
     const actualCloses: { userId: number; at: number }[] = []
