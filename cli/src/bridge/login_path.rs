@@ -42,29 +42,55 @@ fn login_shell_path() -> Option<OsString> {
     // `env` prints the exported environment the same way in every shell,
     // including fish, whose "$PATH" would join folders with spaces.
     let script = format!("printf '%s\\n' {MARKER}; /usr/bin/env; printf '%s\\n' {MARKER}");
-    let mut child = Command::new(&shell)
-        .args(["-i", "-l", "-c", &script])
+    let mut command = Command::new(&shell);
+    command.args(["-i", "-l", "-c", &script]);
+    shell_path(command, SHELL_TIMEOUT)
+}
+
+/// Runs `command` and reads the PATH it prints between two markers, within `timeout`.
+fn shell_path(mut command: Command, timeout: Duration) -> Option<OsString> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let deadline = Instant::now() + SHELL_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                log::warn!("login shell PATH lookup timed out; using the saved PATH");
-                return None;
+    let deadline = Instant::now() + timeout;
+    // Read while the shell runs, and stop at the closing marker: a background
+    // process started by the shell's startup files can keep the pipe open
+    // after the shell exits, and reading to the end would wait for it.
+    let mut stdout = child.stdout.take()?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut output = Vec::new();
+        let mut chunk = [0u8; 8192];
+        while let Ok(read) = stdout.read(&mut chunk) {
+            if read == 0 {
+                break;
+            }
+            output.extend_from_slice(&chunk[..read]);
+            if String::from_utf8_lossy(&output).matches(MARKER).count() >= 2 {
+                break;
             }
         }
+        let _ = sender.send(output);
+    });
+    let output = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    // The shell has printed what we need (or ran out of time): never wait on it.
+    match child.try_wait() {
+        Ok(Some(_)) => {}
+        _ => {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
-    let mut output = Vec::new();
-    child.stdout.take()?.read_to_end(&mut output).ok()?;
-    parse_login_path(&output)
+    match output {
+        Ok(output) => parse_login_path(&output),
+        Err(_) => {
+            log::warn!("login shell PATH lookup timed out; using the saved PATH");
+            None
+        }
+    }
 }
 
 fn default_shell() -> &'static str {
@@ -141,6 +167,26 @@ mod tests {
             merge_search_paths(OsStr::new("/usr/bin:/bin"), OsStr::new("/bin:/usr/bin")),
             None
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn does_not_wait_for_a_background_process_holding_the_output() {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                &format!(
+                    "printf '%s\\n' {MARKER}; /usr/bin/env; printf '%s\\n' {MARKER}; sleep 30 &"
+                ),
+            ])
+            .env("PATH", "/usr/bin:/bin:/opt/test-tools/bin");
+        let started = Instant::now();
+        assert_eq!(
+            shell_path(command, Duration::from_secs(8)),
+            Some(OsString::from("/usr/bin:/bin:/opt/test-tools/bin"))
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[cfg(unix)]
