@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core"
 import {
+  isOpenClawDashboardOwner,
   buildOpenClawDashboardLink,
   LOOPBACK_ONLY_TEXT,
   normalizeControlUiBasePath,
@@ -70,5 +71,19 @@ describe("OpenClaw dashboard link", () => {
     expect(normalizeControlUiBasePath(undefined)).toBe("")
     expect(normalizeControlUiBasePath("/")).toBe("")
     expect(normalizeControlUiBasePath("ui//")).toBe("/ui")
+  })
+})
+
+describe("OpenClaw dashboard owner", () => {
+  it("accepts only an explicitly listed numeric user id", () => {
+    expect(isOpenClawDashboardOwner(["42", "7"], "42")).toBe(true)
+    expect(isOpenClawDashboardOwner(["7"], "42")).toBe(false)
+  })
+
+  it("never treats a wildcard or a non-numeric entry as the owner", () => {
+    expect(isOpenClawDashboardOwner(["*"], "42")).toBe(false)
+    expect(isOpenClawDashboardOwner(["*"], "*")).toBe(false)
+    expect(isOpenClawDashboardOwner(["chat:42"], "42")).toBe(false)
+    expect(isOpenClawDashboardOwner([""], "")).toBe(false)
   })
 })

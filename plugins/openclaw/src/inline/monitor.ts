@@ -70,6 +70,7 @@ import {
   buildOpenClawDashboardLink,
   defaultOpenClawDashboardDeps,
   OpenClawDashboardUnavailableError,
+  isOpenClawDashboardOwner,
 } from "./dashboard-link.js"
 import { resolveInlineToken, type ResolvedInlineAccount } from "./accounts.js"
 import { shareInlineAccountClient } from "./client-registry.js"
@@ -632,6 +633,30 @@ async function resolveInlineAllowlist(params: {
       }),
   })
   return normalizeAllowlist(expanded)
+}
+
+/** See `isOpenClawDashboardOwner`: explicit numeric ids only, never wildcards or pairing approvals. */
+async function isInlineDashboardOwnerFor(params: {
+  cfg: OpenClawConfig
+  accountId: string
+  accountAllowFrom: Array<string | number> | undefined
+  senderId: string
+}): Promise<boolean> {
+  const ownerAllowFrom = params.cfg.commands?.ownerAllowFrom
+  const raw = [
+    ...(params.accountAllowFrom ?? []),
+    ...(Array.isArray(ownerAllowFrom) ? ownerAllowFrom : []),
+  ].map(String)
+  const expanded = await expandAllowFromWithAccessGroups({
+    cfg: params.cfg,
+    allowFrom: raw,
+    channel: CHANNEL_ID,
+    accountId: params.accountId,
+    senderId: params.senderId,
+    isSenderAllowed: (candidateSenderId, allowFrom) =>
+      isOpenClawDashboardOwner(normalizeAllowlist(allowFrom), candidateSenderId),
+  })
+  return isOpenClawDashboardOwner(normalizeAllowlist(expanded), params.senderId)
 }
 
 async function resolveInlineGroupSenderAllowlist(params: {
@@ -4653,6 +4678,14 @@ export async function monitorInlineProvider(params: {
   const pendingInboundTasks = new Set<Promise<void>>()
   const inboundTaskChains = new Map<string, Promise<void>>()
 
+  const isInlineDashboardOwner = (currentConfig: OpenClawConfig, senderId: string) =>
+    isInlineDashboardOwnerFor({
+      cfg: currentConfig,
+      accountId: account.accountId,
+      accountAllowFrom: account.config.allowFrom,
+      senderId,
+    })
+
   const isAuthorizedInlineControlActor = async (params: {
     chatId: bigint
     actorUserId: bigint
@@ -5055,7 +5088,9 @@ export async function monitorInlineProvider(params: {
           : { following: isInlineDialogFollowing(ingress.chatInfo.dialogFollowMode) }),
         replyThreads: params.replyThreads ?? replyMode ?? "auto",
         canSetDefaultModel,
-        canOpenDashboard: canSetDefaultModel && currentConfig.gateway?.controlUi?.enabled !== false,
+        canOpenDashboard: canSetDefaultModel &&
+          currentConfig.gateway?.controlUi?.enabled !== false &&
+          await isInlineDashboardOwner(currentConfig, String(params.actorUserId)),
       },
     }
   }
