@@ -75,9 +75,9 @@
     },
     "packages/bot-client": {
       "name": "@inline-chat/bot-client",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "dependencies": {
-        "@inline-chat/bot-api-types": "0.1.3",
+        "@inline-chat/bot-api-types": "0.1.4",
       },
       "devDependencies": {
         "@types/node": "^20.11.30",
