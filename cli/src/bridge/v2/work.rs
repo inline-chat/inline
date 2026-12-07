@@ -4078,7 +4078,12 @@ impl Actor {
             peer: inline_client::PeerRef::Chat {
                 chat_id: InlineId::new(self.chat_id),
             },
-            kind: inline_client::MediaKind::Photo,
+            // The server stores photos as JPEG or PNG; WebP and GIF go as files.
+            kind: if matches!(mime, "image/jpeg" | "image/png") {
+                inline_client::MediaKind::Photo
+            } else {
+                inline_client::MediaKind::Document
+            },
             file_name: path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())

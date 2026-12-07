@@ -1118,10 +1118,11 @@ pub(in crate::bridge) async fn return_local_file(
             "kind must be image, video, or file based on the user's request.",
         );
     };
+    let media_kind = media_kind.for_mime_type(&mime_type);
     if !media_kind.accepts_mime_type(&mime_type) {
         return HostToolResult::failure(match media_kind {
             ReturnAttachmentKind::Image => {
-                "Image kind requires a supported raster image; use file for SVG or other documents."
+                "Image kind requires an image file; use file for documents."
             }
             ReturnAttachmentKind::Video => "Video kind requires a video media type.",
             ReturnAttachmentKind::File => unreachable!("files accept any MIME type"),
@@ -2138,17 +2139,19 @@ impl ReturnAttachmentKind {
         }
     }
 
+    /// The server stores photos only as JPEG or PNG; other images (GIF, WebP, HEIC, TIFF, SVG,
+    /// ...) go as files instead of failing the upload.
+    fn for_mime_type(self, mime_type: &str) -> Self {
+        if self == Self::Image && mime_type.starts_with("image/") && !Self::Image.accepts_mime_type(mime_type) {
+            Self::File
+        } else {
+            self
+        }
+    }
+
     fn accepts_mime_type(self, mime_type: &str) -> bool {
         match self {
-            Self::Image => matches!(
-                mime_type,
-                "image/jpeg"
-                    | "image/png"
-                    | "image/webp"
-                    | "image/gif"
-                    | "image/heic"
-                    | "image/heif"
-            ),
+            Self::Image => matches!(mime_type, "image/jpeg" | "image/png"),
             Self::Video => mime_type.starts_with("video/"),
             Self::File => true,
         }
@@ -2572,6 +2575,11 @@ mod tests {
         );
         assert!(ReturnAttachmentKind::Image.accepts_mime_type("image/png"));
         assert!(!ReturnAttachmentKind::Image.accepts_mime_type("image/svg+xml"));
+        for mime in ["image/heic", "image/heif", "image/tiff", "image/svg+xml", "image/gif", "image/webp"] {
+            assert!(ReturnAttachmentKind::Image.for_mime_type(mime) == ReturnAttachmentKind::File, "{mime}");
+        }
+        assert!(ReturnAttachmentKind::Image.for_mime_type("image/png") == ReturnAttachmentKind::Image);
+        assert!(ReturnAttachmentKind::Image.for_mime_type("application/pdf") == ReturnAttachmentKind::Image);
         assert!(ReturnAttachmentKind::Video.accepts_mime_type("video/mp4"));
         assert!(!ReturnAttachmentKind::Video.accepts_mime_type("audio/mp4"));
     }
