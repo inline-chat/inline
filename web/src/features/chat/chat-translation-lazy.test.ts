@@ -1,7 +1,7 @@
 import type { DialogRow, Intent, IntentResult, MessageRow, RowKey } from "@inline/core-protocol"
 import type { ChatID, MessageID } from "@inline/ids"
 import { signal } from "@inline/reactive"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import { LazyChatTranslation } from "./chat-translation-lazy"
 
 const chatId = "71" as ChatID
@@ -43,13 +43,23 @@ const setup = (enabled: boolean) => {
   return { translation, persian, dialog, intents }
 }
 
-/** The chunk load (real I/O under fake timers), then the pass. */
+/**
+ * The chunk load (real I/O under fake timers), then the pass. Bounded by real
+ * time, not by rounds: a loaded runner can take longer than any fixed number of
+ * instant rounds to finish the import.
+ */
 const loadAndPass = async (translation: LazyChatTranslation, persian: MessageRow) => {
-  for (let round = 0; round < 200 && translation.translationOf(persian) === undefined; round += 1) {
+  const deadline = performance.now() + 10_000
+  while (translation.translationOf(persian) === undefined && performance.now() < deadline) {
     await vi.advanceTimersByTimeAsync(20)
     await new Promise((resolve) => setImmediate(resolve))
   }
 }
+
+// Warm the lazily loaded modules so each test measures behavior, not the first transform.
+beforeAll(async () => {
+  await Promise.all([import("./chat-translation"), import("./translation-language")])
+})
 
 afterEach(() => {
   vi.useRealTimers()
