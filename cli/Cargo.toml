@@ -25,6 +25,7 @@ inline-agent-driver-opencode = { path = "../crates/agent-driver-opencode" }
 inline-agent-driver-claude = { path = "../crates/agent-driver-claude" }
 inline-dots = { path = "../crates/dots" }
 inline-muse = { path = "../crates/muse", optional = true }
+inline-grok-bot = { path = "../crates/grok-bot", optional = true }
 inline-relay = { path = "../crates/relay" }
 inline-client = { path = "../crates/client" }
 inline-computer-use = { path = "../crates/computer-use" }
@@ -78,6 +79,9 @@ default = ["muse"]
 # Personal Muse bridge (`inline setup muse`), on by default. Build with
 # --no-default-features to leave out its Noise/WebSocket stack.
 muse = ["dep:inline-muse"]
+# Experimental Grok Bot bridge (`inline setup grok-bot`). Off in released
+# builds: it uses Grok Bot's private web-app protocol.
+grokbot = ["dep:inline-grok-bot"]
 
 [dev-dependencies]
 prost.workspace = true

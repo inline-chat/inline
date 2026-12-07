@@ -2171,6 +2171,7 @@ dependencies = [
  "inline-client",
  "inline-computer-use",
  "inline-dots",
+ "inline-grok-bot",
  "inline-muse",
  "inline-protocol",
  "inline-relay",
@@ -2272,6 +2273,25 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "uniffi",
+]
+
+[[package]]
+name = "inline-grok-bot"
+version = "0.7.26"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "image",
+ "inline-relay",
+ "libc",
+ "log",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
 ]
 
 [[package]]
