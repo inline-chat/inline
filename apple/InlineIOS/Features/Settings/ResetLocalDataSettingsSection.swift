@@ -129,6 +129,8 @@ private enum LocalDataResetPerformer {
   }
 
   private static func resumeAccountWork(realtimeV2: RealtimeV2) async {
+    // clearSharedData() turned widget, share-sheet and Spotlight updates off.
+    await AppDataUpdater.shared.resumeSharedDataUpdates()
     IntentDonationCoordinator.resume()
     await realtimeV2.resumeAfterLocalDataReset()
     await ReservedChatIDPool.shared.resume(realtimeV2: realtimeV2)

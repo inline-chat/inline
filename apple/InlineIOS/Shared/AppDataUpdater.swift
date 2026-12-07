@@ -727,7 +727,9 @@ private final class SharedDataBackgroundRefresh {
     guard task == nil else { return }
 
     identifier = application.beginBackgroundTask(withName: "Refresh Inline share data") { [weak self] in
-      Task { @MainActor in
+      // UIKit calls this on the main thread and kills the app unless the task
+      // has ended by the time it returns, so end it here, not in a new Task.
+      MainActor.assumeIsolated {
         self?.expire()
       }
     }
