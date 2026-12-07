@@ -25,6 +25,10 @@ const NOISE_PARAMS: &str = "Noise_XX_25519_AESGCM_SHA256";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const PING_INTERVAL: Duration = Duration::from_secs(20);
+/// With pings every 20s, a healthy link hears from Muse well within this;
+/// past it the socket is taken as dead (sleep, network change, dropped NAT)
+/// and closed so the connector reconnects instead of waiting on the OS.
+const QUIET_DEAD: Duration = Duration::from_secs(90);
 const MAX_NOISE_MESSAGE: usize = 65_535;
 /// Frames buffered per stream before the link gives up on a slow reader.
 const STREAM_BUFFER: usize = 1024;
@@ -232,15 +236,37 @@ impl Link {
             app_id,
         });
         let closed_tx = Arc::new(closed_tx);
+        let last_heard = Arc::new(Mutex::new(std::time::Instant::now()));
 
-        tokio::spawn(writer(sink, out_rx, noise.clone(), closed_tx.clone()));
+        tokio::spawn(writer(
+            sink,
+            out_rx,
+            noise.clone(),
+            closed_tx.clone(),
+            last_heard.clone(),
+        ));
 
         let reader_inner = Arc::downgrade(&inner);
+        let mut reader_closed = closed_tx.subscribe();
         tokio::spawn(async move {
             let mut reassembler = wire::Reassembler::default();
             let mut buf = vec![0u8; MAX_NOISE_MESSAGE];
             let reason = loop {
-                let message = match source.next().await {
+                let next = tokio::select! {
+                    next = source.next() => next,
+                    // The writer gave up on the link (no answer, or a failed
+                    // send): stop reading a socket that may never return.
+                    _ = reader_closed.changed() => {
+                        break reader_closed
+                            .borrow()
+                            .clone()
+                            .unwrap_or_else(|| "closed".to_string());
+                    }
+                };
+                if next.as_ref().is_some_and(Result::is_ok) {
+                    *last_heard.lock().expect("last heard lock") = std::time::Instant::now();
+                }
+                let message = match next {
                     Some(Ok(message)) => message,
                     Some(Err(error)) => {
                         break format!("socket error: {}", short(&error.to_string()));
@@ -502,6 +528,7 @@ async fn writer(
     mut out_rx: mpsc::UnboundedReceiver<Vec<u8>>,
     noise: Arc<Mutex<snow::TransportState>>,
     closed_tx: Arc<watch::Sender<Option<String>>>,
+    last_heard: Arc<Mutex<std::time::Instant>>,
 ) {
     let mut closed = closed_tx.subscribe();
     let mut ping = tokio::time::interval(PING_INTERVAL);
@@ -535,6 +562,14 @@ async fn writer(
                 }
             }
             _ = ping.tick() => {
+                let quiet = last_heard.lock().expect("last heard lock").elapsed();
+                if quiet >= QUIET_DEAD {
+                    let _ = closed_tx.send(Some(format!(
+                        "no answer from Muse for {}s",
+                        quiet.as_secs()
+                    )));
+                    break;
+                }
                 if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
                     let _ = closed_tx.send(Some("ping failed".into()));
                     return;

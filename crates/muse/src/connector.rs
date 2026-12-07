@@ -94,6 +94,9 @@ pub struct MuseConnector {
     /// Recent messages, so reaction changes can be re-sent as snapshots.
     recent: Mutex<RecentMessages>,
     name: std::sync::Mutex<Option<String>>,
+    /// Why the last run ended, when that needs the owner (signed out, or
+    /// Muse unavailable): sends meanwhile wait instead of counting retries.
+    stuck: std::sync::Mutex<Option<ConnectorError>>,
 }
 
 impl MuseConnector {
@@ -105,6 +108,7 @@ impl MuseConnector {
             client: Mutex::new(None),
             recent: Mutex::new(RecentMessages::default()),
             name: std::sync::Mutex::new(None),
+            stuck: std::sync::Mutex::new(None),
         }
     }
 
@@ -125,11 +129,50 @@ impl MuseConnector {
         let guard = self.client.lock().await;
         match guard.as_ref() {
             Some(client) if client.link().close_reason().is_none() => Ok(client.clone()),
-            _ => Err(ConnectorError::new(
-                FailureKind::Transient,
-                "Muse is reconnecting",
-            )),
+            _ => Err(self
+                .stuck
+                .lock()
+                .expect("stuck lock")
+                .clone()
+                .unwrap_or_else(|| {
+                    ConnectorError::new(FailureKind::Transient, "Muse is reconnecting")
+                })),
         }
+    }
+
+    /// Every event after `seq`, oldest first, paging back through history
+    /// so a long gap (a night asleep, a sign-out) isn't cut to one page.
+    async fn missed_since(&self, client: &MuseClient, seq: i64) -> MuseResult<Vec<ChatEvent>> {
+        const MAX_PAGES: usize = 20;
+        let mut missed: Vec<ChatEvent> = Vec::new();
+        let mut before = None;
+        for page in 0.. {
+            let (history, more) = client
+                .history(None, self.settings.catch_up_limit, before)
+                .await?;
+            let oldest = history.iter().filter_map(seq_of).min();
+            missed.extend(
+                history
+                    .into_iter()
+                    .filter(|e| seq_of(e).is_some_and(|s| s > seq)),
+            );
+            match oldest {
+                Some(oldest) if more && oldest > seq + 1 => {
+                    if page + 1 == MAX_PAGES {
+                        log::warn!(
+                            target: "inline::bridge::muse",
+                            "catch-up stopped after {MAX_PAGES} pages; older missed messages aren't relayed"
+                        );
+                        break;
+                    }
+                    before = Some(oldest);
+                }
+                _ => break,
+            }
+        }
+        missed.sort_by_key(|e| seq_of(e).unwrap_or(i64::MAX));
+        missed.dedup_by_key(|e| seq_of(e));
+        Ok(missed)
     }
 
     async fn sync(
@@ -139,6 +182,7 @@ impl MuseConnector {
     ) -> MuseResult<()> {
         let client = self.connect().await?;
         *self.client.lock().await = Some(client.clone());
+        *self.stuck.lock().expect("stuck lock") = None;
 
         if let Ok(identity) = client.identity().await
             && let Some(name) = identity
@@ -171,14 +215,9 @@ impl MuseConnector {
         }
         let mut state = match checkpoint.filter(|cp| cp.v >= CHECKPOINT_VERSION) {
             Some(cp) => {
-                let (history, _) = client
-                    .history(None, self.settings.catch_up_limit, None)
-                    .await?;
+                let history = self.missed_since(&client, cp.seq).await?;
                 let mut state = StreamState::new(cp.seq);
-                for event in history
-                    .iter()
-                    .filter(|e| seq_of(e).is_some_and(|s| s > cp.seq))
-                {
+                for event in &history {
                     self.apply(&mut state, event, events, true).await;
                 }
                 state
@@ -1009,6 +1048,12 @@ impl Connector for MuseConnector {
                 Ok(()) => Ok(()),
                 Err(error) => {
                     let mapped = map_error(error, false);
+                    if matches!(
+                        mapped.kind,
+                        FailureKind::NeedsLogin | FailureKind::Unavailable
+                    ) {
+                        *self.stuck.lock().expect("stuck lock") = Some(mapped.clone());
+                    }
                     if mapped.kind == FailureKind::NeedsLogin {
                         let _ = events
                             .send(ConnectorEvent::Health(ConnectorHealth::NeedsLogin(
