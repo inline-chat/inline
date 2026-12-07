@@ -893,7 +893,7 @@ impl Connector for GrokAgentConnector {
     fn describe(&self) -> BoxFuture<'_, String> {
         Box::pin(async move {
             let status = self.status.lock().map(|s| s.clone()).unwrap_or_default();
-            format!("Grok Bot {}: {status}", crate::redact_id(&self.agent_id))
+            format!("Grok bot {}: {status}", crate::redact_id(&self.agent_id))
         })
     }
 

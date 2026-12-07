@@ -11,7 +11,7 @@ and answers to its questions.
 > what happens to your Grok or Inline accounts. We'll replace it with an
 > official integration when one exists.
 
-Set up with the Inline CLI (built with the `grokbot` feature):
+Set up with the Inline CLI:
 
 ```bash
 inline setup grok-bot

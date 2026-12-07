@@ -40,7 +40,9 @@ pub fn find_chrome() -> Option<PathBuf> {
     let candidates: &[&str] = if cfg!(target_os = "macos") {
         &[
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
             "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "~/Applications/Chromium.app/Contents/MacOS/Chromium",
         ]
     } else {
         &[
@@ -48,9 +50,17 @@ pub fn find_chrome() -> Option<PathBuf> {
             "/usr/bin/google-chrome-stable",
             "/usr/bin/chromium",
             "/usr/bin/chromium-browser",
+            "/snap/bin/chromium",
         ]
     };
-    candidates.iter().map(PathBuf::from).find(|p| p.exists())
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    candidates
+        .iter()
+        .filter_map(|path| match path.strip_prefix("~/") {
+            Some(rest) => home.as_ref().map(|home| home.join(rest)),
+            None => Some(PathBuf::from(path)),
+        })
+        .find(|p| p.exists())
 }
 
 /// Opens grok.com/bot in a visible Chrome window on the bridge profile and
