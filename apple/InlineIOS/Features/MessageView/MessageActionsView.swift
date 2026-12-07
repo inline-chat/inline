@@ -58,19 +58,26 @@ final class MessageActionsView: UIView {
     }
   }
 
-  /// Height of `rowCount` rows of buttons.
+  /// Height of `rows` of buttons; a row with any subtitle is one line taller.
   @MainActor
-  static func height(rowCount: Int, traits: UITraitCollection) -> CGFloat {
-    guard rowCount > 0 else { return 0 }
-    let button = MessageActionButton(type: .system)
-    var action = MessageAction()
-    action.actionID = "measure"
-    action.text = "Measure"
-    button.configure(action: action, outgoing: false)
-    button.useMinimalPresentation()
-    button.traitOverrides.preferredContentSizeCategory = traits.preferredContentSizeCategory
-    let row = ceil(button.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).height)
-    return CGFloat(rowCount) * row + CGFloat(rowCount - 1) * rowSpacing
+  static func height(rows: [MessageActionRow], traits: UITraitCollection) -> CGFloat {
+    guard !rows.isEmpty else { return 0 }
+    func rowHeight(subtitle: String?) -> CGFloat {
+      let button = MessageActionButton(type: .system)
+      var action = MessageAction()
+      action.actionID = "measure"
+      action.text = "Measure"
+      if let subtitle { action.subtitle = subtitle }
+      button.configure(action: action, outgoing: false)
+      button.useMinimalPresentation()
+      button.traitOverrides.preferredContentSizeCategory = traits.preferredContentSizeCategory
+      return ceil(button.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).height)
+    }
+    let subtitledRows = rows.filter(\.hasSubtitle).count
+    let plainRows = rows.count - subtitledRows
+    return (plainRows > 0 ? CGFloat(plainRows) * rowHeight(subtitle: nil) : 0)
+      + (subtitledRows > 0 ? CGFloat(subtitledRows) * rowHeight(subtitle: "Measure") : 0)
+      + CGFloat(rows.count - 1) * rowSpacing
   }
 
   func configure(message: Message, excluding excluded: Set<String> = []) {
