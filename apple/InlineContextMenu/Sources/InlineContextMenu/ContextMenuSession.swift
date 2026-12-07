@@ -463,8 +463,11 @@ public final class ContextMenuSession: NSObject {
     deferredHover?.invalidate()
     if let monitor { NSEvent.removeMonitor(monitor) }
     monitor = nil
-    observers.forEach { NotificationCenter.default.removeObserver($0) }
-    NSWorkspace.shared.notificationCenter.removeObserver(self)
+    // Tokens come from both the default and the workspace center; each center ignores the other's.
+    for observer in observers {
+      NotificationCenter.default.removeObserver(observer)
+      NSWorkspace.shared.notificationCenter.removeObserver(observer)
+    }
     observers = []
 
     if accessoryHasKeyboardFocus { _ = setAccessoryFocus(false) }
