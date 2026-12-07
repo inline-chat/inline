@@ -24,6 +24,7 @@ import type { ChatID, MessageID } from "@inline/ids"
 import { computed, effect, signal, untracked, type ReadSignal } from "@inline/reactive"
 import type { AccountSession } from "@inline/view/features"
 import { actionHandle, type ActionHandle } from "@inline/view/features"
+import { setChatTranslation } from "./chat-translation-lazy"
 import type { LanguageCheck } from "./translation-language"
 
 export type ShownTranslation = { readonly text: string; readonly entities: readonly Entity[] }
@@ -123,12 +124,7 @@ export class ChatTranslation {
 
   /** Turn the chat's translation on or off for this account (all its sessions). */
   setEnabled(enabled: boolean): ActionHandle {
-    const { client, intents } = this.#options.session
-    return actionHandle(
-      client.intent({ kind: "setDialogTranslation", chatId: this.#options.chatId, enabled }),
-      enabled ? "translate the chat" : "show the original messages",
-      { store: client.store, ...(intents ? { tracker: intents } : {}) },
-    )
+    return setChatTranslation(this.#options.session, this.#options.chatId, enabled)
   }
 
   #reset(): void {
