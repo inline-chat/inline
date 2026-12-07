@@ -71,7 +71,8 @@ public enum FailedMessageResender {
           .filter(Column("chatId") == message.chatId && Column("groupedId") == groupedId)
           .filter(Column("fromId") == account.userID && Column("messageId") < 0)
           .filter(Column("status") == MessageSendingStatus.failed.rawValue)
-          .order(Column("date").asc)
+          // Items of one album can share a date; insertion order keeps the photos in place.
+          .order(Column("date").asc, Column("globalId").asc)
           .fetchAll(db)
       }
       let sends = items.compactMap { item in

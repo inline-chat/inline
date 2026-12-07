@@ -2058,7 +2058,9 @@ public extension Message {
     let optimisticCursor = try Message
       .filter(Column("chatId") == chatId)
       .filter(Column("messageId") <= 0 || [MessageSendingStatus.sending, .failed].contains(Column("status")))
-      .order(Column("date").desc, Column("messageId").desc)
+      // Newest first, as the timeline sorts them: at one date a pending send follows a numbered
+      // row, and pending sends keep their insertion order (their temporary ids are random).
+      .order(sql: "date DESC, messageId > 0, CASE WHEN messageId > 0 THEN messageId END DESC, globalId DESC")
       .fetchCursor(db)
     let optimistic = try firstActivityMessage(in: optimisticCursor)
     var survivor = confirmed
