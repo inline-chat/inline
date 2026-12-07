@@ -343,6 +343,7 @@ public nonisolated enum AgentSessionProvider: SwiftProtobuf.Enum, Swift.CaseIter
   case claude // = 3
   case openCode // = 4
   case amp // = 5
+  case antigravity // = 6
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -357,6 +358,7 @@ public nonisolated enum AgentSessionProvider: SwiftProtobuf.Enum, Swift.CaseIter
     case 3: self = .claude
     case 4: self = .openCode
     case 5: self = .amp
+    case 6: self = .antigravity
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -369,6 +371,7 @@ public nonisolated enum AgentSessionProvider: SwiftProtobuf.Enum, Swift.CaseIter
     case .claude: return 3
     case .openCode: return 4
     case .amp: return 5
+    case .antigravity: return 6
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -381,6 +384,7 @@ public nonisolated enum AgentSessionProvider: SwiftProtobuf.Enum, Swift.CaseIter
     .claude,
     .openCode,
     .amp,
+    .antigravity,
   ]
 
 }
@@ -30356,7 +30360,7 @@ nonisolated extension BlockDecisionState: SwiftProtobuf._ProtoNameProviding {
 }
 
 nonisolated extension AgentSessionProvider: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0AGENT_SESSION_PROVIDER_UNSPECIFIED\0\u{1}AGENT_SESSION_PROVIDER_CODEX\0\u{1}AGENT_SESSION_PROVIDER_CODEX_CLOUD\0\u{1}AGENT_SESSION_PROVIDER_CLAUDE\0\u{1}AGENT_SESSION_PROVIDER_OPEN_CODE\0\u{1}AGENT_SESSION_PROVIDER_AMP\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0AGENT_SESSION_PROVIDER_UNSPECIFIED\0\u{1}AGENT_SESSION_PROVIDER_CODEX\0\u{1}AGENT_SESSION_PROVIDER_CODEX_CLOUD\0\u{1}AGENT_SESSION_PROVIDER_CLAUDE\0\u{1}AGENT_SESSION_PROVIDER_OPEN_CODE\0\u{1}AGENT_SESSION_PROVIDER_AMP\0\u{1}AGENT_SESSION_PROVIDER_ANTIGRAVITY\0")
 }
 
 nonisolated extension AgentSessionMessageRole: SwiftProtobuf._ProtoNameProviding {

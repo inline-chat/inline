@@ -18551,7 +18551,11 @@ export enum AgentSessionProvider {
     /**
      * @generated from protobuf enum value: AGENT_SESSION_PROVIDER_AMP = 5;
      */
-    AMP = 5
+    AMP = 5,
+    /**
+     * @generated from protobuf enum value: AGENT_SESSION_PROVIDER_ANTIGRAVITY = 6;
+     */
+    ANTIGRAVITY = 6
 }
 /**
  * @generated from protobuf enum AgentSessionMessageRole
