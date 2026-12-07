@@ -302,24 +302,40 @@ impl GrokAgentConnector {
             },
             avatar,
         };
-        let mut state = self.state.lock().await;
-        if state.profile.as_ref() != Some(&profile) {
-            state.profile = Some(profile.clone());
+        // Never hold `state` while waiting on the relay: it may be waiting
+        // on `state` itself (`find_sent`) with the channel full.
+        let (changed_profile, newer) = {
+            let mut state = self.state.lock().await;
+            let changed_profile = (state.profile.as_ref() != Some(&profile)).then(|| {
+                state.profile = Some(profile.clone());
+                profile
+            });
+            let newer =
+                if agent.newest_entry_id.is_some() && agent.newest_entry_id != state.newest_entry {
+                    let first = state.newest_entry.is_none();
+                    state.newest_entry = agent.newest_entry_id.clone();
+                    !first
+                } else {
+                    false
+                };
+            (changed_profile, newer)
+        };
+        if let Some(profile) = changed_profile {
             let _ = events.send(ConnectorEvent::Profile(profile)).await;
         }
-        if agent.newest_entry_id.is_some() && agent.newest_entry_id != state.newest_entry {
-            let first = state.newest_entry.is_none();
-            state.newest_entry = agent.newest_entry_id.clone();
-            return !first;
-        }
-        false
+        newer
     }
 
     async fn update_typing(&self, events: &mpsc::Sender<ConnectorEvent>) {
-        let mut state = self.state.lock().await;
-        let typing = state.running || state.active;
-        if state.typing != typing {
-            state.typing = typing;
+        let changed = {
+            let mut state = self.state.lock().await;
+            let typing = state.running || state.active;
+            (state.typing != typing).then(|| {
+                state.typing = typing;
+                typing
+            })
+        };
+        if let Some(typing) = changed {
             let _ = events.send(ConnectorEvent::Typing(typing)).await;
         }
     }
@@ -330,25 +346,31 @@ impl GrokAgentConnector {
         let entries = hub
             .transcript_tail(&self.agent_id, self.settings.tail_limit)
             .await?;
-        let mut state = self.state.lock().await;
-        let start = state.cursor;
-        if let Some(oldest) = entries.first()
-            && start > 0
-            && oldest.entry_version > start + 1
-            && entries.len() as u32 >= self.settings.tail_limit
-        {
-            log::warn!(
-                target: "inline::bridge::grokbot",
-                "more than {} entries since the last sync; older ones are skipped",
-                self.settings.tail_limit
-            );
-        }
-        let (messages, cursor) = changed_messages(&entries, start);
+        // `state` is released before the sends; see `apply_agent`.
+        let (messages, start, cursor) = {
+            let mut state = self.state.lock().await;
+            let start = state.cursor;
+            if let Some(oldest) = entries.first()
+                && start > 0
+                && oldest.entry_version > start + 1
+                && entries.len() as u32 >= self.settings.tail_limit
+            {
+                log::warn!(
+                    target: "inline::bridge::grokbot",
+                    "more than {} entries since the last sync; older ones are skipped",
+                    self.settings.tail_limit
+                );
+            }
+            let (messages, cursor) = changed_messages(&entries, start);
+            if cursor > start {
+                state.cursor = cursor;
+            }
+            (messages, start, cursor)
+        };
         for message in messages {
             let _ = events.send(ConnectorEvent::Message(message)).await;
         }
         if cursor > start {
-            state.cursor = cursor;
             let _ = events
                 .send(ConnectorEvent::Checkpoint(Checkpoint::at(cursor)))
                 .await;
