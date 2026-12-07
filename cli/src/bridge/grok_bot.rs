@@ -423,10 +423,12 @@ pub(crate) async fn run_grokbot_relay(
         let mut stopped = stopped.clone();
         let result: Result<(), String> = loop {
             let agent_id = main_rx.borrow_and_update().clone();
+            let agent_name = agent_name(&shared, &agent_id).await;
             let relay = match build_relay(
                 &shared,
                 &avatars,
                 &agent_id,
+                agent_name,
                 bot.clone(),
                 bot_store.clone(),
                 dm_chat_id,
@@ -714,6 +716,7 @@ impl<'a> Roster<'a> {
             Ok(hub) => hub,
             Err(error) => {
                 log::info!(target: LOG, "roster not read: {error}");
+                self.signed_out(&error).await;
                 return;
             }
         };
@@ -725,8 +728,25 @@ impl<'a> Roster<'a> {
         }
         match roster(self.shared).await {
             Ok((main, list)) => self.reconcile(main, &list, tasks).await,
-            Err(error) => log::info!(target: LOG, "roster not read: {error}"),
+            Err(error) => {
+                log::info!(target: LOG, "roster not read: {error}");
+                self.signed_out(&error).await;
+            }
         }
+    }
+
+    /// Tells the owner, once per setup, that Grok signed them out and how
+    /// to sign in again; until then messages wait in Inline.
+    async fn signed_out(&mut self, error: &inline_grok_bot::GrokError) {
+        if !error.is_auth() {
+            return;
+        }
+        let generation = grokbot_home().map_or(0, |home| setup_generation(&home));
+        self.notice(
+            format!("signed-out:{generation}"),
+            "Grok signed this bridge out, so your Grok bots can't get your messages. They'll wait here until you sign in again with `inline setup grok-bot`.".into(),
+        )
+        .await;
     }
 
     /// Applies a fresh roster: follows a new main bot, adds bots that are
@@ -1209,11 +1229,30 @@ fn satellite_dir(state_dir: &Path, agent_id: &str) -> PathBuf {
     state_dir.join("grokbot").join(safe_id(agent_id))
 }
 
+/// The Grok bot's name, for the relay's notices and `/help`.
+async fn agent_name(shared: &SharedHub, agent_id: &str) -> String {
+    let lookup = async {
+        let hub = shared.get().await.ok()?;
+        let agents = hub.list_agents().await.ok()?;
+        agents
+            .into_iter()
+            .find(|a| a.id == agent_id)
+            .map(|a| a.name)
+            .filter(|name| !name.trim().is_empty())
+    };
+    tokio::time::timeout(Duration::from_secs(15), lookup)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "Grok bot".into())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn build_relay(
     shared: &Arc<SharedHub>,
     avatars: &Arc<Avatars>,
     agent_id: &str,
+    agent_name: String,
     bot: InlineClient,
     bot_store: SqliteStore,
     dm_chat_id: InlineId,
@@ -1240,8 +1279,8 @@ async fn build_relay(
         store,
         RelayConfig {
             owner_user_id,
-            agent_name: GROKBOT_DISPLAY_NAME.into(),
-            network_name: GROKBOT_DISPLAY_NAME.into(),
+            agent_name,
+            network_name: "Grok".into(),
             request_salt: format!("bot-{bot_user_id}"),
             mirror_owner_default: true,
         },
@@ -1310,6 +1349,11 @@ async fn run_satellite(
                 shared,
                 avatars,
                 &satellite.agent_id,
+                if satellite.name.trim().is_empty() {
+                    "Grok bot".into()
+                } else {
+                    satellite.name.clone()
+                },
                 bot.clone(),
                 store,
                 dm_chat_id,

@@ -2258,7 +2258,7 @@ async fn run_provider_installation(
     if installation.provider_id == grok_bot::GROKBOT_PROVIDER_ID {
         // Like Muse: relays own the DMs, one per Grok bot; no coding turns.
         drop(startup_activity);
-        return grok_bot::run_grokbot_relay(grok_bot::GrokBotLaunch {
+        return Box::pin(grok_bot::run_grokbot_relay(grok_bot::GrokBotLaunch {
             config,
             owner_auth: owner_credential(&secrets)?,
             installation: &installation,
@@ -2272,7 +2272,7 @@ async fn run_provider_installation(
             external_shutdown,
             standalone_runtime,
             owner_control: owner_control.clone(),
-        })
+        }))
         .await;
     }
     if installation.provider_id == dots::DOTS_PROVIDER_ID {
