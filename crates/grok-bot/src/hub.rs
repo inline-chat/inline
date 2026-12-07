@@ -24,7 +24,13 @@ use crate::error::{GrokError, GrokResult, short};
 use crate::session::Session;
 
 const URL: &str = "wss://grok.com/ws/bot/";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
+/// Quiet this long, the client pings; quiet twice as long, the socket is
+/// taken for dead (a network change or sleep can leave it hanging).
+const QUIET_PING_MS: u64 = 45_000;
+const QUIET_DEAD_MS: u64 = 90_000;
+const WATCH_EVERY: Duration = Duration::from_secs(15);
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 /// `sendPrompt` can wait for the owner's cloud computer to wake.
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(90);
@@ -49,6 +55,9 @@ pub struct Hub {
     pending: Pending,
     events: broadcast::Sender<HubEvent>,
     closed: watch::Receiver<bool>,
+    close: Arc<watch::Sender<bool>>,
+    /// Wall-clock time of the last frame from the server, in ms.
+    last_frame: Arc<AtomicU64>,
     next_id: AtomicU64,
     capabilities: Vec<String>,
     subscribed: Mutex<BTreeSet<String>>,
@@ -94,27 +103,30 @@ impl Hub {
         let config = tungstenite::protocol::WebSocketConfig::default()
             .max_message_size(Some(MAX_MESSAGE))
             .max_frame_size(Some(MAX_MESSAGE));
-        let (ws, _) =
-            match tokio_tungstenite::connect_async_with_config(request, Some(config), true).await {
-                Ok(ok) => ok,
-                Err(tungstenite::Error::Http(response)) => {
-                    let status = response.status().as_u16();
-                    return Err(if matches!(status, 401 | 403) {
-                        GrokError::NeedsLogin(format!(
-                            "grok.com refused the session (HTTP {status})"
-                        ))
-                    } else {
-                        GrokError::Upgrade(status)
-                    });
-                }
-                Err(error) => return Err(GrokError::Connect(short(&error.to_string()))),
-            };
+        let connect = tokio_tungstenite::connect_async_with_config(request, Some(config), true);
+        let (ws, _) = match tokio::time::timeout(CONNECT_TIMEOUT, connect)
+            .await
+            .map_err(|_| GrokError::Timeout("connect"))?
+        {
+            Ok(ok) => ok,
+            Err(tungstenite::Error::Http(response)) => {
+                let status = response.status().as_u16();
+                return Err(if matches!(status, 401 | 403) {
+                    GrokError::NeedsLogin(format!("grok.com refused the session (HTTP {status})"))
+                } else {
+                    GrokError::Upgrade(status)
+                });
+            }
+            Err(error) => return Err(GrokError::Connect(short(&error.to_string()))),
+        };
         let (mut sink, mut stream) = ws.split();
 
         let (out, mut out_rx) = mpsc::unbounded_channel::<Message>();
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let (events, _) = broadcast::channel(1024);
         let (closed_tx, closed) = watch::channel(false);
+        let close = Arc::new(closed_tx);
+        let last_frame = Arc::new(AtomicU64::new(now_ms()));
         let (hello_tx, hello_rx) = oneshot::channel::<Value>();
 
         let writer = tokio::spawn(async move {
@@ -130,9 +142,14 @@ impl Hub {
             let out = out.clone();
             let pending = pending.clone();
             let events = events.clone();
+            let close = close.clone();
+            let last_frame = last_frame.clone();
             tokio::spawn(async move {
                 let mut hello_tx = Some(hello_tx);
                 while let Some(frame) = stream.next().await {
+                    if frame.is_ok() {
+                        last_frame.store(now_ms(), Ordering::Relaxed);
+                    }
                     let text = match frame {
                         Ok(Message::Text(text)) => text,
                         Ok(Message::Close(_)) | Err(_) => break,
@@ -150,19 +167,57 @@ impl Hub {
                     }
                     dispatch(message, &out, &pending, &events).await;
                 }
-                let _ = closed_tx.send(true);
+                let _ = close.send(true);
                 // Fail every request still waiting.
                 pending.lock().await.clear();
             })
         };
 
+        // A socket can hang without closing; ping when it is quiet and
+        // give up on it when even that gets no answer.
+        let watchdog = {
+            let out = out.clone();
+            let close = close.clone();
+            let last_frame = last_frame.clone();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(WATCH_EVERY);
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tick.tick().await;
+                    let quiet = now_ms().saturating_sub(last_frame.load(Ordering::Relaxed));
+                    if quiet >= QUIET_DEAD_MS {
+                        log::info!(target: "inline::bridge::grokbot", "Grok Bot socket quiet for {}s; reconnecting", quiet / 1000);
+                        let _ = close.send(true);
+                        break;
+                    }
+                    if quiet >= QUIET_PING_MS && out.send(Message::Ping(Vec::new().into())).is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+        };
+        let abort = |tasks: [&tokio::task::JoinHandle<()>; 3]| {
+            for task in tasks {
+                task.abort();
+            }
+        };
+
         let hello = json!({ "protocol_version": "1.0.0", "kind": "bot_client" });
-        out.send(Message::Text(hello.to_string().into()))
-            .map_err(|_| GrokError::Closed)?;
+        if out.send(Message::Text(hello.to_string().into())).is_err() {
+            abort([&writer, &reader, &watchdog]);
+            return Err(GrokError::Closed);
+        }
         let ack = match tokio::time::timeout(HELLO_TIMEOUT, hello_rx).await {
             Ok(Ok(ack)) => ack,
-            Ok(Err(_)) => return Err(GrokError::Closed),
-            Err(_) => return Err(GrokError::Timeout("hello")),
+            Ok(Err(_)) => {
+                abort([&writer, &reader, &watchdog]);
+                return Err(GrokError::Closed);
+            }
+            Err(_) => {
+                abort([&writer, &reader, &watchdog]);
+                return Err(GrokError::Timeout("hello"));
+            }
         };
         let capabilities = ack
             .get("capabilities")
@@ -179,10 +234,12 @@ impl Hub {
             pending,
             events,
             closed,
+            close,
+            last_frame,
             next_id: AtomicU64::new(1),
             capabilities,
             subscribed: Mutex::new(BTreeSet::new()),
-            tasks: vec![writer, reader],
+            tasks: vec![writer, reader, watchdog],
         }))
     }
 
@@ -209,6 +266,7 @@ impl Hub {
 
     /// A JSON-RPC call.
     pub async fn rpc(&self, method: &str, params: Value, timeout: Duration) -> GrokResult<Value> {
+        let started = now_ms();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
@@ -232,6 +290,11 @@ impl Hub {
             Ok(Err(_)) => Err(GrokError::Closed),
             Err(_) => {
                 self.pending.lock().await.remove(&id);
+                // Nothing at all came back while waiting: the socket is
+                // dead even if it never closed. The next call reconnects.
+                if self.last_frame.load(Ordering::Relaxed) < started {
+                    let _ = self.close.send(true);
+                }
                 Err(GrokError::Timeout("a request"))
             }
         }

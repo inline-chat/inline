@@ -729,9 +729,12 @@ impl Connector for GrokAgentConnector {
             if message.file.is_none() && message.reply_to.is_none() {
                 match self.answer_widget(&hub, &message.text).await {
                     Ok(Some(id)) => {
-                        self.state
-                            .lock()
-                            .await
+                        let mut state = self.state.lock().await;
+                        // Only recent answers are ever looked up again.
+                        if state.answered.len() >= 256 {
+                            state.answered.clear();
+                        }
+                        state
                             .answered
                             .insert(message.request_id.clone(), id.clone());
                         return Ok(id);
