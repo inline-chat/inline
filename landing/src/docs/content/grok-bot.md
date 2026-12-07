@@ -45,7 +45,8 @@ While the bridge runs, it follows your bots in Grok:
 
 - A bot you create in Grok gets its own Inline bot, and its chat opens in
   your sidebar.
-- A bot you delete in Grok has its Inline bot deleted and its chat closed.
+- A bot you delete in Grok has its Inline bot deleted and its chat closed,
+  after a few minutes to be sure it is really gone.
 - A new name or avatar in Grok is shown on the Inline bot, unless you renamed
   it or set its photo yourself.
 - If you delete one of these bots in Inline, that Grok bot isn't mirrored
