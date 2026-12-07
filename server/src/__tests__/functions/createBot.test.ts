@@ -1,5 +1,5 @@
 import { describe, expect, test, beforeEach, spyOn } from "bun:test"
-import { createBot, MAX_BOTS_PER_USER } from "../../functions/createBot"
+import { createBot, MAX_BOTS_PER_PRO_USER, MAX_BOTS_PER_USER } from "../../functions/createBot"
 import { setupTestLifecycle, defaultTestContext, testUtils } from "../setup"
 import type { FunctionContext } from "../../functions/_types"
 import { db } from "@in/server/db"
@@ -214,25 +214,29 @@ describe("createBot", () => {
     }
   })
 
-  test("should allow 30 bots per creator and reject the 31st", async () => {
-    expect(MAX_BOTS_PER_USER).toBe(30)
-    const inputs = Array.from({ length: 30 }, (_, index) => ({
-      name: `Bot ${index + 1}`,
-      username: `limitbot${index + 1}bot`,
-    }))
-
-    for (const input of inputs) {
-      await createBot(input, mockFunctionContext)
+  test("should allow 50 bots per creator and reject the 51st", async () => {
+    expect(MAX_BOTS_PER_USER).toBe(50)
+    for (let index = 0; index < MAX_BOTS_PER_USER; index++) {
+      await createBot({ name: `Bot ${index + 1}`, username: `limitbot${index + 1}bot` }, mockFunctionContext)
     }
 
-    await expect(
-      createBot(
-        {
-          name: "Overflow Bot",
-          username: "overflowbot",
-        },
-        mockFunctionContext,
-      ),
-    ).rejects.toThrow()
+    await expect(createBot({ name: "Overflow Bot", username: "overflowbot" }, mockFunctionContext)).rejects.toThrow()
+  })
+
+  test("should let pro creators go past the free limit up to 500", async () => {
+    expect(MAX_BOTS_PER_PRO_USER).toBe(500)
+    await db.update(schema.users).set({ isPro: true }).where(eq(schema.users.id, testUser.id))
+    await db.insert(schema.users).values(
+      Array.from({ length: MAX_BOTS_PER_PRO_USER - 1 }, (_, index) => ({
+        firstName: `Seeded ${index + 1}`,
+        username: `seeded${index + 1}bot`,
+        bot: true,
+        botCreatorId: testUser.id,
+      })),
+    )
+
+    const result = await createBot({ name: "Last Pro Bot", username: "lastprobot" }, mockFunctionContext)
+    expect(result.bot?.username).toBe("lastprobot")
+    await expect(createBot({ name: "Overflow Bot", username: "overflowbot" }, mockFunctionContext)).rejects.toThrow()
   })
 })

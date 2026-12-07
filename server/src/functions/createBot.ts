@@ -23,7 +23,8 @@ import { setDialogOpenForUsers } from "@in/server/modules/dialogOpen"
 import { emitChatListOpenUpdates } from "@in/server/modules/subthreads"
 
 const log = new Log("createBot")
-export const MAX_BOTS_PER_USER = 30
+export const MAX_BOTS_PER_USER = 50
+export const MAX_BOTS_PER_PRO_USER = 500
 
 export const createBot = async (input: CreateBotInput, context: FunctionContext): Promise<CreateBotResult> => {
   // Validate input
@@ -55,7 +56,14 @@ export const createBot = async (input: CreateBotInput, context: FunctionContext)
     )
   const existingBots = existingBotsResult[0]?.count ?? 0
 
-  if (existingBots >= MAX_BOTS_PER_USER) {
+  const [creator] = await db
+    .select({ isPro: users.isPro })
+    .from(users)
+    .where(eq(users.id, context.currentUserId))
+    .limit(1)
+  const maxBots = creator?.isPro ? MAX_BOTS_PER_PRO_USER : MAX_BOTS_PER_USER
+
+  if (existingBots >= maxBots) {
     throw RealtimeRpcError.BadRequest()
   }
 
