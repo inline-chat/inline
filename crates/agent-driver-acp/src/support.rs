@@ -280,8 +280,9 @@ const ANTIGRAVITY: AcpProviderSupport = AcpProviderSupport {
     version_discovery: VersionDiscovery::Command(&["--version"]),
     login_program: "agy",
     login_arguments: &["acp", "--login"],
-    // `agy` has no non-interactive status command. A signed-out CLI answers
-    // ACP requests with AuthRequired, which the driver reports as a login step.
+    // `agy` has no non-interactive status command, and a signed-out CLI
+    // doesn't answer with ACP AuthRequired: it replies with a `⚠` line, which
+    // the driver turns into a login step (`antigravity::failure_reply`).
     auth_probe: None,
     environment: SensitiveEnvironmentPolicy {
         allowed_prefixes: &[],

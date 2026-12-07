@@ -11,6 +11,28 @@ pub fn parse_antigravity_version(output: &str) -> Option<semver::Version> {
     semver::Version::parse(version.strip_prefix('v').unwrap_or(version)).ok()
 }
 
+/// What a signed-out `agy` 1.5 replies to every prompt.
+const SIGNED_OUT_REPLY: &str = "failed to construct executor: plan model not specified";
+
+/// The sign-in step for a signed-out `agy`.
+pub(crate) const SIGNED_OUT: &str = "Antigravity is signed out on this computer. Run `agy acp --login` there, then send your message again.";
+
+/// How `agy` 1.5 reports a turn it could not run (signed out, an ineligible
+/// account, the service down): one `⚠ …` line as an ordinary answer that
+/// ends the turn, never an ACP error. Such an answer is the turn's failure:
+/// whether it is a sign-in step, and what to show.
+pub(crate) fn failure_reply(text: &str) -> Option<(bool, String)> {
+    let line = text.trim().strip_prefix('⚠')?.trim();
+    if line.is_empty() || line.contains('\n') {
+        return None;
+    }
+    Some(if line.starts_with(SIGNED_OUT_REPLY) {
+        (true, SIGNED_OUT.to_owned())
+    } else {
+        (false, format!("Antigravity: {line}"))
+    })
+}
+
 pub fn require_antigravity_acp(output: &str) -> Result<semver::Version, String> {
     let version = parse_antigravity_version(output).ok_or_else(|| {
         "Antigravity returned an unrecognized version; update the Antigravity CLI and rerun `inline setup antigravity`".to_string()
@@ -34,6 +56,32 @@ mod tests {
         }
         for output in ["agy", "1.5", "dev", "antigravity 1.5.22", "1.5.22\nwarning"] {
             assert!(parse_antigravity_version(output).is_none(), "{output}");
+        }
+    }
+
+    #[test]
+    fn warning_only_answers_are_failures() {
+        assert_eq!(
+            failure_reply(
+                "\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n"
+            ),
+            Some((true, SIGNED_OUT.to_owned()))
+        );
+        assert_eq!(
+            failure_reply("⚠ Your current account is not eligible for Gemini Code Assist."),
+            Some((
+                false,
+                "Antigravity: Your current account is not eligible for Gemini Code Assist."
+                    .to_owned()
+            ))
+        );
+        for answer in [
+            "Fixed it.",
+            "⚠",
+            "⚠ first line\nsecond line",
+            "Done. ⚠ agent executor error: Service Unavailable",
+        ] {
+            assert_eq!(failure_reply(answer), None, "{answer}");
         }
     }
 
