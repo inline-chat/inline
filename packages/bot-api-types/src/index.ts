@@ -520,6 +520,8 @@ export type BotMedia =
   | { type: "nudge" }
 
 export type BotMessageActionOptions = {
+  /** Secondary line under the label, like a menu item subtitle. Up to 160 characters. */
+  subtitle?: string
   style?: "primary" | "destructive"
   /** Ask before running the action. */
   confirm?: { title: string; text?: string; confirm_text?: string }
