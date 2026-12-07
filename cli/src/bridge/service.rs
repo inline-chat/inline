@@ -30,7 +30,7 @@ const CONTROL_VERSION: u32 = 1;
 // Account services initialize provider probes through a bounded shared lane.
 // A cold multi-provider restart can legitimately exceed 30 seconds even when
 // the provider being set up is healthy.
-const READY_TIMEOUT: Duration = Duration::from_secs(90);
+pub(super) const READY_TIMEOUT: Duration = Duration::from_secs(90);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(2);
 #[cfg(any(target_os = "macos", test))]
 const MAX_LOG_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -1036,7 +1036,7 @@ pub(super) fn not_installed_status() -> BridgeStatus {
         process_id: None,
         inline_connected: false,
         provider_ready: false,
-        detail: Some("run `inline agents setup` first".to_string()),
+        detail: Some("run `inline setup` first".to_string()),
     }
 }
 
@@ -1287,7 +1287,7 @@ pub(super) async fn wait_for_all_providers_ready(
     Ok(())
 }
 
-async fn wait_for_provider_ready_with_timeout(
+pub(super) async fn wait_for_provider_ready_with_timeout(
     paths: &BridgePaths,
     account: &AccountBridgeConfig,
     installation: &ProviderInstallationConfig,
@@ -1363,6 +1363,17 @@ async fn wait_for_provider_ready_with_timeout(
 
 fn account_is_running(response: &ControlResponse) -> bool {
     response.status == "running"
+}
+
+/// Whether the account's bridge answers its control socket as running now.
+pub(super) async fn account_running_now(
+    paths: &BridgePaths,
+    secrets: &AccountBridgeSecrets,
+) -> bool {
+    matches!(
+        control_request(paths, secrets, ControlCommand::Status).await,
+        Ok(response) if account_is_running(&response)
+    )
 }
 
 async fn wait_for_account_running(

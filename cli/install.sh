@@ -1,7 +1,22 @@
 #!/usr/bin/env sh
 # Manual bootstrap. Enrolled updates use the CLI's built-in verifier thereafter.
+# Options (curl -fsSL https://inline.chat/cli/install.sh | sh -s -- --setup):
+#   --setup      continue into `inline setup` after installing
+#   --no-setup   only install; without either, ask when a terminal is attached
 set -eu
 umask 077
+case "${INLINE_SETUP:-ask}" in
+  1|yes) setup=yes ;;
+  0|no) setup=no ;;
+  *) setup=ask ;;
+esac
+for option in "$@"; do
+  case "$option" in
+    --setup) setup=yes ;;
+    --no-setup) setup=no ;;
+    *) printf '%s\n' "Unknown installer option: $option (use --setup or --no-setup)" >&2; exit 1 ;;
+  esac
+done
 BASE_URL="${INLINE_RELEASE_BASE_URL:-https://public-assets.inline.chat/cli}"
 CHANNEL="${INLINE_CLI_CHANNEL:-stable}"
 case "$CHANNEL" in stable|alpha) ;; *) printf '%s\n' 'INLINE_CLI_CHANNEL must be stable or alpha' >&2; exit 1;; esac
@@ -175,3 +190,27 @@ else
 fi
 log "Installed inline v$version to $destination"
 case ":$PATH:" in *":$install_dir:"*) ;; *) log "Add $install_dir to PATH to run inline from your shell.";; esac
+
+# Continue into setup when someone is at the terminal. The script itself
+# arrives on stdin through `curl | sh`, so setup reads the terminal instead.
+terminal=no
+if (exec </dev/tty >/dev/tty) 2>/dev/null; then terminal=yes; fi
+if [ "$setup" = ask ]; then
+  setup=no
+  if [ "$terminal" = yes ]; then
+    printf '%s' 'Set up this computer now? This signs in and connects your coding agents. [Y/n] ' >/dev/tty
+    answer=''
+    read -r answer </dev/tty || answer=n
+    case "$answer" in ''|y|Y|yes|Yes|YES) setup=yes ;; esac
+  fi
+fi
+if [ "$setup" = yes ]; then
+  if [ "$terminal" = yes ]; then input=/dev/tty; else input=/dev/null; fi
+  # The installer's private umask is for its own downloads, not the CLI's files.
+  if ! (umask 022; "$destination" setup <"$input"); then
+    log "Setup didn't finish. Run it again any time: inline setup"
+    exit 1
+  fi
+else
+  log "Next: run 'inline setup' to sign in and connect your coding agents."
+fi

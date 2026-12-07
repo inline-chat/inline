@@ -210,62 +210,52 @@ pub(crate) async fn handle_login(
     let device_id = auth_store.device_id()?;
     let auth_metadata = client_info::auth_metadata(&device_id, device_name.as_deref());
 
-    if contact.is_none() && mac_app_auth::supporting_app_available() {
-        let options = [
-            "Continue with Inline for Mac",
-            "Continue in browser",
-            "Use email or phone in terminal",
-        ];
-        let selection = Select::new().items(&options).default(0).interact()?;
-        if selection == 0 {
-            println!("Opening Inline for Mac for approval…");
-            match mac_app_auth::login(
-                &device_id,
-                device_name.as_deref(),
-                client_info::client_version(),
-                client_info::current_os_version().as_deref(),
-            )
-            .await
-            {
-                Ok(LoginOutcome::Token { token, user_id }) => {
-                    finish_login_with_token(
-                        &token,
-                        user_id,
-                        auth_store,
-                        realtime_url,
-                        local_db,
-                        false,
-                        json_format,
-                    )
-                    .await?;
-                    return Ok(());
-                }
-                Ok(LoginOutcome::Cancelled(detail)) => {
-                    eprintln!(
-                        "Inline for Mac did not approve the request.{}",
-                        detail
-                            .filter(|value| !value.trim().is_empty())
-                            .map(|value| format!(" {value}"))
-                            .unwrap_or_default()
-                    );
-                }
-                Err(error) => {
-                    eprintln!("Could not use Inline for Mac: {error}");
-                }
+    // Inline for Mac on this host approves in one click, so it goes first with
+    // no menu. Over SSH its prompt would open on a screen nobody is watching.
+    // The app is signed in to production, so a CLI pointed at another server
+    // can't use its approval.
+    if contact.is_none()
+        && !remote_terminal_session()
+        && uses_production_api(api.base_url())
+        && mac_app_auth::supporting_app_available()
+    {
+        println!("Approve this sign-in in Inline for Mac…");
+        match mac_app_auth::login(
+            &device_id,
+            device_name.as_deref(),
+            client_info::client_version(),
+            client_info::current_os_version().as_deref(),
+        )
+        .await
+        {
+            Ok(LoginOutcome::Token { token, user_id }) => {
+                finish_login_with_token(
+                    &token,
+                    user_id,
+                    auth_store,
+                    realtime_url,
+                    local_db,
+                    false,
+                    json_format,
+                )
+                .await?;
+                return Ok(());
             }
-            println!("Continue with email or phone instead.");
-        } else if selection == 1 {
-            return handle_browser_login(
-                &args,
-                auth_store,
-                realtime_url,
-                local_db,
-                false,
-                json_format,
-            )
-            .await;
+            Ok(LoginOutcome::Cancelled(detail)) => {
+                eprintln!(
+                    "Inline for Mac did not approve the request.{}",
+                    detail
+                        .filter(|value| !value.trim().is_empty())
+                        .map(|value| format!(" {value}"))
+                        .unwrap_or_default()
+                );
+            }
+            Err(error) => {
+                eprintln!("Could not use Inline for Mac: {error}");
+            }
         }
-    } else if contact.is_none() {
+    }
+    if contact.is_none() {
         let options = ["Continue in browser", "Use email or phone in terminal"];
         if Select::new().items(&options).default(0).interact()? == 0 {
             return handle_browser_login(
@@ -362,7 +352,9 @@ async fn handle_browser_login(
             login.verification_code
         );
     }
+    // Over SSH the browser would open on the remote host's screen, if any.
     if !args.no_open
+        && !remote_terminal_session()
         && let Err(error) = open_system_browser(&login.browser_url)
     {
         eprintln!("Could not open the browser automatically: {error}");
@@ -433,6 +425,22 @@ async fn handle_browser_login(
             }
         }
     }
+}
+
+fn uses_production_api(api_base_url: &str) -> bool {
+    api_base_url.trim_end_matches('/') == "https://api.inline.chat/v1"
+}
+
+/// A terminal reached over SSH, where a browser or Inline for Mac on this
+/// host would open on a screen the person at the keyboard can't see.
+fn remote_terminal_session() -> bool {
+    is_remote_terminal_session(|key| std::env::var_os(key))
+}
+
+fn is_remote_terminal_session(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+        .into_iter()
+        .any(|key| var(key).is_some_and(|value| !value.is_empty()))
 }
 
 fn open_system_browser(url: &str) -> io::Result<()> {
@@ -1224,6 +1232,27 @@ mod tests {
         assert!(output.token_saved);
         assert!(!output.profile_loaded);
         assert!(output.user.is_none());
+    }
+
+    #[test]
+    fn only_a_production_cli_uses_inline_for_mac() {
+        assert!(uses_production_api("https://api.inline.chat/v1"));
+        assert!(uses_production_api("https://api.inline.chat/v1/"));
+        assert!(!uses_production_api("http://localhost:8000/v1"));
+        assert!(!uses_production_api("https://staging.inline.chat/v1"));
+    }
+
+    #[test]
+    fn ssh_sessions_are_remote_terminals() {
+        use std::ffi::OsString;
+        let none = |_: &str| None::<OsString>;
+        assert!(!is_remote_terminal_session(none));
+        for key in ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"] {
+            assert!(is_remote_terminal_session(|name: &str| {
+                (name == key).then(|| OsString::from("10.0.0.2 51000 10.0.0.3 22"))
+            }));
+        }
+        assert!(!is_remote_terminal_session(|_: &str| Some(OsString::new())));
     }
 
     #[test]

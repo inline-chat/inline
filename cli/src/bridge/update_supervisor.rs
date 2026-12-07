@@ -336,6 +336,10 @@ fn launch(artifact: &Artifact, paths: &BridgePaths, store: &Store) -> Result<Chi
         )
         .stdin(Stdio::null())
         .kill_on_drop(true);
+    // Agents run tools from the owner's own PATH, not only the one saved at setup.
+    if let Some(path) = super::login_path::service_child_path() {
+        command.env("PATH", path);
+    }
     #[cfg(unix)]
     command.process_group(0);
     Ok(command.spawn()?)

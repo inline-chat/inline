@@ -254,7 +254,7 @@ pub(super) fn load_installation(
     load_installed_account(config)?.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
-            "agent bridge is not installed; run `inline agents setup` first",
+            "agent bridge is not installed; run `inline setup` first",
         )
         .into()
     })
@@ -875,7 +875,7 @@ pub(super) fn print_status(
         }
     } else {
         println!("Bridge: not installed");
-        println!("Run `inline agents setup` to get started.");
+        println!("Run `inline setup` to get started.");
     }
     Ok(())
 }

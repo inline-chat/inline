@@ -407,6 +407,51 @@ fn discovery_output(installed: &[InstalledTarget]) -> AgentDiscoveryOutput {
     }
 }
 
+/// Coding agents `inline setup` enables when no target or `--only` is given.
+const MACHINE_SETUP_DEFAULTS: [AgentTarget; 4] = [
+    AgentTarget::Codex,
+    AgentTarget::Claude,
+    AgentTarget::Opencode,
+    AgentTarget::Amp,
+];
+
+/// The agents `inline setup` should try on this computer, in report order.
+/// Gateways (Hermes, OpenClaw) run their own services and keep their own
+/// setup commands; ChatGPT Dots is set up only when asked for by name.
+pub(crate) fn machine_setup_candidates(
+    only: &[AgentTarget],
+) -> Result<Vec<bridge::MachineSetupCandidate>, Box<dyn std::error::Error>> {
+    let mut targets = Vec::new();
+    for target in if only.is_empty() {
+        &MACHINE_SETUP_DEFAULTS[..]
+    } else {
+        only
+    } {
+        if target.descriptor().family == TargetFamily::Gateway {
+            return Err(cli_error(
+                "unsupported_option",
+                format!(
+                    "{} runs its own service; set it up with `inline setup {}`",
+                    target.descriptor().display_name,
+                    target.descriptor().id
+                ),
+            )
+            .into());
+        }
+        if !targets.contains(target) {
+            targets.push(*target);
+        }
+    }
+    Ok(targets
+        .into_iter()
+        .map(|target| bridge::MachineSetupCandidate {
+            provider_id: target.descriptor().id,
+            display_name: target.descriptor().display_name,
+            installed: installed_target(target).is_some(),
+        })
+        .collect())
+}
+
 pub(crate) fn resolve_setup(
     mut args: AgentsSetupArgs,
     json: bool,
@@ -1399,5 +1444,36 @@ mod app_protocol_tests {
         assert_eq!(value["protocolVersion"], 1);
         assert_eq!(value["event"], "result");
         assert_eq!(value["result"]["action"], "agents.setup");
+    }
+
+    #[test]
+    fn machine_setup_defaults_to_coding_agents_in_report_order() {
+        let ids = machine_setup_candidates(&[])
+            .unwrap()
+            .into_iter()
+            .map(|candidate| candidate.provider_id)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["codex", "claude", "opencode", "amp"]);
+    }
+
+    #[test]
+    fn machine_setup_only_keeps_order_drops_repeats_and_refuses_gateways() {
+        let ids = machine_setup_candidates(&[
+            AgentTarget::Claude,
+            AgentTarget::Dots,
+            AgentTarget::Claude,
+        ])
+        .unwrap()
+        .into_iter()
+        .map(|candidate| candidate.provider_id)
+        .collect::<Vec<_>>();
+        assert_eq!(ids, ["claude", "dots"]);
+        for gateway in [AgentTarget::Hermes, AgentTarget::Openclaw] {
+            let error = machine_setup_candidates(&[gateway])
+                .err()
+                .expect("gateways keep their own setup command")
+                .to_string();
+            assert!(error.contains(&format!("inline setup {}", gateway.descriptor().id)));
+        }
     }
 }
