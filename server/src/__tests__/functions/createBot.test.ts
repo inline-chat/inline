@@ -6,6 +6,7 @@ import { db } from "@in/server/db"
 import * as schema from "@in/server/db/schema"
 import { and, eq } from "drizzle-orm"
 import { BotAlerts } from "@in/server/modules/bot-events/alerts"
+import { UpdatesModel } from "@in/server/db/models/updates"
 
 describe("createBot", () => {
   // Setup test lifecycle
@@ -39,6 +40,40 @@ describe("createBot", () => {
     expect(result.token).toBeDefined()
     expect(typeof result.token).toBe("string")
     expect(result.token.length).toBeGreaterThan(0)
+  })
+
+  test("opens the new bot's DM in the owner's chat list on every device, without a message", async () => {
+    const result = await createBot({ name: "Codex", username: "owner_codex_bot" }, mockFunctionContext)
+    const botId = Number(result.bot?.id)
+
+    const [chat] = await db
+      .select()
+      .from(schema.chats)
+      .where(
+        and(
+          eq(schema.chats.type, "private"),
+          eq(schema.chats.minUserId, Math.min(testUser.id, botId)),
+          eq(schema.chats.maxUserId, Math.max(testUser.id, botId)),
+        ),
+      )
+    expect(chat).toBeDefined()
+    expect(chat?.lastMsgId ?? null).toBeNull()
+
+    const chatDialogs = await db.select().from(schema.dialogs).where(eq(schema.dialogs.chatId, chat!.id))
+    expect(chatDialogs.map((dialog) => dialog.userId)).toEqual([testUser.id])
+    expect(chatDialogs[0]?.open).toBe(true)
+    expect(chatDialogs[0]?.chatListHidden ?? null).not.toBe(true)
+
+    const ownerUpdates = await db.query.updates.findMany({
+      where: { bucket: schema.UpdateBucket.User, entityId: testUser.id },
+    })
+    const chatOpens = ownerUpdates
+      .map((update) => UpdatesModel.decrypt(update).payload.update)
+      .flatMap((update) => (update.oneofKind === "userChatOpen" ? [update.userChatOpen] : []))
+      .filter((open) => Number(open.chat?.id) === chat!.id)
+    expect(chatOpens).toHaveLength(1)
+    // Other devices have never seen the bot; the open carries it so the chat has a name.
+    expect(Number(chatOpens[0]?.user?.id)).toBe(botId)
   })
 
   test("normalizes bot usernames and enforces the length limit", async () => {
