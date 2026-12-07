@@ -289,7 +289,7 @@ pub(crate) fn prepare_photo_upload(
     let attachment = prepare_file_attachment(path, metadata.len(), false, true)?;
     if !matches!(attachment.file_type, UploadFileType::Photo) {
         return Err(CliError::invalid_args(format!(
-            "Not an image file: {} (use a .jpg, .png, .webp, .gif, or .heic file)",
+            "Not an image file: {} (use a .jpg, .png, .webp or .gif file)",
             path.display()
         ))
         .into());
