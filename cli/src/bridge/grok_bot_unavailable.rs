@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 pub(crate) const GROKBOT_PROVIDER_ID: &str = "grokbot";
 pub(crate) const GROKBOT_DISPLAY_NAME: &str = "Grok Bot";
 pub(crate) const UNAVAILABLE: &str =
-    "this build of inline doesn't include the Grok Bot bridge (build with `--features grokbot`)";
+    "this build of inline was made without the Grok Bot bridge (its `grokbot` feature is on by default)";
 
 // Filled by `inline setup grok-bot`; only Grok Bot builds read it.
 #[allow(dead_code)]

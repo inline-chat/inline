@@ -803,9 +803,12 @@ enum SetupCommand {
     /// Personal alpha: bridge your Meta Muse main chat into Inline.
     #[command(hide = true)]
     Muse(SetupMuseArgs),
-    /// Experimental and unofficial (not affiliated with xAI; use at your own
-    /// risk): bridge each of your Grok Bots into Inline as its own bot.
-    #[command(hide = true, name = "grok-bot", alias = "grokbot")]
+    /// Bridge each of your Grok bots into Inline as its own bot (experimental)
+    ///
+    /// Experimental and unofficial: not affiliated with or endorsed by xAI. It
+    /// uses Grok Bot's private web-app protocol, may stop working at any time,
+    /// and is used at your own risk.
+    #[command(name = "grok-bot", alias = "grokbot")]
     GrokBot(SetupGrokBotArgs),
     #[command(about = "Set up Hermes as an Inline bot")]
     Hermes(agents::AgentsSetupArgs),
@@ -3729,11 +3732,13 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                                 let settings = bridge::GrokBotLocalSettings {
                                     chrome: args.chrome.clone(),
                                 };
-                                let main_name = bridge::grokbot_prepare(
+                                // Boxed: sign-in and the avatar read are a
+                                // large future for the main thread's stack.
+                                let main_name = Box::pin(bridge::grokbot_prepare(
                                     &settings,
                                     args.import_cookies.as_deref(),
                                     !cli.json,
-                                )
+                                ))
                                 .await
                                 .map_err(|error| -> Box<dyn std::error::Error> {
                                     format!("Grok Bot sign-in failed: {error}").into()
