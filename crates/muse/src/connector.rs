@@ -1044,6 +1044,8 @@ impl Connector for MuseConnector {
         Box::pin(async move {
             let result = self.sync(checkpoint, &events).await;
             *self.client.lock().await = None;
+            // A turn cut off by the disconnect mustn't leave "typing" on.
+            let _ = events.send(ConnectorEvent::Typing(false)).await;
             match result {
                 Ok(()) => Ok(()),
                 Err(error) => {
