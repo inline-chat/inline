@@ -139,6 +139,7 @@ pub(crate) fn provider_host_target(provider_id: &str) -> &'static str {
         "claude" => "claude",
         "opencode" => "opencode",
         "amp" => "amp",
+        "antigravity" => "antigravity",
         "dots" => "dots",
         "muse" => "muse",
         _ => "unknown",

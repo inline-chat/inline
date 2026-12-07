@@ -270,7 +270,39 @@ const AMP: AcpProviderSupport = AcpProviderSupport {
     },
 };
 
-const PROVIDERS: &[AcpProviderSupport] = &[OPENCODE, CLAUDE, AMP];
+const ANTIGRAVITY: AcpProviderSupport = AcpProviderSupport {
+    provider_id: "antigravity",
+    display_name: "Antigravity",
+    executable: "agy",
+    executable_aliases: &[],
+    arguments: &["acp"],
+    distribution: AcpDistribution::Native,
+    version_discovery: VersionDiscovery::Command(&["--version"]),
+    login_program: "agy",
+    login_arguments: &["acp", "--login"],
+    // `agy` has no non-interactive status command. A signed-out CLI answers
+    // ACP requests with AuthRequired, which the driver reports as a login step.
+    auth_probe: None,
+    environment: SensitiveEnvironmentPolicy {
+        allowed_prefixes: &[],
+        // API-key sign-in and Application Default Credentials for
+        // `agent-platform`. Google sign-in is cached by the CLI itself.
+        allowed_exact: &["GEMINI_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"],
+        removed_exact: &[],
+        // The CLI is closed source; these come from its public docs.
+        evidence_complete: false,
+    },
+    expected_mode_ids: &["default", "accept-edits", "plan"],
+    capabilities: AcpCapabilityExpectations {
+        authentication: true,
+        load_session: Some(true),
+        durable_session_resume: true,
+        permission_requests: Some(true),
+        session_config_options: Some(true),
+    },
+};
+
+const PROVIDERS: &[AcpProviderSupport] = &[OPENCODE, CLAUDE, AMP, ANTIGRAVITY];
 
 /// Returns all ACP providers supported by the v1 bridge.
 pub const fn provider_support_catalog() -> &'static [AcpProviderSupport] {
@@ -303,6 +335,16 @@ mod tests {
         let amp = provider_support("amp").expect("amp support");
         assert_eq!(amp.executable, "amp-acp");
         assert_eq!(amp.arguments, [] as [&str; 0]);
+
+        let antigravity = provider_support("antigravity").expect("antigravity support");
+        assert_eq!(antigravity.executable, "agy");
+        assert_eq!(antigravity.arguments, ["acp"]);
+        assert_eq!(antigravity.distribution, AcpDistribution::Native);
+        assert_eq!(antigravity.login_arguments, ["acp", "--login"]);
+        assert!(antigravity.capabilities.durable_session_resume);
+        let descriptor = antigravity.launch_descriptor(None);
+        assert_eq!(descriptor.adapter_version, None);
+        assert_eq!(descriptor.validate(), Ok(()));
     }
 
     #[test]
@@ -336,6 +378,16 @@ mod tests {
         assert!(amp.environment.evidence_complete);
         assert!(amp.environment.allows("AMP_API_KEY"));
         assert!(!amp.environment.allows("AMP_TOKEN"));
+
+        let antigravity = provider_support("antigravity").expect("antigravity support");
+        assert!(antigravity.environment.allows("GEMINI_API_KEY"));
+        assert!(
+            antigravity
+                .environment
+                .allows("GOOGLE_APPLICATION_CREDENTIALS")
+        );
+        assert!(!antigravity.environment.allows("GOOGLE_API_KEY"));
+        assert!(!antigravity.environment.allows("INLINE_TOKEN"));
     }
 
     #[test]

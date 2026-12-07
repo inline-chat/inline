@@ -1,5 +1,6 @@
 //! Stable ACP v1 driver for Inline's local coding-agent bridge.
 
+mod antigravity;
 mod descriptor;
 mod driver;
 mod elicitation;
@@ -11,6 +12,9 @@ mod opencode;
 mod process;
 mod support;
 
+pub use antigravity::{
+    ANTIGRAVITY_MINIMUM_VERSION, parse_antigravity_version, require_antigravity_acp,
+};
 pub use descriptor::{AcpDescriptorError, AcpLaunchDescriptor};
 pub use driver::{AcpDriver, AcpSessionOps};
 pub use harness::{AcpHarness, AcpSession, acp_availability};

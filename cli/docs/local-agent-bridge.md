@@ -1,7 +1,7 @@
 # Local coding-agent bridge
 
 The bridge turns a coding agent installed on the user's computer (Codex,
-Claude Code, OpenCode, Amp) into a private Inline bot. It ships inside the
+Claude Code, OpenCode, Amp, Antigravity) into a private Inline bot. It ships inside the
 Inline CLI and runs as one per-user background service; agent processes and
 project files stay on the computer.
 
@@ -22,6 +22,7 @@ inline setup codex --folder /path/to/project
 inline setup claude --folder /path/to/project
 inline setup opencode --folder /path/to/project
 inline setup amp --folder /path/to/project
+inline setup antigravity --folder /path/to/project
 ```
 
 - Setup creates or repairs the provider's bot, registers its command catalog,
@@ -43,20 +44,21 @@ inline setup amp --folder /path/to/project
 | Claude | host `claude` CLI, stream-json control protocol | No Node or adapter on bridge v2. |
 | OpenCode | 2.2+: the shared OpenCode service (`opencode service start`), reused and never stopped. 2.0–2.1, or `INLINE_OPENCODE_DRIVER=acp`: `opencode acp`, one private process per session | Requires OpenCode v2; 0.x/v1 installs get migration guidance. |
 | Amp | Inline-pinned ACP adapter, one private process per session, exact host `amp` path | Older installed adapters stay on the legacy bridge until `inline setup amp` reinstalls the pin. |
+| Antigravity | host `agy acp` (built-in ACP server), one private process per session | Requires Antigravity CLI 1.5+ (ACP and `session/resume`). No auth-status command: a signed-out CLI surfaces as a login notice on the first turn; sign in with `agy acp --login`. |
 
 - Setup is the only code-download step. ACP adapters install with `npm ci` from
   Inline's embedded complete lock into private versioned directories, with
   scripts disabled and manifest, lock, integrity and executable checks; any
   mismatch fails closed. The service never downloads or updates adapters.
 - Idle sessions are released after `CODEX_IDLE_WINDOW` (60 s, Codex unsubscribe)
-  or `CLAUDE_IDLE_WINDOW` (30 min, Claude/OpenCode/Amp process exit)
+  or `CLAUDE_IDLE_WINDOW` (30 min, Claude/OpenCode/Amp/Antigravity process exit)
   (`crates/agent-bridge/src/group/hold.rs`).
 - A provider whose own login expired shows `needs_attention` in doctor; sign in
   on the host and rerun setup.
 
 ### Bridge v2 and the legacy bridge
 
-Codex, Claude, OpenCode v2 and the current Amp pin run on bridge v2 by default
+Codex, Claude, OpenCode v2, the current Amp pin and Antigravity run on bridge v2 by default
 (`V2_PROVIDERS`, `v2_enabled_for` in `cli/src/bridge.rs`).
 `INLINE_BRIDGE_V2=off` restores the legacy (v1) bridge;
 `INLINE_BRIDGE_V2=codex,claude` (or `all`) selects providers. Rolling Claude

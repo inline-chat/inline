@@ -10,6 +10,7 @@ pub(crate) enum AgentTarget {
     Opencode,
     Claude,
     Amp,
+    Antigravity,
     Dots,
 }
 
@@ -79,6 +80,13 @@ pub(crate) const TARGETS: &[TargetDescriptor] = &[
         id: "amp",
         display_name: "Amp",
         executable: "amp",
+        family: TargetFamily::Bridge,
+    },
+    TargetDescriptor {
+        target: AgentTarget::Antigravity,
+        id: "antigravity",
+        display_name: "Antigravity",
+        executable: "agy",
         family: TargetFamily::Bridge,
     },
     // Not a coding harness: relays the owner's ChatGPT Dot through the
