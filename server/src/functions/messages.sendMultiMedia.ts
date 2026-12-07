@@ -85,7 +85,7 @@ export async function sendMultiMedia(input: Input, context: FunctionContext): Pr
   // item, a bot short of tokens lost the ones its first items took, and one
   // that waited exactly the retry-after could never send the album.
   if (input.paceBotSender) {
-    const chat = await ChatModel.getChatFromInputPeerUnchecked(input.peerId, context)
+    const chat = await ChatModel.getAuthorizedChatFromInputPeer(input.peerId, context)
     await enforceBotSendPacing({
       senderUserId: context.currentUserId,
       chatId: chat.id,
