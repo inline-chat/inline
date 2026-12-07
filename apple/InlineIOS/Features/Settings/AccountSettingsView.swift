@@ -12,9 +12,18 @@ struct AccountSessionsSettingsView: View {
   @State private var revokingSessionID: Int64?
   @State private var sessionToRevoke: InlineProtocol.AccountSession?
   @State private var loadError: String?
+  @State private var isLinkingDevice = false
 
   var body: some View {
     List {
+      Section {
+        Button(action: startLinkingDevice) {
+          Label("Link a Device", systemImage: "qrcode.viewfinder")
+        }
+      } footer: {
+        Text("Sign in on a Mac, iPad or the Inline CLI by scanning its code.")
+      }
+
       Section {
         if isLoading, sessions.isEmpty {
           HStack {
@@ -54,7 +63,7 @@ struct AccountSessionsSettingsView: View {
       LogoutSection()
     }
     .listStyle(.insetGrouped)
-    .navigationTitle("Active Sessions")
+    .navigationTitle("Devices")
     .navigationBarTitleDisplayMode(.inline)
     .refreshable {
       await loadSessions()
@@ -85,6 +94,48 @@ struct AccountSessionsSettingsView: View {
       Text("This signs that device or client out of your account.")
     }
     .task {
+      await loadSessions()
+    }
+    .sheet(isPresented: $isLinkingDevice) {
+      LinkDeviceSheet(onApproved: deviceLinked)
+    }
+  }
+
+  /// Face ID or the passcode before the scanner opens, as WhatsApp does.
+  private func startLinkingDevice() {
+    Task {
+      let reason = String(localized: "Link a new device to your account")
+      guard await DeviceLoginApproval.authenticateDeviceOwner(reason: reason) else { return }
+      isLinkingDevice = true
+    }
+  }
+
+  private func deviceLinked(_ request: DeviceLoginRequest, sessionId: Int64) {
+    ToastManager.shared.showToast(
+      String(localized: "Signed in on \(request.title)"),
+      description: request.appName,
+      type: .success,
+      systemImage: "checkmark.circle.fill",
+      action: { undoDeviceLink(sessionId: sessionId) },
+      actionTitle: String(localized: "Undo")
+    )
+    refresh()
+  }
+
+  private func undoDeviceLink(sessionId: Int64) {
+    Task {
+      do {
+        try await DeviceLoginApproval.undo(sessionId: sessionId, realtime: realtimeV2)
+        sessions.removeAll { $0.id == sessionId }
+      } catch {
+        Log.scoped("IOSSettings.Sessions").error("Failed to undo a device sign-in", error: error)
+        ToastManager.shared.showToast(
+          "Could not sign out that device",
+          description: "Sign it out from the list below.",
+          type: .error,
+          systemImage: "exclamationmark.triangle.fill"
+        )
+      }
       await loadSessions()
     }
   }
@@ -127,13 +178,23 @@ struct AccountSessionsSettingsView: View {
         _ = try await realtimeV2.revokeSession(session.id)
         sessions.removeAll { $0.id == session.id }
       } catch {
-        Log.scoped("IOSSettings.Sessions").error("Failed to revoke session", error: error)
-        loadError = error.localizedDescription
-        ToastManager.shared.showToast(
-          "Could not sign out session",
-          type: .error,
-          systemImage: "exclamationmark.triangle.fill"
-        )
+        if SignOutOtherDevices.isTooNew(error) {
+          let thisDevice = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+          ToastManager.shared.showToast(
+            SignOutOtherDevices.tooNewTitle,
+            description: SignOutOtherDevices.tooNewMessage(thisDevice: thisDevice),
+            type: .error,
+            systemImage: "clock.badge.exclamationmark"
+          )
+        } else {
+          Log.scoped("IOSSettings.Sessions").error("Failed to revoke session", error: error)
+          loadError = error.localizedDescription
+          ToastManager.shared.showToast(
+            "Could not sign out session",
+            type: .error,
+            systemImage: "exclamationmark.triangle.fill"
+          )
+        }
       }
       revokingSessionID = nil
     }

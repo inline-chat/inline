@@ -85,6 +85,11 @@ final class AccountSettingsViewModel: ObservableObject {
     do {
       _ = try await realtimeV2.revokeSession(session.id)
       sessions.removeAll { $0.id == session.id }
+    } catch where SignOutOtherDevices.isTooNew(error) {
+      errorState = ErrorState(
+        title: SignOutOtherDevices.tooNewTitle,
+        message: SignOutOtherDevices.tooNewMessage(thisDevice: "Mac")
+      )
     } catch {
       showError(title: "Could Not Revoke Session", error: error)
     }

@@ -1512,7 +1512,7 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.business";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Inline needs access to your camera to take and share photos in your conversations.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Inline uses the camera to take photos for your chats and to scan sign-in codes from your other devices.";
 				INFOPLIST_KEY_NSDocumentsFolderUsageDescription = "Inline needs access to documents to share files in your conversations.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Inline needs access to your microphone to record audio messages and videos.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Inline needs access to your photo library to save photos";
@@ -1560,7 +1560,7 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.business";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Inline needs access to your camera to take and share photos in your conversations.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Inline uses the camera to take photos for your chats and to scan sign-in codes from your other devices.";
 				INFOPLIST_KEY_NSDocumentsFolderUsageDescription = "Inline needs access to documents to share files in your conversations.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Inline needs access to your microphone to record audio messages and videos.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Inline needs access to your photo library to save photos";
@@ -1951,7 +1951,7 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.business";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Inline needs access to your camera to take and share photos in your conversations.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Inline uses the camera to take photos for your chats and to scan sign-in codes from your other devices.";
 				INFOPLIST_KEY_NSDocumentsFolderUsageDescription = "Inline needs access to documents to share files in your conversations.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Inline needs access to your microphone to record audio messages and videos.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Inline needs access to your photo library to save photos";
@@ -2208,7 +2208,7 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.business";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Inline needs access to your camera to take and share photos in your conversations.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Inline uses the camera to take photos for your chats and to scan sign-in codes from your other devices.";
 				INFOPLIST_KEY_NSDocumentsFolderUsageDescription = "Inline needs access to documents to share files in your conversations.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Inline needs access to your microphone to record audio messages and videos.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Inline needs access to your photo library to save photos";

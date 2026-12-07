@@ -696,6 +696,26 @@ public actor InlineProtocolV3Connection {
     }
   }
 
+  public func authBeginBrowser(_ request: AuthBeginBrowserRequest) async throws -> AuthBeginBrowserResult {
+    var envelope = RealtimeV3Request()
+    envelope.body = .authBeginBrowser(request)
+    switch try await invoke(envelope).body {
+    case let .authBeginBrowser(value): return value
+    case let .rpcError(error): throw InlineProtocolV3ConnectionError.rpc(error)
+    default: throw InlineProtocolV3ConnectionError.unexpectedResponse
+    }
+  }
+
+  public func authBrowserStatus(_ request: AuthBrowserStatusRequest) async throws -> AuthBrowserStatusResult {
+    var envelope = RealtimeV3Request()
+    envelope.body = .authBrowserStatus(request)
+    switch try await invoke(envelope).body {
+    case let .authBrowserStatus(value): return value
+    case let .rpcError(error): throw InlineProtocolV3ConnectionError.rpc(error)
+    default: throw InlineProtocolV3ConnectionError.unexpectedResponse
+    }
+  }
+
   public func callRPC(_ request: RpcCall) async throws -> RpcResult {
     var envelope = RealtimeV3Request()
     envelope.body = .rpc(request)

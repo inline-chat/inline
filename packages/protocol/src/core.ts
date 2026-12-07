@@ -7340,6 +7340,18 @@ export interface RpcCall {
          */
         createBillingPortal: CreateBillingPortalInput;
     } | {
+        oneofKind: "getLoginRequest";
+        /**
+         * @generated from protobuf field: GetLoginRequestInput getLoginRequest = 180;
+         */
+        getLoginRequest: GetLoginRequestInput;
+    } | {
+        oneofKind: "acceptLoginRequest";
+        /**
+         * @generated from protobuf field: AcceptLoginRequestInput acceptLoginRequest = 181;
+         */
+        acceptLoginRequest: AcceptLoginRequestInput;
+    } | {
         oneofKind: undefined;
     };
 }
@@ -8404,6 +8416,18 @@ export interface RpcResult {
          * @generated from protobuf field: CreateBillingPortalResult createBillingPortal = 177;
          */
         createBillingPortal: CreateBillingPortalResult;
+    } | {
+        oneofKind: "getLoginRequest";
+        /**
+         * @generated from protobuf field: GetLoginRequestResult getLoginRequest = 180;
+         */
+        getLoginRequest: GetLoginRequestResult;
+    } | {
+        oneofKind: "acceptLoginRequest";
+        /**
+         * @generated from protobuf field: AcceptLoginRequestResult acceptLoginRequest = 181;
+         */
+        acceptLoginRequest: AcceptLoginRequestResult;
     } | {
         oneofKind: undefined;
     };
@@ -10605,6 +10629,107 @@ export interface CreateCliSessionResult {
      * @generated from protobuf field: int64 user_id = 3;
      */
     userId: bigint;
+}
+// Signing in a new device from an app that is already signed in, as with
+// Telegram's QR login. The new device starts a sign-in with AuthBeginBrowser
+// and shows its browser_url as a QR code. An iOS or macOS app scans it, shows
+// who is asking with GetLoginRequest, and signs the device in with
+// AcceptLoginRequest. Nothing is needed to decline: the request expires.
+
+/**
+ * The link is the browser_url the new device shows. It only identifies the
+ * request; the session goes to the device that started it.
+ *
+ * @generated from protobuf message GetLoginRequestInput
+ */
+export interface GetLoginRequestInput {
+    /**
+     * @generated from protobuf oneof: ref
+     */
+    ref: {
+        oneofKind: "link";
+        /**
+         * @generated from protobuf field: string link = 1;
+         */
+        link: string;
+    } | {
+        oneofKind: undefined;
+    };
+}
+/**
+ * @generated from protobuf message GetLoginRequestResult
+ */
+export interface GetLoginRequestResult {
+    /**
+     * @generated from protobuf field: LoginRequest request = 1;
+     */
+    request?: LoginRequest;
+}
+/**
+ * A pending sign-in, as the person approving it sees it.
+ *
+ * @generated from protobuf message LoginRequest
+ */
+export interface LoginRequest {
+    /**
+     * What the session will be: macos, ios, cli, ...
+     *
+     * @generated from protobuf field: string client_type = 1;
+     */
+    clientType: string;
+    /**
+     * @generated from protobuf field: optional string device_name = 2;
+     */
+    deviceName?: string;
+    /**
+     * @generated from protobuf field: optional string client_version = 3;
+     */
+    clientVersion?: string;
+    /**
+     * @generated from protobuf field: optional string os_version = 4;
+     */
+    osVersion?: string;
+    /**
+     * Unix seconds when the device started the sign-in.
+     *
+     * @generated from protobuf field: int64 started_at = 5;
+     */
+    startedAt: bigint;
+    /**
+     * True when the device and the approver are on the same network.
+     *
+     * @generated from protobuf field: bool same_network = 6;
+     */
+    sameNetwork: boolean;
+}
+/**
+ * @generated from protobuf message AcceptLoginRequestInput
+ */
+export interface AcceptLoginRequestInput {
+    /**
+     * @generated from protobuf oneof: ref
+     */
+    ref: {
+        oneofKind: "link";
+        /**
+         * @generated from protobuf field: string link = 1;
+         */
+        link: string;
+    } | {
+        oneofKind: undefined;
+    };
+}
+/**
+ * The new session, as GetSessions lists it, so the app can show it and undo
+ * with RevokeSession.
+ *
+ * @generated from protobuf message AcceptLoginRequestResult
+ */
+export interface AcceptLoginRequestResult {
+    /**
+     * @generated from protobuf field: AccountSession session = 1;
+     */
+    session?: AccountSession;
 }
 /**
  * @generated from protobuf message CheckUsernameInput
@@ -19660,7 +19785,15 @@ export enum Method {
     /**
      * @generated from protobuf enum value: CREATE_BILLING_PORTAL = 176;
      */
-    CREATE_BILLING_PORTAL = 176
+    CREATE_BILLING_PORTAL = 176,
+    /**
+     * @generated from protobuf enum value: GET_LOGIN_REQUEST = 179;
+     */
+    GET_LOGIN_REQUEST = 179,
+    /**
+     * @generated from protobuf enum value: ACCEPT_LOGIN_REQUEST = 180;
+     */
+    ACCEPT_LOGIN_REQUEST = 180
 }
 /**
  * @generated from protobuf enum GridTranscriptionState
@@ -34596,7 +34729,9 @@ class RpcCall$Type extends MessageType<RpcCall> {
             { no: 174, name: "searchMessagesGlobal", kind: "message", oneof: "input", T: () => SearchMessagesGlobalInput },
             { no: 175, name: "getBilling", kind: "message", oneof: "input", T: () => GetBillingInput },
             { no: 176, name: "createBillingCheckout", kind: "message", oneof: "input", T: () => CreateBillingCheckoutInput },
-            { no: 177, name: "createBillingPortal", kind: "message", oneof: "input", T: () => CreateBillingPortalInput }
+            { no: 177, name: "createBillingPortal", kind: "message", oneof: "input", T: () => CreateBillingPortalInput },
+            { no: 180, name: "getLoginRequest", kind: "message", oneof: "input", T: () => GetLoginRequestInput },
+            { no: 181, name: "acceptLoginRequest", kind: "message", oneof: "input", T: () => AcceptLoginRequestInput }
         ]);
     }
     create(value?: PartialMessage<RpcCall>): RpcCall {
@@ -35665,6 +35800,18 @@ class RpcCall$Type extends MessageType<RpcCall> {
                         createBillingPortal: CreateBillingPortalInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).createBillingPortal)
                     };
                     break;
+                case /* GetLoginRequestInput getLoginRequest */ 180:
+                    message.input = {
+                        oneofKind: "getLoginRequest",
+                        getLoginRequest: GetLoginRequestInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).getLoginRequest)
+                    };
+                    break;
+                case /* AcceptLoginRequestInput acceptLoginRequest */ 181:
+                    message.input = {
+                        oneofKind: "acceptLoginRequest",
+                        acceptLoginRequest: AcceptLoginRequestInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).acceptLoginRequest)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -36205,6 +36352,12 @@ class RpcCall$Type extends MessageType<RpcCall> {
         /* CreateBillingPortalInput createBillingPortal = 177; */
         if (message.input.oneofKind === "createBillingPortal")
             CreateBillingPortalInput.internalBinaryWrite(message.input.createBillingPortal, writer.tag(177, WireType.LengthDelimited).fork(), options).join();
+        /* GetLoginRequestInput getLoginRequest = 180; */
+        if (message.input.oneofKind === "getLoginRequest")
+            GetLoginRequestInput.internalBinaryWrite(message.input.getLoginRequest, writer.tag(180, WireType.LengthDelimited).fork(), options).join();
+        /* AcceptLoginRequestInput acceptLoginRequest = 181; */
+        if (message.input.oneofKind === "acceptLoginRequest")
+            AcceptLoginRequestInput.internalBinaryWrite(message.input.acceptLoginRequest, writer.tag(181, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -36394,7 +36547,9 @@ class RpcResult$Type extends MessageType<RpcResult> {
             { no: 174, name: "searchMessagesGlobal", kind: "message", oneof: "result", T: () => SearchMessagesGlobalResult },
             { no: 175, name: "getBilling", kind: "message", oneof: "result", T: () => GetBillingResult },
             { no: 176, name: "createBillingCheckout", kind: "message", oneof: "result", T: () => CreateBillingCheckoutResult },
-            { no: 177, name: "createBillingPortal", kind: "message", oneof: "result", T: () => CreateBillingPortalResult }
+            { no: 177, name: "createBillingPortal", kind: "message", oneof: "result", T: () => CreateBillingPortalResult },
+            { no: 180, name: "getLoginRequest", kind: "message", oneof: "result", T: () => GetLoginRequestResult },
+            { no: 181, name: "acceptLoginRequest", kind: "message", oneof: "result", T: () => AcceptLoginRequestResult }
         ]);
     }
     create(value?: PartialMessage<RpcResult>): RpcResult {
@@ -37463,6 +37618,18 @@ class RpcResult$Type extends MessageType<RpcResult> {
                         createBillingPortal: CreateBillingPortalResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).createBillingPortal)
                     };
                     break;
+                case /* GetLoginRequestResult getLoginRequest */ 180:
+                    message.result = {
+                        oneofKind: "getLoginRequest",
+                        getLoginRequest: GetLoginRequestResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).getLoginRequest)
+                    };
+                    break;
+                case /* AcceptLoginRequestResult acceptLoginRequest */ 181:
+                    message.result = {
+                        oneofKind: "acceptLoginRequest",
+                        acceptLoginRequest: AcceptLoginRequestResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).acceptLoginRequest)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -38003,6 +38170,12 @@ class RpcResult$Type extends MessageType<RpcResult> {
         /* CreateBillingPortalResult createBillingPortal = 177; */
         if (message.result.oneofKind === "createBillingPortal")
             CreateBillingPortalResult.internalBinaryWrite(message.result.createBillingPortal, writer.tag(177, WireType.LengthDelimited).fork(), options).join();
+        /* GetLoginRequestResult getLoginRequest = 180; */
+        if (message.result.oneofKind === "getLoginRequest")
+            GetLoginRequestResult.internalBinaryWrite(message.result.getLoginRequest, writer.tag(180, WireType.LengthDelimited).fork(), options).join();
+        /* AcceptLoginRequestResult acceptLoginRequest = 181; */
+        if (message.result.oneofKind === "acceptLoginRequest")
+            AcceptLoginRequestResult.internalBinaryWrite(message.result.acceptLoginRequest, writer.tag(181, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -45168,6 +45341,282 @@ class CreateCliSessionResult$Type extends MessageType<CreateCliSessionResult> {
  * @generated MessageType for protobuf message CreateCliSessionResult
  */
 export const CreateCliSessionResult = new CreateCliSessionResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class GetLoginRequestInput$Type extends MessageType<GetLoginRequestInput> {
+    constructor() {
+        super("GetLoginRequestInput", [
+            { no: 1, name: "link", kind: "scalar", oneof: "ref", T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+    create(value?: PartialMessage<GetLoginRequestInput>): GetLoginRequestInput {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.ref = { oneofKind: undefined };
+        if (value !== undefined)
+            reflectionMergePartial<GetLoginRequestInput>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: GetLoginRequestInput): GetLoginRequestInput {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string link */ 1:
+                    message.ref = {
+                        oneofKind: "link",
+                        link: reader.string()
+                    };
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: GetLoginRequestInput, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string link = 1; */
+        if (message.ref.oneofKind === "link")
+            writer.tag(1, WireType.LengthDelimited).string(message.ref.link);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message GetLoginRequestInput
+ */
+export const GetLoginRequestInput = new GetLoginRequestInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class GetLoginRequestResult$Type extends MessageType<GetLoginRequestResult> {
+    constructor() {
+        super("GetLoginRequestResult", [
+            { no: 1, name: "request", kind: "message", T: () => LoginRequest }
+        ]);
+    }
+    create(value?: PartialMessage<GetLoginRequestResult>): GetLoginRequestResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<GetLoginRequestResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: GetLoginRequestResult): GetLoginRequestResult {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* LoginRequest request */ 1:
+                    message.request = LoginRequest.internalBinaryRead(reader, reader.uint32(), options, message.request);
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: GetLoginRequestResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* LoginRequest request = 1; */
+        if (message.request)
+            LoginRequest.internalBinaryWrite(message.request, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message GetLoginRequestResult
+ */
+export const GetLoginRequestResult = new GetLoginRequestResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class LoginRequest$Type extends MessageType<LoginRequest> {
+    constructor() {
+        super("LoginRequest", [
+            { no: 1, name: "client_type", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 2, name: "device_name", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 3, name: "client_version", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 4, name: "os_version", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 5, name: "started_at", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 6, name: "same_network", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+        ]);
+    }
+    create(value?: PartialMessage<LoginRequest>): LoginRequest {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.clientType = "";
+        message.startedAt = 0n;
+        message.sameNetwork = false;
+        if (value !== undefined)
+            reflectionMergePartial<LoginRequest>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: LoginRequest): LoginRequest {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string client_type */ 1:
+                    message.clientType = reader.string();
+                    break;
+                case /* optional string device_name */ 2:
+                    message.deviceName = reader.string();
+                    break;
+                case /* optional string client_version */ 3:
+                    message.clientVersion = reader.string();
+                    break;
+                case /* optional string os_version */ 4:
+                    message.osVersion = reader.string();
+                    break;
+                case /* int64 started_at */ 5:
+                    message.startedAt = reader.int64().toBigInt();
+                    break;
+                case /* bool same_network */ 6:
+                    message.sameNetwork = reader.bool();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: LoginRequest, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string client_type = 1; */
+        if (message.clientType !== "")
+            writer.tag(1, WireType.LengthDelimited).string(message.clientType);
+        /* optional string device_name = 2; */
+        if (message.deviceName !== undefined)
+            writer.tag(2, WireType.LengthDelimited).string(message.deviceName);
+        /* optional string client_version = 3; */
+        if (message.clientVersion !== undefined)
+            writer.tag(3, WireType.LengthDelimited).string(message.clientVersion);
+        /* optional string os_version = 4; */
+        if (message.osVersion !== undefined)
+            writer.tag(4, WireType.LengthDelimited).string(message.osVersion);
+        /* int64 started_at = 5; */
+        if (message.startedAt !== 0n)
+            writer.tag(5, WireType.Varint).int64(message.startedAt);
+        /* bool same_network = 6; */
+        if (message.sameNetwork !== false)
+            writer.tag(6, WireType.Varint).bool(message.sameNetwork);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message LoginRequest
+ */
+export const LoginRequest = new LoginRequest$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class AcceptLoginRequestInput$Type extends MessageType<AcceptLoginRequestInput> {
+    constructor() {
+        super("AcceptLoginRequestInput", [
+            { no: 1, name: "link", kind: "scalar", oneof: "ref", T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+    create(value?: PartialMessage<AcceptLoginRequestInput>): AcceptLoginRequestInput {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.ref = { oneofKind: undefined };
+        if (value !== undefined)
+            reflectionMergePartial<AcceptLoginRequestInput>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: AcceptLoginRequestInput): AcceptLoginRequestInput {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string link */ 1:
+                    message.ref = {
+                        oneofKind: "link",
+                        link: reader.string()
+                    };
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: AcceptLoginRequestInput, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string link = 1; */
+        if (message.ref.oneofKind === "link")
+            writer.tag(1, WireType.LengthDelimited).string(message.ref.link);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message AcceptLoginRequestInput
+ */
+export const AcceptLoginRequestInput = new AcceptLoginRequestInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class AcceptLoginRequestResult$Type extends MessageType<AcceptLoginRequestResult> {
+    constructor() {
+        super("AcceptLoginRequestResult", [
+            { no: 1, name: "session", kind: "message", T: () => AccountSession }
+        ]);
+    }
+    create(value?: PartialMessage<AcceptLoginRequestResult>): AcceptLoginRequestResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<AcceptLoginRequestResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: AcceptLoginRequestResult): AcceptLoginRequestResult {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* AccountSession session */ 1:
+                    message.session = AccountSession.internalBinaryRead(reader, reader.uint32(), options, message.session);
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: AcceptLoginRequestResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* AccountSession session = 1; */
+        if (message.session)
+            AccountSession.internalBinaryWrite(message.session, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message AcceptLoginRequestResult
+ */
+export const AcceptLoginRequestResult = new AcceptLoginRequestResult$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class CheckUsernameInput$Type extends MessageType<CheckUsernameInput> {
     constructor() {

@@ -5,6 +5,33 @@ import SwiftUI
 
 struct GetStarted: View {
   var body: some View {
+    #if IOS_ONBOARDING_GALLERY_APP
+    methods
+    #else
+    if UIDevice.current.userInterfaceIdiom == .pad {
+      // iPad also offers scan to sign in from an iPhone: side by side when
+      // there's no room to stack it under the methods.
+      ViewThatFits(in: .vertical) {
+        VStack(spacing: 0) {
+          methods.fixedSize(horizontal: false, vertical: true)
+          DeviceLinkOnboardingPanel()
+            .padding(.top, 40)
+            .padding(.bottom, 24)
+        }
+        HStack(spacing: 0) {
+          methods.frame(maxWidth: .infinity)
+          Divider().padding(.vertical, 80)
+          DeviceLinkOnboardingPanel()
+            .frame(maxWidth: .infinity)
+        }
+      }
+    } else {
+      methods
+    }
+    #endif
+  }
+
+  private var methods: some View {
     VStack {
       Spacer()
 

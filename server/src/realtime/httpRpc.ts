@@ -280,6 +280,7 @@ export const handleHttpRpcRequest = async (request: Request, options: HttpRpcReq
       isBot: identity.isBot,
       // No socket owns this call. Handlers treat an empty id as "no connection".
       connectionId: "",
+      ip: options.clientIp,
       signal: request.signal,
       sendRaw: () => {},
       sendRpcReply: () => {},

@@ -53,7 +53,7 @@
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Inline needs access to your camera to take and share photos in your conversations.</string>
+	<string>Inline uses the camera to take photos for your chats and to scan sign-in codes from your other devices.</string>
 	<key>NSContactsUsageDescription</key>
 	<string>Inline uses your contacts on this device to help you find people to invite. Your address book is not uploaded.</string>
 	<key>NSDocumentsFolderUsageDescription</key>

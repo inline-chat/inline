@@ -46,6 +46,8 @@ h1 { margin: 0; font-size: 23px; line-height: 1.25; letter-spacing: -0.03em; }
 .intro { margin: 8px 0 22px; color: var(--muted); font-size: 14px; line-height: 1.55; }
 .intro strong, .notice strong { color: var(--fg); font-weight: 600; }
 label { display: block; margin-top: 16px; font-size: 13px; font-weight: 600; }
+.hint { margin: 4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.hint strong { color: var(--fg); font-weight: 600; }
 input[type="text"], input[type="email"], input[type="tel"], input[inputmode="numeric"] { width: 100%; min-height: 46px; padding: 11px 13px; margin-top: 7px; border-radius: 10px; border: 1px solid var(--field); background: var(--card); color: var(--fg); font: inherit; font-size: 15px; outline: none; }
 input:focus-visible { border-color: var(--fg); box-shadow: 0 0 0 3px rgba(120, 120, 115, 0.22); }
 input[inputmode="numeric"] { letter-spacing: 0.3em; font-variant-numeric: tabular-nums; font-size: 18px; text-align: center; }
