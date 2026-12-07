@@ -570,7 +570,7 @@ fn parse_transform(text: &str) -> Option<Affine> {
     let mut rest = text.trim();
     while !rest.is_empty() {
         let open = rest.find('(')?;
-        let close = rest.find(')')?;
+        let close = open + rest[open..].find(')')?;
         let name = rest[..open].trim().trim_start_matches(',').trim();
         let args: Vec<f64> = rest[open + 1..close]
             .split(|c: char| c == ',' || c.is_whitespace())
@@ -989,6 +989,13 @@ fn approximate_shape(shape: &str) -> Vec<(f64, f64)> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_transform_with_a_stray_parenthesis_is_rejected_not_a_panic() {
+        assert!(parse_transform("a)b(c)").is_none());
+        assert!(parse_transform(")translate(1 2)").is_none());
+    }
+
     use super::*;
     use serde_json::json;
 
