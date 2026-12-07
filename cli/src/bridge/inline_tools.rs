@@ -2142,7 +2142,10 @@ impl ReturnAttachmentKind {
     /// The server stores photos only as JPEG or PNG; other images (GIF, WebP, HEIC, TIFF, SVG,
     /// ...) go as files instead of failing the upload.
     fn for_mime_type(self, mime_type: &str) -> Self {
-        if self == Self::Image && mime_type.starts_with("image/") && !Self::Image.accepts_mime_type(mime_type) {
+        if self == Self::Image
+            && mime_type.starts_with("image/")
+            && !Self::Image.accepts_mime_type(mime_type)
+        {
             Self::File
         } else {
             self
@@ -2575,11 +2578,26 @@ mod tests {
         );
         assert!(ReturnAttachmentKind::Image.accepts_mime_type("image/png"));
         assert!(!ReturnAttachmentKind::Image.accepts_mime_type("image/svg+xml"));
-        for mime in ["image/heic", "image/heif", "image/tiff", "image/svg+xml", "image/gif", "image/webp"] {
-            assert!(ReturnAttachmentKind::Image.for_mime_type(mime) == ReturnAttachmentKind::File, "{mime}");
+        for mime in [
+            "image/heic",
+            "image/heif",
+            "image/tiff",
+            "image/svg+xml",
+            "image/gif",
+            "image/webp",
+        ] {
+            assert!(
+                ReturnAttachmentKind::Image.for_mime_type(mime) == ReturnAttachmentKind::File,
+                "{mime}"
+            );
         }
-        assert!(ReturnAttachmentKind::Image.for_mime_type("image/png") == ReturnAttachmentKind::Image);
-        assert!(ReturnAttachmentKind::Image.for_mime_type("application/pdf") == ReturnAttachmentKind::Image);
+        assert!(
+            ReturnAttachmentKind::Image.for_mime_type("image/png") == ReturnAttachmentKind::Image
+        );
+        assert!(
+            ReturnAttachmentKind::Image.for_mime_type("application/pdf")
+                == ReturnAttachmentKind::Image
+        );
         assert!(ReturnAttachmentKind::Video.accepts_mime_type("video/mp4"));
         assert!(!ReturnAttachmentKind::Video.accepts_mime_type("audio/mp4"));
     }

@@ -1856,10 +1856,11 @@ fn unframed_report(text: &str) -> Option<String> {
     let text = lines
         .iter()
         .map(|line| {
-            if line.len() >= indent && line[..indent].bytes().all(|byte| byte == b' ') {
-                &line[indent..]
-            } else {
-                line.trim_start()
+            // `get` rather than slicing: a blank line of wide spaces (U+3000,
+            // a no-break space) has no character boundary at `indent`.
+            match line.get(..indent) {
+                Some(prefix) if prefix.bytes().all(|byte| byte == b' ') => &line[indent..],
+                _ => line.trim_start(),
             }
         })
         .collect::<Vec<_>>()
@@ -2475,6 +2476,18 @@ fn suggestion_label(suggestion: &Value, cwd: Option<&std::path::Path>) -> String
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unframed_report_survives_blank_lines_of_wide_spaces() {
+        for blank in ["\u{3000}", " \u{a0}", "\u{a0}\u{a0}"] {
+            let report = format!("  First line\n{blank}\n  Second line");
+            assert_eq!(
+                super::unframed_report(&report).as_deref(),
+                Some("First line\n\nSecond line"),
+                "{blank:?}"
+            );
+        }
+    }
+
     use serde_json::json;
 
     use super::*;
