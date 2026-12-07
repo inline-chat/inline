@@ -67,6 +67,9 @@ const INLINE_BOTS_CHECK: Duration = Duration::from_secs(10 * 60);
 const INLINE_BOTS_CONFIRM: Duration = Duration::from_secs(60);
 /// Fresh listings that must agree a bot is gone before it is removed.
 const GONE_CONFIRMATIONS: u32 = 2;
+/// And for at least this long, so one bad stretch of Grok answers can't
+/// delete a bot.
+const GONE_FOR: Duration = Duration::from_secs(5 * 60);
 const ADD_RETRY_FIRST: Duration = Duration::from_secs(5 * 60);
 const ADD_RETRY_MAX: Duration = Duration::from_secs(6 * 60 * 60);
 /// Inline's limit on bots per account (the server's `MAX_BOTS_PER_USER`).
@@ -500,6 +503,7 @@ pub(crate) async fn run_grokbot_relay(
             leaving: BTreeMap::new(),
             gone: BTreeMap::new(),
             missing_in_inline: BTreeMap::new(),
+            starting: Vec::new(),
             add_retry: BTreeMap::new(),
         },
         initial,
@@ -583,9 +587,11 @@ struct Roster<'a> {
     /// Stopping for good: agent id → why.
     leaving: BTreeMap<String, Leaving>,
     /// Listings in a row without the Grok bot.
-    gone: BTreeMap<String, u32>,
+    gone: BTreeMap<String, (u32, Instant)>,
     /// Checks in a row without the Inline bot.
     missing_in_inline: BTreeMap<i64, u32>,
+    /// Extra bots started by the last piece of roster work, to be served.
+    starting: Vec<SatelliteTask<'a>>,
     /// Grok bots whose Inline bot couldn't be created: next try, delay.
     add_retry: BTreeMap<String, (Instant, Duration)>,
 }
@@ -596,15 +602,20 @@ async fn run_roster<'a>(
     mut stopped: watch::Receiver<bool>,
 ) {
     let mut tasks: FuturesUnordered<SatelliteTask<'a>> = FuturesUnordered::new();
+    let mut ended: Vec<String> = Vec::new();
     match initial {
-        Some((main, list)) => roster.reconcile(main, &list, &mut tasks).await,
+        Some((main, list)) => {
+            serving(&mut tasks, &mut ended, roster.reconcile(main, &list)).await;
+        }
         None => {
             // Grok is unreachable: serve the saved bots until it answers.
             for satellite in roster.managed.satellites.clone() {
-                tasks.push(roster.start(satellite));
+                let task = roster.start(satellite);
+                roster.starting.push(task);
             }
         }
     }
+    settle(&mut roster, &mut tasks, &mut ended).await;
     let mut poll = tokio::time::interval_at(Instant::now() + ROSTER_POLL, ROSTER_POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut inline_check = tokio::time::interval(INLINE_BOTS_CHECK);
@@ -613,16 +624,19 @@ async fn run_roster<'a>(
     let mut soon: Option<Instant> = None;
     loop {
         let soon_at = soon.unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
+        // Roster work runs while the extra bots keep being served.
         tokio::select! {
             _ = stopped.wait_for(|stop| *stop) => break,
-            _ = poll.tick() => roster.refresh(&mut tasks, &mut hub_events).await,
+            _ = poll.tick() => {
+                serving(&mut tasks, &mut ended, roster.refresh(&mut hub_events)).await;
+            }
             _ = tokio::time::sleep_until(soon_at), if soon.is_some() => {
                 soon = None;
-                roster.refresh(&mut tasks, &mut hub_events).await;
+                serving(&mut tasks, &mut ended, roster.refresh(&mut hub_events)).await;
             }
             _ = inline_check.tick() => {
                 // A bot just found missing is confirmed in a minute, not ten.
-                if roster.check_inline_bots().await {
+                if serving(&mut tasks, &mut ended, roster.check_inline_bots()).await {
                     inline_check.reset_after(INLINE_BOTS_CONFIRM);
                 }
             }
@@ -647,10 +661,9 @@ async fn run_roster<'a>(
                     }
                 }
             }
-            Some(agent_id) = tasks.next(), if !tasks.is_empty() => {
-                roster.ended(agent_id).await;
-            }
+            Some(agent_id) = tasks.next(), if !tasks.is_empty() => ended.push(agent_id),
         }
+        settle(&mut roster, &mut tasks, &mut ended).await;
     }
     for stop in roster.running.values() {
         stop.send_replace(true);
@@ -658,12 +671,55 @@ async fn run_roster<'a>(
     while tasks.next().await.is_some() {}
 }
 
+/// Awaits roster work while still serving every extra bot; bots that end
+/// meanwhile are noted in `ended`.
+async fn serving<'a, T>(
+    tasks: &mut FuturesUnordered<SatelliteTask<'a>>,
+    ended: &mut Vec<String>,
+    work: impl Future<Output = T>,
+) -> T {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            out = &mut work => return out,
+            Some(agent_id) = tasks.next(), if !tasks.is_empty() => ended.push(agent_id),
+        }
+    }
+}
+
+/// Starts the bots roster work queued and handles the ones that ended.
+async fn settle<'a>(
+    roster: &mut Roster<'a>,
+    tasks: &mut FuturesUnordered<SatelliteTask<'a>>,
+    ended: &mut Vec<String>,
+) {
+    loop {
+        tasks.extend(roster.starting.drain(..));
+        let Some(agent_id) = ended.pop() else {
+            return;
+        };
+        serving(tasks, ended, roster.ended(agent_id)).await;
+    }
+}
+
 impl<'a> Roster<'a> {
     fn state_dir(&self) -> &'a Path {
         &self.installation.state_dir
     }
 
-    fn save(&self) {
+    fn save(&mut self) {
+        // A satellite marks its cursor seeded on disk once it first
+        // connects; keep that rather than writing back an older copy.
+        let saved = ManagedBots::load(self.state_dir());
+        for satellite in &mut self.managed.satellites {
+            if saved
+                .satellites
+                .iter()
+                .any(|s| s.agent_id == satellite.agent_id && s.cursor_seeded)
+            {
+                satellite.cursor_seeded = true;
+            }
+        }
         if let Err(error) = self.managed.save(self.state_dir()) {
             log::warn!(target: LOG, "bot list not saved: {}", super::safe_diagnostic(&error));
         }
@@ -709,7 +765,6 @@ impl<'a> Roster<'a> {
     /// Reads the roster and applies it.
     async fn refresh(
         &mut self,
-        tasks: &mut FuturesUnordered<SatelliteTask<'a>>,
         hub_events: &mut Option<(Arc<inline_grok_bot::Hub>, broadcast::Receiver<HubEvent>)>,
     ) {
         let hub = match self.shared.get().await {
@@ -727,7 +782,7 @@ impl<'a> Roster<'a> {
             *hub_events = Some((hub.clone(), hub.events()));
         }
         match roster(self.shared).await {
-            Ok((main, list)) => self.reconcile(main, &list, tasks).await,
+            Ok((main, list)) => self.reconcile(main, &list).await,
             Err(error) => {
                 log::info!(target: LOG, "roster not read: {error}");
                 self.signed_out(&error).await;
@@ -751,12 +806,7 @@ impl<'a> Roster<'a> {
 
     /// Applies a fresh roster: follows a new main bot, adds bots that are
     /// new, and removes bots that are gone.
-    async fn reconcile(
-        &mut self,
-        main: Option<String>,
-        list: &[Agent],
-        tasks: &mut FuturesUnordered<SatelliteTask<'a>>,
-    ) {
+    async fn reconcile(&mut self, main: Option<String>, list: &[Agent]) {
         if let Some(main) = main.as_ref()
             && self.managed.main_agent_id.as_ref() != Some(main)
         {
@@ -796,7 +846,8 @@ impl<'a> Roster<'a> {
                 .find(|s| s.agent_id == agent.id)
                 .cloned()
             {
-                tasks.push(self.start(saved));
+                let task = self.start(saved);
+                self.starting.push(task);
                 continue;
             }
             if self
@@ -818,7 +869,8 @@ impl<'a> Roster<'a> {
                     let username = satellite.bot_username.clone();
                     self.managed.satellites.push(satellite.clone());
                     self.save();
-                    tasks.push(self.start(satellite));
+                    let task = self.start(satellite);
+                    self.starting.push(task);
                     self.notice(
                         format!("added:{}", agent.id),
                         format!(
@@ -867,9 +919,10 @@ impl<'a> Roster<'a> {
             }
         }
 
-        // Gone from Grok. Only a listing that has the main bot is trusted
-        // to say a bot is gone, and only twice in a row.
-        if !list.iter().any(|a| a.id == main) {
+        // Gone from Grok. Only a listing that has the main bot, as one of
+        // the owner's own, is trusted to say a bot is gone, and only when
+        // listings keep saying so for a while.
+        if !list.iter().any(|a| a.id == main && a.is_mirrorable()) {
             return;
         }
         let gone: Vec<String> = self
@@ -880,9 +933,12 @@ impl<'a> Roster<'a> {
             .filter(|id| !wanted.iter().any(|a| &a.id == id))
             .collect();
         for agent_id in gone {
-            let count = self.gone.entry(agent_id.clone()).or_default();
+            let (count, since) = self
+                .gone
+                .entry(agent_id.clone())
+                .or_insert((0, Instant::now()));
             *count += 1;
-            if *count >= GONE_CONFIRMATIONS {
+            if *count >= GONE_CONFIRMATIONS && since.elapsed() >= GONE_FOR {
                 let why = if agent_id == main {
                     Leaving::BecameMain
                 } else if list.iter().any(|a| a.id == agent_id) {
@@ -990,6 +1046,18 @@ impl<'a> Roster<'a> {
                     .map_err(|e| e.to_string()),
                 Err(error) => Err(error.to_string()),
             };
+            let deleted = match deleted {
+                // Already gone (deleted in Inline too): nothing to delete.
+                Err(_)
+                    if matches!(
+                        inline_bot_exists(owner.as_mut().ok(), satellite.bot_user_id).await,
+                        Some(false)
+                    ) =>
+                {
+                    Ok(())
+                }
+                other => other,
+            };
             if let Err(error) = deleted {
                 // Kept on record; the next listing that still lacks the
                 // Grok bot tries again.
@@ -999,7 +1067,10 @@ impl<'a> Roster<'a> {
                     super::safe_diagnostic(&error)
                 );
                 self.leaving.remove(&agent_id);
-                self.gone.insert(agent_id, GONE_CONFIRMATIONS - 1);
+                self.gone.insert(
+                    agent_id,
+                    (GONE_CONFIRMATIONS - 1, Instant::now() - GONE_FOR),
+                );
                 return;
             }
         }
@@ -1088,6 +1159,20 @@ impl<'a> Roster<'a> {
             Err(error) => log::warn!(target: LOG, "notice not posted: {error}"),
         }
     }
+}
+
+/// Whether the owner still has this Inline bot; `None` when unknown.
+async fn inline_bot_exists(
+    owner: Option<&mut crate::owner_session::OwnerSession>,
+    bot_user_id: i64,
+) -> Option<bool> {
+    let bots = owner?
+        .call(proto::ListBotsInput {
+            include_managed: None,
+        })
+        .await
+        .ok()?;
+    Some(bots.bots.iter().any(|b| b.id == bot_user_id))
 }
 
 async fn roster(
@@ -1306,6 +1391,7 @@ async fn run_satellite(
     let dir = satellite_dir(state_dir, &satellite.agent_id);
     let mut delay = Duration::from_secs(3);
     while !*stopped.borrow() {
+        let started = Instant::now();
         let result: Result<(), String> = async {
             super::ensure_private_dir(&dir).map_err(|e| e.to_string())?;
             let store =
@@ -1391,6 +1477,10 @@ async fn run_satellite(
         .await;
         if let Err(error) = result {
             log::warn!(target: LOG, "{label} stopped: {}", super::safe_diagnostic(&error));
+        }
+        // A run that lasted a while was healthy: start over from a short wait.
+        if started.elapsed() >= Duration::from_secs(600) {
+            delay = Duration::from_secs(3);
         }
         tokio::select! {
             _ = tokio::time::sleep(delay) => {}
