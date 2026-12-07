@@ -299,7 +299,9 @@ fn a_gap_during_a_failure_backoff_waits_for_the_backoff_instead_of_spinning() {
     assert!(problems(&harness).contains(&Problem::BehindTarget));
     // The bucket now backs off. A live update past a gap arrives meanwhile.
     let date = harness.date();
-    harness.input(Input::Live(vec![inline_core::testing::update_for(CHAT, 9, date)]));
+    harness.input(Input::Live(vec![inline_core::testing::update_for(
+        CHAT, 9, date,
+    )]));
     let grace = SyncConfig::default().gap_grace;
     harness.advance(grace + Duration::from_millis(1));
     // Until the backoff ends nothing can run, so the next deadline must not be "now".
@@ -308,7 +310,10 @@ fn a_gap_during_a_failure_backoff_waits_for_the_backoff_instead_of_spinning() {
             break;
         }
         let Some(at) = harness.deadline else { break };
-        assert!(at > harness.now, "deadline due immediately while the bucket backs off");
+        assert!(
+            at > harness.now,
+            "deadline due immediately while the bucket backs off"
+        );
         harness.advance(at.saturating_duration_since(harness.now));
     }
 }

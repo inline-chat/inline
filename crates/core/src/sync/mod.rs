@@ -1470,7 +1470,11 @@ impl Sync {
                 // `step` waits out a failure's backoff before a gap can fetch; a deadline before
                 // it would fire again at once until the backoff ends.
                 let after_grace = since.saturating_add(self.config.gap_grace);
-                consider(bucket.retry_at.map_or(after_grace, |at| at.max(after_grace)));
+                consider(
+                    bucket
+                        .retry_at
+                        .map_or(after_grace, |at| at.max(after_grace)),
+                );
             }
         }
         if self.discovery.again
