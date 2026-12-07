@@ -207,6 +207,20 @@ struct MessageAlbumsTests {
     }
   }
 
+  @Test("a retry of an album's failed items: an earlier item still uploading sends alone, not parked")
+  func coordinatorRetryLeavesEarlierItemAlone() async throws {
+    let coordinator = AlbumSendCoordinator()
+    coordinator.register(groupedId: 6, transactionIds: ["a", "b", "c"], uploads: [])
+    // "a" and "b" failed; the user retries just them while "c" is still uploading.
+    coordinator.register(groupedId: 6, transactionIds: ["a", "b"], uploads: [])
+    #expect(try await coordinator.arrive(transactionId: "c", item: item(3)) == .alone)
+    let waiting = await arriveAll(coordinator, [("a", 1)])
+    let arrival = try await coordinator.arrive(transactionId: "b", item: item(2))
+    #expect(arrival == .send(items: [item(1), item(2)], transactionIds: ["a", "b"], replyToMsgId: nil))
+    coordinator.sendSucceeded(transactionId: "b")
+    #expect(try await waiting["a"]!.value == .sent)
+  }
+
   @Test("an item the user removes leaves the album, and the rest still go together")
   func coordinatorRemoves() async throws {
     let coordinator = AlbumSendCoordinator()

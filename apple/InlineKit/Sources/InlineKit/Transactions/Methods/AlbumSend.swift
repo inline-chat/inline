@@ -91,6 +91,9 @@ final class AlbumSendCoordinator: @unchecked Sendable {
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Arrival, Error>) in
         let immediate: Result<Arrival, Error>? = lock.withLock {
           guard let groupedId = albumOf[transactionId], let album = albums[groupedId] else { return .success(.alone) }
+          // A retry re-registers the album with only its failed items; an item of the earlier
+          // registration still uploading isn't part of it, so it sends alone with its groupedId.
+          guard album.order.contains(transactionId) else { return .success(.alone) }
           if Task.isCancelled { return .failure(CancellationError()) }
           if album.failed { return .failure(AlbumError.itemFailed) }
           if album.sent { return .success(.sent) }
