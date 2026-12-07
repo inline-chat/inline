@@ -4,7 +4,7 @@ The web app is a static build (`web/dist`) served at `https://app.inline.chat`. 
 
 ## The alpha channel
 
-`https://alpha.inline.chat` is the Coolify application `inline-web-alpha` (project Inline, production, server `localhost`): the Docker image below, built from the `claude/web-app` branch until the web app is on `main`, then from `main`. Coolify deploys it; its DNS record is a proxied Cloudflare A record to the Coolify host.
+`https://alpha.inline.chat` is the Coolify application `inline-web-alpha` (project Inline, production, server `localhost`): the Docker image below, built from `main`. Coolify deploys it; its DNS record is a proxied Cloudflare A record to the Coolify host. It is an internal preview: team accounts only (`src/app/preview-gate.ts`), `noindex`, and linked from nowhere public (`alpha.md`).
 
 The alpha origin is trusted like the app's: it is in the API's CORS list and receives sign-in tickets. Whoever can push to the branch it builds from controls what runs there, so build it only from a protected branch (`main` once the web app is merged).
 

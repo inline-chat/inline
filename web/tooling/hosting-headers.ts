@@ -58,6 +58,9 @@ export const securityHeaders = (options: { extraConnect?: readonly string[] } = 
   "X-Frame-Options": "DENY",
   "Cross-Origin-Opener-Policy": "same-origin",
   "Permissions-Policy": "camera=(), microphone=(self), geolocation=(), payment=(), usb=(), interest-cohort=()",
+  // An internal preview (src/app/preview-gate.ts): kept out of search with the page's
+  // `robots` meta and public/robots.txt as well.
+  "X-Robots-Tag": "noindex, nofollow",
 })
 
 /** Cache rules by path: hashed assets forever, the document and the service worker never. */
