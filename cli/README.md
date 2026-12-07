@@ -186,7 +186,8 @@ inline bridge status
 ```
 
 Targets: `codex`, `claude`, `opencode`, `amp`, `antigravity`, `pi`, `grok` (Grok Build), `openclaw`, `hermes`, and `dots`
-(ChatGPT Dot). Bots answer only their owner by default; see `--access`,
+(ChatGPT Dot). `inline setup grok-bot` bridges each of your Grok bots
+(experimental, unofficial). Bots answer only their owner by default; see `--access`,
 `--allow-user`, and `inline bridge operators add USER_ID`. Manage the service
 with `inline bridge start | stop | restart | logs | doctor | uninstall`.
 

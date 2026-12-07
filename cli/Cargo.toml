@@ -76,12 +76,12 @@ walkdir = "2.5.0"
 zip = "0.6.6"
 
 [features]
-default = ["muse"]
+default = ["muse", "grokbot"]
 # Personal Muse bridge (`inline setup muse`), on by default. Build with
 # --no-default-features to leave out its Noise/WebSocket stack.
 muse = ["dep:inline-muse"]
-# Experimental Grok Bot bridge (`inline setup grok-bot`). Off in released
-# builds: it uses Grok Bot's private web-app protocol.
+# Experimental, unofficial Grok Bot bridge (`inline setup grok-bot`), on by
+# default. Build with --no-default-features to leave it out.
 grokbot = ["dep:inline-grok-bot"]
 
 [dev-dependencies]
