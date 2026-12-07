@@ -10,10 +10,22 @@ final class MessageActionRowsView: NSView {
   private enum Metrics {
     static let rowSpacing: CGFloat = 4
     static let buttonSpacing: CGFloat = 4
+    /// Room for one subtitle line, added to every button in a row that has one.
+    static let subtitleLineHeight: CGFloat = 14
   }
 
   private var buttonRows: [[MessageActionButtonView]] = []
-  private var rowHeight: CGFloat = 28
+  private var rowHeights: [CGFloat] = []
+
+  static func rowHeight(for row: MessageActionRow, baseRowHeight: CGFloat) -> CGFloat {
+    row.hasSubtitle ? baseRowHeight + Metrics.subtitleLineHeight : baseRowHeight
+  }
+
+  /// The rows' total height; the size calculator and `layout()` share it.
+  static func height(rows: [MessageActionRow], baseRowHeight: CGFloat) -> CGFloat {
+    rows.reduce(0) { $0 + rowHeight(for: $1, baseRowHeight: baseRowHeight) }
+      + CGFloat(max(rows.count - 1, 0)) * Metrics.rowSpacing
+  }
 
   override var isFlipped: Bool {
     true
@@ -37,7 +49,7 @@ final class MessageActionRowsView: NSView {
     messageFontSize: CGFloat,
     presentation: (MessageAction) -> MessageActionPresentation
   ) {
-    self.rowHeight = rowHeight
+    rowHeights = rows.map { Self.rowHeight(for: $0, baseRowHeight: rowHeight) }
 
     let buttonCounts = rows.map(\.actions.count)
     if buttonRows.map(\.count) != buttonCounts {
@@ -80,7 +92,8 @@ final class MessageActionRowsView: NSView {
     super.layout()
 
     var y: CGFloat = 0
-    for row in buttonRows {
+    for (rowIndex, row) in buttonRows.enumerated() {
+      let rowHeight = rowHeights.indices.contains(rowIndex) ? rowHeights[rowIndex] : 0
       let buttonCount = row.count
       guard buttonCount > 0 else { continue }
 
@@ -123,6 +136,7 @@ final class MessageActionRowsView: NSView {
 final class MessageActionButtonView: NSView {
   private struct AppearanceStyle {
     var title: String
+    var subtitle: String?
     var style: MessageActionPresentation.Style
     var disabledReason: String?
     var isLoading: Bool
@@ -143,6 +157,20 @@ final class MessageActionButtonView: NSView {
     field.isBordered = false
     field.isEditable = false
     field.isSelectable = false
+    return field
+  }()
+
+  private let subtitleField: NSTextField = {
+    let field = NSTextField(labelWithString: "")
+    field.alignment = .center
+    field.cell?.lineBreakMode = .byTruncatingTail
+    field.maximumNumberOfLines = 1
+    field.backgroundColor = .clear
+    field.drawsBackground = false
+    field.isBordered = false
+    field.isEditable = false
+    field.isSelectable = false
+    field.isHidden = true
     return field
   }()
 
@@ -173,6 +201,7 @@ final class MessageActionButtonView: NSView {
     wantsLayer = true
 
     addSubview(titleField)
+    addSubview(subtitleField)
     addSubview(spinner)
     PressScaleAnimator.prepare(self)
   }
@@ -194,6 +223,7 @@ final class MessageActionButtonView: NSView {
     self.action = action
     appearanceStyle = AppearanceStyle(
       title: action.text,
+      subtitle: action.displaySubtitle,
       style: presentation.style,
       // Unavailable intents (a malformed link) read as disabled too.
       disabledReason: presentation.disabledReason
@@ -238,12 +268,12 @@ final class MessageActionButtonView: NSView {
     super.layout()
 
     let titleHeight = min(bounds.height, max(0, ceil(titleField.intrinsicContentSize.height)))
-    titleField.frame = NSRect(
-      x: 8,
-      y: floor((bounds.height - titleHeight) / 2),
-      width: max(0, bounds.width - 16),
-      height: titleHeight
-    )
+    let subtitleHeight = subtitleField.isHidden ? 0 : ceil(subtitleField.intrinsicContentSize.height)
+    let textWidth = max(0, bounds.width - 16)
+    // Title and subtitle are centered together; a row without subtitles keeps one centered line.
+    let titleY = floor((bounds.height - titleHeight - subtitleHeight) / 2)
+    titleField.frame = NSRect(x: 8, y: titleY, width: textWidth, height: titleHeight)
+    subtitleField.frame = NSRect(x: 8, y: titleY + titleHeight, width: textWidth, height: subtitleHeight)
 
     var spinnerSize = spinner.fittingSize
     if spinnerSize.width <= 0 || spinnerSize.height <= 0 {
@@ -376,15 +406,38 @@ final class MessageActionButtonView: NSView {
         .paragraphStyle: paragraphStyle,
       ]
     )
-    titleField.toolTip = appearanceStyle.disabledReason ?? appearanceStyle.title
-    toolTip = appearanceStyle.disabledReason ?? appearanceStyle.title
+    if let subtitle = appearanceStyle.subtitle {
+      let subtitleColor = appearanceStyle.style == .standard && !appearanceStyle.outgoing
+        ? NSColor.secondaryLabelColor.resolvedColor(with: appearance)
+        : textColor.withAlphaComponent(0.75)
+      subtitleField.attributedStringValue = NSAttributedString(
+        string: subtitle,
+        attributes: [
+          .font: NSFont.systemFont(ofSize: max(10, fontSize - 2)),
+          .foregroundColor: appearanceStyle.isLoading || isDisabled ? disabledColor : subtitleColor,
+          .paragraphStyle: paragraphStyle,
+        ]
+      )
+    }
+    if subtitleField.isHidden != (appearanceStyle.subtitle == nil) {
+      subtitleField.isHidden = appearanceStyle.subtitle == nil
+      needsLayout = true
+    }
+
+    // The tooltip carries the full subtitle, which the button may truncate.
+    let fullText = [appearanceStyle.title, appearanceStyle.subtitle].compactMap(\.self).joined(separator: "\n")
+    titleField.toolTip = appearanceStyle.disabledReason ?? fullText
+    subtitleField.toolTip = appearanceStyle.disabledReason ?? fullText
+    toolTip = appearanceStyle.disabledReason ?? fullText
 
     if appearanceStyle.isLoading {
       spinner.startAnimation(nil)
       titleField.alphaValue = 0
+      subtitleField.alphaValue = 0
     } else {
       spinner.stopAnimation(nil)
       titleField.alphaValue = 1
+      subtitleField.alphaValue = 1
     }
 
     let backgroundColor: NSColor
@@ -451,7 +504,7 @@ final class MessageActionButtonView: NSView {
   }
 
   override func accessibilityHelp() -> String? {
-    appearanceStyle?.disabledReason
+    appearanceStyle?.disabledReason ?? appearanceStyle?.subtitle
   }
 
   override func isAccessibilityEnabled() -> Bool {

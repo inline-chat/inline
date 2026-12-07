@@ -342,6 +342,7 @@ private enum DeveloperMessageCatalogSection: String, CaseIterable, Identifiable 
         .init(.reply, "Reply", "Embedded replied-to message plus new text"),
         .init(.forwarded, "Forwarded", "Resolved forward sender header"),
         .init(.reactions, "Reactions", "Multiple people and multiple emoji groups"),
+        .init(.buttonSubtitles, "Buttons with subtitles", "A subtitle line under button labels; plain rows stay short"),
         .init(.sending, "Sending", "Outgoing transient delivery state"),
         .init(.failed, "Failed", "Outgoing failed delivery state"),
       ]
@@ -450,6 +451,7 @@ private enum DeveloperMessageCatalogKind: String, Identifiable {
   case reply
   case forwarded
   case reactions
+  case buttonSubtitles
   case sending
   case failed
   case compactUrlPreview
@@ -578,6 +580,21 @@ private enum DeveloperMessageCatalogFactory {
       return fixture(id: id, text: "Sharing this here so the whole team has the same context.", forwarded: true)
     case .reactions:
       return fixture(id: id, text: "Should we ship this version today?", reactions: true)
+    case .buttonSubtitles:
+      var core = callbackAction("core", "Core", style: .primary)
+      core.subtitle = "Inspect the protocol and sync engine"
+      var tui = callbackAction("tui", "TUI")
+      tui.subtitle = "Inspect the terminal UI"
+      return fixture(
+        id: id,
+        text: "Which part should I inspect first?",
+        actions: .with {
+          $0.rows = [
+            .with { $0.actions = [core, tui] },
+            .with { $0.actions = [callbackAction("skip", "Skip")] },
+          ]
+        }
+      )
     case .sending:
       return fixture(id: id, text: "Uploading the latest build…", outgoing: true, status: .sending)
     case .failed:

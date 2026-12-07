@@ -680,7 +680,7 @@ class MessageSizeCalculator {
 
   private func actionRowsSignature(for rows: [InlineProtocol.MessageActionRow]) -> String {
     guard !rows.isEmpty else { return "0" }
-    return rows.map { String($0.actions.count) }.joined(separator: ",")
+    return rows.map { "\($0.actions.count)\($0.hasSubtitle ? "s" : "")" }.joined(separator: ",")
   }
 
   private func minimumActionRowsWidth(
@@ -1637,9 +1637,10 @@ class MessageSizeCalculator {
     }
 
     if hasActionRows {
-      let rowCount = renderableActionRows.count
-      let height = CGFloat(rowCount) * Self.bubbleMessageActionRowHeight
-        + CGFloat(max(rowCount - 1, 0)) * Self.messageActionRowSpacing
+      let height = MessageActionRowsView.height(
+        rows: renderableActionRows,
+        baseRowHeight: Self.bubbleMessageActionRowHeight
+      )
       let minWidth = minimumActionRowsWidth(
         for: renderableActionRows,
         parentAvailableWidth: parentAvailableWidth
@@ -2301,9 +2302,10 @@ class MessageSizeCalculator {
     }
 
     if hasActionRows {
-      let rowCount = renderableActionRows.count
-      let height = CGFloat(rowCount) * Self.minimalMessageActionRowHeight
-        + CGFloat(max(rowCount - 1, 0)) * Self.messageActionRowSpacing
+      let height = MessageActionRowsView.height(
+        rows: renderableActionRows,
+        baseRowHeight: Self.minimalMessageActionRowHeight
+      )
       let minWidth = minimumActionRowsWidth(
         for: renderableActionRows,
         parentAvailableWidth: parentAvailableWidth
