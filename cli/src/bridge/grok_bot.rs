@@ -1480,7 +1480,15 @@ async fn run_satellite(
             if !satellite.cursor_seeded {
                 request = request.start_after_current();
             }
-            bot.connect(request).await.map_err(|e| e.to_string())?;
+            // A connect that hangs (Inline unreachable) mustn't hold up
+            // the bridge stopping.
+            let mut stopping = stopped.clone();
+            tokio::select! {
+                connected = bot.connect(request) => {
+                    connected.map_err(|e| e.to_string())?;
+                }
+                _ = stopping.wait_for(|stop| *stop) => return Ok(()),
+            }
             if !satellite.cursor_seeded {
                 satellite.cursor_seeded = true;
                 let mut managed = ManagedBots::load(state_dir);
