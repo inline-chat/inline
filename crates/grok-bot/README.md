@@ -19,5 +19,7 @@ inline setup grok-bot
 
 It signs you in once in a Chrome window on a profile the bridge owns, keeps
 only the session cookie (owner-only, on your machine), and reads your bots'
-avatar shapes from Grok's own avatar picker. Bots you add or delete in Grok
-are added or deleted in Inline while the bridge runs.
+avatar shapes from Grok's own avatar picker. Each drawn avatar is cached
+beside the bridge state, so a bot keeps its avatar if the picker can't be read
+again; a bot with no Grok look gets the bundled Grok Bot image. Bots you add
+or delete in Grok are added or deleted in Inline while the bridge runs.
