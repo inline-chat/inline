@@ -912,7 +912,8 @@ impl Connector for GrokAgentConnector {
                     .find(|a| a.id == self.agent_id);
                 return Ok(agent
                     .and_then(|a| a.avatar_data_url)
-                    .and_then(|url| crate::avatar::decode_data_url(&url)));
+                    .and_then(|url| crate::avatar::decode_data_url(&url))
+                    .or_else(|| self.avatars.default_avatar()));
             }
             Ok(self.avatars.render(locator))
         })

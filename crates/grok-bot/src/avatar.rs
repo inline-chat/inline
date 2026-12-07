@@ -23,6 +23,8 @@ use crate::wire::Agent;
 pub const SIZE: u32 = 512;
 const SAMPLES: u32 = 4;
 const KIT_VERSION: u32 = 1;
+/// Bump when drawing changes, so cached avatars are drawn again.
+const RENDER_VERSION: u32 = 1;
 /// Don't relaunch Chrome for a missing shape more often than this.
 const CAPTURE_RETRY: Duration = Duration::from_secs(6 * 60 * 60);
 
@@ -108,6 +110,15 @@ impl AvatarKit {
         (!kit.shapes.is_empty() && !kit.colors.is_empty()).then_some(kit)
     }
 
+    /// Identifies the drawing of one look: unchanged when a re-read kit
+    /// draws it the same, so an identical avatar isn't uploaded again.
+    pub fn look_hash(&self, shape: &str, color: &str) -> Option<String> {
+        let mark = serde_json::to_string(self.shapes.get(shape)?).ok()?;
+        let color = self.colors.get(&color.to_ascii_lowercase())?;
+        let text = format!("{RENDER_VERSION}|{SIZE}|{mark}|{color}|{}", self.eye);
+        Some(format!("{:016x}", fnv1a(text.as_bytes())))
+    }
+
     /// Whether the kit can draw this look.
     pub fn has(&self, shape: &str, color: &str) -> bool {
         self.shapes.contains_key(shape) && self.colors.contains_key(&color.to_ascii_lowercase())
@@ -162,26 +173,49 @@ impl AvatarKit {
     }
 }
 
-/// Avatars for every bot of one owner: the kit, kept fresh.
+/// Avatars for every bot of one owner.
+///
+/// In order of preference: the bot's uploaded picture; its look drawn from
+/// the kit; the same look as last drawn from a kit (kept in `avatars/`, so
+/// a bot never drops back to an approximation); an approximation of the
+/// look until the kit can draw it; the bundled default.
 pub struct Avatars {
     kit_path: PathBuf,
+    /// Avatars drawn from a kit, one PNG per look and drawing.
+    cache_dir: PathBuf,
     capture: Option<crate::browser::CaptureConfig>,
+    default: Option<Vec<u8>>,
     kit: std::sync::Mutex<Option<AvatarKit>>,
     /// One capture at a time, and the last attempt per missing look.
     capturing: tokio::sync::Mutex<BTreeMap<String, std::time::Instant>>,
 }
 
+/// Locator of the bundled default avatar.
+pub const DEFAULT_LOCATOR: &str = "default";
+
 impl Avatars {
-    /// Uses the kit at `kit_path`; with `capture`, a shape or color the kit
-    /// lacks is read again from Grok's picker (headless, rate-limited).
+    /// Uses the kit at `kit_path` and caches drawn avatars beside it; with
+    /// `capture`, a shape or color the kit lacks is read again from Grok's
+    /// picker (headless, rate-limited).
     pub fn new(kit_path: PathBuf, capture: Option<crate::browser::CaptureConfig>) -> Self {
         let kit = AvatarKit::load(&kit_path);
+        let cache_dir = kit_path
+            .parent()
+            .map_or_else(|| PathBuf::from("avatars"), |dir| dir.join("avatars"));
         Self {
             kit_path,
+            cache_dir,
             capture,
+            default: None,
             kit: std::sync::Mutex::new(kit),
             capturing: tokio::sync::Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// The PNG to show when nothing better can be drawn.
+    pub fn with_default(mut self, png: Vec<u8>) -> Self {
+        self.default = Some(png);
+        self
     }
 
     fn kit(&self) -> Option<AvatarKit> {
@@ -197,20 +231,28 @@ impl Avatars {
         kit.clone()
     }
 
-    /// Locator for the agent's current avatar; changes whenever the drawn
+    /// Locator for the agent's current avatar; changes whenever the shown
     /// avatar would.
     pub fn locator(&self, agent: &Agent) -> Option<String> {
         if let Some(version) = agent.picture_version() {
             return Some(format!("picture:{version}"));
         }
-        let color = agent.avatar_color.as_deref()?;
-        let shape = agent.avatar_shape.as_deref().unwrap_or("blob");
-        match self.kit() {
-            Some(kit) if kit.has(shape, color) => {
-                Some(format!("grok:{shape}:{color}:{}", kit.captured_at))
-            }
-            _ => Some(format!("drawn:{shape}:{color}")),
+        let Some(color) = agent.avatar_color.as_deref().filter(|c| !c.is_empty()) else {
+            return self.default.as_ref().map(|_| DEFAULT_LOCATOR.to_string());
+        };
+        let color = color.to_ascii_lowercase();
+        let shape = agent
+            .avatar_shape
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("blob");
+        if let Some(hash) = self.kit().and_then(|kit| kit.look_hash(shape, &color)) {
+            return Some(format!("grok:{shape}:{color}:{hash}"));
         }
+        if let Some(hash) = self.cached_hash(shape, &color) {
+            return Some(format!("grok:{shape}:{color}:{hash}"));
+        }
+        Some(format!("drawn:{shape}:{color}"))
     }
 
     /// The look an approximate locator stands for, so the kit can be
@@ -256,24 +298,114 @@ impl Avatars {
         }
     }
 
-    /// Draws the avatar a [`Avatars::locator`] names. Pictures are fetched
-    /// by the connector.
+    /// The avatar a [`Avatars::locator`] names. Pictures are fetched by the
+    /// connector; anything that can't be drawn gets the default.
     pub fn render(&self, locator: &str) -> Option<FileData> {
         let mut parts = locator.split(':');
         let source = parts.next()?;
-        let shape = parts.next()?;
-        let color = parts.next()?;
-        let bytes = match source {
-            "grok" => self.kit()?.render(shape, color)?,
-            "drawn" => render_drawn(shape, color)?,
-            _ => return None,
+        let look = parts.next().zip(parts.next());
+        let bytes = match (source, look) {
+            ("grok", Some((shape, color))) => self
+                .render_grok(shape, color, parts.next())
+                .or_else(|| render_drawn(shape, color)),
+            ("drawn", Some((shape, color))) => render_drawn(shape, color),
+            _ => None,
         };
         Some(FileData {
             name: "avatar.png".into(),
             mime: "image/png".into(),
-            bytes,
+            bytes: bytes.or_else(|| self.default.clone())?,
         })
     }
+
+    /// The bundled default avatar, when there is one.
+    pub fn default_avatar(&self) -> Option<FileData> {
+        Some(FileData {
+            name: "avatar.png".into(),
+            mime: "image/png".into(),
+            bytes: self.default.clone()?,
+        })
+    }
+
+    /// A look drawn from the kit: the cached drawing when it has it, else
+    /// drawn now and cached.
+    fn render_grok(&self, shape: &str, color: &str, hash: Option<&str>) -> Option<Vec<u8>> {
+        if let Some(hash) = hash
+            && let Ok(bytes) = std::fs::read(self.cache_path(shape, color, hash))
+        {
+            return Some(bytes);
+        }
+        let kit = self.kit()?;
+        let bytes = kit.render(shape, color)?;
+        if let Some(hash) = kit.look_hash(shape, color)
+            && let Err(error) = self.cache(shape, color, &hash, &bytes)
+        {
+            log::info!(target: "inline::bridge::grokbot", "avatar not cached: {error}");
+        }
+        Some(bytes)
+    }
+
+    fn cache_path(&self, shape: &str, color: &str, hash: &str) -> PathBuf {
+        self.cache_dir.join(format!(
+            "{}~{}~{}.png",
+            file_part(shape),
+            file_part(color),
+            file_part(hash)
+        ))
+    }
+
+    fn cache(&self, shape: &str, color: &str, hash: &str, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        std::fs::create_dir_all(&self.cache_dir)?;
+        std::fs::set_permissions(&self.cache_dir, std::fs::Permissions::from_mode(0o700))?;
+        let path = self.cache_path(shape, color, hash);
+        let tmp = path.with_extension("tmp");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(tmp, path)
+    }
+
+    /// The newest cached drawing of a look, by its hash.
+    fn cached_hash(&self, shape: &str, color: &str) -> Option<String> {
+        let prefix = format!("{}~{}~", file_part(shape), file_part(color));
+        std::fs::read_dir(&self.cache_dir)
+            .ok()?
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let hash = name.strip_prefix(&prefix)?.strip_suffix(".png")?.to_owned();
+                let modified = entry.metadata().ok()?.modified().ok()?;
+                Some((modified, hash))
+            })
+            .max()
+            .map(|(_, hash)| hash)
+    }
+}
+
+/// A name made safe for a file name.
+fn file_part(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325u64, |hash, b| {
+        (hash ^ *b as u64).wrapping_mul(0x100000001b3)
+    })
 }
 
 /// Decodes an uploaded picture's `data:image/…;base64,` URL.
@@ -897,6 +1029,63 @@ mod tests {
         assert_eq!(image.get_pixel(1, 1).0, [254, 254, 252]);
         assert_eq!(image.get_pixel(SIZE / 2, SIZE * 2 / 3).0, [255, 48, 155]);
         assert!(kit.render("missing", "magenta").is_none());
+    }
+
+    fn agent(shape: Option<&str>, color: Option<&str>) -> Agent {
+        serde_json::from_value(json!({"id": "a", "avatarShape": shape, "avatarColor": color}))
+            .unwrap()
+    }
+
+    #[test]
+    fn avatars_cache_drawings_and_fall_back_without_downgrading() {
+        let dir = std::env::temp_dir().join(format!("grok-avatars-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let kit_path = dir.join("avatar-kit.json");
+        let kit = AvatarKit::from_capture(&capture(), 7).unwrap();
+        kit.save(&kit_path).unwrap();
+        let avatars = Avatars::new(kit_path.clone(), None).with_default(b"default".to_vec());
+
+        // Drawn from the kit, then cached under a hash of the drawing.
+        let boxy = agent(Some("box"), Some("Magenta"));
+        let locator = avatars.locator(&boxy).unwrap();
+        let hash = kit.look_hash("box", "magenta").unwrap();
+        assert_eq!(locator, format!("grok:box:magenta:{hash}"));
+        let drawn = avatars.render(&locator).unwrap().bytes;
+        assert!(
+            dir.join("avatars")
+                .join(format!("box~magenta~{hash}.png"))
+                .exists()
+        );
+
+        // A re-read kit that draws the same keeps the locator.
+        AvatarKit::from_capture(&capture(), 9)
+            .unwrap()
+            .save(&kit_path)
+            .unwrap();
+        assert_eq!(avatars.locator(&boxy).unwrap(), locator);
+
+        // Without a kit, the cached drawing keeps serving.
+        std::fs::remove_file(&kit_path).unwrap();
+        let without_kit = Avatars::new(kit_path, None).with_default(b"default".to_vec());
+        assert_eq!(without_kit.locator(&boxy).unwrap(), locator);
+        assert_eq!(without_kit.render(&locator).unwrap().bytes, drawn);
+
+        // A look never drawn is approximated; no look at all is the default.
+        let star = without_kit
+            .locator(&agent(Some("star"), Some("blue")))
+            .unwrap();
+        assert_eq!(star, "drawn:star:blue");
+        assert_ne!(without_kit.render(&star).unwrap().bytes, b"default");
+        assert_eq!(
+            without_kit.locator(&agent(None, None)).as_deref(),
+            Some(DEFAULT_LOCATOR)
+        );
+        assert_eq!(
+            without_kit.render(DEFAULT_LOCATOR).unwrap().bytes,
+            b"default"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
