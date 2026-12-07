@@ -112,7 +112,6 @@ extension ComposeView: UITextViewDelegate {
   }
 
   func textViewDidChangeSelection(_ textView: UITextView) {
-    guard !isCommittingKeyboardInput else { return }
     // Reset typing attributes when cursor moves to prevent style leakage
     textView.updateTypingAttributesIfNeeded()
 
