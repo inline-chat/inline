@@ -5,6 +5,8 @@ import type { Transaction } from "@in/server/db/types"
 import { messages } from "@in/server/db/schema"
 import type { FunctionContext } from "@in/server/functions/_types"
 import { InsertRunnerAborted, sendMessage } from "@in/server/functions/messages.sendMessage"
+import { ChatModel } from "@in/server/db/models/chats"
+import { enforceBotSendPacing } from "@in/server/modules/pacing/botSendPacing"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 
 /** The most items one album holds; clients split longer runs. */
@@ -79,6 +81,18 @@ export async function sendMultiMedia(input: Input, context: FunctionContext): Pr
   const earlier = await storedAlbum()
   if (earlier === "partial") throw RealtimeRpcError.BadRequest()
   if (earlier !== "none") return earlier
+  // A bot pays for the whole album at once, or for none of it: paced item by
+  // item, a bot short of tokens lost the ones its first items took, and one
+  // that waited exactly the retry-after could never send the album.
+  if (input.paceBotSender) {
+    const chat = await ChatModel.getChatFromInputPeerUnchecked(input.peerId, context)
+    await enforceBotSendPacing({
+      senderUserId: context.currentUserId,
+      chatId: chat.id,
+      isBot: input.paceBotSender.isBot,
+      count: items.length,
+    })
+  }
 
   const waiting: (Waiting | null | undefined)[] = Array.from({ length: items.length })
   let arrived = 0
@@ -114,7 +128,6 @@ export async function sendMultiMedia(input: Input, context: FunctionContext): Pr
         sendMode: input.sendMode,
         sendDate: input.sendDate,
         groupedId: input.groupedId,
-        paceBotSender: input.paceBotSender,
         insertRunner: <T>(insert: (tx: Transaction) => Promise<T>) =>
           new Promise<T>((resolve, reject) => {
             if (failure) return reject(new InsertRunnerAborted(failure.error))

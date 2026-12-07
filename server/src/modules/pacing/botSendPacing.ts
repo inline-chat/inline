@@ -87,41 +87,47 @@ export class BotSendPacer {
     return this.config.mode !== "off"
   }
 
-  /** Takes one send from both budgets, or neither when either is empty. */
-  take(botUserId: number, chatId: number): BotSendPacingDecision {
+  /**
+   * Takes `count` sends (an album's items) from both budgets, or none when
+   * either is short. A count above a burst needs only a full bucket, so an
+   * album never waits forever on tuning smaller than it.
+   */
+  take(botUserId: number, chatId: number, count = 1): BotSendPacingDecision {
     if (this.config.mode === "off") return { allowed: true }
     const now = this.now()
     this.rollMinute(now)
     const stats = this.statsFor(botUserId)
-    stats.sends += 1
+    stats.sends += count
     stats.chats.add(chatId)
 
     const chatKey = `c:${botUserId}:${chatId}`
     const botKey = `b:${botUserId}`
     const chat = this.refill(chatKey, this.config.perChatBurst, this.config.perChatPerSecond, now)
     const bot = this.refill(botKey, this.config.perBotBurst, this.config.perBotPerSecond, now)
-    const chatShort = chat.tokens < 1
-    const botShort = bot.tokens < 1
+    const chatNeed = Math.min(count, this.config.perChatBurst)
+    const botNeed = Math.min(count, this.config.perBotBurst)
+    const chatShort = chat.tokens < chatNeed
+    const botShort = bot.tokens < botNeed
     const shortRule: BotSendPacingRule | undefined = chatShort ? "per_chat" : botShort ? "per_bot" : undefined
 
     if (shortRule === undefined) {
-      chat.tokens -= 1
-      bot.tokens -= 1
+      chat.tokens -= count
+      bot.tokens -= count
       return { allowed: true }
     }
 
     const enforcesBot = this.config.perBotMode === "enforce"
     const retryAfterMs = Math.max(
-      chatShort ? ((1 - chat.tokens) / this.config.perChatPerSecond) * 1000 : 0,
-      botShort && enforcesBot ? ((1 - bot.tokens) / this.config.perBotPerSecond) * 1000 : 0,
+      chatShort ? ((chatNeed - chat.tokens) / this.config.perChatPerSecond) * 1000 : 0,
+      botShort && enforcesBot ? ((botNeed - bot.tokens) / this.config.perBotPerSecond) * 1000 : 0,
     )
     stats.rules.add(shortRule)
     this.reportOnce(botUserId, shortRule, now)
     if (this.config.mode === "observe" || (!chatShort && !enforcesBot)) {
       // Observe still spends, so the logs show what enforce would have done.
       stats.observed += 1
-      chat.tokens = Math.max(chat.tokens - 1, -this.config.perChatBurst)
-      bot.tokens = Math.max(bot.tokens - 1, -this.config.perBotBurst)
+      chat.tokens = Math.max(chat.tokens - count, -this.config.perChatBurst)
+      bot.tokens = Math.max(bot.tokens - count, -this.config.perBotBurst)
       return { allowed: true }
     }
     stats.rejected += 1
@@ -241,13 +247,15 @@ export const enforceBotSendPacing = async (input: {
   senderUserId: number
   chatId: number
   isBot?: boolean
+  /** Sends taken together, all or none: an album's items. */
+  count?: number
 }): Promise<void> => {
   const current = defaultPacer()
   // Off costs nothing: no bot lookup, no statement on the send path.
   if (!current.enabled) return
   const isBot = input.isBot ?? await isBotUser(input.senderUserId)
   if (!isBot) return
-  const decision = current.take(input.senderUserId, input.chatId)
+  const decision = current.take(input.senderUserId, input.chatId, input.count)
   if (decision.allowed) return
   throw RealtimeRpcError.RateLimit(retryAfterSecondsFromMs(decision.retryAfterMs))
 }
