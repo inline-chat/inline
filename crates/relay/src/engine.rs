@@ -1255,6 +1255,16 @@ impl Relay {
         self.store.reserve_send(&pending)?;
         self.store.mark_inbound(message_id, "reserved", now())?;
         self.publish_pending_count()?;
+        // Keep the owner's order: behind an earlier message still waiting on
+        // a retry, this one goes out after it (`retry_pending`).
+        if self
+            .store
+            .pending_sends()?
+            .iter()
+            .any(|earlier| earlier.inline_id < message_id)
+        {
+            return Ok(());
+        }
         self.attempt_send(pending).await
     }
 
@@ -1290,9 +1300,10 @@ impl Relay {
                     size: stored.size,
                 };
                 let limit = self.connector.capabilities().max_file_bytes;
+                let too_large = media.size.is_some_and(|size| size as usize > limit);
                 match self.inline.fetch_media(&media, limit).await {
                     Ok(data) => Some(data),
-                    Err(error) => {
+                    Err(error) if too_large => {
                         self.store.settle_send(&pending.request_id, None)?;
                         self.publish_pending_count()?;
                         return self
@@ -1300,6 +1311,21 @@ impl Relay {
                                 pending.inline_id,
                                 format!("failed:{}", pending.inline_id),
                                 format!("Couldn't send that file: {error}"),
+                            )
+                            .await;
+                    }
+                    // Downloading from Inline failed (network, a link not
+                    // ready yet): retry like any send, then give up with a
+                    // notice.
+                    Err(error) => {
+                        return self
+                            .defer(
+                                &pending,
+                                attempts,
+                                &ConnectorError::new(
+                                    FailureKind::Transient,
+                                    format!("couldn't download the file from Inline: {error}"),
+                                ),
                             )
                             .await;
                     }
@@ -1415,9 +1441,11 @@ impl Relay {
         let _guard = self.apply.lock().await;
         self.retry_files().await?;
         let now = now();
+        // Oldest first, and never past one that isn't due: later messages
+        // must not overtake it.
         for pending in self.store.pending_sends()? {
             if pending.next_attempt_at > now {
-                continue;
+                break;
             }
             // Mark as tried before the network call so a crash in between is
             // reconciled with `find_sent` rather than blindly resent.
