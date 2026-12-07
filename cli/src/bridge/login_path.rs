@@ -49,12 +49,26 @@ fn login_shell_path() -> Option<OsString> {
 
 /// Runs `command` and reads the PATH it prints between two markers, within `timeout`.
 fn shell_path(mut command: Command, timeout: Duration) -> Option<OsString> {
-    let mut child = command
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    // Its own session: an interactive shell run from someone's terminal can't
+    // take that terminal over, and everything its startup files start shares
+    // one process group that a timeout can end together.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        command.pre_exec(|| {
+            // setsid is async-signal-safe; do not allocate or lock after fork.
+            if libc::setsid() == -1 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+    let mut child = command.spawn().ok()?;
     let deadline = Instant::now() + timeout;
     // Read while the shell runs, and stop at the closing marker: a background
     // process started by the shell's startup files can keep the pipe open
@@ -77,12 +91,21 @@ fn shell_path(mut command: Command, timeout: Duration) -> Option<OsString> {
     });
     let output = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
     // The shell has printed what we need (or ran out of time): never wait on it.
-    match child.try_wait() {
-        Ok(Some(_)) => {}
-        _ => {
-            let _ = child.kill();
-            let _ = child.wait();
+    // On a timeout, also end what its startup files started: one of them may
+    // hold the pipe open, and the reader thread would wait on it forever.
+    let exited = matches!(child.try_wait(), Ok(Some(_)));
+    #[cfg(unix)]
+    if output.is_err() || !exited {
+        // The shell leads its own session, so its pid is the group id.
+        if let Ok(group) = libc::pid_t::try_from(child.id()) {
+            unsafe {
+                libc::kill(-group, libc::SIGKILL);
+            }
         }
+    }
+    if !exited {
+        let _ = child.kill();
+        let _ = child.wait();
     }
     match output {
         Ok(output) => parse_login_path(&output),
@@ -187,6 +210,38 @@ mod tests {
             Some(OsString::from("/usr/bin:/bin:/opt/test-tools/bin"))
         );
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_ends_what_the_startup_files_started() {
+        let directory = tempfile::tempdir().unwrap();
+        let pid_file = directory.path().join("background.pid");
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            &format!(
+                "sleep 30 & printf '%s' $! > '{}'; sleep 30",
+                pid_file.display()
+            ),
+        ]);
+        let started = Instant::now();
+        assert_eq!(shell_path(command, Duration::from_millis(500)), None);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let background: libc::pid_t = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // The orphaned sleep is reaped by init shortly after it dies.
+        let gone = (0..50).any(|_| {
+            if unsafe { libc::kill(background, 0) } != 0 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            false
+        });
+        assert!(gone, "background process {background} outlived the timeout");
     }
 
     #[cfg(unix)]
