@@ -24,6 +24,9 @@ pub type BoxFutureMuse<'a, T> = inline_relay::BoxFuture<'a, MuseResult<T>>;
 const NOISE_PARAMS: &str = "Noise_XX_25519_AESGCM_SHA256";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// Largest response kept in memory. Files from the Muse VM can be anything
+/// (a video); past this the request is reset instead of buffered.
+const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 const PING_INTERVAL: Duration = Duration::from_secs(20);
 /// With pings every 20s, a healthy link hears from Muse well within this;
 /// past it the socket is taken as dead (sleep, network change, dropped NAT)
@@ -443,12 +446,18 @@ impl Link {
                         end,
                     }) => {
                         status = s;
+                        if out.len() + body.len() > MAX_RESPONSE_BYTES {
+                            return Err(too_large());
+                        }
                         out.extend(body);
                         if end {
                             return Ok(Response { status, body: out });
                         }
                     }
                     Some(Inbound::Body { data, end }) => {
+                        if out.len() + data.len() > MAX_RESPONSE_BYTES {
+                            return Err(too_large());
+                        }
                         out.extend(data);
                         if end {
                             return Ok(Response { status, body: out });
@@ -465,6 +474,15 @@ impl Link {
             }
         })
         .await;
+        if matches!(result, Ok(Err(MuseError::Http { status: 413, .. }))) {
+            // Stop the rest of a body we won't keep.
+            let _ = self.inner.out.send(wire::reset_envelope(
+                Service::Daemon,
+                stream_id,
+                wire::RESET_CANCELLED,
+                "response too large",
+            ));
+        }
         self.forget(stream_id);
         match result {
             Ok(result) => result,
@@ -581,6 +599,13 @@ async fn writer(
         }
     }
     let _ = sink.close().await;
+}
+
+fn too_large() -> MuseError {
+    MuseError::Http {
+        status: 413,
+        endpoint: "response larger than 32 MiB",
+    }
 }
 
 fn noise_url(creds: &Credentials) -> MuseResult<url::Url> {
