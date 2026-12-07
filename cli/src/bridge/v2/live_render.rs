@@ -21,7 +21,9 @@
 //! and a path, a turn that shows nothing, a task list, an image (Codex) and
 //! a compaction; the messages as they stood while each card waited go to
 //! `<mode>.waiting[-n].txt`. `INLINE_LIVE_STEPS=answers` runs a plain
-//! answer and a one-command turn. Each mode also writes
+//! answer and a one-command turn; `features` a rich-text answer, a
+//! forwarded `/compact`, a turn after a resume, a settings change and a
+//! stop mid-command. Each mode also writes
 //! `<mode>.messages.json`, the messages as Inline would store them (text,
 //! entities and blocks, base64 protobuf), for the iOS chat harness
 //! (`--chatlist-harness --timeline-harness-bridge <file>`) to draw.
@@ -37,7 +39,7 @@ use inline_agent_bridge::harness::{
     CatalogScope, Decision, DecisionKind, Delivery, Envelope, Event, ExecutableSource,
     HarnessDriver, Input, InputContent, InputId, InteractionKind, InteractionResponse, ItemBody,
     ItemUpdate, ModeId, Op, OpenMode, OpenSpec, Origin, OutputMode, Session, SettingsChange,
-    SteerPriority, TurnPhase, UserId,
+    SettingsScope, SteerPriority, TurnPhase, UserId,
 };
 use inline_protocol::proto;
 
@@ -175,8 +177,59 @@ fn async_message() -> Vec<Step> {
     }]
 }
 
+/// Sent as a late steer, stops the turn instead (`/stop`).
+const STOP: &str = "::stop";
+
+/// Sent as a prompt, changes the thread's settings: `effort=… permissions=…`.
+const SETTINGS: &str = "::settings ";
+
+/// Sent as a prompt, releases the session and opens it again by its id, as
+/// the bridge does after a restart.
+const RESUME: &str = "::resume";
+
+/// Rich text, a forwarded provider command, then a resume: the answer
+/// carries every Markdown form and links, and the session still knows what
+/// came before it.
+fn features() -> Vec<Step> {
+    vec![
+        Step {
+            mode: None,
+            prompt: "Remember the code word PELICAN for later. Then read src/parser.py and reply with a short Markdown cheat sheet about parse that uses: \
+                     a level-2 heading, **bold**, *italic*, `inline code`, a bullet list with one nested bullet, a numbered list, \
+                     a two-column table, a fenced python code block, a blockquote, a link to https://docs.python.org/3/library/stdtypes.html#str.split, \
+                     and a link to the file src/parser.py."
+                .to_owned(),
+        },
+        Step {
+            mode: None,
+            prompt: "/compact".to_owned(),
+        },
+        Step {
+            mode: None,
+            prompt: RESUME.to_owned(),
+        },
+        Step {
+            mode: None,
+            prompt: "What code word did I ask you to remember? Reply with just the word.".to_owned(),
+        },
+        Step {
+            mode: None,
+            prompt: format!("{SETTINGS}effort=low permissions=auto"),
+        },
+        Step {
+            mode: None,
+            prompt: format!("Run `sleep 30 && echo done` and reply with its output.\n::steer-late {STOP}"),
+        },
+        Step {
+            mode: None,
+            prompt: "Reply with only the word OK.".to_owned(),
+        },
+    ]
+}
+
 fn steps(provider: &str) -> Vec<Step> {
     match std::env::var("INLINE_LIVE_STEPS").as_deref() {
+        Ok("features") => return features(),
         Ok("sample") => return samples(),
         Ok("async") => return async_message(),
         Ok("picks") => return picks(provider),
@@ -407,6 +460,16 @@ async fn run_turn(
                 if steer_delay(late) > Duration::ZERO {
                     tokio::time::sleep(steer_delay(late)).await;
                 }
+                if text == STOP {
+                    let outcome = session
+                        .control(Op::Interrupt {
+                            cancel_queued: false,
+                        })
+                        .await;
+                    println!("stop: {outcome:?}");
+                    steered = true;
+                    continue;
+                }
                 let outcome = session
                     .send(Input {
                         id: InputId::new(uuid::Uuid::new_v4().to_string()).unwrap(),
@@ -557,6 +620,9 @@ fn manifest(agent: &str, messages: &[(String, Doc)]) -> serde_json::Value {
             serde_json::json!({
                 "label": label,
                 "text": text,
+                // What the bridge sends for the server to parse, for a lab
+                // that renders it as the server would store it.
+                "source": doc.markdown.then(|| doc.text.clone()),
                 "blocks": (!doc.markdown && !doc.blocks.is_empty())
                     .then(|| encode(content.encode_to_vec())),
                 "entities": doc.message_entities().map(|entities| encode(entities.encode_to_vec())),
@@ -867,7 +933,11 @@ async fn record(
         })
         .await
         .unwrap_or_else(|error| panic!("open failed: {error:?}"));
-    println!("open: {} ms", opening.elapsed().as_millis());
+    println!(
+        "open: {} ms, version {:?}",
+        opening.elapsed().as_millis(),
+        driver.describe().executable.version
+    );
     // Listings: the open session's folder, then a folder with no session.
     for (label, scope) in [
         ("live session's folder", folder.clone()),
@@ -886,24 +956,89 @@ async fn record(
             catalog.map_or_else(
                 |error| format!("failed: {error}"),
                 |catalog| format!(
-                    "{} commands, {} usage windows",
+                    "{} commands, {} usage windows, models {:?}, permission modes {:?}, modes {:?}",
                     catalog.commands.len(),
-                    catalog.usage.len()
+                    catalog.usage.len(),
+                    catalog
+                        .models
+                        .iter()
+                        .map(|model| &model.value)
+                        .collect::<Vec<_>>(),
+                    catalog
+                        .permission_modes
+                        .iter()
+                        .map(|mode| &mode.value)
+                        .collect::<Vec<_>>(),
+                    catalog
+                        .modes
+                        .iter()
+                        .map(|mode| &mode.id)
+                        .collect::<Vec<_>>(),
                 )
             )
         );
     }
     let events = Arc::new(Mutex::new(Vec::<Envelope>::new()));
-    let sink = events.clone();
-    let mut stream = session.events();
-    tokio::spawn(async move {
-        while let Some(envelope) = stream.next().await {
-            sink.lock().unwrap().push(envelope);
-        }
-    });
+    let forward = |session: &Arc<dyn Session>| {
+        let sink = events.clone();
+        let mut stream = session.events();
+        tokio::spawn(async move {
+            while let Some(envelope) = stream.next().await {
+                sink.lock().unwrap().push(envelope);
+            }
+        });
+    };
+    forward(&session);
+    let mut session = session;
     let mut answered = HashSet::new();
     let mut outcomes = Vec::new();
     for step in steps(provider) {
+        if let Some(settings) = step.prompt.strip_prefix(SETTINGS) {
+            let value = |key: &str| {
+                settings
+                    .split_whitespace()
+                    .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))
+                    .map(str::to_owned)
+            };
+            let outcome = session
+                .control(Op::Settings {
+                    change: SettingsChange {
+                        effort: value("effort"),
+                        permission_mode: value("permissions"),
+                        ..SettingsChange::default()
+                    },
+                    scope: SettingsScope::Thread,
+                })
+                .await;
+            println!("settings {settings}: {outcome:?}");
+            outcomes.push(format!("settings {}", outcome.is_ok()));
+            continue;
+        }
+        if step.prompt == RESUME {
+            let id = session.key().session.clone();
+            let released = session.release().await;
+            let reopening = Instant::now();
+            session = driver
+                .open(OpenSpec {
+                    mode: OpenMode::Resume { session: id },
+                    folder: folder.clone(),
+                    settings: SettingsChange::default(),
+                    instructions: None,
+                    title: None,
+                    after: None,
+                    output_mode: OutputMode::Detailed,
+                })
+                .await
+                .unwrap_or_else(|error| panic!("resume failed: {error:?}"));
+            println!(
+                "resume: released {}, reopened in {} ms",
+                released.is_ok(),
+                reopening.elapsed().as_millis()
+            );
+            forward(&session);
+            outcomes.push(format!("resumed {}", session.key().session.as_str()));
+            continue;
+        }
         if let Some(mode) = step.mode {
             let outcome = session
                 .control(Op::Mode {

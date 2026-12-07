@@ -5105,7 +5105,11 @@ mod tests {
     #[test]
     fn acp_followups_keep_the_process_warm_until_thirty_idle_minutes() {
         use inline_agent_bridge::harness::LiveWork;
-        for vocabulary in [Vocabulary::OpenCode, Vocabulary::Amp] {
+        for vocabulary in [
+            Vocabulary::OpenCode,
+            Vocabulary::Amp,
+            Vocabulary::Antigravity,
+        ] {
             let mut hold = HoldMachine::new(idle_release_for(vocabulary));
             hold.handle(HoldEvent::AcquireRequested { input: None }, 0);
             hold.handle(HoldEvent::Acquired, 0);
