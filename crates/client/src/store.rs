@@ -7501,6 +7501,39 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn processes_opening_a_new_store_together_all_get_the_same_store() {
+        for round in 0..20 {
+            let path = sqlite_temp_path(&format!("open-race-{round}"));
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(6));
+            let openers = (0..6)
+                .map(|_| {
+                    let path = path.clone();
+                    let barrier = barrier.clone();
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        SqliteStore::open(&path).map(|_| ())
+                    })
+                })
+                .collect::<Vec<_>>();
+            for opener in openers {
+                opener.join().unwrap().unwrap();
+            }
+            let v1 = crate::store_schema::v1_path(&path);
+            assert!(v1.exists());
+            // Nothing of the build is left next to the store.
+            let building = v1.with_extension("sqlite.building");
+            for leftover in [
+                building.clone(),
+                building.with_extension("building-wal"),
+                v1.with_extension("sqlite.building-lock"),
+            ] {
+                assert!(!leftover.exists(), "{} left behind", leftover.display());
+            }
+            crate::store_schema::remove_store_files(&path);
+        }
+    }
+
     #[tokio::test]
     async fn legacy_store_converts_to_v1_without_losing_state() {
         let source_path = sqlite_temp_path("convert-source");
