@@ -2309,6 +2309,44 @@ async fn owner_takes_answers_back_but_replies_still_reach_the_guest() {
 }
 
 #[tokio::test]
+async fn a_later_owner_message_waits_behind_an_earlier_one_being_retried() {
+    let h = harness();
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(FailureKind::Transient, "blip")));
+    h.relay
+        .handle_inline(owner_text(10, "first"))
+        .await
+        .unwrap();
+    h.relay
+        .handle_inline(owner_text(11, "second"))
+        .await
+        .unwrap();
+    // "second" isn't sent ahead of the retry of "first".
+    let texts = |h: &Harness| -> Vec<String> {
+        h.connector
+            .sends
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|m| m.text.clone())
+            .collect()
+    };
+    assert_eq!(texts(&h), vec!["first"]);
+    // The retry comes due: "first" goes, then "second".
+    for pending in h.store.pending_sends().unwrap() {
+        h.store
+            .defer_send(&pending.request_id, pending.attempts, 0)
+            .unwrap();
+    }
+    h.relay.retry_pending().await.unwrap();
+    assert_eq!(texts(&h), vec!["first", "first", "second"]);
+    assert!(h.store.pending_sends().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_guest_writing_while_the_owner_waits_never_gets_the_owners_answer() {
     let h = harness();
     h.relay
