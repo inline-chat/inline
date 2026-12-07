@@ -62,6 +62,7 @@ struct ChatInfoView: View {
   @State var showOwnedBotSettings = false
   @State var botSettingsModel = IOSBotsSettingsModel()
   @State var pendingDestructiveAction: ChatDestructiveAction?
+  @State var pendingAutoDeletePeriod: Int?
   @State var participantToRemove: UserInfo?
   @State var groupToRemove: UserGroup?
 
@@ -412,6 +413,29 @@ struct ChatInfoView: View {
         }
       )
     }
+    .alert(
+      pendingAutoDeletePeriod.map(ChatAutoDelete.confirmationTitle) ?? "Auto-Delete",
+      isPresented: autoDeleteConfirmationPresented,
+      presenting: pendingAutoDeletePeriod
+    ) { period in
+      Button("Cancel", role: .cancel) {
+        pendingAutoDeletePeriod = nil
+      }
+      Button("Turn On", role: .destructive) {
+        pendingAutoDeletePeriod = nil
+        setAutoDelete(period, scheduled: true)
+      }
+    } message: { period in
+      Text(ChatAutoDelete.confirmationMessage(period))
+    }
+    #if DEBUG
+    .task {
+      if let period = ChatAutoDelete.debugConfirmationPeriod {
+        try? await Task.sleep(for: .seconds(1))
+        pendingAutoDeletePeriod = period
+      }
+    }
+    #endif
     .sheet(isPresented: $showClearHistorySheet) {
       IOSClearChatHistorySheet(
         peer: chatItem.peerId,
@@ -558,6 +582,9 @@ struct ChatInfoView: View {
       if canClearHistory || destructiveAction != nil {
         Divider()
         if canClearHistory {
+          if currentChatId > 0 {
+            autoDeleteMenu
+          }
           Button("Delete History…", systemImage: "trash", role: .destructive) {
             showClearHistorySheet = true
           }

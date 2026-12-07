@@ -18,9 +18,13 @@ import {
 import { type CreateBotInput, type CreateBotResult } from "@inline-chat/protocol/core"
 import type { FunctionContext } from "@in/server/functions/_types"
 import { addSpaceMember } from "@in/server/functions/space.addMember.shared"
+import { ChatModel } from "@in/server/db/models/chats"
+import { setDialogOpenForUsers } from "@in/server/modules/dialogOpen"
+import { emitChatListOpenUpdates } from "@in/server/modules/subthreads"
 
 const log = new Log("createBot")
-export const MAX_BOTS_PER_USER = 30
+export const MAX_BOTS_PER_USER = 50
+export const MAX_BOTS_PER_PRO_USER = 500
 
 export const createBot = async (input: CreateBotInput, context: FunctionContext): Promise<CreateBotResult> => {
   // Validate input
@@ -52,7 +56,14 @@ export const createBot = async (input: CreateBotInput, context: FunctionContext)
     )
   const existingBots = existingBotsResult[0]?.count ?? 0
 
-  if (existingBots >= MAX_BOTS_PER_USER) {
+  const [creator] = await db
+    .select({ isPro: users.isPro })
+    .from(users)
+    .where(eq(users.id, context.currentUserId))
+    .limit(1)
+  const maxBots = creator?.isPro ? MAX_BOTS_PER_PRO_USER : MAX_BOTS_PER_USER
+
+  if (existingBots >= maxBots) {
     throw RealtimeRpcError.BadRequest()
   }
 
@@ -140,8 +151,35 @@ export const createBot = async (input: CreateBotInput, context: FunctionContext)
     }
   }
 
+  try {
+    await openBotChatForOwner({ botUserId: bot.id, ownerUserId: context.currentUserId })
+  } catch (error) {
+    // The bot exists either way; the owner can still find it in search.
+    log.error("Failed to open new bot chat for owner", { botId: bot.id, creatorId: context.currentUserId, error })
+  }
+
   return {
     bot: Encoders.user({ user: bot, min: false }),
     token,
   }
+}
+
+/**
+ * Puts the new bot's DM at the top of its owner's chat list on every device,
+ * wherever the bot was made (app, CLI, bridge setup). No message is sent.
+ */
+async function openBotChatForOwner(input: { botUserId: number; ownerUserId: number }): Promise<void> {
+  const { chat } = await ChatModel.createUserChatAndDialog({
+    peerUserId: input.botUserId,
+    currentUserId: input.ownerUserId,
+  })
+  const { dialogs } = await setDialogOpenForUsers({
+    chat,
+    userIds: [input.ownerUserId],
+    open: true,
+    showInChatList: true,
+  })
+  // A brand-new DM is already open by default, so `changedDialogs` can be empty;
+  // the owner's other devices still need to hear about it.
+  await emitChatListOpenUpdates({ chat, dialogs })
 }

@@ -1,6 +1,8 @@
 # 0.1 alpha
 
-The first build of Inline for the web meant for daily use by the team (Gate 2 in the architecture plan), served at `https://alpha.inline.chat` until it moves to `app.inline.chat`. The version is `package.json`'s, shown in Settings → About with the build ID, and sent as `clientVersion` when signing in.
+The first build of Inline for the web meant for daily use by the team (Gate 2 in the architecture plan), served at `https://alpha.inline.chat`.
+
+**Internal preview, team only** (Mo, 7 December 2026: strictly experimental, for our dev only; users should not get it). Against the production API, sign-in refuses an account outside the team: its new session is revoked before it is saved, and the sign-in screen says it is an internal preview (`src/app/preview-gate.ts`, the sign-in model's `admitAccount`). A session saved before the gate shipped (7 December 2026) is not re-checked. The site is `noindex` (meta tag, `X-Robots-Tag`, `robots.txt` disallowing everything), and nothing public links to it: not the website, the apps, the docs or emails. Keep it that way. The version is `package.json`'s, shown in Settings → About with the build ID, and sent as `clientVersion` when signing in.
 
 ## What it covers
 

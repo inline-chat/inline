@@ -104,6 +104,8 @@ final class ChatRouteToolbarTitleModel {
   /// The DM peer whose name badges the title shows.
   var badgeUser: User?
   var showsInlineTeamBadge = false
+  /// Seconds; nil when the chat has no auto-delete period. Shown as a badge on the avatar.
+  var autoDeletePeriod: Int?
   var canRename = false
   var isEditingTitle = false
   var isSavingTitle = false
@@ -319,6 +321,14 @@ final class ChatRouteToolbarTitleModel {
           self?.refreshRenameEligibility()
         }
         .store(in: &cancellables)
+    } else if let chatId = loadedChat?.id {
+      // A DM's own chat row carries settings such as its auto-delete period.
+      ObjectCache.shared.getChatPublisher(id: chatId)
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in
+          self?.sync()
+        }
+        .store(in: &cancellables)
     }
 
     let stateObject = Api.realtime.stateObject
@@ -342,6 +352,7 @@ final class ChatRouteToolbarTitleModel {
       emojiDraft = resolvedEmoji() ?? ""
     }
     iconPeer = resolvedIconPeer()
+    autoDeletePeriod = resolvedAutoDeletePeriod()
     showsInlineTeamBadge = resolvedInlineTeamBadgeVisibility()
     badgeSpaceID = contextSpaceId ?? resolvedChat()?.spaceId
     // Like Telegram, your own badges stay off your self-DM's title.
@@ -494,6 +505,11 @@ final class ChatRouteToolbarTitleModel {
     }
 
     return loadedChat
+  }
+
+  private func resolvedAutoDeletePeriod() -> Int? {
+    guard let chatId = peer.asThreadId() ?? loadedChat?.id else { return nil }
+    return (ObjectCache.shared.getCachedChat(id: chatId) ?? loadedChat)?.autoDeletePeriod
   }
 
   private func resolvedParentThread() -> ParentThread? {

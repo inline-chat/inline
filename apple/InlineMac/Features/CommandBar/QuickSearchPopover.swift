@@ -82,6 +82,7 @@ fileprivate struct QuickSearchLocalSection: Identifiable, Hashable {
   enum Kind: String, Hashable {
     case suggestions
     case chats
+    case otherUsers
     case spaces
     case commands
 
@@ -89,6 +90,7 @@ fileprivate struct QuickSearchLocalSection: Identifiable, Hashable {
       switch self {
         case .suggestions: "Suggestions"
         case .chats: "Chats"
+        case .otherUsers: "Other Users"
         case .spaces: "Spaces"
         case .commands: "Commands"
       }
@@ -107,7 +109,6 @@ fileprivate struct QuickSearchRenderSnapshot {
     localSections: [],
     localResults: [],
     messageResults: [],
-    globalResults: [],
     isLoading: false,
     errorDescription: nil
   )
@@ -116,14 +117,11 @@ fileprivate struct QuickSearchRenderSnapshot {
   let localSections: [QuickSearchLocalSection]
   let localResults: [QuickSearchLocalItem]
   let messageResults: [QuickSearchLocalItem]
-  let globalResults: [GlobalSearchResult]
   let isLoading: Bool
   let errorDescription: String?
 
   var resultIDs: [String] {
-    localResults.map(\.id) +
-      messageResults.map(\.id) +
-      globalResults.map { "global-\($0.id)" }
+    localResults.map(\.id) + messageResults.map(\.id)
   }
 
 }
@@ -342,7 +340,6 @@ final class QuickSearchViewModel {
   @ObservationIgnored private var localMessages: [LocalMessageSearchResult] = []
   /// Nil until the account-wide search answers this query.
   @ObservationIgnored private var cloudMessagePage: CloudMessageSearchPage?
-  @ObservationIgnored private var renderedGlobalResults: [GlobalSearchResult] = []
 
   @ObservationIgnored private let catalogService: CommandBarCatalogService
   @ObservationIgnored private let usageStore = QuickSearchUsageStore.shared
@@ -451,7 +448,6 @@ final class QuickSearchViewModel {
     localMessages = []
     cloudMessagePage = nil
     rawGlobalResults = []
-    renderedGlobalResults = []
     searchError = nil
     runLocalProjection(query: searchQuery)
 
@@ -509,25 +505,17 @@ final class QuickSearchViewModel {
     guard renderSnapshot.query == activeSearchQuery else { return false }
     let locals = renderSnapshot.localResults
     let messages = renderSnapshot.messageResults
-    let globals = renderSnapshot.globalResults
-    let total = locals.count + messages.count + globals.count
+    let total = locals.count + messages.count
 
     guard total > 0, selectedResultID != nil else { return false }
     let index = selectedIndex
     guard index >= 0 else { return false }
     if index < locals.count {
       selectLocal(locals[index])
-    } else if index < locals.count + messages.count {
+    } else {
       let index = index - locals.count
       if messages.indices.contains(index) {
         selectLocal(messages[index])
-      }
-    } else {
-      let index = index - locals.count - messages.count
-      if globals.indices.contains(index) {
-        if case let .users(user) = globals[index] {
-          selectRemote(user)
-        }
       }
     }
     return true
@@ -573,16 +561,6 @@ final class QuickSearchViewModel {
         recordSelection(peer: result.peer)
         openMessageResult(result)
     }
-    return true
-  }
-
-  @discardableResult
-  func selectRemote(_ user: ApiUser) -> Bool {
-    guard renderSnapshot.query == activeSearchQuery,
-          renderSnapshot.globalResults.contains(where: { $0.id == user.id })
-    else { return false }
-
-    openRemoteUser(user)
     return true
   }
 
@@ -734,7 +712,7 @@ final class QuickSearchViewModel {
     if promotedGlobalUsers.isEmpty == false { return true }
     if messageResults.isEmpty == false { return true }
     if spaceResults.isEmpty == false { return true }
-    if renderedGlobalResults.isEmpty == false { return true }
+    if otherUserResults.isEmpty == false { return true }
     if commandResults.isEmpty == false { return true }
     if registeredCommandResults.isEmpty == false { return true }
     return false
@@ -949,8 +927,6 @@ final class QuickSearchViewModel {
   }
 
   private func rebuildLocalResults() {
-    updateRenderedGlobalResults()
-
     var sections: [QuickSearchLocalSection] = []
     let suggestions = catalogProjection.suggestions.map(QuickSearchLocalItem.chat)
     var rankedChats: [RankedPrimaryItem] = []
@@ -977,6 +953,12 @@ final class QuickSearchViewModel {
     }
     if chats.isEmpty == false {
       sections.append(QuickSearchLocalSection(kind: .chats, items: chats))
+    }
+    // A few more people from the server, right under chats and above spaces,
+    // commands and messages, so they are never buried.
+    let otherUsers = otherUserResults
+    if otherUsers.isEmpty == false {
+      sections.append(QuickSearchLocalSection(kind: .otherUsers, items: otherUsers))
     }
 
     if InlineSearchMatcher.prepare(activeSearchQuery) != nil,
@@ -1008,7 +990,6 @@ final class QuickSearchViewModel {
       localSections: localSections,
       localResults: localResults,
       messageResults: messageResults,
-      globalResults: renderedGlobalResults,
       isLoading: isLoading,
       errorDescription: searchError?.localizedDescription
     )
@@ -1019,19 +1000,29 @@ final class QuickSearchViewModel {
     }
   }
 
-  private func updateRenderedGlobalResults() {
-    renderedGlobalResults = rawGlobalResults.compactMap { result in
-      guard result.match.tier != .exact,
-            representedLocalUserIDs.contains(result.user.id) == false
-      else { return nil }
-      return .users(result.user)
+  /// Server hits that rank with your chats: exact matches, and bots. The
+  /// server only returns bots you can reach, such as your own, so a bot this
+  /// Mac hasn't stored yet still sits with your chats, not with strangers.
+  private var promotedGlobalUsers: [RankedGlobalUser] {
+    let represented = representedLocalUserIDs
+    return rawGlobalResults.filter {
+      Self.ranksWithChats($0) && represented.contains($0.user.id) == false
     }
   }
 
-  private var promotedGlobalUsers: [RankedGlobalUser] {
-    rawGlobalResults.filter {
-      $0.match.tier == .exact && representedLocalUserIDs.contains($0.user.id) == false
-    }
+  /// Everyone else the server found, in its own short section.
+  private var otherUserResults: [QuickSearchLocalItem] {
+    let represented = representedLocalUserIDs
+    return rawGlobalResults
+      .filter { Self.ranksWithChats($0) == false && represented.contains($0.user.id) == false }
+      .prefix(Self.otherUsersLimit)
+      .map { .remoteUser($0.user) }
+  }
+
+  private static let otherUsersLimit = 5
+
+  private static func ranksWithChats(_ result: RankedGlobalUser) -> Bool {
+    result.match.tier == .exact || result.user.bot == true
   }
 
   private var representedLocalUserIDs: Set<Int64> {
@@ -1243,7 +1234,6 @@ struct QuickSearchOverlayView: View {
         localSections: snapshot.localSections,
         localResults: snapshot.localResults,
         messageResults: snapshot.messageResults,
-        globalResults: snapshot.globalResults,
         selectedIndex: viewModel.selectedIndex,
         isLoading: snapshot.isLoading,
         errorDescription: snapshot.errorDescription,
@@ -1256,11 +1246,6 @@ struct QuickSearchOverlayView: View {
         sectionSpacing: QuickSearchLayout.sectionSpacing,
         onSelectLocal: { result in
           if viewModel.selectLocal(result) {
-            onDismiss()
-          }
-        },
-        onSelectRemote: { user in
-          if viewModel.selectRemote(user) {
             onDismiss()
           }
         }
@@ -1408,7 +1393,6 @@ private struct QuickSearchResultsView: View {
   let localSections: [QuickSearchLocalSection]
   let localResults: [QuickSearchLocalItem]
   let messageResults: [QuickSearchLocalItem]
-  let globalResults: [GlobalSearchResult]
   let selectedIndex: Int
   let isLoading: Bool
   let errorDescription: String?
@@ -1420,7 +1404,6 @@ private struct QuickSearchResultsView: View {
   let sectionHeaderHeight: CGFloat
   let sectionSpacing: CGFloat
   let onSelectLocal: (QuickSearchLocalItem) -> Void
-  let onSelectRemote: (ApiUser) -> Void
 
   @State private var fullyVisibleRowIDs: Set<String> = []
 
@@ -1429,11 +1412,10 @@ private struct QuickSearchResultsView: View {
   }
 
   var body: some View {
-    let hasAnyResults = !localResults.isEmpty || !messageResults.isEmpty || !globalResults.isEmpty
+    let hasAnyResults = !localResults.isEmpty || !messageResults.isEmpty
     let rows = visibleRows(
       localSections: localSections,
-      messageResults: messageResults,
-      globalResults: globalResults
+      messageResults: messageResults
     )
     let scrollState = QuickSearchScrollState(
       query: scrollQuery,
@@ -1452,8 +1434,7 @@ private struct QuickSearchResultsView: View {
                 rowHeight: rowHeight,
                 rowInnerPadding: rowInnerPadding,
                 sectionHeaderHeight: sectionHeaderHeight,
-                onSelectLocal: onSelectLocal,
-                onSelectRemote: onSelectRemote
+                onSelectLocal: onSelectLocal
               )
               .onScrollVisibilityChange(threshold: 0.99) { isFullyVisible in
                 updateVisibility(of: row.id, isFullyVisible: isFullyVisible)
@@ -1504,8 +1485,7 @@ private struct QuickSearchResultsView: View {
 
   private func visibleRows(
     localSections: [QuickSearchLocalSection],
-    messageResults: [QuickSearchLocalItem],
-    globalResults: [GlobalSearchResult]
+    messageResults: [QuickSearchLocalItem]
   ) -> [QuickSearchVisibleRow] {
     var rows: [QuickSearchVisibleRow] = []
     var resultIndex = 0
@@ -1530,18 +1510,6 @@ private struct QuickSearchResultsView: View {
       ))
       for (index, result) in messageResults.enumerated() {
         rows.append(.local(index: resultIndex + index, item: result))
-      }
-      resultIndex += messageResults.count
-    }
-
-    if globalResults.isEmpty == false {
-      rows.append(.header(
-        id: "global",
-        title: "Global Search",
-        topPadding: rows.isEmpty ? 0 : sectionSpacing
-      ))
-      for (index, result) in globalResults.enumerated() {
-        rows.append(.global(index: resultIndex + index, result: result))
       }
     }
 
@@ -1602,7 +1570,6 @@ private struct QuickSearchVisibleRow: Identifiable {
   enum Content {
     case header(title: String, topPadding: CGFloat)
     case local(QuickSearchLocalItem)
-    case global(GlobalSearchResult)
   }
 
   let id: String
@@ -1624,14 +1591,6 @@ private struct QuickSearchVisibleRow: Identifiable {
       content: .local(item)
     )
   }
-
-  static func global(index: Int, result: GlobalSearchResult) -> QuickSearchVisibleRow {
-    QuickSearchVisibleRow(
-      id: "quick-search-global-\(result.id)",
-      resultIndex: index,
-      content: .global(result)
-    )
-  }
 }
 
 private struct QuickSearchResultRowView: View {
@@ -1641,7 +1600,6 @@ private struct QuickSearchResultRowView: View {
   let rowInnerPadding: CGFloat
   let sectionHeaderHeight: CGFloat
   let onSelectLocal: (QuickSearchLocalItem) -> Void
-  let onSelectRemote: (ApiUser) -> Void
 
   var body: some View {
     VStack(spacing: 0) {
@@ -1661,17 +1619,6 @@ private struct QuickSearchResultRowView: View {
             rowInnerPadding: rowInnerPadding,
             action: { onSelectLocal(result) }
           )
-        case let .global(result):
-          switch result {
-            case let .users(user):
-              QuickSearchRow(
-                user: user,
-                highlighted: row.resultIndex == selectedIndex,
-                rowHeight: rowHeight,
-                rowInnerPadding: rowInnerPadding,
-                action: { onSelectRemote(user) }
-              )
-          }
       }
     }
   }
@@ -1697,8 +1644,7 @@ private struct QuickSearchRow: View {
   @Environment(UpdateController.self) private var updates
 #endif
 
-  let item: QuickSearchLocalItem?
-  let user: ApiUser?
+  let item: QuickSearchLocalItem
   let highlighted: Bool
   let rowHeight: CGFloat
   let rowInnerPadding: CGFloat
@@ -1712,22 +1658,6 @@ private struct QuickSearchRow: View {
     action: @escaping () -> Void
   ) {
     self.item = item
-    user = nil
-    self.highlighted = highlighted
-    self.rowHeight = rowHeight
-    self.rowInnerPadding = rowInnerPadding
-    self.action = action
-  }
-
-  init(
-    user: ApiUser,
-    highlighted: Bool,
-    rowHeight: CGFloat,
-    rowInnerPadding: CGFloat,
-    action: @escaping () -> Void
-  ) {
-    item = nil
-    self.user = user
     self.highlighted = highlighted
     self.rowHeight = rowHeight
     self.rowInnerPadding = rowInnerPadding
@@ -1737,127 +1667,123 @@ private struct QuickSearchRow: View {
   var body: some View {
     Button(action: action) {
       HStack(alignment: .center, spacing: QuickSearchLayout.iconTextSpacing) {
-        if let item {
-          switch item {
-            case let .chat(result):
-              chatIcon(for: result)
-                .frame(
-                  width: QuickSearchLayout.iconContainerSize,
-                  height: QuickSearchLayout.iconContainerSize,
-                  alignment: .center
-                )
-              HStack(spacing: QuickSearchLayout.itemTextSpacing) {
-                Text(result.title)
-                  .lineLimit(1)
-                if let subtitle = chatSubtitle(for: result), subtitle != result.title {
-                  Text(subtitle)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                Text(result.peer.isThread ? "Thread" : "User")
+        switch item {
+          case let .chat(result):
+            chatIcon(for: result)
+              .frame(
+                width: QuickSearchLayout.iconContainerSize,
+                height: QuickSearchLayout.iconContainerSize,
+                alignment: .center
+              )
+            HStack(spacing: QuickSearchLayout.itemTextSpacing) {
+              Text(result.title)
+                .lineLimit(1)
+              if let subtitle = chatSubtitle(for: result), subtitle != result.title {
+                Text(subtitle)
                   .foregroundStyle(.secondary)
                   .lineLimit(1)
               }
+              Spacer(minLength: 0)
+              Text(result.peer.isThread ? "Thread" : "User")
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
 
-            case let .knownUser(user):
-              knownUserContent(user)
+          case let .knownUser(user):
+            knownUserContent(user)
 
-            case let .remoteUser(user):
-              remoteUserContent(user)
+          case let .remoteUser(user):
+            remoteUserContent(user)
 
-            case let .space(space):
-              SpaceAvatar(space: space, size: QuickSearchLayout.iconSize)
-                .frame(
-                  width: QuickSearchLayout.iconContainerSize,
-                  height: QuickSearchLayout.iconContainerSize,
-                  alignment: .center
-                )
-              HStack(spacing: QuickSearchLayout.itemTextSpacing) {
-                Text(space.displayName)
-                  .lineLimit(1)
-                Spacer(minLength: 0)
-                Text("Space")
+          case let .space(space):
+            SpaceAvatar(space: space, size: QuickSearchLayout.iconSize)
+              .frame(
+                width: QuickSearchLayout.iconContainerSize,
+                height: QuickSearchLayout.iconContainerSize,
+                alignment: .center
+              )
+            HStack(spacing: QuickSearchLayout.itemTextSpacing) {
+              Text(space.displayName)
+                .lineLimit(1)
+              Spacer(minLength: 0)
+              Text("Space")
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
+
+          case let .command(command):
+            InitialsCircle(name: title(for: command), size: QuickSearchLayout.iconSize, symbol: command.symbol)
+              .frame(
+                width: QuickSearchLayout.iconContainerSize,
+                height: QuickSearchLayout.iconContainerSize,
+                alignment: .center
+              )
+            HStack(spacing: QuickSearchLayout.itemTextSpacing) {
+              Text(title(for: command))
+                .lineLimit(1)
+              Spacer(minLength: 0)
+              Text(command.typeLabel)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
+
+          case let .registeredCommand(item):
+            InitialsCircle(name: item.title, size: QuickSearchLayout.iconSize, symbol: item.systemImage)
+              .frame(
+                width: QuickSearchLayout.iconContainerSize,
+                height: QuickSearchLayout.iconContainerSize,
+                alignment: .center
+              )
+            HStack(spacing: QuickSearchLayout.itemTextSpacing) {
+              Text(item.title)
+                .lineLimit(1)
+              Spacer(minLength: 0)
+              Text(item.typeLabel)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
+
+          case let .createThread(title, _, spaceName):
+            InitialsCircle(name: title, size: QuickSearchLayout.iconSize, symbol: "plus.bubble.fill")
+              .frame(
+                width: QuickSearchLayout.iconContainerSize,
+                height: QuickSearchLayout.iconContainerSize,
+                alignment: .center
+              )
+            HStack(spacing: QuickSearchLayout.itemTextSpacing) {
+              Text("Create \"\(title)\"")
+                .lineLimit(1)
+              if let spaceName {
+                Text(spaceName)
                   .foregroundStyle(.secondary)
                   .lineLimit(1)
               }
+              Spacer(minLength: 0)
+              Text("Command")
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
 
-            case let .command(command):
-              InitialsCircle(name: title(for: command), size: QuickSearchLayout.iconSize, symbol: command.symbol)
-                .frame(
-                  width: QuickSearchLayout.iconContainerSize,
-                  height: QuickSearchLayout.iconContainerSize,
-                  alignment: .center
-                )
-              HStack(spacing: QuickSearchLayout.itemTextSpacing) {
-                Text(title(for: command))
-                  .lineLimit(1)
-                Spacer(minLength: 0)
-                Text(command.typeLabel)
+          case let .message(result):
+            messageIcon(for: result)
+              .frame(
+                width: QuickSearchLayout.iconContainerSize,
+                height: QuickSearchLayout.iconContainerSize,
+                alignment: .center
+              )
+            HStack(spacing: QuickSearchLayout.itemTextSpacing) {
+              Text(result.title)
+                .lineLimit(1)
+              if result.snippet.isEmpty == false {
+                Text(result.highlightedSnippet)
                   .foregroundStyle(.secondary)
                   .lineLimit(1)
               }
-
-            case let .registeredCommand(item):
-              InitialsCircle(name: item.title, size: QuickSearchLayout.iconSize, symbol: item.systemImage)
-                .frame(
-                  width: QuickSearchLayout.iconContainerSize,
-                  height: QuickSearchLayout.iconContainerSize,
-                  alignment: .center
-                )
-              HStack(spacing: QuickSearchLayout.itemTextSpacing) {
-                Text(item.title)
-                  .lineLimit(1)
-                Spacer(minLength: 0)
-                Text(item.typeLabel)
-                  .foregroundStyle(.secondary)
-                  .lineLimit(1)
-              }
-
-            case let .createThread(title, _, spaceName):
-              InitialsCircle(name: title, size: QuickSearchLayout.iconSize, symbol: "plus.bubble.fill")
-                .frame(
-                  width: QuickSearchLayout.iconContainerSize,
-                  height: QuickSearchLayout.iconContainerSize,
-                  alignment: .center
-                )
-              HStack(spacing: QuickSearchLayout.itemTextSpacing) {
-                Text("Create \"\(title)\"")
-                  .lineLimit(1)
-                if let spaceName {
-                  Text(spaceName)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                Text("Command")
-                  .foregroundStyle(.secondary)
-                  .lineLimit(1)
-              }
-
-            case let .message(result):
-              messageIcon(for: result)
-                .frame(
-                  width: QuickSearchLayout.iconContainerSize,
-                  height: QuickSearchLayout.iconContainerSize,
-                  alignment: .center
-                )
-              HStack(spacing: QuickSearchLayout.itemTextSpacing) {
-                Text(result.title)
-                  .lineLimit(1)
-                if result.snippet.isEmpty == false {
-                  Text(result.highlightedSnippet)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                Text(result.dateLabel())
-                  .foregroundStyle(.secondary)
-                  .lineLimit(1)
-              }
-          }
-        } else if let user {
-          remoteUserContent(user)
+              Spacer(minLength: 0)
+              Text(result.dateLabel())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
         }
 
         Spacer(minLength: 0)

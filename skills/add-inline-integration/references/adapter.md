@@ -125,6 +125,8 @@ await bot.sendMessage({
 })
 ```
 
+A button can add `subtitle` (up to 160 characters), a smaller second line under its label, like a menu item subtitle. Use it for an option's description; older apps show the label only.
+
 A press arrives as a `message_action` update with `actor`, `chat`, `message_id`, `interaction_id`, and `action`. Call `answerMessageAction({ interaction_id, text })`; the optional text shows as a brief notice to the person who pressed. Authorize against `actor.id` with the host's existing checks.
 
 To remove buttons, pass an empty list: `editMessageText({ chat_id, message_id, text, actions: [] })` or `editMessageActions({ chat_id, message_id, actions: [] })`. An edit that omits `actions` keeps them, and they stay pressable.

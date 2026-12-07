@@ -223,6 +223,30 @@ fn prepare_file_attachment(
         file_type = UploadFileType::Document;
     }
 
+    // The server stores photos as JPEG or PNG only.
+    if matches!(file_type, UploadFileType::Photo) && mime_type.as_deref() == Some("image/webp") {
+        match convert_webp_photo(path) {
+            Some(photo) => {
+                let file_name = Path::new(&file_name)
+                    .with_extension(photo.extension)
+                    .to_string_lossy()
+                    .into_owned();
+                return Ok(PreparedAttachment {
+                    upload_path: photo.path.clone(),
+                    display_name,
+                    file_name,
+                    mime_type: Some(photo.mime_type.to_string()),
+                    file_type,
+                    video_metadata: None,
+                    size_bytes: photo.size,
+                    cleanup_path: Some(photo.path),
+                });
+            }
+            // Animated or unreadable: send the original as a file.
+            None => file_type = UploadFileType::Document,
+        }
+    }
+
     let mut video_metadata = None;
     if matches!(file_type, UploadFileType::Video) {
         if let Some(metadata) = probe_video_metadata(path) {
@@ -250,10 +274,11 @@ fn prepare_file_attachment(
     })
 }
 
-/// Native photo upload for a profile photo. Rejects anything that is not an image.
+/// A profile photo ready to upload. Rejects anything that is not an image.
+/// Keep it until the upload finishes: a converted copy is removed on drop.
 pub(crate) fn prepare_photo_upload(
     path: &Path,
-) -> Result<NativeUploadInput, Box<dyn std::error::Error>> {
+) -> Result<PreparedAttachment, Box<dyn std::error::Error>> {
     let metadata = fs::metadata(path)
         .map_err(|_| CliError::invalid_args(format!("File not found: {}", path.display())))?;
     if !metadata.is_file() {
@@ -267,7 +292,61 @@ pub(crate) fn prepare_photo_upload(
         ))
         .into());
     }
-    Ok(attachment.to_native_upload_input())
+    Ok(attachment)
+}
+
+struct ConvertedPhoto {
+    path: PathBuf,
+    extension: &'static str,
+    mime_type: &'static str,
+    size: u64,
+}
+
+/// A still WebP re-encoded for upload: PNG when any pixel is transparent,
+/// JPEG otherwise. None for an animated or unreadable file.
+fn convert_webp_photo(path: &Path) -> Option<ConvertedPhoto> {
+    use image::codecs::jpeg::JpegEncoder;
+    use image::codecs::webp::WebPDecoder;
+    use image::{DynamicImage, ImageFormat};
+
+    let reader = io::BufReader::new(fs::File::open(path).ok()?);
+    let decoder = WebPDecoder::new(reader).ok()?;
+    if decoder.has_animation() {
+        return None;
+    }
+    let image = DynamicImage::from_decoder(decoder).ok()?;
+    let transparent = match &image {
+        DynamicImage::ImageRgba8(pixels) => pixels.pixels().any(|pixel| pixel.0[3] < u8::MAX),
+        other => other.color().has_alpha(),
+    };
+    let (extension, mime_type) = if transparent {
+        ("png", "image/png")
+    } else {
+        ("jpg", "image/jpeg")
+    };
+    let mut file = tempfile::Builder::new()
+        .prefix("inline-photo-")
+        .suffix(&format!(".{extension}"))
+        .tempfile()
+        .ok()?;
+    let mut writer = io::BufWriter::new(file.as_file_mut());
+    if transparent {
+        image.write_to(&mut writer, ImageFormat::Png).ok()?;
+    } else {
+        JpegEncoder::new_with_quality(&mut writer, 90)
+            .encode_image(&image.to_rgb8())
+            .ok()?;
+    }
+    io::Write::flush(&mut writer).ok()?;
+    drop(writer);
+    let size = file.as_file().metadata().ok()?.len();
+    let path = file.into_temp_path().keep().ok()?;
+    Some(ConvertedPhoto {
+        path,
+        extension,
+        mime_type,
+        size,
+    })
 }
 
 fn ensure_attachment_size(
@@ -530,6 +609,83 @@ mod tests {
         let document = prepare_file_attachment(&path, 100, true, true).unwrap();
         assert!(matches!(document.file_type, UploadFileType::Document));
         assert_eq!(document.to_upload_input().file_name, "image.jpg");
+    }
+
+    fn write_webp(path: &Path, image: image::DynamicImage) {
+        let file = fs::File::create(path).unwrap();
+        image::codecs::webp::WebPEncoder::new_lossless(file)
+            .encode(
+                image.as_bytes(),
+                image.width(),
+                image.height(),
+                image.color().into(),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn webp_photos_upload_as_jpeg_or_png() {
+        let directory = tempfile::tempdir().unwrap();
+
+        let opaque = directory.path().join("sunset.webp");
+        write_webp(
+            &opaque,
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+                4,
+                3,
+                image::Rgb([200, 80, 20]),
+            )),
+        );
+        let photo = prepare_file_attachment(&opaque, 1, false, true).unwrap();
+        assert!(matches!(photo.file_type, UploadFileType::Photo));
+        assert_eq!(photo.mime_type.as_deref(), Some("image/jpeg"));
+        assert_eq!(photo.file_name, "sunset.jpg");
+        let converted = photo.upload_path.clone();
+        assert_ne!(converted, opaque);
+        let decoded = image::open(&converted).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (4, 3));
+        assert_eq!(
+            image::guess_format(&fs::read(&converted).unwrap()).unwrap(),
+            image::ImageFormat::Jpeg
+        );
+        assert_eq!(photo.size_bytes, fs::metadata(&converted).unwrap().len());
+        drop(photo);
+        assert!(!converted.exists(), "the converted copy is removed");
+        assert!(opaque.exists(), "the original is kept");
+
+        let transparent = directory.path().join("logo.webp");
+        let mut pixels = image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 0, 255]));
+        pixels.put_pixel(1, 1, image::Rgba([0, 0, 0, 0]));
+        write_webp(&transparent, image::DynamicImage::ImageRgba8(pixels));
+        let photo = prepare_file_attachment(&transparent, 1, false, true).unwrap();
+        assert_eq!(photo.mime_type.as_deref(), Some("image/png"));
+        assert_eq!(photo.file_name, "logo.png");
+        assert_eq!(
+            image::open(&photo.upload_path)
+                .unwrap()
+                .to_rgba8()
+                .get_pixel(1, 1)
+                .0[3],
+            0
+        );
+
+        // `--force-file` sends the original untouched.
+        let file = prepare_file_attachment(&opaque, 1, true, true).unwrap();
+        assert!(matches!(file.file_type, UploadFileType::Document));
+        assert_eq!(file.upload_path, opaque);
+        assert_eq!(file.file_name, "sunset.webp");
+    }
+
+    #[test]
+    fn unreadable_webp_goes_as_a_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("broken.webp");
+        fs::write(&path, b"not a webp").unwrap();
+        let attachment = prepare_file_attachment(&path, 10, false, true).unwrap();
+        assert!(matches!(attachment.file_type, UploadFileType::Document));
+        assert_eq!(attachment.upload_path, path);
+        assert_eq!(attachment.file_name, "broken.webp");
+        assert_eq!(attachment.mime_type.as_deref(), Some("image/webp"));
     }
 
     #[test]

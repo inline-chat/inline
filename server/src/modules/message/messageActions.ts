@@ -17,6 +17,7 @@ const maxRows = 8
 const maxActionsPerRow = 8
 const maxActionIdLength = 64
 const maxButtonTextLength = 64
+const maxButtonSubtitleLength = 160
 const maxCallbackBytes = 1024
 const maxCopyTextLength = 4096
 const maxComposeTextLength = 4000
@@ -164,6 +165,8 @@ export function normalizeAndValidateMessageActions(
       normalizedActions.push(MessageAction.create({
         actionId,
         text,
+        // Blank subtitles drop rather than fail, so a bot can pass "" to mean none.
+        subtitle: boundedText(action.subtitle, maxButtonSubtitleLength, false),
         action: normalizeAction(action),
         style: action.style,
         confirm: normalizeConfirm(action.confirm),

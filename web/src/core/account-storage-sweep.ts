@@ -254,6 +254,22 @@ export const opfsSweepFileSystem = (root: () => Promise<DirectoryHandle>): Sweep
   }
 }
 
+/**
+ * Inline on the web is an internal preview (`src/app/preview-gate.ts`): sign-in
+ * refuses accounts outside the team, and a session saved before that check
+ * shipped is let go here, on the same idle lane after the first paint. Signing
+ * in again then meets the sign-in check and its internal preview notice.
+ */
+export const releaseUnadmittedSession = (options: {
+  readonly authStore: { getState(): { readonly currentUserId: UserID | null } }
+  /** Undefined: every account (not production). */
+  readonly admitAccount?: ((userId: UserID) => boolean) | undefined
+  readonly signOut?: () => Promise<unknown>
+}): Promise<unknown> | undefined => {
+  const userId = options.authStore.getState().currentUserId
+  return userId && options.admitAccount && !options.admitAccount(userId) ? options.signOut?.() : undefined
+}
+
 export type BrowserSweepOptions = {
   /** The auth store: its state names the owners. */
   authStore: { getState(): Parameters<typeof ownersFromAuthState>[0] }

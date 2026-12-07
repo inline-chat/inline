@@ -115,6 +115,23 @@ public final class DebugChatFixture {
           try Self.seed(db, index: index, chatId: chatId, start: start, step: step, now: now, run: run)
         }
       }
+      // `--timeline-harness-auto-delete`: a one-week auto-delete period, set by the newest message.
+      if CommandLine.arguments.contains("--timeline-harness-auto-delete") {
+        let period = 7 * ChatAutoDelete.day
+        var payload = Client_MessageContentPayload()
+        payload.serviceMessage = .with { $0.autoDelete = .with { $0.period = Int32(period) } }
+        // The chat's last-message key points at this row; deleting it would null the chat's own id.
+        _ = try Chat.filter(Chat.Columns.id == chatId).updateAll(db, Column("lastMsgId").set(to: nil))
+        _ = try Message.filter(Column("chatId") == chatId && Column("messageId") == total).deleteAll(db)
+        _ = try Message(
+          messageId: total, fromId: 1, date: now.addingTimeInterval(-30),
+          text: "Set messages to auto-delete after 1 week",
+          peerUserId: nil, peerThreadId: chatId, chatId: chatId, out: true, status: .sent, contentPayload: payload
+        ).insertAndFetch(db)
+        _ = try Chat.filter(Chat.Columns.id == chatId).updateAll(
+          db, Chat.Columns.autoDeletePeriod.set(to: period), Column("lastMsgId").set(to: total)
+        )
+      }
       try MessageHistoryCoverageStore.subtract(
         db, chatId: chatId, lowerId: floor, upperId: MessageHistoryHole.positiveMessageIDMax
       )

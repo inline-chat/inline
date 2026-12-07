@@ -255,10 +255,10 @@ export class LogRingBuffer implements LogRecordSink {
     readonly maxBytes = 512 * 1_024,
   ) {
     if (!Number.isSafeInteger(limit) || limit <= 0) {
-      throw new RangeError("Log ring buffer limit must be a positive integer")
+      throw new RangeError("Bad log limit")
     }
     if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
-      throw new RangeError("Log ring buffer byte limit must be a positive integer")
+      throw new RangeError("Bad log byte limit")
     }
   }
 

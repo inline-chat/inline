@@ -137,6 +137,7 @@ struct ChatRouteTitleBar: View {
     Button(action: handleAvatarClick) {
       if let iconPeer = model.iconPeer {
         SidebarChatIcon(peer: iconPeer, size: toolbarLayout.chatIconSize)
+          .chatAutoDeleteBadge(model.autoDeletePeriod, avatarSize: toolbarLayout.chatIconSize)
       } else {
         Circle()
           .fill(Color.primary.opacity(0.08))

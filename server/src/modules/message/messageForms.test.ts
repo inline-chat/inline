@@ -164,6 +164,18 @@ describe("bridge v2 actions and grants", () => {
     expect(() => normalizeAndValidateMessageActions(action("file:///etc/passwd"))).toThrow()
   })
 
+  test("subtitles are trimmed, dropped when blank and bounded", () => {
+    const action = (subtitle: string | undefined): MessageActions => ({
+      rows: [{ actions: [{ actionId: "core", text: "Core", subtitle, action: { oneofKind: "callback", callback: { data: new Uint8Array() } }, style: MessageAction_Style.DEFAULT, requiredGrant: 0 }] }],
+    })
+    const subtitle = (value: string | undefined) => normalizeAndValidateMessageActions(action(value))?.rows[0]?.actions[0]?.subtitle
+    expect(subtitle("  Inspect core  ")).toBe("Inspect core")
+    expect(subtitle("   ")).toBeUndefined()
+    expect(subtitle(undefined)).toBeUndefined()
+    expect(subtitle("x".repeat(160))).toHaveLength(160)
+    expect(() => subtitle("x".repeat(161))).toThrow()
+  })
+
   test("owners always qualify; approvals need the approve grant; questions need any grant", () => {
     const owner: AgentAccess = { botUserId: 1, ownerUserId: 2, isOwner: true, operations: 0 }
     const steerer: AgentAccess = { ...owner, isOwner: false, operations: operationsToMask([AgentGrantOperation.STEER]) }

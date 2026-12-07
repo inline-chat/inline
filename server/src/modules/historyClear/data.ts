@@ -1,6 +1,6 @@
 import { removeActivityForChatHistory } from "@in/server/modules/activityItems"
 import { chatSubtreeIds, syncChatAccess } from "@in/server/modules/authorization/chatAccessSync"
-import { chatParticipants, chats, dialogs, messages, translations } from "@in/server/db/schema"
+import { chatParticipants, chats, dialogs, gridTranscriptionRuns, messages, translations } from "@in/server/db/schema"
 import type { DbChat } from "@in/server/db/schema"
 import type { Transaction } from "@in/server/db/types"
 import { and, desc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm"
@@ -16,6 +16,11 @@ export type ClearHistoryOptions = {
 
 export type ClearChatHistoryInput = ClearHistoryOptions & {
   chatId: number
+  /**
+   * Auto-delete trims a live chat every hour, so it only ends Grid transcription runs whose
+   * anchor or room link it deletes. A user's clear ends every run touching the chat.
+   */
+  transcriptionScope?: "chat" | "deletedLinks"
 }
 
 export type ClearSpaceHistoryInput = ClearHistoryOptions & {
@@ -148,9 +153,16 @@ export async function clearChatHistoryData(
   input: ClearChatHistoryInput,
   hooks?: ClearHistoryHooks,
 ): Promise<ClearChatHistoryResult> {
-  // Even a dated clear conservatively ends affected capture. Never flush
-  // already admitted speech back into the history the user just removed.
-  await invalidateGridTranscriptionForHistory(tx, { chatIds: [input.chatId], reason: "history_cleared" })
+  if (input.transcriptionScope === "deletedLinks" && input.beforeDate) {
+    await invalidateGridTranscriptionForHistory(tx, {
+      messageRefs: await getTranscriptionLinksBefore(tx, input.chatId, input.beforeDate),
+      reason: "history_cleared",
+    })
+  } else {
+    // Even a dated clear conservatively ends affected capture. Never flush
+    // already admitted speech back into the history the user just removed.
+    await invalidateGridTranscriptionForHistory(tx, { chatIds: [input.chatId], reason: "history_cleared" })
+  }
   let deletedChatIds: number[] = []
   let deletedChats: ClearHistoryDeletedChat[] = []
   let orphanedChatIds: number[] = []
@@ -178,6 +190,35 @@ export async function clearChatHistoryData(
     deletedChats,
     detachedAccessLosses: [],
   }
+}
+
+/** Transcription anchors and room links in this chat that a clear before `beforeDate` deletes. */
+async function getTranscriptionLinksBefore(
+  tx: Transaction,
+  chatId: number,
+  beforeDate: Date,
+): Promise<{ chatId: number; messageId: number }[]> {
+  const runs = await tx
+    .select({
+      destinationParentChatId: gridTranscriptionRuns.destinationParentChatId,
+      originalAnchorId: gridTranscriptionRuns.originalAnchorId,
+      roomChatId: gridTranscriptionRuns.roomChatId,
+      roomLinkMessageId: gridTranscriptionRuns.roomLinkMessageId,
+    })
+    .from(gridTranscriptionRuns)
+    .where(or(eq(gridTranscriptionRuns.destinationParentChatId, chatId), eq(gridTranscriptionRuns.roomChatId, chatId)))
+  const messageIds = uniqueNumbers(
+    runs.flatMap((run) => [
+      ...(run.destinationParentChatId === chatId ? [run.originalAnchorId] : []),
+      ...(run.roomChatId === chatId && run.roomLinkMessageId != null ? [run.roomLinkMessageId] : []),
+    ]),
+  )
+  if (messageIds.length === 0) return []
+  const rows = await tx
+    .select({ messageId: messages.messageId })
+    .from(messages)
+    .where(and(eq(messages.chatId, chatId), inArray(messages.messageId, messageIds), lt(messages.date, beforeDate)))
+  return rows.map((row) => ({ chatId, messageId: row.messageId }))
 }
 
 export async function clearSpaceHistoryData(

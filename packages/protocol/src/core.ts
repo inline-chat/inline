@@ -1081,6 +1081,13 @@ export interface Chat {
      * @generated from protobuf field: optional AgentThreadContext agent_context = 18;
      */
     agentContext?: AgentThreadContext;
+    /**
+     * Auto-delete period in seconds. Unset when off. The server deletes messages
+     * older than this for everyone on a schedule, through the clear-history path.
+     *
+     * @generated from protobuf field: optional int32 auto_delete_period = 19;
+     */
+    autoDeletePeriod?: number;
 }
 /**
  * @generated from protobuf message MessageReplies
@@ -1257,6 +1264,13 @@ export interface MessageAction {
      * @generated from protobuf field: AgentGrantRequirement required_grant = 9;
      */
     requiredGrant: AgentGrantRequirement;
+    /**
+     * Secondary line under the label, like a menu item subtitle. Clients show
+     * one line and may truncate it; clients without support show the label only.
+     *
+     * @generated from protobuf field: optional string subtitle = 11;
+     */
+    subtitle?: string;
 }
 /**
  * @generated from protobuf enum MessageAction.Style
@@ -1469,8 +1483,27 @@ export interface MessageService {
          */
         gridTranscript: MessageServiceGridTranscript;
     } | {
+        oneofKind: "autoDelete";
+        /**
+         * @generated from protobuf field: MessageServiceAutoDelete auto_delete = 4;
+         */
+        autoDelete: MessageServiceAutoDelete;
+    } | {
         oneofKind: undefined;
     };
+}
+/**
+ * The sender changed the chat's auto-delete period.
+ *
+ * @generated from protobuf message MessageServiceAutoDelete
+ */
+export interface MessageServiceAutoDelete {
+    /**
+     * New period in seconds; 0 when auto-delete was turned off.
+     *
+     * @generated from protobuf field: int32 period = 1;
+     */
+    period: number;
 }
 /**
  * @generated from protobuf message MessageServiceThreadBacklink
@@ -7340,6 +7373,12 @@ export interface RpcCall {
          */
         createBillingPortal: CreateBillingPortalInput;
     } | {
+        oneofKind: "setChatAutoDelete";
+        /**
+         * @generated from protobuf field: SetChatAutoDeleteInput setChatAutoDelete = 178;
+         */
+        setChatAutoDelete: SetChatAutoDeleteInput;
+    } | {
         oneofKind: undefined;
     };
 }
@@ -8404,6 +8443,12 @@ export interface RpcResult {
          * @generated from protobuf field: CreateBillingPortalResult createBillingPortal = 177;
          */
         createBillingPortal: CreateBillingPortalResult;
+    } | {
+        oneofKind: "setChatAutoDelete";
+        /**
+         * @generated from protobuf field: SetChatAutoDeleteResult setChatAutoDelete = 178;
+         */
+        setChatAutoDelete: SetChatAutoDeleteResult;
     } | {
         oneofKind: undefined;
     };
@@ -12447,6 +12492,32 @@ export interface ClearChatHistoryResult {
     updates: Update[];
 }
 /**
+ * Set or turn off a chat's auto-delete period. Same permission as ClearChatHistory.
+ *
+ * @generated from protobuf message SetChatAutoDeleteInput
+ */
+export interface SetChatAutoDeleteInput {
+    /**
+     * @generated from protobuf field: InputPeer peer_id = 1;
+     */
+    peerId?: InputPeer;
+    /**
+     * Whole days in seconds, from 1 to 365 days. 0 turns auto-delete off.
+     *
+     * @generated from protobuf field: int32 period = 2;
+     */
+    period: number;
+}
+/**
+ * @generated from protobuf message SetChatAutoDeleteResult
+ */
+export interface SetChatAutoDeleteResult {
+    /**
+     * @generated from protobuf field: repeated Update updates = 1;
+     */
+    updates: Update[];
+}
+/**
  * @generated from protobuf message EditMessageInput
  */
 export interface EditMessageInput {
@@ -14627,6 +14698,12 @@ export interface UpdateChatInfo {
      * @generated from protobuf field: optional AgentThreadContext agent_context = 5;
      */
     agentContext?: AgentThreadContext;
+    /**
+     * Auto-delete period in seconds when it changed; 0 when it was turned off.
+     *
+     * @generated from protobuf field: optional int32 auto_delete_period = 6;
+     */
+    autoDeletePeriod?: number;
 }
 /**
  * Update when effective permissions for the current user change.
@@ -19664,7 +19741,11 @@ export enum Method {
     /**
      * @generated from protobuf enum value: CREATE_BILLING_PORTAL = 176;
      */
-    CREATE_BILLING_PORTAL = 176
+    CREATE_BILLING_PORTAL = 176,
+    /**
+     * @generated from protobuf enum value: SET_CHAT_AUTO_DELETE = 177;
+     */
+    SET_CHAT_AUTO_DELETE = 177
 }
 /**
  * @generated from protobuf enum GridTranscriptionState
@@ -22485,7 +22566,8 @@ class Chat$Type extends MessageType<Chat> {
             { no: 15, name: "permissions", kind: "message", T: () => ChatPermissions },
             { no: 16, name: "seq", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ },
             { no: 17, name: "acknowledgements", kind: "message", T: () => ChatAcknowledgements },
-            { no: 18, name: "agent_context", kind: "message", T: () => AgentThreadContext }
+            { no: 18, name: "agent_context", kind: "message", T: () => AgentThreadContext },
+            { no: 19, name: "auto_delete_period", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ }
         ]);
     }
     create(value?: PartialMessage<Chat>): Chat {
@@ -22555,6 +22637,9 @@ class Chat$Type extends MessageType<Chat> {
                 case /* optional AgentThreadContext agent_context */ 18:
                     message.agentContext = AgentThreadContext.internalBinaryRead(reader, reader.uint32(), options, message.agentContext);
                     break;
+                case /* optional int32 auto_delete_period */ 19:
+                    message.autoDeletePeriod = reader.int32();
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -22621,6 +22706,9 @@ class Chat$Type extends MessageType<Chat> {
         /* optional AgentThreadContext agent_context = 18; */
         if (message.agentContext)
             AgentThreadContext.internalBinaryWrite(message.agentContext, writer.tag(18, WireType.LengthDelimited).fork(), options).join();
+        /* optional int32 auto_delete_period = 19; */
+        if (message.autoDeletePeriod !== undefined)
+            writer.tag(19, WireType.Varint).int32(message.autoDeletePeriod);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -22911,7 +22999,8 @@ class MessageAction$Type extends MessageType<MessageAction> {
             { no: 10, name: "compose", kind: "message", oneof: "action", T: () => MessageActionCompose },
             { no: 7, name: "style", kind: "enum", T: () => ["MessageAction.Style", MessageAction_Style, "STYLE_"] },
             { no: 8, name: "confirm", kind: "message", T: () => MessageActionConfirm },
-            { no: 9, name: "required_grant", kind: "enum", T: () => ["AgentGrantRequirement", AgentGrantRequirement, "AGENT_GRANT_REQUIREMENT_"] }
+            { no: 9, name: "required_grant", kind: "enum", T: () => ["AgentGrantRequirement", AgentGrantRequirement, "AGENT_GRANT_REQUIREMENT_"] },
+            { no: 11, name: "subtitle", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
         ]);
     }
     create(value?: PartialMessage<MessageAction>): MessageAction {
@@ -22975,6 +23064,9 @@ class MessageAction$Type extends MessageType<MessageAction> {
                 case /* AgentGrantRequirement required_grant */ 9:
                     message.requiredGrant = reader.int32();
                     break;
+                case /* optional string subtitle */ 11:
+                    message.subtitle = reader.string();
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -23017,6 +23109,9 @@ class MessageAction$Type extends MessageType<MessageAction> {
         /* AgentGrantRequirement required_grant = 9; */
         if (message.requiredGrant !== 0)
             writer.tag(9, WireType.Varint).int32(message.requiredGrant);
+        /* optional string subtitle = 11; */
+        if (message.subtitle !== undefined)
+            writer.tag(11, WireType.LengthDelimited).string(message.subtitle);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -23575,7 +23670,8 @@ class MessageService$Type extends MessageType<MessageService> {
         super("MessageService", [
             { no: 1, name: "thread_backlink", kind: "message", oneof: "event", T: () => MessageServiceThreadBacklink },
             { no: 2, name: "pinned_message", kind: "message", oneof: "event", T: () => MessageServicePinnedMessage },
-            { no: 3, name: "grid_transcript", kind: "message", oneof: "event", T: () => MessageServiceGridTranscript }
+            { no: 3, name: "grid_transcript", kind: "message", oneof: "event", T: () => MessageServiceGridTranscript },
+            { no: 4, name: "auto_delete", kind: "message", oneof: "event", T: () => MessageServiceAutoDelete }
         ]);
     }
     create(value?: PartialMessage<MessageService>): MessageService {
@@ -23608,6 +23704,12 @@ class MessageService$Type extends MessageType<MessageService> {
                         gridTranscript: MessageServiceGridTranscript.internalBinaryRead(reader, reader.uint32(), options, (message.event as any).gridTranscript)
                     };
                     break;
+                case /* MessageServiceAutoDelete auto_delete */ 4:
+                    message.event = {
+                        oneofKind: "autoDelete",
+                        autoDelete: MessageServiceAutoDelete.internalBinaryRead(reader, reader.uint32(), options, (message.event as any).autoDelete)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -23629,6 +23731,9 @@ class MessageService$Type extends MessageType<MessageService> {
         /* MessageServiceGridTranscript grid_transcript = 3; */
         if (message.event.oneofKind === "gridTranscript")
             MessageServiceGridTranscript.internalBinaryWrite(message.event.gridTranscript, writer.tag(3, WireType.LengthDelimited).fork(), options).join();
+        /* MessageServiceAutoDelete auto_delete = 4; */
+        if (message.event.oneofKind === "autoDelete")
+            MessageServiceAutoDelete.internalBinaryWrite(message.event.autoDelete, writer.tag(4, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -23639,6 +23744,53 @@ class MessageService$Type extends MessageType<MessageService> {
  * @generated MessageType for protobuf message MessageService
  */
 export const MessageService = new MessageService$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class MessageServiceAutoDelete$Type extends MessageType<MessageServiceAutoDelete> {
+    constructor() {
+        super("MessageServiceAutoDelete", [
+            { no: 1, name: "period", kind: "scalar", T: 5 /*ScalarType.INT32*/ }
+        ]);
+    }
+    create(value?: PartialMessage<MessageServiceAutoDelete>): MessageServiceAutoDelete {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.period = 0;
+        if (value !== undefined)
+            reflectionMergePartial<MessageServiceAutoDelete>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: MessageServiceAutoDelete): MessageServiceAutoDelete {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int32 period */ 1:
+                    message.period = reader.int32();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: MessageServiceAutoDelete, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int32 period = 1; */
+        if (message.period !== 0)
+            writer.tag(1, WireType.Varint).int32(message.period);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message MessageServiceAutoDelete
+ */
+export const MessageServiceAutoDelete = new MessageServiceAutoDelete$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class MessageServiceThreadBacklink$Type extends MessageType<MessageServiceThreadBacklink> {
     constructor() {
@@ -34600,7 +34752,8 @@ class RpcCall$Type extends MessageType<RpcCall> {
             { no: 174, name: "searchMessagesGlobal", kind: "message", oneof: "input", T: () => SearchMessagesGlobalInput },
             { no: 175, name: "getBilling", kind: "message", oneof: "input", T: () => GetBillingInput },
             { no: 176, name: "createBillingCheckout", kind: "message", oneof: "input", T: () => CreateBillingCheckoutInput },
-            { no: 177, name: "createBillingPortal", kind: "message", oneof: "input", T: () => CreateBillingPortalInput }
+            { no: 177, name: "createBillingPortal", kind: "message", oneof: "input", T: () => CreateBillingPortalInput },
+            { no: 178, name: "setChatAutoDelete", kind: "message", oneof: "input", T: () => SetChatAutoDeleteInput }
         ]);
     }
     create(value?: PartialMessage<RpcCall>): RpcCall {
@@ -35669,6 +35822,12 @@ class RpcCall$Type extends MessageType<RpcCall> {
                         createBillingPortal: CreateBillingPortalInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).createBillingPortal)
                     };
                     break;
+                case /* SetChatAutoDeleteInput setChatAutoDelete */ 178:
+                    message.input = {
+                        oneofKind: "setChatAutoDelete",
+                        setChatAutoDelete: SetChatAutoDeleteInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).setChatAutoDelete)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -36209,6 +36368,9 @@ class RpcCall$Type extends MessageType<RpcCall> {
         /* CreateBillingPortalInput createBillingPortal = 177; */
         if (message.input.oneofKind === "createBillingPortal")
             CreateBillingPortalInput.internalBinaryWrite(message.input.createBillingPortal, writer.tag(177, WireType.LengthDelimited).fork(), options).join();
+        /* SetChatAutoDeleteInput setChatAutoDelete = 178; */
+        if (message.input.oneofKind === "setChatAutoDelete")
+            SetChatAutoDeleteInput.internalBinaryWrite(message.input.setChatAutoDelete, writer.tag(178, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -36398,7 +36560,8 @@ class RpcResult$Type extends MessageType<RpcResult> {
             { no: 174, name: "searchMessagesGlobal", kind: "message", oneof: "result", T: () => SearchMessagesGlobalResult },
             { no: 175, name: "getBilling", kind: "message", oneof: "result", T: () => GetBillingResult },
             { no: 176, name: "createBillingCheckout", kind: "message", oneof: "result", T: () => CreateBillingCheckoutResult },
-            { no: 177, name: "createBillingPortal", kind: "message", oneof: "result", T: () => CreateBillingPortalResult }
+            { no: 177, name: "createBillingPortal", kind: "message", oneof: "result", T: () => CreateBillingPortalResult },
+            { no: 178, name: "setChatAutoDelete", kind: "message", oneof: "result", T: () => SetChatAutoDeleteResult }
         ]);
     }
     create(value?: PartialMessage<RpcResult>): RpcResult {
@@ -37467,6 +37630,12 @@ class RpcResult$Type extends MessageType<RpcResult> {
                         createBillingPortal: CreateBillingPortalResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).createBillingPortal)
                     };
                     break;
+                case /* SetChatAutoDeleteResult setChatAutoDelete */ 178:
+                    message.result = {
+                        oneofKind: "setChatAutoDelete",
+                        setChatAutoDelete: SetChatAutoDeleteResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).setChatAutoDelete)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -38007,6 +38176,9 @@ class RpcResult$Type extends MessageType<RpcResult> {
         /* CreateBillingPortalResult createBillingPortal = 177; */
         if (message.result.oneofKind === "createBillingPortal")
             CreateBillingPortalResult.internalBinaryWrite(message.result.createBillingPortal, writer.tag(177, WireType.LengthDelimited).fork(), options).join();
+        /* SetChatAutoDeleteResult setChatAutoDelete = 178; */
+        if (message.result.oneofKind === "setChatAutoDelete")
+            SetChatAutoDeleteResult.internalBinaryWrite(message.result.setChatAutoDelete, writer.tag(178, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -50939,6 +51111,107 @@ class ClearChatHistoryResult$Type extends MessageType<ClearChatHistoryResult> {
  */
 export const ClearChatHistoryResult = new ClearChatHistoryResult$Type();
 // @generated message type with reflection information, may provide speed optimized methods
+class SetChatAutoDeleteInput$Type extends MessageType<SetChatAutoDeleteInput> {
+    constructor() {
+        super("SetChatAutoDeleteInput", [
+            { no: 1, name: "peer_id", kind: "message", T: () => InputPeer },
+            { no: 2, name: "period", kind: "scalar", T: 5 /*ScalarType.INT32*/ }
+        ]);
+    }
+    create(value?: PartialMessage<SetChatAutoDeleteInput>): SetChatAutoDeleteInput {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.period = 0;
+        if (value !== undefined)
+            reflectionMergePartial<SetChatAutoDeleteInput>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: SetChatAutoDeleteInput): SetChatAutoDeleteInput {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* InputPeer peer_id */ 1:
+                    message.peerId = InputPeer.internalBinaryRead(reader, reader.uint32(), options, message.peerId);
+                    break;
+                case /* int32 period */ 2:
+                    message.period = reader.int32();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: SetChatAutoDeleteInput, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* InputPeer peer_id = 1; */
+        if (message.peerId)
+            InputPeer.internalBinaryWrite(message.peerId, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        /* int32 period = 2; */
+        if (message.period !== 0)
+            writer.tag(2, WireType.Varint).int32(message.period);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message SetChatAutoDeleteInput
+ */
+export const SetChatAutoDeleteInput = new SetChatAutoDeleteInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class SetChatAutoDeleteResult$Type extends MessageType<SetChatAutoDeleteResult> {
+    constructor() {
+        super("SetChatAutoDeleteResult", [
+            { no: 1, name: "updates", kind: "message", repeat: 1 /*RepeatType.PACKED*/, T: () => Update }
+        ]);
+    }
+    create(value?: PartialMessage<SetChatAutoDeleteResult>): SetChatAutoDeleteResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.updates = [];
+        if (value !== undefined)
+            reflectionMergePartial<SetChatAutoDeleteResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: SetChatAutoDeleteResult): SetChatAutoDeleteResult {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* repeated Update updates */ 1:
+                    message.updates.push(Update.internalBinaryRead(reader, reader.uint32(), options));
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: SetChatAutoDeleteResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* repeated Update updates = 1; */
+        for (let i = 0; i < message.updates.length; i++)
+            Update.internalBinaryWrite(message.updates[i], writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message SetChatAutoDeleteResult
+ */
+export const SetChatAutoDeleteResult = new SetChatAutoDeleteResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
 class EditMessageInput$Type extends MessageType<EditMessageInput> {
     constructor() {
         super("EditMessageInput", [
@@ -56810,7 +57083,8 @@ class UpdateChatInfo$Type extends MessageType<UpdateChatInfo> {
             { no: 2, name: "title", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
             { no: 3, name: "emoji", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
             { no: 4, name: "untitled", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
-            { no: 5, name: "agent_context", kind: "message", T: () => AgentThreadContext }
+            { no: 5, name: "agent_context", kind: "message", T: () => AgentThreadContext },
+            { no: 6, name: "auto_delete_period", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ }
         ]);
     }
     create(value?: PartialMessage<UpdateChatInfo>): UpdateChatInfo {
@@ -56840,6 +57114,9 @@ class UpdateChatInfo$Type extends MessageType<UpdateChatInfo> {
                 case /* optional AgentThreadContext agent_context */ 5:
                     message.agentContext = AgentThreadContext.internalBinaryRead(reader, reader.uint32(), options, message.agentContext);
                     break;
+                case /* optional int32 auto_delete_period */ 6:
+                    message.autoDeletePeriod = reader.int32();
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -56867,6 +57144,9 @@ class UpdateChatInfo$Type extends MessageType<UpdateChatInfo> {
         /* optional AgentThreadContext agent_context = 5; */
         if (message.agentContext)
             AgentThreadContext.internalBinaryWrite(message.agentContext, writer.tag(5, WireType.LengthDelimited).fork(), options).join();
+        /* optional int32 auto_delete_period = 6; */
+        if (message.autoDeletePeriod !== undefined)
+            writer.tag(6, WireType.Varint).int32(message.autoDeletePeriod);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);

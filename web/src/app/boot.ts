@@ -53,6 +53,7 @@ import { chunkImporters, firstPaint, type ChunkName } from "./view-chunks"
 import { loadable } from "./views"
 import { Warmup } from "./warmup"
 import { readDemoParams, rememberedDemoSearch } from "./demo-params"
+import { previewGate } from "./preview-gate"
 import { takeProviderReturn } from "./provider-return"
 
 /** Where Quick Search keeps an account's usage (`quickSearchUsageStorageKey` in its feature, which loads later). */
@@ -174,7 +175,16 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     : new AuthStore({ storage: new BrowserAuthSessionPersistence(AUTH_STORAGE_KEY) })
   if (demoUserId) await authStore.login({ userId: demoUserId, token: "demo" })
   // The boot sweep (security.md): account storage no session in this browser owns, on the idle lane.
-  queueAccountStorageSweep({ warmup, demo: demoUserId !== undefined, authStore, log })
+  // Inline on the web is an internal preview: against production, team accounts only (preview-gate.ts).
+  const admitAccount = previewGate(getApiBaseUrl())
+  queueAccountStorageSweep({
+    warmup,
+    demo: demoUserId !== undefined,
+    authStore,
+    log,
+    admitAccount,
+    signOut: () => runtime.signOut(),
+  })
 
   // Device-wide preferences (settings/README.md): created before any view reads them.
   const preferences = new PreferencesStore({
@@ -229,6 +239,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
             clock: module.systemClock,
             signOut: deps.signOut,
             timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+            ...(admitAccount ? { admitAccount } : {}),
             ...(storage && globalThis.crypto?.subtle
               ? {
                   provider: {

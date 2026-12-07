@@ -993,6 +993,7 @@ const toProtocolActions = (
           const options = {
             actionId: action.action_id,
             text: action.text,
+            subtitle: action.subtitle,
             style: action.style === "primary"
               ? MessageAction_Style.PRIMARY
               : action.style === "destructive" ? MessageAction_Style.DESTRUCTIVE : MessageAction_Style.DEFAULT,

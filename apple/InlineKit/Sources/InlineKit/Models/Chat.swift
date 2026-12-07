@@ -54,6 +54,8 @@ public struct Chat: FetchableRecord, Identifiable, Codable, Hashable, Persistabl
   /// Serialized InlineProtocol.AgentThreadContext. The provider session stays
   /// outside Inline; this is only the durable, user-selected Chat preset.
   public var agentContext: Data?
+  /// Auto-delete period in seconds; nil when off. The server deletes older messages for everyone.
+  public var autoDeletePeriod: Int?
 
   public enum Columns {
     static let id = Column(CodingKeys.id)
@@ -74,6 +76,7 @@ public struct Chat: FetchableRecord, Identifiable, Codable, Hashable, Persistabl
     static let createState = Column(CodingKeys.createState)
     static let participantRosterComplete = Column(CodingKeys.participantRosterComplete)
     public static let agentContext = Column(CodingKeys.agentContext)
+    public static let autoDeletePeriod = Column(CodingKeys.autoDeletePeriod)
   }
 
   public static let space = belongsTo(Space.self)
@@ -118,7 +121,8 @@ public struct Chat: FetchableRecord, Identifiable, Codable, Hashable, Persistabl
     canUpdateInfo: Bool? = nil,
     createState: ChatCreateState? = nil,
     participantRosterComplete: Bool = false,
-    agentContext: Data? = nil
+    agentContext: Data? = nil,
+    autoDeletePeriod: Int? = nil
   ) {
     self.id = id
     self.date = date
@@ -138,10 +142,16 @@ public struct Chat: FetchableRecord, Identifiable, Codable, Hashable, Persistabl
     self.createState = createState
     self.participantRosterComplete = participantRosterComplete
     self.agentContext = agentContext
+    self.autoDeletePeriod = autoDeletePeriod
   }
 }
 
 public extension Chat {
+  /// A wire period (0 means off) as stored: nil when off.
+  static func autoDeletePeriod(_ seconds: Int32) -> Int? {
+    seconds > 0 ? Int(seconds) : nil
+  }
+
   var agentThreadContext: InlineProtocol.AgentThreadContext? {
     guard let agentContext else { return nil }
     return try? InlineProtocol.AgentThreadContext(serializedBytes: agentContext)
@@ -317,6 +327,7 @@ public extension Chat {
     canUpdateInfo = from.hasPermissions ? from.permissions.canUpdateInfo : nil
     createState = nil
     agentContext = from.hasAgentContext ? Self.serializedAgentContext(from.agentContext) : nil
+    autoDeletePeriod = Self.autoDeletePeriod(from.hasAutoDeletePeriod ? from.autoDeletePeriod : 0)
 
     if case let .user(peerUser) = from.peerID.type {
       peerUserId = peerUser.userID

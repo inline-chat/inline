@@ -1038,6 +1038,11 @@ public extension Message {
           actorSegment,
           MessageServiceDisplaySegment(text: " pinned a message"),
         ]
+      case let .autoDelete(autoDelete):
+        return [
+          actorSegment,
+          MessageServiceDisplaySegment(text: " " + ChatAutoDelete.serviceText(period: Int(autoDelete.period))),
+        ]
       case let .gridTranscript(transcript):
         let body = text ?? ""
         if transcript.kind == .gridTranscriptTurn {
@@ -1203,6 +1208,9 @@ public extension MessageService {
         return "Linked from another thread"
       case .pinnedMessage:
         return "Pinned a message"
+      case let .autoDelete(autoDelete):
+        let text = ChatAutoDelete.serviceText(period: Int(autoDelete.period))
+        return text.prefix(1).uppercased() + text.dropFirst()
       case .gridTranscript:
         // Its meaningful fallback is the encrypted Message.message text.
         return nil

@@ -178,7 +178,7 @@ export const signal = <T>(initial: T, options?: SignalOptions<T>): Signal<T> => 
 
 // Computeds must be pure: derive the value instead, or write from an effect or an event handler.
 // (Messages stay short: this module is in the app's first-paint JavaScript.)
-const writeInComputed = () => new ReactiveRuleError("A computed wrote a signal (computeds must be pure).")
+const writeInComputed = () => new ReactiveRuleError("A computed wrote a signal.")
 
 /** Holds a thrown error as a computed's value, so every read rethrows it. */
 class Thrown {
@@ -221,7 +221,7 @@ export const computed = <T>(fn: () => T, options?: SignalOptions<T>): ReadSignal
     return value
   }
   // The library hands a re-entrant read the unfinished value: refuse it instead.
-  const cycle = () => new ReactiveRuleError("A computed read itself: its value depends on its own value.")
+  const cycle = () => new ReactiveRuleError("A computed read itself.")
   const self: ReadSignal<T> = {
     get: () => {
       if (running) throw cycle()

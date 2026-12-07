@@ -195,6 +195,36 @@ describe("email sign-in", () => {
   })
 })
 
+describe("an app that admits some accounts only", () => {
+  it("revokes another account's session before saving it and says why, on the same step", async () => {
+    const ctx = setup({ admitAccount: () => false })
+    await toEmailCode(ctx)
+    ctx.server.on("/verifyEmailCode", ok(loginResult()))
+    ctx.server.on("/logout", ok())
+
+    await ctx.model.submitCode("123456")
+    await flushMicrotasks()
+    expect(ctx.model.step.get()).toBe("code")
+    expect(ctx.model.error.get()).toEqual({ kind: "notAdmitted" })
+    expect(ctx.model.pending.get()).toBeNull()
+    expect(ctx.authStore.isLoggedIn()).toBe(false)
+    expect(ctx.model.signedInUserId.get()).toBeNull()
+    expect(ctx.server.to("/logout")[0]?.headers["authorization"]).toBe(`Bearer ${SECRET_TOKEN}`)
+  })
+
+  it("signs an admitted account in as usual", async () => {
+    const admitted: string[] = []
+    const ctx = setup({ admitAccount: (userId) => (admitted.push(userId), true) })
+    await toEmailCode(ctx)
+    ctx.server.on("/verifyEmailCode", ok(loginResult()))
+
+    await ctx.model.submitCode("123456")
+    expect(admitted).toHaveLength(1)
+    expect(ctx.model.step.get()).toBe("done")
+    expect(ctx.authStore.isLoggedIn()).toBe(true)
+  })
+})
+
 describe("phone sign-in", () => {
   it("verifies with the number the server normalized", async () => {
     const { model, server, authStore } = setup()

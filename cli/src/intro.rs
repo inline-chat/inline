@@ -73,9 +73,9 @@ const GROUPS: &[(&str, &[Example])] = &[
                 description: "Find a chat or thread",
             },
             Example {
-                command: "agents setup",
+                command: "setup",
                 args: &[],
-                description: "Connect a local agent",
+                description: "Connect your coding agents",
             },
             Example {
                 command: "plugin install",

@@ -15,7 +15,24 @@ rules in `src/group/`), and one driver crate per provider:
 
 ## Setup
 
-Sign in to the provider's own CLI first, then:
+Sign in to the provider's own CLI first, then set up this computer in one run:
+
+```bash
+inline setup
+inline setup --only codex,claude --folder /path/to/project
+```
+
+- `inline setup` with no provider configures every coding agent installed and
+  signed in here (Codex, Claude Code, OpenCode, Amp), installs or starts the
+  account service once, and waits for the agents together
+  (`bridge/machine_setup.rs`). Missing or signed-out agents are skipped with
+  their fix. It exits non-zero when no agent could be set up or none answered.
+  With nothing changed and the service running, it leaves sessions alone.
+- `--only` limits the run; Dots, Muse, OpenClaw and Hermes are set up by name.
+- The installer offers to continue into `inline setup` in a terminal
+  (`--setup` / `--no-setup` decide without asking).
+
+One provider at a time:
 
 ```bash
 inline setup codex --folder /path/to/project
@@ -298,6 +315,10 @@ inline bridge uninstall          # removes only the service definition
   Debug builds use `~/.local/share/inline-dev`; `INLINE_DATA_DIR` overrides.
 - One account service supervises all providers; a provider restart does not
   stop the others.
+- Each start, the supervisor asks the owner's login shell for its `PATH` and
+  appends folders the `PATH` saved at setup lacks, so agents installed later
+  (or a setup from Inline for Mac) still find `node`, Homebrew and version
+  managers; the saved folders stay first (`bridge/login_path.rs`).
 - On Unix a supervisor holds an installation-local ownership lock and runs the
   provider in its own process group, which it stops if the service is
   force-killed.

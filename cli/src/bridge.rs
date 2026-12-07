@@ -70,6 +70,8 @@ mod approval_ui;
 mod copy;
 mod dots;
 mod inline_tools;
+mod login_path;
+mod machine_setup;
 #[cfg(feature = "muse")]
 mod muse;
 #[cfg(not(feature = "muse"))]
@@ -91,6 +93,7 @@ use approval_ui::*;
 use copy::{BridgeNotice, failure_message, session_open_notice};
 pub(crate) use dots::{DOTS_DISPLAY_NAME, DOTS_PROVIDER_ID, available as dots_available};
 use inline_tools::*;
+pub(crate) use machine_setup::{MachineSetupCandidate, setup_machine};
 pub(crate) use muse::{MUSE_PROVIDER_ID, MuseLocalSettings, prepare as muse_prepare};
 pub(crate) use provider::bridge_provider_setup_descriptors;
 pub(crate) use provider::opencode_startup_version;

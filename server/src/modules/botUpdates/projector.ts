@@ -187,6 +187,7 @@ export const encodeBotActions = (actions: MessageActions | null | undefined): Bo
 
 function botActionOptions(action: MessageAction): BotMessageActionOptions {
   return {
+    ...(action.subtitle === undefined ? {} : { subtitle: action.subtitle }),
     ...(action.style === MessageAction_Style.PRIMARY ? { style: "primary" as const } : {}),
     ...(action.style === MessageAction_Style.DESTRUCTIVE ? { style: "destructive" as const } : {}),
     ...(action.confirm

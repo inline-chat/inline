@@ -37,7 +37,7 @@ Inline does not install these for you. Setup checks them and tells you what is
 missing.
 
 The agent works in your home folder unless you pass `--folder /path/to/project`
-to `inline agents setup`.
+to `inline setup`.
 
 ## Using the CLI
 
@@ -72,17 +72,23 @@ Find installed agents:
 inline agents discover
 ```
 
-Run interactive setup:
+Set up every installed, signed-in agent on this computer in one run:
 
 ```bash
-inline agents setup
+inline setup
 ```
+
+It signs you in if needed, creates a bot for each agent, starts the background
+bridge once, and reports which agents are ready. Agents that aren't installed
+or signed in are skipped with what to do. Limit it with `--only codex,claude`.
 
 Agents and scripts should select the current runtime explicitly:
 
 ```bash
 inline agents setup --target codex
 ```
+
+Hermes and OpenClaw run their own service; set them up by name.
 
 Targets are `codex`, `claude` (Claude Code), `opencode`, `amp`, `antigravity`,
 `hermes`, and `openclaw`.

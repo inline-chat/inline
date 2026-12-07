@@ -424,7 +424,7 @@ fn detect_global_flags(argv: &[OsString]) -> DetectedGlobalFlags {
   inline message send -c 123 --text-file ./update.md
   inline transcript -c 123 -L 500 --output ./feedback.md
   inline transcript -c 123 --download-media --output ./feedback-bundle
-  inline agents setup
+  inline setup
   inline plugin install
   inline doctor
 
@@ -548,10 +548,16 @@ enum Command {
         #[command(subcommand)]
         command: PluginCommand,
     },
-    #[command(about = "Set up a local coding agent in Inline")]
+    #[command(
+        about = "Set up this computer: sign in and enable every signed-in coding agent",
+        args_conflicts_with_subcommands = true,
+        after_help = "Without a subcommand, setup signs in if needed, finds Codex, Claude, OpenCode and Amp, sets up every one that is installed and signed in, and starts the background bridge. Run it again any time to add agents you install later.\nName one agent (for example `inline setup codex`) to set up only that agent with its own options."
+    )]
     Setup {
         #[command(subcommand)]
-        command: SetupCommand,
+        command: Option<SetupCommand>,
+        #[command(flatten)]
+        machine: SetupMachineArgs,
     },
     #[command(about = "Discover and configure installed local agents")]
     Agents {
@@ -724,16 +730,17 @@ impl Command {
             Self::Doctor => "doctor",
             Self::Skill { .. } => "skill",
             Self::Plugin { .. } => "plugin",
-            Self::Setup { command } => match command {
-                SetupCommand::Codex(_) => "setup_codex",
-                SetupCommand::Opencode(_) => "setup_opencode",
-                SetupCommand::Claude(_) => "setup_claude",
-                SetupCommand::Amp(_) => "setup_amp",
-                SetupCommand::Antigravity(_) => "setup_antigravity",
-                SetupCommand::Dots(_) => "setup_dots",
-                SetupCommand::Muse(_) => "setup_muse",
-                SetupCommand::Hermes(_) => "setup_hermes",
-                SetupCommand::Openclaw(_) => "setup_openclaw",
+            Self::Setup { command, .. } => match command {
+                None => "setup",
+                Some(SetupCommand::Codex(_)) => "setup_codex",
+                Some(SetupCommand::Opencode(_)) => "setup_opencode",
+                Some(SetupCommand::Claude(_)) => "setup_claude",
+                Some(SetupCommand::Amp(_)) => "setup_amp",
+                Some(SetupCommand::Antigravity(_)) => "setup_antigravity",
+                Some(SetupCommand::Dots(_)) => "setup_dots",
+                Some(SetupCommand::Muse(_)) => "setup_muse",
+                Some(SetupCommand::Hermes(_)) => "setup_hermes",
+                Some(SetupCommand::Openclaw(_)) => "setup_openclaw",
             },
             Self::ComputerUse { .. } => "computer_use_mcp",
             Self::Agents { command } => match command {
@@ -871,6 +878,24 @@ struct SetupMuseArgs {
     import_cookies: Option<PathBuf>,
     #[arg(long, help = "Configure without installing a launchd/systemd service")]
     no_service: bool,
+}
+
+#[derive(Args)]
+struct SetupMachineArgs {
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Folder the agents work in (defaults to your home folder)"
+    )]
+    folder: Option<PathBuf>,
+    #[arg(
+        long,
+        value_enum,
+        value_delimiter = ',',
+        value_name = "AGENT",
+        help = "Set up only these agents, comma-separated (codex, claude, opencode, amp, dots)"
+    )]
+    only: Vec<agents::AgentTarget>,
 }
 
 #[derive(Args)]
@@ -3542,7 +3567,35 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                 }
             },
             Command::Plugin { .. } => unreachable!("plugin setup precedes account configuration"),
-            Command::Setup { command } => {
+            Command::Setup {
+                command: None,
+                machine,
+            } => {
+                let candidates = agents::machine_setup_candidates(&machine.only)?;
+                let owner_auth = owner_credential_or_login(
+                    &config,
+                    &auth_store,
+                    &api,
+                    &local_db,
+                    cli.json,
+                    json_format,
+                )
+                .await?;
+                // Boxed so its state machine stays off main's stack.
+                Box::pin(bridge::setup_machine(
+                    &config,
+                    owner_auth,
+                    candidates,
+                    machine.folder,
+                    cli.json,
+                    json_format,
+                ))
+                .await?;
+            }
+            Command::Setup {
+                command: Some(command),
+                ..
+            } => {
                 match command {
                     SetupCommand::Hermes(mut args) => {
                         if args.target.is_some() {
@@ -3624,34 +3677,15 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             }
                             SetupCommand::Hermes(_) | SetupCommand::Openclaw(_) => unreachable!(),
                         };
-                        let owner_auth = match owner_session::resolve_owner_credential(&auth_store)? {
-                            Some(credential) => credential,
-                            None => {
-                                handle_login(
-                                    AuthLoginArgs {
-                                        browser: false,
-                                        no_open: false,
-                                        email: None,
-                                        phone: None,
-                                        send_code: false,
-                                        code: None,
-                                        code_stdin: false,
-                                        challenge_token: None,
-                                        mac_app_bootstrap: false,
-                                        expected_user_id: None,
-                                    },
-                                    &api,
-                                    &auth_store,
-                                    &config.realtime_url,
-                                    &local_db,
-                                    cli.json,
-                                    json_format,
-                                )
-                                .await?;
-                                owner_session::resolve_owner_credential(&auth_store)?
-                                    .ok_or_else(CliError::not_authenticated)?
-                            }
-                        };
+                        let owner_auth = owner_credential_or_login(
+                            &config,
+                            &auth_store,
+                            &api,
+                            &local_db,
+                            cli.json,
+                            json_format,
+                        )
+                        .await?;
                         bridge::setup_provider(
                             &config,
                             owner_auth,
@@ -6557,6 +6591,46 @@ fn export_peer_from_input_peer(
     }
 }
 
+/// The owner's saved sign-in, or the normal interactive login when there is
+/// none. Non-interactive runs get login's own guidance instead of a prompt.
+async fn owner_credential_or_login(
+    config: &Config,
+    auth_store: &AuthStore,
+    api: &ApiClient,
+    local_db: &LocalDb,
+    json: bool,
+    json_format: output::JsonFormat,
+) -> Result<inline_client::AuthCredential, Box<dyn std::error::Error>> {
+    if let Some(credential) = owner_session::resolve_owner_credential(auth_store)? {
+        return Ok(credential);
+    }
+    // Boxed: two setup paths await this, and an inline login future in each
+    // would overflow main's stack in unoptimized builds.
+    Box::pin(handle_login(
+        AuthLoginArgs {
+            browser: false,
+            no_open: false,
+            email: None,
+            phone: None,
+            send_code: false,
+            code: None,
+            code_stdin: false,
+            challenge_token: None,
+            mac_app_bootstrap: false,
+            expected_user_id: None,
+        },
+        api,
+        auth_store,
+        &config.realtime_url,
+        local_db,
+        json,
+        json_format,
+    ))
+    .await?;
+    Ok(owner_session::resolve_owner_credential(auth_store)?
+        .ok_or_else(CliError::not_authenticated)?)
+}
+
 async fn run_agents_setup_command(
     config: &Config,
     auth_store: &AuthStore,
@@ -8262,12 +8336,13 @@ mod cli_parsing_tests {
         assert!(matches!(
             hermes.command,
             Command::Setup {
-                command: SetupCommand::Hermes(agents::AgentsSetupArgs {
+                command: Some(SetupCommand::Hermes(agents::AgentsSetupArgs {
                     profile: Some(profile),
                     non_interactive: true,
                     dry_run: true,
                     ..
-                })
+                })),
+                ..
             } if profile == "work"
         ));
 
@@ -8282,11 +8357,12 @@ mod cli_parsing_tests {
         assert!(matches!(
             openclaw.command,
             Command::Setup {
-                command: SetupCommand::Openclaw(agents::AgentsSetupArgs {
+                command: Some(SetupCommand::Openclaw(agents::AgentsSetupArgs {
                     non_interactive: true,
                     dry_run: true,
                     ..
-                })
+                })),
+                ..
             }
         ));
     }
@@ -9819,11 +9895,52 @@ mod cli_parsing_tests {
     }
 
     #[test]
+    fn parses_machine_setup_without_a_target() {
+        let cli = Cli::try_parse_from(["inline", "setup"]).unwrap();
+        match cli.command {
+            Command::Setup {
+                command: None,
+                machine,
+            } => {
+                assert!(machine.folder.is_none());
+                assert!(machine.only.is_empty());
+            }
+            _ => panic!("expected machine setup"),
+        }
+        let cli = Cli::try_parse_from([
+            "inline",
+            "setup",
+            "--only",
+            "codex,claude",
+            "--folder",
+            "/tmp/project",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Setup {
+                command: None,
+                machine,
+            } => {
+                assert_eq!(
+                    machine.only,
+                    vec![agents::AgentTarget::Codex, agents::AgentTarget::Claude]
+                );
+                assert_eq!(machine.folder, Some(PathBuf::from("/tmp/project")));
+            }
+            _ => panic!("expected machine setup"),
+        }
+        // Machine options belong to the no-target form only.
+        assert!(Cli::try_parse_from(["inline", "setup", "--only", "codex", "codex"]).is_err());
+        assert!(Cli::try_parse_from(["inline", "setup", "--only", "nope"]).is_err());
+    }
+
+    #[test]
     fn parses_dots_setup() {
         let cli = Cli::try_parse_from(["inline", "setup", "dots", "--name", "Pip"]).unwrap();
         match cli.command {
             Command::Setup {
-                command: SetupCommand::Dots(args),
+                command: Some(SetupCommand::Dots(args)),
+                ..
             } => assert_eq!(args.name.as_deref(), Some("Pip")),
             _ => panic!("expected dots setup"),
         }
@@ -9832,10 +9949,11 @@ mod cli_parsing_tests {
         assert!(matches!(
             cli.command,
             Command::Setup {
-                command: SetupCommand::Dots(SetupDotsArgs {
+                command: Some(SetupCommand::Dots(SetupDotsArgs {
                     no_service: true,
                     ..
-                })
+                })),
+                ..
             }
         ));
     }
@@ -9855,19 +9973,24 @@ mod cli_parsing_tests {
             .unwrap();
             let args = match cli.command {
                 Command::Setup {
-                    command: SetupCommand::Codex(args),
+                    command: Some(SetupCommand::Codex(args)),
+                    ..
                 }
                 | Command::Setup {
-                    command: SetupCommand::Opencode(args),
+                    command: Some(SetupCommand::Opencode(args)),
+                    ..
                 }
                 | Command::Setup {
-                    command: SetupCommand::Claude(args),
+                    command: Some(SetupCommand::Claude(args)),
+                    ..
                 }
                 | Command::Setup {
-                    command: SetupCommand::Amp(args),
+                    command: Some(SetupCommand::Amp(args)),
+                    ..
                 }
                 | Command::Setup {
-                    command: SetupCommand::Antigravity(args),
+                    command: Some(SetupCommand::Antigravity(args)),
+                    ..
                 } => args,
                 _ => panic!("expected provider setup command"),
             };

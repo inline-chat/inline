@@ -154,6 +154,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
           try? await Task.sleep(for: .seconds(1))
           MainWindowController.all.first?.openChat(peer: .user(id: PerfHarnessFixture.bridgeAgentId), targetMessageId: nil)
         }
+        // `--perf-harness-auto-delete`: open the DM with a one-week auto-delete period.
+        if PerfHarnessFixture.autoDeleteRequested {
+          try? await Task.sleep(for: .seconds(1))
+          MainWindowController.all.first?.openChat(peer: PerfHarnessFixture.autoDeletePeer, targetMessageId: nil)
+        }
       }
     }
     if PerfJourneyRunner.isRequested {

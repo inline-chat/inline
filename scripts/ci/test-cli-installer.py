@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class InstallerTest(unittest.TestCase):
-    def install(self, shell, architecture, libc, *, bad_checksum=False, jq=False, signed=False, bad_signature=False, wrong_channel=False, unsafe_archive=False, preserve_existing=False, preserve_symlink=False):
+    def install(self, shell, architecture, libc, *, bad_checksum=False, jq=False, signed=False, bad_signature=False, wrong_channel=False, unsafe_archive=False, preserve_existing=False, preserve_symlink=False, options=(), setup_env=None):
         with tempfile.TemporaryDirectory(prefix="inline-installer-") as directory:
             root = Path(directory)
             tools = root / "tools"
@@ -37,7 +37,8 @@ class InstallerTest(unittest.TestCase):
             )
             for name in ["uname", "ldd"]:
                 (tools / name).chmod(0o755)
-            payload = b'#!/bin/sh\necho "inline 1.2.3"\n'
+            # Records each invocation so setup chaining can be checked.
+            payload = b'#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$HOME/inline-calls.log"\necho "inline 1.2.3"\n'
             archive = root / "inline.tar.gz"
             with tarfile.open(archive, "w:gz") as tar:
                 info = tarfile.TarInfo("inline")
@@ -91,6 +92,8 @@ class InstallerTest(unittest.TestCase):
                 (tools / "curl").write_text(f"#!{sys.executable}\nimport sys, shutil\nfrom pathlib import Path\nargs=sys.argv[1:]\nurl=next(x for x in args if x.startswith('https://'))\nsource={str(manifest)!r} if '.json' in url else {str(archive)!r}\nshutil.copyfile(source,args[args.index('-o')+1])\n")
                 (tools / "curl").chmod(0o755)
                 environment.pop("INLINE_RELEASE_MANIFEST_URL")
+            if setup_env is not None:
+                environment["INLINE_SETUP"] = setup_env
             if preserve_existing:
                 existing = tools / "inline"
                 existing.write_text("foreign installation must survive")
@@ -101,8 +104,9 @@ class InstallerTest(unittest.TestCase):
                 original = root / "package-owned"
                 original.write_text("package manager owns this")
                 (destination / "inline").symlink_to(original)
-            result = subprocess.run([shell], input=script,
-                text=True, capture_output=True, timeout=20, env=environment)
+            # A new session has no controlling terminal, like CI: /dev/tty fails.
+            result = subprocess.run([shell, "-s", "--", *options], input=script,
+                text=True, capture_output=True, timeout=20, env=environment, start_new_session=True)
             if preserve_existing:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(existing.read_text(), "foreign installation must survive")
@@ -119,6 +123,8 @@ class InstallerTest(unittest.TestCase):
                 self.assertIn(f"Detected target: {target}", result.stderr)
                 self.assertEqual((destination / "inline").read_bytes(), payload)
                 self.assertTrue(os.access(destination / "inline", os.X_OK))
+                calls = (root / "home" / "inline-calls.log").read_text().splitlines()
+                return result, calls
 
     def test_linux_architectures_libcs_and_shells(self):
         for shell in dict.fromkeys(filter(None, [shutil.which("sh"), shutil.which("dash"), shutil.which("bash")])):
@@ -136,6 +142,26 @@ class InstallerTest(unittest.TestCase):
         for options in [{"preserve_existing": True}, {"preserve_symlink": True}, {"unsafe_archive": True}]:
             with self.subTest(options=options):
                 self.install(shutil.which("sh"), "x86_64", "gnu", **options)
+
+    def test_setup_runs_only_when_asked_without_a_terminal(self):
+        sh = shutil.which("sh")
+        result, calls = self.install(sh, "x86_64", "gnu")
+        self.assertNotIn("setup", calls)
+        self.assertIn("Next: run 'inline setup'", result.stderr)
+        result, calls = self.install(sh, "x86_64", "gnu", options=["--setup"])
+        self.assertEqual(calls[-1], "setup")
+        result, calls = self.install(sh, "x86_64", "gnu", setup_env="1")
+        self.assertEqual(calls[-1], "setup")
+        result, calls = self.install(sh, "x86_64", "gnu", options=["--no-setup"], setup_env="1")
+        self.assertNotIn("setup", calls)
+
+    def test_unknown_installer_option_installs_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([shutil.which("sh"), "-s", "--", "--bogus"], input=(ROOT / "cli/install.sh").read_text(),
+                text=True, capture_output=True, timeout=20, env={"PATH": "/usr/bin:/bin", "HOME": directory}, start_new_session=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Unknown installer option: --bogus", result.stderr)
+            self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_checksum_mismatch_never_installs(self):
         self.install(shutil.which("sh"), "x86_64", "gnu", bad_checksum=True)

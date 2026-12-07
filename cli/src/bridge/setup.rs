@@ -62,21 +62,26 @@ pub(super) fn working_directory_message(path: &Path) -> String {
 }
 
 /// "Mo's Codex · MacBook Pro" from the owner, the provider and the machine
-/// ("Mo's MacBook Pro" names the owner once).
-fn default_bot_name(first_name: &str, provider: &str, machine: &str) -> String {
+/// ("Mo's MacBook Pro" names the owner once). An owner without a first name,
+/// as after signing up in the terminal, gets "My Codex".
+fn default_bot_name(first_name: Option<&str>, provider: &str, machine: &str) -> String {
     let machine = machine.trim();
-    let machine = [
-        format!("{first_name}'s "),
-        format!("{first_name}\u{2019}s "),
-    ]
-    .iter()
-    .find_map(|prefix| machine.strip_prefix(prefix.as_str()))
-    .unwrap_or(machine)
-    .trim();
+    let machine = first_name
+        .and_then(|first_name| {
+            [
+                format!("{first_name}'s "),
+                format!("{first_name}\u{2019}s "),
+            ]
+            .iter()
+            .find_map(|prefix| machine.strip_prefix(prefix.as_str()))
+        })
+        .unwrap_or(machine)
+        .trim();
+    let owner = first_name.map_or_else(|| "My".to_string(), |name| format!("{name}'s"));
     let name = if machine.is_empty() {
-        format!("{first_name}'s {provider}")
+        format!("{owner} {provider}")
     } else {
-        format!("{first_name}'s {provider} \u{b7} {machine}")
+        format!("{owner} {provider} \u{b7} {machine}")
     };
     name.chars().take(64).collect()
 }
@@ -377,8 +382,7 @@ pub(super) async fn provision_dev_bot(
             .first_name
             .as_deref()
             .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .unwrap_or("My");
+            .filter(|name| !name.is_empty());
         default_bot_name(first_name, provider.display_name, &account.host_label)
     };
     let create_name = requested_name
@@ -800,18 +804,23 @@ mod tests {
     #[test]
     fn new_bots_are_named_for_their_machine() {
         assert_eq!(
-            default_bot_name("Mo", "Codex", "Mo's MacBook Pro"),
+            default_bot_name(Some("Mo"), "Codex", "Mo's MacBook Pro"),
             "Mo's Codex \u{b7} MacBook Pro"
         );
         assert_eq!(
-            default_bot_name("Mo", "Claude", "Mo\u{2019}s Mac mini"),
+            default_bot_name(Some("Mo"), "Claude", "Mo\u{2019}s Mac mini"),
             "Mo's Claude \u{b7} Mac mini"
         );
         assert_eq!(
-            default_bot_name("Mo", "Codex", "devbox"),
+            default_bot_name(Some("Mo"), "Codex", "devbox"),
             "Mo's Codex \u{b7} devbox"
         );
-        assert_eq!(default_bot_name("Mo", "Codex", "  "), "Mo's Codex");
+        assert_eq!(default_bot_name(Some("Mo"), "Codex", "  "), "Mo's Codex");
+        assert_eq!(
+            default_bot_name(None, "Codex", "Mo's MacBook Air"),
+            "My Codex \u{b7} Mo's MacBook Air"
+        );
+        assert_eq!(default_bot_name(None, "Claude", ""), "My Claude");
     }
 
     fn bot(id: i64, username: &str) -> proto::User {

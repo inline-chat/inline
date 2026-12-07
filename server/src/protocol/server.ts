@@ -15,6 +15,7 @@ import { MessageActionResponseUi } from "@inline-chat/protocol/core";
 import { MessageWidgetCall } from "@inline-chat/protocol/core";
 import { MessageFormSubmission } from "@inline-chat/protocol/core";
 import { Chat } from "@inline-chat/protocol/core";
+import { MessageServiceAutoDelete } from "@inline-chat/protocol/core";
 import { MessageServiceGridTranscript } from "@inline-chat/protocol/core";
 import { BlockContent } from "@inline-chat/protocol/core";
 import { MessageEntities } from "@inline-chat/protocol/core";
@@ -663,6 +664,12 @@ export interface ServerChatUpdateInfo {
      * @generated from protobuf field: optional AgentThreadContext agent_context = 4;
      */
     agentContext?: AgentThreadContext;
+    /**
+     * Auto-delete period in seconds when it changed; 0 when it was turned off.
+     *
+     * @generated from protobuf field: optional int32 auto_delete_period = 5;
+     */
+    autoDeletePeriod?: number;
 }
 /**
  * Update for a chat when the thread moves between home and a space.
@@ -1262,6 +1269,12 @@ export interface SystemMessage {
          * @generated from protobuf field: MessageServiceGridTranscript grid_transcript = 3;
          */
         gridTranscript: MessageServiceGridTranscript;
+    } | {
+        oneofKind: "autoDelete";
+        /**
+         * @generated from protobuf field: MessageServiceAutoDelete auto_delete = 4;
+         */
+        autoDelete: MessageServiceAutoDelete;
     } | {
         oneofKind: undefined;
     };
@@ -2799,7 +2812,8 @@ class ServerChatUpdateInfo$Type extends MessageType<ServerChatUpdateInfo> {
             { no: 1, name: "chat_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
             { no: 2, name: "title", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
             { no: 3, name: "emoji", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
-            { no: 4, name: "agent_context", kind: "message", T: () => AgentThreadContext }
+            { no: 4, name: "agent_context", kind: "message", T: () => AgentThreadContext },
+            { no: 5, name: "auto_delete_period", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ }
         ]);
     }
     create(value?: PartialMessage<ServerChatUpdateInfo>): ServerChatUpdateInfo {
@@ -2826,6 +2840,9 @@ class ServerChatUpdateInfo$Type extends MessageType<ServerChatUpdateInfo> {
                 case /* optional AgentThreadContext agent_context */ 4:
                     message.agentContext = AgentThreadContext.internalBinaryRead(reader, reader.uint32(), options, message.agentContext);
                     break;
+                case /* optional int32 auto_delete_period */ 5:
+                    message.autoDeletePeriod = reader.int32();
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -2850,6 +2867,9 @@ class ServerChatUpdateInfo$Type extends MessageType<ServerChatUpdateInfo> {
         /* optional AgentThreadContext agent_context = 4; */
         if (message.agentContext)
             AgentThreadContext.internalBinaryWrite(message.agentContext, writer.tag(4, WireType.LengthDelimited).fork(), options).join();
+        /* optional int32 auto_delete_period = 5; */
+        if (message.autoDeletePeriod !== undefined)
+            writer.tag(5, WireType.Varint).int32(message.autoDeletePeriod);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -4698,7 +4718,8 @@ class SystemMessage$Type extends MessageType<SystemMessage> {
         super("server.SystemMessage", [
             { no: 1, name: "thread_backlink", kind: "message", oneof: "event", T: () => ThreadBacklinkSystemMessage },
             { no: 2, name: "pinned_message", kind: "message", oneof: "event", T: () => PinnedMessageSystemMessage },
-            { no: 3, name: "grid_transcript", kind: "message", oneof: "event", T: () => MessageServiceGridTranscript }
+            { no: 3, name: "grid_transcript", kind: "message", oneof: "event", T: () => MessageServiceGridTranscript },
+            { no: 4, name: "auto_delete", kind: "message", oneof: "event", T: () => MessageServiceAutoDelete }
         ]);
     }
     create(value?: PartialMessage<SystemMessage>): SystemMessage {
@@ -4731,6 +4752,12 @@ class SystemMessage$Type extends MessageType<SystemMessage> {
                         gridTranscript: MessageServiceGridTranscript.internalBinaryRead(reader, reader.uint32(), options, (message.event as any).gridTranscript)
                     };
                     break;
+                case /* MessageServiceAutoDelete auto_delete */ 4:
+                    message.event = {
+                        oneofKind: "autoDelete",
+                        autoDelete: MessageServiceAutoDelete.internalBinaryRead(reader, reader.uint32(), options, (message.event as any).autoDelete)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -4752,6 +4779,9 @@ class SystemMessage$Type extends MessageType<SystemMessage> {
         /* MessageServiceGridTranscript grid_transcript = 3; */
         if (message.event.oneofKind === "gridTranscript")
             MessageServiceGridTranscript.internalBinaryWrite(message.event.gridTranscript, writer.tag(3, WireType.LengthDelimited).fork(), options).join();
+        /* MessageServiceAutoDelete auto_delete = 4; */
+        if (message.event.oneofKind === "autoDelete")
+            MessageServiceAutoDelete.internalBinaryWrite(message.event.autoDelete, writer.tag(4, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);

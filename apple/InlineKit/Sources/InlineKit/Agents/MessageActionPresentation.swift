@@ -13,6 +13,22 @@ public enum MessageActionIntent: Equatable, Sendable {
   case unavailable
 }
 
+public extension InlineProtocol.MessageAction {
+  /// The secondary line under the label, or nil when blank.
+  var displaySubtitle: String? {
+    guard hasSubtitle else { return nil }
+    let subtitle = subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+    return subtitle.isEmpty ? nil : subtitle
+  }
+}
+
+public extension InlineProtocol.MessageActionRow {
+  /// A row with any subtitle is drawn one line taller, for every button in it.
+  var hasSubtitle: Bool {
+    actions.contains { $0.displaySubtitle != nil }
+  }
+}
+
 public struct MessageActionConfirmation: Equatable, Sendable {
   public let title: String
   public let text: String?

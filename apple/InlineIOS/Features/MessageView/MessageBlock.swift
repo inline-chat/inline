@@ -193,7 +193,7 @@ extension MessageBlock {
         id: "actions",
         position: .belowBubble,
         width: .flexible(preferred: 0, minimum: 0),
-        height: MessageActionsView.height(rowCount: actionRows.count, traits: traits)
+        height: MessageActionsView.height(rows: actionRows, traits: traits)
       )))
     }
     return blocks
@@ -213,7 +213,7 @@ extension MessageBlock {
       let rows = MessageActionsView.rows(for: message, excluding: ids)
       guard !rows.isEmpty else { return nil }
       var updated = block
-      updated.input.height = MessageActionsView.height(rowCount: rows.count, traits: traits)
+      updated.input.height = MessageActionsView.height(rows: rows, traits: traits)
       updated.hiddenActionIDs = ids
       return updated
     }

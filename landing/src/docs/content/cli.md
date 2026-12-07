@@ -14,7 +14,16 @@ curl -fsSL https://inline.chat/cli/install.sh | sh
 Linux targets: x86_64 and ARM64, with glibc or musl. The installer selects a
 matching published binary. On Umbrel, run it inside the existing Hermes
 container and choose a persistent installation directory; see [Hermes setup](/docs/hermes).
-Run `inline update` before setup to obtain the current stable release.
+
+In a terminal, the installer then offers to set up the computer: it signs you
+in and connects every coding agent that is installed and signed in here. Pass
+`--setup` or `--no-setup` to decide without the question:
+
+```bash
+curl -fsSL https://inline.chat/cli/install.sh | sh -s -- --setup
+```
+
+Run it later at any time with `inline setup`.
 
 #### Homebrew
 
@@ -42,6 +51,10 @@ inline me
 ```
 
 CLI uses your account, not a bot or bot token. It's extremely useful for pairing with your Codex/Claude/etc for chatting, searching, creating threads, summarizing, etc.
+
+On a Mac with Inline for Mac installed, `inline login` asks the app to approve
+the sign-in. Otherwise it offers the browser or email and phone in the
+terminal. Over SSH it doesn't try to open a browser on the server.
 
 For a remote server without a browser:
 

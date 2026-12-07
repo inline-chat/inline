@@ -1151,7 +1151,7 @@ pub(crate) async fn handle_bot_management(
         }
         BotsCommand::SetPhoto(args) => {
             let bot_user_id = validate_positive_id_arg("--bot-user-id", args.bot_user_id)?;
-            let upload_input = prepare_photo_upload(&args.file)?;
+            let photo = prepare_photo_upload(&args.file)?;
             let mut realtime = connect_authenticated_realtime(config, auth_store).await?;
             if !json {
                 println!(
@@ -1159,7 +1159,7 @@ pub(crate) async fn handle_bot_management(
                     terminal_text(&args.file.display().to_string())
                 );
             }
-            let upload = realtime.upload(upload_input).await?;
+            let upload = realtime.upload(photo.to_native_upload_input()).await?;
             let payload = realtime
                 .call(proto::UpdateBotProfileInput {
                     bot_user_id,

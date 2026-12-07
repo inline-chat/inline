@@ -3,7 +3,7 @@ import type { ServerUpdate } from "@in/server/protocol/server"
 import { db } from "@in/server/db"
 import { ChatModel } from "@in/server/db/models/chats"
 import { UpdatesModel, type UpdateSeqAndDate } from "@in/server/db/models/updates"
-import { chats, members, spaces, users, type DbChat } from "@in/server/db/schema"
+import { chats, members, messages, spaces, users, type DbChat } from "@in/server/db/schema"
 import { UpdateBucket } from "@in/server/db/schema/updates"
 import type { Transaction } from "@in/server/db/types"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
@@ -27,7 +27,7 @@ import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { Log } from "@in/server/utils/log"
-import { and, eq, inArray } from "drizzle-orm"
+import { and, asc, eq, inArray, lt } from "drizzle-orm"
 import {
   clearChatHistoryData,
   clearSpaceHistoryData,
@@ -91,6 +91,12 @@ type RemovedChatAccessUpdate = {
 const MAX_KEEP_LAST_DAYS = 36_500
 const DAY_SECONDS = 24 * 60 * 60
 const MAX_CLEAR_HISTORY_PLAN_ATTEMPTS = 3
+/**
+ * Most messages one auto-delete pass removes. Turning it on for a long chat leaves a backlog
+ * that one transaction would hold the chat row (and block sends) for too long; passes take it
+ * oldest first instead.
+ */
+export const AUTO_DELETE_MESSAGES_PER_PASS = 1_000
 
 const log = new Log("modules.historyClear")
 
@@ -121,7 +127,111 @@ export const clearChatHistory = async (
     cutoff,
     deleteReplyThreads,
     context,
+    mode: { kind: "caller" },
   })
+}
+
+/**
+ * Auto-delete: one pass over a chat's messages older than `cutoffDate`, for everyone, with no
+ * caller permission check (whoever set the period was checked then). A pass takes about
+ * `maxMessages` of the oldest (whole seconds, so a few more on a tie); `more` says it stopped
+ * short of the cutoff.
+ *
+ * Under the chat row lock it re-reads the period and does nothing when the period changed, or
+ * when no message is older than `dueBefore` (the sweeper's slack, so a second server that picked
+ * the same chat does not clear it again). Busy rows are retried like a user's clear, then left
+ * for the next sweep. Reply threads anchored to deleted messages are deleted with them, so
+ * nothing older than the period stays reachable.
+ *
+ * `caller` addresses the RPC caller's own updates when the set RPC clears right away; the sweeper
+ * leaves it out and every recipient gets the update by push.
+ */
+export async function clearExpiredChatHistory(input: {
+  chat: DbChat
+  period: number
+  cutoffDate: Date
+  dueBefore?: Date
+  caller?: { userId: number; peer: InputPeer }
+  maxMessages?: number
+}): Promise<ClearHistoryOutput & { cleared: boolean; more: boolean }> {
+  const periodSeconds = Math.floor(input.cutoffDate.getTime() / 1000)
+  const passEnd = await autoDeletePassEndSeconds(
+    input.chat.id,
+    new Date(periodSeconds * 1000),
+    input.maxMessages ?? AUTO_DELETE_MESSAGES_PER_PASS,
+  )
+  const seconds = passEnd != null && passEnd < periodSeconds ? passEnd : periodSeconds
+  const address = input.caller
+    ? { peer: input.caller.peer, userId: input.caller.userId }
+    : autoDeleteAddress(input.chat)
+  if (!address) return { updates: [], cleared: false, more: false }
+
+  const cutoffDate = new Date(seconds * 1000)
+  const dueBefore = input.dueBefore ?? cutoffDate
+  try {
+    const output = await clearPeerHistory({
+      peer: address.peer,
+      cutoff: { date: cutoffDate, seconds: BigInt(seconds) },
+      deleteReplyThreads: true,
+      context: { currentUserId: address.userId },
+      mode: {
+        kind: "autoDelete",
+        chatId: input.chat.id,
+        period: input.period,
+        mustHaveBefore: dueBefore < cutoffDate ? dueBefore : cutoffDate,
+      },
+    })
+    return { ...output, cleared: true, more: seconds < periodSeconds }
+  } catch (error) {
+    if (error instanceof AutoDeleteSkipped) return { updates: [], cleared: false, more: false }
+    throw error
+  }
+}
+
+/**
+ * The end of this pass in whole seconds (the update's unit): just past the date of the Nth
+ * oldest expired message, so a pass always deletes at least N and never splits a second. Null
+ * when fewer than N messages are past the cutoff.
+ */
+async function autoDeletePassEndSeconds(chatId: number, cutoffDate: Date, maxMessages: number): Promise<number | null> {
+  const [row] = await db
+    .select({ date: messages.date })
+    .from(messages)
+    .where(and(eq(messages.chatId, chatId), lt(messages.date, cutoffDate)))
+    .orderBy(asc(messages.date))
+    .offset(Math.max(1, maxMessages) - 1)
+    .limit(1)
+  if (!row?.date) return null
+  return Math.floor(row.date.getTime() / 1000) + 1
+}
+
+/**
+ * Who the sweeper's updates are addressed as. The id only picks how a DM peer is encoded for each
+ * side and which updates count as "self"; no permission is checked with it.
+ */
+function autoDeleteAddress(chat: DbChat): { peer: InputPeer; userId: number } | null {
+  if (chat.type === "private") {
+    if (chat.minUserId == null || chat.maxUserId == null) return null
+    return {
+      peer: { type: { oneofKind: "user", user: { userId: BigInt(chat.maxUserId) } } },
+      userId: chat.minUserId,
+    }
+  }
+  return {
+    peer: { type: { oneofKind: "chat", chat: { chatId: BigInt(chat.id) } } },
+    userId: chat.createdBy ?? 0,
+  }
+}
+
+type PeerClearMode =
+  | { kind: "caller" }
+  | { kind: "autoDelete"; chatId: number; period: number; mustHaveBefore: Date }
+
+/** The chat's period changed, nothing is old enough, or its rows stay busy: leave it for the next sweep. */
+class AutoDeleteSkipped extends Error {
+  constructor(reason: string) {
+    super(`Auto-delete skipped: ${reason}`)
+  }
 }
 
 async function clearPeerHistory(input: {
@@ -129,10 +239,17 @@ async function clearPeerHistory(input: {
   cutoff: Cutoff | undefined
   deleteReplyThreads: boolean
   context: ClearHistoryContext
+  mode: PeerClearMode
 }): Promise<ClearHistoryOutput> {
+  const autoDelete = input.mode.kind === "autoDelete" ? input.mode : undefined
   const chat = await ChatModel.getChatFromInputPeerUnchecked(input.peer, input.context)
+  if (autoDelete && chat.id !== autoDelete.chatId) {
+    throw new AutoDeleteSkipped("peer resolved to another chat")
+  }
 
-  await ensureCanClearHistory(chat, input.context.currentUserId)
+  if (!autoDelete) {
+    await ensureCanClearHistory(chat, input.context.currentUserId)
+  }
   const backlinkMessages = await getBacklinkMessagesForClearedChatMessages({
     chatId: chat.id,
     beforeDate: input.cutoff?.date,
@@ -159,7 +276,7 @@ async function clearPeerHistory(input: {
           .orderBy(users.id)
           .for("update", { noWait: true })
         const actor = lockedUsers.find((user) => user.id === input.context.currentUserId)
-        if (!actor || actor.deleted === true) {
+        if (!autoDelete && (!actor || actor.deleted === true)) {
           throw RealtimeRpcError.Unauthenticated()
         }
 
@@ -171,10 +288,20 @@ async function clearPeerHistory(input: {
           .for("update", { noWait: true })
         const lockedChat = lockedChats.find((item) => item.id === chat.id)
         if (!lockedChat) {
+          if (autoDelete) throw new AutoDeleteSkipped("chat deleted")
           throw RealtimeRpcError.ChatIdInvalid()
         }
 
-        await ensureCanClearHistory(lockedChat, input.context.currentUserId, tx)
+        if (autoDelete) {
+          if (lockedChat.autoDeletePeriod !== autoDelete.period) {
+            throw new AutoDeleteSkipped("period changed")
+          }
+          if (!(await hasMessagesBefore(tx, lockedChat.id, autoDelete.mustHaveBefore))) {
+            throw new AutoDeleteSkipped("nothing to delete")
+          }
+        } else {
+          await ensureCanClearHistory(lockedChat, input.context.currentUserId, tx)
+        }
         const lockedPlan = await planClearChatHistoryData(tx, planInput)
         if (!sameClearHistoryPlan(expectedPlan, lockedPlan)) {
           throw new ClearHistoryPlanChanged()
@@ -186,6 +313,7 @@ async function clearPeerHistory(input: {
           cutoff: input.cutoff,
           deleteReplyThreads: input.deleteReplyThreads,
           lockedUserIds: new Set(lockedUserIds),
+          transcriptionScope: autoDelete ? "deletedLinks" : "chat",
         })
       })
       break
@@ -193,6 +321,7 @@ async function clearPeerHistory(input: {
       const resourceBusy = isResourceLockUnavailable(error)
       if (!(error instanceof ClearHistoryPlanChanged) && !resourceBusy) throw error
       if (attempt + 1 === MAX_CLEAR_HISTORY_PLAN_ATTEMPTS) {
+        if (autoDelete) throw new AutoDeleteSkipped(resourceBusy ? "rows busy" : "plan kept changing")
         throw RealtimeRpcError.InternalError()
       }
       if (resourceBusy) {
@@ -433,6 +562,7 @@ async function clearLockedChatHistory(input: {
   cutoff: Cutoff | undefined
   deleteReplyThreads: boolean
   lockedUserIds: ReadonlySet<number>
+  transcriptionScope: "chat" | "deletedLinks"
 }): Promise<{
   clearUpdate: UpdateSeqAndDate
   sideEffects: ClearHistorySideEffects
@@ -448,6 +578,7 @@ async function clearLockedChatHistory(input: {
       chatId: input.chat.id,
       beforeDate: input.cutoff?.date,
       deleteReplyThreads: input.deleteReplyThreads,
+      transcriptionScope: input.transcriptionScope,
     },
     {
       beforeDeleteChats: async (deletedChats) => {
@@ -648,7 +779,17 @@ async function persistRemovedChatAccessUpdates(
   }))
 }
 
-async function ensureCanClearHistory(
+async function hasMessagesBefore(tx: Transaction, chatId: number, before: Date): Promise<boolean> {
+  const [row] = await tx
+    .select({ messageId: messages.messageId })
+    .from(messages)
+    .where(and(eq(messages.chatId, chatId), lt(messages.date, before)))
+    .limit(1)
+  return row != null
+}
+
+/** Who may clear a chat's history for everyone; also who may set its auto-delete period. */
+export async function ensureCanClearHistory(
   chat: DbChat,
   currentUserId: number,
   query: Pick<Transaction, "select"> | typeof db = db,

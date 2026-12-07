@@ -15,6 +15,7 @@ public enum TransactionTypeRegistry {
       case is DeleteMessageTransaction: "delete_message"
       case is DeleteMessageAttachmentTransaction: "delete_message_attachment"
       case is ClearChatHistoryTransaction: "clear_chat_history"
+      case is SetChatAutoDeleteTransaction: "set_chat_auto_delete"
       case is CreateChatTransaction: "create_chat"
       case is CreateSubthreadTransaction: "create_subthread"
       case is ReserveChatIdsTransaction: "reserve_chat_ids"
@@ -95,6 +96,7 @@ public enum TransactionTypeRegistry {
       case "delete_message": return try decoder.decode(DeleteMessageTransaction.self, from: data)
       case "delete_message_attachment": return try decoder.decode(DeleteMessageAttachmentTransaction.self, from: data)
       case "clear_chat_history": return try decoder.decode(ClearChatHistoryTransaction.self, from: data)
+      case "set_chat_auto_delete": return try decoder.decode(SetChatAutoDeleteTransaction.self, from: data)
       case "create_chat": return try decoder.decode(CreateChatTransaction.self, from: data)
       case "create_subthread": return try decoder.decode(CreateSubthreadTransaction.self, from: data)
       case "reserve_chat_ids": return try decoder.decode(ReserveChatIdsTransaction.self, from: data)
