@@ -44,6 +44,8 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
   var prevTextHeight: CGFloat = 0.0
   var overlayView: UIView?
   var isOverlayVisible = false
+  /// The send's own selection moves, which the selection delegate skips.
+  var isCommittingKeyboardInput = false
   weak var sendAnimationCoordinator: SendMessageAnimationCoordinator?
   var phaseObserver: AnyCancellable?
   private var voicePhaseObserver: AnyCancellable?
@@ -1607,12 +1609,15 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
 
   /// Commits what the keyboard still holds before the text is read: marked text (Chinese or Japanese being
   /// composed) and a pending autocorrection, which a tap on send otherwise left out. Moving the selection away and
-  /// back makes the keyboard accept its suggestion, as Telegram does before a send.
+  /// back makes the keyboard accept its suggestion, as Telegram does before a send. The moves are ours, so the
+  /// selection delegate's typing-attribute reset and autocomplete scan skip them; the composer is cleared right after.
   private func commitKeyboardInput() {
     guard textView.isFirstResponder else { return }
     let range = textView.selectedRange
     var nudged = range
     if nudged.location > 0 { nudged.location -= 1 }
+    isCommittingKeyboardInput = true
+    defer { isCommittingKeyboardInput = false }
     textView.unmarkText()
     textView.selectedRange = nudged
     textView.selectedRange = range
