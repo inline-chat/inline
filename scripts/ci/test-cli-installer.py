@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class InstallerTest(unittest.TestCase):
-    def install(self, shell, architecture, libc, *, bad_checksum=False, jq=False, signed=False, bad_signature=False, wrong_channel=False, unsafe_archive=False, preserve_existing=False, preserve_symlink=False, options=(), setup_env=None):
+    def install(self, shell, architecture, libc, *, bad_checksum=False, jq=False, signed=False, bad_signature=False, wrong_channel=False, unsafe_archive=False, preserve_existing=False, preserve_symlink=False, options=(), setup_env=None, hermes=False):
         with tempfile.TemporaryDirectory(prefix="inline-installer-") as directory:
             root = Path(directory)
             tools = root / "tools"
@@ -94,6 +94,8 @@ class InstallerTest(unittest.TestCase):
                 environment.pop("INLINE_RELEASE_MANIFEST_URL")
             if setup_env is not None:
                 environment["INLINE_SETUP"] = setup_env
+            if hermes:
+                environment["HERMES_HOME"] = str(root / "hermes")
             if preserve_existing:
                 existing = tools / "inline"
                 existing.write_text("foreign installation must survive")
@@ -153,6 +155,8 @@ class InstallerTest(unittest.TestCase):
         result, calls = self.install(sh, "x86_64", "gnu", setup_env="1")
         self.assertEqual(calls[-1], "setup")
         result, calls = self.install(sh, "x86_64", "gnu", options=["--no-setup"], setup_env="1")
+        self.assertNotIn("setup", calls)
+        result, calls = self.install(sh, "x86_64", "gnu", hermes=True)
         self.assertNotIn("setup", calls)
 
     def test_unknown_installer_option_installs_nothing(self):

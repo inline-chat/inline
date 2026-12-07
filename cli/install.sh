@@ -3,6 +3,7 @@
 # Options (curl -fsSL https://inline.chat/cli/install.sh | sh -s -- --setup):
 #   --setup      continue into `inline setup` after installing
 #   --no-setup   only install; without either, ask when a terminal is attached
+#                (never under Hermes, whose own wizard runs this installer)
 set -eu
 umask 077
 case "${INLINE_SETUP:-ask}" in
@@ -197,7 +198,8 @@ terminal=no
 if (exec </dev/tty >/dev/tty) 2>/dev/null; then terminal=yes; fi
 if [ "$setup" = ask ]; then
   setup=no
-  if [ "$terminal" = yes ]; then
+  # Hermes adapters before 1.2.9 run this installer without --no-setup.
+  if [ "$terminal" = yes ] && [ -z "${HERMES_HOME:-}" ]; then
     printf '%s' 'Set up this computer now? This signs in and connects your coding agents. [Y/n] ' >/dev/tty
     answer=''
     read -r answer </dev/tty || answer=n
