@@ -349,7 +349,7 @@
     },
     "web": {
       "name": "@inline/web",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@inline/auth": "workspace:*",
         "@inline/chat-ui": "workspace:*",
