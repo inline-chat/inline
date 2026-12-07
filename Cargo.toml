@@ -11,6 +11,7 @@ members = [
   "crates/computer-use",
   "crates/core",
   "crates/dots",
+  "crates/grok-bot",
   "crates/ffi",
   "crates/muse",
   "crates/protocol",
