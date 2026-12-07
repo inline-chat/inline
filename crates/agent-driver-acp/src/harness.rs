@@ -1138,6 +1138,11 @@ fn map_event(inner: &AcpSessionInner, event: AgentEvent, native: Value) -> Vec<E
                     network_host: None,
                     permissions: None,
                 },
+                None if !approval.paths.is_empty() => ApprovalSubject::FileChange {
+                    paths: approval.paths.clone(),
+                    reason: Some(approval.summary.clone()),
+                    grant_root: None,
+                },
                 None => ApprovalSubject::Other {
                     title: approval.summary.clone(),
                     detail: None,

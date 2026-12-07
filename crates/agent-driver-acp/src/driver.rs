@@ -27,8 +27,8 @@ use crate::elicitation::{ElicitationField, answer_response, normalize_form};
 use crate::host_tools::AcpHostToolProxy;
 use crate::mapping::{
     ToolCallSnapshots, available_commands, permission_command, permission_options,
-    permission_summary, select_config_id, session_modes, session_update_events, settings_catalog,
-    turn_outcome,
+    permission_paths, permission_summary, select_config_id, session_modes, session_update_events,
+    settings_catalog, turn_outcome,
 };
 
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -1899,6 +1899,7 @@ fn handle_permission_request(
     drop(active);
     let summary = permission_summary(&request);
     let command = permission_command(&request);
+    let paths = permission_paths(&request);
     let options = bounded_permission_options(request.options);
     let approval_id = format!(
         "acp-approval-{epoch}-{}",
@@ -1913,6 +1914,7 @@ fn handle_permission_request(
         summary,
         command,
         cwd: None,
+        paths,
         options: permission_options(&options),
     });
     let mut pending_approvals = approvals.lock().expect("ACP approvals poisoned");

@@ -2,7 +2,7 @@
 //! through the v2 harness, rendered as Inline would post it (opt-in; it
 //! spends model usage).
 //!
-//! `INLINE_LIVE_RENDER=codex|claude INLINE_LIVE_OUT=<dir> cargo test -p
+//! `INLINE_LIVE_RENDER=codex|claude|antigravity INLINE_LIVE_OUT=<dir> cargo test -p
 //! inline-cli --bin inline live_render -- --ignored --nocapture`
 //!
 //! The agent works in a scratch git repository under the out folder on a
@@ -262,8 +262,22 @@ fn which(name: &str) -> PathBuf {
     PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
 }
 
-fn harness(provider: &str, out: &Path) -> (Arc<dyn HarnessDriver>, Vocabulary, &'static str) {
+async fn harness(provider: &str, out: &Path) -> (Arc<dyn HarnessDriver>, Vocabulary, &'static str) {
     match provider {
+        // The bridge's own route: `agy acp`, one private process per session.
+        "antigravity" => {
+            let descriptor = inline_agent_driver_acp::provider_support("antigravity")
+                .unwrap()
+                .launch_descriptor(Some(which("agy")));
+            let harness = inline_agent_driver_acp::IsolatedAcpHarness::connect(
+                descriptor,
+                env!("CARGO_PKG_VERSION"),
+                None,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("agy acp failed to start: {error:?}"));
+            (Arc::new(harness), Vocabulary::Antigravity, "Antigravity")
+        }
         "codex" => (
             Arc::new(inline_agent_driver_codex::harness::CodexHarness::new(
                 inline_agent_driver_codex::harness::CodexHarnessConfig {
@@ -295,7 +309,7 @@ fn harness(provider: &str, out: &Path) -> (Arc<dyn HarnessDriver>, Vocabulary, &
                 "Claude",
             )
         }
-        other => panic!("INLINE_LIVE_RENDER must be codex or claude, not {other}"),
+        other => panic!("INLINE_LIVE_RENDER must be codex, claude or antigravity, not {other}"),
     }
 }
 
@@ -700,6 +714,7 @@ async fn live_render() {
                 .collect();
             let (vocabulary, agent) = match provider.as_str() {
                 "codex" => (Vocabulary::Codex, "Codex"),
+                "antigravity" => (Vocabulary::Antigravity, "Antigravity"),
                 _ => (Vocabulary::Claude, "Claude"),
             };
             // The folder the run worked in, as its settings reported it.
@@ -835,7 +850,7 @@ async fn record(
     &'static str,
 ) {
     let folder = scratch_repo(out);
-    let (driver, vocabulary, agent) = harness(provider, out);
+    let (driver, vocabulary, agent) = harness(provider, out).await;
     let opening = Instant::now();
     let session = driver
         .open(OpenSpec {
