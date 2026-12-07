@@ -137,7 +137,7 @@ public extension PendingMediaSends {
     expiredSendsToDelete(
       current: current, taskSendIDs: taskSendIDs, fractions: fractions, lastMoved: lastMoved,
       now: now, movingWindow: movingWindow,
-      isHeldForAlbum: { AlbumSendBarrier.shared.isRegistered(transactionId: $0) }
+      isHeldForAlbum: { AlbumSendCoordinator.shared.isRegistered(transactionId: $0) }
     )
   }
 
