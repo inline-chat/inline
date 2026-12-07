@@ -98,6 +98,7 @@ import { startAgentRuntimeSweeper, stopAgentRuntimeSweeper } from "@in/server/mo
 import { startBotOnlineSweeper, stopBotOnlineSweeper } from "@in/server/modules/bots/online"
 import { startBillingSweeper, stopBillingSweeper } from "@in/server/modules/billing/sweeper"
 import { startDataTaskWorker, stopDataTaskWorker } from "@in/server/modules/dataTasks/worker"
+import { startScheduleWorker, stopScheduleWorker } from "@in/server/modules/schedules/worker"
 import { SessionsModel } from "@in/server/db/models/sessions"
 import { Log } from "@in/server/utils/log"
 export type { CoreWebSocketData } from "./combinedWebsocket"
@@ -452,7 +453,7 @@ export const startCoreProductionServer = async <
   const producerStopFailures: unknown[] = []
   const stopBackgroundProducers = (): Promise<void> => producerStopPromise ??= (async () => {
     if (!startBackgroundProcesses) return
-    await Promise.all([stopAgentRuntimeSweeper(), stopBotOnlineSweeper(), stopBillingSweeper(), stopDataTaskWorker()])
+    await Promise.all([stopAgentRuntimeSweeper(), stopBotOnlineSweeper(), stopBillingSweeper(), stopDataTaskWorker(), stopScheduleWorker()])
     // Stop all producers before any application/hint drain. Disposing the
     // runtime first would also close the database those drains still require.
     const result = await bridge.runPromiseExit(Effect.all([
@@ -685,6 +686,8 @@ export const startCoreProductionServer = async <
       startBillingSweeper()
       // Pending data tasks (server/docs/data-tasks.md) apply on their own, like migrations.
       startDataTaskWorker()
+      // Scheduled messages and reminders post as their owners when due.
+      startScheduleWorker()
       // Push tokens registered before fingerprints existed get one live owner each. Idempotent.
       applicationBackgroundWork.track(
         SessionsModel.backfillPushTokenFingerprints().catch((error: unknown) => {

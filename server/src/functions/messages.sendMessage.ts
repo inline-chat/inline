@@ -171,7 +171,17 @@ type Input = {
   via?: InputMessageVia
   /** Album: consecutive photos/videos from one sender sharing this id. Zero means none. */
   groupedId?: bigint
+
+  /** Set by the schedule runner only; see modules/schedules. */
+  scheduled?: ScheduledSend
 }
+
+/**
+ * A send the schedule runner makes for a schedule's owner. `scheduleId` is stored on the message
+ * for repeating schedules (apps show a chip that opens it). `reminder` notifies the owner when the
+ * message lands in their own chat, which ordinary sends never do.
+ */
+export type ScheduledSend = { scheduleId?: number; reminder?: boolean }
 
 type Output = {
   updates: Update[]
@@ -570,6 +580,7 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
           viaApp: via.viaApp,
           viaBotUserId: via.viaBotUserId,
           viaName: via.viaName,
+          scheduleId: input.scheduled?.scheduleId ?? null,
         },
         preparedBlockContent,
         tx,
@@ -803,6 +814,7 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
     unencryptedText: text,
     inputPeer,
     sendMode: input.sendMode,
+    reminder: input.scheduled?.reminder === true && isOwnChat(chat, currentUserId),
   }).catch((error) => {
     log.error("Failed to send message notifications", {
       error,
@@ -1427,7 +1439,13 @@ type SendPushForMsgInput = {
   mentionedUserIds: ReadonlySet<number>
   inputPeer: InputPeer
   sendMode?: MessageSendMode
+  /** A scheduled reminder in the sender's own chat: notify the sender, titled "Reminder". */
+  reminder?: boolean
 }
+
+/** The sender's own chat (Saved Messages): a DM whose two sides are the sender. */
+const isOwnChat = (chat: DbChat, userId: number): boolean =>
+  chat.type === "private" && chat.minUserId === userId && chat.maxUserId === userId
 
 /** Send push notifications for this message */
 async function sendNotifications(input: SendPushForMsgInput) {
@@ -1481,7 +1499,10 @@ async function sendNotifications(input: SendPushForMsgInput) {
     getCachedUserProfilePhoto(messageInfo.message.fromId),
   ])
 
-  const recipientUserIds = updateGroup.userIds.filter((userId) => userId !== currentUserId)
+  // A sender is never notified of their own message, except for a reminder they scheduled.
+  const recipientUserIds = input.reminder
+    ? [currentUserId]
+    : updateGroup.userIds.filter((userId) => userId !== currentUserId)
   const dialogNotificationSettingsByUserId = await getInheritedDialogNotificationSettings(chat.id, recipientUserIds)
   // One query for every recipient's devices instead of one per recipient.
   const pushSessionsByUserId = await SessionsModel.getValidPushSessionsByUserIds(recipientUserIds).catch((error) => {
@@ -1512,6 +1533,7 @@ async function sendNotifications(input: SendPushForMsgInput) {
           senderHasProfilePhoto: senderPhoto?.hasPhoto,
           dialogNotificationSettings: dialogNotificationSettingsByUserId.get(userId),
           pushSessions: pushSessionsByUserId ? (pushSessionsByUserId.get(userId) ?? []) : undefined,
+          reminder: input.reminder === true,
         })
         return send ? { userId, send } : undefined
       } catch (error) {
@@ -1585,6 +1607,7 @@ async function prepareNotificationForUser({
   senderHasProfilePhoto,
   dialogNotificationSettings,
   pushSessions,
+  reminder,
 }: {
   userId: number
   messageInfo: MessageInfo
@@ -1605,6 +1628,8 @@ async function prepareNotificationForUser({
   dialogNotificationSettings?: ReturnType<typeof decodeDialogNotificationSettings>
   /** Preloaded push sessions; undefined loads them for this user. */
   pushSessions?: PushSession[]
+  /** A scheduled reminder in the user's own chat. */
+  reminder?: boolean
 }) {
   // FIRST, check if we should notify this user or not ---------------------------------
   const userSettings = await getCachedUserSettings(userId)
@@ -1661,7 +1686,9 @@ async function prepareNotificationForUser({
   // Only provide chat title for threads not DMs
   const chatTitle = chat?.type === "thread" ? chat.title ?? undefined : undefined
 
-  if (chatTitle) {
+  if (reminder) {
+    title = "Reminder"
+  } else if (chatTitle) {
     // If thread
     title = chatTitle
     if (senderName) {

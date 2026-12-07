@@ -1275,6 +1275,16 @@ message Message {
   // The agent that sent this message for its sender. Absent when the sender
   // sent it themselves. Older clients ignore it and show a plain message.
   optional MessageVia via = 30;
+
+  // Set when the server posted this message for its sender from a schedule.
+  optional MessageScheduleInfo schedule = 31;
+}
+
+// A message posted from a schedule. Apps show a "Scheduled" chip that opens
+// the schedule only when schedule_id is set (repeating schedules); a one-off
+// send leaves it unset and looks like any other message.
+message MessageScheduleInfo {
+  optional int64 schedule_id = 1;
 }
 
 // Who sent a message for its sender, shown as "Sent via <name>". Set by the
@@ -2745,6 +2755,12 @@ enum Method {
   GET_BILLING = 174;
   CREATE_BILLING_CHECKOUT = 175;
   CREATE_BILLING_PORTAL = 176;
+  CREATE_SCHEDULE = 181;
+  UPDATE_SCHEDULE = 182;
+  DELETE_SCHEDULE = 183;
+  GET_SCHEDULES = 184;
+  RUN_SCHEDULE_NOW = 185;
+  GET_SCHEDULE_RUNS = 186;
 }
 
 message RpcCall {
@@ -2926,6 +2942,12 @@ message RpcCall {
     GetBillingInput getBilling = 175;
     CreateBillingCheckoutInput createBillingCheckout = 176;
     CreateBillingPortalInput createBillingPortal = 177;
+    CreateScheduleInput createSchedule = 182;
+    UpdateScheduleInput updateSchedule = 183;
+    DeleteScheduleInput deleteSchedule = 184;
+    GetSchedulesInput getSchedules = 185;
+    RunScheduleNowInput runScheduleNow = 186;
+    GetScheduleRunsInput getScheduleRuns = 187;
   }
 }
 
@@ -3109,6 +3131,12 @@ message RpcResult {
     GetBillingResult getBilling = 175;
     CreateBillingCheckoutResult createBillingCheckout = 176;
     CreateBillingPortalResult createBillingPortal = 177;
+    CreateScheduleResult createSchedule = 182;
+    UpdateScheduleResult updateSchedule = 183;
+    DeleteScheduleResult deleteSchedule = 184;
+    GetSchedulesResult getSchedules = 185;
+    RunScheduleNowResult runScheduleNow = 186;
+    GetScheduleRunsResult getScheduleRuns = 187;
   }
 }
 
@@ -4624,6 +4652,294 @@ message CreateBillingPortalResult {
   string url = 1;
 }
 
+// --- Scheduled messages ---------------------------------------------------
+
+// A message the server posts as its owner at a set time, once or on a repeat.
+// Each run goes through the normal send path, so mentions, bot wake-ups,
+// notifications and access checks behave as if the owner sent it then.
+// A reminder is a schedule whose peer is the owner's own chat.
+message Schedule {
+  int64 id = 1;
+
+  // Chat each run posts into, or the parent of each run's new thread.
+  Peer peer_id = 2;
+
+  // Who each run posts as. Only the owner can change the schedule.
+  int64 owner_user_id = 3;
+
+  ScheduleScope scope = 4;
+  ScheduleTiming timing = 5;
+  ScheduleDelivery delivery = 6;
+
+  // What each run posts: text, or a forward of one message (reminders about
+  // a message). Exactly one is set.
+  optional string text = 7;
+  optional MessageEntities entities = 8;
+  optional ScheduleForward forward = 9;
+
+  // Reply target in peer_id, for "in this chat" runs.
+  optional int64 reply_to_msg_id = 10;
+
+  // Runs post without notifying other people.
+  bool silent = 11;
+
+  // Optional name, used for new-thread titles and in lists.
+  optional string title = 12;
+
+  ScheduleState state = 13;
+
+  // Why the server paused the schedule. Unset when the owner paused it.
+  optional SchedulePauseReason pause_reason = 14;
+
+  // Unix seconds of the next run. Unset when paused or done.
+  optional int64 next_run_date = 15;
+
+  // Runs posted so far.
+  int32 run_count = 16;
+
+  // Agent or owned bot that created it for the owner, as on messages.
+  optional MessageVia created_via = 17;
+
+  // Bumped on every change. Updates carry it so stale copies are ignored.
+  int32 revision = 18;
+
+  int64 date = 19;
+}
+
+enum ScheduleScope {
+  SCHEDULE_SCOPE_UNSPECIFIED = 0;
+  // The owner manages it. A repeating schedule is visible, read-only, to
+  // everyone who can see its chat.
+  SCHEDULE_SCOPE_PERSONAL = 1;
+}
+
+enum ScheduleState {
+  SCHEDULE_STATE_UNSPECIFIED = 0;
+  SCHEDULE_STATE_ACTIVE = 1;
+  SCHEDULE_STATE_PAUSED = 2;
+  // A one-off that has posted, or a repeat past its end.
+  SCHEDULE_STATE_DONE = 3;
+}
+
+enum SchedulePauseReason {
+  SCHEDULE_PAUSE_REASON_UNSPECIFIED = 0;
+  // The owner can no longer post in the chat, or it was deleted.
+  SCHEDULE_PAUSE_REASON_NO_ACCESS = 1;
+  // The owner can no longer use the bot it addresses, or the bot is gone.
+  SCHEDULE_PAUSE_REASON_BOT_UNAVAILABLE = 2;
+  // Too many runs in a row failed.
+  SCHEDULE_PAUSE_REASON_FAILURES = 3;
+  // The owner's account is no longer active.
+  SCHEDULE_PAUSE_REASON_OWNER_INACTIVE = 4;
+}
+
+message ScheduleTiming {
+  oneof kind {
+    // Unix seconds of a one-off run.
+    int64 at = 1;
+    Recurrence repeat = 2;
+  }
+}
+
+// A calendar rule in a time zone, so 9:00 stays 9:00 local time across
+// daylight-saving changes.
+message Recurrence {
+  RecurrenceFrequency frequency = 1;
+
+  // Every N hours, days, weeks or months. At least 1.
+  int32 interval = 2;
+
+  // ISO weekdays (1 = Monday ... 7 = Sunday). WEEKLY: the days it runs.
+  // DAILY: optional filter, such as Monday to Friday for weekdays.
+  repeated int32 weekdays = 3;
+
+  // MONTHLY: days of the month, 1 to 31; -1 is the last day.
+  repeated int32 month_days = 4;
+
+  // Local time of day, minutes after midnight. HOURLY uses only the minute
+  // within the hour.
+  int32 minute_of_day = 5;
+
+  // IANA name, such as "America/Toronto".
+  string time_zone = 6;
+
+  // Unix seconds. Runs start at or after it; intervals count from it.
+  optional int64 start_date = 7;
+
+  // Unix seconds. No run after it.
+  optional int64 until = 8;
+
+  // Stop after this many runs.
+  optional int32 count = 9;
+}
+
+enum RecurrenceFrequency {
+  RECURRENCE_FREQUENCY_UNSPECIFIED = 0;
+  RECURRENCE_FREQUENCY_HOURLY = 1;
+  RECURRENCE_FREQUENCY_DAILY = 2;
+  RECURRENCE_FREQUENCY_WEEKLY = 3;
+  RECURRENCE_FREQUENCY_MONTHLY = 4;
+}
+
+message ScheduleDelivery {
+  oneof mode {
+    // Every run posts in peer_id.
+    ScheduleSameChat same_chat = 1;
+    // Every run opens a new subthread of peer_id.
+    ScheduleNewThread new_thread = 2;
+  }
+
+  // Bot each run addresses. Unless peer_id is the bot's DM or a thread bound
+  // to it, the server makes each run's text start with its mention.
+  optional int64 bot_user_id = 3;
+}
+
+message ScheduleSameChat {}
+
+message ScheduleNewThread {
+  // Each run's thread is titled "<title> · <date>".
+  string title = 1;
+
+  // Binds each run's thread to an Agent, as CreateSubthreadInput does.
+  optional AgentThreadContext agent_context = 2;
+}
+
+// A message to forward at run time, for reminders about a message.
+message ScheduleForward {
+  Peer from_peer_id = 1;
+  int64 message_id = 2;
+}
+
+message ScheduleRun {
+  int64 schedule_id = 1;
+
+  // 1 for the first run.
+  int32 occurrence = 2;
+
+  // Unix seconds the run was due.
+  int64 due_date = 3;
+
+  ScheduleRunStatus status = 4;
+  optional ScheduleRunReason reason = 5;
+
+  // Unix seconds it posted.
+  optional int64 posted_date = 6;
+
+  // Where it posted: peer_id, or the run's new thread.
+  optional Peer peer_id = 7;
+  optional int64 message_id = 8;
+
+  // Due runs folded into this one after downtime.
+  int32 missed_count = 9;
+
+  // The addressed bot has posted in the run's chat since it ran.
+  optional bool bot_replied = 10;
+}
+
+enum ScheduleRunStatus {
+  SCHEDULE_RUN_STATUS_UNSPECIFIED = 0;
+  SCHEDULE_RUN_STATUS_POSTED = 1;
+  SCHEDULE_RUN_STATUS_SKIPPED = 2;
+  SCHEDULE_RUN_STATUS_FAILED = 3;
+}
+
+enum ScheduleRunReason {
+  SCHEDULE_RUN_REASON_UNSPECIFIED = 0;
+  // The bot was offline and had not answered the previous run.
+  SCHEDULE_RUN_REASON_BOT_OFFLINE = 1;
+  SCHEDULE_RUN_REASON_NO_ACCESS = 2;
+  SCHEDULE_RUN_REASON_BOT_UNAVAILABLE = 3;
+  // Posting failed for another reason; it counts toward pausing.
+  SCHEDULE_RUN_REASON_ERROR = 4;
+  // The owner skipped it.
+  SCHEDULE_RUN_REASON_SKIPPED_BY_OWNER = 5;
+}
+
+message CreateScheduleInput {
+  InputPeer peer_id = 1;
+  ScheduleTiming timing = 2;
+
+  // Defaults to same_chat.
+  optional ScheduleDelivery delivery = 3;
+
+  optional string text = 4;
+  optional MessageEntities entities = 5;
+  optional ScheduleForward forward = 6;
+  optional int64 reply_to_msg_id = 7;
+  bool silent = 8;
+  optional string title = 9;
+
+  // Retried creates with the same id return the first schedule.
+  int64 random_id = 10;
+
+  // The agent creating it for the caller, as on SendMessageInput.
+  optional InputMessageVia via = 11;
+}
+
+message CreateScheduleResult { Schedule schedule = 1; }
+
+message UpdateScheduleInput {
+  int64 schedule_id = 1;
+
+  // The revision being edited. A stale one is refused.
+  int32 revision = 2;
+
+  // Fields to change. Absent fields keep their value.
+  optional ScheduleTiming timing = 3;
+  optional ScheduleDelivery delivery = 4;
+  optional string text = 5;
+  optional MessageEntities entities = 6;
+  optional bool silent = 7;
+  optional string title = 8;
+
+  optional ScheduleAction action = 9;
+}
+
+enum ScheduleAction {
+  SCHEDULE_ACTION_UNSPECIFIED = 0;
+  SCHEDULE_ACTION_PAUSE = 1;
+  SCHEDULE_ACTION_RESUME = 2;
+  // Moves the next run of a repeating schedule to the one after it.
+  SCHEDULE_ACTION_SKIP_NEXT = 3;
+}
+
+message UpdateScheduleResult { Schedule schedule = 1; }
+
+message DeleteScheduleInput { int64 schedule_id = 1; }
+
+message DeleteScheduleResult {}
+
+message GetSchedulesInput {
+  // Unset: the caller's own schedules in every chat. Set: the caller's in
+  // that chat plus others' repeating schedules there.
+  optional InputPeer peer_id = 1;
+
+  // Include one-offs that already posted and finished repeats.
+  bool include_done = 2;
+}
+
+message GetSchedulesResult { repeated Schedule schedules = 1; }
+
+message RunScheduleNowInput { int64 schedule_id = 1; }
+
+message RunScheduleNowResult { Schedule schedule = 1; }
+
+message GetScheduleRunsInput {
+  int64 schedule_id = 1;
+
+  // Newest first. Runs older than this occurrence.
+  optional int32 before_occurrence = 2;
+
+  // Default 20, at most 100.
+  optional int32 limit = 3;
+}
+
+message GetScheduleRunsResult { repeated ScheduleRun runs = 1; }
+
+message UpdateSchedule { Schedule schedule = 1; }
+
+message UpdateScheduleDeleted { int64 schedule_id = 1; }
+
 message TranslateMessagesInput {
   // ID of the peer
   InputPeer peer_id = 1;
@@ -5475,6 +5791,8 @@ message Update {
     UpdateAgentSettings agent_settings = 58;
     UpdateUnreadActivity unread_activity = 59;
     UpdateComposeSuggestion compose_suggestion = 60;
+    UpdateSchedule schedule = 61;
+    UpdateScheduleDeleted schedule_deleted = 62;
   }
 }
 

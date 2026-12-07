@@ -5185,6 +5185,8 @@ pub(crate) fn update_kind(update: &proto::update::Update) -> &'static str {
         Update::AgentSessionControl(_) => "agent_session_control",
         Update::AgentSettings(_) => "agent_settings",
         Update::UnreadActivity(_) => "unread_activity",
+        Update::Schedule(_) => "schedule",
+        Update::ScheduleDeleted(_) => "schedule_deleted",
     }
 }
 
@@ -11144,6 +11146,7 @@ mod tests {
                         unread_mention: None,
                         unread_reactions: None,
                         via: None,
+                        schedule: None,
                     }),
                 })),
             }],

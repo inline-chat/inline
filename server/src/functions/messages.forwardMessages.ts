@@ -17,7 +17,7 @@ import type { FunctionContext } from "@in/server/functions/_types"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { Log } from "@in/server/utils/log"
-import { sendMessage } from "@in/server/functions/messages.sendMessage"
+import { sendMessage, type ScheduledSend } from "@in/server/functions/messages.sendMessage"
 import { collectReadyBlockPhotoIds, projectReadyBlockPhotos } from "@in/server/modules/message/blockContent"
 import { encodePhoto } from "@in/server/realtime/encoders/encodePhoto"
 import { and, eq, inArray, isNotNull } from "drizzle-orm"
@@ -30,6 +30,9 @@ type Input = {
   toPeerId: InputPeer
   messageIds: bigint[]
   shareForwardHeader?: boolean
+  /** Schedule runner only: one message, sent idempotently with this id. */
+  randomId?: bigint
+  scheduled?: ScheduledSend
 }
 
 type Output = {
@@ -359,6 +362,8 @@ export const forwardMessages = async (input: Input, context: FunctionContext): P
         blockContent,
         skipLinkProcessing: true,
         groupedId: forwardedGroupedIds.get(sourceMessage.messageId),
+        ...(input.randomId !== undefined && input.messageIds.length === 1 ? { randomId: input.randomId } : {}),
+        ...(input.scheduled ? { scheduled: input.scheduled } : {}),
       },
       context,
     )

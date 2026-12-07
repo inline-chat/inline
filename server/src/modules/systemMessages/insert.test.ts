@@ -74,6 +74,7 @@ const baseMessage: DbMessage = {
   viaApp: null,
   viaBotUserId: null,
   viaName: null,
+  scheduleId: null,
 }
 
 describe("system message insertion updates", () => {

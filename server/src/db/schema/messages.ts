@@ -120,6 +120,9 @@ export const messages = pgTable(
 
     /** The signing bot's name when the message was sent; agents are named from the known list. */
     viaName: varchar("via_name", { length: 64 }),
+
+    /** The repeating schedule that posted this. No foreign key: schedules are deleted and a key would scan this table. */
+    scheduleId: bigint("schedule_id", { mode: "number" }),
   },
   (table) => ({
     messageIdPerChatUnique: unique("msg_id_per_chat_unique").on(table.messageId, table.chatId),
