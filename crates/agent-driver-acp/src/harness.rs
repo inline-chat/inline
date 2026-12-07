@@ -356,6 +356,9 @@ struct AcpState {
     questions: HashMap<String, QuestionRequest>,
     answered: HashSet<String>,
     activities: HashSet<String>,
+    /// Paths this turn's edit items showed: the turn's files-changed summary
+    /// leaves them out rather than listing each edit twice.
+    edited: HashSet<std::path::PathBuf>,
     first_turn_sent: bool,
     released: bool,
 }
@@ -1040,10 +1043,15 @@ fn map_event(inner: &AcpSessionInner, event: AgentEvent, native: Value) -> Vec<E
                     error: None,
                 },
             };
-            let first = inner
-                .state()
-                .activities
-                .insert(activity.activity_id.clone());
+            let first = {
+                let mut state = inner.state();
+                if let ItemBody::FileChange { changes } = &body {
+                    state
+                        .edited
+                        .extend(changes.iter().map(|change| change.path.clone()));
+                }
+                state.activities.insert(activity.activity_id.clone())
+            };
             let update = match activity.status {
                 ActivityStatus::Pending | ActivityStatus::InProgress if first => {
                     ItemUpdate::Started { body }
@@ -1232,27 +1240,39 @@ fn map_event(inner: &AcpSessionInner, event: AgentEvent, native: Value) -> Vec<E
                 native,
             })]
         }
-        AgentEvent::FilesChanged { turn_id, files } => vec![Event::Item(Item::new(
-            item_id(&format!(
-                "{turn_id}:files:{}",
-                uuid::Uuid::new_v4().simple()
-            )),
-            Some(turn_id),
-            ItemUpdate::Completed {
-                body: ItemBody::FileChange {
-                    changes: files
-                        .into_iter()
-                        .map(|file| FileDiff {
-                            path: file.path,
-                            change: FileChangeKind::Update { moved_to: None },
-                            diff: file.summary,
-                        })
-                        .collect(),
+        AgentEvent::FilesChanged { turn_id, files } => {
+            let files: Vec<_> = {
+                let state = inner.state();
+                files
+                    .into_iter()
+                    .filter(|file| !state.edited.contains(&file.path))
+                    .collect()
+            };
+            if files.is_empty() {
+                return Vec::new();
+            }
+            vec![Event::Item(Item::new(
+                item_id(&format!(
+                    "{turn_id}:files:{}",
+                    uuid::Uuid::new_v4().simple()
+                )),
+                Some(turn_id),
+                ItemUpdate::Completed {
+                    body: ItemBody::FileChange {
+                        changes: files
+                            .into_iter()
+                            .map(|file| FileDiff {
+                                path: file.path,
+                                change: FileChangeKind::Update { moved_to: None },
+                                diff: file.summary,
+                            })
+                            .collect(),
+                    },
+                    status: ItemStatus::Completed,
                 },
-                status: ItemStatus::Completed,
-            },
-            native,
-        ))],
+                native,
+            ))]
+        }
         AgentEvent::UsageUpdated {
             context_used,
             context_window,
@@ -1295,6 +1315,7 @@ fn map_event(inner: &AcpSessionInner, event: AgentEvent, native: Value) -> Vec<E
             state.questions.clear();
             state.approvals.clear();
             state.activities.clear();
+            state.edited.clear();
             let inputs = std::mem::take(&mut state.turn_inputs);
             drop(state);
             let mut events: Vec<Event> = questions
