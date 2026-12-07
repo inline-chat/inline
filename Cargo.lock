@@ -2162,6 +2162,7 @@ dependencies = [
  "env_logger",
  "flate2",
  "futures-util",
+ "image",
  "inline-agent-bridge",
  "inline-agent-driver-acp",
  "inline-agent-driver-claude",

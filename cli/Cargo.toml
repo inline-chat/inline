@@ -16,6 +16,8 @@ dialoguer = "0.11.0"
 env_logger.workspace = true
 futures-util = "0.3.30"
 flate2 = "1.0.30"
+# Re-encodes WebP photos as JPEG or PNG, the only photo formats the server stores.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 inline-agent-bridge = { path = "../crates/agent-bridge" }
 inline-agent-driver-acp = { path = "../crates/agent-driver-acp" }
 inline-agent-driver-codex = { path = "../crates/agent-driver-codex" }
