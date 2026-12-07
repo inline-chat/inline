@@ -4781,6 +4781,17 @@ public nonisolated struct MessageAction: Sendable {
   /// invocations without it before the bot sees them.
   public var requiredGrant: AgentGrantRequirement = .none
 
+  /// Secondary line under the label, like a menu item subtitle. Clients show
+  /// one line and may truncate it; clients without support show the label only.
+  public var subtitle: String {
+    get {_subtitle ?? String()}
+    set {_subtitle = newValue}
+  }
+  /// Returns true if `subtitle` has been explicitly set.
+  public var hasSubtitle: Bool {self._subtitle != nil}
+  /// Clears the value of `subtitle`. Subsequent reads from it will return its default value.
+  public mutating func clearSubtitle() {self._subtitle = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Action: Equatable, Sendable {
@@ -4833,6 +4844,7 @@ public nonisolated struct MessageAction: Sendable {
   public init() {}
 
   fileprivate var _confirm: MessageActionConfirm? = nil
+  fileprivate var _subtitle: String? = nil
 }
 
 public nonisolated struct MessageActionCallback: Sendable {
@@ -33070,7 +33082,7 @@ nonisolated extension MessageActionRow: SwiftProtobuf.Message, SwiftProtobuf._Me
 
 nonisolated extension MessageAction: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "MessageAction"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}action_id\0\u{1}text\0\u{1}callback\0\u{3}copy_text\0\u{3}open_url\0\u{3}open_link\0\u{1}style\0\u{1}confirm\0\u{3}required_grant\0\u{1}compose\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}action_id\0\u{1}text\0\u{1}callback\0\u{3}copy_text\0\u{3}open_url\0\u{3}open_link\0\u{1}style\0\u{1}confirm\0\u{3}required_grant\0\u{1}compose\0\u{1}subtitle\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -33148,6 +33160,7 @@ nonisolated extension MessageAction: SwiftProtobuf.Message, SwiftProtobuf._Messa
           self.action = .compose(v)
         }
       }()
+      case 11: try { try decoder.decodeSingularStringField(value: &self._subtitle) }()
       default: break
       }
     }
@@ -33195,6 +33208,9 @@ nonisolated extension MessageAction: SwiftProtobuf.Message, SwiftProtobuf._Messa
     try { if case .compose(let v)? = self.action {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
     } }()
+    try { if let v = self._subtitle {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 11)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -33205,6 +33221,7 @@ nonisolated extension MessageAction: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if lhs.style != rhs.style {return false}
     if lhs._confirm != rhs._confirm {return false}
     if lhs.requiredGrant != rhs.requiredGrant {return false}
+    if lhs._subtitle != rhs._subtitle {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

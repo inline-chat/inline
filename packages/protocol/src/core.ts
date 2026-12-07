@@ -1264,6 +1264,13 @@ export interface MessageAction {
      * @generated from protobuf field: AgentGrantRequirement required_grant = 9;
      */
     requiredGrant: AgentGrantRequirement;
+    /**
+     * Secondary line under the label, like a menu item subtitle. Clients show
+     * one line and may truncate it; clients without support show the label only.
+     *
+     * @generated from protobuf field: optional string subtitle = 11;
+     */
+    subtitle?: string;
 }
 /**
  * @generated from protobuf enum MessageAction.Style
@@ -22988,7 +22995,8 @@ class MessageAction$Type extends MessageType<MessageAction> {
             { no: 10, name: "compose", kind: "message", oneof: "action", T: () => MessageActionCompose },
             { no: 7, name: "style", kind: "enum", T: () => ["MessageAction.Style", MessageAction_Style, "STYLE_"] },
             { no: 8, name: "confirm", kind: "message", T: () => MessageActionConfirm },
-            { no: 9, name: "required_grant", kind: "enum", T: () => ["AgentGrantRequirement", AgentGrantRequirement, "AGENT_GRANT_REQUIREMENT_"] }
+            { no: 9, name: "required_grant", kind: "enum", T: () => ["AgentGrantRequirement", AgentGrantRequirement, "AGENT_GRANT_REQUIREMENT_"] },
+            { no: 11, name: "subtitle", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
         ]);
     }
     create(value?: PartialMessage<MessageAction>): MessageAction {
@@ -23052,6 +23060,9 @@ class MessageAction$Type extends MessageType<MessageAction> {
                 case /* AgentGrantRequirement required_grant */ 9:
                     message.requiredGrant = reader.int32();
                     break;
+                case /* optional string subtitle */ 11:
+                    message.subtitle = reader.string();
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -23094,6 +23105,9 @@ class MessageAction$Type extends MessageType<MessageAction> {
         /* AgentGrantRequirement required_grant = 9; */
         if (message.requiredGrant !== 0)
             writer.tag(9, WireType.Varint).int32(message.requiredGrant);
+        /* optional string subtitle = 11; */
+        if (message.subtitle !== undefined)
+            writer.tag(11, WireType.LengthDelimited).string(message.subtitle);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);

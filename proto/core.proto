@@ -494,6 +494,10 @@ message MessageAction {
   // with the reason, for viewers without it; the server rejects callback
   // invocations without it before the bot sees them.
   AgentGrantRequirement required_grant = 9;
+
+  // Secondary line under the label, like a menu item subtitle. Clients show
+  // one line and may truncate it; clients without support show the label only.
+  optional string subtitle = 11;
 }
 
 message MessageActionCallback {
