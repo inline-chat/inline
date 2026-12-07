@@ -72,8 +72,6 @@ const GONE_CONFIRMATIONS: u32 = 2;
 const GONE_FOR: Duration = Duration::from_secs(5 * 60);
 const ADD_RETRY_FIRST: Duration = Duration::from_secs(5 * 60);
 const ADD_RETRY_MAX: Duration = Duration::from_secs(6 * 60 * 60);
-/// Inline's limit on bots per account (the server's `MAX_BOTS_PER_USER`).
-const INLINE_BOT_LIMIT: usize = 30;
 
 /// Per-user settings, beside the bridge's Chrome profile and session.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -901,7 +899,7 @@ impl<'a> Roster<'a> {
                         (
                             "limit",
                             format!(
-                                "Your Grok bot “{}” isn't in Inline yet: your account has {INLINE_BOT_LIMIT} bots, the most Inline allows. Delete a bot you don't use and it is added on its own.",
+                                "Your Grok bot “{}” isn't in Inline yet: Inline didn't accept another bot, most likely because your account has as many bots as it allows. Delete a bot you don't use and it is added on its own.",
                                 bot_name(agent)
                             ),
                         )
@@ -932,7 +930,30 @@ impl<'a> Roster<'a> {
             .map(|s| s.agent_id.clone())
             .filter(|id| !wanted.iter().any(|a| &a.id == id))
             .collect();
+        // `listAgents` isn't paged today. If it ever returns only part of
+        // the bots, those left out mustn't be deleted: a listing that loses
+        // most of the extra bots at once is only trusted for the ones it has.
+        let missing = |id: &String| !list.iter().any(|a| &a.id == id);
+        let missing_count = gone.iter().filter(|id| missing(id)).count();
+        let partial = listing_looks_partial(missing_count, self.managed.satellites.len());
+        if partial {
+            log::warn!(
+                target: LOG,
+                "Grok's bot listing left out {missing_count} of {} mirrored bots at once; not removing them",
+                self.managed.satellites.len()
+            );
+            self.notice(
+                format!("partial:{missing_count}"),
+                format!(
+                    "Grok's list of your bots left out {missing_count} of them at once, so their Inline bots are kept. If you deleted them in Grok, delete them in Inline too."
+                ),
+            )
+            .await;
+        }
         for agent_id in gone {
+            if partial && missing(&agent_id) {
+                continue;
+            }
             let (count, since) = self
                 .gone
                 .entry(agent_id.clone())
@@ -1198,6 +1219,34 @@ impl<E: std::fmt::Display> From<E> for AddFailure {
     }
 }
 
+/// Whether a Grok listing that leaves out `missing` of the `mirrored` extra
+/// bots looks cut short rather than like the owner deleting them.
+fn listing_looks_partial(missing: usize, mirrored: usize) -> bool {
+    missing > 1 && missing * 2 > mirrored
+}
+
+/// The server refuses a bot past the owner's limit (50, or more on Pro) with
+/// a plain BAD_REQUEST. The name and username sent are always valid and the
+/// username is the owner's own, so a refusal is taken as the limit.
+fn refused_as_bad_request(error: &(dyn std::error::Error + 'static)) -> bool {
+    let bad_request = proto::rpc_error::Code::BadRequest as i32;
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if let Some(inline_sdk::realtime::RealtimeError::RpcError { error_code, .. }) =
+            error.downcast_ref::<inline_sdk::realtime::RealtimeError>()
+        {
+            return *error_code == bad_request;
+        }
+        if let Some(inline_sdk::InlineProtocolV3Error::Rpc { error_code, .. }) =
+            error.downcast_ref::<inline_sdk::InlineProtocolV3Error>()
+        {
+            return *error_code == bad_request;
+        }
+        current = error.source();
+    }
+    false
+}
+
 /// Creates (or adopts, after a crash) the Inline bot for one Grok bot.
 async fn provision_satellite(
     config: &crate::config::Config,
@@ -1214,7 +1263,6 @@ async fn provision_satellite(
         })
         .await?
         .bots;
-    let owned = bots.len();
     let existing = bots
         .into_iter()
         .find(|bot| bot.username.as_deref() == Some(username.as_str()));
@@ -1230,7 +1278,7 @@ async fn provision_satellite(
                 .await
                 .map_err(|error| AddFailure {
                     detail: error.to_string(),
-                    at_bot_limit: owned >= INLINE_BOT_LIMIT,
+                    at_bot_limit: refused_as_bad_request(error.as_ref()),
                 })?;
             (
                 result.bot.ok_or("CreateBot returned no bot")?,
@@ -1613,6 +1661,16 @@ mod tests {
         adopt_legacy_relay_store(&dir, "0f1e2d-ab/../x");
         assert_eq!(std::fs::read(&moved).unwrap(), b"db");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_listing_missing_most_bots_at_once_is_not_trusted_for_removal() {
+        assert!(!listing_looks_partial(0, 5));
+        assert!(!listing_looks_partial(1, 1));
+        assert!(!listing_looks_partial(1, 5));
+        assert!(!listing_looks_partial(2, 4));
+        assert!(listing_looks_partial(2, 3));
+        assert!(listing_looks_partial(5, 5));
     }
 
     #[test]
