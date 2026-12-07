@@ -1,4 +1,6 @@
 import Foundation
+import GRDB
+import InlineProtocol
 import Testing
 
 @testable import InlineKit
@@ -74,5 +76,31 @@ struct ChatOrderingTests {
       newLastMsgId: 11,
       newDate: Date(timeIntervalSince1970: 100)
     ) == false)
+  }
+
+  @Test("a confirmed send yields to a newer message that arrived at its date")
+  @MainActor
+  func testAckedSendYieldsToHigherIdAtSameDate() async throws {
+    let queue = try DatabaseQueue(configuration: AppDatabase.makeConfiguration(passphrase: "123"))
+    let database = try AppDatabase(queue)
+    let date = Date(timeIntervalSince1970: 1_000)
+    let randomID = Int64.random(in: 1_000_000 ... Int64.max)
+    let lastMsgId = try await database.dbWriter.write { db -> Int64? in
+      try User(id: 1, email: nil, firstName: "Me").insert(db)
+      try User(id: 2, email: nil, firstName: "Them").insert(db)
+      try Chat(id: 1, date: Date(timeIntervalSince1970: 1), type: .thread, title: "Chat", spaceId: nil).insert(db)
+      var pending = Message(messageId: -5, randomId: randomID, fromId: 1, date: date,
+                            text: "mine", peerUserId: nil, peerThreadId: 1, chatId: 1, out: true, status: .sending)
+      try pending.saveMessage(db)
+      try Chat.updateLastMsgId(db, chatId: 1, lastMsgId: -5, date: date)
+      var incoming = Message(messageId: 102, randomId: nil, fromId: 2, date: date,
+                             text: "theirs", peerUserId: nil, peerThreadId: 1, chatId: 1, out: false, status: nil)
+      try incoming.saveMessage(db)
+      try Chat.updateLastMsgId(db, chatId: 1, lastMsgId: 102, date: date)
+      try InlineProtocol.UpdateMessageId.with { $0.randomID = randomID; $0.messageID = 101 }
+        .apply(db, currentUserId: 1)
+      return try Int64.fetchOne(db, sql: "SELECT lastMsgId FROM chat WHERE id = 1")
+    }
+    #expect(lastMsgId == 102)
   }
 }
