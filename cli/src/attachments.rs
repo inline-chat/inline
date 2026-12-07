@@ -213,8 +213,10 @@ fn prepare_file_attachment(
         .first()
         .map(|mime| mime.essence_str().to_string());
 
+    // The server takes photos as JPEG, PNG, GIF or WebP; HEIC, TIFF, BMP and other
+    // images go as documents instead of failing the upload.
     let mut file_type = match mime_type.as_deref() {
-        Some(value) if value.starts_with("image/") => UploadFileType::Photo,
+        Some("image/jpeg" | "image/png" | "image/gif" | "image/webp") => UploadFileType::Photo,
         Some(value) if value.starts_with("video/") => UploadFileType::Video,
         _ => UploadFileType::Document,
     };
@@ -609,6 +611,20 @@ mod tests {
         let document = prepare_file_attachment(&path, 100, true, true).unwrap();
         assert!(matches!(document.file_type, UploadFileType::Document));
         assert_eq!(document.to_upload_input().file_name, "image.jpg");
+    }
+
+    #[test]
+    fn images_the_server_cannot_store_as_photos_go_as_documents() {
+        for name in ["scan.heic", "scan.tiff", "scan.bmp"] {
+            let attachment =
+                prepare_file_attachment(&PathBuf::from(name), 100, false, true).unwrap();
+            assert!(
+                matches!(attachment.file_type, UploadFileType::Document),
+                "{name} should upload as a document"
+            );
+        }
+        let gif = prepare_file_attachment(&PathBuf::from("loop.gif"), 100, false, true).unwrap();
+        assert!(matches!(gif.file_type, UploadFileType::Photo));
     }
 
     fn write_webp(path: &Path, image: image::DynamicImage) {
