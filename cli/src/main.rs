@@ -3283,7 +3283,31 @@ fn main() {
         return;
     }
 
-    run_cli(cli, flags, started_at);
+    run_on_large_stack(move || run_cli(cli, flags, started_at));
+}
+
+/// Stack for the thread that runs a command. Every command's future is
+/// polled from one function, and in debug builds its frame grows with each
+/// bridge compiled in; 8 MiB on the process's main thread is not enough.
+/// Only the pages touched are committed.
+const CLI_STACK_BYTES: usize = 64 * 1024 * 1024;
+
+fn run_on_large_stack(run: impl FnOnce() + Send + 'static) {
+    let thread = std::thread::Builder::new()
+        .name("inline-cli".into())
+        .stack_size(CLI_STACK_BYTES)
+        .spawn(run);
+    match thread {
+        Ok(thread) => {
+            if let Err(panic) = thread.join() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+        Err(error) => {
+            eprintln!("Error: could not start: {error}");
+            std::process::exit(1);
+        }
+    }
 }
 
 /// True when `--help` (or a missing subcommand) is for the root or a command
