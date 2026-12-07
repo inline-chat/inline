@@ -15,6 +15,8 @@ type TemporaryKeyEntry = {
   keyId: Uint8Array
   serverSalt: bigint
   expiresAt: number
+  /** Handshake suite that made the key; 0 is v1. */
+  suite: number
   binding?: TemporaryKeyBinding
 }
 
@@ -53,6 +55,7 @@ export class TemporaryAuthorizationKeyStore {
       keyId: key.keyId.slice(),
       serverSalt: key.serverSalt,
       expiresAt: key.expiresAt,
+      suite: key.suite ?? 0,
     })
     return "created"
   }

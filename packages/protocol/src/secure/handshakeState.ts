@@ -56,6 +56,11 @@ export interface EstablishedAuthorizationKey {
   temporary: boolean
   expiresAt?: number
   serverSalt: bigint
+  /**
+   * What made the key and which record layer it uses (docs/handshake-v2.md, section 9.1): 0 for
+   * the v1 handshake, 1 for handshake v2 suite 1. Absent means 0.
+   */
+  suite?: number
 }
 
 export interface ServerAuthorizationKeyStore {

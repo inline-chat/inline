@@ -6,6 +6,7 @@ import type {
 import { bytesToHex } from "@inline-chat/protocol/secure"
 import type { PermanentAuthorizationKey, PermanentAuthorizationKeyRepository } from "@in/server/db/models/inlineProtocol"
 import { Log } from "@in/server/utils/log"
+import { HANDSHAKE_DISTRUSTED_SUITES } from "./suites"
 import { TemporaryAuthorizationKeyStore } from "./temporaryKeys"
 
 const log = new Log("InlineProtocol.AuthorizationKeys")
@@ -43,6 +44,8 @@ export type InlineProtocolAuthorizationKeysOptions = {
   /** Monotonic milliseconds. */
   nowMilliseconds?: () => number
   nowSeconds?: () => number
+  /** Bit n set: keys of suite n are refused, as an unknown key is. */
+  distrustedSuites?: number
 }
 
 type PermanentRepository = Pick<
@@ -54,6 +57,7 @@ export class InlineProtocolAuthorizationKeys implements ServerAuthorizationKeyRe
   readonly #authorities = new Map<string, AuthorityCacheEntry>()
   readonly #nowMilliseconds: () => number
   readonly #nowSeconds: () => number
+  readonly #distrustedSuites: number
   /** Bumped by every invalidation, so a lookup that raced one never repopulates the cache. */
   #generation = 0
 
@@ -64,6 +68,7 @@ export class InlineProtocolAuthorizationKeys implements ServerAuthorizationKeyRe
   ) {
     this.#nowMilliseconds = options.nowMilliseconds ?? (() => performance.now())
     this.#nowSeconds = options.nowSeconds ?? (() => Math.floor(Date.now() / 1_000))
+    this.#distrustedSuites = options.distrustedSuites ?? HANDSHAKE_DISTRUSTED_SUITES
   }
 
   create(key: EstablishedAuthorizationKey): Promise<"created" | "collision"> {
@@ -88,6 +93,7 @@ export class InlineProtocolAuthorizationKeys implements ServerAuthorizationKeyRe
         temporary: true,
         expiresAt: temporary.expiresAt,
         currentServerSalt: temporary.serverSalt,
+        suite: temporary.suite,
         binding: temporary.binding ? {
           permanentAuthKeyId: temporary.binding.permanentAuthKeyId,
           temporarySessionId: temporary.binding.temporarySessionId,
@@ -98,7 +104,7 @@ export class InlineProtocolAuthorizationKeys implements ServerAuthorizationKeyRe
         } : undefined,
       }
     }
-    const permanent = await this.permanent.getActive(authKeyId)
+    const permanent = await this.#activePermanent(authKeyId)
     if (!permanent) return undefined
     return {
       key: permanent.key,
@@ -106,6 +112,7 @@ export class InlineProtocolAuthorizationKeys implements ServerAuthorizationKeyRe
       temporary: false,
       currentServerSalt: permanent.currentServerSalt,
       previousServerSalt: permanent.previousServerSalt,
+      suite: permanent.suite,
       authorized: permanent.userId !== undefined && permanent.accountSessionId !== undefined
         ? { userId: permanent.userId, accountSessionId: permanent.accountSessionId }
         : undefined,
@@ -150,6 +157,15 @@ export class InlineProtocolAuthorizationKeys implements ServerAuthorizationKeyRe
   async revoke(authKeyId: Uint8Array): Promise<boolean> {
     if (this.temporary.revoke(authKeyId)) return true
     return this.revokePermanent(authKeyId)
+  }
+
+  /**
+   * A key move retired this permanent key in favour of another. Unlike a revocation the account
+   * session lives on, so only this key's cached authority and its temporary keys go.
+   */
+  retireMovedPermanent(permanentAuthKeyId: Uint8Array): void {
+    this.invalidatePermanent(permanentAuthKeyId)
+    this.temporary.revokePermanent(permanentAuthKeyId)
   }
 
   /** Forces the next bound-key load for this permanent key to re-read Postgres. */
@@ -197,7 +213,7 @@ export class InlineProtocolAuthorizationKeys implements ServerAuthorizationKeyRe
       this.#authorities.delete(id)
     }
     const generation = this.#generation
-    const loaded = await this.permanent.getActive(permanentAuthKeyId)
+    const loaded = await this.#activePermanent(permanentAuthKeyId)
     const value = loaded ? this.#authorityFrom(loaded) : undefined
     if (generation === this.#generation) {
       this.#authorities.set(id, { value, verifiedAt: this.#nowMilliseconds(), generation })
@@ -219,7 +235,7 @@ export class InlineProtocolAuthorizationKeys implements ServerAuthorizationKeyRe
     // Age the result from when the lookup started: a revocation after that read is not in it.
     const startedAt = this.#nowMilliseconds()
     try {
-      const loaded = await this.permanent.getActive(permanentAuthKeyId)
+      const loaded = await this.#activePermanent(permanentAuthKeyId)
       const value = loaded ? this.#authorityFrom(loaded) : undefined
       // An invalidation, or a blocking lookup that replaced this entry, wins over the refresh.
       if (generation === this.#generation && this.#authorities.get(id) === entry) {
@@ -229,6 +245,16 @@ export class InlineProtocolAuthorizationKeys implements ServerAuthorizationKeyRe
     } catch (error) {
       log.warn("Inline Protocol key authority refresh failed", { error })
     }
+  }
+
+  /** A key of a distrusted suite proves nothing, so it is treated as a key the server never had. */
+  async #activePermanent(authKeyId: Uint8Array): Promise<PermanentAuthorizationKey | undefined> {
+    const loaded = await this.permanent.getActive(authKeyId)
+    if (loaded && (this.#distrustedSuites & (1 << loaded.suite)) !== 0) {
+      loaded.key.fill(0)
+      return undefined
+    }
+    return loaded
   }
 
   #authorityFrom(loaded: PermanentAuthorizationKey): PermanentAuthority {

@@ -52,6 +52,27 @@ if (target === "server") {
   // so this works with both isolated local installs and hoisted image installs.
   const { pack, unpack } = createRequire(require.resolve("effect"))("msgpackr")
   if (unpack(pack({ smoke: true })).smoke !== true) throw new Error("MessagePack smoke failed")
+  // Handshake v2 needs native ML-KEM-1024 and P-384 from this image's Bun, and the server refuses
+  // to start without them (server/src/modules/inlineProtocol/serverKeys.ts). The database-backed
+  // smoke starts with the protocol off, so run the server's own check here, then one key
+  // generation, encapsulation and decapsulation on the native backend.
+  const kem = await import(require.resolve("@inline-chat/protocol/secure"))
+  const kemNode = await import(require.resolve("@inline-chat/protocol/secure/node"))
+  if (!await kemNode.installNodeKemBackend() || kem.getKemBackend() !== kemNode.nodeKemBackend) {
+    throw new Error("This image has no native ML-KEM-1024 for handshake v2")
+  }
+  const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length))
+  const kemKey = await kem.kemKeyPairFromSeed(randomBytes(kem.KEM_SEED_BYTES))
+  const sealed = await kem.kemEncapsulate(kemKey.encapsulationKey, randomBytes)
+  const opened = await kemKey.decapsulate(sealed.ciphertext)
+  if (
+    kemKey.encapsulationKey.length !== kem.KEM_ENCAPSULATION_KEY_BYTES ||
+    sealed.ciphertext.length !== kem.KEM_CIPHERTEXT_BYTES ||
+    opened.length !== kem.KEM_SHARED_SECRET_BYTES ||
+    !Buffer.from(opened).equals(Buffer.from(sealed.sharedSecret))
+  ) throw new Error("Native MLKEM1024-P384 round trip failed")
+  kemKey.erase()
+  console.info("Native MLKEM1024-P384 round trip passed on backend:", kem.getKemBackend().name)
   // V3 record decryption loads OpenSSL's AES-IGE (server/src/modules/inlineProtocol/nativeAes.ts).
   // Without it the server still runs, at ~10x the event-loop cost per file part, so fail the image.
   const { dlopen, FFIType } = await import("bun:ffi")

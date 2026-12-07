@@ -21,6 +21,12 @@ import {
   encodeUnencryptedRecord,
 } from "./handshakeSchema.js"
 import {
+  InlineHandshakeV2Server,
+  type HandshakeV2ServerEvent,
+  type HandshakeV2ServerStaticKey,
+} from "./handshakeV2.js"
+import { HandshakeV2Constructor, handshakeV2Constructor } from "./handshakeV2Schema.js"
+import {
   INLINE_REALTIME_LAYER,
   INLINE_REALTIME_LAYER_GZIP,
   INLINE_INVOKE_CONSTRUCTOR,
@@ -128,6 +134,8 @@ export type LoadedServerAuthorizationKey = {
   keyId: Uint8Array
   temporary: boolean
   expiresAt?: number
+  /** 0 for a key the v1 handshake made, 1 for handshake v2 suite 1. Absent means 0. */
+  suite?: number
   currentServerSalt: bigint
   previousServerSalt?: bigint
   authorized?: { userId: number; accountSessionId: number }
@@ -200,6 +208,8 @@ export type ServerApplicationAuthorization = {
   permanentAuthKeyId?: Uint8Array
   permanent: boolean
   temporaryBound: boolean
+  /** Suite of the key this connection's records use. Absent means 0. */
+  suite?: number
   userId?: number
   accountSessionId?: number
 }
@@ -246,6 +256,13 @@ type PreparedLogicalMessage = {
 
 export interface InlineProtocolServerSessionOptions {
   rsaKeys: readonly HandshakeRsaServerKey[]
+  /** Accept handshake v2 next to v1. Without it a ClientHello is an invalid first message. */
+  handshakeV2?: {
+    staticKeys: readonly HandshakeV2ServerStaticKey[]
+    /** Bit n is suite n. */
+    acceptedSuites: number
+    onEvent?: (event: HandshakeV2ServerEvent) => void
+  }
   authorizationKeys: ServerAuthorizationKeyRepository
   replay: ServerReplayRepository
   application: ServerApplicationDispatcher
@@ -326,6 +343,9 @@ export class InlineProtocolServerSession {
   readonly #droppedApplicationAnswers = new Set<bigint>()
   readonly #sessionTierApplications = new Map<bigint, true>()
   readonly #handshake: InlineHandshakeServer
+  /** Chosen by the first handshake message's constructor; a connection never mixes the two. */
+  #handshakeVersion: 1 | 2 | undefined
+  #handshakeV2: InlineHandshakeV2Server | undefined
   #authorization: LoadedServerAuthorizationKey | undefined
   #sessionId: bigint | undefined
   #destroyed = false
@@ -395,7 +415,7 @@ export class InlineProtocolServerSession {
     if (this.#destroyed || this.#transportClosed) throw new InvalidEncryptedRecord()
     if (payload.length < 8 || payload.length > MAX_PACKET_BYTES) throw new InvalidEncryptedRecord()
     if (payload.slice(0, 8).every((byte) => byte === 0)) {
-      return { responses: [await this.#receiveHandshake(payload)], applicationTasks: [] }
+      return { responses: await this.#receiveHandshake(payload), applicationTasks: [] }
     }
     return this.#receiveEncrypted(payload, receiveOptions)
   }
@@ -406,7 +426,7 @@ export class InlineProtocolServerSession {
     return this.#encryptOutgoing(encodeInlineUpdate(payload), true, 3)
   }
 
-  async #receiveHandshake(payload: Uint8Array): Promise<Uint8Array> {
+  async #receiveHandshake(payload: Uint8Array): Promise<Uint8Array[]> {
     if (this.#authorization !== undefined) throw new InvalidEncryptedRecord()
     const request = decodeUnencryptedRecord(payload)
     // A handshake ID is not held to the server clock: a device with a wrong clock must still be
@@ -415,6 +435,29 @@ export class InlineProtocolServerSession {
     if (request.messageId === 0n || (request.messageId & 3n) !== 0n || (request.messageId & 0xffffffffn) === 0n) {
       throw new InvalidEncryptedRecord()
     }
+    const v2 = this.options.handshakeV2
+    this.#handshakeVersion ??= v2 !== undefined &&
+      handshakeV2Constructor(request.body) === HandshakeV2Constructor.clientHello ? 2 : 1
+    if (this.#handshakeVersion === 2) {
+      this.#handshakeV2 ??= new InlineHandshakeV2Server({
+        staticKeys: v2!.staticKeys,
+        acceptedSuites: v2!.acceptedSuites,
+        onEvent: v2!.onEvent,
+        randomBytes: this.options.randomBytes,
+        nowSeconds: () => Math.floor(this.options.nowMilliseconds() / 1000),
+        authorizationKeys: { create: (key) => this.options.authorizationKeys.create(key) },
+        dc: this.options.dc,
+      })
+      const result = await this.#handshakeV2.receive(request.body)
+      if (result.established) {
+        this.#authorization = { ...result.established, currentServerSalt: result.established.serverSalt }
+      }
+      // The host sends what is queued, then closes a destroyed session.
+      if (result.close) this.#destroyed = true
+      return result.response === undefined
+        ? []
+        : [encodeUnencryptedRecord(this.#nextServerMessageId(1), result.response)]
+    }
     const result = await this.#handshake.receive(request.body)
     if (result.established) {
       this.#authorization = {
@@ -422,7 +465,7 @@ export class InlineProtocolServerSession {
         currentServerSalt: result.established.serverSalt,
       }
     }
-    return encodeUnencryptedRecord(this.#nextServerMessageId(1), result.response)
+    return [encodeUnencryptedRecord(this.#nextServerMessageId(1), result.response)]
   }
 
   async #receiveEncrypted(
@@ -952,6 +995,10 @@ export class InlineProtocolServerSession {
       throw new InlineProtocolAuthorizationInvalidated()
     }
     verifyProof(permanent.key)
+    // A permanent key never authorizes traffic under a key from a weaker handshake.
+    if ((temporary.suite ?? 0) < (permanent.suite ?? 0)) {
+      throw new RangeError("Temporary key suite is below the permanent key's suite")
+    }
     const result = await this.options.authorizationKeys.bindTemporary({
       temporaryAuthKeyId: temporary.keyId,
       permanentAuthKeyId: permanent.keyId,
@@ -1077,6 +1124,7 @@ export class InlineProtocolServerSession {
         : authorization.keyId.slice(),
       permanent: !authorization.temporary,
       temporaryBound: authorization.binding !== undefined,
+      suite: authorization.suite ?? 0,
       userId: authorization.temporary ? authorization.binding?.userId : authorization.authorized?.userId,
       accountSessionId: authorization.temporary
         ? authorization.binding?.accountSessionId

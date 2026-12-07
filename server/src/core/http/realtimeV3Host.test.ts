@@ -2,8 +2,13 @@ import { describe, expect, spyOn, test } from "bun:test"
 import { constants, generateKeyPairSync, privateDecrypt, randomBytes } from "node:crypto"
 import type { Server, ServerWebSocket } from "bun"
 import {
+  HandshakeV2ErrorCode,
   InlineHandshakeClient,
+  InlineHandshakeV2Client,
   MessageIdGenerator,
+  decodeHandshakeError,
+  handshakeV2ServerKeyId,
+  kemKeyPairFromSeed,
   ServiceConstructor,
   authKeyId,
   bytesToHex,
@@ -655,6 +660,83 @@ describe("Inline Protocol WebSocket carrier", () => {
     expect(established?.temporary).toBe(false)
     expect(data.handshakeAdmissionIp).toBe("127.0.0.1")
     expect(sent).toHaveLength(0)
+    await transport.shutdown()
+  }, 20_000)
+
+  test("carries a handshake v2, publishes its server keys, and sends a refusal before closing", async () => {
+    const system = (length: number) => Uint8Array.from(randomBytes(length))
+    const makeStaticKey = async () => {
+      const key = await kemKeyPairFromSeed(system(32))
+      return { suite: 1, keyId: handshakeV2ServerKeyId(1, key.encapsulationKey), key }
+    }
+    const [held, stranger] = [await makeStaticKey(), await makeStaticKey()]
+    const published = [{
+      suite: 1,
+      id: Buffer.from(held.keyId).toString("hex"),
+      publicKey: Buffer.from(held.key.encapsulationKey).toString("base64url"),
+    }]
+    const runtime = { ...fixture(), handshakeV2: { staticKeys: [held], acceptedSuites: 0b10, published } }
+    const transport = makeInlineProtocolRealtimeTransport(runtime)
+    const verification = await transport.handleVerification(
+      new Request("https://api.inline.chat/.well-known/inline-protocol"),
+    )?.json() as Record<string, unknown>
+    expect(verification["handshakeV2ServerKeys"]).toEqual(published)
+    expect(JSON.stringify(verification)).not.toContain("seed")
+
+    const connect = async () => {
+      const data = upgrade(transport)
+      const sent: Uint8Array[] = []
+      const closes: [number | undefined, string | undefined][] = []
+      const socket = {
+        data,
+        close: (code?: number, reason?: string) => { closes.push([code, reason]) },
+        sendBinary: (bytes: Uint8Array) => {
+          sent.push(bytes.slice())
+          return bytes.length
+        },
+      } as unknown as ServerWebSocket<InlineProtocolWebSocketData>
+      transport.websocket.open?.(socket)
+      let headerBytes: Uint8Array
+      do headerBytes = Uint8Array.from(randomBytes(64))
+      while (!isValidObfuscatedHeader(headerBytes))
+      const carrier = createObfuscatedClientHeader(headerBytes, 1)
+      await transport.websocket.message(socket, Buffer.from(carrier.wireHeader))
+      await data.state?.queue
+      const messageIds = new MessageIdGenerator()
+      let step = 0
+      const exchange = async (body: Uint8Array): Promise<Uint8Array | undefined> => {
+        step += 1
+        const record = encodeUnencryptedRecord(messageIds.next(Date.now(), step, 0), body)
+        await transport.websocket.message(socket, Buffer.from(carrier.outbound.process(encodeAbridgedPacket(record))))
+        await data.state?.queue
+        await data.state?.outboundQueue
+        const frame = sent.shift()
+        return frame && decodeUnencryptedRecord(decodeAbridgedPacket(carrier.inbound.process(frame))).body
+      }
+      return { data, closes, exchange }
+    }
+
+    const accepted = await connect()
+    const client = new InlineHandshakeV2Client({
+      serverKey: { suite: 1, keyId: held.keyId, publicKey: held.key.encapsulationKey }, randomBytes: system,
+    })
+    const result = await client.receive((await accepted.exchange(await client.begin(false)))!)
+    // The server answers a verified ClientFinished with nothing: the key simply exists.
+    expect(await accepted.exchange(result.request)).toBeUndefined()
+    expect(result.established).toMatchObject({ temporary: false, suite: 1 })
+    expect(accepted.data.state?.session.hasEstablishedAuthorization).toBeTrue()
+    expect(runtime.authorizationKeys.values.has(bytesToHex(result.established.keyId))).toBeTrue()
+    expect(accepted.closes).toEqual([])
+
+    // A client that pins a key this server does not hold is told so, and only then closed.
+    const refused = await connect()
+    const unpinned = new InlineHandshakeV2Client({
+      serverKey: { suite: 1, keyId: stranger.keyId, publicKey: stranger.key.encapsulationKey }, randomBytes: system,
+    })
+    const refusal = await refused.exchange(await unpinned.begin(false))
+    expect(decodeHandshakeError(refusal!).code).toBe(HandshakeV2ErrorCode.unknownServerKey)
+    expect(refused.closes).toEqual([[1000, "Protocol session closed"]])
+    expect(refused.data.state?.session.hasEstablishedAuthorization).toBeFalse()
     await transport.shutdown()
   }, 20_000)
 

@@ -1468,6 +1468,7 @@ describe("carrier-independent Inline Protocol server session", () => {
       permanentAuthKeyId: permanent.keyId,
       permanent: false,
       temporaryBound: true,
+      suite: 0,
       userId: 42,
       accountSessionId: 84,
     })

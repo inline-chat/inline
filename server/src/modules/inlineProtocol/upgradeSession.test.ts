@@ -36,9 +36,10 @@ import { InlineError } from "@in/server/types/errors"
 import { Log } from "@in/server/utils/log"
 
 const priorMode = process.env["INLINE_CONFIG_AUTH_SESSION_UPGRADE_MODE"]
-const repository = new PermanentAuthorizationKeyRepository(makeAuthorizationKeyCipher({
+const keyCipher = makeAuthorizationKeyCipher({
   activeId: "upgrade-test", keys: new Map([["upgrade-test", new Uint8Array(32).fill(42)]]),
-}))
+})
+const repository = new PermanentAuthorizationKeyRepository(keyCipher)
 const createCandidate = async () => {
   const key = Uint8Array.from(randomBytes(256))
   const keyId = authKeyId(key)
@@ -377,7 +378,7 @@ describe("same-session native V3 upgrade", () => {
     const authorizationKeys = new InlineProtocolAuthorizationKeys(repository, temporary)
     const operations = new InlineProtocolOperations(new InlineProtocolAuthOperations({
       activeId: "test", keys: new Map([["test", new Uint8Array(32).fill(1)]]),
-    }))
+    }), { cipher: keyCipher, onMoved: () => {} })
     const application = makeInlineProtocolApplicationDispatcher({ operations, authorizationKeys, connectionId: "upgrade-test" })
     const rsa = generateKeyPairSync("rsa", { modulusLength: 2048, publicExponent: 65537 })
     const jwk = rsa.publicKey.export({ format: "jwk" })
@@ -438,7 +439,7 @@ describe("same-session native V3 upgrade", () => {
     const authorizationKeys = new InlineProtocolAuthorizationKeys(repository, temporary)
     const operations = new InlineProtocolOperations(new InlineProtocolAuthOperations({
       activeId: "test", keys: new Map([["test", new Uint8Array(32).fill(1)]]),
-    }))
+    }), { cipher: keyCipher, onMoved: () => {} })
     const admitted: { userId: number | undefined; sessionId: number | undefined }[] = []
     const application = makeInlineProtocolApplicationDispatcher({
       operations, authorizationKeys, connectionId: "coexisting-protocols-test",

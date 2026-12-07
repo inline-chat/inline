@@ -26,6 +26,8 @@ export type PermanentAuthorizationKey = {
   accountSessionId?: number
   createdAt: Date
   expiresAt?: Date
+  /** Handshake suite that made the key; 0 is v1. */
+  suite: number
 }
 
 export class PermanentAuthorizationKeyRepository {
@@ -36,6 +38,10 @@ export class PermanentAuthorizationKeyRepository {
         !equalBytes(deriveAuthKeyId(key.key), key.keyId)) {
       throw new InlineProtocolKeyStoreError({ operation: "create_permanent_shape" })
     }
+    const suite = key.suite ?? 0
+    if (!Number.isInteger(suite) || suite < 0 || suite > 31) {
+      throw new InlineProtocolKeyStoreError({ operation: "create_permanent_suite" })
+    }
     try {
       const inserted = await db.insert(inlineProtocolAuthKeys).values({
         authKeyId: Buffer.from(key.keyId),
@@ -43,6 +49,8 @@ export class PermanentAuthorizationKeyRepository {
         keyEncryptionKeyId: this.cipher.activeKeyId,
         currentServerSalt: key.serverSalt,
         expiresAt: key.expiresAt === undefined ? null : new Date(key.expiresAt * 1000),
+        // Written explicitly: the column default would silently store a v2 key as suite 0.
+        suite,
       }).onConflictDoNothing().returning({ authKeyId: inlineProtocolAuthKeys.authKeyId })
       return inserted.length === 1 ? "created" : "collision"
     } catch (cause) {
@@ -86,6 +94,7 @@ export class PermanentAuthorizationKeyRepository {
       accountSessionId: row.accountSessionId ?? undefined,
       createdAt: row.createdAt,
       expiresAt: row.expiresAt ?? undefined,
+      suite: row.suite,
     }
   }
 
@@ -98,6 +107,9 @@ export class PermanentAuthorizationKeyRepository {
         authKeyEncrypted: inlineProtocolAuthKeys.authKeyEncrypted,
       }).from(inlineProtocolAuthKeys).where(and(
         eq(inlineProtocolAuthKeys.authKeyId, Buffer.from(authKeyId)),
+        // A moved key was replaced, not logged out: its holder gets the recoverable
+        // "authorization invalidated" answer and never "session revoked".
+        isNull(inlineProtocolAuthKeys.movedToAuthKeyId),
         or(
           isNotNull(inlineProtocolAuthKeys.revokedAt),
           exists(db.select({ one: sql`1` }).from(sessions).where(and(
