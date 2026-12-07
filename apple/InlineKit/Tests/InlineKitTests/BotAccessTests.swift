@@ -267,6 +267,8 @@ struct BotAccessTests {
     #expect(store.isUnreachable(botUserID: 901))
     #expect(store.access(botUserID: 902)?.canMessage == true)
     #expect(store.isUnreachable(botUserID: 903))
+    #expect(store.access(botUserID: 903)?.isDeleted == true)
+    #expect(store.access(botUserID: 901)?.isDeleted == false)
     #expect(store.access(botUserID: 904)?.isOwner == true)
     try await waitUntil { try await stored(database) == [901: false, 902: true, 903: false, 904: true] }
   }
@@ -416,6 +418,21 @@ struct BotAccessTests {
     }
     #expect(owners.0 == [910])
     #expect(owners.1 == [911])
+  }
+
+  @Test("a deleted bot's chat says it was deleted, not that it wasn't shared, even to its owner")
+  func deletedBotNotice() async throws {
+    let realtime = AccessRealtime(answers: [])
+    let store = AgentGrantStore(database: nil, auth: Self.makeAuth(), realtime: { realtime })
+    #expect(await store.resolveAccess(botUserIDs: [902]))
+
+    var bot = User(id: 902, email: nil, firstName: "Buddy")
+    bot.bot = true
+    let me = User(id: Self.me, email: nil, firstName: "Mo")
+    let notice = BotNoAccessNotice.make(bot: bot, access: store.access(botUserID: 902), owner: me)
+    #expect(notice?.text == "Buddy was deleted")
+    #expect(notice?.actionTitle == nil)
+    #expect(notice?.ownerUserID == nil)
   }
 
   @Test("the notice names the owner when known and exists only for a known no")

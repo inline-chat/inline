@@ -19,6 +19,9 @@ public struct AgentGrantAccess: Equatable, Sendable {
   /// The bot wrote to the viewer in their DM recently, so they can answer it
   /// there even without access.
   public let canReply: Bool
+  /// The server left the bot out of its answer: it was deleted, or the server
+  /// doesn't know it. Nobody can message it, its owner included.
+  public let isDeleted: Bool
 
   public init(
     botUserID: Int64,
@@ -27,7 +30,8 @@ public struct AgentGrantAccess: Equatable, Sendable {
     operations: Set<InlineProtocol.AgentGrantOperation>,
     revision: Int64,
     canMessage: Bool? = nil,
-    canReply: Bool = false
+    canReply: Bool = false,
+    isDeleted: Bool = false
   ) {
     self.botUserID = botUserID
     self.ownerUserID = ownerUserID
@@ -36,6 +40,7 @@ public struct AgentGrantAccess: Equatable, Sendable {
     self.revision = revision
     resolvedCanMessage = canMessage
     self.canReply = canReply
+    self.isDeleted = isDeleted
   }
 
   /// The server said the viewer can't message this bot, and the bot hasn't
@@ -680,13 +685,13 @@ public extension AgentGrantStore {
       ids.filter { !answered.contains($0) }.map { BotAccess(botUserId: $0, canMessage: false, operations: []) }
     for answer in answers { applyResolved(answer, viewerUserID: viewerUserID) }
     for id in ids where !answered.contains(id) {
-      applyResolved(.with { $0.botUserID = id }, viewerUserID: viewerUserID)
+      applyResolved(.with { $0.botUserID = id }, viewerUserID: viewerUserID, isDeleted: true)
     }
     persist(records)
     return true
   }
 
-  private func applyResolved(_ answer: InlineProtocol.AgentAccess, viewerUserID: Int64) {
+  private func applyResolved(_ answer: InlineProtocol.AgentAccess, viewerUserID: Int64, isDeleted: Bool = false) {
     resolvedBotUserIDs.insert(answer.botUserID)
     let current = accessByBotUserID[answer.botUserID]
     let access = AgentGrantAccess(
@@ -698,7 +703,8 @@ public extension AgentGrantStore {
       // updates still order against it.
       revision: current?.revision ?? 0,
       canMessage: answer.canMessage,
-      canReply: answer.canReply
+      canReply: answer.canReply,
+      isDeleted: isDeleted
     )
     guard current != access else { return }
     accessByBotUserID[answer.botUserID] = access
