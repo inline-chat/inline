@@ -3,7 +3,6 @@ import {
   buildArgsForTarget,
   isPrereleaseVersion,
   manifestObjectKey,
-  releaseFeatureArgs,
   releaseTag,
   updateHomebrewCaskContents,
   validateHomebrewCaskContents,
@@ -125,12 +124,5 @@ describe("portable Linux release builds", () => {
       .toEqual(["zigbuild", "--release", "--locked", "--target", "aarch64-unknown-linux-musl"]);
     expect(await buildArgsForTarget("aarch64-apple-darwin", false, "aarch64-apple-darwin"))
       .toEqual(["build", "--release", "--locked", "--target", "aarch64-apple-darwin"]);
-  });
-});
-
-describe("release features", () => {
-  test("alphas build the Muse bridge, stable builds don't", () => {
-    expect(releaseFeatureArgs("0.7.27-alpha.1")).toEqual(["--features", "muse"]);
-    expect(releaseFeatureArgs("0.7.27")).toEqual([]);
   });
 });
