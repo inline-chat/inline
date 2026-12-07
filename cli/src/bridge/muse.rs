@@ -192,25 +192,31 @@ pub(crate) async fn run_muse_relay(
     let store = Arc::new(RelayStore::open(
         &installation.state_dir.join("muse-relay.sqlite"),
     )?);
-    let side = Arc::new(BotDm::new(
-        bot.clone(),
-        bot_store.clone(),
-        dm_chat_id,
-        profile,
-        owner_control,
-    )?);
-    let relay = Arc::new(Relay::new(
-        connector,
-        side,
-        store,
-        RelayConfig {
-            owner_user_id,
-            agent_name: "Muse".into(),
-            network_name: "Muse".into(),
-            request_salt: format!("bot-{}", installation.bot_user_id),
-            mirror_owner_default: true,
-        },
-    ));
+    let side = Arc::new(
+        BotDm::new(
+            bot.clone(),
+            bot_store.clone(),
+            dm_chat_id,
+            profile,
+            owner_control,
+        )?
+        .with_network("Muse"),
+    );
+    let relay = Arc::new(
+        Relay::new(
+            connector,
+            side,
+            store,
+            RelayConfig {
+                owner_user_id,
+                agent_name: "Muse".into(),
+                network_name: "Muse".into(),
+                request_salt: format!("bot-{}", installation.bot_user_id),
+                mirror_owner_default: true,
+            },
+        )
+        .with_sign_out_notice("Run `inline setup muse` on this machine to sign in."),
+    );
     relay.recover().await?;
 
     let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -247,7 +253,10 @@ pub(crate) async fn run_muse_relay(
                     Ok(Err(error)) => log::warn!(target: LOG, "remote worker failed: {error}"),
                     Err(error) => log::warn!(target: LOG, "remote worker task failed: {error}"),
                 }
-                relay.set_connector_health(inline_relay::ConnectorHealth::Degraded("reconnecting to Muse".into()));
+                // Keep a sign-in problem visible; anything else is a reconnect.
+                if !matches!(health.borrow().connector, Some(inline_relay::ConnectorHealth::NeedsLogin(_))) {
+                    relay.set_connector_health(inline_relay::ConnectorHealth::Degraded("reconnecting to Muse".into()));
+                }
                 report(&health.borrow());
                 let relay = relay.clone();
                 let mut stopped = stop.subscribe();

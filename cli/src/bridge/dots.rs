@@ -46,6 +46,8 @@ pub(crate) struct BotDm {
     /// The owner's session: posts, edits, and reactions the owner made in
     /// ChatGPT appear in Inline as the owner's own.
     owner: Option<Arc<super::owner_control::OwnerControl>>,
+    /// The remote app's name, for owner messages posted by the bot.
+    network: &'static str,
 }
 
 /// Mirrors the Dot's name and photo onto the bot through a short-lived owner
@@ -199,7 +201,15 @@ impl BotDm {
             http,
             profile,
             owner,
+            network: "ChatGPT",
         })
+    }
+
+    /// Names the remote app in owner messages the bot posts ("You, in …").
+    #[cfg_attr(not(any(feature = "muse", feature = "grokbot")), allow(dead_code))]
+    pub(crate) fn with_network(mut self, network: &'static str) -> Self {
+        self.network = network;
+        self
     }
 
     fn external(key: &str) -> InlineResult<ExternalId> {
@@ -331,7 +341,7 @@ impl BotDm {
             // Without an owner session, fall back to a labeled bot post.
             let fallback_text;
             let text = if post.as_owner && owner.is_none() && !post.text.is_empty() {
-                fallback_text = inline_relay::render::owner_mirror("ChatGPT", &post.text);
+                fallback_text = inline_relay::render::owner_mirror(self.network, &post.text);
                 fallback_text.as_str()
             } else {
                 post.text.as_str()
@@ -1128,18 +1138,22 @@ pub(crate) async fn run_dots_relay(
         profile,
         owner_control,
     )?);
-    let relay = Arc::new(Relay::new(
-        connector,
-        side,
-        store,
-        RelayConfig {
-            owner_user_id,
-            agent_name: "Dot".into(),
-            network_name: "ChatGPT".into(),
-            request_salt: format!("bot-{}", installation.bot_user_id),
-            mirror_owner_default: true,
-        },
-    ));
+    let relay = Arc::new(
+        Relay::new(
+            connector,
+            side,
+            store,
+            RelayConfig {
+                owner_user_id,
+                agent_name: "Dot".into(),
+                network_name: "ChatGPT".into(),
+                request_salt: format!("bot-{}", installation.bot_user_id),
+                mirror_owner_default: true,
+            },
+        )
+        // ChatGPT's own reason already says how (`codex login`).
+        .with_sign_out_notice(""),
+    );
     relay.recover().await?;
 
     let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -1179,7 +1193,10 @@ pub(crate) async fn run_dots_relay(
                     Ok(Err(error)) => log::warn!(target: "inline::bridge::dots", "remote worker failed: {error}"),
                     Err(error) => log::warn!(target: "inline::bridge::dots", "remote worker task failed: {error}"),
                 }
-                relay.set_connector_health(inline_relay::ConnectorHealth::Degraded("remote worker stopped; reconnecting".into()));
+                // Keep a sign-in problem visible; anything else is a reconnect.
+                if !matches!(health.borrow().connector, Some(inline_relay::ConnectorHealth::NeedsLogin(_))) {
+                    relay.set_connector_health(inline_relay::ConnectorHealth::Degraded("remote worker stopped; reconnecting".into()));
+                }
                 report(&health.borrow());
                 let relay = relay.clone();
                 let mut stopped = stop.subscribe();
