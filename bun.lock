@@ -180,7 +180,7 @@
     },
     "plugins/hermes-agent": {
       "name": "@inline-chat/hermes-agent-adapter",
-      "version": "1.2.8",
+      "version": "1.2.9",
       "bin": {
         "inline-hermes": "dist/install.js",
       },
