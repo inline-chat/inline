@@ -1,0 +1,29 @@
+[package]
+name = "inline-grok-bot"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Experimental Grok Bot client and relay connector for the Inline bridge."
+
+[dependencies]
+base64 = "0.22.1"
+futures-util.workspace = true
+# Grok Bot avatars are a shape and a color; the bridge draws a PNG from them.
+image = { version = "0.25", default-features = false, features = ["png"] }
+inline-relay = { path = "../relay" }
+libc = "0.2"
+log.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

@@ -1,0 +1,636 @@
+//! One WebSocket to `wss://grok.com/ws/bot/`, shared by every bot.
+//!
+//! This is the protocol the Grok Bot web app speaks: a hello
+//! (`{protocol_version, kind: "bot_client"}`) acknowledged with the
+//! connection's capabilities, then JSON-RPC 2.0 requests (`bot.roster`,
+//! `bot.subscribe`, `bot.command {agentId, name, args}`, …) and pushed
+//! `bot.event` notifications (`{agentId, seq, channel, event}`). The server
+//! pings; the client answers `pong`.
+//!
+//! Auth is the grok.com `sso` cookie. The client names itself honestly in
+//! its User-Agent and does not imitate a browser.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
+use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
+
+use crate::error::{GrokError, GrokResult, short};
+use crate::session::Session;
+
+const URL: &str = "wss://grok.com/ws/bot/";
+const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
+const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+/// `sendPrompt` can wait for the owner's cloud computer to wake.
+pub const SEND_TIMEOUT: Duration = Duration::from_secs(90);
+const MAX_MESSAGE: usize = 32 * 1024 * 1024;
+
+/// A pushed event for one agent.
+#[derive(Clone, Debug)]
+pub struct HubEvent {
+    /// Agent (bot) id; empty for account-wide channels such as `agents`.
+    pub agent_id: String,
+    /// Event channel, for example `hub:turn_finished` or `agent-upserted`.
+    pub channel: String,
+    /// Channel payload.
+    pub event: Value,
+}
+
+type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, Value>>>>>;
+
+/// A live connection.
+pub struct Hub {
+    out: mpsc::UnboundedSender<Message>,
+    pending: Pending,
+    events: broadcast::Sender<HubEvent>,
+    closed: watch::Receiver<bool>,
+    next_id: AtomicU64,
+    capabilities: Vec<String>,
+    subscribed: Mutex<BTreeSet<String>>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+impl std::fmt::Debug for Hub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hub")
+            .field("closed", &*self.closed.borrow())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Hub {
+    /// Connects and completes the hello.
+    pub async fn connect(session: &Session) -> GrokResult<Arc<Hub>> {
+        crate::ensure_crypto_provider();
+        let mut request = URL
+            .into_client_request()
+            .map_err(|_| GrokError::Connect("bad request".into()))?;
+        let headers = request.headers_mut();
+        headers.insert(
+            "User-Agent",
+            tungstenite::http::HeaderValue::from_static(concat!(
+                "InlineGrokBotBridge/",
+                env!("CARGO_PKG_VERSION")
+            )),
+        );
+        headers.insert(
+            "Cookie",
+            tungstenite::http::HeaderValue::from_str(&session.cookie_header())
+                .map_err(|_| GrokError::NeedsLogin("the saved session is malformed".into()))?,
+        );
+        let config = tungstenite::protocol::WebSocketConfig::default()
+            .max_message_size(Some(MAX_MESSAGE))
+            .max_frame_size(Some(MAX_MESSAGE));
+        let (ws, _) =
+            match tokio_tungstenite::connect_async_with_config(request, Some(config), true).await {
+                Ok(ok) => ok,
+                Err(tungstenite::Error::Http(response)) => {
+                    let status = response.status().as_u16();
+                    return Err(if matches!(status, 401 | 403) {
+                        GrokError::NeedsLogin(format!(
+                            "grok.com refused the session (HTTP {status})"
+                        ))
+                    } else {
+                        GrokError::Upgrade(status)
+                    });
+                }
+                Err(error) => return Err(GrokError::Connect(short(&error.to_string()))),
+            };
+        let (mut sink, mut stream) = ws.split();
+
+        let (out, mut out_rx) = mpsc::unbounded_channel::<Message>();
+        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+        let (events, _) = broadcast::channel(1024);
+        let (closed_tx, closed) = watch::channel(false);
+        let (hello_tx, hello_rx) = oneshot::channel::<Value>();
+
+        let writer = tokio::spawn(async move {
+            while let Some(message) = out_rx.recv().await {
+                if sink.send(message).await.is_err() {
+                    break;
+                }
+            }
+            let _ = sink.close().await;
+        });
+
+        let reader = {
+            let out = out.clone();
+            let pending = pending.clone();
+            let events = events.clone();
+            tokio::spawn(async move {
+                let mut hello_tx = Some(hello_tx);
+                while let Some(frame) = stream.next().await {
+                    let text = match frame {
+                        Ok(Message::Text(text)) => text,
+                        Ok(Message::Close(_)) | Err(_) => break,
+                        Ok(_) => continue,
+                    };
+                    let Ok(message) = serde_json::from_str::<Value>(&text) else {
+                        continue;
+                    };
+                    if let Some(tx) = hello_tx.take() {
+                        if message.get("connection_id").is_some() {
+                            let _ = tx.send(message);
+                            continue;
+                        }
+                        hello_tx = Some(tx);
+                    }
+                    dispatch(message, &out, &pending, &events).await;
+                }
+                let _ = closed_tx.send(true);
+                // Fail every request still waiting.
+                pending.lock().await.clear();
+            })
+        };
+
+        let hello = json!({ "protocol_version": "1.0.0", "kind": "bot_client" });
+        out.send(Message::Text(hello.to_string().into()))
+            .map_err(|_| GrokError::Closed)?;
+        let ack = match tokio::time::timeout(HELLO_TIMEOUT, hello_rx).await {
+            Ok(Ok(ack)) => ack,
+            Ok(Err(_)) => return Err(GrokError::Closed),
+            Err(_) => return Err(GrokError::Timeout("hello")),
+        };
+        let capabilities = ack
+            .get("capabilities")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|c| c.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Arc::new(Hub {
+            out,
+            pending,
+            events,
+            closed,
+            next_id: AtomicU64::new(1),
+            capabilities,
+            subscribed: Mutex::new(BTreeSet::new()),
+            tasks: vec![writer, reader],
+        }))
+    }
+
+    /// Server capabilities from the hello.
+    pub fn capabilities(&self) -> &[String] {
+        &self.capabilities
+    }
+
+    /// Whether the socket is gone.
+    pub fn is_closed(&self) -> bool {
+        *self.closed.borrow()
+    }
+
+    /// Resolves once the socket is gone.
+    pub async fn closed(&self) {
+        let mut closed = self.closed.clone();
+        let _ = closed.wait_for(|c| *c).await;
+    }
+
+    /// Pushed events for every subscribed agent.
+    pub fn events(&self) -> broadcast::Receiver<HubEvent> {
+        self.events.subscribe()
+    }
+
+    /// A JSON-RPC call.
+    pub async fn rpc(&self, method: &str, params: Value, timeout: Duration) -> GrokResult<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().await.insert(id, tx);
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": id.to_string(),
+            "method": method,
+            "params": params,
+        });
+        if self
+            .out
+            .send(Message::Text(request.to_string().into()))
+            .is_err()
+        {
+            self.pending.lock().await.remove(&id);
+            return Err(GrokError::Closed);
+        }
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(Ok(result))) => Ok(result),
+            Ok(Ok(Err(error))) => Err(rpc_error(method, &error)),
+            Ok(Err(_)) => Err(GrokError::Closed),
+            Err(_) => {
+                self.pending.lock().await.remove(&id);
+                Err(GrokError::Timeout("a request"))
+            }
+        }
+    }
+
+    /// `bot.command {agentId, name, args}`.
+    pub async fn command(
+        &self,
+        agent_id: &str,
+        name: &str,
+        args: Value,
+        timeout: Duration,
+    ) -> GrokResult<Value> {
+        self.rpc(
+            "bot.command",
+            json!({ "agentId": agent_id, "name": name, "args": args }),
+            timeout,
+        )
+        .await
+        .map_err(|error| match error {
+            GrokError::Rpc {
+                reason, retryable, ..
+            } => GrokError::Rpc {
+                method: name.to_string(),
+                reason,
+                retryable,
+            },
+            other => other,
+        })
+    }
+
+    /// Adds agents to this connection's subscription. Every relay shares
+    /// the socket, so the full set is sent each time: correct whether the
+    /// server adds to or replaces the previous set.
+    pub async fn subscribe(&self, agent_ids: &[String]) -> GrokResult<()> {
+        let mut subscribed = self.subscribed.lock().await;
+        let mut all = subscribed.clone();
+        all.extend(agent_ids.iter().cloned());
+        if all.len() == subscribed.len() {
+            return Ok(());
+        }
+        let ids: Vec<&String> = all.iter().collect();
+        self.rpc("bot.subscribe", json!({ "agentIds": ids }), RPC_TIMEOUT)
+            .await?;
+        *subscribed = all;
+        Ok(())
+    }
+
+    /// Every agent the owner can see, with full details (`listAgents`).
+    pub async fn list_agents(&self) -> GrokResult<Vec<crate::wire::Agent>> {
+        let value = self
+            .command("", "listAgents", json!({}), RPC_TIMEOUT)
+            .await?;
+        serde_json::from_value(value).map_err(|_| GrokError::Shape("listAgents"))
+    }
+
+    /// The owner's primary bot.
+    pub async fn main_agent_id(&self) -> GrokResult<Option<String>> {
+        let value = self
+            .command("", "getMainAgent", json!({}), RPC_TIMEOUT)
+            .await?;
+        Ok(value
+            .get("mainAgentId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string))
+    }
+
+    /// The newest transcript entries of one agent.
+    pub async fn transcript_tail(
+        &self,
+        agent_id: &str,
+        limit: u32,
+    ) -> GrokResult<Vec<crate::wire::Entry>> {
+        let value = self
+            .command(
+                agent_id,
+                "getAgentTranscriptTail",
+                json!({ "id": agent_id, "limit": limit }),
+                RPC_TIMEOUT,
+            )
+            .await?;
+        Ok(crate::wire::parse_entries(&value))
+    }
+
+    /// Sends the owner's message to an agent. `client_nonce` comes back on
+    /// the transcript entries, which is how a retried send is recognized.
+    /// `attachments` are `(path, name)` from [`Hub::upload_attachment`].
+    pub async fn send_prompt(
+        &self,
+        agent_id: &str,
+        prompt: &str,
+        client_nonce: &str,
+        reply_to: Option<&str>,
+        attachments: &[(String, String)],
+    ) -> GrokResult<()> {
+        let mut args = json!({
+            "agentId": agent_id,
+            "prompt": prompt,
+            "clientNonce": client_nonce,
+        });
+        if let Some(reply_to) = reply_to {
+            args["replyToId"] = json!(reply_to);
+        }
+        if !attachments.is_empty() {
+            args["attachmentPaths"] = json!(attachments.iter().map(|(p, _)| p).collect::<Vec<_>>());
+            args["attachmentNames"] = json!(attachments.iter().map(|(_, n)| n).collect::<Vec<_>>());
+        }
+        let result = self
+            .command(agent_id, "sendPrompt", args, SEND_TIMEOUT)
+            .await?;
+        if result.get("accepted").and_then(Value::as_bool) == Some(false) {
+            return Err(GrokError::Rpc {
+                method: "sendPrompt".into(),
+                reason: "not accepted".into(),
+                retryable: false,
+            });
+        }
+        Ok(())
+    }
+}
+
+impl Hub {
+    /// Answers a question card (`widget`) with one of its option values.
+    pub async fn respond_to_widget(
+        &self,
+        agent_id: &str,
+        entry_id: &str,
+        value: &str,
+    ) -> GrokResult<Value> {
+        self.command(
+            agent_id,
+            "respondToWidget",
+            json!({ "agentId": agent_id, "entryId": entry_id, "value": value }),
+            RPC_TIMEOUT,
+        )
+        .await
+    }
+
+    /// Toggles the owner's `emoji` reaction on an entry.
+    pub async fn toggle_reaction(
+        &self,
+        agent_id: &str,
+        entry_id: &str,
+        emoji: &str,
+    ) -> GrokResult<()> {
+        self.command(
+            agent_id,
+            "reactToMessage",
+            json!({ "agentId": agent_id, "entryId": entry_id, "emoji": emoji }),
+            RPC_TIMEOUT,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Puts a file on the bot's computer; returns its path for
+    /// [`Hub::send_prompt`].
+    pub async fn upload_attachment(
+        &self,
+        agent_id: &str,
+        filename: &str,
+        bytes: &[u8],
+    ) -> GrokResult<String> {
+        use base64::Engine;
+        let result = self
+            .command(
+                agent_id,
+                "uploadAttachment",
+                json!({
+                    "agentId": agent_id,
+                    "filename": filename,
+                    "bytesBase64": base64::engine::general_purpose::STANDARD.encode(bytes),
+                }),
+                SEND_TIMEOUT,
+            )
+            .await?;
+        result
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .ok_or(GrokError::Shape("uploadAttachment"))
+    }
+
+    /// Reads a file from the bot's computer, at most `limit` bytes.
+    /// `Ok(None)` when it is larger than `limit`.
+    pub async fn read_attachment(
+        &self,
+        agent_id: &str,
+        path: &str,
+        limit: usize,
+    ) -> GrokResult<Option<(Vec<u8>, Option<String>)>> {
+        use base64::Engine;
+        const CHUNK: usize = 1024 * 1024;
+        let mut bytes = Vec::new();
+        let mut mime = None;
+        loop {
+            let result = self
+                .command(
+                    agent_id,
+                    "readAttachmentChunk",
+                    json!({ "path": path, "offset": bytes.len(), "length": CHUNK }),
+                    SEND_TIMEOUT,
+                )
+                .await?;
+            let total = result
+                .get("totalSize")
+                .and_then(Value::as_f64)
+                .ok_or(GrokError::Shape("readAttachmentChunk"))? as usize;
+            if total > limit {
+                return Ok(None);
+            }
+            if mime.is_none() {
+                mime = result
+                    .get("mime")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+            }
+            let chunk = result
+                .get("bytesBase64")
+                .and_then(Value::as_str)
+                .ok_or(GrokError::Shape("readAttachmentChunk"))?;
+            let chunk = base64::engine::general_purpose::STANDARD
+                .decode(chunk)
+                .map_err(|_| GrokError::Shape("readAttachmentChunk"))?;
+            if chunk.is_empty() && bytes.len() < total {
+                return Err(GrokError::Shape("readAttachmentChunk"));
+            }
+            bytes.extend_from_slice(&chunk);
+            if bytes.len() >= total {
+                bytes.truncate(total);
+                return Ok(Some((bytes, mime)));
+            }
+        }
+    }
+}
+
+async fn dispatch(
+    message: Value,
+    out: &mpsc::UnboundedSender<Message>,
+    pending: &Pending,
+    events: &broadcast::Sender<HubEvent>,
+) {
+    if message.get("method").and_then(Value::as_str) == Some("ping") {
+        let ts = message
+            .get("ts_ms")
+            .cloned()
+            .unwrap_or_else(|| json!(now_ms()));
+        let _ = out.send(Message::Text(
+            json!({ "method": "pong", "ts_ms": ts }).to_string().into(),
+        ));
+        return;
+    }
+    let id = message.get("id").and_then(|id| match id {
+        Value::String(s) => s.parse::<u64>().ok(),
+        Value::Number(n) => n.as_u64(),
+        _ => None,
+    });
+    if let Some(id) = id {
+        if let Some(tx) = pending.lock().await.remove(&id) {
+            let outcome = match message.get("error") {
+                Some(error) => Err(error.clone()),
+                None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+            };
+            let _ = tx.send(outcome);
+        }
+        return;
+    }
+    if message.get("method").and_then(Value::as_str) == Some("bot.event") {
+        for params in event_params(message.get("params")) {
+            // Account-wide channels (`agents`) carry no agent id.
+            let agent_id = params.get("agentId").and_then(Value::as_str).unwrap_or("");
+            if let Some(channel) = params.get("channel").and_then(Value::as_str) {
+                let _ = events.send(HubEvent {
+                    agent_id: agent_id.to_string(),
+                    channel: channel.to_string(),
+                    event: params.get("event").cloned().unwrap_or(Value::Null),
+                });
+            }
+        }
+    }
+}
+
+/// `bot.event` params are one event or a batch.
+fn event_params(params: Option<&Value>) -> Vec<&Value> {
+    match params {
+        Some(Value::Array(items)) => items.iter().collect(),
+        Some(value @ Value::Object(_)) => vec![value],
+        _ => Vec::new(),
+    }
+}
+
+fn rpc_error(method: &str, error: &Value) -> GrokError {
+    let data = error.get("data");
+    let reason = data
+        .and_then(|d| d.get("reason").or_else(|| d.get("code")))
+        .and_then(Value::as_str)
+        .or_else(|| error.get("message").and_then(Value::as_str))
+        .unwrap_or("error");
+    let retryable = data
+        .and_then(|d| d.get("retryable"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let reason: String = reason
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' ' | '.'))
+        .take(80)
+        .collect();
+    if matches!(
+        reason.as_str(),
+        "unauthenticated" | "unauthorized" | "auth_required"
+    ) {
+        return GrokError::NeedsLogin(reason);
+    }
+    GrokError::Rpc {
+        method: method.to_string(),
+        reason,
+        retryable,
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+/// One live connection shared by every bot, reconnected on demand.
+///
+/// The session is re-read from disk on each connect, so signing in again
+/// takes effect without restarting the bridge.
+pub struct SharedHub {
+    session_path: std::path::PathBuf,
+    current: Mutex<Option<Arc<Hub>>>,
+}
+
+impl SharedHub {
+    /// Uses the session saved at `session_path`.
+    pub fn new(session_path: std::path::PathBuf) -> Self {
+        Self {
+            session_path,
+            current: Mutex::new(None),
+        }
+    }
+
+    /// The live connection, connecting when there is none.
+    pub async fn get(&self) -> GrokResult<Arc<Hub>> {
+        let mut current = self.current.lock().await;
+        if let Some(hub) = current.as_ref()
+            && !hub.is_closed()
+        {
+            return Ok(hub.clone());
+        }
+        *current = None;
+        let session = Session::load(&self.session_path)?
+            .ok_or_else(|| GrokError::NeedsLogin("not signed in".into()))?;
+        let hub = Hub::connect(&session).await?;
+        *current = Some(hub.clone());
+        Ok(hub)
+    }
+
+    /// Drops the connection (for example after an auth failure).
+    pub async fn reset(&self) {
+        *self.current.lock().await = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rpc_errors_keep_only_a_safe_reason() {
+        let error = json!({
+            "code": -32013,
+            "message": "box_unavailable",
+            "data": {"code": "box_unavailable", "retryable": true, "reason": "box_hibernated"}
+        });
+        match rpc_error("bot.command", &error) {
+            GrokError::Rpc {
+                reason, retryable, ..
+            } => {
+                assert_eq!(reason, "box_hibernated");
+                assert!(retryable);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let auth = json!({"code": 401, "message": "unauthenticated"});
+        assert!(rpc_error("bot.roster", &auth).is_auth());
+    }
+
+    #[test]
+    fn event_params_accept_one_or_many() {
+        let one = json!({"agentId": "a", "channel": "c"});
+        assert_eq!(event_params(Some(&one)).len(), 1);
+        let many = json!([one.clone(), one]);
+        assert_eq!(event_params(Some(&many)).len(), 2);
+        assert!(event_params(None).is_empty());
+    }
+}
