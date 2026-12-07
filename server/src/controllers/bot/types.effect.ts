@@ -765,6 +765,7 @@ export const BotMedia = Schema.Union([
 })
 
 const botMessageActionOptions = {
+  subtitle: Schema.optionalKey(Schema.String),
   style: Schema.optionalKey(Schema.Literals(["primary", "destructive"])),
   confirm: Schema.optionalKey(Schema.Struct({
     title: Schema.String,
