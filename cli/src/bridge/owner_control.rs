@@ -16,34 +16,69 @@ pub(super) enum OwnerConnectionEnd {
     Suspect,
     /// The client signed out locally; retrying cannot help.
     Revoked,
-    /// The client stopped reconnecting for another reason; restart and retry.
+    /// The client stopped reconnecting for another reason; rebuild it.
     Lost,
 }
 
 type OwnerConnectionEnds = tokio::sync::mpsc::UnboundedReceiver<OwnerConnectionEnd>;
+type OwnerConnectionEndSender = tokio::sync::mpsc::UnboundedSender<OwnerConnectionEnd>;
 
-pub(super) struct OwnerControl {
+/// One owner client and the store it syncs into. `reconnect` swaps both, so
+/// every holder of the control keeps working across a rebuilt connection.
+struct OwnerLink {
     client: InlineClient,
     store: SqliteStore,
+}
+
+pub(super) struct OwnerControl {
+    link: std::sync::RwLock<OwnerLink>,
     drain: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    connection_end_tx: OwnerConnectionEndSender,
     connection_end: std::sync::Mutex<Option<OwnerConnectionEnds>>,
 }
 
 impl OwnerControl {
+    fn new(
+        link: OwnerLink,
+        drain: Option<tokio::task::JoinHandle<()>>,
+        connection_end_tx: OwnerConnectionEndSender,
+        connection_end: OwnerConnectionEnds,
+    ) -> Self {
+        Self {
+            link: std::sync::RwLock::new(link),
+            drain: tokio::sync::Mutex::new(drain),
+            connection_end_tx,
+            connection_end: std::sync::Mutex::new(Some(connection_end)),
+        }
+    }
+
     /// The owner's own Inline client. Bridges use it to show messages the
     /// owner wrote on another network as sent by the owner.
-    pub(super) fn client(&self) -> &InlineClient {
-        &self.client
+    pub(super) fn client(&self) -> InlineClient {
+        self.link
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .client
+            .clone()
+    }
+
+    fn store(&self) -> SqliteStore {
+        self.link
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .store
+            .clone()
     }
 
     #[cfg(test)]
     pub(super) fn for_test(client: InlineClient, store: SqliteStore) -> Self {
-        Self {
-            client,
-            store,
-            drain: tokio::sync::Mutex::new(None),
-            connection_end: std::sync::Mutex::new(None),
-        }
+        let (connection_end_tx, connection_end) = tokio::sync::mpsc::unbounded_channel();
+        Self::new(
+            OwnerLink { client, store },
+            None,
+            connection_end_tx,
+            connection_end,
+        )
     }
 
     pub(super) async fn connect(
@@ -72,6 +107,66 @@ impl OwnerControl {
         owner_auth: &AuthCredential,
         start_after_current: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        let (connection_end_tx, connection_end) = tokio::sync::mpsc::unbounded_channel();
+        let (link, drain) = Self::open_link(
+            config,
+            paths,
+            owner_user_id,
+            owner_auth,
+            start_after_current,
+            connection_end_tx.clone(),
+        )
+        .await?;
+        Ok(Self::new(
+            link,
+            Some(drain),
+            connection_end_tx,
+            connection_end,
+        ))
+    }
+
+    /// Replaces a connection that stopped receiving with a fresh client on
+    /// the same database and sync cursor, as a service restart would, but
+    /// without stopping the agents that hold this control. One attempt; the
+    /// caller paces retries.
+    pub(super) async fn reconnect(
+        &self,
+        config: &Config,
+        paths: &BridgePaths,
+        owner_user_id: i64,
+        owner_auth: &AuthCredential,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Retire the stopped client first: never two owner clients on one store.
+        let stale = self.client();
+        let _ = tokio::time::timeout(Duration::from_secs(3), stale.shutdown()).await;
+        if let Some(drain) = self.drain.lock().await.take() {
+            drain.abort();
+        }
+        let (link, drain) = Self::open_link(
+            config,
+            paths,
+            owner_user_id,
+            owner_auth,
+            false,
+            self.connection_end_tx.clone(),
+        )
+        .await?;
+        *self
+            .link
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = link;
+        *self.drain.lock().await = Some(drain);
+        Ok(())
+    }
+
+    async fn open_link(
+        config: &Config,
+        paths: &BridgePaths,
+        owner_user_id: i64,
+        owner_auth: &AuthCredential,
+        start_after_current: bool,
+        connection_end_tx: OwnerConnectionEndSender,
+    ) -> Result<(OwnerLink, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>> {
         let store = SqliteStore::open(&paths.owner_client_db)?;
         let backend = SdkBackend::builder()
             .api_base_url(config.api_base_url.clone())
@@ -102,7 +197,6 @@ impl OwnerControl {
             return Err(error.into());
         }
 
-        let (connection_end_tx, connection_end) = tokio::sync::mpsc::unbounded_channel();
         let drain = tokio::spawn(async move {
             while let Some(delivery) = events.recv_delivery().await {
                 let end = owner_event_connection_end(delivery.event());
@@ -120,12 +214,7 @@ impl OwnerControl {
                 }
             }
         });
-        Ok(Self {
-            client,
-            store,
-            drain: tokio::sync::Mutex::new(Some(drain)),
-            connection_end: std::sync::Mutex::new(Some(connection_end)),
-        })
+        Ok((OwnerLink { client, store }, drain))
     }
 
     /// The single consumer of owner connection changes.
@@ -141,7 +230,7 @@ impl OwnerControl {
         chat_id: i64,
     ) -> Result<Option<DialogFollowMode>, Box<dyn std::error::Error>> {
         Ok(self
-            .store
+            .store()
             .dialog(InlineId::new(chat_id))
             .await?
             .and_then(|dialog| dialog.follow_mode))
@@ -151,7 +240,7 @@ impl OwnerControl {
         &self,
         user_id: i64,
     ) -> Result<Option<inline_client::UserRecord>, Box<dyn std::error::Error>> {
-        Ok(self.store.user(InlineId::new(user_id)).await?)
+        Ok(self.store().user(InlineId::new(user_id)).await?)
     }
 
     pub(super) async fn resolve_owner_dm_chat_id(
@@ -159,7 +248,7 @@ impl OwnerControl {
         bot_user_id: i64,
     ) -> Result<i64, Box<dyn std::error::Error>> {
         let direct_message = self
-            .client
+            .client()
             .create_dm(inline_client::CreateDmRequest {
                 user_id: InlineId::new(bot_user_id),
             })
@@ -179,7 +268,7 @@ impl OwnerControl {
         chat_id: i64,
         mode: DialogFollowMode,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        self.client
+        self.client()
             .update_dialog_follow_mode(UpdateDialogFollowModeRequest {
                 chat_id: InlineId::new(chat_id),
                 mode,
@@ -192,18 +281,18 @@ impl OwnerControl {
         &self,
         request: proto::ConnectAgentSessionInput,
     ) -> Result<proto::ConnectAgentSessionResult, Box<dyn std::error::Error>> {
-        Ok(self.client.connect_agent_session(request).await?)
+        Ok(self.client().connect_agent_session(request).await?)
     }
 
     pub(super) async fn get_agent_session(
         &self,
         request: proto::GetAgentSessionInput,
     ) -> Result<proto::GetAgentSessionResult, Box<dyn std::error::Error>> {
-        Ok(self.client.get_agent_session(request).await?)
+        Ok(self.client().get_agent_session(request).await?)
     }
 
     pub(super) async fn shutdown(&self) -> Result<(), Box<dyn std::error::Error>> {
-        self.client.shutdown().await?;
+        self.client().shutdown().await?;
         let Some(drain) = self.drain.lock().await.take() else {
             return Ok(());
         };
@@ -329,6 +418,70 @@ mod tests {
             !connected,
             "an already-seeded owner cannot become ready offline"
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_owner_reconnect_retires_the_stopped_client_and_keeps_ends_wired() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = BridgePaths::from_root(
+            directory.path().to_path_buf(),
+            directory.path().join("unused-inline"),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                drop(stream);
+            }
+        });
+        let config = Config {
+            api_base_url: format!("http://{address}/v1"),
+            realtime_url: format!("ws://{address}/realtime"),
+            data_dir: directory.path().to_path_buf(),
+            secrets_path: directory.path().join("unused-auth"),
+            state_path: directory.path().join("unused-state"),
+            release_manifest_url: None,
+            release_install_url: None,
+        };
+        let auth = AuthCredential::AccessToken {
+            token: AuthToken::try_new("synthetic-loopback-owner").unwrap(),
+        };
+        let stopped = InlineClient::builder()
+            .backend(inline_client::InMemoryBackend::new())
+            .build()
+            .spawn();
+        stopped.connect(ConnectRequest::new(auth.clone())).await.unwrap();
+        let control =
+            OwnerControl::for_test(stopped.clone(), SqliteStore::open_in_memory().unwrap());
+        let mut ends = control.take_connection_end_receiver().unwrap();
+
+        // Offline: each attempt fails on its own and can be retried.
+        for _ in 0..2 {
+            let attempt = tokio::time::timeout(
+                Duration::from_secs(10),
+                control.reconnect(&config, &paths, 42, &auth),
+            )
+            .await
+            .expect("an offline reconnect attempt must finish");
+            assert!(attempt.is_err());
+        }
+        assert!(
+            stopped
+                .create_dm(inline_client::CreateDmRequest {
+                    user_id: InlineId::new(7),
+                })
+                .await
+                .is_err(),
+            "the stopped client is retired before a new one is built"
+        );
+        // A rebuilt connection reports its end to the same receiver.
+        control
+            .connection_end_tx
+            .send(OwnerConnectionEnd::Lost)
+            .unwrap();
+        assert_eq!(ends.recv().await, Some(OwnerConnectionEnd::Lost));
+        server.abort();
+        let _ = server.await;
     }
 
     #[tokio::test]

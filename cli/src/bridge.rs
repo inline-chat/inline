@@ -59,9 +59,7 @@ use sha2::{Digest, Sha256};
 
 use crate::auth::AuthStore;
 use crate::config::Config;
-use crate::errors::{
-    BridgeAlreadyRunning, BridgeSetupRequired, CliError, ReportedCliFailure, ReportedExit,
-};
+use crate::errors::{BridgeAlreadyRunning, BridgeSetupRequired, CliError, ReportedCliFailure};
 use crate::identity::connect_realtime;
 use crate::output::{self, JsonFormat};
 use crate::state::LocalDb;
@@ -632,10 +630,6 @@ pub async fn run_service(
             // restart, then wait out the persisted, jittered backoff.
             let failure = crate::errors::json_cli_error_from_error(error.as_ref()).code;
             service_ledger.record_error(&failure, error.as_ref(), unix_now());
-            if error.downcast_ref::<OwnerConnectionLost>().is_some() {
-                eprintln!("{}", safe_diagnostic(&error.to_string()));
-                return Err(ReportedExit(SERVICE_RETRY_EXIT).into());
-            }
             Err(error)
         }
     }
@@ -783,27 +777,75 @@ fn owner_end_after_probe(probe: SessionProbe) -> OwnerConnectionEnd {
     }
 }
 
-/// Exit status for a failure a restart is expected to heal (EX_TEMPFAIL).
-/// Both service managers restart it, and the update supervisor does not
-/// count it toward crash-loop rollback: a network outage is not a bad build.
+/// Exit status contract for `bridge run`: 0 stopped or parked for setup, this
+/// one (EX_TEMPFAIL) for a failure a restart is expected to heal, anything
+/// else a crash. Both service managers restart it, and the update supervisor
+/// does not count it toward crash-loop rollback.
 pub(crate) const SERVICE_RETRY_EXIT: i32 = 75;
 
-/// The owner connection stopped receiving while the session is still valid.
-#[derive(Debug)]
-struct OwnerConnectionLost;
+type OwnerReconnect =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Box<dyn std::error::Error>>>>>;
 
-impl std::fmt::Display for OwnerConnectionLost {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the owner connection stopped receiving; restarting the bridge")
+/// Rebuilds the owner connection in place, as a service restart would, while
+/// the agents keep running. Retries with the service backoff, starting after
+/// `unstable_ends` connections that ended soon after they were rebuilt;
+/// returns an error only when the sign-in is proven revoked.
+async fn reconnect_owner_control(
+    control: Arc<OwnerControl>,
+    config: Config,
+    paths: BridgePaths,
+    owner_user_id: i64,
+    owner_auth: AuthCredential,
+    unstable_ends: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if unstable_ends > 0 {
+        tokio::time::sleep(SERVICE_BACKOFF.jittered(unstable_ends)).await;
+    }
+    let mut failures = unstable_ends;
+    loop {
+        let error = match control
+            .reconnect(&config, &paths, owner_user_id, &owner_auth)
+            .await
+        {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        let class = match classify_failure(error.as_ref()) {
+            FailureClass::AuthSuspect => {
+                settle_auth_suspect(probe_session(&config, &owner_auth).await)
+            }
+            class => class,
+        };
+        if class == FailureClass::NeedsSetup {
+            return Err(error);
+        }
+        failures = failures.saturating_add(1);
+        crate::telemetry::report_bridge_runtime_error(
+            "owner",
+            "owner_reconnect",
+            error.as_ref(),
+            Some(failures),
+        );
+        let delay = match class {
+            FailureClass::ServerWait(wait) => wait,
+            _ => SERVICE_BACKOFF.jittered(failures),
+        };
+        eprintln!(
+            "Owner connection unavailable; agents keep running, retrying in {}: {}",
+            describe_delay(delay),
+            safe_diagnostic(&error.to_string())
+        );
+        tokio::time::sleep(delay).await;
     }
 }
 
-impl std::error::Error for OwnerConnectionLost {}
-
-/// Ends the service so the service manager restarts it; the persisted,
-/// jittered service backoff paces the reconnect.
-fn owner_connection_lost_error() -> Box<dyn std::error::Error> {
-    OwnerConnectionLost.into()
+async fn finish_owner_reconnect(
+    reconnect: &mut Option<OwnerReconnect>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match reconnect {
+        Some(reconnect) => reconnect.await,
+        None => std::future::pending().await,
+    }
 }
 
 async fn run_owned_service(
@@ -1095,6 +1137,9 @@ async fn run_owned_service(
         }));
     }
 
+    let mut owner_reconnect: Option<OwnerReconnect> = None;
+    let mut owner_restored_at: Option<tokio::time::Instant> = None;
+    let mut owner_unstable_ends = 0_u32;
     let run_result: Result<(), Box<dyn std::error::Error>> = loop {
         tokio::select! {
             completed = providers.next(), if !providers.is_empty() => {
@@ -1122,7 +1167,9 @@ async fn run_owned_service(
                     ).into());
                 }
             }
-            end = wait_for_owner_connection_end(&mut owner_connection_end) => {
+            end = wait_for_owner_connection_end(&mut owner_connection_end),
+                if owner_reconnect.is_none() =>
+            {
                 let end = match end {
                     // Park only on an explicit revocation; otherwise rebuild
                     // the connection, since the owner client stopped listening.
@@ -1131,20 +1178,45 @@ async fn run_owned_service(
                     }
                     end => end,
                 };
-                break Err(match end {
+                match end {
                     OwnerConnectionEnd::Revoked => {
-                        match clear_bridge_owner_authority(&paths, &owner_auth) {
-                            Ok(_) => BridgeSetupRequired::new(
-                                "owner_credential_expired",
-                                OWNER_SIGN_IN_EXPIRED,
-                            ).into(),
-                            Err(error) => error,
-                        }
+                        break Err(owner_sign_in_revoked(&paths, &owner_auth));
                     }
                     OwnerConnectionEnd::Suspect | OwnerConnectionEnd::Lost => {
-                        owner_connection_lost_error()
+                        // A connection that ends right after a rebuild backs
+                        // off like the restart it replaces.
+                        owner_unstable_ends = match owner_restored_at {
+                            Some(at) if at.elapsed() < STABLE_AFTER => {
+                                owner_unstable_ends.saturating_add(1)
+                            }
+                            _ => 0,
+                        };
+                        eprintln!(
+                            "The owner connection stopped receiving; reconnecting it without stopping agents."
+                        );
+                        let control = owner_control
+                            .clone()
+                            .expect("connected service owner control");
+                        owner_reconnect = Some(Box::pin(reconnect_owner_control(
+                            control,
+                            runtime_config.clone(),
+                            paths.clone(),
+                            account.owner_user_id,
+                            owner_auth.clone(),
+                            owner_unstable_ends,
+                        )));
                     }
-                });
+                }
+            }
+            reconnected = finish_owner_reconnect(&mut owner_reconnect) => {
+                owner_reconnect = None;
+                match reconnected {
+                    Ok(()) => {
+                        owner_restored_at = Some(tokio::time::Instant::now());
+                        eprintln!("Owner connection restored.");
+                    }
+                    Err(_) => break Err(owner_sign_in_revoked(&paths, &owner_auth)),
+                }
             }
             _ = &mut service_stable, if service_recovery_pending => {
                 service_ledger.clear();
@@ -1155,6 +1227,8 @@ async fn run_owned_service(
         }
     };
 
+    // An unfinished reconnect must not leave a half-built owner client.
+    drop(owner_reconnect);
     let _ = shutdown_tx.send(true);
     let provider_shutdown_timed_out = tokio::time::timeout(Duration::from_secs(15), async {
         while let Some((installation_id, _, result)) = providers.next().await {
@@ -1307,6 +1381,17 @@ async fn reconcile_owner_dm_chat_ids(
         );
     }
     Ok(())
+}
+
+/// Clears the revoked owner sign-in and parks the service for setup.
+fn owner_sign_in_revoked(
+    paths: &BridgePaths,
+    owner_auth: &AuthCredential,
+) -> Box<dyn std::error::Error> {
+    match clear_bridge_owner_authority(paths, owner_auth) {
+        Ok(_) => BridgeSetupRequired::new("owner_credential_expired", OWNER_SIGN_IN_EXPIRED).into(),
+        Err(error) => error,
+    }
 }
 
 async fn wait_for_owner_connection_end(

@@ -337,7 +337,7 @@ impl BotDm {
                 .as_owner
                 .then(|| self.owner.as_ref().map(|owner| owner.client()))
                 .flatten();
-            let client = owner.unwrap_or(&self.bot);
+            let client = owner.as_ref().unwrap_or(&self.bot);
             // Without an owner session, fall back to a labeled bot post.
             let fallback_text;
             let text = if post.as_owner && owner.is_none() && !post.text.is_empty() {

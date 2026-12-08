@@ -871,7 +871,7 @@ pub(super) async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::
             if status.success() {
                 parked = true;
             } else if status.code() == Some(super::SERVICE_RETRY_EXIT) {
-                // A lost connection, not a bad build: restart without
+                // A failure a restart heals, not a bad build: restart without
                 // counting it; the worker's own ledger paces the retries.
                 next_start = now + Duration::from_secs(10);
             } else {
