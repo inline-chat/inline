@@ -66,9 +66,16 @@ pub struct ClientConfig {
     pub replay_survives_rekey: bool,
     /// Sync tunables.
     pub sync: SyncConfig,
+    /// The transport reports TCP and TLS milestones while connecting.
+    pub milestones: bool,
 }
 
 impl ClientConfig {
+    /// Whether the transport reports connect milestones to the policy.
+    pub fn reports_progress(&self) -> bool {
+        self.milestones
+    }
+
     /// Today's Apple client.
     pub fn legacy() -> Self {
         Self {
@@ -82,6 +89,7 @@ impl ClientConfig {
             settle_unknown: false,
             replay_survives_rekey: false,
             sync: SyncConfig::default(),
+            milestones: false,
         }
     }
 
@@ -98,6 +106,7 @@ impl ClientConfig {
             settle_unknown: true,
             replay_survives_rekey: false,
             sync: SyncConfig::default(),
+            milestones: true,
         }
     }
 }
@@ -148,6 +157,8 @@ pub enum Outcome {
 /// Inputs.
 #[derive(Clone, Debug)]
 pub enum ClientIn {
+    /// The socket's transport made progress (TCP connected, TLS done).
+    Progress(LinkId),
     /// The socket's transport is up.
     Opened(LinkId),
     /// A record arrived.
@@ -380,6 +391,11 @@ impl Client {
     pub fn handle(&mut self, now: Ms, input: ClientIn, server: &BucketServer) {
         self.now = self.now.max(now);
         match input {
+            ClientIn::Progress(link) => {
+                if let Some(socket) = self.socket.filter(|socket| socket.link == link) {
+                    self.link_input(link::Input::Progress(socket.attempt));
+                }
+            }
             ClientIn::Opened(link) => self.transport_opened(link),
             ClientIn::Frame(link, down) => self.frame(link, down, server),
             ClientIn::Closed(link, closed) => self.transport_closed(link, closed, server),
@@ -492,7 +508,10 @@ impl Client {
         };
         self.link_input(link::Input::Data(socket.attempt));
         match down {
-            Down::KeyExchange { key: None } => self.send(link, Up::KeyExchange { step: 2 }),
+            Down::KeyExchange { key: None } => {
+                self.link_input(link::Input::Progress(socket.attempt));
+                self.send(link, Up::KeyExchange { step: 2 });
+            }
             Down::KeyExchange { key: Some(key) } => {
                 self.key = Some(key);
                 if let Some(socket) = self.socket.as_mut() {

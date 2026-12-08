@@ -92,6 +92,7 @@ enum Ev {
     Up(LinkId, Up),
     Down(LinkId, Down),
     Accept(LinkId),
+    Milestone(LinkId),
     Opened(LinkId),
     ClientClosed(LinkId, Closed),
     ServerClosed(LinkId),
@@ -390,6 +391,11 @@ impl World {
                     }
                 }
             }
+            Ev::Milestone(link) => {
+                if self.wire_state(link) == LinkState::Connecting && self.client.config.reports_progress() {
+                    self.client_in(ClientIn::Progress(link));
+                }
+            }
             Ev::Opened(link) => {
                 if self.wire_state(link) == LinkState::Connecting && self.server.holds(link) {
                     self.set_wire(link, LinkState::Open);
@@ -630,6 +636,9 @@ impl World {
                     }
                 } else {
                     let rtt = self.rtt_ms.max(1.0);
+                    // TCP connected after one round trip, TLS after two.
+                    self.queue.push(now + rtt as Ms, Ev::Milestone(link));
+                    self.queue.push(now + (rtt * 2.0) as Ms - 1, Ev::Milestone(link));
                     self.queue.push(now + (rtt * 2.0) as Ms, Ev::Accept(link));
                     self.queue.push(now + (rtt * 2.5) as Ms, Ev::Opened(link));
                 }
