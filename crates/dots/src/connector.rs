@@ -21,7 +21,10 @@ use crate::realtime::{self, RealtimePolicy, Signal};
 use crate::types::{Attachment, Decision, Elicitation, Message, TaskSummary};
 
 const PAGE: u32 = 32;
-const OVERLAP: usize = 33;
+/// Recent message ids kept to resume from, oldest first. A poll reads after
+/// the oldest, so it rechecks the other `OVERLAP - 1` for late changes; that
+/// stays under a page, and an idle poll is one request.
+pub const OVERLAP: usize = PAGE as usize;
 const MAX_PAGES_PER_POLL: usize = 20;
 const CHECKPOINT_VERSION: u32 = 1;
 const TASK_HISTORY_LIMIT: usize = 50;
@@ -1729,6 +1732,6 @@ mod tests {
         }
         state.remember("m39");
         assert_eq!(state.recent.len(), OVERLAP);
-        assert_eq!(state.resume_after().as_deref(), Some("m7"));
+        assert_eq!(state.resume_after().as_deref(), Some("m8"));
     }
 }

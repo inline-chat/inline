@@ -1357,7 +1357,7 @@ async fn review_active_task_is_resumed_after_it_leaves_message_overlap() {
     eventually("task announcement outside overlap", || {
         let raw = store.kv_get("connector.checkpoint").unwrap().unwrap();
         let cp: inline_dots::connector::SyncState = serde_json::from_str(&raw).unwrap();
-        cp.recent.len() == 33 && !cp.recent.contains(&task_message)
+        cp.recent.len() == inline_dots::connector::OVERLAP && !cp.recent.contains(&task_message)
     })
     .await;
     stop.send(true).unwrap();
@@ -1412,7 +1412,7 @@ async fn review_realtime_update_reconciles_an_older_message() {
     eventually("older message outside overlap", || {
         let raw = store.kv_get("connector.checkpoint").unwrap().unwrap();
         let cp: inline_dots::connector::SyncState = serde_json::from_str(&raw).unwrap();
-        cp.recent.len() == 33 && !cp.recent.contains(&old)
+        cp.recent.len() == inline_dots::connector::OVERLAP && !cp.recent.contains(&old)
     })
     .await;
     {
@@ -1470,6 +1470,55 @@ async fn polling_without_realtime_keeps_its_interval() {
     assert_eq!(
         after, before,
         "a closed signal stream must not bypass the 60-second poll interval"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_poll_with_a_full_window_is_one_request() {
+    let (fake, base) = start().await;
+    let connector = Arc::new(DotsConnector::new(
+        client(&base, Arc::new(CountingTokens::default())),
+        ConnectorSettings {
+            realtime: false,
+            poll_without_socket: Duration::from_millis(100),
+            ..Default::default()
+        },
+    ));
+    let (events, mut receiver) = mpsc::channel(256);
+    let worker = tokio::spawn(async move { connector.run(None, events).await });
+    let mut next_checkpoint = async || loop {
+        if let Some(ConnectorEvent::Checkpoint(raw)) =
+            tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+                .await
+                .unwrap()
+        {
+            return serde_json::from_str::<inline_dots::connector::SyncState>(&raw).unwrap();
+        }
+    };
+    next_checkpoint().await;
+    {
+        let mut state = fake.lock().unwrap();
+        for n in 0..40 {
+            state.add(
+                DOT_MEMBER,
+                json!({"text":format!("later {n}"), "attachments":[]}),
+                json!({}),
+            );
+        }
+    }
+    while next_checkpoint().await.recent.len() < inline_dots::connector::OVERLAP {}
+    // A pass emits a checkpoint after its poll and another after tasks, so
+    // a poll that lists twice shows as a gap of 2.
+    let mut calls = Vec::new();
+    for _ in 0..8 {
+        next_checkpoint().await;
+        calls.push(fake.lock().unwrap().list_calls);
+    }
+    worker.abort();
+    let _ = worker.await;
+    assert!(
+        calls.windows(2).all(|pair| pair[1] - pair[0] <= 1) && calls[7] > calls[0],
+        "each idle poll should list messages once: {calls:?}"
     );
 }
 
@@ -1576,7 +1625,7 @@ async fn realtime_task_association_fetches_older_message_and_tracks_task() {
     eventually("older message outside overlap", || {
         let raw = store.kv_get("connector.checkpoint").unwrap().unwrap();
         let cp: inline_dots::connector::SyncState = serde_json::from_str(&raw).unwrap();
-        cp.recent.len() == 33 && !cp.recent.contains(&old)
+        cp.recent.len() == inline_dots::connector::OVERLAP && !cp.recent.contains(&old)
     })
     .await;
     fake.lock().unwrap().push(
