@@ -1524,9 +1524,14 @@ struct SidebarView: View {
     .overlay(alignment: .top) {
       // Floats over the list above the footer instead of growing the
       // bottom safe area bar, so the scroll edge stays where it was.
+      // A zero-height frame pinned to the bar's top edge, with the button
+      // hanging off its bottom, lifts it fully above the bar without
+      // relying on alignment guides (which the overlay ignored).
       if updates.showsSidebarAction {
         installUpdateButton
-          .alignmentGuide(.top) { $0[.bottom] + SidebarFooterMetrics.accessoryEdgePadding }
+          .fixedSize()
+          .frame(height: 0, alignment: .bottom)
+          .offset(y: -SidebarFooterMetrics.accessoryEdgePadding)
           .transition(.opacity)
       }
     }
