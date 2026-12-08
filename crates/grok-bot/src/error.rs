@@ -35,6 +35,9 @@ pub enum GrokError {
     /// No usable session; the owner must sign in.
     #[error("Grok Bot sign-in needed: {0}")]
     NeedsLogin(String),
+    /// Something else is using what this needs right now; try again later.
+    #[error("{0}")]
+    Busy(&'static str),
 }
 
 impl GrokError {
@@ -50,7 +53,10 @@ impl GrokError {
     pub fn is_retryable(&self) -> bool {
         match self {
             GrokError::Rpc { retryable, .. } => *retryable,
-            GrokError::Connect(_) | GrokError::Closed | GrokError::Timeout(_) => true,
+            GrokError::Connect(_)
+            | GrokError::Closed
+            | GrokError::Timeout(_)
+            | GrokError::Busy(_) => true,
             GrokError::Upgrade(status) => *status >= 500,
             GrokError::Shape(_) | GrokError::NeedsLogin(_) => false,
         }

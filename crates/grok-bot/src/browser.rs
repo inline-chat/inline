@@ -72,6 +72,9 @@ pub async fn login(
     session_path: &Path,
     timeout: Duration,
 ) -> GrokResult<Session> {
+    // Held while the window is open, so a capture by a running bridge
+    // doesn't take the profile (and close this window) mid sign-in.
+    let _signing_in = SignInMarker::hold(profile_dir);
     let mut chrome = Chrome::launch(chrome_path, profile_dir, SIGN_IN_URL, false).await?;
     let deadline = Instant::now() + timeout;
     let mut tried: Option<Session> = None;
@@ -151,6 +154,11 @@ pub async fn capture_avatar_kit(config: &CaptureConfig, agent_id: &str) -> GrokR
     }
     let session = Session::load(&config.session_path)?
         .ok_or_else(|| GrokError::NeedsLogin("not signed in to Grok".into()))?;
+    if SignInMarker::held(&config.profile_dir).await {
+        return Err(GrokError::Busy(
+            "the Grok sign-in window is open; avatars are read after it closes",
+        ));
+    }
     let mut chrome =
         Chrome::launch(&config.chrome, &config.profile_dir, "about:blank", true).await?;
     let result = tokio::time::timeout(CAPTURE_TIMEOUT, async {
@@ -440,6 +448,40 @@ impl Chrome {
     }
 }
 
+/// A file in the profile naming the process whose sign-in window is open.
+/// Launching Chrome on the profile stops any other Chrome using it, so a
+/// headless capture must not start while it is held.
+struct SignInMarker(PathBuf);
+
+impl SignInMarker {
+    const NAME: &'static str = "inline-sign-in.pid";
+
+    fn hold(profile: &Path) -> Option<Self> {
+        let path = profile.join(Self::NAME);
+        std::fs::create_dir_all(profile).ok()?;
+        std::fs::write(&path, std::process::id().to_string()).ok()?;
+        Some(Self(path))
+    }
+
+    /// Whether a live process holds it. A marker left by a process that
+    /// died (killed during sign-in) doesn't count.
+    async fn held(profile: &Path) -> bool {
+        let Ok(text) = tokio::fs::read_to_string(profile.join(Self::NAME)).await else {
+            return false;
+        };
+        match text.trim().parse::<i32>() {
+            Ok(pid) if pid > 1 => signal(pid, "-0").await,
+            _ => false,
+        }
+    }
+}
+
+impl Drop for SignInMarker {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Stops a Chrome that outlived an earlier bridge run (for example after a
 /// SIGKILL) and clears its profile lock, so this launch does not hand off to
 /// it or wait on the lock.
@@ -499,4 +541,23 @@ async fn process_uses_profile(pid: i32, profile: &Path) -> bool {
     };
     String::from_utf8_lossy(&output.stdout)
         .contains(&format!("--user-data-dir={}", profile.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_sign_in_holds_the_profile_until_it_ends() {
+        let profile = std::env::temp_dir().join(format!("grok-sign-in-{}", std::process::id()));
+        assert!(!SignInMarker::held(&profile).await);
+        let marker = SignInMarker::hold(&profile).expect("marker written");
+        assert!(SignInMarker::held(&profile).await);
+        drop(marker);
+        assert!(!SignInMarker::held(&profile).await);
+        // A marker from a process that is gone doesn't block captures.
+        std::fs::write(profile.join(SignInMarker::NAME), "999999").unwrap();
+        assert!(!SignInMarker::held(&profile).await);
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
 }
