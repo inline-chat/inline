@@ -1,7 +1,7 @@
 # Apple host benchmarks
 
 Measures what a Swift host pays for the realtime stack written in Swift or in
-Rust. Results and the evaluation: `../../results/apple-evaluation.md`.
+Rust. Results and the evaluation: `../../results/apple-evaluation.html`.
 
 - `../corebench`: the real `inline-protocol` record layer, `inline-session`
   (with its fake server) and prost decode, behind UniFFI and behind a thin C
