@@ -13,6 +13,7 @@
 
 pub mod campaign;
 pub mod client;
+pub mod herd;
 pub mod server;
 pub mod sim;
 pub mod wire;

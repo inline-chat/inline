@@ -149,13 +149,10 @@ pub fn variants() -> Vec<Variant> {
                 max: Duration::from_secs(12),
                 multiplier: 3,
             },
-            idle_interval: Duration::from_secs(30),
+            idle_interval: Duration::from_secs(15),
         },
         ..LinkConfig::telegram_like()
     };
-    let mut rekey = named("next+rekey", ClientConfig::next());
-    rekey.client.replay_survives_rekey = true;
-    rekey.server.replay_survives_rekey = true;
     let mut drain = named("next+drain", ClientConfig::next());
     drain.server.close_at_drain = true;
     let mut keys = named("next+keys", ClientConfig::next());
@@ -163,8 +160,17 @@ pub fn variants() -> Vec<Variant> {
     let mut server_fixes = named("next+server", ClientConfig::next());
     server_fixes.server.close_at_drain = true;
     server_fixes.server.keys_survive_restart = true;
+    let progress = |timeout_s: u64, idle_s: u64| LinkConfig {
+        liveness: Liveness::Progress {
+            timeout: Timeout::Fixed(Duration::from_secs(timeout_s)),
+            idle_interval: Duration::from_secs(idle_s),
+        },
+        ..LinkConfig::telegram_like()
+    };
     vec![
+        // Today's Apple client.
         named("legacy", ClientConfig::legacy()),
+        // One change at a time on top of it.
         named(
             "legacy+wait",
             ClientConfig {
@@ -184,13 +190,29 @@ pub fn variants() -> Vec<Variant> {
             },
         ),
         named(
-            "progress-link",
+            "link-only",
             ClientConfig {
                 link: LinkConfig::telegram_like(),
+                milestones: true,
                 ..ClientConfig::legacy()
             },
         ),
+        // The candidate and its rejected neighbours.
         named("next", ClientConfig::next()),
+        named(
+            "next-idle30",
+            ClientConfig {
+                link: progress(12, 30),
+                ..ClientConfig::next()
+            },
+        ),
+        named(
+            "next-t8",
+            ClientConfig {
+                link: progress(8, 15),
+                ..ClientConfig::next()
+            },
+        ),
         named(
             "next-adaptive",
             ClientConfig {
@@ -198,7 +220,14 @@ pub fn variants() -> Vec<Variant> {
                 ..ClientConfig::next()
             },
         ),
-        rekey,
+        named(
+            "next-nomile",
+            ClientConfig {
+                milestones: false,
+                ..ClientConfig::next()
+            },
+        ),
+        // Server changes under the candidate.
         drain,
         keys,
         server_fixes,
