@@ -224,6 +224,7 @@ impl V2Config {
             Vocabulary::Claude => proto::AgentSessionProvider::Claude,
             Vocabulary::OpenCode => proto::AgentSessionProvider::OpenCode,
             Vocabulary::Amp => proto::AgentSessionProvider::Amp,
+            Vocabulary::Pi => proto::AgentSessionProvider::Pi,
         }
     }
 }
@@ -1827,7 +1828,7 @@ impl Runtime {
             .or_else(|| match self.config.vocabulary {
                 Vocabulary::Claude => Some(settings::PERMISSION_FULL_ACCESS[0].to_owned()),
                 Vocabulary::Codex => Some(settings::PERMISSION_FULL_ACCESS[1].to_owned()),
-                Vocabulary::OpenCode | Vocabulary::Amp => None,
+                Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Pi => None,
             })
             .filter(|mode| settings::permission_allowed(catalog, mode))
     }
@@ -1958,7 +1959,7 @@ impl Runtime {
     async fn catalog_for_chat(&mut self, chat_id: i64) -> Catalog {
         if !matches!(
             self.config.vocabulary,
-            Vocabulary::OpenCode | Vocabulary::Amp
+            Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Pi
         ) {
             return self.catalog().await;
         }
@@ -2661,7 +2662,7 @@ impl Runtime {
                 );
                 if matches!(
                     self.config.vocabulary,
-                    Vocabulary::OpenCode | Vocabulary::Amp
+                    Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Pi
                 ) {
                     let catalog = self.catalog_for_chat(chat_id).await;
                     let info = self.agent.harness.describe();
@@ -2853,6 +2854,7 @@ impl Runtime {
                 Vocabulary::Claude => "Claude Code",
                 Vocabulary::OpenCode => "OpenCode",
                 Vocabulary::Amp => "Amp",
+                Vocabulary::Pi => "Pi",
             },
             info.executable
                 .version
@@ -6059,7 +6061,10 @@ fn native_operation_supported(
     manifest.map_or(
         // Native harnesses learn their manifest when their first session
         // opens. An absent manifest must not remove Claude's existing UI.
-        !matches!(vocabulary, Vocabulary::OpenCode | Vocabulary::Amp),
+        !matches!(
+            vocabulary,
+            Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Pi
+        ),
         |manifest| manifest.availability.op(kind).is_supported(),
     )
 }
@@ -6072,7 +6077,10 @@ fn harness_command_candidate(
     if !INLINE_COMMANDS.contains(&name) {
         return true;
     }
-    if !matches!(vocabulary, Vocabulary::OpenCode | Vocabulary::Amp) {
+    if !matches!(
+        vocabulary,
+        Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Pi
+    ) {
         return false;
     }
     let kind = match name {
@@ -6098,7 +6106,7 @@ fn harness_command_text(text: &str, bot_username: &str) -> String {
 
 /// `/help`: what this agent answers to.
 fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
-    if acp || vocabulary == Vocabulary::Amp {
+    if acp || matches!(vocabulary, Vocabulary::Amp | Vocabulary::Pi) {
         return format!(
             "{agent_name} commands:\n/status · current model and folder\n/model, /reasoning, /permissions · settings for this thread\n/stop · stop the current turn; /pause and /resume\n/new <task> · a new thread with a fresh session\n/follow, /unfollow · choose which messages to answer\n/share @name, /unshare @name · who may use me (owner)\n/release · close this session while preserving its history\nThe agent's advertised commands and installed skills work as you type them."
         );
@@ -6113,7 +6121,9 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
         Vocabulary::OpenCode => {
             "/plan, /plan off · OpenCode's plan agent, or back to build\n/undo · undo the last turn, files and conversation\nOpenCode's own commands and skills work as you type them; /terminal opens this session in OpenCode alongside Inline.\n"
         }
-        Vocabulary::Amp => unreachable!("ACP providers have capability-limited help above"),
+        Vocabulary::Amp | Vocabulary::Pi => {
+            unreachable!("Amp and Pi have capability-limited help above")
+        }
     };
     let sessions = match vocabulary {
         Vocabulary::Codex | Vocabulary::Claude => {
