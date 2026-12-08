@@ -195,6 +195,18 @@ impl FakeServer {
         self.send(&body, true, unix_ms);
     }
 
+    /// Answers a duplicate of a request that is still running, as the real
+    /// server does from its replay table (`msgs_state_info`, state 0x04).
+    pub fn still_running(&mut self, request_message_id: i64, unix_ms: i64) {
+        let body = [
+            0x04de_b57d_u32.to_le_bytes().as_slice(),
+            &request_message_id.to_le_bytes(),
+            &[1, 0x04, 0, 0],
+        ]
+        .concat();
+        self.send(&body, false, unix_ms);
+    }
+
     /// Pushes an `inline.update` around `payload`.
     pub fn push_update(&mut self, payload: &[u8], unix_ms: i64) {
         let update = encode_inline_update(payload).expect("update encodes");
