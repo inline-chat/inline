@@ -34,6 +34,9 @@ import {
 import { connectionBackgroundWork } from "../../ws/backgroundWork"
 import { connectionManager } from "../../ws/connections"
 import { applicationBackgroundWork } from "../../lifecycle/backgroundWork"
+import { botChatSettingsBroker } from "../../modules/botChatSettings/broker"
+import { unreachableBotChatSettingsResponse } from "../../modules/botChatSettings/validation"
+import { botFilesystemBroker } from "../../modules/botFilesystem/broker"
 
 const deferred = <A>() => {
   let resolve:
@@ -396,6 +399,42 @@ describe("production shutdown ownership", () => {
       await applicationBackgroundWork.waitForIdle()
       await finalized.promise
     }
+  })
+
+  it("answers requests waiting on local bots as soon as the drain begins", async () => {
+    const order: string[] = []
+    const application = Layer.effectDiscard(HttpRouter.HttpRouter.use(() =>
+      Effect.acquireRelease(Effect.void, () => Effect.sync(() => { order.push("runtime") })),
+    )).pipe(Layer.provideMerge(makeHttpKernelMiddlewareLayer({ isProduction: false })))
+    const handle = await startCoreProductionServer({
+      application,
+      hostname: "127.0.0.1",
+      inlineProtocolConfiguration: { enabled: false },
+      markShuttingDown: () => {},
+      startClusterServices: false,
+    })
+    const settings = botChatSettingsBroker.create({ botUserId: 7001, actorUserId: 7002, chatId: 7003, operation: "request" })
+    const files = botFilesystemBroker.create(7001, "shutdown-test-connection")
+    expect(files).toBeDefined()
+    const settingsAnswer = settings.response.then((response) => {
+      order.push("settings")
+      return response
+    })
+    const filesAnswer = files!.response.then((response) => {
+      order.push("files")
+      return response
+    })
+
+    const shutdown = handle.shutdown()
+    // Released synchronously with the drain, not after the brokers' 10s timeout.
+    await Promise.resolve()
+    expect(order).toEqual(["settings", "files"])
+    await shutdown
+
+    expect(order).toEqual(["settings", "files", "runtime"])
+    expect(await settingsAnswer).toEqual(unreachableBotChatSettingsResponse())
+    expect((await filesAnswer).result.oneofKind).toBe("problem")
+    expect(botChatSettingsBroker.pendingCount).toBe(0)
   })
 
   it("drains V3 client-type hydration before disposing the runtime", async () => {
