@@ -474,21 +474,3 @@ struct OwnedBotAccessSheet: View {
     }
   }
 }
-
-/// Marks a participant who has access to the selected bot.
-struct AgentAccessBadge: View {
-  var size: CGFloat = 20
-
-  var body: some View {
-    Image(systemName: "checkmark.circle.fill")
-      .font(.system(size: size, weight: .semibold))
-      .symbolRenderingMode(.palette)
-      .foregroundStyle(.white, Color(uiColor: .systemGreen))
-      .background(
-        Circle()
-          .fill(Color(uiColor: .secondarySystemGroupedBackground))
-          .padding(-2)
-      )
-      .accessibilityHidden(true)
-  }
-}

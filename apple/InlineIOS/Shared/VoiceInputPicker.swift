@@ -23,21 +23,6 @@ struct VoiceInputState: Equatable, Sendable {
     pendingDeviceId: nil
   )
 
-  var selectedDevice: VoiceInputDevice? {
-    guard let selectedDeviceId else { return nil }
-    return devices.first { $0.id == selectedDeviceId }
-  }
-
-  var preferredDevice: VoiceInputDevice? {
-    guard let preferredDeviceId else { return nil }
-    return devices.first { $0.id == preferredDeviceId }
-  }
-
-  var visibleDevice: VoiceInputDevice? {
-    guard let visibleSelectionId else { return nil }
-    return devices.first { $0.id == visibleSelectionId }
-  }
-
   var visibleSelectionId: VoiceInputDevice.ID? {
     if let pendingDeviceId, devices.contains(where: { $0.id == pendingDeviceId }) {
       return pendingDeviceId
@@ -54,35 +39,6 @@ struct VoiceInputState: Equatable, Sendable {
     return nil
   }
 
-  var checkedDeviceId: VoiceInputDevice.ID? {
-    availablePreferredDeviceId
-  }
-
-  var isAutoSelected: Bool {
-    availablePreferredDeviceId == nil && pendingDeviceId == nil
-  }
-
-  var currentDefaultDeviceName: String? {
-    guard isAutoSelected else { return nil }
-    return selectedDevice?.name
-  }
-
-  var isSwitchingInput: Bool {
-    guard let pendingDeviceId else { return false }
-    return pendingDeviceId != selectedDeviceId
-  }
-
-  var buttonSystemImage: String {
-    visibleDevice?.systemImage ?? selectedDevice?.systemImage ?? preferredDevice?.systemImage ?? "ellipsis"
-  }
-
-  private var availablePreferredDeviceId: VoiceInputDevice.ID? {
-    guard let preferredDeviceId, devices.contains(where: { $0.id == preferredDeviceId }) else {
-      return nil
-    }
-
-    return preferredDeviceId
-  }
 }
 
 enum VoiceInputPreferencePersistence: Sendable {
@@ -459,87 +415,5 @@ enum VoiceInputError: LocalizedError {
     case .inputUnavailable:
       "Microphone input is unavailable."
     }
-  }
-}
-
-@MainActor
-struct VoiceInputPickerButton: View {
-  @ObservedObject var controller: VoiceInputController
-  let isEnabled: Bool
-  let onSelectAuto: @MainActor () -> Void
-  let onSelect: @MainActor (VoiceInputDevice.ID) -> Void
-
-  var body: some View {
-    Menu {
-      Button(action: onSelectAuto) {
-        Label {
-          VStack(alignment: .leading, spacing: 1) {
-            Text("Auto")
-            autoSubtitle
-          }
-        } icon: {
-          Image(systemName: autoIconSystemImage)
-        }
-      }
-
-      Section("Pick a preferred device") {
-        ForEach(state.devices) { device in
-          Button {
-            onSelect(device.id)
-          } label: {
-            Label {
-              Text(device.name)
-            } icon: {
-              if device.id == state.pendingDeviceId {
-                ProgressView()
-                  .controlSize(.small)
-              } else {
-                Image(systemName: device.id == state.checkedDeviceId ? "checkmark" : device.systemImage)
-              }
-            }
-          }
-        }
-      }
-    } label: {
-      ZStack {
-        Image(systemName: state.buttonSystemImage)
-          .opacity(state.isSwitchingInput ? 0.2 : 1)
-
-        if state.isSwitchingInput {
-          ProgressView()
-            .controlSize(.small)
-        }
-      }
-    }
-    .disabled(!isEnabled)
-    .accessibilityLabel("Microphone")
-    .accessibilityValue(accessibilityValue)
-  }
-
-  private var state: VoiceInputState {
-    controller.state
-  }
-
-  @ViewBuilder
-  private var autoSubtitle: some View {
-    if let deviceName = state.currentDefaultDeviceName {
-      Text("Current: \(deviceName)")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-    } else {
-      Text("System default")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-    }
-  }
-
-  private var autoIconSystemImage: String {
-    state.isAutoSelected ? "checkmark" : "mic.fill"
-  }
-
-  private var accessibilityValue: String {
-    let deviceName = state.visibleDevice?.name ?? state.selectedDevice?.name ?? "Unavailable"
-    guard state.isAutoSelected else { return deviceName }
-    return "Auto, \(deviceName)"
   }
 }

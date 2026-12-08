@@ -230,8 +230,6 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
   /// persisted draft during the edit and comes back once the edit is sent or cancelled.
   var draftBeforeEdit: NSAttributedString?
 
-  let previewViewModel = SwiftUIPhotoPreviewViewModel()
-  let multiPhotoPreviewViewModel = SwiftUIPhotoPreviewViewModel()
   var isPickerPresented = false
   var activePickerMode: MediaPickerMode = .photos
   var currentPreviewUsesAttachmentPicker = false
