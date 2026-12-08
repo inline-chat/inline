@@ -67,6 +67,8 @@ use self::bot_settings::{
     value_to_proto,
 };
 
+/// How long a sync step waits for another caller's realtime (re)connect.
+const SYNC_STEP_REALTIME_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const DEFAULT_API_BASE_URL: &str = "https://api.inline.chat/v1";
 const DEFAULT_REALTIME_URL: &str = "wss://api.inline.chat/realtime";
 const CHAT_REPAIR_MESSAGE_LIMIT: usize = 100;
@@ -844,7 +846,22 @@ impl SdkBackend {
 
     async fn ensure_realtime(&self, session: &StoredSession) -> BackendResult<RealtimeSession> {
         let generation = self.source_generation();
-        let mut realtime = self.realtime.lock().await;
+        let mut realtime = if crate::store::IN_SYNC_BATCH.try_with(|_| ()).is_ok() {
+            // A sync step holds the store's write gate, and a reconnect
+            // holding this lock waits on that gate to check for a logout.
+            // Waiting here without a bound would deadlock both: the step
+            // gives up instead, rolls back, and is fetched again.
+            tokio::time::timeout(SYNC_STEP_REALTIME_WAIT, self.realtime.lock())
+                .await
+                .map_err(|_| {
+                    BackendError::new(
+                        ClientErrorCategory::Timeout,
+                        "realtime connection is reconnecting",
+                    )
+                })?
+        } else {
+            self.realtime.lock().await
+        };
         if generation != self.account_generation.load(Ordering::Acquire) {
             return Err(BackendError::new(
                 ClientErrorCategory::AuthRequired,
