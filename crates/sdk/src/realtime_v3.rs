@@ -449,6 +449,10 @@ pub struct InlineProtocolV3Connection {
     attempted: HashSet<RequestId>,
     pending_update_payloads: VecDeque<Vec<u8>>,
     pending_update_bytes: usize,
+    /// Pushed updates were dropped because more arrived than are kept before
+    /// an owner takes the session. The owner then resyncs by reconnecting;
+    /// a call on this path is never failed for updates it did not ask for.
+    updates_overflowed: bool,
 }
 
 /// Returns `body` unchanged unless it is `gzip_packed`, which is inflated with
@@ -504,6 +508,7 @@ impl InlineProtocolV3Connection {
             attempted: HashSet::new(),
             pending_update_payloads: VecDeque::new(),
             pending_update_bytes: 0,
+            updates_overflowed: false,
         };
         connection.flush().await?;
         if handshake {
@@ -837,11 +842,17 @@ impl InlineProtocolV3Connection {
     /// the multiplexed session owner.
     fn keep_unclaimed(&mut self, event: Event) -> Result<(), InlineProtocolV3Error> {
         if let Event::Update(payload) = event {
+            if self.updates_overflowed {
+                return Ok(());
+            }
             if self.pending_update_payloads.len() >= PENDING_UPDATE_CAPACITY
                 || self.pending_update_bytes.saturating_add(payload.len())
                     > PENDING_UPDATE_BYTE_CAPACITY
             {
-                return Err(InlineProtocolV3Error::UpdateBufferOverflow);
+                self.updates_overflowed = true;
+                self.pending_update_payloads.clear();
+                self.pending_update_bytes = 0;
+                return Ok(());
             }
             self.pending_update_bytes += payload.len();
             self.pending_update_payloads.push_back(payload);
@@ -970,8 +981,15 @@ pub(crate) async fn run_inline_protocol_v3_session(
         request_timeout,
         events: unclaimed,
         mut pending_update_payloads,
+        updates_overflowed,
         ..
     } = connection;
+    // Updates were dropped before this owner took the session: end it, so
+    // the client reconnects and its sync fetches what was missed.
+    if updates_overflowed {
+        let _ = closed.send(true);
+        return;
+    }
     let mut owner = SessionOwner {
         pending: HashMap::new(),
         events: &events,
