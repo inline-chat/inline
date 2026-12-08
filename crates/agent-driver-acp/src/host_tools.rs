@@ -41,7 +41,8 @@ const CURRENT_MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 const SUPPORTED_MCP_PROTOCOL_VERSIONS: [&str; 3] =
     [CURRENT_MCP_PROTOCOL_VERSION, "2025-03-26", "2024-11-05"];
 
-type TurnResolver = Arc<dyn Fn(&ProviderSessionId) -> Option<TurnId> + Send + Sync>;
+/// Names the running turn of a native session, if any.
+pub type TurnResolver = Arc<dyn Fn(&ProviderSessionId) -> Option<TurnId> + Send + Sync>;
 
 #[derive(Clone)]
 pub(crate) struct AcpHostToolProxy {
@@ -240,7 +241,7 @@ impl InlineToolsServer {
     /// tool calls outside a turn are refused.
     pub fn bind(
         configuration: HostToolConfiguration,
-        resolve_turn: Arc<dyn Fn(&ProviderSessionId) -> Option<TurnId> + Send + Sync>,
+        resolve_turn: TurnResolver,
     ) -> DriverResult<Self> {
         Ok(Self {
             proxy: AcpHostToolProxy::bind(configuration, resolve_turn)?,
