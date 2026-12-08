@@ -149,7 +149,6 @@ class MessageListAppKit: NSViewController {
   private var toolbarDisplayModeObservation: NSKeyValueObservation?
 
   // Translation system
-  private let translationViewModel: TranslationViewModel
   private var hasAnalyzedInitialMessages = false
   private var deferredTranslationTask: Task<Void, Never>?
   private var hasDeferredInitialTranslation = false
@@ -202,7 +201,6 @@ class MessageListAppKit: NSViewController {
         for: peerId,
         chatId: chat.id
       )
-    translationViewModel = TranslationViewModel(peerId: peerId)
 
     super.init(nibName: nil, bundle: nil)
 
@@ -4378,7 +4376,7 @@ class MessageListAppKit: NSViewController {
       }
     }
 
-    translationViewModel.messagesDisplayed(messages: messages)
+    TranslationCoordinator.shared.messagesDisplayed(peer: peerId, messages: messages)
 
     guard analyzeForDetection, !hasAnalyzedInitialMessages else { return }
 

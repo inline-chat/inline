@@ -978,7 +978,6 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
 
   // MARK: - Translation
 
-  private lazy var translationViewModel = TranslationViewModel(peerId: peerId)
   private var hasAnalyzedInitialMessages = false
   private var deferredTranslationTask: Task<Void, Never>?
   private var hasDeferredInitialTranslation = false
@@ -1027,7 +1026,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       try? await Task.sleep(nanoseconds: 250_000_000)
       if Task.isCancelled { return }
     }
-    translationViewModel.messagesDisplayed(messages: messages)
+    TranslationCoordinator.shared.messagesDisplayed(peer: peerId, messages: messages)
     guard analyzeForDetection, !hasAnalyzedInitialMessages else { return }
     await TranslationDetector.shared.analyzeMessages(peer: peerId, messages: messages)
     hasAnalyzedInitialMessages = true

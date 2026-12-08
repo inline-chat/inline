@@ -25,6 +25,9 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
   case hold
   case swipeToReply
   case translationControls
+  case translationMode
+  case translationLanguage
+  case readableLanguages
   case openReplyThreadsInSidePane
   case openChatsCleanup
   case developerMode
@@ -142,6 +145,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
       .billing
     case .launchAtLogin, .automaticSpellCorrection, .checkSpellingWhileTyping, .shortenSupportedLinks,
          .sendMessages, .syncMessageGestures, .doubleClick, .hold, .swipeToReply, .translationControls,
+         .translationMode, .translationLanguage, .readableLanguages,
          .openReplyThreadsInSidePane, .openChatsCleanup, .developerMode:
       .general
     case .appearance, .theme, .sidebarItemSize, .sidebarActiveItemStyle, .chatIcon, .sidebarTint, .messageStyle, .preferredSkinTone,
@@ -198,6 +202,9 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .hold: "Hold"
     case .swipeToReply: "Swipe to Reply"
     case .translationControls: "Translation Controls"
+    case .translationMode: "Chats in Other Languages"
+    case .translationLanguage: "Translate Into"
+    case .readableLanguages: "Languages You Read"
     case .openReplyThreadsInSidePane: "Open Reply Threads in Side Pane"
     case .openChatsCleanup: "Open Chats Cleanup"
     case .developerMode: "Developer Mode"
@@ -287,6 +294,8 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .syncMessageGestures, .doubleClick, .hold, .swipeToReply, .translationControls,
          .openReplyThreadsInSidePane:
       "Messages"
+    case .translationMode, .translationLanguage: "Translation"
+    case .readableLanguages: "Languages You Read"
     case .openChatsCleanup: "Sidebar"
     case .appearance, .theme: "Appearance"
     case .sidebarItemSize, .sidebarActiveItemStyle, .chatIcon, .sidebarTint: "Sidebar"
@@ -351,6 +360,9 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .hold: ["long press", "gesture"]
     case .swipeToReply: ["gesture", "trackpad", "direction"]
     case .translationControls: ["translate", "language"]
+    case .translationMode: ["translate", "automatic", "auto translate", "prompt", "suggest"]
+    case .translationLanguage: ["translate", "target", "language"]
+    case .readableLanguages: ["translate", "language", "bilingual", "multilingual", "keyboard", "i read"]
     case .openReplyThreadsInSidePane: ["thread", "replies", "split"]
     case .openChatsCleanup: ["archive", "close", "tabs"]
     case .developerMode: ["debug", "ids", "chat id", "user id", "api", "bots", "integrations"]

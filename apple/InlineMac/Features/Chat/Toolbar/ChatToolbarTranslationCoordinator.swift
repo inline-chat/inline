@@ -104,7 +104,7 @@ struct ChatToolbarTranslationPresentations: ViewModifier {
           isTranslationEnabled = enabled
         }
         .onReceive(TranslationDetector.shared.needsTranslation) { event in
-          guard event.peer == peer, event.needsTranslation else { return }
+          guard event.peer == peer, event.shouldPrompt else { return }
           guard !isTranslationEnabled else { return }
           toolbarState.presentTranslationPrompt()
         }
