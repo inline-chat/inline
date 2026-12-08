@@ -389,7 +389,8 @@ impl Link {
             Input::RouteChanged => {
                 if self.config.reconnect_on_route_change {
                     if let Some(attempt) = self.current_attempt() {
-                        self.queue.push_back(Output::Close(attempt, Why::RouteChanged));
+                        self.queue
+                            .push_back(Output::Close(attempt, Why::RouteChanged));
                         self.phase = Phase::Down;
                     }
                     self.failures = 0;
@@ -419,7 +420,9 @@ impl Link {
                 }
             }
             Input::Opened(attempt) => {
-                if let Phase::Opening { attempt: current, .. } = self.phase
+                if let Phase::Opening {
+                    attempt: current, ..
+                } = self.phase
                     && current == attempt
                 {
                     let next_ping_at = match &self.config.liveness {
@@ -551,7 +554,10 @@ impl Link {
     /// The current attempt failed or closed; schedule the next one.
     fn closed(&mut self, close: Close) {
         let open_for = match self.phase {
-            Phase::Open(open) => Some((self.now.saturating_duration_since(open.opened_at), open.proven)),
+            Phase::Open(open) => Some((
+                self.now.saturating_duration_since(open.opened_at),
+                open.proven,
+            )),
             _ => None,
         };
         if let (Some(stable), Some((open_for, _))) = (self.config.stable_after, open_for)
@@ -606,8 +612,8 @@ impl Link {
                 cap,
                 jitter,
             } => {
-                let raw = base.as_secs_f64()
-                    + factor.as_secs_f64() * f64::from(failures).powf(exponent);
+                let raw =
+                    base.as_secs_f64() + factor.as_secs_f64() * f64::from(failures).powf(exponent);
                 let raw = raw.min(cap.as_secs_f64());
                 let spread = (self.unit() * 2.0 - 1.0) * jitter;
                 Duration::from_secs_f64((raw * (1.0 + spread)).max(0.0))
@@ -677,7 +683,7 @@ impl Link {
                 let timeout = self.resolve(timeout);
                 if let Some(since) = open.awaiting_since {
                     if now.saturating_duration_since(since) >= timeout {
-                        return self.fail(Why::Unresponsive);
+                        self.fail(Why::Unresponsive);
                     }
                 } else if now.saturating_duration_since(open.last_activity) >= idle_interval {
                     if let Phase::Open(open) = &mut self.phase {
@@ -756,10 +762,16 @@ mod tests {
 
     #[test]
     fn progress_liveness_ignores_a_quiet_idle_link_until_its_ping_goes_unanswered() {
-        let mut link = Link::new(LinkConfig::telegram_like(), at(0), Box::new(SeededRng::new(1)));
+        let mut link = Link::new(
+            LinkConfig::telegram_like(),
+            at(0),
+            Box::new(SeededRng::new(1)),
+        );
         link.handle_input(at(0), Input::Want(true));
         let (out, _) = drain(&mut link);
-        let Output::Open(attempt) = out[0] else { panic!("{out:?}") };
+        let Output::Open(attempt) = out[0] else {
+            panic!("{out:?}")
+        };
         link.handle_input(at(100), Input::Opened(attempt));
         link.handle_input(at(150), Input::Data(attempt));
         let (_, deadline) = drain(&mut link);
@@ -770,12 +782,19 @@ mod tests {
         assert_eq!(deadline, Some(at(27_150)));
         link.handle_input(at(27_150), Input::Timeout);
         let (out, _) = drain(&mut link);
-        assert!(matches!(out[0], Output::Close(a, Why::Unresponsive) if a == attempt), "{out:?}");
+        assert!(
+            matches!(out[0], Output::Close(a, Why::Unresponsive) if a == attempt),
+            "{out:?}"
+        );
     }
 
     #[test]
     fn data_moves_the_answer_deadline_and_a_settled_link_stops_waiting() {
-        let mut link = Link::new(LinkConfig::telegram_like(), at(0), Box::new(SeededRng::new(1)));
+        let mut link = Link::new(
+            LinkConfig::telegram_like(),
+            at(0),
+            Box::new(SeededRng::new(1)),
+        );
         link.handle_input(at(0), Input::Want(true));
         let attempt = link.current_attempt().unwrap();
         link.handle_input(at(10), Input::Opened(attempt));
@@ -790,7 +809,11 @@ mod tests {
 
     #[test]
     fn a_drain_close_spreads_the_reconnect_without_counting_a_failure() {
-        let mut link = Link::new(LinkConfig::telegram_like(), at(0), Box::new(SeededRng::new(7)));
+        let mut link = Link::new(
+            LinkConfig::telegram_like(),
+            at(0),
+            Box::new(SeededRng::new(7)),
+        );
         link.handle_input(at(0), Input::Want(true));
         let attempt = link.current_attempt().unwrap();
         link.handle_input(at(10), Input::Opened(attempt));
@@ -804,7 +827,11 @@ mod tests {
 
     #[test]
     fn handshake_progress_keeps_a_slow_connect_alive_and_silence_still_times_out() {
-        let mut link = Link::new(LinkConfig::telegram_like(), at(0), Box::new(SeededRng::new(1)));
+        let mut link = Link::new(
+            LinkConfig::telegram_like(),
+            at(0),
+            Box::new(SeededRng::new(1)),
+        );
         link.handle_input(at(0), Input::Want(true));
         let attempt = link.current_attempt().unwrap();
         link.handle_input(at(8_000), Input::Progress(attempt));
@@ -813,7 +840,10 @@ mod tests {
         assert_eq!(link.current_attempt(), Some(attempt));
         link.handle_input(at(26_000), Input::Timeout);
         let (out, _) = drain(&mut link);
-        assert!(out.contains(&Output::Close(attempt, Why::ConnectTimeout)), "{out:?}");
+        assert!(
+            out.contains(&Output::Close(attempt, Why::ConnectTimeout)),
+            "{out:?}"
+        );
     }
 
     #[test]

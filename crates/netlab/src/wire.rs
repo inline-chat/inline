@@ -117,7 +117,10 @@ pub enum Call {
 impl Call {
     /// Read-only and replay-exempt on the server.
     pub fn is_read_only(&self) -> bool {
-        matches!(self, Call::UpdatesState(_) | Call::Updates(_) | Call::Read { .. })
+        matches!(
+            self,
+            Call::UpdatesState(_) | Call::Updates(_) | Call::Read { .. }
+        )
     }
 }
 

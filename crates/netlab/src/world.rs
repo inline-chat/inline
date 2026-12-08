@@ -271,7 +271,11 @@ impl World {
         let mut spin = (0u64, 0u32);
         loop {
             let next_event = self.queue.peek_time();
-            let next_client = if self.suspended { None } else { self.client.deadline() };
+            let next_client = if self.suspended {
+                None
+            } else {
+                self.client.deadline()
+            };
             let next = match (next_event, next_client) {
                 (Some(a), Some(b)) => a.min(b),
                 (Some(a), None) => a,
@@ -289,7 +293,11 @@ impl World {
             if next_client.is_some_and(|at| at <= self.now)
                 && next_event.is_none_or(|at| at > self.now)
             {
-                spin = if spin.0 == self.now { (spin.0, spin.1 + 1) } else { (self.now, 0) };
+                spin = if spin.0 == self.now {
+                    (spin.0, spin.1 + 1)
+                } else {
+                    (self.now, 0)
+                };
                 assert!(
                     spin.1 < 10_000,
                     "client spins at {} ms (seed {})",
@@ -317,8 +325,14 @@ impl World {
             self.intents,
             self.client.pending(),
             self.client.sync_idle(),
-            self.buckets.iter().map(|b| self.client.store.cursor(*b).seq).collect::<Vec<_>>(),
-            self.buckets.iter().map(|b| self.server.buckets.head(*b)).collect::<Vec<_>>(),
+            self.buckets
+                .iter()
+                .map(|b| self.client.store.cursor(*b).seq)
+                .collect::<Vec<_>>(),
+            self.buckets
+                .iter()
+                .map(|b| self.server.buckets.head(*b))
+                .collect::<Vec<_>>(),
         );
         let trace = self.trace.take();
         (self.finish(), trace, state)
@@ -333,10 +347,9 @@ impl World {
             && self.client.sync_idle()
             && self.client.pending() == 0
             && self.server.up
-            && self
-                .buckets
-                .iter()
-                .all(|bucket| self.client.store.cursor(*bucket).seq == self.server.buckets.head(*bucket))
+            && self.buckets.iter().all(|bucket| {
+                self.client.store.cursor(*bucket).seq == self.server.buckets.head(*bucket)
+            })
     }
 
     fn event(&mut self, ev: Ev) {
@@ -387,12 +400,15 @@ impl World {
                     } else {
                         self.set_wire(link, LinkState::Closed);
                         let delay = self.one_way();
-                        self.queue.push(now + delay, Ev::ClientClosed(link, Closed::Error));
+                        self.queue
+                            .push(now + delay, Ev::ClientClosed(link, Closed::Error));
                     }
                 }
             }
             Ev::Milestone(link) => {
-                if self.wire_state(link) == LinkState::Connecting && self.client.config.reports_progress() {
+                if self.wire_state(link) == LinkState::Connecting
+                    && self.client.config.reports_progress()
+                {
                     self.client_in(ClientIn::Progress(link));
                 }
             }
@@ -428,7 +444,6 @@ impl World {
                 } else {
                     self.client_in(ClientIn::Foreground(true));
                 }
-
             }
             Ev::User(action) => {
                 // Nobody taps a suspended app.
@@ -450,7 +465,8 @@ impl World {
             Ev::NextWrite => {
                 if active {
                     let gap = self.dice.exp(self.scenario.background_every_ms) as Ms;
-                    let bucket = self.buckets[self.dice.range(0, self.buckets.len() as u64 - 1) as usize];
+                    let bucket =
+                        self.buckets[self.dice.range(0, self.buckets.len() as u64 - 1) as usize];
                     self.queue.push(now + gap, Ev::Write(bucket));
                     self.queue.push(now + gap, Ev::NextWrite);
                 }
@@ -491,7 +507,8 @@ impl World {
                 self.online = false;
                 let detect = self.dice.range(100, 2_000);
                 for link in self.kill_current(true, false) {
-                    self.queue.push(now + detect + 10, Ev::ClientClosed(link, Closed::Error));
+                    self.queue
+                        .push(now + detect + 10, Ev::ClientClosed(link, Closed::Error));
                 }
                 self.queue.push(now + detect, Ev::Network);
                 self.queue.push(now + for_ms, Ev::Restore(Restore::Online));
@@ -510,7 +527,8 @@ impl World {
                 {
                     self.set_wire(link, LinkState::Closed);
                     let delay = self.one_way();
-                    self.queue.push(now + delay, Ev::ClientClosed(link, Closed::Error));
+                    self.queue
+                        .push(now + delay, Ev::ClientClosed(link, Closed::Error));
                     self.queue.push(now + delay, Ev::ServerClosed(link));
                 }
             }
@@ -526,7 +544,8 @@ impl World {
             }
             Fault::Deploy { drain_ms, down_ms } => {
                 self.server.begin_drain();
-                self.queue.push(now + drain_ms, Ev::Restore(Restore::Shutdown));
+                self.queue
+                    .push(now + drain_ms, Ev::Restore(Restore::Shutdown));
                 self.queue
                     .push(now + drain_ms + down_ms, Ev::Restore(Restore::Restart));
             }
@@ -587,7 +606,9 @@ impl World {
     }
 
     fn wire_state(&self, link: LinkId) -> LinkState {
-        self.wires.get(&link).map_or(LinkState::Closed, |wire| wire.state)
+        self.wires
+            .get(&link)
+            .map_or(LinkState::Closed, |wire| wire.state)
     }
 
     fn set_wire(&mut self, link: LinkId, state: LinkState) {
@@ -628,7 +649,8 @@ impl World {
                 );
                 if !self.online {
                     self.set_wire(link, LinkState::Closed);
-                    self.queue.push(now + 50, Ev::ClientClosed(link, Closed::Error));
+                    self.queue
+                        .push(now + 50, Ev::ClientClosed(link, Closed::Error));
                 } else if self.dead {
                     if let Some(wire) = self.wires.get_mut(&link) {
                         wire.state = LinkState::Zombie;
@@ -638,7 +660,8 @@ impl World {
                     let rtt = self.rtt_ms.max(1.0);
                     // TCP connected after one round trip, TLS after two.
                     self.queue.push(now + rtt as Ms, Ev::Milestone(link));
-                    self.queue.push(now + (rtt * 2.0) as Ms - 1, Ev::Milestone(link));
+                    self.queue
+                        .push(now + (rtt * 2.0) as Ms - 1, Ev::Milestone(link));
                     self.queue.push(now + (rtt * 2.0) as Ms, Ev::Accept(link));
                     self.queue.push(now + (rtt * 2.5) as Ms, Ev::Opened(link));
                 }
@@ -717,7 +740,8 @@ impl World {
                         let delay = self.one_way();
                         let wire = self.wires[&link];
                         let at = (now + delay).max(wire.down_free);
-                        self.queue.push(at, Ev::ClientClosed(link, Closed::Code(code)));
+                        self.queue
+                            .push(at, Ev::ClientClosed(link, Closed::Code(code)));
                     }
                 }
                 ServerOut::Later(at, job) => self.queue.push(at, Ev::Job(job)),

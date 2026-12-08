@@ -35,7 +35,10 @@ fn main() {
         let clients: usize = clients.parse().expect("--herd");
         for (name, config) in [
             ("legacy", inline_core::link::LinkConfig::legacy()),
-            ("telegram_like", inline_core::link::LinkConfig::telegram_like()),
+            (
+                "telegram_like",
+                inline_core::link::LinkConfig::telegram_like(),
+            ),
             (
                 "full_jitter",
                 inline_core::link::LinkConfig {
@@ -67,7 +70,11 @@ fn main() {
     if let Some(spec) = flag("--trace") {
         // family:variant:seed[:lines]
         let parts: Vec<&str> = spec.split(':').collect();
-        let family = FAMILIES.iter().copied().find(|f| *f == parts[0]).expect("family");
+        let family = FAMILIES
+            .iter()
+            .copied()
+            .find(|f| *f == parts[0])
+            .expect("family");
         let variant = campaign::variants()
             .into_iter()
             .find(|v| v.client.name == parts[1])
@@ -87,7 +94,10 @@ fn main() {
             println!("{line}");
         }
         println!("\nstate: {state}");
-        println!("report: converged {} {:?} outcomes {:?} hung {}", report.converged, report.divergence, report.outcomes, report.hung);
+        println!(
+            "report: converged {} {:?} outcomes {:?} hung {}",
+            report.converged, report.divergence, report.outcomes, report.hung
+        );
         return;
     }
     println!(

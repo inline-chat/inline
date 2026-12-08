@@ -24,7 +24,14 @@ enum Ev {
 
 /// `clients` sockets close with `code` at time zero; the server accepts again
 /// after `down_ms`. Opening takes `rtt_ms` round trips' worth of time.
-pub fn run(config: &LinkConfig, clients: usize, code: u16, down_ms: Ms, rtt_ms: Ms, seed: u64) -> Herd {
+pub fn run(
+    config: &LinkConfig,
+    clients: usize,
+    code: u16,
+    down_ms: Ms,
+    rtt_ms: Ms,
+    seed: u64,
+) -> Herd {
     let mut dice = Dice::new(seed);
     let mut links: Vec<Link> = Vec::with_capacity(clients);
     let mut queue: Queue<Ev> = Queue::default();
@@ -32,7 +39,11 @@ pub fn run(config: &LinkConfig, clients: usize, code: u16, down_ms: Ms, rtt_ms: 
     let mut herd = Herd::default();
     let start: Ms = 3_600_000;
     for index in 0..clients {
-        let mut link = Link::new(config.clone(), Instant::ZERO, Box::new(SeededRng::new(dice.u64())));
+        let mut link = Link::new(
+            config.clone(),
+            Instant::ZERO,
+            Box::new(SeededRng::new(dice.u64())),
+        );
         // Each client has been connected for a while.
         link.handle_input(Instant::ZERO, link::Input::Want(true));
         let attempt = link.current_attempt().expect("opening");
@@ -41,7 +52,10 @@ pub fn run(config: &LinkConfig, clients: usize, code: u16, down_ms: Ms, rtt_ms: 
         while !matches!(link.poll_output(), link::Output::Timeout(_)) {}
         // Spread the close by the time it takes to reach each client.
         let at = start + dice.range(0, rtt_ms / 2);
-        queue.push(at, Ev::Input(index, link::Input::Closed(attempt, Close::Server(code))));
+        queue.push(
+            at,
+            Ev::Input(index, link::Input::Closed(attempt, Close::Server(code))),
+        );
         links.push(link);
     }
     let mut deadlines: Vec<Option<Ms>> = vec![None; clients];
@@ -76,7 +90,10 @@ pub fn run(config: &LinkConfig, clients: usize, code: u16, down_ms: Ms, rtt_ms: 
                     let reach = now + rtt_ms;
                     if reach < start + down_ms {
                         herd.refused += 1;
-                        queue.push(reach + rtt_ms / 2, Ev::Input(index, link::Input::Closed(attempt, Close::Error)));
+                        queue.push(
+                            reach + rtt_ms / 2,
+                            Ev::Input(index, link::Input::Closed(attempt, Close::Error)),
+                        );
                     } else {
                         let slot = ((reach - start) / 100) as usize;
                         if herd.arrivals.len() <= slot {
