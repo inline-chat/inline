@@ -47,7 +47,11 @@ impl LocalDb {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(LocalState::default()),
             Err(err) => return Err(StateError::Io(err)),
         };
-        let state: LocalState = serde_json::from_str(&contents)?;
+        // Cached state only: a damaged file reads as empty, so the next
+        // sign-in or `inline me` rewrites it instead of every command failing.
+        let Ok(state) = serde_json::from_str::<LocalState>(&contents) else {
+            return Ok(LocalState::default());
+        };
         if state
             .api_base_url
             .as_deref()
@@ -63,8 +67,17 @@ impl LocalDb {
             ensure_dir(parent)?;
         }
         let payload = serde_json::to_string_pretty(state)?;
-        fs::write(&self.path, payload)?;
-        set_file_permissions(&self.path, 0o600)?;
+        // Written beside the file and renamed over it, so a crash or a
+        // concurrent reader never sees a truncated file.
+        let parent = self
+            .path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        io::Write::write_all(&mut file, payload.as_bytes())?;
+        set_file_permissions(file.path(), 0o600)?;
+        file.persist(&self.path).map_err(|error| error.error)?;
         Ok(())
     }
 
@@ -121,4 +134,25 @@ fn set_file_permissions(_path: &Path, _mode: u32) -> Result<(), io::Error> {
 #[cfg(not(unix))]
 fn set_dir_permissions(_path: &Path, _mode: u32) -> Result<(), io::Error> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn damaged_state_reads_as_empty_and_save_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        fs::write(&path, b"{\"currentUser\": {\"id\"").unwrap();
+        let store = LocalDb::new(path.clone(), "https://api.example".to_owned());
+        let state = store.load().unwrap();
+        assert!(state.current_user.is_none());
+
+        store.save(&LocalState::default()).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(serde_json::from_str::<LocalState>(&saved).is_ok());
+        let leftovers = fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(leftovers, 1, "no temporary file is left behind");
+    }
 }
