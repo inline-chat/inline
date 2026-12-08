@@ -636,6 +636,7 @@ public final class CLIAgentSetupRunner: AgentSetupCLIRunning, @unchecked Sendabl
       "\(home)/.claude/local",
       "\(home)/.opencode/bin",
       "\(home)/.amp/bin",
+      "\(home)/.grok/bin",
       "\(home)/.hermes/bin",
       "/usr/bin",
       "/bin",
