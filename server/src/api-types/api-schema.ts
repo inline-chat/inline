@@ -235,13 +235,6 @@ export const encodeChatInfo = (chat: DbChat, { currentUserId }: { currentUserId:
   })
 }
 
-// PeerNotifySettings
-export const TPeerNotifySettings = Type.Object({
-  showPreviews: Optional(Type.Boolean()),
-  silent: Optional(Type.Boolean()),
-  // muteUntil: Optional(Type.Integer()),
-})
-
 // Dialog -------------
 // Telegram Ref: https://core.telegram.org/constructor/dialog
 export const TDialogInfo = Type.Object({

@@ -526,34 +526,6 @@ export const sendMessageToRealtimeUser = async (
   }
 }
 
-/** Sends an ephemeral event only to connections authenticated as this bot. */
-export const sendMessageToRealtimeBot = async (
-  botUserId: number,
-  payload: ServerMessage["payload"],
-): Promise<number> => {
-  const connections = connectionManager
-    .getUserConnections(botUserId)
-    .filter((connection) => connection.isBot === true)
-  if (connections.length === 0) return 0
-
-  const id = genId()
-  let accepted = 0
-  for (const connection of connections) {
-    if (sendRaw(connection.ws, {
-      id,
-      body: {
-        oneofKind: "message",
-        message: { payload },
-      },
-    })) {
-      accepted += 1
-    } else {
-      connectionManager.closeConnection(connection.connectionId)
-    }
-  }
-  return accepted
-}
-
 /** Selects one exact authenticated bot socket for a private request/reply flow. */
 export const getRealtimeBotConnection = (
   botUserId: number,

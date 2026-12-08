@@ -257,5 +257,3 @@ export const UpdateDialogResult = Schema.Struct({
   dialog: DialogInfo,
 }).annotate({ identifier: "UpdateDialogResult" })
 export type UpdateDialogResult = typeof UpdateDialogResult.Type
-
-export const V1MessagingEmptyResult = Schema.Undefined

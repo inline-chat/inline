@@ -30,17 +30,6 @@ export const splitsSurrogatePair = (text: string, offset: number): boolean => {
   return previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff
 }
 
-export const hasPartialOverlap = (a: EntityRange, b: EntityRange): boolean => {
-  const overlaps = a.start < b.end && b.start < a.end
-  if (!overlaps) {
-    return false
-  }
-
-  const aContainsB = a.start <= b.start && b.end <= a.end
-  const bContainsA = b.start <= a.start && a.end <= b.end
-  return !aContainsB && !bContainsA
-}
-
 export const contains = (outer: EntityRange, inner: EntityRange): boolean => {
   return outer.start <= inner.start && inner.end <= outer.end
 }
