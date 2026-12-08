@@ -4,17 +4,13 @@ import InlineTranslation
 import SwiftUI
 
 /// Whether a chat's translate control belongs in the toolbar: translation is on, or the chat
-/// is mostly in a language the user doesn't read. Everywhere else it stays in the chat menu.
+/// is mostly in a language the user doesn't read (unless translation suggestions are off).
+/// Everywhere else it stays in the chat menu.
 @MainActor
 public enum TranslationRelevance {
   public static func isRelevant(_ peer: Peer) -> Bool {
-    if TranslationState.shared.isTranslationEnabled(for: peer) { return true }
-    guard let assessment = TranslationDetector.shared.assessment(for: peer),
-          assessment.suggestsTranslation,
-          let language = assessment.foreignLanguage
-    else { return false }
-    // "I read Persian" after the assessment makes it stale; don't wait for the next one.
-    return !ReadingLanguagesStore.shared.current.canRead(language)
+    let detector = TranslationDetector.shared
+    return ChatTranslationSuggestion.showsButton(for: detector.assessment(for: peer), context: detector.context(for: peer))
   }
 }
 
@@ -33,6 +29,9 @@ private struct TranslationRelevanceTracker: ViewModifier {
         if event.0 == peer { refresh() }
       }
       .onReceive(NotificationCenter.default.publisher(for: ReadingLanguagesStore.didChangeNotification).receive(on: DispatchQueue.main)) { _ in
+        refresh()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: TranslationPreferencesStore.didChangeNotification).receive(on: DispatchQueue.main)) { _ in
         refresh()
       }
   }

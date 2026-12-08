@@ -27,8 +27,8 @@ public struct ReadingLanguages: Sendable, Hashable {
 /// Where the user's languages come from, persisted per device.
 ///
 /// Readable languages are the union of: the translation target, every language in the
-/// system's preferred languages, languages the user marked with "I read this", and
-/// languages the user writes in (learned after a few confident messages).
+/// system's preferred languages, the enabled keyboards' languages, languages the user marked
+/// with "I read this", and languages the user writes in (learned after a few confident messages).
 public final class ReadingLanguagesStore: @unchecked Sendable {
   public static let shared = ReadingLanguagesStore()
 
@@ -40,14 +40,20 @@ public final class ReadingLanguagesStore: @unchecked Sendable {
 
   private let defaults: UserDefaults
   private let systemLanguages: @Sendable () -> [String]
+  private let inputLanguages: @MainActor @Sendable () -> [String]
   private let state: Mutex<State>
-  private nonisolated(unsafe) var localeObserver: (any NSObjectProtocol)?
+  /// Set once in init, removed in deinit.
+  private nonisolated(unsafe) var observers: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
 
   private struct State {
     var customTarget: LanguageTag?
     var chosen: Set<LanguageTag>
     /// Distinct messages the user wrote per language, kept only up to the threshold.
     var written: [LanguageTag: Set<String>]
+    /// Learned languages the user removed; never learned again unless chosen.
+    var ignored: Set<LanguageTag>
+    /// Enabled keyboards, read on the main thread.
+    var input: [LanguageTag] = []
     var cached: ReadingLanguages?
   }
 
@@ -56,34 +62,53 @@ public final class ReadingLanguagesStore: @unchecked Sendable {
     static let customTarget = "preferred_translation_language"
     static let chosen = "translation.readable_languages"
     static let written = "translation.written_language_messages"
+    static let ignored = "translation.ignored_learned_languages"
   }
 
   public init(
     defaults: UserDefaults = .standard,
     learnThreshold: Int = 5,
-    systemLanguages: @escaping @Sendable () -> [String] = { Locale.preferredLanguages }
+    systemLanguages: @escaping @Sendable () -> [String] = { Locale.preferredLanguages },
+    inputLanguages: @escaping @MainActor @Sendable () -> [String] = { InputLanguages.current() }
   ) {
     self.defaults = defaults
     self.learnThreshold = learnThreshold
     self.systemLanguages = systemLanguages
+    self.inputLanguages = inputLanguages
     let customTarget = defaults.string(forKey: Keys.customTarget).flatMap(LanguageTag.init)
     let chosen = Set((defaults.stringArray(forKey: Keys.chosen) ?? []).compactMap(LanguageTag.init))
     var written: [LanguageTag: Set<String>] = [:]
     for (code, ids) in (defaults.dictionary(forKey: Keys.written) as? [String: [String]]) ?? [:] {
       if let tag = LanguageTag(code) { written[tag, default: []].formUnion(ids) }
     }
-    state = Mutex(State(customTarget: customTarget, chosen: chosen, written: written))
-    // System languages can change while the app runs.
-    localeObserver = NotificationCenter.default.addObserver(
+    let ignored = Set((defaults.stringArray(forKey: Keys.ignored) ?? []).compactMap(LanguageTag.init))
+    state = Mutex(State(customTarget: customTarget, chosen: chosen, written: written, ignored: ignored))
+    // System languages and keyboards can change while the app runs.
+    let locale = NotificationCenter.default.addObserver(
       forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: nil
     ) { [weak self] _ in
       self?.state.withLock { $0.cached = nil }
       self?.notify()
     }
+    var tokens: [(center: NotificationCenter, token: any NSObjectProtocol)] = [(NotificationCenter.default, locale)]
+    for (center, name) in InputLanguages.changeNotifications {
+      let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.refreshInputLanguages() }
+      }
+      tokens.append((center, token))
+    }
+    observers = tokens
+    if Thread.isMainThread {
+      MainActor.assumeIsolated { refreshInputLanguages() }
+    } else {
+      Task { @MainActor [weak self] in self?.refreshInputLanguages() }
+    }
   }
 
   deinit {
-    if let localeObserver { NotificationCenter.default.removeObserver(localeObserver) }
+    for observer in observers {
+      observer.center.removeObserver(observer.token)
+    }
   }
 
   /// The current languages. Cheap: cached until something changes.
@@ -108,7 +133,12 @@ public final class ReadingLanguagesStore: @unchecked Sendable {
 
   /// Languages learned from what the user writes.
   public var learnedLanguages: Set<LanguageTag> {
-    state.withLock { Set($0.written.filter { $0.value.count >= learnThreshold }.keys) }
+    state.withLock { learned(in: $0) }
+  }
+
+  /// Languages of the enabled keyboards, normalized, in order.
+  public var inputReadingLanguages: [LanguageTag] {
+    state.withLock(\.input)
   }
 
   /// Languages from the system settings, normalized, in order.
@@ -125,8 +155,12 @@ public final class ReadingLanguagesStore: @unchecked Sendable {
 
   /// "I read this language."
   public func addChosenLanguage(_ language: LanguageTag) {
-    update { $0.chosen.insert(language) } persist: { defaults, state in
+    update {
+      $0.chosen.insert(language)
+      $0.ignored.remove(language)
+    } persist: { defaults, state in
       defaults.set(state.chosen.map(\.identifier).sorted(), forKey: Keys.chosen)
+      defaults.set(state.ignored.map(\.identifier).sorted(), forKey: Keys.ignored)
     }
   }
 
@@ -141,6 +175,7 @@ public final class ReadingLanguagesStore: @unchecked Sendable {
   public func recordWrittenMessage(_ messageID: String, in language: LanguageTag) {
     enum Change { case none, counted, learned }
     let change = state.withLock { state -> Change in
+      guard !state.ignored.contains(language) else { return .none }
       var ids = state.written[language, default: []]
       guard ids.count < learnThreshold, ids.insert(messageID).inserted else { return .none }
       state.written[language] = ids
@@ -154,10 +189,40 @@ public final class ReadingLanguagesStore: @unchecked Sendable {
     if change == .learned { notify() }
   }
 
-  /// Forgets learned languages (chosen ones stay).
+  /// Re-reads the enabled keyboards. Runs on its own when they change.
+  @MainActor
+  public func refreshInputLanguages() {
+    var seen = Set<LanguageTag>()
+    let input = inputLanguages().filter(InputLanguages.isLanguage).compactMap(LanguageTag.init).filter { seen.insert($0).inserted }
+    let changed = state.withLock { state -> Bool in
+      guard state.input != input else { return false }
+      state.input = input
+      state.cached = nil
+      return true
+    }
+    if changed { notify() }
+  }
+
+  /// Stops treating a learned language as readable. It isn't learned again unless the user
+  /// adds it with "I read this".
+  public func forgetLearnedLanguage(_ language: LanguageTag) {
+    update {
+      $0.written[language] = nil
+      $0.ignored.insert(language)
+    } persist: { [self] defaults, state in
+      persistWritten()
+      defaults.set(state.ignored.map(\.identifier).sorted(), forKey: Keys.ignored)
+    }
+  }
+
+  /// Forgets learned languages and starts learning again (chosen ones stay).
   public func resetLearnedLanguages() {
-    update { $0.written = [:] } persist: { defaults, _ in
+    update {
+      $0.written = [:]
+      $0.ignored = []
+    } persist: { defaults, _ in
       defaults.removeObject(forKey: Keys.written)
+      defaults.removeObject(forKey: Keys.ignored)
     }
   }
 
@@ -166,8 +231,12 @@ public final class ReadingLanguagesStore: @unchecked Sendable {
   private func compute(_ state: State) -> ReadingLanguages {
     let system = systemReadingLanguages
     let target = state.customTarget ?? system.first ?? .english
-    let learned = state.written.filter { $0.value.count >= learnThreshold }.keys
-    return ReadingLanguages(target: target, readable: Set(system).union(state.chosen).union(learned))
+    let learned = learned(in: state)
+    return ReadingLanguages(target: target, readable: Set(system).union(state.input).union(state.chosen).union(learned))
+  }
+
+  private func learned(in state: State) -> Set<LanguageTag> {
+    Set(state.written.filter { $0.value.count >= learnThreshold }.keys).subtracting(state.ignored)
   }
 
   private func update(_ change: (inout State) -> Void, persist: (UserDefaults, State) -> Void) {

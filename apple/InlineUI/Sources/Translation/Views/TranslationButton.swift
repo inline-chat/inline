@@ -93,7 +93,7 @@ public struct TranslationButton: View {
       /// Listen for translation needed prompt
       .onReceive(TranslationDetector.shared.needsTranslation) { event in
         if event.peer == peer,
-           event.needsTranslation == true,
+           event.shouldPrompt,
            // we don't show prompt if translation is already enabled
            isTranslationEnabled == false
         {
