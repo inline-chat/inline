@@ -622,6 +622,21 @@ struct Outgoing {
     /// one before it is superseded.
     #[serde(default)]
     plan: bool,
+    /// When Inline first failed to take it (unix seconds). One it has not
+    /// taken for `OUTBOX_GIVE_UP` (the bot left the chat, a lasting refusal)
+    /// is dropped, so later output in the chat is not stuck behind it.
+    #[serde(default)]
+    retrying_since: Option<u64>,
+}
+
+/// How long an answer or card is retried before it is dropped.
+const OUTBOX_GIVE_UP: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or_default()
 }
 
 /// What cancelling a request whose card Inline refused came to.
@@ -1193,6 +1208,7 @@ impl Actor {
         };
         if pause {
             self.paused = true;
+            let mut held_any = false;
             let live = session.live_work();
             for queued in &live.queued {
                 let Some(input) = queued.input.clone() else {
@@ -1213,6 +1229,7 @@ impl Actor {
                 {
                     Ok(_) => {
                         self.mark(&input, InputState::Pending);
+                        held_any = true;
                     }
                     // It ran before it could be held; nothing to keep.
                     Err(OpError::NotQueued) => {
@@ -1220,6 +1237,14 @@ impl Actor {
                     }
                     Err(error) => {
                         self.removing.remove(&input);
+                        // Not paused after all: input already held runs
+                        // again, and the chat no longer reports Paused.
+                        if held_any {
+                            self.resume().await;
+                        } else {
+                            self.paused = false;
+                            self.report().await;
+                        }
                         return Some(format!(
                             "Could not hold queued input, so the agent was not paused: {error}"
                         ));
@@ -3518,6 +3543,7 @@ impl Actor {
                 doc: plain_fallback(&outgoing.doc),
                 random_id,
                 fallback: true,
+                retrying_since: None,
                 ..outgoing
             });
             return;
@@ -3631,8 +3657,17 @@ impl Actor {
             }
             let Some(message_id) = sent else {
                 match failure {
-                    // Kept in order; the next tick tries again.
+                    // Kept in order; the next tick tries again, until it
+                    // has failed for too long.
                     Failure::Retry(_) => {
+                        let mut outgoing = outgoing;
+                        let now = unix_seconds();
+                        let since = *outgoing.retrying_since.get_or_insert(now);
+                        if now.saturating_sub(since) >= OUTBOX_GIVE_UP.as_secs() {
+                            self.drop_refused(outgoing, Failure::Gone).await;
+                            continue;
+                        }
+                        // Saved with its first failure by the next flush.
                         self.outbox.push_front(outgoing);
                         return;
                     }
@@ -3824,6 +3859,7 @@ impl Actor {
                             closed: false,
                             fallback: false,
                             plan: false,
+                            retrying_since: None,
                         })
                         .await;
                     }
@@ -3850,6 +3886,7 @@ impl Actor {
                         closed: false,
                         fallback: false,
                         plan: true,
+                        retrying_since: None,
                     })
                     .await;
                 }
@@ -3887,6 +3924,7 @@ impl Actor {
                         closed: false,
                         fallback: false,
                         plan: false,
+                        retrying_since: None,
                     })
                     .await;
                 }
@@ -3919,6 +3957,7 @@ impl Actor {
                         closed: true,
                         fallback: false,
                         plan: false,
+                        retrying_since: None,
                     })
                     .await;
                 }
