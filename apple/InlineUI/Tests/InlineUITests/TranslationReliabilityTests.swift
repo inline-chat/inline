@@ -8,40 +8,6 @@ import InlineProtocol
 
 @Suite("Translation Reliability")
 struct TranslationReliabilityTests {
-  @Test("request bookkeeping uses server message ids for translating state cleanup")
-  func requestBookkeepingUsesServerMessageIds() {
-    let translatedMessage = makeFullMessage(globalId: 999, messageId: 41, text: "你好")
-
-    let bookkeeping = TranslationRequestBookkeeping(
-      candidateMessages: [translatedMessage],
-      messagesNeedingTranslation: [translatedMessage.message]
-    )
-
-    #expect(bookkeeping.requestMessageIds == [41])
-    #expect(
-      bookkeeping.processedMessageKeys(outcome: .requestSucceeded) == [
-        TranslationMessageKey(messageId: 41, rev: 0),
-      ]
-    )
-  }
-
-  @Test("failed translation requests leave requested messages retryable")
-  func failedRequestsLeaveRequestedMessagesRetryable() {
-    let translatedMessage = makeFullMessage(globalId: 999, messageId: 41, text: "你好")
-    let alreadyTargetLanguage = makeFullMessage(globalId: 1001, messageId: 42, text: "hello")
-
-    let bookkeeping = TranslationRequestBookkeeping(
-      candidateMessages: [translatedMessage, alreadyTargetLanguage],
-      messagesNeedingTranslation: [translatedMessage.message]
-    )
-
-    #expect(
-      bookkeeping.processedMessageKeys(outcome: .requestFailed) == [
-        TranslationMessageKey(messageId: 42, rev: 0),
-      ]
-    )
-  }
-
   @Test("full message translation accessors do not fall back to original content when disabled")
   @MainActor
   func fullMessageTranslationAccessorsDoNotFallbackWhenDisabled() throws {

@@ -2,7 +2,8 @@ import InlineKit
 import InlineTranslation
 import SwiftUI
 
-/// Shown once when a chat is mostly in a language the user doesn't read.
+/// Shown at most once per language, when a chat is mostly in a language the user doesn't read.
+/// After that the toolbar button alone signals that translation is available.
 ///
 /// "Translate" turns translation on for this chat. "I read Persian" adds the language to the
 /// languages the user reads, so no chat in it is offered again. Closing it silences this chat.
@@ -51,6 +52,9 @@ public struct TranslationPrompt: View {
       #if os(macOS)
       dismissButton
       #endif
+    }
+    .onAppear {
+      if let language { TranslationPreferencesStore.shared.markPrompted(language) }
     }
     .padding(.horizontal, 12)
     #if os(macOS)
