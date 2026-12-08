@@ -33,10 +33,17 @@ where
     T: Future<Output = ()>,
 {
     let ledger = FailureLedger::provider(launch.installation);
+    // The last failure this process recorded, which still sets the wait when
+    // the ledger cannot be saved (a full disk), so a restart cannot spin.
+    let mut recorded: Option<FailureRecord> = None;
     loop {
+        let now = unix_now();
         let pending_delay = ledger
             .load()
-            .map(|record| record.retry_delay(unix_now()))
+            .iter()
+            .chain(recorded.iter())
+            .map(|record| record.retry_delay(now))
+            .max()
             .unwrap_or_default();
         if !pending_delay.is_zero() {
             let mut retry_delay = Box::pin(tokio::time::sleep(pending_delay));
@@ -149,6 +156,7 @@ where
                         FailureClass::Transient,
                         unix_now(),
                     );
+                    recorded = Some(record.clone());
                     let error = io::Error::other(description.clone());
                     crate::telemetry::report_bridge_runtime_error(
                         &launch.installation.provider_id,
@@ -195,6 +203,7 @@ where
                     error.as_ref(),
                     unix_now(),
                 );
+                recorded = Some(record.clone());
                 crate::telemetry::report_bridge_runtime_error(
                     &launch.installation.provider_id,
                     "provider_startup",

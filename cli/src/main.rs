@@ -3486,6 +3486,11 @@ async fn run_cli(cli: Cli, flags: DetectedGlobalFlags, started_at: Instant) {
     }
 }
 
+/// How long a command that stops itself on SIGTERM gets to finish: the
+/// supervisor waits up to 30s for its worker to drain.
+#[cfg(unix)]
+const SELF_STOP_GRACE: Duration = Duration::from_secs(35);
+
 #[cfg(unix)]
 async fn run_until_terminated(
     cli: Cli,
@@ -3496,14 +3501,36 @@ async fn run_until_terminated(
     // A closed terminal or SSH session ends a foreground bridge as a reported
     // failure that says how to keep it running.
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
-    tokio::select! {
-        result = run(cli, started_at) => result,
-        _ = termination.recv() => Err(CliError {
+    // The bridge service and its supervisor stop themselves on the same
+    // signal: they drain turns and stop their worker. Dropping them here
+    // instead would kill the worker mid-turn, so they get time to finish.
+    let owns_termination = matches!(
+        &cli.command,
+        Command::Bridge {
+            command: BridgeCommand::Run(_) | BridgeCommand::Supervise(_),
+        }
+    );
+    let mut command = Box::pin(run(cli, started_at));
+    let cancelled = || -> Box<dyn std::error::Error> {
+        CliError {
             code: "setup_cancelled",
             message: "The command was cancelled.".to_string(),
             hint: None,
             examples: Vec::new(),
-        }.into()),
+        }
+        .into()
+    };
+    tokio::select! {
+        result = &mut command => result,
+        _ = termination.recv() => {
+            if owns_termination {
+                tokio::time::timeout(SELF_STOP_GRACE, &mut command)
+                    .await
+                    .unwrap_or_else(|_| Err(cancelled()))
+            } else {
+                Err(cancelled())
+            }
+        }
         _ = hangup.recv() => Err(CliError {
             code: "terminal_hangup",
             message: "The terminal session ended.".to_string(),
