@@ -17,7 +17,7 @@ members = [
   "crates/sdk",
   "crates/session",
 ]
-exclude = ["vendor/agent-client-protocol"]
+exclude = ["vendor/agent-client-protocol", "crates/netlab"]
 resolver = "3"
 
 [workspace.package]

@@ -1,0 +1,23 @@
+[package]
+name = "inline-netlab"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.96"
+license = "Apache-2.0"
+publish = false
+description = "Deterministic network lab: a model server, a fault-injecting network and client policies under seeded campaigns."
+
+# Standalone so it resolves only the crates it drives.
+[workspace]
+
+[dependencies]
+inline-core = { path = "../core", features = ["testing"] }
+inline-session = { path = "../session" }
+inline-protocol = { path = "../protocol" }
+
+[[bin]]
+name = "netlab"
+path = "src/main.rs"
+
+[profile.release]
+debug = 1
