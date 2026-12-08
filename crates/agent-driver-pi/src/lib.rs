@@ -9,7 +9,7 @@
 //! - [`mapper`]: Pi events to the bridge's session events.
 //! - [`session`]: one live session: inputs, operations, dialogs.
 //! - [`store`]: saved sessions for the browser and history.
-//! - [`harness`]: [`PiHarness`].
+//! - [`harness`]: the driver itself, [`PiHarness`].
 //!
 //! Pi has no permission system: tools run without asking, so a Pi session
 //! always works with full access.
