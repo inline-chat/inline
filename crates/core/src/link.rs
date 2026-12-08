@@ -20,7 +20,8 @@ use std::time::Duration;
 /// Tunables. See [`LinkConfig::telegram_like`] and [`LinkConfig::legacy`].
 #[derive(Clone, Debug)]
 pub struct LinkConfig {
-    /// An attempt must open (transport and session ready) within this.
+    /// An attempt must open (transport and session ready) within this, counted
+    /// from its last [`Input::Progress`].
     pub connect_timeout: Duration,
     /// How an open link is judged dead.
     pub liveness: Liveness,
@@ -66,24 +67,31 @@ impl LinkConfig {
         }
     }
 
-    /// MTProto-style: dead only when an answer is overdue, Telegram's backoff
-    /// steps, reset on valid data, spread reconnects after a drain.
+    /// MTProto-style: dead only when an answer is overdue (12 s; idle links
+    /// ping every 15 s), Telegram's backoff steps (jittered, so a fleet that
+    /// failed together spreads out), reset on valid data, reconnects spread
+    /// over 5 s after a drain. The connect timeout counts from the last
+    /// [`Input::Progress`], so feed handshake milestones when the transport
+    /// has them. Chosen in `crates/netlab`; see its results.
     pub fn telegram_like() -> Self {
         Self {
             connect_timeout: Duration::from_secs(10),
             liveness: Liveness::Progress {
                 timeout: Timeout::Fixed(Duration::from_secs(12)),
-                idle_interval: Duration::from_secs(30),
+                idle_interval: Duration::from_secs(15),
             },
-            backoff: Backoff::Steps(vec![
-                Duration::from_secs(1),
-                Duration::from_secs(1),
-                Duration::from_secs(1),
-                Duration::from_secs(1),
-                Duration::from_secs(1),
-                Duration::from_secs(4),
-                Duration::from_secs(8),
-            ]),
+            backoff: Backoff::Steps {
+                steps: vec![
+                    Duration::from_secs(1),
+                    Duration::from_secs(1),
+                    Duration::from_secs(1),
+                    Duration::from_secs(1),
+                    Duration::from_secs(1),
+                    Duration::from_secs(4),
+                    Duration::from_secs(8),
+                ],
+                jitter: 0.5,
+            },
             stable_after: None,
             drain_spread: Duration::from_secs(5),
             overload_wait: (Duration::from_secs(5), Duration::from_secs(30)),
@@ -139,8 +147,14 @@ pub enum Timeout {
 /// Delay before the next attempt.
 #[derive(Clone, Debug)]
 pub enum Backoff {
-    /// Fixed steps; the last one repeats.
-    Steps(Vec<Duration>),
+    /// Fixed steps, the last one repeating, each scaled by a random factor in
+    /// `1 ± jitter` so clients that failed together do not retry together.
+    Steps {
+        /// Delays by failure count.
+        steps: Vec<Duration>,
+        /// Relative jitter, both ways.
+        jitter: f64,
+    },
     /// `base + factor · n^exponent`, capped, with ± `jitter` (a fraction).
     Power {
         /// Constant part.
@@ -190,6 +204,10 @@ pub enum Input {
     RouteChanged,
     /// The device woke from sleep.
     Wake,
+    /// The attempt made progress while opening (TCP connected, TLS done, the
+    /// upgrade answered, a key-exchange round): the connect timeout counts
+    /// from here, so a slow link that is getting somewhere is not abandoned.
+    Progress(Attempt),
     /// The attempt's transport and session are ready.
     Opened(Attempt),
     /// The attempt received valid, authenticated data.
@@ -390,6 +408,16 @@ impl Link {
                     self.connect_now();
                 }
             },
+            Input::Progress(attempt) => {
+                if let Phase::Opening {
+                    attempt: current,
+                    since,
+                } = &mut self.phase
+                    && *current == attempt
+                {
+                    *since = self.now;
+                }
+            }
             Input::Opened(attempt) => {
                 if let Phase::Opening { attempt: current, .. } = self.phase
                     && current == attempt
@@ -562,11 +590,15 @@ impl Link {
 
     fn backoff(&mut self, failures: u32) -> Duration {
         match self.config.backoff.clone() {
-            Backoff::Steps(steps) => steps
-                .get(failures as usize)
-                .or(steps.last())
-                .copied()
-                .unwrap_or_default(),
+            Backoff::Steps { steps, jitter } => {
+                let step = steps
+                    .get(failures as usize)
+                    .or(steps.last())
+                    .copied()
+                    .unwrap_or_default();
+                let spread = (self.unit() * 2.0 - 1.0) * jitter;
+                Duration::from_secs_f64((step.as_secs_f64() * (1.0 + spread)).max(0.0))
+            }
             Backoff::Power {
                 base,
                 factor,
@@ -731,12 +763,12 @@ mod tests {
         link.handle_input(at(100), Input::Opened(attempt));
         link.handle_input(at(150), Input::Data(attempt));
         let (_, deadline) = drain(&mut link);
-        assert_eq!(deadline, Some(at(30_150)));
-        link.handle_input(at(30_150), Input::Timeout);
+        assert_eq!(deadline, Some(at(15_150)));
+        link.handle_input(at(15_150), Input::Timeout);
         let (out, deadline) = drain(&mut link);
         assert_eq!(out, vec![Output::Ping(attempt)]);
-        assert_eq!(deadline, Some(at(42_150)));
-        link.handle_input(at(42_150), Input::Timeout);
+        assert_eq!(deadline, Some(at(27_150)));
+        link.handle_input(at(27_150), Input::Timeout);
         let (out, _) = drain(&mut link);
         assert!(matches!(out[0], Output::Close(a, Why::Unresponsive) if a == attempt), "{out:?}");
     }
@@ -768,6 +800,20 @@ mod tests {
         let wait = deadline.unwrap().as_millis() - 1_000;
         assert!(wait <= 5_000);
         assert_eq!(link.failures, 0);
+    }
+
+    #[test]
+    fn handshake_progress_keeps_a_slow_connect_alive_and_silence_still_times_out() {
+        let mut link = Link::new(LinkConfig::telegram_like(), at(0), Box::new(SeededRng::new(1)));
+        link.handle_input(at(0), Input::Want(true));
+        let attempt = link.current_attempt().unwrap();
+        link.handle_input(at(8_000), Input::Progress(attempt));
+        link.handle_input(at(16_000), Input::Progress(attempt));
+        link.handle_input(at(25_000), Input::Timeout);
+        assert_eq!(link.current_attempt(), Some(attempt));
+        link.handle_input(at(26_000), Input::Timeout);
+        let (out, _) = drain(&mut link);
+        assert!(out.contains(&Output::Close(attempt, Why::ConnectTimeout)), "{out:?}");
     }
 
     #[test]
