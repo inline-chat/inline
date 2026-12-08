@@ -59,7 +59,9 @@ use sha2::{Digest, Sha256};
 
 use crate::auth::AuthStore;
 use crate::config::Config;
-use crate::errors::{BridgeAlreadyRunning, BridgeSetupRequired, CliError, ReportedCliFailure};
+use crate::errors::{
+    BridgeAlreadyRunning, BridgeSetupRequired, CliError, ReportedCliFailure, ReportedExit,
+};
 use crate::identity::connect_realtime;
 use crate::output::{self, JsonFormat};
 use crate::state::LocalDb;
@@ -630,6 +632,10 @@ pub async fn run_service(
             // restart, then wait out the persisted, jittered backoff.
             let failure = crate::errors::json_cli_error_from_error(error.as_ref()).code;
             service_ledger.record_error(&failure, error.as_ref(), unix_now());
+            if error.downcast_ref::<OwnerConnectionLost>().is_some() {
+                eprintln!("{}", safe_diagnostic(&error.to_string()));
+                return Err(ReportedExit(SERVICE_RETRY_EXIT).into());
+            }
             Err(error)
         }
     }
@@ -777,14 +783,27 @@ fn owner_end_after_probe(probe: SessionProbe) -> OwnerConnectionEnd {
     }
 }
 
+/// Exit status for a failure a restart is expected to heal (EX_TEMPFAIL).
+/// Both service managers restart it, and the update supervisor does not
+/// count it toward crash-loop rollback: a network outage is not a bad build.
+pub(crate) const SERVICE_RETRY_EXIT: i32 = 75;
+
+/// The owner connection stopped receiving while the session is still valid.
+#[derive(Debug)]
+struct OwnerConnectionLost;
+
+impl std::fmt::Display for OwnerConnectionLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the owner connection stopped receiving; restarting the bridge")
+    }
+}
+
+impl std::error::Error for OwnerConnectionLost {}
+
 /// Ends the service so the service manager restarts it; the persisted,
 /// jittered service backoff paces the reconnect.
 fn owner_connection_lost_error() -> Box<dyn std::error::Error> {
-    io::Error::new(
-        io::ErrorKind::ConnectionAborted,
-        "the owner connection stopped receiving; restarting the bridge",
-    )
-    .into()
+    OwnerConnectionLost.into()
 }
 
 async fn run_owned_service(

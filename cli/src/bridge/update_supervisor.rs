@@ -870,6 +870,10 @@ pub(super) async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::
             child = None;
             if status.success() {
                 parked = true;
+            } else if status.code() == Some(super::SERVICE_RETRY_EXIT) {
+                // A lost connection, not a bad build: restart without
+                // counting it; the worker's own ledger paces the retries.
+                next_start = now + Duration::from_secs(10);
             } else {
                 crash_times.push_back(now);
                 while crash_times
