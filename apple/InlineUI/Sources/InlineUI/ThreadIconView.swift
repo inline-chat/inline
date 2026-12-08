@@ -259,66 +259,6 @@ public struct ThreadIconView: View, Equatable {
   }
 }
 
-@MainActor
-public enum ThreadIconImageRenderer {
-  #if os(macOS)
-  public static func nsImage(
-    _ descriptor: ThreadIconDescriptor,
-    size: ThreadIconSize,
-    shape: ThreadIconShape = .circle,
-    symbolColor: ThreadIconSymbolColor = .secondary,
-    background: ThreadIconBackground = .automatic,
-    colorScheme: ColorScheme
-  ) -> NSImage? {
-    let view = ThreadIconView(
-      descriptor,
-      size: size,
-      shape: shape,
-      symbolColor: symbolColor,
-      background: background
-    )
-    .environment(\.colorScheme, colorScheme)
-    .frame(width: size.points, height: size.points)
-
-    let renderer = ImageRenderer(content: view)
-    renderer.proposedSize = ProposedViewSize(width: size.points, height: size.points)
-    renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
-
-    guard let image = renderer.nsImage else { return nil }
-    image.size = NSSize(width: size.points, height: size.points)
-    image.isTemplate = false
-    return image
-  }
-  #endif
-
-  #if os(iOS)
-  public static func uiImage(
-    _ descriptor: ThreadIconDescriptor,
-    size: ThreadIconSize,
-    shape: ThreadIconShape = .circle,
-    symbolColor: ThreadIconSymbolColor = .secondary,
-    background: ThreadIconBackground = .automatic,
-    colorScheme: ColorScheme,
-    displayScale: CGFloat
-  ) -> UIImage? {
-    let view = ThreadIconView(
-      descriptor,
-      size: size,
-      shape: shape,
-      symbolColor: symbolColor,
-      background: background
-    )
-    .environment(\.colorScheme, colorScheme)
-    .frame(width: size.points, height: size.points)
-
-    let renderer = ImageRenderer(content: view)
-    renderer.proposedSize = ProposedViewSize(width: size.points, height: size.points)
-    renderer.scale = displayScale
-    return renderer.uiImage
-  }
-  #endif
-}
-
 private enum ResolvedBackground: Equatable {
   case solid
   case gradient

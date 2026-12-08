@@ -27,20 +27,6 @@ public enum SpaceAvatarContent {
   }
 }
 
-public struct MonochromeSpaceAvatar: View {
-  let space: Space
-  let size: CGFloat
-
-  public init(space: Space, size: CGFloat = 32) {
-    self.space = space
-    self.size = size
-  }
-
-  public var body: some View {
-    SpaceAvatar(space: space, size: size)
-  }
-}
-
 private extension String {
   var isAllEmojis: Bool {
     !isEmpty && allSatisfy(\.isEmoji)

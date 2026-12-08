@@ -8,7 +8,6 @@
 1 apple/InlineKit/Sources/InlineKit/PeerInfo/PeerInfoThreadsModel.swift
 1 apple/InlineKit/Sources/InlineKit/ViewModels/ChatActivityNavigator.swift
 1 apple/InlineKit/Sources/InlineKit/ViewModels/ChatParticipantsViewModel.swift
-1 apple/InlineKit/Sources/InlineKit/ViewModels/ChatPhotos.swift
 1 apple/InlineKit/Sources/InlineKit/ViewModels/ChatResourceWindow.swift
 1 apple/InlineKit/Sources/InlineKit/ViewModels/CompactSpaceList.swift
 4 apple/InlineKit/Sources/InlineKit/ViewModels/FullSpace.swift
@@ -16,7 +15,6 @@
 1 apple/InlineKit/Sources/InlineKit/ViewModels/MentionCandidatesSource.swift
 1 apple/InlineKit/Sources/InlineKit/ViewModels/RootData.swift
 2 apple/InlineKit/Sources/InlineKit/ViewModels/SpaceFullMembersViewModel.swift
-1 apple/InlineKit/Sources/InlineKit/ViewModels/SpaceList.swift
 2 apple/InlineKit/Sources/InlineKit/ViewModels/SpaceMemberBadgeViewModel.swift
 1 apple/InlineKit/Sources/InlineKit/ViewModels/SpaceMembersViewModel.swift
 1 apple/InlineKit/Sources/InlineKit/ViewModels/SpaceMembershipStatusViewModel.swift

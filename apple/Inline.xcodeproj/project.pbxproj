@@ -95,7 +95,6 @@
 		E12407240000000100000007 /* InlineNotificationFence in Frameworks */ = {isa = PBXBuildFile; productRef = E12407240000000100000006 /* InlineNotificationFence */; };
 		E5A100032FA0000100000001 /* InlineSyntaxHighlighting in Frameworks */ = {isa = PBXBuildFile; productRef = E5A100022FA0000100000001 /* InlineSyntaxHighlighting */; };
 		E609060C2FA1000100000001 /* InlineSyntaxHighlighting in Frameworks */ = {isa = PBXBuildFile; productRef = E5A100022FA0000100000001 /* InlineSyntaxHighlighting */; };
-		E95DD2F1FC76F473B6D31EB6 /* InlineMacWindow in Frameworks */ = {isa = PBXBuildFile; productRef = 7BABF642C785B35DB0C34BF2 /* InlineMacWindow */; };
 		F17C11012F9A000100000001 /* InlineCLIInstaller in Frameworks */ = {isa = PBXBuildFile; productRef = F17C11002F9A000100000000 /* InlineCLIInstaller */; };
 		F00200022FA2000100000001 /* InlineGrid in Frameworks */ = {isa = PBXBuildFile; productRef = F00200012FA2000100000001 /* InlineGrid */; };
 		F00200042FA2000100000001 /* InlineGrid in Frameworks */ = {isa = PBXBuildFile; productRef = F00200032FA2000100000001 /* InlineGrid */; };
@@ -412,7 +411,6 @@
 				F17C11012F9A000100000001 /* InlineCLIInstaller in Frameworks */,
 				CD092C4D2EDC6F4A00E867E5 /* InlineMacUI in Frameworks */,
 				AB1E0B0A2FB0000100000002 /* InlineWebWidget in Frameworks */,
-				E95DD2F1FC76F473B6D31EB6 /* InlineMacWindow in Frameworks */,
 				CDB123D52D3E8066001AFC1A /* Nuke in Frameworks */,
 				CD2785712CFB0916008A0EEF /* InlineConfig in Frameworks */,
 				CD4D56CD2D2D4393006072AE /* Throttler in Frameworks */,
@@ -716,7 +714,6 @@
 				F17C11002F9A000100000000 /* InlineCLIInstaller */,
 				CD092C4C2EDC6F4A00E867E5 /* InlineMacUI */,
 				AB1E0B0A2FB0000100000001 /* InlineWebWidget */,
-				7BABF642C785B35DB0C34BF2 /* InlineMacWindow */,
 				D4ACD0022F1B000000000001 /* MacDevtools */,
 				CD092C4E2EDC6F4A00E867E5 /* MacTheme */,
 				F1A0B1C62F10432100A1B2C3 /* InlineMessageLayout */,
@@ -2598,10 +2595,6 @@
 		F0C05E00000000010000000A /* InlineKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = InlineKit;
-		};
-		7BABF642C785B35DB0C34BF2 /* InlineMacWindow */ = {
-			isa = XCSwiftPackageProductDependency;
-			productName = InlineMacWindow;
 		};
 		A55C00022FA0003000000001 /* InlineMacScripting */ = {
 			isa = XCSwiftPackageProductDependency;
