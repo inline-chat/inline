@@ -19,7 +19,7 @@ use inline_muse::{LinkOptions, MuseClient, MuseConnector, MuseSettings};
 use inline_relay::{Relay, RelayConfig, RelayHealth, RelayStore};
 
 use super::account::ProviderInstallationConfig;
-use super::dots::{BotDm, relay_event};
+use super::dots::{BotDm, RelayHost, relay_event, report_readiness, serve_relay};
 use super::supervisor::{ProviderConnectionLease, ProviderReadiness};
 
 /// Provider id of the Muse bridge.
@@ -177,7 +177,6 @@ pub(crate) async fn run_muse_relay(
         owner_control,
         profile,
     } = launch;
-    let mut best_effort = bot.subscribe();
     let settings = load_settings();
     let browser = Arc::new(BrowserCredentials::new(browser_config(&settings)?));
     let connector = Arc::new(MuseConnector::new(
@@ -218,102 +217,38 @@ pub(crate) async fn run_muse_relay(
         .with_sign_out_notice("Run `inline setup muse` on this machine to sign in."),
     );
     relay.recover().await?;
-
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    let mut remote = {
-        let relay = relay.clone();
-        tokio::spawn(async move { relay.run_remote(stopped).await })
-    };
-    let mut health = relay.health();
     let installation_id = installation.installation_id.clone();
     let report = |health: &RelayHealth| {
-        let Some(readiness) = readiness else { return };
-        match &health.connector {
-            Some(inline_relay::ConnectorHealth::NeedsLogin(detail)) => {
-                readiness.mark_needs_setup(&installation_id, &format!("Muse: {detail}"))
-            }
-            Some(inline_relay::ConnectorHealth::Degraded(detail)) => {
-                readiness.mark_restarting_with_detail(&installation_id, detail)
-            }
-            Some(inline_relay::ConnectorHealth::Ready) => readiness.mark_ready(&installation_id),
-            None => readiness.mark_restarting(&installation_id),
-        }
+        report_readiness(readiness, &installation_id, health, &|detail| {
+            format!("Muse: {detail}")
+        })
     };
-    report(&health.borrow());
     eprintln!("Muse bridge ready for @{}.", installation.bot_username);
-
-    let mut remote_delay = Duration::from_secs(3);
-    let result: Result<(), Box<dyn std::error::Error>> = loop {
+    let stop = async {
         tokio::select! {
-            _ = super::wait_for_standalone_termination(standalone_runtime) => break Ok(()),
-            _ = super::setup::wait_for_control_shutdown(&mut external_shutdown) => break Ok(()),
-            outcome = &mut remote => {
-                match outcome {
-                    Ok(Ok(())) => log::warn!(target: LOG, "remote worker ended unexpectedly"),
-                    Ok(Err(error)) => log::warn!(target: LOG, "remote worker failed: {error}"),
-                    Err(error) => log::warn!(target: LOG, "remote worker task failed: {error}"),
-                }
-                // Keep a sign-in problem visible; anything else is a reconnect.
-                if !matches!(health.borrow().connector, Some(inline_relay::ConnectorHealth::NeedsLogin(_))) {
-                    relay.set_connector_health(inline_relay::ConnectorHealth::Degraded("reconnecting to Muse".into()));
-                }
-                report(&health.borrow());
-                let relay = relay.clone();
-                let mut stopped = stop.subscribe();
-                let delay = remote_delay;
-                remote = tokio::spawn(async move {
-                    tokio::select! {
-                        _ = tokio::time::sleep(delay) => {}
-                        _ = stopped.changed() => return Ok(()),
-                    }
-                    relay.run_remote(stopped).await
-                });
-                remote_delay = (remote_delay * 2).min(Duration::from_secs(120));
-            }
-            changed = health.changed() => {
-                if changed.is_ok() {
-                    if matches!(health.borrow().connector, Some(inline_relay::ConnectorHealth::Ready)) {
-                        remote_delay = Duration::from_secs(3);
-                    }
-                    report(&health.borrow());
-                }
-            }
-            event = best_effort.recv() => {
-                if let Ok(event @ ClientEvent::Typing { .. }) = event
-                    && let Some(event) = relay_event(&event, dm_chat_id)
-                    && let Err(error) = relay.handle_inline(event).await
-                {
-                    log::debug!(target: LOG, "typing not applied: {error}");
-                }
-            }
-            delivery = inline_events.recv_delivery() => {
-                let Some(delivery) = delivery else {
-                    break Err(io::Error::other("Inline event stream ended").into());
-                };
-                connection_lease.observe(delivery.event(), &bot);
-                // Muse is personal: only the owner's DM traffic is relayed.
-                if let Some(event) = relay_event(delivery.event(), dm_chat_id)
-                    && let Err(error) = relay.handle_inline(event).await
-                {
-                    log::warn!(target: LOG, "inline event not applied: {error}");
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    continue;
-                }
-                if let Err(error) = delivery.ack().await { break Err(error.into()); }
-            }
+            _ = super::wait_for_standalone_termination(standalone_runtime) => {}
+            _ = super::setup::wait_for_control_shutdown(&mut external_shutdown) => {}
         }
     };
-    let _ = stop.send(true);
-    match tokio::time::timeout(Duration::from_secs(10), &mut remote).await {
-        Ok(Ok(Err(error))) => log::warn!(target: LOG, "relay stopped: {error}"),
-        Ok(Err(error)) => log::warn!(target: LOG, "relay task failed: {error}"),
-        Err(_) => {
-            remote.abort();
-            let _ = remote.await;
-        }
-        _ => {}
-    }
+    // Muse is personal: only the owner's DM traffic is relayed.
+    let result = serve_relay(
+        RelayHost {
+            label: "",
+            log_target: LOG,
+            network: "Muse",
+            relay,
+            bot: &bot,
+            inline_events: &mut inline_events,
+            dm_chat_id,
+            connection_lease: Some(connection_lease),
+            report: &report,
+        },
+        stop,
+        async |event: &ClientEvent| relay_event(event, dm_chat_id),
+    )
+    .await
+    .map_err(io::Error::other);
     browser.shutdown().await;
     bot.shutdown().await?;
-    result
+    Ok(result?)
 }

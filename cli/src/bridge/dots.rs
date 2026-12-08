@@ -21,8 +21,8 @@ use inline_dots::{
     CodexAppServerTokenSource, ConnectorSettings, DotsClient, DotsConfig, DotsConnector,
 };
 use inline_relay::{
-    BoxFuture, Button, FileData, InlineError, InlineEvent, InlineMedia, InlinePost, InlineResult,
-    InlineSide, Relay, RelayConfig, RelayHealth, RelayStore,
+    BoxFuture, Button, ConnectorHealth, FileData, InlineError, InlineEvent, InlineMedia,
+    InlinePost, InlineResult, InlineSide, Relay, RelayConfig, RelayHealth, RelayStore,
 };
 use sha2::{Digest, Sha256};
 
@@ -966,6 +966,160 @@ async fn admit_guest(
     })
 }
 
+/// One bot's relay as the bridge runs it: the remote side in a worker that
+/// restarts with backoff, the Inline side here. Shared by every bridge built
+/// on the relay (Dots, Muse, Grok Bot).
+pub(crate) struct RelayHost<'a> {
+    /// Log prefix, for a bridge serving several bots; empty for one.
+    pub(crate) label: &'a str,
+    pub(crate) log_target: &'static str,
+    /// The remote network, as in "reconnecting to Muse".
+    pub(crate) network: &'a str,
+    pub(crate) relay: Arc<Relay>,
+    pub(crate) bot: &'a InlineClient,
+    pub(crate) inline_events: &'a mut LosslessEventReceiver,
+    pub(crate) dm_chat_id: InlineId,
+    pub(crate) connection_lease: Option<&'a ProviderConnectionLease>,
+    pub(crate) report: &'a dyn Fn(&RelayHealth),
+}
+
+/// Serves `host` until `stop` completes or the Inline event stream ends.
+/// `map` turns a lossless Inline event into a relay event (`None` skips it);
+/// an event the relay can't apply stays unacknowledged and comes back.
+pub(crate) async fn serve_relay<M>(
+    host: RelayHost<'_>,
+    stop: impl std::future::Future<Output = ()>,
+    map: M,
+) -> Result<(), String>
+where
+    M: AsyncFn(&ClientEvent) -> Option<InlineEvent>,
+{
+    let RelayHost {
+        label,
+        log_target: target,
+        network,
+        relay,
+        bot,
+        inline_events,
+        dm_chat_id,
+        connection_lease,
+        report,
+    } = host;
+    let at = if label.is_empty() {
+        String::new()
+    } else {
+        format!("{label}: ")
+    };
+    // Typing is best-effort and only on the broadcast stream.
+    let mut best_effort = bot.subscribe();
+    let (stop_remote, remote_stopped) = tokio::sync::watch::channel(false);
+    let mut remote = {
+        let relay = relay.clone();
+        tokio::spawn(async move { relay.run_remote(remote_stopped).await })
+    };
+    let mut health = relay.health();
+    report(&health.borrow());
+    let mut remote_delay = Duration::from_secs(3);
+    tokio::pin!(stop);
+    let result = loop {
+        tokio::select! {
+            _ = &mut stop => break Ok(()),
+            outcome = &mut remote => {
+                match outcome {
+                    Ok(Ok(())) => log::warn!(target: target, "{at}remote worker ended unexpectedly"),
+                    Ok(Err(error)) => log::warn!(target: target, "{at}remote worker failed: {error}"),
+                    Err(error) => log::warn!(target: target, "{at}remote worker task failed: {error}"),
+                }
+                // Keep a sign-in problem visible; anything else is a reconnect.
+                if !matches!(health.borrow().connector, Some(ConnectorHealth::NeedsLogin(_))) {
+                    relay.set_connector_health(ConnectorHealth::Degraded(format!(
+                        "reconnecting to {network}"
+                    )));
+                }
+                report(&health.borrow());
+                let relay = relay.clone();
+                let mut remote_stopped = stop_remote.subscribe();
+                let delay = remote_delay;
+                remote = tokio::spawn(async move {
+                    tokio::select! {
+                        _ = tokio::time::sleep(delay) => {}
+                        _ = remote_stopped.changed() => return Ok(()),
+                    }
+                    relay.run_remote(remote_stopped).await
+                });
+                remote_delay = (remote_delay * 2).min(Duration::from_secs(120));
+            }
+            changed = health.changed() => {
+                if changed.is_ok() {
+                    if matches!(health.borrow().connector, Some(ConnectorHealth::Ready)) {
+                        remote_delay = Duration::from_secs(3);
+                    }
+                    report(&health.borrow());
+                }
+            }
+            event = best_effort.recv() => {
+                if let Ok(event @ ClientEvent::Typing { .. }) = event
+                    && let Some(event) = relay_event(&event, dm_chat_id)
+                    && let Err(error) = relay.handle_inline(event).await
+                {
+                    log::debug!(target: target, "{at}typing not applied: {error}");
+                }
+            }
+            delivery = inline_events.recv_delivery() => {
+                let Some(delivery) = delivery else {
+                    break Err("Inline event stream ended".to_string());
+                };
+                if let Some(lease) = connection_lease {
+                    lease.observe(delivery.event(), bot);
+                }
+                if let Some(event) = map(delivery.event()).await
+                    && let Err(error) = relay.handle_inline(event).await
+                {
+                    // Unacknowledged deliveries come back; a store or Inline
+                    // failure is retried rather than dropped.
+                    log::warn!(target: target, "{at}inline event not applied: {error}");
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
+                if let Err(error) = delivery.ack().await {
+                    break Err(error.to_string());
+                }
+            }
+        }
+    };
+    let _ = stop_remote.send(true);
+    match tokio::time::timeout(Duration::from_secs(10), &mut remote).await {
+        Ok(Ok(Err(error))) => log::warn!(target: target, "{at}relay stopped: {error}"),
+        Ok(Err(error)) => log::warn!(target: target, "{at}relay task failed: {error}"),
+        Err(_) => {
+            remote.abort();
+            let _ = remote.await;
+        }
+        _ => {}
+    }
+    result
+}
+
+/// Maps relay health onto the supervisor's readiness for an installation.
+pub(crate) fn report_readiness(
+    readiness: Option<&ProviderReadiness>,
+    installation_id: &str,
+    health: &RelayHealth,
+    sign_in: &dyn Fn(&str) -> String,
+) {
+    let Some(readiness) = readiness else { return };
+    match &health.connector {
+        Some(ConnectorHealth::NeedsLogin(detail)) => {
+            readiness.mark_needs_setup(installation_id, &sign_in(detail))
+        }
+        Some(ConnectorHealth::Degraded(detail)) => {
+            readiness.mark_restarting_with_detail(installation_id, detail)
+        }
+        Some(ConnectorHealth::Ready) => readiness.mark_ready(installation_id),
+        None => readiness.mark_restarting(installation_id),
+    }
+}
+
 /// Maps a bot client event to a relay event for the owner DM. Events from
 /// other chats, from the bot itself, and service rows are dropped.
 pub(crate) fn relay_event(event: &ClientEvent, dm_chat_id: InlineId) -> Option<InlineEvent> {
@@ -1124,8 +1278,6 @@ pub(crate) async fn run_dots_relay(
         profile,
         owner_control,
     } = launch;
-    // Typing is best-effort and only on the broadcast stream.
-    let mut best_effort = bot.subscribe();
     let client = dots_client(&installation.executable)?;
     let connector = Arc::new(DotsConnector::new(client, ConnectorSettings::default()));
     let store = Arc::new(RelayStore::open(
@@ -1155,111 +1307,44 @@ pub(crate) async fn run_dots_relay(
         .with_sign_out_notice(""),
     );
     relay.recover().await?;
-
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    let mut remote = {
-        let relay = relay.clone();
-        tokio::spawn(async move { relay.run_remote(stopped).await })
-    };
-    let mut health = relay.health();
     let installation_id = installation.installation_id.clone();
     let report = |health: &RelayHealth| {
-        let Some(readiness) = readiness else { return };
-        match &health.connector {
-            Some(inline_relay::ConnectorHealth::NeedsLogin(detail)) => {
-                readiness.mark_needs_setup(&installation_id, &format!("ChatGPT: {detail}"))
-            }
-            Some(inline_relay::ConnectorHealth::Degraded(detail)) => {
-                readiness.mark_restarting_with_detail(&installation_id, detail)
-            }
-            Some(inline_relay::ConnectorHealth::Ready) => readiness.mark_ready(&installation_id),
-            None => readiness.mark_restarting(&installation_id),
-        }
+        report_readiness(readiness, &installation_id, health, &|detail| {
+            format!("ChatGPT: {detail}")
+        })
     };
-    report(&health.borrow());
     eprintln!(
         "ChatGPT Dots bridge ready for @{}.",
         installation.bot_username
     );
-
-    let mut remote_delay = Duration::from_secs(3);
-    let result: Result<(), Box<dyn std::error::Error>> = loop {
+    let stop = async {
         tokio::select! {
-            _ = super::wait_for_standalone_termination(standalone_runtime) => break Ok(()),
-            _ = super::setup::wait_for_control_shutdown(&mut external_shutdown) => break Ok(()),
-            outcome = &mut remote => {
-                match outcome {
-                    Ok(Ok(())) => log::warn!(target: "inline::bridge::dots", "remote worker ended unexpectedly"),
-                    Ok(Err(error)) => log::warn!(target: "inline::bridge::dots", "remote worker failed: {error}"),
-                    Err(error) => log::warn!(target: "inline::bridge::dots", "remote worker task failed: {error}"),
-                }
-                // Keep a sign-in problem visible; anything else is a reconnect.
-                if !matches!(health.borrow().connector, Some(inline_relay::ConnectorHealth::NeedsLogin(_))) {
-                    relay.set_connector_health(inline_relay::ConnectorHealth::Degraded("remote worker stopped; reconnecting".into()));
-                }
-                report(&health.borrow());
-                let relay = relay.clone();
-                let mut stopped = stop.subscribe();
-                let delay = remote_delay;
-                remote = tokio::spawn(async move {
-                    tokio::select! {
-                        _ = tokio::time::sleep(delay) => {}
-                        _ = stopped.changed() => return Ok(()),
-                    }
-                    relay.run_remote(stopped).await
-                });
-                remote_delay = (remote_delay * 2).min(Duration::from_secs(60));
-            }
-            changed = health.changed() => {
-                if changed.is_ok() {
-                    if matches!(health.borrow().connector, Some(inline_relay::ConnectorHealth::Ready)) {
-                        remote_delay = Duration::from_secs(3);
-                    }
-                    report(&health.borrow());
-                }
-            }
-            event = best_effort.recv() => {
-                if let Ok(event @ ClientEvent::Typing { .. }) = event
-                    && let Some(event) = relay_event(&event, dm_chat_id)
-                    && let Err(error) = relay.handle_inline(event).await
-                {
-                    log::debug!(target: "inline::bridge::dots", "typing not applied: {error}");
-                }
-            }
-            delivery = inline_events.recv_delivery() => {
-                let Some(delivery) = delivery else {
-                    break Err(io::Error::other("Inline event stream ended").into());
-                };
-                connection_lease.observe(delivery.event(), &bot);
-                let event = match guest_candidate(delivery.event(), dm_chat_id, owner_user_id) {
-                    Some(candidate) => admit_guest(&bot, &bot_store, dm_chat_id, candidate).await,
-                    None => relay_event(delivery.event(), dm_chat_id),
-                };
-                if let Some(event) = event
-                    && let Err(error) = relay.handle_inline(event).await
-                {
-                    // Unacknowledged deliveries come back; a store or Inline
-                    // failure is retried rather than dropped.
-                    log::warn!(target: "inline::bridge::dots", "inline event not applied: {error}");
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    continue;
-                }
-                if let Err(error) = delivery.ack().await { break Err(error.into()); }
-            }
+            _ = super::wait_for_standalone_termination(standalone_runtime) => {}
+            _ = super::setup::wait_for_control_shutdown(&mut external_shutdown) => {}
         }
     };
-    let _ = stop.send(true);
-    match tokio::time::timeout(Duration::from_secs(10), &mut remote).await {
-        Ok(Ok(Err(error))) => log::warn!(target: "inline::bridge::dots", "relay stopped: {error}"),
-        Ok(Err(error)) => log::warn!(target: "inline::bridge::dots", "relay task failed: {error}"),
-        Err(_) => {
-            remote.abort();
-            let _ = remote.await;
-        }
-        _ => {}
-    }
+    let result = serve_relay(
+        RelayHost {
+            label: "",
+            log_target: "inline::bridge::dots",
+            network: "ChatGPT",
+            relay,
+            bot: &bot,
+            inline_events: &mut inline_events,
+            dm_chat_id,
+            connection_lease: Some(connection_lease),
+            report: &report,
+        },
+        stop,
+        async |event: &ClientEvent| match guest_candidate(event, dm_chat_id, owner_user_id) {
+            Some(candidate) => admit_guest(&bot, &bot_store, dm_chat_id, candidate).await,
+            None => relay_event(event, dm_chat_id),
+        },
+    )
+    .await
+    .map_err(io::Error::other);
     bot.shutdown().await?;
-    result
+    Ok(result?)
 }
 
 #[cfg(test)]

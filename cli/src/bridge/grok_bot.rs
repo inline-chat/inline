@@ -38,15 +38,13 @@ use inline_grok_bot::avatar::Avatars;
 use inline_grok_bot::browser::{self, CaptureConfig};
 use inline_grok_bot::{Agent, GrokAgentConnector, GrokSettings, HubEvent, SharedHub};
 use inline_protocol::proto;
-use inline_relay::{
-    ConnectorHealth, InlinePost, InlineSide, Relay, RelayConfig, RelayHealth, RelayStore,
-};
+use inline_relay::{InlinePost, InlineSide, Relay, RelayConfig, RelayHealth, RelayStore};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
 use tokio::time::Instant;
 
 use super::account::ProviderInstallationConfig;
-use super::dots::{BotDm, ProfileSync, relay_event};
+use super::dots::{BotDm, ProfileSync, RelayHost, relay_event, report_readiness, serve_relay};
 use super::supervisor::{ProviderConnectionLease, ProviderReadiness};
 
 /// Provider id of the Grok Bot bridge.
@@ -400,17 +398,9 @@ pub(crate) async fn run_grokbot_relay(
     let notices = BotDm::new(bot.clone(), bot_store.clone(), dm_chat_id, None, None)?;
 
     let report = |health: &RelayHealth| {
-        let Some(readiness) = readiness else { return };
-        match &health.connector {
-            Some(ConnectorHealth::NeedsLogin(_)) => {
-                readiness.mark_needs_setup(&installation_id, &format!("Grok Bot: {SIGN_IN_AGAIN}"))
-            }
-            Some(ConnectorHealth::Degraded(detail)) => {
-                readiness.mark_restarting_with_detail(&installation_id, detail)
-            }
-            Some(ConnectorHealth::Ready) => readiness.mark_ready(&installation_id),
-            None => readiness.mark_restarting(&installation_id),
-        }
+        report_readiness(readiness, &installation_id, health, &|_| {
+            format!("Grok Bot: {SIGN_IN_AGAIN}")
+        })
     };
     eprintln!(
         "Grok Bot bridge ready for @{} and the rest of your Grok bots.",
@@ -452,15 +442,20 @@ pub(crate) async fn run_grokbot_relay(
                 Err(error) => break Err(error),
             };
             let (stop_this, this_stopped) = watch::channel(false);
-            let serve = serve_bot(
-                "main",
-                relay,
-                &bot,
-                &mut inline_events,
-                dm_chat_id,
-                this_stopped,
-                Some(connection_lease),
-                &report,
+            let serve = serve_relay(
+                RelayHost {
+                    label: "main",
+                    log_target: LOG,
+                    network: "Grok Bot",
+                    relay,
+                    bot: &bot,
+                    inline_events: &mut inline_events,
+                    dm_chat_id,
+                    connection_lease: Some(connection_lease),
+                    report: &report,
+                },
+                until_stopped(this_stopped),
+                async |event: &ClientEvent| relay_event(event, dm_chat_id),
             );
             tokio::pin!(serve);
             tokio::select! {
@@ -1531,15 +1526,20 @@ async fn run_satellite(
             let report = |health: &RelayHealth| {
                 log::info!(target: LOG, "{label}: {:?}", health.connector);
             };
-            let result = serve_bot(
-                &label,
-                relay,
-                &bot,
-                &mut events,
-                dm_chat_id,
-                stopped.clone(),
-                None,
-                &report,
+            let result = serve_relay(
+                RelayHost {
+                    label: &label,
+                    log_target: LOG,
+                    network: "Grok Bot",
+                    relay,
+                    bot: &bot,
+                    inline_events: &mut events,
+                    dm_chat_id,
+                    connection_lease: None,
+                    report: &report,
+                },
+                until_stopped(stopped.clone()),
+                async |event: &ClientEvent| relay_event(event, dm_chat_id),
             )
             .await;
             let _ = bot.shutdown().await;
@@ -1561,103 +1561,9 @@ async fn run_satellite(
     }
 }
 
-/// One bot's relay: Grok side in a restartable worker, Inline side here.
-#[allow(clippy::too_many_arguments)]
-async fn serve_bot(
-    label: &str,
-    relay: Arc<Relay>,
-    bot: &InlineClient,
-    inline_events: &mut LosslessEventReceiver,
-    dm_chat_id: InlineId,
-    mut stopped: watch::Receiver<bool>,
-    connection_lease: Option<&ProviderConnectionLease>,
-    report: &dyn Fn(&RelayHealth),
-) -> Result<(), String> {
-    let mut best_effort = bot.subscribe();
-    let (stop_remote, remote_stopped) = watch::channel(false);
-    let mut remote = {
-        let relay = relay.clone();
-        tokio::spawn(async move { relay.run_remote(remote_stopped).await })
-    };
-    let mut health = relay.health();
-    report(&health.borrow());
-    let mut remote_delay = Duration::from_secs(3);
-    let result = loop {
-        tokio::select! {
-            _ = stopped.wait_for(|stop| *stop) => break Ok(()),
-            outcome = &mut remote => {
-                match outcome {
-                    Ok(Ok(())) => log::warn!(target: LOG, "{label}: Grok worker ended unexpectedly"),
-                    Ok(Err(error)) => log::warn!(target: LOG, "{label}: Grok worker failed: {error}"),
-                    Err(error) => log::warn!(target: LOG, "{label}: Grok worker task failed: {error}"),
-                }
-                // Keep a sign-in problem visible; anything else is a reconnect.
-                if !matches!(health.borrow().connector, Some(ConnectorHealth::NeedsLogin(_))) {
-                    relay.set_connector_health(ConnectorHealth::Degraded(
-                        "reconnecting to Grok Bot".into(),
-                    ));
-                }
-                report(&health.borrow());
-                let relay = relay.clone();
-                let mut remote_stopped = stop_remote.subscribe();
-                let delay = remote_delay;
-                remote = tokio::spawn(async move {
-                    tokio::select! {
-                        _ = tokio::time::sleep(delay) => {}
-                        _ = remote_stopped.changed() => return Ok(()),
-                    }
-                    relay.run_remote(remote_stopped).await
-                });
-                remote_delay = (remote_delay * 2).min(Duration::from_secs(120));
-            }
-            changed = health.changed() => {
-                if changed.is_ok() {
-                    if matches!(health.borrow().connector, Some(ConnectorHealth::Ready)) {
-                        remote_delay = Duration::from_secs(3);
-                    }
-                    report(&health.borrow());
-                }
-            }
-            event = best_effort.recv() => {
-                if let Ok(event @ ClientEvent::Typing { .. }) = event
-                    && let Some(event) = relay_event(&event, dm_chat_id)
-                    && let Err(error) = relay.handle_inline(event).await
-                {
-                    log::debug!(target: LOG, "{label}: typing not applied: {error}");
-                }
-            }
-            delivery = inline_events.recv_delivery() => {
-                let Some(delivery) = delivery else {
-                    break Err("Inline event stream ended".to_string());
-                };
-                if let Some(lease) = connection_lease {
-                    lease.observe(delivery.event(), bot);
-                }
-                // Personal bots: only the owner's DM traffic is relayed.
-                if let Some(event) = relay_event(delivery.event(), dm_chat_id)
-                    && let Err(error) = relay.handle_inline(event).await
-                {
-                    log::warn!(target: LOG, "{label}: inline event not applied: {error}");
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    continue;
-                }
-                if let Err(error) = delivery.ack().await {
-                    break Err(error.to_string());
-                }
-            }
-        }
-    };
-    let _ = stop_remote.send(true);
-    match tokio::time::timeout(Duration::from_secs(10), &mut remote).await {
-        Ok(Ok(Err(error))) => log::warn!(target: LOG, "{label}: relay stopped: {error}"),
-        Ok(Err(error)) => log::warn!(target: LOG, "{label}: relay task failed: {error}"),
-        Err(_) => {
-            remote.abort();
-            let _ = remote.await;
-        }
-        _ => {}
-    }
-    result
+/// Completes once `stopped` turns true (or its sender is gone).
+async fn until_stopped(mut stopped: watch::Receiver<bool>) {
+    let _ = stopped.wait_for(|stop| *stop).await;
 }
 
 #[cfg(test)]
