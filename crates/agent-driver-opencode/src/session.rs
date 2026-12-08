@@ -56,6 +56,9 @@ use crate::harness::Shared;
 use crate::link::Link;
 use crate::mapper::{INPUT_METADATA_KEY, Mapper, NOTE_METADATA_KEY, PendingKind};
 
+/// The longest a session's log replay may stay silent before it is taken
+/// as dead.
+const REPLAY_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
 const MAX_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
 /// A side call waits on the model; the default request timeout is too short.
 const GENERATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
@@ -263,11 +266,24 @@ impl SessionInner {
 
     async fn replay(&self, session: &str, after: Option<u64>) {
         let query = Query::new().maybe("after", after).with("follow", false);
-        match self
-            .api()
-            .sse(&format!("api/experimental/session/{session}/log"), query)
-            .await
-        {
+        // A resync runs right after the event stream reconnects (wake from
+        // sleep), when a half-open socket is likely: bound the request and
+        // any silence in the replay, so the session never stops following.
+        let opened = tokio::time::timeout(
+            REPLAY_IDLE,
+            self.api().sse_with_idle(
+                &format!("api/experimental/session/{session}/log"),
+                query,
+                Some(REPLAY_IDLE),
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(crate::api::ApiError::Transport(
+                "log replay request timed out".to_owned(),
+            ))
+        });
+        match opened {
             Ok(stream) => {
                 let mut stream = Box::pin(stream);
                 while let Some(item) = futures_util::StreamExt::next(&mut stream).await {

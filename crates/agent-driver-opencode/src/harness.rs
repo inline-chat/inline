@@ -905,13 +905,18 @@ async fn restore(
 async fn log_head(api: &crate::api::Api, path: &str) -> Option<u64> {
     // JavaScript's largest safe integer: past any real sequence.
     const BEYOND: u64 = 9_007_199_254_740_991;
-    let stream = api
-        .sse(
+    // The request itself is bounded too: a pooled socket left half-open
+    // after sleep would otherwise hang session open here.
+    let stream = tokio::time::timeout(
+        Duration::from_secs(5),
+        api.sse(
             path,
             Query::new().with("after", BEYOND).with("follow", false),
-        )
-        .await
-        .ok()?;
+        ),
+    )
+    .await
+    .ok()?
+    .ok()?;
     let mut stream = Box::pin(stream);
     let reading = async {
         while let Some(Ok(event)) = futures_util::StreamExt::next(&mut stream).await {
