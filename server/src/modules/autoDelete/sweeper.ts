@@ -111,11 +111,6 @@ export async function sweepAutoDelete(
   return sweep
 }
 
-/** Test hook: forget chats backed off after failures. */
-export function resetAutoDeleteBackoff(): void {
-  failures.clear()
-}
-
 export function startAutoDeleteSweeper(): void {
   if (timer) return
   timer = setInterval(() => {

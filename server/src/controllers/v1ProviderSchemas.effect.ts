@@ -127,5 +127,3 @@ export const SaveNotionDatabaseIdInput = Schema.Struct({
   databaseId: NotionDatabaseId,
 }).annotate({ identifier: "SaveNotionDatabaseIdInput" })
 export type SaveNotionDatabaseIdInput = typeof SaveNotionDatabaseIdInput.Type
-
-export const V1ProviderEmptyResult = Schema.Undefined

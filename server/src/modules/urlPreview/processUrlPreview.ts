@@ -1,6 +1,5 @@
 import {
   extractPreviewRoutes,
-  extractPreviewUrls,
   fetchAuthenticatedUrlPreview,
   fetchBinary,
   fetchUrlPreview,
@@ -180,16 +179,6 @@ const previewImageTypes = [
 
 let activePreviewJobs = 0
 const queuedPreviewJobs: Array<() => void> = []
-
-export function getPreviewUrlFromMessage(text: string, entities?: MessageEntities | null): string | null {
-  return getPreviewUrlsFromMessage(text, entities)[0] ?? null
-}
-
-export function getPreviewUrlsFromMessage(text: string, entities?: MessageEntities | null): string[] {
-  return extractPreviewUrls(previewCandidateText(text, entities), collectEntityUrls(text, entities), {
-    limit: urlPreviewCandidatePolicy.maxUrls,
-  })
-}
 
 export function getPreviewRoutesFromMessage(
   text: string,

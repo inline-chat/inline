@@ -1,6 +1,6 @@
 import { db } from "@in/server/db"
 import { IntegrationsModel } from "@in/server/db/models/integrations"
-import { integrations, users } from "@in/server/db/schema"
+import { integrations } from "@in/server/db/schema"
 import { isDev } from "@in/server/env"
 import { Log } from "@in/server/utils/log"
 import { isNotionObjectNotFoundError, NOTION_SETUP_ERROR_MESSAGES } from "./errors"
@@ -272,27 +272,6 @@ export async function newNotionPage(
     hasPageId: Boolean(page.id),
   })
   return page
-}
-
-export async function getCurrentNotionUser(spaceId: number, currentUserId: number, notion: Client) {
-  const notionUsers = await notion.users.list({
-    page_size: 100,
-  })
-
-  let [dbUser] = await db.select().from(users).where(eq(users.id, currentUserId))
-  if (!dbUser) {
-    Log.shared.error("Could not find current user in database", { currentUserId, spaceId })
-    throw new Error("Could not find current user in database")
-  }
-
-  const notionUser = notionUsers.results.find((u) => u.type === "person" && u.person?.email === dbUser.email)
-
-  if (!notionUser) {
-    Log.shared.error("Could not find current user in Notion", { currentUserId, spaceId })
-    throw new Error("Could not find current user in Notion")
-  }
-
-  return notionUser
 }
 
 export async function getSampleDatabasePages(spaceId: number, dataSourceId: string, limit = 10, notion: Client) {

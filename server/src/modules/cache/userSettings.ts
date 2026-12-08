@@ -220,10 +220,6 @@ export function getUserSettingsCacheStats(): CacheStats {
   return userSettingsCache.getStats()
 }
 
-export function cleanupUserSettingsCache(): void {
-  userSettingsCache.cleanup()
-}
-
 const CLEANUP_INTERVAL_MS = 10 * 60 * 1000
 let cleanupIntervalId: ReturnType<typeof setInterval> | null = null
 

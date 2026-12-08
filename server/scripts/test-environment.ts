@@ -24,7 +24,6 @@ export const testDefaults = {
   SES_ACCESS_KEY_ID: "test-key",
   SES_SECRET_ACCESS_KEY: "test-secret",
   OPENAI_API_KEY: "test-key",
-  ANTHROPIC_API_KEY: "test-key",
   SENTRY_DSN: "",
 } as const
 

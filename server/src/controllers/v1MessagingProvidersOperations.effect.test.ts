@@ -1,6 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
-import { handler as legacyGetAlphaText } from "@in/server/methods/getAlphaText"
 import { InlineError } from "../types/errors"
 import { validateUploadFileMetadata } from "../methods/uploadFileMetadata"
 import { makeSessionIdentity } from "./plugins.effect"
@@ -28,18 +27,10 @@ const decode = <A>(
 ): A => Schema.decodeUnknownSync(schema)(input)
 
 describe("Effect /v1 messaging and provider operations", () => {
-  it.effect("keeps the Effect-native alpha text byte-for-byte compatible", () =>
+  it.effect("returns the alpha welcome text", () =>
     Effect.gen(function* () {
       const effectText = yield* getAlphaTextEffect
-      const legacyText = yield* Effect.promise(() =>
-        legacyGetAlphaText({}, {
-          currentUserId: 42,
-          currentSessionId: 7,
-          ip: undefined,
-        }),
-      )
       expect(effectText).toBe(alphaWelcomeText)
-      expect(effectText).toBe(legacyText)
     }),
   )
 

@@ -8,7 +8,6 @@ import { openPrimarySpaceChatForUserInTransaction } from "@in/server/modules/dia
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import { Encoders } from "@in/server/realtime/encoders/encoders"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
-import { RealtimeUpdates } from "@in/server/realtime/message"
 import type { Chat, Dialog, Update } from "@inline-chat/protocol/core"
 
 export type PersistedUserChatOpenProjection = {
@@ -87,15 +86,4 @@ export function liveUpdateForPersistedUserChatOpenProjection(
       },
     },
   }
-}
-
-export function pushPersistedUserChatOpenProjection(
-  projection: PersistedUserChatOpenProjection,
-  options?: { skipSessionId?: number },
-): void {
-  RealtimeUpdates.pushToUser(
-    projection.userId,
-    [liveUpdateForPersistedUserChatOpenProjection(projection)],
-    options,
-  )
 }

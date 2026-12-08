@@ -141,50 +141,6 @@ export function dialogOrderAtPlacement(
   return placement === "top" ? FractionalIndex.before(edgeOrder) : FractionalIndex.after(edgeOrder)
 }
 
-export async function openPrimarySpaceChatForUser(input: {
-  spaceId: number
-  userId: number
-  canAccessPublicChats: boolean
-}): Promise<{ chat: DbChat; dialog: DbDialog; changed: boolean } | null> {
-  if (!input.canAccessPublicChats) {
-    return null
-  }
-
-  const [chat] = await db
-    .select()
-    .from(chats)
-    .where(
-      and(
-        eq(chats.spaceId, input.spaceId),
-        eq(chats.type, "thread"),
-        eq(chats.publicThread, true),
-        eq(chats.threadNumber, 1),
-        isNull(chats.parentChatId),
-      ),
-    )
-    .limit(1)
-  if (!chat) {
-    return null
-  }
-
-  const { dialogs: userDialogs, changedDialogs } = await setDialogOpenForUsers({
-    chat,
-    userIds: [input.userId],
-    open: true,
-    showInChatList: true,
-  })
-  const dialog = userDialogs.find((candidate) => candidate.userId === input.userId)
-  if (!dialog) {
-    return null
-  }
-
-  return {
-    chat,
-    dialog,
-    changed: changedDialogs.some((candidate) => candidate.userId === input.userId),
-  }
-}
-
 /**
  * Transactional primary-chat projection for membership mutations that already
  * own and have validated the target user row. Keeping the dialog in the same

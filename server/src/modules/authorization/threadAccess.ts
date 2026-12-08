@@ -28,30 +28,6 @@ export async function getDirectParticipantUserIds(chatId: number): Promise<numbe
   return UsersModel.getActiveUserIds(participants.map((participant) => participant.userId))
 }
 
-export async function getGroupParticipantUserIds(chatId: number): Promise<number[]> {
-  const rows = await db
-    .select({ userId: userGroupMembers.userId })
-    .from(chatParticipantGroups)
-    .innerJoin(chats, eq(chatParticipantGroups.chatId, chats.id))
-    .innerJoin(userGroups, eq(chatParticipantGroups.groupId, userGroups.id))
-    .innerJoin(userGroupMembers, eq(userGroups.id, userGroupMembers.groupId))
-    .innerJoin(members, and(eq(members.spaceId, userGroups.spaceId), eq(members.userId, userGroupMembers.userId)))
-    .innerJoin(users, eq(users.id, userGroupMembers.userId))
-    .innerJoin(spaces, eq(spaces.id, userGroups.spaceId))
-    .where(
-      and(
-        eq(chatParticipantGroups.chatId, chatId),
-        eq(chats.type, "thread"),
-        eq(chats.publicThread, false),
-        eq(chats.spaceId, userGroups.spaceId),
-        isNull(spaces.deleted),
-        userNotDeleted(),
-      ),
-    )
-
-  return uniqueIds(rows.map((row) => row.userId))
-}
-
 export async function getEffectiveAccessUserIds(chat: DbChat, tx?: Transaction): Promise<number[]> {
   const access = await getEffectiveChatAccessUserIds(tx ?? db, [chat.id], { committed: tx === undefined })
   return Array.from(access.get(chat.id) ?? [])
@@ -113,6 +89,3 @@ export async function hasThreadAccessGrant(
   return hasGroupParticipantGrant(chatId, userId, query)
 }
 
-function uniqueIds(ids: number[]): number[] {
-  return Array.from(new Set(ids))
-}

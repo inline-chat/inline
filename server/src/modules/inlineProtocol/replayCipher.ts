@@ -3,8 +3,6 @@ import type { InlineProtocolSecretKeyRing } from "./keyCipher"
 import { InlineProtocolReplayError } from "./errors"
 
 export const MAX_REPLAY_RESULT_BYTES = 16 * 1024 * 1024
-// Version, key ID length, at most 32 key ID bytes, nonce, authentication tag.
-export const MAX_REPLAY_ENVELOPE_OVERHEAD = 2 + 32 + 12 + 16
 const PURPOSE = Buffer.from("inline/replay-result/v1\0")
 
 export type ReplayIdentity = {

@@ -474,19 +474,6 @@ export async function getMessageThreadProjectionsByParent(input: {
   return projectionsByParent
 }
 
-export async function getMessageRepliesMap(input: {
-  parentChatId: number
-  parentMessageIds: number[]
-  userId: number
-}): Promise<Map<number, MessageReplies>> {
-  const projections = await getMessageThreadProjectionsMap(input)
-  return new Map(
-    Array.from(projections.entries()).flatMap(([messageId, projection]) =>
-      projection.replies ? [[messageId, projection.replies] as const] : [],
-    ),
-  )
-}
-
 const GENERIC_SUBTHREAD_TITLE = "New subthread"
 const emptyThreadActivity: ThreadActivity = {
   messageCount: 0,
@@ -773,8 +760,6 @@ export function queueSubthreadParentUpdate(input: { chatId: number; currentUserI
     })
   applicationBackgroundWork.track(work)
 }
-
-export const emitReplyThreadParentRepliesUpdateIfNeeded = emitMessageSubthreadUpdateIfNeeded
 
 /** The DM peers of these dialogs, with profile photos, in one query. */
 async function encodedPeerUsers(dialogList: DbDialog[]) {
