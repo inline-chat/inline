@@ -8,7 +8,7 @@ import Testing
 @Suite("TranslationCoordinator")
 struct TranslationCoordinatorTests {
   private let peer = Peer.user(id: 2)
-  private let persian = "سلام، فردا جلسه رو ساعت ده برگزار می‌کنیم؟"
+  private let persian = "سلام، فردا جلسه رو ساعت ده برگزار می\u{200C}کنیم؟"
   private let japanese = "明日の会議は十時から始めましょうか？"
   private let english = "Can you take a look at the PR before standup tomorrow?"
 
