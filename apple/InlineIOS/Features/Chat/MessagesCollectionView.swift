@@ -1673,7 +1673,6 @@ private extension MessagesCollectionView {
   class Coordinator: NSObject, UICollectionViewDelegateFlowLayout {
     private var currentCollectionView: UICollectionView?
     let viewModel: MessagesSectionedViewModel
-    private let translationViewModel: TranslationViewModel
     private var hasAnalyzedInitialMessages = false
     private let peerId: Peer
     private let chatId: Int64
@@ -3389,7 +3388,6 @@ private extension MessagesCollectionView {
         reversed: true,
         collapsedMaxId: collapsedMaxId
       )
-      translationViewModel = TranslationViewModel(peerId: peerId)
 
       super.init()
       observeStatusNotice()
@@ -5658,7 +5656,7 @@ extension MessagesCollectionView.Coordinator {
     switch update {
       case .reload:
         let messages = viewModel.messages.filter { !$0.message.isServiceMessage }
-        translationViewModel.messagesDisplayed(messages: messages)
+        TranslationCoordinator.shared.messagesDisplayed(peer: peerId, messages: messages)
 
         // Also analyze for translation detection on initial load
         if !hasAnalyzedInitialMessages, !messages.isEmpty {
@@ -5671,7 +5669,7 @@ extension MessagesCollectionView.Coordinator {
           viewModel.messagesByID[messageId]
         }.filter { !$0.message.isServiceMessage }
         if !addedMessages.isEmpty {
-          translationViewModel.messagesDisplayed(messages: addedMessages)
+          TranslationCoordinator.shared.messagesDisplayed(peer: peerId, messages: addedMessages)
 
           // Also analyze new messages for translation detection if we haven't done initial analysis
           if !hasAnalyzedInitialMessages {
@@ -5685,19 +5683,19 @@ extension MessagesCollectionView.Coordinator {
           viewModel.messagesByID[messageId]
         }.filter { !$0.message.isServiceMessage }
         if !updatedMessages.isEmpty {
-          translationViewModel.messagesDisplayed(messages: updatedMessages)
+          TranslationCoordinator.shared.messagesDisplayed(peer: peerId, messages: updatedMessages)
         }
 
       case let .sectionsChanged(sections):
         let changedMessages = sections.flatMap(\.messages).filter { !$0.message.isServiceMessage }
         if !changedMessages.isEmpty {
-          translationViewModel.messagesDisplayed(messages: changedMessages)
+          TranslationCoordinator.shared.messagesDisplayed(peer: peerId, messages: changedMessages)
         }
 
       case let .multiSectionUpdate(sections):
         let changedMessages = sections.flatMap(\.messages).filter { !$0.message.isServiceMessage }
         if !changedMessages.isEmpty {
-          translationViewModel.messagesDisplayed(messages: changedMessages)
+          TranslationCoordinator.shared.messagesDisplayed(peer: peerId, messages: changedMessages)
         }
 
       case .messagesDeleted:
