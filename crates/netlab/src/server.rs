@@ -256,7 +256,11 @@ impl Server {
         }
         self.send(link, Down::Ack { msg_id });
         let claim = (!call.is_read_only()).then(|| {
-            let identity = if self.config.replay_survives_rekey { 0 } else { key };
+            let identity = if self.config.replay_survives_rekey {
+                0
+            } else {
+                key
+            };
             (identity, session, msg_id)
         });
         if let Some(claim) = claim {
@@ -296,8 +300,14 @@ impl Server {
         let start = self.after_stalls(queued);
         let deadline = now + self.config.deadline_ms;
         if start > deadline {
-            self.out
-                .push(ServerOut::Later(deadline, Job::Reject { link, msg_id, claim }));
+            self.out.push(ServerOut::Later(
+                deadline,
+                Job::Reject {
+                    link,
+                    msg_id,
+                    claim,
+                },
+            ));
             return;
         }
         let service = self.dice.lognormal(self.service_median(&call), 0.6) as Ms;
@@ -343,7 +353,11 @@ impl Server {
     /// Runs a deferred job.
     pub fn job(&mut self, now: Ms, job: Job) {
         match job {
-            Job::Reject { link, msg_id, claim } => {
+            Job::Reject {
+                link,
+                msg_id,
+                claim,
+            } => {
                 self.release(link);
                 self.finish_reject(now, link, msg_id, claim);
             }

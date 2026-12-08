@@ -97,8 +97,10 @@ fn unanswered_requests_go_out_again_under_their_original_ids_on_the_next_link() 
     assert_eq!(second[0], first[0], "same message ID and body");
     assert_eq!(second[1].1, b"later---");
 
-    pair.server.reply(second[0].0, b"done----", pair.now.unix_ms);
-    pair.server.reply(second[1].0, b"done----", pair.now.unix_ms);
+    pair.server
+        .reply(second[0].0, b"done----", pair.now.unix_ms);
+    pair.server
+        .reply(second[1].0, b"done----", pair.now.unix_ms);
     pair.drive();
     assert_eq!(results(&pair.events), vec![sent, later]);
     assert_eq!(released(&pair.events), 0);
@@ -150,4 +152,51 @@ fn attaching_an_open_session_is_refused() {
         pair.client.attach(pair.now),
         Err(inline_session::StartError::NotDetached)
     );
+}
+
+#[test]
+fn a_503_goes_out_again_under_a_new_id_and_a_504_under_the_same_one() {
+    let mut pair = durable_pair(5);
+    let rejected = pair.client.invoke(b"rejected", pair.now).unwrap();
+    let unknown = pair.client.invoke(b"unknown-", pair.now).unwrap();
+    let sent = invokes(&pair.drive());
+    assert_eq!(sent.len(), 2);
+    pair.server.reply_error(sent[0].0, 503, pair.now.unix_ms);
+    pair.server.reply_error(sent[1].0, 504, pair.now.unix_ms);
+    pair.drive();
+    assert!(results(&pair.events).is_empty(), "absorbed, not delivered");
+
+    let again = invokes(&pair.advance(Duration::from_secs(2)));
+    assert_eq!(again.len(), 2, "{again:?}");
+    let fresh = again.iter().find(|(_, body)| body == b"rejected").unwrap();
+    let same = again.iter().find(|(_, body)| body == b"unknown-").unwrap();
+    assert_ne!(fresh.0, sent[0].0, "never ran: new ID");
+    assert_eq!(same.0, sent[1].0, "may have run: same ID");
+
+    pair.server.reply(fresh.0, b"ok------", pair.now.unix_ms);
+    pair.server.reply(same.0, b"ok------", pair.now.unix_ms);
+    pair.drive();
+    let mut done = results(&pair.events);
+    done.sort();
+    assert_eq!(done, vec![rejected, unknown]);
+    assert!(!pair.client.has_pending());
+}
+
+#[test]
+fn a_session_without_a_resend_window_hands_carrier_errors_to_its_owner() {
+    let mut pair = Pair::new(
+        Session::new(
+            SessionConfig::default(),
+            Start::Resume(Box::new(authorization(6))),
+            start(),
+            Box::new(SeededRng::new(6)),
+        )
+        .unwrap(),
+        start(),
+    );
+    let id = pair.client.invoke(b"rejected", pair.now).unwrap();
+    let sent = invokes(&pair.drive());
+    pair.server.reply_error(sent[0].0, 503, pair.now.unix_ms);
+    pair.drive();
+    assert_eq!(results(&pair.events), vec![id]);
 }

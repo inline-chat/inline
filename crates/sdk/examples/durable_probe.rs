@@ -23,12 +23,15 @@ use inline_sdk::realtime_v3::{
     InlineProtocolAuthorization, InlineProtocolPublicKey, InlineProtocolV3Connection,
     InlineProtocolV3Options,
 };
-use inline_session::{Event, Input, Instant, Now, OsRng, Output, RequestId, Session, SessionConfig, Start};
+use inline_session::{
+    Event, Input, Instant, Now, OsRng, Output, RequestId, Session, SessionConfig, Start,
+};
 use prost::Message as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio_tungstenite::tungstenite::Message;
 
-type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct State {
@@ -44,7 +47,8 @@ fn state_path() -> String {
 }
 
 fn load() -> State {
-    serde_json::from_str(&std::fs::read_to_string(state_path()).expect("state file")).expect("state")
+    serde_json::from_str(&std::fs::read_to_string(state_path()).expect("state file"))
+        .expect("state")
 }
 
 fn save(state: &State) {
@@ -67,7 +71,10 @@ struct Clock(std::time::Instant);
 impl Clock {
     fn now(&self) -> Now {
         let mono = Instant::from_millis(self.0.elapsed().as_millis() as u64);
-        let unix_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+        let unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
         Now::new(mono, unix_ms)
     }
 }
@@ -85,19 +92,24 @@ async fn main() {
             let delay = args.get(2).map_or(0, |value| value.parse().unwrap());
             run(trials, delay).await;
         }
-        _ => eprintln!("usage: begin <email> [ws-url] [well-known-url] | complete <code> | run <trials> [kill-delay-ms]"),
+        _ => eprintln!(
+            "usage: begin <email> [ws-url] [well-known-url] | complete <code> | run <trials> [kill-delay-ms]"
+        ),
     }
 }
 
 async fn begin(email: &str, url: Option<&String>, well_known: Option<&String>) {
-    let url = url.cloned().unwrap_or_else(|| "ws://localhost:8000/realtime/v3".into());
+    let url = url
+        .cloned()
+        .unwrap_or_else(|| "ws://localhost:8000/realtime/v3".into());
     let well_known = well_known
         .cloned()
         .unwrap_or_else(|| "http://localhost:8000/.well-known/inline-protocol".into());
     let keys = ring(&well_known).await;
-    let mut connection = InlineProtocolV3Connection::connect(InlineProtocolV3Options::permanent(&url, keys))
-        .await
-        .unwrap();
+    let mut connection =
+        InlineProtocolV3Connection::connect(InlineProtocolV3Options::permanent(&url, keys))
+            .await
+            .unwrap();
     let challenge = connection
         .auth_begin(proto::AuthBeginRequest {
             identifier: Some(proto::auth_begin_request::Identifier::Email(email.into())),
@@ -121,7 +133,12 @@ async fn ring(well_known: &str) -> Vec<inline_protocol::secure::handshake::RsaPu
     struct Ring {
         rsa_public_key_ring: Vec<InlineProtocolPublicKey>,
     }
-    let ring: Ring = reqwest::get(well_known).await.unwrap().json().await.unwrap();
+    let ring: Ring = reqwest::get(well_known)
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     ring.rsa_public_key_ring
         .into_iter()
         .map(|key| key.try_into().unwrap())
@@ -130,10 +147,12 @@ async fn ring(well_known: &str) -> Vec<inline_protocol::secure::handshake::RsaPu
 
 async fn complete(code: &str) {
     let mut state = load();
-    let mut connection =
-        InlineProtocolV3Connection::connect(InlineProtocolV3Options::reconnect(&state.url, state.authorization.clone()))
-            .await
-            .unwrap();
+    let mut connection = InlineProtocolV3Connection::connect(InlineProtocolV3Options::reconnect(
+        &state.url,
+        state.authorization.clone(),
+    ))
+    .await
+    .unwrap();
     let completed = connection
         .auth_complete(proto::AuthCompleteRequest {
             challenge_id: state.challenge_id.take().unwrap(),
@@ -203,7 +222,10 @@ async fn await_result(
         for event in events {
             match event {
                 Event::Result { id: done, body } if done == id => return Ok(body),
-                Event::Released { id: done, transmitted } if done == id => {
+                Event::Released {
+                    id: done,
+                    transmitted,
+                } if done == id => {
                     return Err(format!("released (transmitted {transmitted})"));
                 }
                 Event::Closed(reason) => return Err(format!("closed {reason:?}")),
@@ -211,7 +233,9 @@ async fn await_result(
             }
         }
         let wait = deadline
-            .map(|at| Duration::from_millis(at.as_millis().saturating_sub(clock.now().mono.as_millis())))
+            .map(|at| {
+                Duration::from_millis(at.as_millis().saturating_sub(clock.now().mono.as_millis()))
+            })
             .unwrap_or(Duration::from_secs(5))
             .min(Duration::from_secs(5));
         if std::time::Instant::now() > give_up {
@@ -231,12 +255,19 @@ async fn await_result(
 
 fn decode(body: &[u8]) -> Option<proto::RealtimeV3Response> {
     match decode_inline_application_object(body).ok()? {
-        InlineApplicationObject::Result(payload) => proto::RealtimeV3Response::decode(payload.as_slice()).ok(),
+        InlineApplicationObject::Result(payload) => {
+            proto::RealtimeV3Response::decode(payload.as_slice()).ok()
+        }
         _ => None,
     }
 }
 
-async fn count_messages(session: &mut Session, socket: &mut Socket, clock: &Clock, text: &str) -> usize {
+async fn count_messages(
+    session: &mut Session,
+    socket: &mut Socket,
+    clock: &Clock,
+    text: &str,
+) -> usize {
     let request = rpc(
         proto::Method::GetChatHistory,
         proto::rpc_call::Input::GetChatHistory(proto::GetChatHistoryInput {
@@ -246,11 +277,17 @@ async fn count_messages(session: &mut Session, socket: &mut Socket, clock: &Cloc
         }),
     );
     let id = session.invoke(&request, clock.now()).unwrap();
-    let body = await_result(session, socket, clock, id).await.expect("history");
+    let body = await_result(session, socket, clock, id)
+        .await
+        .expect("history");
     let response = decode(&body);
-    let Some(proto::realtime_v3_response::Body::RpcResult(result)) = response.clone().and_then(|response| response.body)
+    let Some(proto::realtime_v3_response::Body::RpcResult(result)) =
+        response.clone().and_then(|response| response.body)
     else {
-        panic!("history: unexpected response {response:?} raw {:?}", &body[..body.len().min(64)]);
+        panic!(
+            "history: unexpected response {response:?} raw {:?}",
+            &body[..body.len().min(64)]
+        );
     };
     let Some(proto::rpc_result::Result::GetChatHistory(history)) = result.result else {
         panic!("history: {result:?}");
@@ -280,7 +317,10 @@ async fn connect(url: &str) -> Socket {
 async fn run(trials: usize, kill_delay_ms: u64) {
     let state = load();
     let clock = Clock(std::time::Instant::now());
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
     for mode in ["perlink", "durable"] {
         let mut copies = Vec::new();
         let mut outcomes = Vec::new();
@@ -291,7 +331,8 @@ async fn run(trials: usize, kill_delay_ms: u64) {
                 ..SessionConfig::default()
             };
             let start = Start::Resume(Box::new(state.authorization.clone().into()));
-            let mut session = Session::new(config.clone(), start, clock.now(), Box::new(OsRng)).unwrap();
+            let mut session =
+                Session::new(config.clone(), start, clock.now(), Box::new(OsRng)).unwrap();
             let mut socket = connect(&state.url).await;
             flush(&mut session, &mut socket).await;
 
@@ -332,7 +373,10 @@ async fn run(trials: usize, kill_delay_ms: u64) {
             // 503: rejected before execution (cached under that ID): it never
             // ran, so send it again as a new message.
             while let Ok(body) = &outcome {
-                match inline_protocol::secure::decode_rpc_error_code(body).ok().flatten() {
+                match inline_protocol::secure::decode_rpc_error_code(body)
+                    .ok()
+                    .flatten()
+                {
                     Some(503) => {
                         notes.push("503");
                         let again = session.invoke(&request, clock.now()).unwrap();
@@ -346,13 +390,22 @@ async fn run(trials: usize, kill_delay_ms: u64) {
                 }
             }
             outcomes.push(match &outcome {
-                Ok(_) => format!("ok{}", if notes.is_empty() { String::new() } else { format!("({})", notes.join(",")) }),
+                Ok(_) => format!(
+                    "ok{}",
+                    if notes.is_empty() {
+                        String::new()
+                    } else {
+                        format!("({})", notes.join(","))
+                    }
+                ),
                 Err(error) => error.clone(),
             });
             tokio::time::sleep(Duration::from_millis(300)).await;
             copies.push(count_messages(&mut session, &mut socket, &clock, &text).await);
         }
-        println!("{mode:8} kill after {kill_delay_ms:>3} ms: copies per send {copies:?} outcomes {outcomes:?}");
+        println!(
+            "{mode:8} kill after {kill_delay_ms:>3} ms: copies per send {copies:?} outcomes {outcomes:?}"
+        );
     }
 }
 
@@ -361,7 +414,10 @@ async fn run(trials: usize, kill_delay_ms: u64) {
 async fn restart() {
     let state = load();
     let clock = Clock(std::time::Instant::now());
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
     let config = SessionConfig {
         resend_window: Some(SessionConfig::DURABLE_RESEND_WINDOW),
         ..SessionConfig::default()
@@ -394,5 +450,8 @@ async fn restart() {
     let mut socket = connect(&state.url).await;
     session.attach(clock.now()).unwrap();
     let outcome = await_result(&mut session, &mut socket, &clock, id).await;
-    println!("after restart, durable resend: {:?}", outcome.as_ref().map(|_| "result"));
+    println!(
+        "after restart, durable resend: {:?}",
+        outcome.as_ref().map(|_| "result")
+    );
 }

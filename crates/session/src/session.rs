@@ -32,15 +32,18 @@ use inline_protocol::secure::handshake::client::{
 };
 use inline_protocol::secure::{
     AbridgedFrame, ContainerMessage, Direction, INLINE_REALTIME_LAYER, InlineApplicationObject,
-    RecordFields, decode_abridged_frame, decode_inline_application_object, decrypt_record,
-    encode_abridged_packet_with_quick_ack, encode_inline_invoke, encode_message_container,
-    encode_msgs_ack, encrypt_record,
+    RecordFields, decode_abridged_frame, decode_inline_application_object, decode_rpc_error_code,
+    decrypt_record, encode_abridged_packet_with_quick_ack, encode_inline_invoke,
+    encode_message_container, encode_msgs_ack, encrypt_record,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::Duration;
 
 const TEMPORARY_KEY_LIFETIME: Duration = Duration::from_secs(86_400);
+/// Carrier 503/504 answers a durable session absorbs per request before it
+/// hands the error to its owner.
+const MAX_CARRIER_RETRIES: u32 = 8;
 
 /// Authorization-key material owned by the host and persisted by it.
 #[derive(Clone, PartialEq, Eq)]
@@ -1112,7 +1115,7 @@ impl Session {
             BAD_MSG_NOTIFICATION | BAD_SERVER_SALT => {
                 self.receive_rejection(constructor, &body, fields.message_id, now)?;
             }
-            RPC_RESULT => self.receive_result(&body)?,
+            RPC_RESULT => self.receive_result(&body, now)?,
             _ => {
                 if let Ok(InlineApplicationObject::Update(payload)) =
                     decode_inline_application_object(&body)
@@ -1288,15 +1291,22 @@ impl Session {
         }
     }
 
-    fn receive_result(&mut self, body: &[u8]) -> Result<(), wire::Malformed> {
+    fn receive_result(&mut self, body: &[u8], now: Now) -> Result<(), wire::Malformed> {
         let request_message_id = read_i64(body, 4)?;
-        let Some(id) = self.by_message_id.remove(&request_message_id) else {
+        let Some(&id) = self.by_message_id.get(&request_message_id) else {
             return Ok(());
         };
+        let result = wire::unpack_gzip(body[12..].to_vec());
+        if let Ok(result) = &result
+            && self.carrier_retry(id, result, now)
+        {
+            return Ok(());
+        }
+        self.by_message_id.remove(&request_message_id);
         self.pending.remove(&id);
         self.containers
             .retain(|_, (request, _)| *request != request_message_id);
-        match wire::unpack_gzip(body[12..].to_vec()) {
+        match result {
             Ok(result) => {
                 self.queue
                     .push_back(Queued::Event(Event::Result { id, body: result }));
@@ -1307,6 +1317,60 @@ impl Session {
                     .push_back(Queued::Event(Event::MalformedResult { id }));
                 Err(wire::Malformed)
             }
+        }
+    }
+
+    /// A durable session answers two carrier errors itself, so its owner only
+    /// ever sees a real outcome:
+    ///
+    /// - 503, rejected before execution: it never ran, and the server cached
+    ///   the 503 under this ID, so send it again under a new one.
+    /// - 504, outcome unknown: the server may still finish it and store the
+    ///   real result under this ID, so ask again under the same one until the
+    ///   resend window runs out (then it is released as possibly run).
+    ///
+    /// Returns whether the result was absorbed.
+    fn carrier_retry(&mut self, id: RequestId, result: &[u8], now: Now) -> bool {
+        if self.config.resend_window.is_none() {
+            return false;
+        }
+        let Ok(Some(code)) = decode_rpc_error_code(result) else {
+            return false;
+        };
+        let Some(pending) = self.pending.get(&id) else {
+            return false;
+        };
+        // A bind's proof names its message ID; its owner rebuilds it instead.
+        if !matches!(pending.kind, RequestKind::Invoke)
+            || pending.still_running >= MAX_CARRIER_RETRIES
+        {
+            return false;
+        }
+        let delay = |attempts: u32| {
+            Duration::from_millis(500 << attempts.min(4)).min(Duration::from_secs(8))
+        };
+        match code {
+            503 => {
+                let old = pending.message_id;
+                let message_id = self.next_message_id(now);
+                let sequence_number = self.sequence_numbers.next(true);
+                self.by_message_id.remove(&old);
+                self.by_message_id.insert(message_id, id);
+                let pending = self.pending.get_mut(&id).expect("present");
+                pending.message_id = message_id;
+                pending.sequence_number = sequence_number;
+                pending.transmitted = false;
+                pending.still_running += 1;
+                pending.resend_at = Some(now.mono.saturating_add(delay(pending.still_running)));
+                true
+            }
+            504 => {
+                let pending = self.pending.get_mut(&id).expect("present");
+                pending.still_running += 1;
+                pending.resend_at = Some(now.mono.saturating_add(delay(pending.still_running)));
+                true
+            }
+            _ => false,
         }
     }
 }

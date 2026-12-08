@@ -11,7 +11,13 @@ use std::time::Duration;
 
 /// Fault families.
 pub const FAMILIES: &[&str] = &[
-    "calm", "mobile", "zombie", "deploy", "stall", "lifecycle", "mixed",
+    "calm",
+    "mobile",
+    "zombie",
+    "deploy",
+    "stall",
+    "lifecycle",
+    "mixed",
 ];
 
 const MIN: Ms = 60_000;
@@ -390,7 +396,10 @@ pub fn table(family: &str, rows: &[(String, Summary)]) -> String {
         out,
         "| variant | conv | send ok | send p50/p99 s | mutate ok | unknown | dup | read ok | read p99 s | push p50/p99 s | lost push | hung | false td | zombie p50/p95 s | opens/h | pings/h | kx |"
     );
-    let _ = writeln!(out, "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    let _ = writeln!(
+        out,
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+    );
     for (name, s) in rows {
         let hours = (s.sim_ms as f64 / 3_600_000.0).max(1e-9);
         let mut delivery = s.delivery.clone();

@@ -343,7 +343,9 @@ impl Client {
             now: 0,
             stats: ClientStats::default(),
         };
-        client.sync.handle_input(Instant::ZERO, sync::Input::SeedCurrent);
+        client
+            .sync
+            .handle_input(Instant::ZERO, sync::Input::SeedCurrent);
         client
     }
 
@@ -424,7 +426,12 @@ impl Client {
                 id,
                 random_id,
                 bucket,
-            } => (id, Call::Send { random_id, bucket }, Class::Idempotent, None),
+            } => (
+                id,
+                Call::Send { random_id, bucket },
+                Class::Idempotent,
+                None,
+            ),
             Action::Mutate { id, op } => (id, Call::Mutate { op }, Class::Once, None),
             Action::Read { id, op } => (
                 id,
@@ -433,11 +440,9 @@ impl Client {
                 Some(self.now + self.config.read_deadline.as_millis() as Ms),
             ),
         };
-        if self.config.callers == Callers::FailFast
-            && class == Class::Read
-            && !self.ready()
-        {
-            self.out.push_back(ClientOut::Outcome(id, Outcome::NotConnected));
+        if self.config.callers == Callers::FailFast && class == Class::Read && !self.ready() {
+            self.out
+                .push_back(ClientOut::Outcome(id, Outcome::NotConnected));
             return;
         }
         self.enqueue(Owner::User(id), call, class, deadline);
@@ -464,7 +469,8 @@ impl Client {
     }
 
     fn ready(&self) -> bool {
-        self.socket.is_some_and(|socket| socket.phase == Phase::Ready)
+        self.socket
+            .is_some_and(|socket| socket.phase == Phase::Ready)
     }
 
     // ---- transport -----------------------------------------------------
@@ -598,7 +604,8 @@ impl Client {
                     req.msg = None;
                     req.retries += 1;
                     req.state = State::Waiting(self.now + 1_000);
-                } else if self.config.settle_unknown && self.config.continuity == Continuity::Durable
+                } else if self.config.settle_unknown
+                    && self.config.continuity == Continuity::Durable
                 {
                     // Ask again under the same ID: once the server finishes,
                     // its replay row holds the real result.
@@ -791,8 +798,7 @@ impl Client {
                     return Some((*id, Outcome::Expired));
                 }
                 let timeout = self.config.request_timeout?;
-                (req.state == State::InFlight
-                    && req.sent_at + timeout.as_millis() as Ms <= now)
+                (req.state == State::InFlight && req.sent_at + timeout.as_millis() as Ms <= now)
                     .then_some((*id, Outcome::TimedOut))
             })
             .collect();
@@ -850,18 +856,24 @@ impl Client {
                     progressed = true;
                 }
                 link::Output::Close(attempt, why) => {
-                    *self.stats.teardowns.entry(why_name(why).into()).or_default() += 1;
+                    *self
+                        .stats
+                        .teardowns
+                        .entry(why_name(why).into())
+                        .or_default() += 1;
                     if let Some(socket) = self.socket.filter(|socket| socket.attempt == attempt) {
-                        self.out.push_back(ClientOut::Close(socket.link, why_name(why)));
+                        self.out
+                            .push_back(ClientOut::Close(socket.link, why_name(why)));
                         self.socket = None;
                         self.pending_loss = true;
                     }
                     progressed = true;
                 }
                 link::Output::Ping(attempt) => {
-                    if let Some(socket) = self.socket.filter(|socket| {
-                        socket.attempt == attempt && socket.phase == Phase::Ready
-                    }) {
+                    if let Some(socket) = self
+                        .socket
+                        .filter(|socket| socket.attempt == attempt && socket.phase == Phase::Ready)
+                    {
                         let id = self.dice.u64();
                         self.pings.insert(id, self.now);
                         self.stats.pings += 1;
@@ -911,7 +923,8 @@ impl Client {
                             .collect();
                         self.out.push_back(ClientOut::Applied(*bucket, seqs));
                     }
-                    self.sync.handle_input(instant(self.now), sync::Input::Stored(op, result));
+                    self.sync
+                        .handle_input(instant(self.now), sync::Input::Stored(op, result));
                     progressed = true;
                 }
                 sync::Output::Event(_) => {}
