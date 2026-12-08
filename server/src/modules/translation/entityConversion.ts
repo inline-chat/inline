@@ -3,6 +3,7 @@ import invariant from "tiny-invariant"
 import { z } from "zod/v4"
 import { MessageEntities } from "@inline-chat/protocol/core"
 import { openaiClient } from "@in/server/libs/openAI"
+import { recordAIUsage } from "@in/server/libs/aiUsage"
 import { Log } from "@in/server/utils/log"
 import { zodResponseFormat } from "openai/helpers/zod"
 import { createIndexedText } from "./entityConversionHelpers"
@@ -174,6 +175,7 @@ ${input.messages
     log.traceContent("Entity conversion provider failure", error)
     throw new Error("Entity conversion provider request failed")
   })
+  recordAIUsage({ feature: "translation_entities", model: response.model, usage: response.usage })
 
   const finishReason = response.choices[0]?.finish_reason
   if (finishReason !== "stop") {

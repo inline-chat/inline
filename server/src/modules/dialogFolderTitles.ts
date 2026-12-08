@@ -5,6 +5,7 @@ import { and, eq, isNull } from "drizzle-orm"
 import { db } from "@in/server/db"
 import { dialogFolders, users } from "@in/server/db/schema"
 import { openaiClient } from "@in/server/libs/openAI"
+import { recordAIUsage } from "@in/server/libs/aiUsage"
 import {
   enqueueDialogFolderUpdate,
   pushDialogFolderUpdate,
@@ -57,6 +58,7 @@ export async function generateAndApplyDialogFolderTitle(input: {
     ],
     response_format: zodResponseFormat(titleSchema, "dialogFolderTitle"),
   })
+  recordAIUsage({ feature: "folder_title", model: completion.model, usage: completion.usage })
 
   const title = normalizeGeneratedTitle(completion.choices[0]?.message.parsed?.title)
   if (!title) return { didUpdate: false }

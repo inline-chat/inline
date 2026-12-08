@@ -1,4 +1,5 @@
 import { openaiClient } from "@in/server/libs/openAI"
+import { recordAIUsage } from "@in/server/libs/aiUsage"
 import {
   getActiveDatabaseData,
   getNotionUsers,
@@ -185,6 +186,7 @@ async function createNotionPage(input: { spaceId: number; chatId: number; messag
       ],
       response_format: { type: "json_object" },
     })
+    recordAIUsage({ feature: "notion_task", model: completion.model, usage: completion.usage })
     logDevTelemetry("Received Notion agent completion", {
       spaceId: input.spaceId,
       chatId: input.chatId,
