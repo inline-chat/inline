@@ -2,7 +2,7 @@
 //! through the v2 harness, rendered as Inline would post it (opt-in; it
 //! spends model usage).
 //!
-//! `INLINE_LIVE_RENDER=codex|claude|antigravity INLINE_LIVE_OUT=<dir> cargo test -p
+//! `INLINE_LIVE_RENDER=codex|claude|antigravity|grok INLINE_LIVE_OUT=<dir> cargo test -p
 //! inline-cli --bin inline live_render -- --ignored --nocapture`
 //!
 //! The agent works in a scratch git repository under the out folder on a
@@ -190,7 +190,13 @@ const RESUME: &str = "::resume";
 /// Rich text, a forwarded provider command, then a resume: the answer
 /// carries every Markdown form and links, and the session still knows what
 /// came before it.
-fn features() -> Vec<Step> {
+fn features(provider: &str) -> Vec<Step> {
+    // Grok Build offers Agent (`default`), Plan and Ask, no `auto`.
+    let permissions = if provider == "grok" {
+        "default"
+    } else {
+        "auto"
+    };
     vec![
         Step {
             mode: None,
@@ -214,7 +220,7 @@ fn features() -> Vec<Step> {
         },
         Step {
             mode: None,
-            prompt: format!("{SETTINGS}effort=low permissions=auto"),
+            prompt: format!("{SETTINGS}effort=low permissions={permissions}"),
         },
         Step {
             mode: None,
@@ -229,7 +235,7 @@ fn features() -> Vec<Step> {
 
 fn steps(provider: &str) -> Vec<Step> {
     match std::env::var("INLINE_LIVE_STEPS").as_deref() {
-        Ok("features") => return features(),
+        Ok("features") => return features(provider),
         Ok("sample") => return samples(),
         Ok("async") => return async_message(),
         Ok("picks") => return picks(provider),
@@ -331,6 +337,20 @@ async fn harness(provider: &str, out: &Path) -> (Arc<dyn HarnessDriver>, Vocabul
             .unwrap_or_else(|error| panic!("agy acp failed to start: {error:?}"));
             (Arc::new(harness), Vocabulary::Antigravity, "Antigravity")
         }
+        // The bridge's own route: `grok agent stdio`, one private process per session.
+        "grok" => {
+            let descriptor = inline_agent_driver_acp::provider_support("grok")
+                .unwrap()
+                .launch_descriptor(Some(which("grok")));
+            let harness = inline_agent_driver_acp::IsolatedAcpHarness::connect(
+                descriptor,
+                env!("CARGO_PKG_VERSION"),
+                None,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("grok agent stdio failed to start: {error:?}"));
+            (Arc::new(harness), Vocabulary::Grok, "Grok Build")
+        }
         "codex" => (
             Arc::new(inline_agent_driver_codex::harness::CodexHarness::new(
                 inline_agent_driver_codex::harness::CodexHarnessConfig {
@@ -362,7 +382,9 @@ async fn harness(provider: &str, out: &Path) -> (Arc<dyn HarnessDriver>, Vocabul
                 "Claude",
             )
         }
-        other => panic!("INLINE_LIVE_RENDER must be codex, claude or antigravity, not {other}"),
+        other => {
+            panic!("INLINE_LIVE_RENDER must be codex, claude, antigravity or grok, not {other}")
+        }
     }
 }
 
@@ -781,6 +803,7 @@ async fn live_render() {
             let (vocabulary, agent) = match provider.as_str() {
                 "codex" => (Vocabulary::Codex, "Codex"),
                 "antigravity" => (Vocabulary::Antigravity, "Antigravity"),
+                "grok" => (Vocabulary::Grok, "Grok Build"),
                 _ => (Vocabulary::Claude, "Claude"),
             };
             // The folder the run worked in, as its settings reported it.

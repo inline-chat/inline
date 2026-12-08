@@ -143,7 +143,10 @@ impl SkillCatalog {
                 (!skills.is_empty()).then(|| bounded(skills))
             }
             Vocabulary::Amp => amp_skills(self.amp_cli.as_deref()?, folder).await,
-            Vocabulary::Claude | Vocabulary::OpenCode | Vocabulary::Antigravity => {
+            Vocabulary::Claude
+            | Vocabulary::OpenCode
+            | Vocabulary::Antigravity
+            | Vocabulary::Grok => {
                 let roots = skill_roots(
                     self.vocabulary,
                     folder,
@@ -223,6 +226,12 @@ fn skill_roots(
         Vocabulary::Antigravity => (
             &[".agents/skills", ".agent/skills"],
             &[".gemini/antigravity-cli/skills", ".gemini/skills"],
+        ),
+        // Grok Build reads its own folders and the shared agent and Claude
+        // ones, in projects and the home folder.
+        Vocabulary::Grok => (
+            &[".grok/skills", ".agents/skills", ".claude/skills"],
+            &[".grok/skills", ".agents/skills", ".claude/skills"],
         ),
         _ => (&[".claude/skills"], &[".claude/skills"]),
     };

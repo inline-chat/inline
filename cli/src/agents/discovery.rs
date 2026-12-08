@@ -126,6 +126,7 @@ pub(crate) fn search_directories() -> Vec<PathBuf> {
         home_bin(".claude/local"),
         home_bin(".opencode/bin"),
         home_bin(".amp/bin"),
+        home_bin(".grok/bin"),
         home_bin(".hermes/bin"),
     ]
     .into_iter()
@@ -232,6 +233,7 @@ mod tests {
         assert_eq!(AgentTarget::Claude.descriptor().executable, "claude");
         assert_eq!(AgentTarget::Amp.descriptor().executable, "amp");
         assert_eq!(AgentTarget::Antigravity.descriptor().executable, "agy");
+        assert_eq!(AgentTarget::Grok.descriptor().executable, "grok");
     }
 
     #[cfg(unix)]

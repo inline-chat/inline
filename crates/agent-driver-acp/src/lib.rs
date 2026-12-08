@@ -4,6 +4,7 @@ mod antigravity;
 mod descriptor;
 mod driver;
 mod elicitation;
+mod grok;
 mod harness;
 mod host_tools;
 mod isolated_harness;
@@ -17,6 +18,7 @@ pub use antigravity::{
 };
 pub use descriptor::{AcpDescriptorError, AcpLaunchDescriptor};
 pub use driver::{AcpDriver, AcpSessionOps};
+pub use grok::{GROK_MINIMUM_VERSION, grok_signed_out, parse_grok_version, require_grok_acp};
 pub use harness::{AcpHarness, AcpSession, acp_availability};
 pub use host_tools::run_inline_tools_mcp;
 pub use isolated_harness::IsolatedAcpHarness;

@@ -41,6 +41,7 @@ pub(crate) enum Vocabulary {
     OpenCode,
     Amp,
     Antigravity,
+    Grok,
 }
 
 impl Vocabulary {
@@ -52,6 +53,7 @@ impl Vocabulary {
             Self::OpenCode => "OpenCode",
             Self::Amp => "Amp",
             Self::Antigravity => "Antigravity",
+            Self::Grok => "Grok Build",
         }
     }
 }
@@ -1433,7 +1435,8 @@ impl Renderer {
             Vocabulary::Codex
             | Vocabulary::OpenCode
             | Vocabulary::Amp
-            | Vocabulary::Antigravity => (
+            | Vocabulary::Antigravity
+            | Vocabulary::Grok => (
                 if running { "Exploring" } else { "Explored" }.to_owned(),
                 codex_explore_lines(run, folder),
             ),
@@ -1649,9 +1652,11 @@ fn group_title(vocabulary: Vocabulary, rows: &[&Row], running: bool) -> String {
     }
     let parts = match vocabulary {
         Vocabulary::Claude => tally.claude(running),
-        Vocabulary::Codex | Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Antigravity => {
-            tally.codex(running)
-        }
+        Vocabulary::Codex
+        | Vocabulary::OpenCode
+        | Vocabulary::Amp
+        | Vocabulary::Antigravity
+        | Vocabulary::Grok => tally.codex(running),
     };
     let line = parts.join(", ");
     let mut title = line
@@ -2299,6 +2304,7 @@ fn row_title(
                 | Vocabulary::OpenCode
                 | Vocabulary::Amp
                 | Vocabulary::Antigravity
+                | Vocabulary::Grok
                     if exploring =>
                 {
                     (
@@ -2310,7 +2316,8 @@ fn row_title(
                 Vocabulary::Codex
                 | Vocabulary::OpenCode
                 | Vocabulary::Amp
-                | Vocabulary::Antigravity => (
+                | Vocabulary::Antigravity
+                | Vocabulary::Grok => (
                     format!("Ran {}", command_title(&scrub(command))),
                     meta,
                     ActivityKind::Command,
@@ -2330,21 +2337,24 @@ fn row_title(
                             Vocabulary::Codex
                             | Vocabulary::OpenCode
                             | Vocabulary::Amp
-                            | Vocabulary::Antigravity,
+                            | Vocabulary::Antigravity
+                            | Vocabulary::Grok,
                             FileChangeKind::Add,
                         ) => "Added",
                         (
                             Vocabulary::Codex
                             | Vocabulary::OpenCode
                             | Vocabulary::Amp
-                            | Vocabulary::Antigravity,
+                            | Vocabulary::Antigravity
+                            | Vocabulary::Grok,
                             FileChangeKind::Delete,
                         ) => "Deleted",
                         (
                             Vocabulary::Codex
                             | Vocabulary::OpenCode
                             | Vocabulary::Amp
-                            | Vocabulary::Antigravity,
+                            | Vocabulary::Antigravity
+                            | Vocabulary::Grok,
                             _,
                         ) => "Edited",
                         (Vocabulary::Claude, FileChangeKind::Add) => "Write",
@@ -2448,7 +2458,8 @@ fn row_title(
                     Vocabulary::Codex
                     | Vocabulary::OpenCode
                     | Vocabulary::Amp
-                    | Vocabulary::Antigravity,
+                    | Vocabulary::Antigravity
+                    | Vocabulary::Grok,
                     Some(server),
                 ) => {
                     format!("Called {server}.{name}")
@@ -2470,7 +2481,8 @@ fn row_title(
                 Vocabulary::Codex
                 | Vocabulary::OpenCode
                 | Vocabulary::Amp
-                | Vocabulary::Antigravity => "Updated Plan",
+                | Vocabulary::Antigravity
+                | Vocabulary::Grok => "Updated Plan",
                 Vocabulary::Claude => "Update Todos",
             }
             .to_owned(),
@@ -2483,7 +2495,8 @@ fn row_title(
                 Vocabulary::Codex
                 | Vocabulary::OpenCode
                 | Vocabulary::Amp
-                | Vocabulary::Antigravity => "Sub-agent",
+                | Vocabulary::Antigravity
+                | Vocabulary::Grok => "Sub-agent",
                 Vocabulary::Claude => "Task",
             };
             let title = match prompt {

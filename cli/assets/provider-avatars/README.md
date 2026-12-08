@@ -1,12 +1,12 @@
 # Provider avatar defaults
 
 Runtime avatars embedded by the CLI bridge for provider bots: `codex.png`, `claude.png`,
-`opencode.png`, `amp.png`, `antigravity.png`, `dots.png` (ChatGPT Dots; an original neutral mark, not OpenAI
-branding). Antigravity is also an original neutral mark, not Google branding.
+`opencode.png`, `amp.png`, `antigravity.png`, `grok.png`, `dots.png` (ChatGPT Dots; an original neutral mark, not OpenAI
+branding). Antigravity and Grok Build are also original neutral marks, not Google or xAI branding.
 
 - Each is a square 512 x 512 PNG under the bridge's 512 KiB upload limit.
 - Setup updates a bot's avatar only while it is still Inline-managed; user-customized
   avatars are kept.
 - Claude uses an opaque RGB `249, 248, 244` background, not transparency.
-- The `.svg` files are source/reference previews. Codex, OpenCode, Antigravity and Dots are vector;
+- The `.svg` files are source/reference previews. Codex, OpenCode, Antigravity, Grok Build and Dots are vector;
   Claude and Amp embed their raster PNG.
