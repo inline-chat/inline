@@ -15,11 +15,11 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use inline_agent_bridge::harness::{
-    ApprovalSubject, ClosedBy, Decision, DecisionId, DecisionKind, DeltaStream, EffectiveSettings,
-    Event, FieldId, FieldInput, FieldOption, FileChangeKind, FileDiff, FormField, InputFact,
-    InputId, Interaction, InteractionId, InteractionKind, Item, ItemBody, ItemDelta, ItemId,
-    ItemKind, ItemStatus, ItemUpdate, LIVE_STATUS_NOTICE, MessageRole, Notice, NoticeLevel,
-    QuestionForm, QueueEntryId, QueuedInput, TokenUsage, TurnPhase, UsageUpdate,
+    ApprovalSubject, ClosedBy, CommandAction, Decision, DecisionId, DecisionKind, DeltaStream,
+    EffectiveSettings, Event, FieldId, FieldInput, FieldOption, FileChangeKind, FileDiff,
+    FormField, InputFact, InputId, Interaction, InteractionId, InteractionKind, Item, ItemBody,
+    ItemDelta, ItemId, ItemKind, ItemStatus, ItemUpdate, LIVE_STATUS_NOTICE, MessageRole, Notice,
+    NoticeLevel, QuestionForm, QueueEntryId, QueuedInput, TokenUsage, TurnPhase, UsageUpdate,
 };
 use inline_agent_bridge::{AgentMessagePhase, DriverSettingOption, TurnId, TurnOutcome};
 use serde_json::{Value, json};
@@ -66,6 +66,15 @@ struct AssistantMessage {
     blocks: HashMap<u64, (ItemKind, String)>,
 }
 
+/// A running tool call, as it started.
+#[derive(Clone, Debug)]
+struct ToolCall {
+    name: String,
+    args: Value,
+    /// For `write`: the file did not exist when the call started.
+    creates: bool,
+}
+
 /// One pending extension dialog.
 #[derive(Clone, Debug)]
 pub(crate) struct Dialog {
@@ -78,7 +87,7 @@ pub(crate) struct Mapper {
     turn: Option<ActiveTurn>,
     pending: VecDeque<PendingInput>,
     assistant: Option<AssistantMessage>,
-    tools: HashMap<String, (String, Value)>,
+    tools: HashMap<String, ToolCall>,
     dialogs: HashMap<String, Dialog>,
     answered: HashSet<String>,
     pub(crate) settings: EffectiveSettings,
@@ -640,9 +649,18 @@ impl Mapper {
             .unwrap_or("tool")
             .to_string();
         let args = record.get("args").cloned().unwrap_or(Value::Null);
-        self.tools
-            .insert(call.to_string(), (name.clone(), args.clone()));
-        let body = tool_body(&name, &args, None, None, self.folder.as_deref());
+        let creates = name == "write"
+            && args
+                .get("path")
+                .and_then(Value::as_str)
+                .is_some_and(|path| !self.resolve(path).exists());
+        let tool = ToolCall {
+            name,
+            args,
+            creates,
+        };
+        let body = tool_body(&tool, None, None, self.folder.as_deref());
+        self.tools.insert(call.to_string(), tool);
         vec![self.item(
             call.to_string(),
             ItemUpdate::Started { body },
@@ -654,7 +672,7 @@ impl Mapper {
         let Some(call) = record.get("toolCallId").and_then(Value::as_str) else {
             return Vec::new();
         };
-        let Some((name, args)) = self.tools.get(call).cloned() else {
+        let Some(tool) = self.tools.get(call).cloned() else {
             return Vec::new();
         };
         let output = record
@@ -664,7 +682,7 @@ impl Mapper {
         if output.is_none() {
             return Vec::new();
         }
-        let body = tool_body(&name, &args, output, None, self.folder.as_deref());
+        let body = tool_body(&tool, output, None, self.folder.as_deref());
         vec![self.item(call.to_string(), ItemUpdate::Updated { body }, Value::Null)]
     }
 
@@ -672,22 +690,20 @@ impl Mapper {
         let Some(call) = record.get("toolCallId").and_then(Value::as_str) else {
             return Vec::new();
         };
-        let (name, args) = self.tools.remove(call).unwrap_or_else(|| {
-            (
-                record
-                    .get("toolName")
-                    .and_then(Value::as_str)
-                    .unwrap_or("tool")
-                    .to_string(),
-                Value::Null,
-            )
+        let tool = self.tools.remove(call).unwrap_or_else(|| ToolCall {
+            name: record
+                .get("toolName")
+                .and_then(Value::as_str)
+                .unwrap_or("tool")
+                .to_string(),
+            args: Value::Null,
+            creates: false,
         });
         let result = record.get("result").cloned().unwrap_or(Value::Null);
         let failed = record.get("isError").and_then(Value::as_bool) == Some(true);
         let text = result_text(&result);
         let mut body = tool_body(
-            &name,
-            &args,
+            &tool,
             (!text.is_empty()).then_some(text.clone()),
             Some(&result),
             self.folder.as_deref(),
@@ -710,6 +726,15 @@ impl Mapper {
             },
             record.clone(),
         )]
+    }
+
+    /// A tool path as Pi resolves it: relative to the session folder.
+    fn resolve(&self, path: &str) -> PathBuf {
+        let path = std::path::Path::new(path);
+        match &self.folder {
+            Some(folder) if path.is_relative() => folder.join(path),
+            _ => path.to_path_buf(),
+        }
     }
 
     fn dialog_request(&mut self, record: &Value) -> Vec<Event> {
@@ -873,16 +898,52 @@ fn start_body(kind: ItemKind) -> ItemBody {
 }
 
 /// The normalized body of one Pi tool call.
-pub(crate) fn tool_body(
-    name: &str,
-    args: &Value,
+fn tool_body(
+    tool: &ToolCall,
     output: Option<String>,
     result: Option<&Value>,
     folder: Option<&std::path::Path>,
 ) -> ItemBody {
+    let (name, args) = (tool.name.as_str(), &tool.args);
     let output = output.map(|text| tail(&text, MAX_OUTPUT_CHARS));
     let arg = |key: &str| args.get(key).and_then(Value::as_str).map(str::to_string);
+    // Pi's file tools, shown as the exploring commands Codex reports.
+    let explore = |command: String, action: CommandAction| ItemBody::Command {
+        command,
+        cwd: folder.map(PathBuf::from),
+        actions: vec![action],
+        output: output.clone(),
+        exit_code: None,
+        duration_ms: None,
+    };
     match name {
+        "read" if arg("path").is_some() => {
+            let path = arg("path").unwrap_or_default();
+            explore(format!("read {path}"), CommandAction::Read { path })
+        }
+        "grep" | "find" if arg("pattern").is_some() => {
+            let pattern = arg("pattern").unwrap_or_default();
+            let path = arg("path");
+            explore(
+                format!(
+                    "{name} {pattern:?}{}",
+                    path.as_deref()
+                        .map(|path| format!(" {path}"))
+                        .unwrap_or_default()
+                ),
+                CommandAction::Search {
+                    query: Some(pattern),
+                    path,
+                },
+            )
+        }
+        "ls" => {
+            let path = arg("path");
+            explore(
+                format!("ls {}", path.as_deref().unwrap_or(".")),
+                CommandAction::ListFiles { path },
+            )
+        }
         "bash" => ItemBody::Command {
             command: arg("command").unwrap_or_default(),
             cwd: folder.map(PathBuf::from),
@@ -898,19 +959,21 @@ pub(crate) fn tool_body(
         "edit" | "write" if arg("path").is_some() => ItemBody::FileChange {
             changes: vec![FileDiff {
                 path: PathBuf::from(arg("path").unwrap_or_default()),
-                change: if name == "write"
-                    && result.is_some_and(|result| {
-                        result_text(result).to_ascii_lowercase().contains("created")
-                    }) {
+                change: if tool.creates {
                     FileChangeKind::Add
                 } else {
                     FileChangeKind::Update { moved_to: None }
                 },
-                diff: result
-                    .and_then(|result| result.get("details"))
-                    .and_then(|details| details.get("diff"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
+                // A new file's content is its diff; `edit` reports a diff.
+                diff: if tool.creates {
+                    arg("content")
+                } else {
+                    result
+                        .and_then(|result| result.get("details"))
+                        .and_then(|details| details.get("diff"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                },
             }],
         },
         _ => {

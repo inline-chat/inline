@@ -355,3 +355,53 @@ fn status_records_become_notices_settings_and_renames() {
         matches!(&events[3], Event::Settings { effective } if effective.effort.as_deref() == Some("high"))
     );
 }
+
+#[test]
+fn file_tools_explore_and_new_files_are_added() {
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(dir.path().join("old.md"), "old\n").unwrap();
+    let mut mapper = Mapper::new(Some(dir.path().to_path_buf()));
+    mapper.start_turn(Vec::new());
+    let events = run(
+        &mut mapper,
+        &[
+            json!({"type": "tool_execution_start", "toolCallId": "r", "toolName": "read", "args": {"path": "src/a.rs"}}),
+            json!({"type": "tool_execution_end", "toolCallId": "r", "toolName": "read", "isError": false,
+                   "result": {"content": [{"type": "text", "text": "fn a() {}"}]}}),
+            json!({"type": "tool_execution_start", "toolCallId": "g", "toolName": "grep", "args": {"pattern": "parse", "path": "src"}}),
+            json!({"type": "tool_execution_end", "toolCallId": "g", "toolName": "grep", "isError": false, "result": {"content": []}}),
+            json!({"type": "tool_execution_start", "toolCallId": "n", "toolName": "write", "args": {"path": "NOTES.md", "content": "# Notes\n- a\n"}}),
+            json!({"type": "tool_execution_end", "toolCallId": "n", "toolName": "write", "isError": false, "result": {"content": []}}),
+            json!({"type": "tool_execution_start", "toolCallId": "o", "toolName": "write", "args": {"path": "old.md", "content": "new\n"}}),
+            json!({"type": "tool_execution_end", "toolCallId": "o", "toolName": "write", "isError": false, "result": {"content": []}}),
+        ],
+    );
+    let bodies: Vec<_> = completed_items(&events)
+        .into_iter()
+        .map(|item| match &item.update {
+            ItemUpdate::Completed { body, .. } => body.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert!(matches!(
+        &bodies[0],
+        ItemBody::Command { actions, .. } if actions == &[CommandAction::Read { path: "src/a.rs".into() }]
+    ));
+    assert!(matches!(
+        &bodies[1],
+        ItemBody::Command { actions, .. } if actions == &[CommandAction::Search { query: Some("parse".into()), path: Some("src".into()) }]
+    ));
+    match &bodies[2] {
+        ItemBody::FileChange { changes } => {
+            assert_eq!(changes[0].change, FileChangeKind::Add);
+            assert_eq!(changes[0].diff.as_deref(), Some("# Notes\n- a\n"));
+        }
+        other => panic!("{other:?}"),
+    }
+    match &bodies[3] {
+        ItemBody::FileChange { changes } => {
+            assert_eq!(changes[0].change, FileChangeKind::Update { moved_to: None });
+        }
+        other => panic!("{other:?}"),
+    }
+}
