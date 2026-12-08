@@ -133,6 +133,21 @@ impl AcpHostToolProxy {
     }
 
     pub(crate) fn session_server(&self) -> DriverResult<(acp::McpServer, String)> {
+        let grant = self.session_grant()?;
+        let server = acp::McpServerStdio::new(MCP_SERVER_NAME, grant.command)
+            .args(grant.args)
+            .env(
+                grant
+                    .env
+                    .into_iter()
+                    .map(|(name, value)| acp::EnvVariable::new(name, value))
+                    .collect(),
+            );
+        Ok((acp::McpServer::Stdio(server), grant.capability))
+    }
+
+    /// The stdio MCP server one session launches, holding a fresh capability.
+    pub(crate) fn session_grant(&self) -> DriverResult<InlineToolsGrant> {
         let capability = random_capability();
         {
             let mut sessions = self
@@ -147,13 +162,19 @@ impl AcpHostToolProxy {
             }
             sessions.insert(capability.clone(), None);
         }
-        let server = acp::McpServerStdio::new(MCP_SERVER_NAME, self.inner.executable.clone())
-            .args(vec!["bridge".to_string(), "inline-tools-mcp".to_string()])
-            .env(vec![
-                acp::EnvVariable::new(ENDPOINT_ENV, self.inner.endpoint.port().to_string()),
-                acp::EnvVariable::new(CAPABILITY_ENV, capability.clone()),
-            ]);
-        Ok((acp::McpServer::Stdio(server), capability))
+        Ok(InlineToolsGrant {
+            name: MCP_SERVER_NAME.to_string(),
+            command: self.inner.executable.clone(),
+            args: vec!["bridge".to_string(), "inline-tools-mcp".to_string()],
+            env: vec![
+                (
+                    ENDPOINT_ENV.to_string(),
+                    self.inner.endpoint.port().to_string(),
+                ),
+                (CAPABILITY_ENV.to_string(), capability.clone()),
+            ],
+            capability,
+        })
     }
 
     pub(crate) fn bind_session(&self, capability: &str, session_id: ProviderSessionId) {
@@ -176,6 +197,69 @@ impl AcpHostToolProxy {
             .lock()
             .expect("ACP host-tool capabilities poisoned")
             .remove(capability);
+    }
+}
+
+/// The stdio MCP server one agent session launches for Inline's tools: the
+/// Inline executable in its hidden MCP mode, pointed at the loopback proxy
+/// with a capability bound to that session only.
+#[derive(Clone)]
+pub struct InlineToolsGrant {
+    /// MCP server name the agent sees its tools under.
+    pub name: String,
+    /// Absolute path of the Inline executable.
+    pub command: PathBuf,
+    /// Arguments selecting the hidden MCP mode.
+    pub args: Vec<String>,
+    /// Environment for the MCP child only (endpoint port and capability).
+    pub env: Vec<(String, String)>,
+    /// The capability, for [`InlineToolsServer::bind_session`] and revocation.
+    pub capability: String,
+}
+
+impl std::fmt::Debug for InlineToolsGrant {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("InlineToolsGrant")
+            .field("name", &self.name)
+            .field("command", &self.command)
+            .field("capability", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Bridge-owned Inline tools served over stdio MCP to any agent that can
+/// launch an MCP server (ACP agents, Pi), through one loopback proxy.
+#[derive(Clone, Debug)]
+pub struct InlineToolsServer {
+    proxy: AcpHostToolProxy,
+}
+
+impl InlineToolsServer {
+    /// Binds the proxy. `resolve_turn` names the running turn of a session;
+    /// tool calls outside a turn are refused.
+    pub fn bind(
+        configuration: HostToolConfiguration,
+        resolve_turn: Arc<dyn Fn(&ProviderSessionId) -> Option<TurnId> + Send + Sync>,
+    ) -> DriverResult<Self> {
+        Ok(Self {
+            proxy: AcpHostToolProxy::bind(configuration, resolve_turn)?,
+        })
+    }
+
+    /// A server declaration for one new session.
+    pub fn grant(&self) -> DriverResult<InlineToolsGrant> {
+        self.proxy.session_grant()
+    }
+
+    /// Binds a granted capability to the native session that holds it.
+    pub fn bind_session(&self, grant: &InlineToolsGrant, session: ProviderSessionId) {
+        self.proxy.bind_session(&grant.capability, session);
+    }
+
+    /// Revokes a grant once its session ends.
+    pub fn revoke(&self, grant: &InlineToolsGrant) {
+        self.proxy.revoke(&grant.capability);
     }
 }
 
