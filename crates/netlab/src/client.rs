@@ -68,6 +68,9 @@ pub struct ClientConfig {
     pub sync: SyncConfig,
     /// The transport reports TCP and TLS milestones while connecting.
     pub milestones: bool,
+    /// Negative control: tell sync about the first connection only, so it
+    /// never catches up after a reconnect.
+    pub skip_catch_up: bool,
 }
 
 impl ClientConfig {
@@ -90,6 +93,7 @@ impl ClientConfig {
             replay_survives_rekey: false,
             sync: SyncConfig::default(),
             milestones: false,
+            skip_catch_up: false,
         }
     }
 
@@ -107,6 +111,7 @@ impl ClientConfig {
             replay_survives_rekey: false,
             sync: SyncConfig::default(),
             milestones: true,
+            skip_catch_up: false,
         }
     }
 }
@@ -291,6 +296,7 @@ pub struct Client {
     /// Durable client state.
     pub store: MemoryStore,
     awaiting: bool,
+    connected_once: bool,
     pending_loss: bool,
     out: VecDeque<ClientOut>,
     now: Ms,
@@ -338,6 +344,7 @@ impl Client {
             link_deadline: None,
             store: MemoryStore::default(),
             awaiting: false,
+            connected_once: false,
             pending_loss: false,
             out: VecDeque::new(),
             now: 0,
@@ -531,7 +538,10 @@ impl Client {
                     socket.phase = Phase::Ready;
                 }
                 self.link_input(link::Input::Opened(socket.attempt));
-                self.sync_input(sync::Input::Connected, server);
+                if !self.config.skip_catch_up || !self.connected_once {
+                    self.connected_once = true;
+                    self.sync_input(sync::Input::Connected, server);
+                }
             }
             Down::Ack { msg_id } => {
                 if let Some(req) = self
@@ -675,7 +685,9 @@ impl Client {
                 self.by_msg.remove(&msg.id);
             }
         }
-        self.sync_input(sync::Input::Disconnected, server);
+        if !self.config.skip_catch_up {
+            self.sync_input(sync::Input::Disconnected, server);
+        }
         if self.config.continuity == Continuity::PerLink {
             // A new socket means a new session.
             self.session_id = self.dice.u64() as i64;
