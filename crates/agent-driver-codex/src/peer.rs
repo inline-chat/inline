@@ -96,6 +96,30 @@ struct OutgoingFrame {
     completed: oneshot::Sender<Result<(), String>>,
 }
 
+/// Requests that change nothing, so a timeout may abandon them and keep the
+/// connection. `thread/sample` is a model call (the next-prompt suggestion
+/// after every turn): a slow or rate-limited model must not end every
+/// session on the app-server.
+fn may_abandon(method: &str) -> bool {
+    matches!(
+        method,
+        "account/read"
+            | "account/rateLimits/read"
+            | "thread/list"
+            | "thread/read"
+            | "thread/turns/list"
+            | "thread/items/list"
+            | "thread/sample"
+            | "thread/queue/list"
+            | "thread/backgroundTerminals/list"
+            | "project/list"
+            | "model/list"
+            | "config/read"
+            | "permissionProfile/list"
+            | "skills/list"
+    )
+}
+
 struct PendingRequestGuard {
     pending: Pending,
     closed: Arc<AtomicBool>,
@@ -295,23 +319,10 @@ where
             self.write_message(&json!({ "method": method, "id": id, "params": params }))
                 .await?;
             // Only after the complete frame has been written may a read-only
-            // catalog request be abandoned without invalidating an active turn.
+            // request be abandoned without invalidating an active turn.
             // Partial writes and mutations still fail closed: their outcome is
-            // ambiguous. Late catalog replies are ignored by response routing.
-            if matches!(
-                method,
-                "account/read"
-                    | "account/rateLimits/read"
-                    | "thread/list"
-                    | "thread/read"
-                    | "thread/turns/list"
-                    | "thread/items/list"
-                    | "project/list"
-                    | "model/list"
-                    | "config/read"
-                    | "permissionProfile/list"
-                    | "skills/list"
-            ) {
+            // ambiguous. Late replies are ignored by response routing.
+            if may_abandon(method) {
                 pending_guard.disarm();
             }
             rx.await.map_err(|_| RoutedError::from(PeerError::Closed))?
@@ -1078,6 +1089,24 @@ mod tests {
             result = &mut request => assert!(matches!(result, Err(PeerError::Timeout(method)) if method == "thread/start")),
             _ = &mut read => panic!("server unexpectedly closed before timeout"),
         }
+        assert!(peer.pending.lock().expect("pending map").is_empty());
+    }
+
+    #[tokio::test]
+    async fn slow_prompt_suggestion_times_out_without_closing_the_connection() {
+        let (client, _server) = tokio::io::duplex(4096);
+        let (client_reader, client_writer) = tokio::io::split(client);
+        let peer = CodexPeer::new(client_reader, client_writer, 1);
+
+        let result = peer
+            .request_with_timeout("thread/sample", json!({}), Duration::from_millis(10))
+            .await;
+
+        assert!(matches!(
+            result,
+            Err(PeerError::Timeout(method)) if method == "thread/sample"
+        ));
+        assert!(!peer.closed.load(Ordering::Acquire));
         assert!(peer.pending.lock().expect("pending map").is_empty());
     }
 
