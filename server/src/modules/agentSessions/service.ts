@@ -111,7 +111,7 @@ function safePositiveNumber(value: bigint): number {
 }
 
 function validProvider(provider: AgentSessionProvider): boolean {
-  return provider >= AgentSessionProvider.CODEX && provider <= AgentSessionProvider.ANTIGRAVITY
+  return provider >= AgentSessionProvider.CODEX && provider <= AgentSessionProvider.GROK_BUILD
 }
 
 function ensureBounded(value: string | undefined, maxBytes: number, required: boolean): string | undefined {

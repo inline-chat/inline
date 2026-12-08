@@ -38,7 +38,7 @@ function boundedText(value: string | undefined, maxLength: number): string | nul
 }
 
 function validProvider(provider: AgentSessionProvider): boolean {
-  return provider >= AgentSessionProvider.CODEX && provider <= AgentSessionProvider.ANTIGRAVITY
+  return provider >= AgentSessionProvider.CODEX && provider <= AgentSessionProvider.GROK_BUILD
 }
 
 /** Stored status, or offline once heartbeats stop. */
