@@ -32,6 +32,8 @@ pub struct ServerConfig {
     /// Temporary keys survive a restart (kept in shared storage), so clients
     /// reconnect without a key exchange (a proposed server change).
     pub keys_survive_restart: bool,
+    /// The replay table exists (a negative control turns it off).
+    pub replay: bool,
 }
 
 impl Default for ServerConfig {
@@ -46,6 +48,7 @@ impl Default for ServerConfig {
             service_median_ms: 25.0,
             close_at_drain: false,
             keys_survive_restart: false,
+            replay: true,
         }
     }
 }
@@ -255,7 +258,7 @@ impl Server {
             return;
         }
         self.send(link, Down::Ack { msg_id });
-        let claim = (!call.is_read_only()).then(|| {
+        let claim = (!call.is_read_only() && self.config.replay).then(|| {
             let identity = if self.config.replay_survives_rekey {
                 0
             } else {

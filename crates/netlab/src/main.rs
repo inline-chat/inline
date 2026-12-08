@@ -27,6 +27,8 @@ fn main() {
     let variants: Vec<_> = match flag("--variants") {
         Some(list) => campaign::variants()
             .into_iter()
+            .chain(campaign::controls())
+            .into_iter()
             .filter(|variant| list.split(',').any(|name| name == variant.client.name))
             .collect(),
         None => campaign::variants(),

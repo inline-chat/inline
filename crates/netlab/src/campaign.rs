@@ -240,6 +240,27 @@ pub fn variants() -> Vec<Variant> {
     ]
 }
 
+/// Deliberately broken pairings: the oracle must catch each one.
+pub fn controls() -> Vec<Variant> {
+    let mut no_replay = Variant {
+        client: ClientConfig {
+            name: "control-no-replay".into(),
+            ..ClientConfig::next()
+        },
+        server: ServerConfig::default(),
+    };
+    no_replay.server.replay = false;
+    let no_catch_up = Variant {
+        client: ClientConfig {
+            name: "control-no-catch-up".into(),
+            skip_catch_up: true,
+            ..ClientConfig::next()
+        },
+        server: ServerConfig::default(),
+    };
+    vec![no_replay, no_catch_up]
+}
+
 /// Aggregated results for one family and variant.
 #[derive(Clone, Debug, Default)]
 pub struct Summary {
