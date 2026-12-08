@@ -43,6 +43,8 @@ import {
 } from "../../lifecycle/shutdownState"
 import { applicationBackgroundWork } from "../../lifecycle/backgroundWork"
 import { botUpdateWaiters } from "../../db/models/botUpdateWaiters"
+import { botChatSettingsBroker } from "../../modules/botChatSettings/broker"
+import { botFilesystemBroker } from "../../modules/botFilesystem/broker"
 import { waitForPostCommitHooks } from "../../db/commitHooks"
 import { internalMessaging } from "../../modules/internalMessaging/service"
 import { outboundPublications } from "../../modules/internalMessaging/outbound"
@@ -248,6 +250,13 @@ export interface StartCoreProductionServerOptions<
     ) => void)
     | undefined
   readonly port?: number | undefined
+  /**
+   * Answers every request still waiting on a locally connected bot. Draining
+   * sockets refuse the bot's reply, so the waiters can only time out.
+   */
+  readonly releasePendingBotRequests?:
+    | (() => void)
+    | undefined
   readonly startBackgroundProcesses?:
     | boolean
     | undefined
@@ -276,6 +285,21 @@ const bindCurrentRealtimeServer = async (
   // TODO(effect-cutover): inject the publish capability into the realtime
   // registry and remove this final singleton binding compatibility edge.
   connectionManager.setServer(server)
+}
+
+const releaseCurrentPendingBotRequests = (): void => {
+  botChatSettingsBroker.shutdown()
+  botFilesystemBroker.shutdown()
+}
+
+const releaseBotRequestsSafely = (
+  release: () => void,
+): void => {
+  try {
+    release()
+  } catch (error) {
+    Log.shared.error("Failed to release pending bot requests during shutdown", { error })
+  }
 }
 
 const startupCause = (
@@ -396,6 +420,8 @@ export const startCoreProductionServer = async <
   markShuttingDown =
     markServerShuttingDown,
   port = 0,
+  releasePendingBotRequests =
+    releaseCurrentPendingBotRequests,
   startBackgroundProcesses = false,
   startClusterServices = false,
 }: StartCoreProductionServerOptions<
@@ -764,6 +790,11 @@ export const startCoreProductionServer = async <
     realtimeV3?.beginDrain()
     // Empty Bot polls should not hold a one-Machine deployment drain open.
     botUpdateWaiters.wakeAll()
+    // A local bot's answer arrives as a realtime frame, which draining sockets
+    // now refuse. Answer the waiting RPCs with "try again" while their callers'
+    // sockets are still open instead of holding the realtime drain for the
+    // brokers' 10s timeout.
+    releaseBotRequestsSafely(releasePendingBotRequests)
     // Bun stops accepting new connections synchronously. Its graceful-stop
     // Promise is deliberately not awaited because async WebSocket close
     // callbacks can keep that bookkeeping Promise pending on Bun 1.3.1.
@@ -791,6 +822,9 @@ export const startCoreProductionServer = async <
           // this owner continues joining work before disposing dependencies.
           shutdownStage =
             "active connection closure"
+          // Requests admitted just before the drain may have registered with
+          // a broker after the first release.
+          releaseBotRequestsSafely(releasePendingBotRequests)
           const authorityStopped = sessionAuthority.stop()
           await realtimeV3?.shutdown()
           await realtime.shutdown()

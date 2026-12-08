@@ -175,6 +175,8 @@ export const makeCoreRealtimeTransport = <
     Promise<void>
   >()
   let accepting = true
+  // Frames admitted before the drain, including RPC calls still running.
+  const admittedFrames = new Set<Promise<void>>()
   const admission = makeConnectionAdmission()
   let pendingMessages = 0
   let pendingBytes = 0
@@ -283,15 +285,23 @@ export const makeCoreRealtimeTransport = <
         socket.data.pendingBytes = (socket.data.pendingBytes ?? 0) + length
         pendingMessages++
         pendingBytes += length
+        const frame = (async () => {
+          try {
+            const connection = await socket.data.connection
+            if (!connection || socket.data.closed) { socket.close(1011, "Realtime session unavailable"); return }
+            await runPromiseExit(connection.receive(typeof message === "string" ? message : binaryFrame(message)))
+          } finally {
+            socket.data.pendingMessages = (socket.data.pendingMessages ?? 1) - 1
+            socket.data.pendingBytes = (socket.data.pendingBytes ?? length) - length
+            pendingMessages--
+            pendingBytes -= length
+          }
+        })()
+        admittedFrames.add(frame)
         try {
-          const connection = await socket.data.connection
-          if (!connection || socket.data.closed) { socket.close(1011, "Realtime session unavailable"); return }
-          await runPromiseExit(connection.receive(typeof message === "string" ? message : binaryFrame(message)))
+          await frame
         } finally {
-          socket.data.pendingMessages--
-          socket.data.pendingBytes -= length
-          pendingMessages--
-          pendingBytes -= length
+          admittedFrames.delete(frame)
         }
       },
       close: (socket) => {
@@ -350,6 +360,12 @@ export const makeCoreRealtimeTransport = <
     shutdown: async () => {
       accepting = false
       admission.shutdown()
+      // Let admitted RPC calls finish and send their replies before their
+      // sockets close, and before the runtime and database they use go away.
+      // The production host deadline bounds this wait.
+      while (admittedFrames.size > 0) {
+        await Promise.allSettled(admittedFrames)
+      }
       const active = [
         ...connections,
       ]
