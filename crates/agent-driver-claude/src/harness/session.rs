@@ -44,7 +44,8 @@ use crate::mcp::{BoxFuture, SdkMcpServer, ToolDefinition, ToolOutput, ToolServer
 use crate::options::{LaunchOptions, ProcessHost, SessionStart};
 use crate::sessions::SessionStore;
 use crate::version::{
-    ClaudeVersion, PASSIVE_MIN, THINKING_DISPLAY_MIN, capability, probe, resumes_at_message,
+    ClaudeVersion, PASSIVE_MIN, THINKING_DISPLAY_MIN, capability, help_probe, probe,
+    resumes_at_message,
 };
 
 const PROVIDER: &str = "claude";
@@ -278,6 +279,20 @@ impl ClaudeHarness {
                 path: executable.display().to_string(),
                 detail: error.to_string(),
             })?;
+        // Read `--help` here, off the async workers, so launch and open find
+        // it cached. A failure is not cached: the next validate asks again.
+        let help_known = {
+            let state = self.state();
+            state.version == Some(version) && state.help.is_some()
+        };
+        let help = if help_known {
+            None
+        } else {
+            help_probe(&spec, Duration::from_secs(10))
+                .await
+                .map_err(|error| log::warn!("claude --help failed: {error}"))
+                .ok()
+        };
         let mut state = self.state();
         if let Some(previous) = state.version
             && previous != version
@@ -285,6 +300,9 @@ impl ClaudeHarness {
             // A new CLI: catalogs and the manifest are re-derived.
             state.catalogs.clear();
             state.help = None;
+        }
+        if let Some(help) = help {
+            state.help = Some(help);
         }
         state.version = Some(version);
         state.version_text = Some(text);
@@ -303,6 +321,7 @@ impl ClaudeHarness {
     }
 
     /// `claude --help`, cached per CLI version: flags and permission modes.
+    /// `validate` reads it ahead; this blocking read is the fallback.
     fn help(&self) -> String {
         if let Some(help) = self.state().help.clone() {
             return help;
@@ -313,7 +332,9 @@ impl ClaudeHarness {
             .output()
             .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
             .unwrap_or_default();
-        self.state().help = Some(help.clone());
+        if !help.trim().is_empty() {
+            self.state().help = Some(help.clone());
+        }
         help
     }
 

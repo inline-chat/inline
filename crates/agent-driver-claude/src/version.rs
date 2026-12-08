@@ -112,6 +112,36 @@ pub async fn probe(
     Ok((version, text))
 }
 
+/// Runs `<claude> --help` with the launch environment: the flags and
+/// permission modes this CLI takes.
+pub async fn help_probe(spec: &CommandSpec, timeout: Duration) -> std::io::Result<String> {
+    let mut command = tokio::process::Command::new(&spec.program);
+    command
+        .arg("--help")
+        .current_dir(existing_dir(&spec.cwd))
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    for name in &spec.env_remove {
+        command.env_remove(name);
+    }
+    for (name, value) in &spec.env_set {
+        command.env(name, value);
+    }
+    let output = tokio::time::timeout(timeout, command.output())
+        .await
+        .map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "claude --help timed out")
+        })??;
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    if text.trim().is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "claude --help printed nothing",
+        ));
+    }
+    Ok(text)
+}
+
 fn existing_dir(path: &Path) -> &Path {
     if path.is_dir() { path } else { Path::new("/") }
 }
