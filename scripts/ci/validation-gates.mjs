@@ -12,7 +12,7 @@ export const validationJobs = {
 
 export const appleSwiftPackages = {
   "swift-main": ["InlineKit", "InlineUI", "InlineIOSUI", "InlineMacUI"],
-  "swift-utilities": ["InlineRealtimeCore", "InlineMacSidebarModel", "InlineThumbnailing", "InlineSyntaxHighlighting", "InlineMacScripting", "InlineMath", "MemojiKit", "InlineDevCompanion", "InlineMessageLayout", "InlineTimeline", "InlineWebWidget", "InlineContextMenu"],
+  "swift-utilities": ["InlineRealtimeCore", "InlineMacSidebarModel", "InlineThumbnailing", "InlineSyntaxHighlighting", "InlineMacScripting", "InlineMath", "MemojiKit", "InlineDevCompanion", "InlineMessageLayout", "InlineTimeline", "InlineWebWidget", "InlineContextMenu", "InlineTranslation"],
 }
 
 // Every lane re-runs when the workflow, the gate or the Apple CI scripts change.
