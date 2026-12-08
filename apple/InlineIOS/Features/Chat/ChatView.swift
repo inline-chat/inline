@@ -328,6 +328,15 @@ struct ChatView: View {
       else { return }
       translationPlacement = .toolbar
     }
+    .onReceive(TranslationDetector.shared.needsTranslation) { event in
+      // A chat mostly in a language the user doesn't read shows the button; that is the suggestion.
+      guard !preview,
+            event.peer == peerId,
+            translationPlacement == .moreMenu,
+            TranslationRelevance.isRelevant(peerId)
+      else { return }
+      translationPlacement = .toolbar
+    }
     .sheet(isPresented: $isBotChatSettingsPresented) {
       BotChatSettingsSheet(coordinator: botChatSettingsCoordinator)
         .onAppear { Self.presentBotSettingsAnswers(from: botChatSettingsCoordinator) }

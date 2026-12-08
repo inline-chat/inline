@@ -99,20 +99,12 @@ struct GeneralSettingsView: View {
       GridSettingsSection()
 
       Section("Language & Translation") {
-        Button {
-          TranslationAlertDismiss.shared.resetAllDismissStates()
-          ToastManager.shared.showToast(
-            "Translation alerts reset",
-            type: .success,
-            systemImage: "checkmark.circle.fill"
-          )
-        } label: {
-          SettingsItem(
-            icon: "bell.badge.slash.fill",
-            iconColor: .orange,
-            title: "Reset Translation Alerts"
-          )
-        }
+        SettingsNavigationRow(
+          title: "Translation",
+          systemImage: "translate",
+          color: .blue,
+          destination: TranslationSettingsView()
+        )
       }
 
       Section {

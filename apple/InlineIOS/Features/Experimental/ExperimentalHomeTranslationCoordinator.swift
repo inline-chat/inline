@@ -131,8 +131,8 @@ final class ExperimentalHomeTranslationCoordinator {
           })
 
           guard !peerMessages.isEmpty else { continue }
-          let outcome = await TranslationViewModel.processMessagesForTranslation(
-            for: peer,
+          let outcome = await TranslationCoordinator.shared.translate(
+            peer: peer,
             messages: peerMessages
           )
           switch outcome {

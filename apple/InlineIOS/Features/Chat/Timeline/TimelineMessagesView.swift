@@ -154,7 +154,6 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
   private var warmups: [InlineTinyThumbnailWarmup] = []
 
   // Translation
-  private let translation: TranslationViewModel
   private var hasDetectedLanguages = false
 
   // Uncached unread line
@@ -261,7 +260,6 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     )
     list = TimelineListView(rows: TimelineRows(height: { _, _ in 0 }, make: { _, _ in UIView() }))
     menuActions = MessageMenuActions(peerId: peer, spaceId: spaceId, theme: theme)
-    translation = TranslationViewModel(peerId: peer)
     super.init(frame: .zero)
     setUpMenu()
     backgroundColor = .clear
@@ -994,7 +992,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     // item of an album is offered.
     let messages = ids.flatMap { Self.chatMessages(snapshot.row(for: $0)) }.filter { !$0.message.isServiceMessage }
     guard !messages.isEmpty else { return }
-    translation.messagesDisplayed(messages: messages)
+    TranslationCoordinator.shared.messagesDisplayed(peer: peer, messages: messages)
     if !hasDetectedLanguages {
       hasDetectedLanguages = true
       let peer = peer
