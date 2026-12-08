@@ -18,6 +18,7 @@ struct DocumentRow: View {
   let chatId: Int64?
   let onShowInChat: (() -> Void)?
 
+  @Environment(\.displayScale) var displayScale
   @State var isBeingRemoved = false
   @State var documentState: DocumentState = .needsDownload
   @State var progressSubscription: AnyCancellable?

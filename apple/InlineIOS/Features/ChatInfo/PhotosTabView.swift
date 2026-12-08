@@ -20,13 +20,14 @@ struct MediaTabView: View {
   let onShowInChat: (Message) -> Void
 
   @State private var model = ChatInfoResourceMediaModel()
+  @Environment(\.displayScale) private var displayScale
 
   private static let spacing: CGFloat = 1
   /// Three columns on every iPhone in portrait, more on wider layouts.
   private static let columns = [GridItem(.adaptive(minimum: 110), spacing: spacing)]
 
   var body: some View {
-    let sections = model.sections(for: mediaViewModel.mediaMessages)
+    let sections = model.sections(for: mediaViewModel.mediaMessages, displayScale: displayScale)
     VStack(spacing: 0) {
       if !sections.isEmpty {
         LazyVGrid(columns: Self.columns, spacing: Self.spacing) {
@@ -111,7 +112,7 @@ struct ChatInfoResourceMediaItem: Identifiable, Equatable {
   static let tileSide: CGFloat = 140
 
   @MainActor
-  init(media: MediaMessage, index: Int) {
+  init(media: MediaMessage, index: Int, displayScale: CGFloat) {
     id = media.id
     self.index = index
     self.media = media
@@ -121,6 +122,7 @@ struct ChatInfoResourceMediaItem: Identifiable, Equatable {
       thumbnail = ChatInfoResourceThumbnailContent(
         photo: video.thumbnail,
         side: Self.tileSide,
+        displayScale: displayScale,
         badgeText: duration,
         accessibilityLabel: [String(localized: "Video"), duration, date].compactMap(\.self).joined(separator: ", ")
       )
@@ -128,6 +130,7 @@ struct ChatInfoResourceMediaItem: Identifiable, Equatable {
       thumbnail = ChatInfoResourceThumbnailContent(
         photo: media.photo,
         side: Self.tileSide,
+        displayScale: displayScale,
         accessibilityLabel: [String(localized: "Photo"), date].joined(separator: ", ")
       )
     }
@@ -144,9 +147,12 @@ final class ChatInfoResourceMediaModel {
   let prefetcher = ChatInfoResourceThumbnailPrefetcher(lookahead: 18)
   private let cache = ChatInfoResourceSectionCache<MediaMessage, ChatInfoResourceMediaItem>()
 
-  func sections(for rows: [MediaMessage]) -> [ChatInfoResourceSection<ChatInfoResourceMediaItem>] {
+  func sections(
+    for rows: [MediaMessage],
+    displayScale: CGFloat
+  ) -> [ChatInfoResourceSection<ChatInfoResourceMediaItem>] {
     cache.sections(for: rows, date: \.message.date, id: \.message.messageId) { media, placement in
-      ChatInfoResourceMediaItem(media: media, index: placement.index)
+      ChatInfoResourceMediaItem(media: media, index: placement.index, displayScale: displayScale)
     }
   }
 

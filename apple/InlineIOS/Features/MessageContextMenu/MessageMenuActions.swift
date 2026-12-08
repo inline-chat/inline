@@ -20,8 +20,8 @@ final class MessageMenuActions: NSObject {
 
   /// The view controller sheets and alerts are presented from.
   var presenter: () -> UIViewController? = { nil }
-  /// The width the reaction picker sizes itself for.
-  var containerWidth: () -> CGFloat = { UIScreen.main.bounds.width }
+  /// The width the reaction picker sizes itself for; 0 while there is no container to measure.
+  var containerWidth: () -> CGFloat = { 0 }
   /// The message as the list holds it now, by stable id, server id or random id.
   var currentMessage: (_ stableId: Int64, _ messageId: Int64, _ chatId: Int64, _ randomId: Int64?) -> FullMessage? = {
     _, _, _, _ in nil

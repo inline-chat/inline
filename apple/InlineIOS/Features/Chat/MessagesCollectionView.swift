@@ -1131,10 +1131,8 @@ final class MessagesCollectionView: UICollectionView {
     }
     let effectiveNavBarHeight = navBarHeight > 0 ? navBarHeight : lastKnownNavBarHeight
 
-    let isLandscape = UIDevice.current.orientation.isLandscape
-
-    let topSafeArea = isLandscape ? window.safeAreaInsets.top : window.safeAreaInsets.top
-    let bottomSafeArea = isLandscape ? window.safeAreaInsets.bottom : window.safeAreaInsets.bottom
+    let topSafeArea = window.safeAreaInsets.top
+    let bottomSafeArea = window.safeAreaInsets.bottom
     let navBarInset = topSafeArea + effectiveNavBarHeight
     let totalTopInset = navBarInset + pinnedHeaderHeight
 
@@ -1622,9 +1620,10 @@ extension MessagesCollectionView: UICollectionViewDataSourcePrefetching {
     }
 
     if !messagesToPrefetch.isEmpty {
+      let scale = collectionView.traitCollection.displayScale
       // Move only the image prefetching to background thread
       Task.detached(priority: .utility) {
-        await ImagePrefetcher.shared.prefetchImages(for: messagesToPrefetch)
+        await ImagePrefetcher.shared.prefetchImages(for: messagesToPrefetch, scale: scale)
       }
     }
   }
@@ -3497,7 +3496,7 @@ private extension MessagesCollectionView {
       actions.containerWidth = { [weak self] in
         self?.currentCollectionView?.window?.bounds.width
           ?? self?.currentCollectionView?.bounds.width
-          ?? UIScreen.main.bounds.width
+          ?? 0
       }
       actions.currentMessage = { [weak self] stableId, messageId, chatId, randomId in
         self?.currentFullMessage(stableId: stableId, messageId: messageId, chatId: chatId, randomId: randomId)

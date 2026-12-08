@@ -377,7 +377,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     }
     menuActions.presenter = { [weak self] in self?.findViewController() }
     menuActions.containerWidth = { [weak self] in
-      self?.window?.bounds.width ?? self?.bounds.width ?? UIScreen.main.bounds.width
+      self?.window?.bounds.width ?? self?.bounds.width ?? 0
     }
     menuActions.currentMessage = { [weak self] stableId, messageId, chatId, randomId in
       self?.snapshot?.rows.lazy.flatMap(\.content.messages).first { message in
@@ -934,7 +934,10 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
       leaving.append(contentsOf: messages)
     }
     if !leaving.isEmpty { Task.detached(priority: .utility) { await ImagePrefetcher.shared.cancelPrefetching(for: leaving) } }
-    if !arriving.isEmpty { Task.detached(priority: .utility) { await ImagePrefetcher.shared.prefetchImages(for: arriving) } }
+    if !arriving.isEmpty {
+      let scale = traitCollection.displayScale
+      Task.detached(priority: .utility) { await ImagePrefetcher.shared.prefetchImages(for: arriving, scale: scale) }
+    }
   }
 
   /// After an update and when scrolling stops, as the collection view does: the stripped thumbnails

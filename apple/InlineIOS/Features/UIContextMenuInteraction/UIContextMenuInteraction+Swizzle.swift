@@ -38,7 +38,7 @@ extension UIContextMenuInteraction {
 
       let accessoryView = UIContextMenuInteraction.accessoryView(configuration: identifierView.configuration)
 
-      let containerWidth = view?.window?.bounds.width ?? view?.bounds.width ?? UIScreen.main.bounds.width
+      let containerWidth = view?.window?.bounds.width ?? view?.bounds.width ?? 0
       let width = ContextMenuAccessoryLayout.reactionPickerWidth(for: containerWidth)
       let height = ContextMenuAccessoryLayout.accessoryHostHeight
 

@@ -207,7 +207,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         guard !Task.isCancelled, self?.spaceJoinGeneration == generation else { return }
         self?.pendingSpaceJoin = nil
         router.resetTransientPresentation()
-        if IPadNavigationLane.isEnabled {
+        if router.usesSplitView {
           IPadNavigationLane.resetBoundary(in: router, path: [.space(id: spaceID)])
         } else {
           router.popToRoot(for: .spaces)

@@ -108,7 +108,8 @@ extension UIView {
   private func sendAnimationRendererFormat() -> UIGraphicsImageRendererFormat {
     let format = UIGraphicsImageRendererFormat.default()
     format.opaque = false
-    format.scale = window?.screen.scale ?? UIScreen.main.scale
+    // A view outside a window has no display scale yet; the format keeps its default then.
+    if traitCollection.displayScale > 0 { format.scale = traitCollection.displayScale }
     return format
   }
 }

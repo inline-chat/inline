@@ -34,7 +34,7 @@ struct InlineApp: App {
       #endif
     }
     .commands {
-      if #available(iOS 26.0, *), IPadNavigationLane.isEnabled {
+      if #available(iOS 26.0, *), IPadNavigationLane.isPadDevice {
         IPadCommands()
       }
     }
@@ -54,15 +54,28 @@ private struct InlineSceneRoot: View {
   @ObservedObject private var auth = Auth.shared
   @SceneStorage("ios.navigation.routerState.v1") private var routerState: Data?
   @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+  @Environment(\.verticalSizeClass) private var verticalSizeClass
 
   init(appDelegate: AppDelegate) {
     _appDelegate = ObservedObject(wrappedValue: appDelegate)
     let shouldRestoreLegacyState = !UserDefaults.standard.bool(forKey: Self.sceneMigrationKey)
-    _router = State(initialValue: Router(
+    let router = Router(
       initialTab: .allChats,
       persistence: .externallyManaged,
       restoresPersistedState: shouldRestoreLegacyState
-    ))
+    )
+    // iPad is in the split view at every size; other devices join it once the scene has a size.
+    router.usesSplitView = IPadNavigationLane.isPadDevice
+    _router = State(initialValue: router)
+  }
+
+  /// The scene's navigation lane, from its size: an iPhone Duo moves between the two as it folds.
+  private var usesSplitView: Bool {
+    IPadNavigationLane.usesSplitView(
+      horizontalSizeClass: horizontalSizeClass,
+      verticalSizeClass: verticalSizeClass
+    )
   }
 
   var body: some View {
@@ -73,7 +86,7 @@ private struct InlineSceneRoot: View {
       .environment(\.auth, Auth.shared)
       .environment(\.transactions, Transactions.shared)
       .environment(router)
-      .focusedSceneValue(\.iPadSceneCommandGate, IPadNavigationLane.isEnabled
+      .focusedSceneValue(\.iPadSceneCommandGate, usesSplitView
         ? IPadSceneCommandGate(registry: appDelegate.sceneRouterRegistry, sceneID: sceneID)
         : nil)
       .environmentObject(themeManager)
@@ -97,6 +110,7 @@ private struct InlineSceneRoot: View {
         _ = appDelegate.handleDeepLink(url, router: router)
       }
       .onAppear {
+        router.usesSplitView = usesSplitView
         restoreSceneIfNeeded()
         appDelegate.sceneRouterRegistry.register(
           router,
@@ -146,6 +160,10 @@ private struct InlineSceneRoot: View {
           appDelegate.resumePendingSpaceJoin(router: router)
         }
       }
+      .onChange(of: usesSplitView) { _, newValue in
+        guard didRestoreScene else { return }
+        IPadNavigationLane.apply(newValue, to: router)
+      }
       .onChange(of: router.persistenceRevision) { _, _ in
         guard didRestoreScene else { return }
         routerState = router.encodedPersistentState()
@@ -173,7 +191,7 @@ private struct InlineSceneRoot: View {
     if let routerState {
       _ = router.restorePersistentState(from: routerState)
     }
-    if IPadNavigationLane.isEnabled {
+    if router.usesSplitView {
       IPadNavigationLane.normalizeRestoredState(in: router)
     }
     routerState = router.encodedPersistentState()
