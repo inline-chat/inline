@@ -94,6 +94,8 @@ enum Pending {
 struct PendingRequest {
     rpc_id: Value,
     turn: Option<TurnId>,
+    /// The sub-agent thread that asked (`None`: the main thread).
+    child: Option<String>,
     params: Value,
     kind: Pending,
     decisions: Vec<Decision>,
@@ -320,6 +322,8 @@ impl CodexMapper {
                     events.push(notice(NoticeLevel::Warning, method, params));
                     return mapped;
                 };
+                let child = parent.as_ref().map(|child| child.id.as_str().to_owned());
+                self.close_requests_withdrawn_by_turn_start(child.as_deref(), &turn, events);
                 if let Some(child) = parent {
                     self.child_turns
                         .insert(child.id.as_str().to_owned(), turn.clone());
@@ -665,6 +669,41 @@ impl CodexMapper {
         mapped
     }
 
+    /// Codex withdraws every request a thread has pending when one of its
+    /// turns starts, whatever turn the request named, and sends no
+    /// `serverRequest/resolved` for them. A request asked outside a turn
+    /// (`turnId: null` while none ran) is never closed by a turn's end, so
+    /// without this its card stays open, answering it reaches nothing, and
+    /// it holds the session from idle release. Inline's own async question
+    /// cards are not Codex requests and stay.
+    fn close_requests_withdrawn_by_turn_start(
+        &mut self,
+        child: Option<&str>,
+        turn: &TurnId,
+        events: &mut Vec<Event>,
+    ) {
+        let mut closed: Vec<String> = self
+            .requests
+            .iter()
+            .filter(|(_, request)| {
+                request.child.as_deref() == child
+                    && request.turn.as_ref() != Some(turn)
+                    && !matches!(request.kind, Pending::AsyncQuestions)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        closed.sort();
+        for id in closed {
+            self.requests.remove(&id);
+            if let Ok(id) = InteractionId::new(id) {
+                events.push(Event::InteractionClosed {
+                    id,
+                    by: ClosedBy::Cancelled,
+                });
+            }
+        }
+    }
+
     fn turn_completed(
         &mut self,
         params: &Value,
@@ -885,6 +924,7 @@ impl CodexMapper {
                     PendingRequest {
                         rpc_id: Value::Null,
                         turn: turn.clone(),
+                        child: None,
                         params: item.clone(),
                         kind: Pending::AsyncQuestions,
                         decisions: Vec::new(),
@@ -1057,6 +1097,7 @@ impl CodexMapper {
             PendingRequest {
                 rpc_id: rpc_id.clone(),
                 turn: turn.clone(),
+                child: parent.as_ref().map(|child| child.id.as_str().to_owned()),
                 params: params.clone(),
                 kind: pending,
                 decisions,
@@ -2766,6 +2807,71 @@ mod tests {
             &json!({"threadId": "thread-1", "requestId": 11}),
         );
         assert!(mapped.events.is_empty());
+    }
+
+    #[test]
+    fn a_card_asked_between_turns_closes_when_codex_starts_the_next_turn() {
+        let mut mapper = CodexMapper::new("thread-1");
+        mapper.notification(
+            "thread/started",
+            &json!({"thread": {"id": "child-1", "parentThreadId": "thread-1"}}),
+        );
+        // No turn runs: the elicitation belongs to none.
+        approval_of(mapper.server_request(
+            &json!(21),
+            "mcpServer/elicitation/request",
+            &mcp_tool_approval(Value::Null, json!({})),
+        ));
+        // A sub-agent's request between its turns.
+        let mut child_params = mcp_tool_approval(Value::Null, json!({}));
+        child_params["threadId"] = json!("child-1");
+        approval_of(mapper.server_request(
+            &json!(22),
+            "mcpServer/elicitation/request",
+            &child_params,
+        ));
+        assert_eq!(mapper.pending_interactions().len(), 2);
+        // Codex aborts the main thread's pending requests when its next turn
+        // starts, without a `serverRequest/resolved`.
+        let mapped = mapper.notification(
+            "turn/started",
+            &json!({"threadId": "thread-1", "turn": {"id": "turn-2"}}),
+        );
+        assert!(mapped.events.iter().any(|event| matches!(
+            event,
+            Event::InteractionClosed { id, by: ClosedBy::Cancelled } if id.as_str() == "21"
+        )));
+        // The sub-agent's card belongs to its own thread and stays.
+        assert!(!mapped.events.iter().any(|event| matches!(
+            event,
+            Event::InteractionClosed { id, .. } if id.as_str() == "22"
+        )));
+        assert_eq!(
+            mapper.pending_interactions(),
+            vec![InteractionId::new("22").expect("id")]
+        );
+        // Until the sub-agent's own next turn starts.
+        let mapped = mapper.notification(
+            "turn/started",
+            &json!({"threadId": "child-1", "turn": {"id": "child-turn-2"}}),
+        );
+        assert!(mapped.events.iter().any(|event| matches!(
+            event,
+            Event::InteractionClosed { id, by: ClosedBy::Cancelled } if id.as_str() == "22"
+        )));
+        assert!(mapper.pending_interactions().is_empty());
+        // A tap on the stale card reaches nothing.
+        assert_eq!(
+            mapper.answer(
+                &InteractionId::new("21").expect("id"),
+                &InteractionResponse::Decision {
+                    decision: DecisionId::new("accept").expect("id"),
+                    message: None,
+                },
+                UserId(1),
+            ),
+            Err(OpError::InteractionNotPending)
+        );
     }
 
     #[test]
