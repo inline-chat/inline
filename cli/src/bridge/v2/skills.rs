@@ -143,7 +143,7 @@ impl SkillCatalog {
                 (!skills.is_empty()).then(|| bounded(skills))
             }
             Vocabulary::Amp => amp_skills(self.amp_cli.as_deref()?, folder).await,
-            Vocabulary::Claude | Vocabulary::OpenCode => {
+            Vocabulary::Claude | Vocabulary::OpenCode | Vocabulary::Pi => {
                 let roots = skill_roots(
                     self.vocabulary,
                     folder,
@@ -217,6 +217,11 @@ fn skill_roots(
                 ".claude/skills",
                 ".agents/skills",
             ],
+        ),
+        // Pi reads its own folders and the shared `.agents` ones.
+        Vocabulary::Pi => (
+            &[".pi/skills", ".agents/skills"],
+            &[".pi/agent/skills", ".agents/skills"],
         ),
         _ => (&[".claude/skills"], &[".claude/skills"]),
     };
