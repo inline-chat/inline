@@ -1,12 +1,14 @@
 import InlineKit
 import InlineUI
 import SwiftUI
+import Translation
 
 struct GeneralSettingsDetailView: View {
   @StateObject private var appSettings = AppSettings.shared
   @ObservedObject private var gestureSettings = INUserSettings.current.messageGestures
   @ObservedObject private var composeSettings = INUserSettings.current.compose
   @AppStorage(DeveloperMode.key) private var developerMode = false
+  @State private var translation = TranslationSettingsModel()
 
   var body: some View {
     Form {
@@ -138,6 +140,37 @@ struct GeneralSettingsDetailView: View {
         .settingsSearchAnchor(.openReplyThreadsInSidePane)
       } header: {
         SettingsSectionHeader("Messages")
+      }
+
+      Section {
+        LabeledContent {
+          TranslationModePicker(model: translation)
+            .labelsHidden()
+            .pickerStyle(.menu)
+        } label: {
+          SettingsRowLabel(.translationMode, dynamicDescription: String(localized: translation.mode.detail))
+        }
+        .settingsSearchAnchor(.translationMode)
+
+        LabeledContent {
+          TranslationTargetPicker(model: translation)
+            .labelsHidden()
+            .pickerStyle(.menu)
+        } label: {
+          SettingsRowLabel(.translationLanguage)
+        }
+        .settingsSearchAnchor(.translationLanguage)
+      } header: {
+        SettingsSectionHeader("Translation")
+      }
+
+      Section {
+        ReadableLanguagesRows(model: translation)
+      } header: {
+        SettingsSectionHeader("Languages You Read")
+          .settingsSearchHeaderAnchor(.readableLanguages)
+      } footer: {
+        Text("Messages in these languages are never translated or suggested for translation.")
       }
 
       Section {

@@ -1494,7 +1494,7 @@ class MinimalMessageViewAppKit: NSView {
       .sink { [weak self] translatingSet in
         guard let self else { return }
         let isTranslating = translatingSet.contains(
-          TranslatingStatePublisher.TranslatingStateHolder.Translating(
+          TranslatingStatePublisher.Item(
             messageId: message.messageId,
             peerId: message.peerId
           )
