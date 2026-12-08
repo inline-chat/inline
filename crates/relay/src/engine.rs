@@ -52,6 +52,11 @@ const OWNER_WAITING_KEY: &str = "owner.waiting";
 /// Set once the owner was told the connector needs sign-in; cleared when it
 /// is ready again, so the next sign-out is told too.
 const SIGNED_OUT_NOTICE_KEY: &str = "notice.signed_out";
+/// An owner-side post in flight, keyed by its post key. See `post_as_owner`.
+pub(crate) const MIRROR_INTENT_PREFIX: &str = "mirror.intent\u{1f}";
+/// Reposts of a stuck intent before it is dropped, so one Inline can't take
+/// never blocks the owner's messages.
+const MAX_MIRROR_INTENT_ATTEMPTS: u32 = 3;
 /// How long agent messages that don't reply to anything still go to the last
 /// guest. Later ones (reminders, scheduled updates) stay with the owner.
 const GUEST_ROUTE_SECONDS: i64 = 15 * 60;
@@ -139,6 +144,19 @@ struct ReplyOptions {
     text: String,
     /// One was picked, or the message went away; the buttons are gone.
     closed: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct MirrorIntent {
+    remote_id: String,
+    key: String,
+    text: String,
+    reply_to: Option<i64>,
+    silent: bool,
+    /// For a file: `(key, locator, name)` to fetch it again.
+    file: Option<(String, String, Option<String>)>,
+    #[serde(default)]
+    attempts: u32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -585,22 +603,24 @@ impl Relay {
                             self.edit_with_options(inline_id, &text, options).await?
                         }
                         None => {
-                            let posted = self
-                                .inline
-                                .post(&InlinePost {
-                                    text: text.clone(),
-                                    reply_to: if message.deleted {
-                                        existing.or(reply_to)
-                                    } else {
-                                        reply_to
-                                    },
-                                    key: format!("remote:{}:text", message.id),
-                                    file: None,
-                                    buttons: option_buttons(options),
-                                    silent: message.speaker != Speaker::Agent || message.deleted,
-                                    as_owner,
-                                })
-                                .await?;
+                            let post = InlinePost {
+                                text: text.clone(),
+                                reply_to: if message.deleted {
+                                    existing.or(reply_to)
+                                } else {
+                                    reply_to
+                                },
+                                key: format!("remote:{}:text", message.id),
+                                file: None,
+                                buttons: option_buttons(options),
+                                silent: message.speaker != Speaker::Agent || message.deleted,
+                                as_owner,
+                            };
+                            let posted = if as_owner {
+                                self.post_as_owner(&message.id, &post, None).await?
+                            } else {
+                                self.inline.post(&post).await?
+                            };
                             if !options.is_empty() {
                                 self.save_reply_options(
                                     posted,
@@ -612,11 +632,6 @@ impl Relay {
                                 )?;
                             }
                             link.inline_id = Some(posted);
-                            if as_owner && let Some(inline_id) = link.inline_id {
-                                // The bot sees this as a new owner message;
-                                // it came from the remote, so never send it back.
-                                self.store.mark_inbound(inline_id, "mirrored", now())?;
-                            }
                         }
                     }
                     link.rendered = Some(rendered);
@@ -833,7 +848,12 @@ impl Relay {
                 return Ok(());
             }
         };
-        let inline_id = self.inline.post(&post).await?;
+        let inline_id = if owner {
+            let source = (file.key.clone(), file.locator.clone(), file.name.clone());
+            self.post_as_owner(&message.id, &post, Some(source)).await?
+        } else {
+            self.inline.post(&post).await?
+        };
         self.store.put_link(&Link {
             remote_id: message.id.clone(),
             part,
@@ -1071,7 +1091,7 @@ impl Relay {
     async fn owner_edit(&self, message_id: i64, text: &str) -> RelayResult<()> {
         if let Some(pending) = self.store.pending_by_inline(message_id)? {
             self.store.update_pending_text(&pending.request_id, text)?;
-            let key = format!("queued_edit_notice:{message_id}");
+            let [_, key, _] = crate::store::send_scratch_keys(message_id);
             if self.store.kv_get(&key)?.is_none() {
                 self.notice(
                     message_id,
@@ -1201,7 +1221,14 @@ impl Relay {
         reply_to: Option<i64>,
         media: Option<InlineMedia>,
     ) -> RelayResult<()> {
+        self.finish_owner_posts().await?;
         if self.store.inbound_handled(message_id)? {
+            return Ok(());
+        }
+        // Anything the bridge posted itself is linked to its remote message;
+        // as an owner post it reads like a new message, so never send it back.
+        if self.store.remote_for_inline(message_id)?.is_some() {
+            self.store.mark_inbound(message_id, "mirrored", now())?;
             return Ok(());
         }
         if let Some(reply) = self.command(&text).await? {
@@ -1338,10 +1365,9 @@ impl Relay {
             file,
             reply_to: pending.reply_to.clone(),
         };
-        self.store.kv_set(
-            &format!("attempted_text:{}", pending.inline_id),
-            &text_hash(&pending.text),
-        )?;
+        let [attempted_key, ..] = crate::store::send_scratch_keys(pending.inline_id);
+        self.store
+            .kv_set(&attempted_key, &text_hash(&pending.text))?;
         match self.connector.send(&outbound).await {
             Ok(remote_id) => {
                 self.settle_delivered(&pending, &remote_id).await?;
@@ -1372,13 +1398,12 @@ impl Relay {
         // A queued edit cannot change a POST that already reached the remote
         // while its response was lost. Keep the correlation id and explain
         // which version landed rather than sending a duplicate.
-        if self
-            .store
-            .kv_get(&format!("queued_edit_notice:{}", pending.inline_id))?
-            .is_some()
+        let [attempted_key, queued_edit_key, _] =
+            crate::store::send_scratch_keys(pending.inline_id);
+        if self.store.kv_get(&queued_edit_key)?.is_some()
             && self
                 .store
-                .kv_get(&format!("attempted_text:{}", pending.inline_id))?
+                .kv_get(&attempted_key)?
                 .is_some_and(|attempted| attempted != text_hash(&pending.text))
         {
             self.notice(pending.inline_id, format!("queued_edit_delivered:{}", pending.inline_id),
@@ -1418,7 +1443,7 @@ impl Relay {
         let delay = 15i64 << attempts.min(6);
         self.store
             .defer_send(&pending.request_id, attempts, now() + delay.min(900))?;
-        let notice_key = format!("delayed_notice:{}", pending.inline_id);
+        let [.., notice_key] = crate::store::send_scratch_keys(pending.inline_id);
         if self.store.kv_get(&notice_key)?.is_none() {
             let reason = if error.kind == FailureKind::NeedsLogin {
                 format!("{} sign-in is needed", self.config.network_name)
@@ -1489,18 +1514,22 @@ impl Relay {
             };
             match post {
                 Some((file, text, silent)) => {
-                    let inline_id = self
-                        .inline
-                        .post(&InlinePost {
-                            text: self.file_text(retry.owner, &text),
-                            reply_to: retry.reply_to,
-                            key: format!("remote:{}:{part}", retry.remote_id),
-                            file,
-                            buttons: Vec::new(),
-                            silent: silent || retry.owner,
-                            as_owner: retry.owner,
-                        })
-                        .await?;
+                    let post = InlinePost {
+                        text: self.file_text(retry.owner, &text),
+                        reply_to: retry.reply_to,
+                        key: format!("remote:{}:{part}", retry.remote_id),
+                        file,
+                        buttons: Vec::new(),
+                        silent: silent || retry.owner,
+                        as_owner: retry.owner,
+                    };
+                    let inline_id = if retry.owner {
+                        let source = (retry.key.clone(), retry.locator.clone(), retry.name.clone());
+                        self.post_as_owner(&retry.remote_id, &post, Some(source))
+                            .await?
+                    } else {
+                        self.inline.post(&post).await?
+                    };
                     self.store.put_link(&Link {
                         remote_id: retry.remote_id.clone(),
                         part,
@@ -1519,6 +1548,101 @@ impl Relay {
                         &key,
                         &serde_json::to_string(&retry).expect("retry serializes"),
                     )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Posts from the owner's account something they wrote in the remote app.
+    /// Inline then reports it as a new owner message, which must never go back
+    /// to the remote, so it's marked handled. The intent is stored first: a
+    /// crash between the post and the mark is finished by `finish_owner_posts`
+    /// before any owner message is handled, and the post key makes the repost
+    /// land on the same Inline message.
+    async fn post_as_owner(
+        &self,
+        remote_id: &str,
+        post: &InlinePost,
+        file: Option<(String, String, Option<String>)>,
+    ) -> RelayResult<i64> {
+        let intent_key = format!("{MIRROR_INTENT_PREFIX}{}", post.key);
+        let intent = MirrorIntent {
+            remote_id: remote_id.to_owned(),
+            key: post.key.clone(),
+            text: post.text.clone(),
+            reply_to: post.reply_to,
+            silent: post.silent,
+            file: file.filter(|_| post.file.is_some()),
+            attempts: 0,
+        };
+        self.store.kv_set(
+            &intent_key,
+            &serde_json::to_string(&intent).expect("intent serializes"),
+        )?;
+        let inline_id = self.inline.post(post).await?;
+        self.store.mark_inbound(inline_id, "mirrored", now())?;
+        self.store.kv_delete(&intent_key)?;
+        Ok(inline_id)
+    }
+
+    /// Completes owner-side posts a previous attempt left unmarked. Never
+    /// fails the caller: a repost that keeps failing is dropped after a few
+    /// tries rather than holding up the owner's own messages.
+    async fn finish_owner_posts(&self) -> RelayResult<()> {
+        for (intent_key, raw) in self.store.kv_prefix(MIRROR_INTENT_PREFIX)? {
+            let Ok(mut intent) = serde_json::from_str::<MirrorIntent>(&raw) else {
+                self.store.kv_delete(&intent_key)?;
+                continue;
+            };
+            let mut text = intent.text.clone();
+            let file = match &intent.file {
+                None => None,
+                Some((key, locator, name)) => {
+                    let source = RemoteFile {
+                        key: key.clone(),
+                        locator: locator.clone(),
+                        name: name.clone(),
+                    };
+                    match self.connector.fetch_file(&intent.remote_id, &source).await {
+                        Ok(Some(data)) => Some(data),
+                        // Already posted, Inline returns that message and
+                        // ignores this text; if not, say what was lost.
+                        _ => {
+                            text = render::file_unavailable(
+                                name.as_deref().unwrap_or("file"),
+                                &self.config.network_name,
+                            );
+                            None
+                        }
+                    }
+                }
+            };
+            let post = InlinePost {
+                text,
+                reply_to: intent.reply_to,
+                key: intent.key.clone(),
+                file,
+                buttons: Vec::new(),
+                silent: intent.silent,
+                as_owner: true,
+            };
+            match self.inline.post(&post).await {
+                Ok(inline_id) => {
+                    self.store.mark_inbound(inline_id, "mirrored", now())?;
+                    self.store.kv_delete(&intent_key)?;
+                }
+                Err(error) => {
+                    intent.attempts += 1;
+                    log::warn!(target: "inline::bridge::relay", "couldn't finish a mirrored owner post: {error}");
+                    if intent.attempts >= MAX_MIRROR_INTENT_ATTEMPTS {
+                        self.store.kv_delete(&intent_key)?;
+                    } else {
+                        self.store.kv_set(
+                            &intent_key,
+                            &serde_json::to_string(&intent).expect("intent serializes"),
+                        )?;
+                    }
                 }
             }
         }
