@@ -298,7 +298,8 @@ public enum ThreadIconImageRenderer {
     shape: ThreadIconShape = .circle,
     symbolColor: ThreadIconSymbolColor = .secondary,
     background: ThreadIconBackground = .automatic,
-    colorScheme: ColorScheme
+    colorScheme: ColorScheme,
+    displayScale: CGFloat
   ) -> UIImage? {
     let view = ThreadIconView(
       descriptor,
@@ -312,7 +313,7 @@ public enum ThreadIconImageRenderer {
 
     let renderer = ImageRenderer(content: view)
     renderer.proposedSize = ProposedViewSize(width: size.points, height: size.points)
-    renderer.scale = UIScreen.main.scale
+    renderer.scale = displayScale
     return renderer.uiImage
   }
   #endif

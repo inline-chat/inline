@@ -10,7 +10,8 @@ import AppKit
 enum ScreenMetrics {
   static var height: CGFloat? {
     #if os(iOS) || os(tvOS)
-    // Get main screen bounds for iOS/tvOS
+    // Sizes how many messages a chat loads first, not a layout: the screen's height is the
+    // tallest any of the app's windows can grow, so a resized window never loads too few.
     return UIScreen.main.bounds.height
     #elseif os(macOS)
     // Get main window height for macOS

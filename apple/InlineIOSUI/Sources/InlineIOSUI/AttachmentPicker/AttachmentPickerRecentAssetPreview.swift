@@ -7,6 +7,9 @@ import UIKit
 struct AttachmentPickerRecentAssetPreview: View {
   let item: AttachmentPickerModel.RecentItem
 
+  private static let side: CGFloat = 344
+
+  @Environment(\.displayScale) private var displayScale
   @State private var image: UIImage?
   @State private var player: AVPlayer?
   @State private var errorMessage: String?
@@ -39,7 +42,7 @@ struct AttachmentPickerRecentAssetPreview: View {
           .tint(.white)
       }
     }
-    .frame(width: 344, height: 344)
+    .frame(width: Self.side, height: Self.side)
     .task(id: item.localIdentifier) {
       await loadPreview()
     }
@@ -77,11 +80,8 @@ struct AttachmentPickerRecentAssetPreview: View {
   }
 
   private func loadImagePreview(for asset: PHAsset) async -> UIImage? {
-    let scale = UIScreen.main.scale
-    let targetSize = CGSize(
-      width: UIScreen.main.bounds.width * scale,
-      height: UIScreen.main.bounds.height * scale
-    )
+    // The preview's own square in pixels: the image fits inside it.
+    let targetSize = CGSize(width: Self.side * displayScale, height: Self.side * displayScale)
 
     let options = PHImageRequestOptions()
     options.deliveryMode = .highQualityFormat
