@@ -64,6 +64,17 @@ impl InlineSide for FakeInline {
             {
                 return Err(InlineError("temporary Inline outage".into()));
             }
+            // Inline dedupes by the random id derived from the key: a repost
+            // returns the message already sent, whatever its content.
+            if let Some((id, _)) = self
+                .posts
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(_, earlier)| earlier.key == post.key)
+            {
+                return Ok(*id);
+            }
             let mut next = self.next_id.lock().unwrap();
             *next += 1;
             let id = 1000 + *next;
@@ -1456,6 +1467,163 @@ async fn review_owner_file_from_chatgpt_is_mirrored() {
         h.inline.posts().len(),
         1,
         "ChatGPT owner attachment should be mirrored when /mirror is on"
+    );
+}
+
+fn owner_file_message(remote_id: &str) -> RemoteMessage {
+    let mut message = agent(remote_id, "", "r1");
+    message.speaker = Speaker::Owner;
+    message.files.push(RemoteFile {
+        key: "a".into(),
+        locator: "file-1".into(),
+        name: Some("report.png".into()),
+    });
+    message
+}
+
+fn owner_media_event(message_id: i64) -> InlineEvent {
+    InlineEvent::Message {
+        message_id,
+        sender_id: OWNER,
+        text: String::new(),
+        reply_to: None,
+        media: Some(InlineMedia {
+            url: Some("https://cdn.example/report.png".into()),
+            name: Some("report.png".into()),
+            mime: Some("image/png".into()),
+            size: Some(1),
+        }),
+        edited: false,
+    }
+}
+
+#[tokio::test]
+async fn an_owner_file_mirrored_from_the_remote_is_not_sent_back() {
+    let h = harness();
+    h.relay
+        .handle_remote(ConnectorEvent::Message(owner_file_message("o1")))
+        .await
+        .unwrap();
+    let mirrored = h.inline.posts()[0].0;
+    // The owner's Inline account reports the mirror as a new message.
+    h.relay
+        .handle_inline(owner_media_event(mirrored))
+        .await
+        .unwrap();
+    assert!(h.connector.sends.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_owner_file_retried_later_is_not_sent_back_either() {
+    let h = harness();
+    *h.connector.file_failures.lock().unwrap() = 1;
+    h.relay
+        .handle_remote(ConnectorEvent::Message(owner_file_message("o1")))
+        .await
+        .unwrap();
+    assert!(h.inline.posts().is_empty());
+    let key = h.store.kv_prefix("file_retry").unwrap()[0].0.clone();
+    let mut retry: serde_json::Value =
+        serde_json::from_str(&h.store.kv_get(&key).unwrap().unwrap()).unwrap();
+    retry["next_at"] = 0.into();
+    h.store.kv_set(&key, &retry.to_string()).unwrap();
+    h.relay.retry_pending().await.unwrap();
+    let mirrored = h.inline.posts()[0].0;
+    h.relay
+        .handle_inline(owner_media_event(mirrored))
+        .await
+        .unwrap();
+    assert!(h.connector.sends.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_crash_between_mirroring_and_marking_does_not_echo_the_owner() {
+    let h = harness();
+    // A previous run posted the owner's grok.com message and stopped before
+    // recording it: the post landed, the intent is still there.
+    let key = "remote:o1:text";
+    let landed = h
+        .inline
+        .post(&InlinePost {
+            text: "from my phone".into(),
+            reply_to: None,
+            key: key.into(),
+            file: None,
+            buttons: Vec::new(),
+            silent: true,
+            as_owner: true,
+        })
+        .await
+        .unwrap();
+    h.store
+        .kv_set(
+            &format!("{}{key}", crate::engine::MIRROR_INTENT_PREFIX),
+            &serde_json::json!({
+                "remote_id": "o1",
+                "key": key,
+                "text": "from my phone",
+                "reply_to": null,
+                "silent": true,
+                "file": null,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    h.relay
+        .handle_inline(owner_text(landed, "from my phone"))
+        .await
+        .unwrap();
+    assert!(h.connector.sends.lock().unwrap().is_empty());
+    assert!(
+        h.store
+            .kv_prefix(crate::engine::MIRROR_INTENT_PREFIX)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        h.inline.posts().len(),
+        1,
+        "the repost landed on the same message"
+    );
+    // A genuinely new owner message still goes out.
+    h.relay
+        .handle_inline(owner_text(landed + 50, "and this"))
+        .await
+        .unwrap();
+    assert_eq!(h.connector.sends.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_owner_post_that_keeps_failing_never_blocks_the_owner() {
+    let h = harness();
+    h.store
+        .kv_set(
+            &format!("{}remote:o1:text", crate::engine::MIRROR_INTENT_PREFIX),
+            &serde_json::json!({
+                "remote_id": "o1",
+                "key": "remote:o1:text",
+                "text": "stuck",
+                "reply_to": null,
+                "silent": true,
+                "file": null,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    *h.inline.fail_text.lock().unwrap() = Some("stuck".into());
+    for id in 1..=3 {
+        h.relay
+            .handle_inline(owner_text(id, &format!("message {id}")))
+            .await
+            .unwrap();
+    }
+    assert_eq!(h.connector.sends.lock().unwrap().len(), 3);
+    assert!(
+        h.store
+            .kv_prefix(crate::engine::MIRROR_INTENT_PREFIX)
+            .unwrap()
+            .is_empty(),
+        "dropped after a few tries"
     );
 }
 

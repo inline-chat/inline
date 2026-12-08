@@ -283,14 +283,22 @@ impl RelayStore {
         Ok(())
     }
 
-    /// All keys with a prefix, sorted.
+    /// All keys with a prefix, sorted. A range on the primary key, so it reads
+    /// only the matching rows rather than every key the relay keeps.
     pub fn kv_prefix(&self, prefix: &str) -> StoreResult<Vec<(String, String)>> {
         let connection = self.lock();
-        let mut statement = connection.prepare(
-            "SELECT key, value FROM kv WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key",
-        )?;
-        let rows = statement.query_map([prefix], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let row = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
+        let rows = match prefix_end(prefix) {
+            Some(end) => connection
+                .prepare("SELECT key, value FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key")?
+                .query_map(params![prefix, end], row)?
+                .collect::<Result<_, _>>()?,
+            None => connection
+                .prepare("SELECT key, value FROM kv WHERE key >= ?1 ORDER BY key")?
+                .query_map([prefix], row)?
+                .collect::<Result<_, _>>()?,
+        };
+        Ok(rows)
     }
 
     /// Reads one link.
@@ -440,6 +448,11 @@ impl RelayStore {
             "DELETE FROM pending_sends WHERE request_id = ?1",
             [request_id],
         )?;
+        if let Some(inline_id) = inline_id {
+            for key in send_scratch_keys(inline_id) {
+                transaction.execute("DELETE FROM kv WHERE key = ?1", [key])?;
+            }
+        }
         if let (Some(inline_id), Some(remote_id)) = (inline_id, remote_id) {
             transaction.execute(
                 "INSERT INTO links (remote_id, part, inline_id, origin, revision, agent_reaction)
@@ -623,6 +636,31 @@ fn row_to_confirmation(row: &rusqlite::Row<'_>) -> rusqlite::Result<Confirmation
     })
 }
 
+/// Keys that matter only while an owner message waits to be delivered.
+/// Settling the send drops them, so the store doesn't keep a row for every
+/// message ever sent.
+pub(crate) fn send_scratch_keys(inline_id: i64) -> [String; 3] {
+    [
+        format!("attempted_text:{inline_id}"),
+        format!("queued_edit_notice:{inline_id}"),
+        format!("delayed_notice:{inline_id}"),
+    ]
+}
+
+/// The smallest string greater than every string that starts with `prefix`,
+/// or `None` when there is none (empty prefix). Keys compare as UTF-8 bytes,
+/// which orders them like their code points.
+fn prefix_end(prefix: &str) -> Option<String> {
+    let mut chars: Vec<char> = prefix.chars().collect();
+    while let Some(last) = chars.pop() {
+        if let Some(next) = (last as u32 + 1..=char::MAX as u32).find_map(char::from_u32) {
+            chars.push(next);
+            return Some(chars.into_iter().collect());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -648,6 +686,92 @@ mod tests {
         assert!(store.pending_sends().unwrap().is_empty());
         assert_eq!(store.inline_for_remote("m1").unwrap(), Some(10));
         assert_eq!(store.remote_for_inline(10).unwrap().as_deref(), Some("m1"));
+    }
+
+    #[test]
+    fn settling_a_send_drops_its_scratch_keys_only() {
+        let store = RelayStore::open_in_memory().unwrap();
+        let pending = |request_id: &str, inline_id| PendingSend {
+            request_id: request_id.into(),
+            inline_id,
+            reply_to: None,
+            text: "hi".into(),
+            media: None,
+            attempts: 0,
+            next_attempt_at: 0,
+        };
+        store.reserve_send(&pending("r1", 10)).unwrap();
+        store.reserve_send(&pending("r2", 11)).unwrap();
+        for id in [10, 11] {
+            for key in send_scratch_keys(id) {
+                store.kv_set(&key, "1").unwrap();
+            }
+        }
+        store.kv_set("edit_notice:10", "1").unwrap();
+        store.settle_send("r1", Some("m1")).unwrap();
+        for key in send_scratch_keys(10) {
+            assert_eq!(store.kv_get(&key).unwrap(), None, "{key}");
+        }
+        for key in send_scratch_keys(11) {
+            assert!(store.kv_get(&key).unwrap().is_some(), "{key} still queued");
+        }
+        assert!(store.kv_get("edit_notice:10").unwrap().is_some());
+    }
+
+    #[test]
+    fn prefix_scan_returns_exactly_the_keys_with_that_prefix() {
+        let store = RelayStore::open_in_memory().unwrap();
+        for key in [
+            "file_retry",
+            "file_retry\u{1e}x",
+            "file_retry\u{1f}",
+            "file_retry\u{1f}a\u{1f}b",
+            "file_retry\u{1f}\u{10ffff}z",
+            "file_retry\u{20}",
+            "file_retrz",
+            "guest.remote:1",
+        ] {
+            store.kv_set(key, "v").unwrap();
+        }
+        let keys = |prefix: &str| {
+            store
+                .kv_prefix(prefix)
+                .unwrap()
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            keys("file_retry\u{1f}"),
+            [
+                "file_retry\u{1f}",
+                "file_retry\u{1f}a\u{1f}b",
+                "file_retry\u{1f}\u{10ffff}z"
+            ]
+        );
+        assert_eq!(keys("guest."), ["guest.remote:1"]);
+        assert_eq!(keys("").len(), 8);
+        assert_eq!(prefix_end("a\u{d7ff}").as_deref(), Some("a\u{e000}"));
+        assert_eq!(prefix_end("a\u{10ffff}").as_deref(), Some("b"));
+        assert_eq!(prefix_end("\u{10ffff}"), None);
+    }
+
+    #[test]
+    fn prefix_scan_uses_the_primary_key() {
+        let store = RelayStore::open_in_memory().unwrap();
+        let connection = store.lock();
+        let plan: Vec<String> = connection
+            .prepare("EXPLAIN QUERY PLAN SELECT key, value FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key")
+            .unwrap()
+            .query_map(params!["a", "b"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("USING INDEX") && step.contains("key>? AND key<?")),
+            "{plan:?}"
+        );
     }
 
     #[test]
