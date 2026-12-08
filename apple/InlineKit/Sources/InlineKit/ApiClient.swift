@@ -83,33 +83,6 @@ public final class ApiClient: ObservableObject, @unchecked Sendable {
     }
   }
 
-  private final class UploadTaskDelegate: NSObject, URLSessionTaskDelegate {
-    private let progressHandler: @Sendable (UploadTransferProgress) -> Void
-
-    init(progressHandler: @escaping @Sendable (UploadTransferProgress) -> Void) {
-      self.progressHandler = progressHandler
-    }
-
-    func urlSession(
-      _ session: URLSession,
-      task: URLSessionTask,
-      didSendBodyData bytesSent: Int64,
-      totalBytesSent: Int64,
-      totalBytesExpectedToSend: Int64
-    ) {
-      let fraction = totalBytesExpectedToSend > 0
-        ? Double(totalBytesSent) / Double(totalBytesExpectedToSend)
-        : 0
-      progressHandler(
-        UploadTransferProgress(
-          bytesSent: totalBytesSent,
-          totalBytes: totalBytesExpectedToSend,
-          fractionCompleted: fraction
-        )
-      )
-    }
-  }
-
   public static let serverURL: String = {
     if ProjectConfig.useProductionApi {
       return "https://api.inline.chat"
