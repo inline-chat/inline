@@ -335,17 +335,3 @@ extension MentionCompletionMenu: NSTableViewDelegate {
     }
   }
 }
-
-enum ModernTimingFunctions {
-  // Snappy spring-like
-  static let snappy = CAMediaTimingFunction(controlPoints: 0.25, 0.46, 0.45, 0.94)
-
-  // Bouncy entrance
-  static let bouncy = CAMediaTimingFunction(controlPoints: 0.175, 0.885, 0.32, 1.275)
-
-  // Smooth and responsive
-  static let smooth = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 0.2, 1.0)
-
-  // Quick and decisive
-  static let decisive = CAMediaTimingFunction(controlPoints: 0.25, 0.1, 0.25, 1.0)
-}

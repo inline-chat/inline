@@ -1,3 +1,4 @@
+import InlineUI
 import SwiftUI
 
 struct PhoneNumberField: View {
@@ -16,13 +17,7 @@ struct PhoneNumberField: View {
   }
 
   var filteredCountries: [Country] {
-    if searchText.isEmpty {
-      return Country.allCountries
-    }
-    return Country.allCountries.filter { country in
-      country.name.localizedCaseInsensitiveContains(searchText) ||
-        country.dialCode.localizedCaseInsensitiveContains(searchText)
-    }
+    Country.matching(searchText)
   }
 
   var height: CGFloat {
