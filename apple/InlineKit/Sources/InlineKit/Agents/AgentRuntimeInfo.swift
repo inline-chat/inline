@@ -83,6 +83,7 @@ public struct AgentRuntimeInfo: Codable, Equatable, Sendable {
     case .amp: "Amp"
     case .antigravity: "Antigravity"
     case .pi: "Pi"
+    case .grokBuild: "Grok Build"
     case .unspecified, .UNRECOGNIZED: nil
     }
   }
