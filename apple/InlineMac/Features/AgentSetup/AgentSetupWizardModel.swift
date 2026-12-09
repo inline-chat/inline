@@ -132,6 +132,7 @@ private struct AgentSetupTelemetryFailure: PrivacySafeErrorCategoryProviding {
     "claude",
     "codex",
     "dots",
+    "grok",
     "hermes",
     "openclaw",
     "pi",
