@@ -40,6 +40,7 @@ function boundedText(value: string | undefined, maxLength: number): string | nul
 function validProvider(provider: AgentSessionProvider): boolean {
   return (
     (provider >= AgentSessionProvider.CODEX && provider <= AgentSessionProvider.AMP) ||
+    provider === AgentSessionProvider.ANTIGRAVITY ||
     provider === AgentSessionProvider.PI
   )
 }
