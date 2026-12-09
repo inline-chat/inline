@@ -5,7 +5,7 @@
 //! interleaved half-applied events and a send's remote echo is always
 //! processed after its reservation settled.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -60,6 +60,31 @@ const MAX_MIRROR_INTENT_ATTEMPTS: u32 = 3;
 /// How long agent messages that don't reply to anything still go to the last
 /// guest. Later ones (reminders, scheduled updates) stay with the owner.
 const GUEST_ROUTE_SECONDS: i64 = 15 * 60;
+/// Turns of a network that reports them (see `Turns`).
+const TURNS_KEY: &str = "guest.turns";
+/// Answered turns remembered, for the agent's later messages in them.
+const MAX_ANSWERED_TURNS: usize = 64;
+
+/// Who each recent turn is for, on a network that reports turns. An agent
+/// message answers the owner message that opened its turn, plus any sent
+/// before it that the agent hadn't answered yet (it answers those together).
+/// Its answers go to a guest only when every one of those came from that
+/// guest's chat; any mix stays with the owner, who may see guests' answers.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Turns {
+    /// Owner messages with no agent answer yet, oldest first.
+    open: Vec<OpenTurn>,
+    /// Answered turns, oldest first, and the guest their answers go to.
+    answered: VecDeque<(String, Option<GuestTarget>)>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct OpenTurn {
+    turn: String,
+    /// `None` for the owner.
+    guest: Option<GuestTarget>,
+    at: i64,
+}
 
 /// Where an agent answer for a guest goes.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2008,7 +2033,8 @@ impl Relay {
         let remote_key = format!("guest.remote:{}", message.id);
         match message.speaker {
             Speaker::Owner => {
-                if self.store.kv_get(&remote_key)?.is_some() {
+                if let Some(target) = self.store.kv_get(&remote_key)? {
+                    self.open_turn(message, serde_json::from_str(&target).ok())?;
                     return Ok(true);
                 }
                 if let Some(request_id) = message.client_request_id.as_deref()
@@ -2016,8 +2042,10 @@ impl Relay {
                         self.store.kv_get(&format!("guest.request:{request_id}"))?
                 {
                     self.store.kv_set(&remote_key, &target)?;
+                    self.open_turn(message, serde_json::from_str(&target).ok())?;
                     return Ok(true);
                 }
+                self.open_turn(message, None)?;
                 // The owner wrote in the remote app; answers are theirs.
                 if self.store.link(&message.id, part::TEXT)?.is_none() {
                     self.store.kv_delete(GUEST_ROUTE_KEY)?;
@@ -2026,7 +2054,11 @@ impl Relay {
                 Ok(false)
             }
             Speaker::Agent => {
-                let routed = self.route_to_guest(message).await?;
+                let turn = match message.turn.as_deref() {
+                    Some(turn) => Some(self.answer_turn(turn)?),
+                    None => None,
+                };
+                let routed = self.route_to_guest(message, turn).await?;
                 if !routed {
                     self.store.kv_delete(OWNER_WAITING_KEY)?;
                 }
@@ -2036,7 +2068,13 @@ impl Relay {
         }
     }
 
-    async fn route_to_guest(&self, message: &RemoteMessage) -> RelayResult<bool> {
+    /// `turn` is where the message's turn goes, when the network reports
+    /// turns: `Some(None)` for the owner.
+    async fn route_to_guest(
+        &self,
+        message: &RemoteMessage,
+        turn: Option<Option<GuestTarget>>,
+    ) -> RelayResult<bool> {
         let reply_key = format!("guest.reply:{}", message.id);
         let text = if message.deleted {
             render::deleted(&self.config.network_name)
@@ -2083,17 +2121,23 @@ impl Relay {
         {
             return Ok(false);
         }
-        let target = match message.reply_to.as_deref() {
-            // A reply goes where its parent came from: a guest, or the owner.
-            Some(parent) => self.store.kv_get(&format!("guest.remote:{parent}"))?,
-            None => self.store.kv_get(GUEST_ROUTE_KEY)?,
+        let stored = |key: &str| -> RelayResult<Option<GuestTarget>> {
+            Ok(self
+                .store
+                .kv_get(key)?
+                .and_then(|value| serde_json::from_str::<GuestTarget>(&value).ok()))
         };
-        let Some(target) = target
-            .and_then(|value| serde_json::from_str::<GuestTarget>(&value).ok())
-            .filter(|target| {
-                message.reply_to.is_some() || now() - target.at <= GUEST_ROUTE_SECONDS
-            })
-        else {
+        let target = match (message.reply_to.as_deref(), turn) {
+            // A reply goes where its parent came from: a guest, or the owner.
+            (Some(parent), _) => stored(&format!("guest.remote:{parent}"))?,
+            (None, Some(turn)) => turn,
+            // The agent's own messages (routines, reminders) are the owner's.
+            (None, None) if self.connector.capabilities().turns => None,
+            // No turns: the last guest, for a while, unless the owner spoke.
+            (None, None) => stored(GUEST_ROUTE_KEY)?
+                .filter(|target| now() - target.at <= GUEST_ROUTE_SECONDS),
+        };
+        let Some(target) = target else {
             return Ok(false);
         };
         let inline_id = self
@@ -2126,6 +2170,73 @@ impl Relay {
             &serde_json::to_string(&target).expect("guest target serializes"),
         )?;
         Ok(true)
+    }
+
+    fn turns(&self) -> RelayResult<Turns> {
+        Ok(self
+            .store
+            .kv_get(TURNS_KEY)?
+            .and_then(|value| serde_json::from_str(&value).ok())
+            .unwrap_or_default())
+    }
+
+    fn save_turns(&self, turns: &Turns) -> RelayResult<()> {
+        self.store.kv_set(
+            TURNS_KEY,
+            &serde_json::to_string(turns).expect("turns serialize"),
+        )?;
+        Ok(())
+    }
+
+    /// Notes an owner-side message that opens a turn: the owner's own
+    /// (`guest` is `None`) or a guest's request. Repeat snapshots are no-ops.
+    fn open_turn(&self, message: &RemoteMessage, guest: Option<GuestTarget>) -> RelayResult<()> {
+        let Some(turn) = message.turn.as_deref() else {
+            return Ok(());
+        };
+        let mut turns = self.turns()?;
+        if turns.open.iter().any(|open| open.turn == turn)
+            || turns.answered.iter().any(|(answered, _)| answered == turn)
+        {
+            return Ok(());
+        }
+        turns.open.push(OpenTurn {
+            turn: turn.to_owned(),
+            guest,
+            at: now(),
+        });
+        self.save_turns(&turns)
+    }
+
+    /// Where the agent's messages in `turn` go; `None` for the owner. The
+    /// first answer closes the turn along with the earlier open ones it
+    /// answers too. A turn nobody opened (the agent's own) is the owner's.
+    fn answer_turn(&self, turn: &str) -> RelayResult<Option<GuestTarget>> {
+        let mut turns = self.turns()?;
+        if let Some((_, guest)) = turns.answered.iter().find(|(answered, _)| answered == turn) {
+            return Ok(guest.clone());
+        }
+        let Some(index) = turns.open.iter().position(|open| open.turn == turn) else {
+            return Ok(None);
+        };
+        let answered: Vec<OpenTurn> = turns.open.drain(..=index).collect();
+        let (last, earlier) = answered.split_last().expect("at least the turn itself");
+        // An earlier message the agent never answered, long ago, is not part
+        // of this answer.
+        let since = last.at - GUEST_ROUTE_SECONDS;
+        let guest = last.guest.clone().filter(|guest| {
+            earlier.iter().filter(|open| open.at >= since).all(|open| {
+                open.guest
+                    .as_ref()
+                    .is_some_and(|other| other.chat_id == guest.chat_id)
+            })
+        });
+        turns.answered.push_back((turn.to_owned(), guest.clone()));
+        while turns.answered.len() > MAX_ANSWERED_TURNS {
+            turns.answered.pop_front();
+        }
+        self.save_turns(&turns)?;
+        Ok(guest)
     }
 
     async fn command(&self, text: &str) -> RelayResult<Option<String>> {

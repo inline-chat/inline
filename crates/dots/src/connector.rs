@@ -975,6 +975,7 @@ pub fn convert(message: &Message, room: &DotRoom) -> Option<RemoteMessage> {
         confirmation,
         options,
         revision,
+        turn: None,
     })
 }
 
@@ -1117,6 +1118,7 @@ impl Connector for DotsConnector {
             send_files: true,
             max_file_bytes: MAX_FILE_BYTES,
             edits: false,
+            turns: false,
         }
     }
 

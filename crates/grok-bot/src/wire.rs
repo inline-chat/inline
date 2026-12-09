@@ -97,9 +97,15 @@ pub struct Entry {
     /// For `send-message`: `{type, …}`.
     #[serde(default)]
     pub message: Option<Value>,
-    /// The entry this one answers, when the sender set one.
+    /// The entry this one replies to. Grok Bot answers a reply under its
+    /// thread's first message.
+    #[serde(default, alias = "replyToId")]
+    pub reply_to: Option<String>,
+    /// The turn: an owner message and the bot's messages answering it share
+    /// it. Messages the owner sent while the bot was busy keep their own and
+    /// are answered in the next turn.
     #[serde(default)]
-    pub reply_to_id: Option<String>,
+    pub request_id: Option<String>,
     /// For a widget: the answer chosen.
     #[serde(default)]
     pub responded_value: Option<String>,

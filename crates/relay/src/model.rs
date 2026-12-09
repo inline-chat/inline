@@ -90,6 +90,11 @@ pub struct RemoteMessage {
     pub options: Vec<String>,
     /// Changes whenever rendered content changes.
     pub revision: String,
+    /// The turn this message belongs to, when the network says: an owner
+    /// message opens one, and the agent's messages in it answer that owner
+    /// message along with any sent while the agent was busy. `None` when the
+    /// network doesn't say (see [`Capabilities::turns`]).
+    pub turn: Option<String>,
 }
 
 /// Progress of a long-running remote task, rendered as a card edited in place.
@@ -216,6 +221,9 @@ pub struct Capabilities {
     pub max_file_bytes: usize,
     /// Edits made in Inline can be sent.
     pub edits: bool,
+    /// Messages carry [`RemoteMessage::turn`]. Agent messages without one
+    /// are then the agent's own (routines, reminders) and stay with the owner.
+    pub turns: bool,
 }
 
 /// How certain a failure is about delivery.
