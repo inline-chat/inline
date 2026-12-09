@@ -151,7 +151,11 @@ public class ChatContainerView: UIView {
     let coordinator = KeyboardCoordinator(view: self)
     // As the collection view's composer followed the keyboard layout guide: on iPad it rides on an
     // undocked or split keyboard.
-    coordinator.followsUndockedKeyboard = UIDevice.current.userInterfaceIdiom == .pad
+    coordinator.followsUndockedKeyboard = traitCollection.userInterfaceIdiom == .pad
+    // The idiom is unspecified until the view joins a window, so follow it from there.
+    registerForTraitChanges([UITraitUserInterfaceIdiom.self]) { (view: ChatContainerView, _: UITraitCollection) in
+      view.keyboardCoordinator?.followsUndockedKeyboard = view.traitCollection.userInterfaceIdiom == .pad
+    }
     coordinator.ridingHeight = { [weak self] in
       guard let self else { return 0 }
       return max(0, bounds.maxY - (keyboardCoordinator?.height ?? 0) - composeContainerView.frame.minY)
@@ -415,7 +419,8 @@ public class ChatContainerView: UIView {
   /// hardware keyboard shortcut bar and undocked keyboards report notification frames that
   /// disagree with it. The list reserves exactly the space the compose occupies.
   private func reportComposeBottomOffsetIfNeeded() {
-    guard !usesTimeline, IPadNavigationLane.isEnabled, !isPreview, window != nil, bounds.height > 0 else { return }
+    guard !usesTimeline, traitCollection.userInterfaceIdiom == .pad, !isPreview, window != nil, bounds.height > 0
+    else { return }
     let offset = max(0, bounds.maxY - composeContainerView.frame.maxY)
     guard offset.isFinite else { return }
     messageList.setComposeBottomOffset(offset)
@@ -611,8 +616,10 @@ public class ChatContainerView: UIView {
     // initialize mention completion height constraint
     mentionCompletionHeightConstraint = mentionCompletionViewWrapper.heightAnchor
       .constraint(equalToConstant: 0)
-    let composeLeadingAnchor = IPadNavigationLane.isEnabled ? safeAreaLayoutGuide.leadingAnchor : leadingAnchor
-    let composeTrailingAnchor = IPadNavigationLane.isEnabled ? safeAreaLayoutGuide.trailingAnchor : trailingAnchor
+    // The composer stays clear of a side inset (a landscape notch, or the iPhone Duo's vertical
+    // status bar) as the message list does.
+    let composeLeadingAnchor = safeAreaLayoutGuide.leadingAnchor
+    let composeTrailingAnchor = safeAreaLayoutGuide.trailingAnchor
     NSLayoutConstraint.activate(
       commonConstraints + [
         composeContainerView.leadingAnchor.constraint(equalTo: composeLeadingAnchor),
@@ -845,7 +852,7 @@ public class ChatContainerView: UIView {
     // iPad: sending or reloading input views makes the hardware keyboard shortcut bar
     // briefly report a hidden keyboard while it stays on screen. The tracking accessory
     // has not moved, so its display link never corrects a reset. Trust what it measures.
-    if isComposeFocused, inset <= 0.5, IPadNavigationLane.isEnabled,
+    if isComposeFocused, inset <= 0.5, traitCollection.userInterfaceIdiom == .pad,
        let keyboardTop = keyboardTrackingAccessoryView.keyboardTop(in: self),
        let measuredInset = normalizedKeyboardInset(fromKeyboardTop: keyboardTop),
        measuredInset > 0.5

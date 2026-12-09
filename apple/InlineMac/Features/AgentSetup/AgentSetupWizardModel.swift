@@ -135,6 +135,7 @@ private struct AgentSetupTelemetryFailure: PrivacySafeErrorCategoryProviding {
     "grok",
     "hermes",
     "openclaw",
+    "pi",
     "opencode",
     "unknown",
   ]

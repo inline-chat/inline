@@ -21,10 +21,29 @@ struct ChatInfoResourceThumbnailContent: Equatable {
 }
 
 extension ChatInfoResourceThumbnailContent {
-  /// A photo's stored size for a tile of `side` points (the smallest size that fills it), or the
-  /// full photo without a side: its file when it's on disk, else the CDN.
-  init(photo: PhotoInfo?, side: CGFloat? = nil, badgeText: String? = nil, accessibilityLabel: String? = nil) {
-    let box = side.map { PhotoPixelBox(points: CGSize(width: $0, height: $0), scale: UIScreen.main.scale) }
+  /// The full photo: its file when it's on disk, else the CDN.
+  init(photo: PhotoInfo?) {
+    self.init(photo: photo, box: nil, badgeText: nil, accessibilityLabel: nil)
+  }
+
+  /// A photo's stored size for a tile of `side` points at `displayScale`, the display scale of the
+  /// view that shows it (the smallest size that fills it).
+  init(
+    photo: PhotoInfo?,
+    side: CGFloat,
+    displayScale: CGFloat,
+    badgeText: String? = nil,
+    accessibilityLabel: String? = nil
+  ) {
+    self.init(
+      photo: photo,
+      box: PhotoPixelBox(points: CGSize(width: side, height: side), scale: displayScale),
+      badgeText: badgeText,
+      accessibilityLabel: accessibilityLabel
+    )
+  }
+
+  private init(photo: PhotoInfo?, box: PhotoPixelBox?, badgeText: String?, accessibilityLabel: String?) {
     let size = photo?.displayed(in: box).displayPhotoSize()
     let local = size?.localPath.flatMap { $0.isEmpty ? nil : ChatInfoResourceFiles.photoURL(localPath: $0) }
     let remote = size?.cdnUrl.flatMap { $0.isEmpty ? nil : URL(string: $0) }

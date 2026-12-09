@@ -363,6 +363,49 @@ private actor BlockingPartUploadRPCMock: NativeUploadRPCTransport {
   }
 }
 
+/// Saves parts after a short random delay and tracks how many run at once, for the part-window
+/// stress test.
+private actor StressPartUploadRPCMock: NativeUploadRPCTransport {
+  static let partSize = 524_288
+  static let partCount = 3
+  private var inFlight = 0
+  private(set) var maxInFlight = 0
+  private(set) var finishedUploads = 0
+
+  func callUploadRPC(
+    method: InlineProtocol.Method,
+    input: RpcCall.OneOf_Input?,
+    timeout _: Duration?
+  ) async throws -> RpcResult.OneOf_Result? {
+    switch (method, input) {
+    case let (.createUpload, .createUpload(create)):
+      var result = CreateUploadResult()
+      result.uploadID = create.clientUploadID
+      result.partSize = UInt32(Self.partSize)
+      result.partCount = UInt32(Self.partCount)
+      return .createUpload(result)
+    case (.saveUploadPart, .saveUploadPart):
+      inFlight += 1
+      maxInFlight = max(maxInFlight, inFlight)
+      defer { inFlight -= 1 }
+      try await Task.sleep(for: .microseconds(Int.random(in: 0 ... 3_000)))
+      return .saveUploadPart(SaveUploadPartResult())
+    case (.finishUpload, .finishUpload):
+      finishedUploads += 1
+      var complete = UploadComplete()
+      complete.fileUniqueID = "INP_stress"
+      var finish = FinishUploadResult()
+      finish.complete = complete
+      return .finishUpload(finish)
+    case (.cancelUpload, .cancelUpload):
+      return .cancelUpload(CancelUploadResult())
+    default:
+      Issue.record("Unexpected upload RPC \(method)")
+      return nil
+    }
+  }
+}
+
 private actor CompletionProbe {
   private var completed = false
   func markCompleted() { completed = true }
@@ -1610,6 +1653,75 @@ struct NativeUploadTests {
     #expect(await transport.createCount() == window)
     #expect(await transport.cancelCount() == 0)
     #expect(await transport.finishCount() == window)
+    #expect(await coordinator.waitingPartTransfers == 0)
+  }
+
+  @Test("part slots survive concurrent uploads cancelled at random points: no stall, no leaked slot")
+  func partSlotsSurviveRandomCancellation() async throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("inline-native-upload-slot-stress-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let source = directory.appendingPathComponent("source.bin")
+    try Data(repeating: 9, count: StressPartUploadRPCMock.partSize * StressPartUploadRPCMock.partCount)
+      .write(to: source)
+
+    let transport = StressPartUploadRPCMock()
+    let coordinator = DurableUploadCoordinator(
+      transport: transport,
+      staging: PassthroughUploadStaging(),
+      ownerScope: { "test-owner" }
+    )
+    let upload: @Sendable (String) async throws -> UploadComplete = { id in
+      try await coordinator.upload(
+        NativeMediaUploadRequest(
+          logicalID: "document:\(id)", fileURL: source, fileName: "stress.bin",
+          mimeType: "application/octet-stream", kind: .document
+        ),
+        progress: { _, _ in }
+      )
+    }
+    // Ends with `nil` if the task doesn't settle in time: a parked waiter nobody wakes.
+    func settled<T: Sendable>(_ task: Task<T, Error>, within limit: Duration = .seconds(20)) async -> Result<T, Error>? {
+      await withTaskGroup(of: Result<T, Error>?.self) { group in
+        group.addTask { await task.result }
+        group.addTask { try? await Task.sleep(for: limit); return nil }
+        let first = await group.next() ?? nil
+        group.cancelAll()
+        return first
+      }
+    }
+
+    var completed = 0
+    for round in 0 ..< 15 {
+      let tasks = (0 ..< 12).map { index in
+        Task { try await upload("stress-\(round)-\(index)") }
+      }
+      for (index, task) in tasks.enumerated() where index % 3 == round % 3 {
+        let delay = Int.random(in: 0 ... 4_000)
+        Task.detached {
+          try? await Task.sleep(for: .microseconds(delay))
+          task.cancel()
+        }
+      }
+      for task in tasks {
+        guard let result = await settled(task) else {
+          Issue.record("An upload stalled in round \(round) with \(await coordinator.waitingPartTransfers) waiting")
+          return
+        }
+        if case .success = result { completed += 1 }
+      }
+      #expect(await coordinator.waitingPartTransfers == 0)
+    }
+
+    // Every slot came back: a fresh upload still runs a full window of parts and finishes.
+    let last = Task { try await upload("stress-last") }
+    guard case .success? = await settled(last) else {
+      Issue.record("The upload after the cancellations didn't finish: a slot leaked")
+      return
+    }
+    #expect(completed > 0)
+    #expect(await transport.maxInFlight <= DurableUploadCoordinator.partWindowLimits.upperBound)
     #expect(await coordinator.waitingPartTransfers == 0)
   }
 

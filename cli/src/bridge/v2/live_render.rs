@@ -2,7 +2,7 @@
 //! through the v2 harness, rendered as Inline would post it (opt-in; it
 //! spends model usage).
 //!
-//! `INLINE_LIVE_RENDER=codex|claude|antigravity|grok INLINE_LIVE_OUT=<dir> cargo test -p
+//! `INLINE_LIVE_RENDER=codex|claude|antigravity|pi|grok INLINE_LIVE_OUT=<dir> cargo test -p
 //! inline-cli --bin inline live_render -- --ignored --nocapture`
 //!
 //! The agent works in a scratch git repository under the out folder on a
@@ -382,8 +382,27 @@ async fn harness(provider: &str, out: &Path) -> (Arc<dyn HarnessDriver>, Vocabul
                 "Claude",
             )
         }
+        // Pi with whichever model its agent folder has: a real provider after
+        // `/login`, or `crates/agent-driver-pi/tests/fixtures/fake-openai.mjs`
+        // in a `models.json` (`INLINE_LIVE_PI_AGENT_DIR`).
+        "pi" => {
+            let mut config = inline_agent_driver_pi::PiHarnessConfig::new(
+                which("pi"),
+                env!("CARGO_PKG_VERSION"),
+            );
+            config.agent_dir = std::env::var_os("INLINE_LIVE_PI_AGENT_DIR").map(PathBuf::from);
+            config.scratch_root = Some(out.join("pi-scratch"));
+            if let Ok(model) = std::env::var("INLINE_LIVE_MODEL") {
+                config.extra_args = vec!["--model".to_owned(), model];
+            }
+            (
+                Arc::new(inline_agent_driver_pi::PiHarness::new(config)),
+                Vocabulary::Pi,
+                "Pi",
+            )
+        }
         other => {
-            panic!("INLINE_LIVE_RENDER must be codex, claude, antigravity or grok, not {other}")
+            panic!("INLINE_LIVE_RENDER must be codex, claude, antigravity, pi or grok, not {other}")
         }
     }
 }
@@ -803,6 +822,7 @@ async fn live_render() {
             let (vocabulary, agent) = match provider.as_str() {
                 "codex" => (Vocabulary::Codex, "Codex"),
                 "antigravity" => (Vocabulary::Antigravity, "Antigravity"),
+                "pi" => (Vocabulary::Pi, "Pi"),
                 "grok" => (Vocabulary::Grok, "Grok Build"),
                 _ => (Vocabulary::Claude, "Claude"),
             };

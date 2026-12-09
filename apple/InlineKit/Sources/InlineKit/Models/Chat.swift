@@ -491,9 +491,16 @@ public extension Chat {
       return false
     }
 
-    // Same second: advance only if the incoming message id is newer.
+    // Same date: advance only if the incoming message is newer. As in the timeline, a pending send
+    // (negative temporary id) sorts after every numbered message: optimisticSendDate gives a send
+    // from a clock that is behind the chat's newest message exactly that message's date.
     guard let currentLastMsgId else {
       return true
+    }
+    let newIsPending = newLastMsgId < 0
+    let currentIsPending = currentLastMsgId < 0
+    if newIsPending != currentIsPending {
+      return newIsPending
     }
     return newLastMsgId > currentLastMsgId
   }

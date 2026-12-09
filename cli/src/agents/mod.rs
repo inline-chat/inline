@@ -479,7 +479,7 @@ pub(crate) fn resolve_setup(
             [] => {
                 return Err(cli_error(
                     "no_local_agents",
-                    "No supported local agent installations were found (Hermes, OpenClaw, Codex, OpenCode, Claude, Amp, Antigravity, or Grok Build).",
+                    "No supported local agent installations were found (Hermes, OpenClaw, Codex, OpenCode, Claude, Amp, Antigravity, Pi, or Grok Build).",
                 )
                 .into());
             }
@@ -626,6 +626,7 @@ pub(crate) async fn setup(
             AgentTarget::Codex
             | AgentTarget::Amp
             | AgentTarget::Antigravity
+            | AgentTarget::Pi
             | AgentTarget::Grok
             | AgentTarget::Dots => Ok(()),
         };
@@ -641,6 +642,7 @@ pub(crate) async fn setup(
         | AgentTarget::Claude
         | AgentTarget::Amp
         | AgentTarget::Antigravity
+        | AgentTarget::Pi
         | AgentTarget::Grok
         | AgentTarget::Dots => {
             let outcome = match bridge::setup_provider_core_with_progress(

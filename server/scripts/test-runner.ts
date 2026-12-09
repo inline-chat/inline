@@ -39,7 +39,9 @@ The database named by that URL is never reset or migrated.`)
 if ([values.unit, values.postgres, values["effect-bun"], values.preview].filter(Boolean).length > 1) {
   throw new Error("Select only one test lane.")
 }
-const jobs = Number(values.jobs ?? Math.min(2, availableParallelism()))
+// Two workers keep a developer Mac usable; CI runners are dedicated, so use
+// up to four of their cores.
+const jobs = Number(values.jobs ?? Math.min(process.env["CI"] ? 4 : 2, availableParallelism()))
 if (!Number.isInteger(jobs) || jobs < 1 || jobs > 8) throw new Error("--jobs must be an integer from 1 to 8.")
 for (const flag of forwarded) {
   if (/^--(?:no-isolate|parallel|concurrent|max-concurrency|pass-with-no-tests|only|retry|preload|env-file)(?:=|$)/.test(flag)) {

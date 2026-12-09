@@ -263,7 +263,7 @@ private final class MessageAvatarOverlayView: UIView {
   }
 
   private func pixelAligned(_ rect: CGRect) -> CGRect {
-    let scale = window?.screen.scale ?? UIScreen.main.scale
+    let scale = traitCollection.displayScale
     guard scale > 0 else { return rect }
 
     func align(_ value: CGFloat) -> CGFloat {

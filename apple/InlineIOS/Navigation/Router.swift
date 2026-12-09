@@ -65,6 +65,13 @@ public final class NavigationModel<Tab: TabType, Destination: DestinationType, S
 
   public var presentedSheet: Sheet?
 
+  /// Whether the scene shows the split view (sidebar and detail) rather than phone tabs. The scene
+  /// root sets it from its size, so it can change while the scene runs (an iPhone Duo unfolding).
+  /// The split view keeps browser history; the phone tabs don't.
+  public var usesSplitView = false {
+    didSet { tracksHistory = usesSplitView }
+  }
+
   /// Opt-in, in-memory history for a scene. Phone navigation leaves this disabled.
   public var tracksHistory = false {
     didSet {

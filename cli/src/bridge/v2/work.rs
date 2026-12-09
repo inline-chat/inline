@@ -191,9 +191,11 @@ impl Agent {
             Vocabulary::Codex => Some(HandoffProvider::Codex),
             Vocabulary::Claude => Some(HandoffProvider::Claude),
             Vocabulary::OpenCode if !self.acp => Some(HandoffProvider::OpenCode),
-            Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Antigravity | Vocabulary::Grok => {
-                None
-            }
+            Vocabulary::OpenCode
+            | Vocabulary::Amp
+            | Vocabulary::Antigravity
+            | Vocabulary::Pi
+            | Vocabulary::Grok => None,
         }
     }
 
@@ -211,6 +213,7 @@ fn idle_release_for(vocabulary: Vocabulary) -> IdleRelease {
         | Vocabulary::OpenCode
         | Vocabulary::Amp
         | Vocabulary::Antigravity
+        | Vocabulary::Pi
         | Vocabulary::Grok => IdleRelease::claude(inline_agent_bridge::group::CLAUDE_IDLE_WINDOW),
     }
 }
@@ -2035,7 +2038,11 @@ impl Actor {
         };
         if matches!(
             self.agent.vocabulary,
-            Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Antigravity | Vocabulary::Grok
+            Vocabulary::OpenCode
+                | Vocabulary::Amp
+                | Vocabulary::Antigravity
+                | Vocabulary::Pi
+                | Vocabulary::Grok
         ) {
             // Changing OpenCode application generations does not prove its
             // old session IDs migrated. Preserve the binding on every failure.
@@ -4082,7 +4089,12 @@ impl Actor {
             peer: inline_client::PeerRef::Chat {
                 chat_id: InlineId::new(self.chat_id),
             },
-            kind: inline_client::MediaKind::Photo,
+            // The server stores photos as JPEG or PNG; WebP and GIF go as files.
+            kind: if matches!(mime, "image/jpeg" | "image/png") {
+                inline_client::MediaKind::Photo
+            } else {
+                inline_client::MediaKind::Document
+            },
             file_name: path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -5113,6 +5125,7 @@ mod tests {
             Vocabulary::OpenCode,
             Vocabulary::Amp,
             Vocabulary::Antigravity,
+            Vocabulary::Pi,
             Vocabulary::Grok,
         ] {
             let mut hold = HoldMachine::new(idle_release_for(vocabulary));

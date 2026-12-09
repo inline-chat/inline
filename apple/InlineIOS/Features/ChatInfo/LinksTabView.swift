@@ -15,9 +15,10 @@ struct LinksTabView: View {
   let onShowInChat: (InlineKit.Message) -> Void
 
   @State private var model = ChatInfoResourceLinksModel()
+  @Environment(\.displayScale) private var displayScale
 
   var body: some View {
-    let sections = model.sections(for: linksViewModel.linkMessages)
+    let sections = model.sections(for: linksViewModel.linkMessages, displayScale: displayScale)
 
     LazyVStack(spacing: 0) {
       ForEach(sections) { section in
@@ -76,6 +77,7 @@ final class ChatInfoResourceLinksModel {
 
   private struct Parsed {
     let source: LinkMessage
+    let displayScale: CGFloat
     let content: Content
   }
 
@@ -89,19 +91,22 @@ final class ChatInfoResourceLinksModel {
 
   private var parsed: [Int64: Parsed] = [:]
 
-  func sections(for rows: [LinkMessage]) -> [ChatInfoResourceSection<ChatInfoResourceLinkItem>] {
+  func sections(
+    for rows: [LinkMessage],
+    displayScale: CGFloat
+  ) -> [ChatInfoResourceSection<ChatInfoResourceLinkItem>] {
     var next: [Int64: Parsed] = [:]
     next.reserveCapacity(rows.count)
     var didBuild = false
     let sections = list.cache.sections(for: rows, date: \.message.date, id: \.message.messageId) { row, placement in
       didBuild = true
       let content: Content
-      if let cached = parsed[row.id], cached.source == row {
+      if let cached = parsed[row.id], cached.source == row, cached.displayScale == displayScale {
         content = cached.content
       } else {
-        content = Self.content(for: row)
+        content = Self.content(for: row, displayScale: displayScale)
       }
-      next[row.id] = Parsed(source: row, content: content)
+      next[row.id] = Parsed(source: row, displayScale: displayScale, content: content)
       return ChatInfoResourceLinkItem(
         id: row.id,
         placement: placement,
@@ -118,7 +123,7 @@ final class ChatInfoResourceLinksModel {
     return sections
   }
 
-  private static func content(for row: LinkMessage) -> Content {
+  private static func content(for row: LinkMessage, displayScale: CGFloat) -> Content {
     let message = row.message
     var links = ChatInfoResourceLinkParser.linkItems(for: message, linkMessages: [row])
     let trimmedText = message.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -146,7 +151,7 @@ final class ChatInfoResourceLinksModel {
     let photo = row.photoInfo
     let thumbnail: ChatInfoResourceThumbnailContent? =
       photo?.hasDisplayablePreview == true || InlineTinyThumbnailDecoder.strippedBytes(from: photo) != nil
-        ? ChatInfoResourceThumbnailContent(photo: photo, side: 48)
+        ? ChatInfoResourceThumbnailContent(photo: photo, side: 48, displayScale: displayScale)
         : nil
     let monogram = (preview?.displaySource ?? host ?? title).first.map { String($0).uppercased() } ?? "#"
 

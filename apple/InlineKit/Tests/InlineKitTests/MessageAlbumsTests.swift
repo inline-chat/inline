@@ -131,11 +131,11 @@ struct MessageAlbumsTests {
     // Each send is a millisecond after the one before, so stored rows keep their order.
     let milliseconds = sends.map { Int64(($0.date.timeIntervalSince1970 * 1_000).rounded(.down)) }
     #expect(zip(milliseconds, milliseconds.dropFirst()).allSatisfy { $0 < $1 })
-    #expect(AlbumSendBarrier.shared.isRegistered(transactionId: sends[0].id))
+    #expect(AlbumSendCoordinator.shared.isRegistered(transactionId: sends[0].id))
     for send in sends {
-      AlbumSendBarrier.shared.settle(transactionId: send.id)
+      AlbumSendCoordinator.shared.ended(transactionId: send.id, .removed)
     }
-    #expect(!AlbumSendBarrier.shared.isRegistered(transactionId: sends[0].id))
+    #expect(!AlbumSendCoordinator.shared.isRegistered(transactionId: sends[0].id))
   }
 
   @Test("compose sends: photos and videos go ahead of files, the caption on the first send; voice alone")
@@ -151,54 +151,123 @@ struct MessageAlbumsTests {
     #expect(sends[0].groupedId != nil && sends[3].groupedId == sends[0].groupedId)
     #expect(sends[4].groupedId == nil)
     for send in sends {
-      AlbumSendBarrier.shared.settle(transactionId: send.id)
+      AlbumSendCoordinator.shared.ended(transactionId: send.id, .removed)
     }
   }
 
-  /// An upload that finishes when `open` is called.
-  private func gatedUpload() -> (upload: @Sendable () async -> Void, open: () -> Void) {
-    let (stream, continuation) = AsyncStream<Void>.makeStream()
-    return ({ for await _ in stream { return } }, { continuation.yield(); continuation.finish() })
+  private func item(_ randomId: Int64) -> InputMultiMediaItem {
+    .with { $0.randomID = randomId }
   }
 
-  @Test("the barrier releases an album's items once every upload settled, without waiting on sends")
-  func barrier() async {
-    let barrier = AlbumSendBarrier()
-    let second = gatedUpload()
-    let third = gatedUpload()
-    barrier.register(groupedId: 1, transactionIds: ["a", "b", "c"], uploads: [{}, second.upload, third.upload])
+  /// Starts `arrive` for each id and waits until they are parked in the coordinator.
+  private func arriveAll(
+    _ coordinator: AlbumSendCoordinator, _ ids: [(String, Int64)]
+  ) async -> [String: Task<AlbumSendCoordinator.Arrival, Error>] {
+    var tasks: [String: Task<AlbumSendCoordinator.Arrival, Error>] = [:]
+    for (id, randomId) in ids {
+      tasks[id] = Task { try await coordinator.arrive(transactionId: id, item: item(randomId)) }
+    }
+    try? await Task.sleep(for: .milliseconds(30))
+    return tasks
+  }
+
+  @Test("the item that completes the album sends every item in order; the others finish with it")
+  func coordinatorSends() async throws {
+    let coordinator = AlbumSendCoordinator()
+    coordinator.register(groupedId: 1, transactionIds: ["a", "b", "c"], replyToMsgId: 5, uploads: [])
+    let waiting = await arriveAll(coordinator, [("b", 2), ("a", 1)])
+
+    let arrival = try await coordinator.arrive(transactionId: "c", item: item(3))
+    #expect(arrival == .send(items: [item(1), item(2), item(3)], transactionIds: ["a", "b", "c"], replyToMsgId: 5))
+
+    // A failed attempt keeps the album; the sender's retry sends it again.
+    coordinator.sendFailed(transactionId: "c")
+    #expect(try await coordinator.arrive(transactionId: "c", item: item(3)) == arrival)
+
+    coordinator.sendSucceeded(transactionId: "c")
+    #expect(try await waiting["a"]!.value == .sent)
+    #expect(try await waiting["b"]!.value == .sent)
+    #expect(!coordinator.isRegistered(transactionId: "a"))
+    for id in ["a", "b", "c"] { coordinator.ended(transactionId: id, .succeeded) }
+
+    // Sends outside an album go alone.
+    #expect(try await coordinator.arrive(transactionId: "other", item: item(9)) == .alone)
+  }
+
+  @Test("an item failing for good fails the whole album")
+  func coordinatorFails() async throws {
+    let coordinator = AlbumSendCoordinator()
+    coordinator.register(groupedId: 2, transactionIds: ["a", "b", "c"], uploads: [])
+    let waiting = await arriveAll(coordinator, [("a", 1)])
+
+    coordinator.ended(transactionId: "b", .failed)
+    await #expect(throws: AlbumSendCoordinator.AlbumError.itemFailed) { try await waiting["a"]!.value }
+    await #expect(throws: AlbumSendCoordinator.AlbumError.itemFailed) {
+      try await coordinator.arrive(transactionId: "c", item: self.item(3))
+    }
+  }
+
+  @Test("a retry of an album's failed items: an earlier item still uploading sends alone, not parked")
+  func coordinatorRetryLeavesEarlierItemAlone() async throws {
+    let coordinator = AlbumSendCoordinator()
+    coordinator.register(groupedId: 6, transactionIds: ["a", "b", "c"], uploads: [])
+    // "a" and "b" failed; the user retries just them while "c" is still uploading.
+    coordinator.register(groupedId: 6, transactionIds: ["a", "b"], uploads: [])
+    #expect(try await coordinator.arrive(transactionId: "c", item: item(3)) == .alone)
+    let waiting = await arriveAll(coordinator, [("a", 1)])
+    let arrival = try await coordinator.arrive(transactionId: "b", item: item(2))
+    #expect(arrival == .send(items: [item(1), item(2)], transactionIds: ["a", "b"], replyToMsgId: nil))
+    coordinator.sendSucceeded(transactionId: "b")
+    #expect(try await waiting["a"]!.value == .sent)
+  }
+
+  @Test("an item the user removes leaves the album, and the rest still go together")
+  func coordinatorRemoves() async throws {
+    let coordinator = AlbumSendCoordinator()
+    coordinator.register(groupedId: 3, transactionIds: ["a", "b", "c"], uploads: [])
+    let waiting = await arriveAll(coordinator, [("a", 1), ("b", 2)])
+    coordinator.ended(transactionId: "c", .removed)
+    #expect(try await waiting["a"]!.value == .send(items: [item(1), item(2)], transactionIds: ["a", "b"], replyToMsgId: nil))
+
+    // With one item left it sends alone.
+    let pair = AlbumSendCoordinator()
+    pair.register(groupedId: 4, transactionIds: ["x", "y"], uploads: [])
+    let lone = await arriveAll(pair, [("x", 1)])
+    pair.ended(transactionId: "y", .removed)
+    #expect(try await lone["x"]!.value == .alone)
+  }
+
+  @Test("a cancelled wait throws, and the album still waits for the item")
+  func coordinatorCancellation() async throws {
+    let coordinator = AlbumSendCoordinator()
+    coordinator.register(groupedId: 5, transactionIds: ["a", "b"], uploads: [])
+    let waiting = await arriveAll(coordinator, [("a", 1)])
+    waiting["a"]!.cancel()
+    await #expect(throws: CancellationError.self) { try await waiting["a"]!.value }
+    // "a" stays in; when it comes back and "b" arrives, the album goes.
+    let again = await arriveAll(coordinator, [("a", 1)])
+    #expect(try await coordinator.arrive(transactionId: "b", item: item(2))
+      == .send(items: [item(1), item(2)], transactionIds: ["a", "b"], replyToMsgId: nil))
+    coordinator.sendSucceeded(transactionId: "b")
+    #expect(try await again["a"]!.value == .sent)
+  }
+
+  @Test("an album's sender waits for the sends ahead of the album, not for its own items")
+  func sendOrderAnyOf() async {
+    let order = OutgoingSendOrder()
+    for id in ["before", "a", "b", "after"] { order.register(transactionId: id, lane: "chat:1") }
     let released = ReleaseRecorder()
     let waiter = Task {
-      await barrier.waitForAlbum(transactionId: "a")
+      await order.waitForTurn(anyOf: ["a", "b"])
       await released.mark()
     }
     try? await Task.sleep(for: .milliseconds(30))
     #expect(await released.value == false)
-    second.open()
-    try? await Task.sleep(for: .milliseconds(30))
-    #expect(await released.value == false)
-    // "c" never runs as a transaction (the actor's slots are full); its upload settling is enough.
-    third.open()
+    order.finish(transactionId: "before")
     await waiter.value
     #expect(await released.value)
-
-    // Settled albums, ended sends and unregistered sends pass straight through.
-    await barrier.waitForAlbum(transactionId: "b")
-    await barrier.waitForAlbum(transactionId: "unknown")
-  }
-
-  @Test("a cancelled wait returns, and an ended send no longer waits")
-  func barrierCancellation() async {
-    let barrier = AlbumSendBarrier()
-    let gate = gatedUpload()
-    barrier.register(groupedId: 2, transactionIds: ["a", "b"], uploads: [gate.upload, {}])
-    let waiter = Task { await barrier.waitForAlbum(transactionId: "a") }
-    try? await Task.sleep(for: .milliseconds(20))
-    waiter.cancel()
-    await waiter.value
-    barrier.settle(transactionId: "b")
-    await barrier.waitForAlbum(transactionId: "b")
-    gate.open()
+    // Already the album's turn: returns at once.
+    await order.waitForTurn(anyOf: ["a", "b"])
   }
 
   @Test("the album id comes from the protocol and survives a send's transaction encoding")

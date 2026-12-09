@@ -11,6 +11,7 @@ pub(crate) enum AgentTarget {
     Claude,
     Amp,
     Antigravity,
+    Pi,
     Grok,
     Dots,
 }
@@ -95,6 +96,13 @@ pub(crate) const TARGETS: &[TargetDescriptor] = &[
         id: "grok",
         display_name: "Grok Build",
         executable: "grok",
+        family: TargetFamily::Bridge,
+    },
+    TargetDescriptor {
+        target: AgentTarget::Pi,
+        id: "pi",
+        display_name: "Pi",
+        executable: "pi",
         family: TargetFamily::Bridge,
     },
     // Not a coding harness: relays the owner's ChatGPT Dot through the

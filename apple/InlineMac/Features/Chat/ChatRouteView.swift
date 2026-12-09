@@ -2,6 +2,7 @@ import InlineKit
 import InlineUI
 import os.signpost
 import SwiftUI
+import Translation
 
 struct ChatRouteView: View {
   let peer: InlineKit.Peer
@@ -20,6 +21,9 @@ struct ChatRouteView: View {
   @StateObject private var agentThreadToolbarHost: PeerBoundObject<AgentThreadToolbarModel>
   @State private var toolbarDialog: InlineKit.Dialog?
   @State private var navigationTitle = ""
+  /// The translate button shows only when translation is on or the chat is mostly foreign;
+  /// otherwise translation lives in the chat menu.
+  @State private var showsTranslationButton = false
   @State private var userGroupMentionTarget: UserGroupMentionTarget?
   @State private var botAgentMentionTarget: BotAgentMentionTarget?
 
@@ -191,6 +195,7 @@ struct ChatRouteView: View {
                 anchor: .title,
                 listensForPrompt: true
               ))
+              .trackingTranslationRelevance(for: peer, isRelevant: $showsTranslationButton)
               .modifier(ChatToolbarParticipantsTitlePresentations(
                 peer: peer,
                 dependencies: dependencies,
@@ -265,7 +270,7 @@ struct ChatRouteView: View {
             }
           }
 
-          if settings.translationUIEnabled, peer.isThread {
+          if settings.translationUIEnabled, showsTranslationButton, peer.isThread {
             ToolbarItem {
               ChatToolbarTranslationButton(peer: peer, toolbarState: chatToolbarState)
             }
@@ -340,7 +345,7 @@ struct ChatRouteView: View {
             }
           }
 
-          if settings.translationUIEnabled, !peer.isThread {
+          if settings.translationUIEnabled, showsTranslationButton, !peer.isThread {
             ToolbarItem {
               ChatToolbarTranslationButton(peer: peer, toolbarState: chatToolbarState)
             }

@@ -2768,7 +2768,10 @@ describe("inline/monitor", () => {
         messages: {
           inbound: {
             byChannel: {
-              inline: 200,
+              // Long enough that the text is still pending when the action
+              // dispatches on any machine. At 200 ms a loaded runner could
+              // spend the window before the action reached dispatch.
+              inline: 60_000,
             },
           },
         },
@@ -2780,21 +2783,18 @@ describe("inline/monitor", () => {
     })
 
     await waitFor(() => {
-      expect(harness.calls.dispatchReply).toHaveBeenCalledTimes(2)
+      expect(harness.calls.dispatchReply).toHaveBeenCalledTimes(1)
     })
 
+    // The action did not wait behind the debounce window: it dispatched
+    // alone while the earlier text is still pending.
     const contexts = harness.calls.finalizeInboundContext.mock.calls.map((call) => call[0])
+    expect(contexts).toHaveLength(1)
     expect(contexts[0]).toEqual(
       expect.objectContaining({
         MessageActionInteractionId: "22",
         MessageActionId: "pick",
         Body: "Inline action button pressed on message #1000 by Alice.",
-      }),
-    )
-    expect(contexts[1]).toEqual(
-      expect.objectContaining({
-        Body: "queued before callback",
-        MessageSid: "1001",
       }),
     )
     expect(harness.calls.answerMessageAction.mock.invocationCallOrder[0]).toBeLessThan(
@@ -5123,17 +5123,30 @@ describe("inline/monitor", () => {
   it("handles /approve while the run it unblocks is still going in the same chat", async () => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve })
+    let markRunActive!: () => void
+    const runActive = new Promise<void>((resolve) => { markRunActive = resolve })
     const started: string[] = []
     const harness = await setupMonitorHarness({
       events: [
         { kind: "message.new", chatId: 89n, message: { id: 40n, date: 1_700_000_040n, fromId: 51n, message: "run uname" } },
-        { kind: "message.new", chatId: 89n, message: { id: 41n, date: 1_700_000_041n, fromId: 51n, message: "/approve abc allow-once" } },
+        {
+          kind: "message.new",
+          chatId: 89n,
+          message: { id: 41n, date: 1_700_000_041n, fromId: 51n, message: "/approve abc allow-once" },
+          // The approval arrives once the run is blocked on it. Sent while
+          // "run uname" is still queued, /approve can start first, which
+          // proves nothing about handling it during the run.
+          waitFor: () => runActive,
+        },
       ],
       chats: { "89": { kind: "direct", title: "DM", peerUserId: 51n } },
       dispatchReplyPayload: { text: "ok" },
       dispatchReplyBlocker: async ({ ctx }: { ctx: any }) => {
         started.push(String(ctx.Body))
-        if (ctx.Body === "run uname") await gate
+        if (ctx.Body === "run uname") {
+          markRunActive()
+          await gate
+        }
       },
     } as any)
     const handle = await harness.monitorInlineProvider({

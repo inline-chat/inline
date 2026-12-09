@@ -1330,6 +1330,7 @@ enum AgentSessionProvider {
   AGENT_SESSION_PROVIDER_OPEN_CODE = 4;
   AGENT_SESSION_PROVIDER_AMP = 5;
   AGENT_SESSION_PROVIDER_ANTIGRAVITY = 6;
+  AGENT_SESSION_PROVIDER_PI = 7;
   AGENT_SESSION_PROVIDER_GROK_BUILD = 8;
 }
 
@@ -2763,6 +2764,7 @@ enum Method {
   CREATE_BILLING_CHECKOUT = 175;
   CREATE_BILLING_PORTAL = 176;
   SET_CHAT_AUTO_DELETE = 177;
+  SEND_MULTI_MEDIA = 187;
 }
 
 message RpcCall {
@@ -2945,6 +2947,7 @@ message RpcCall {
     CreateBillingCheckoutInput createBillingCheckout = 176;
     CreateBillingPortalInput createBillingPortal = 177;
     SetChatAutoDeleteInput setChatAutoDelete = 178;
+    SendMultiMediaInput sendMultiMedia = 188;
   }
 }
 
@@ -3129,6 +3132,7 @@ message RpcResult {
     CreateBillingCheckoutResult createBillingCheckout = 176;
     CreateBillingPortalResult createBillingPortal = 177;
     SetChatAutoDeleteResult setChatAutoDelete = 178;
+    SendMultiMediaResult sendMultiMedia = 188;
   }
 }
 
@@ -4858,6 +4862,45 @@ message SendMessageResult {
   // With add_mentioned_users: mentioned users not in the thread who could not
   // be added (not a contact of the sender, or not a member of the space).
   repeated int64 unadded_user_ids = 4;
+}
+
+// An album: photos, videos and files sent together in one call. The server
+// stores every item or none, as consecutive messages in the order given, each
+// with `grouped_id`. Recipients get one newMessage per item, as if each had
+// been sent alone, so clients without this method still draw the album.
+message SendMultiMediaInput {
+  InputPeer peer_id = 1;
+
+  // Message ID of the message being replied to; the first item carries it.
+  optional int64 reply_to_msg_id = 2;
+
+  optional MessageSendMode send_mode = 3;
+
+  // Sender-chosen non-zero album id, stored as Message.grouped_id.
+  int64 grouped_id = 4;
+
+  // 2 to 10 items, in order.
+  repeated InputMultiMediaItem items = 5;
+
+  // Date of sending, applied to every item (until we fix the client reordering).
+  optional int64 temporary_send_date = 1000;
+}
+
+message InputMultiMediaItem {
+  // Random ID to prevent duplicate messages. A retry with every item's
+  // random_id already stored returns those messages.
+  int64 random_id = 1;
+
+  // Photo, video or document.
+  InputMedia media = 2;
+
+  // Caption.
+  optional string message = 3;
+  optional MessageEntities entities = 4;
+}
+
+message SendMultiMediaResult {
+  repeated Update updates = 1;
 }
 
 message InvokeMessageActionInput {

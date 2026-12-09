@@ -9,6 +9,7 @@ import { chats, messageAttachments, users, type DbChat, type DbMessage } from "@
 import { updateThreadInfo } from "@in/server/functions/messages.updateChatInfo"
 import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
 import { openaiClient } from "@in/server/libs/openAI"
+import { recordAIUsage } from "@in/server/libs/aiUsage"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
 import { getAnchorMessageForChat, isDefaultReplyThreadTitle } from "@in/server/modules/subthreads"
 import { Log } from "@in/server/utils/log"
@@ -516,6 +517,7 @@ async function generateThreadTitle(
     ],
     response_format: zodResponseFormat(titleSchema, "threadTitle"),
   }, { timeout: 15_000, maxRetries: 1 })
+  recordAIUsage({ feature: "thread_title", model: completion.model, usage: completion.usage })
 
   const parsed = completion.choices[0]?.message.parsed
   const title = sanitizeTitle(parsed?.title)

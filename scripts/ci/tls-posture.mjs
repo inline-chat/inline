@@ -27,12 +27,8 @@ export const expectedHosts = [
   { host: "cdn.inline.chat", keyExchange: "hybrid", p256Ca: true },
   { host: "public-assets.inline.chat", keyExchange: "hybrid", p256Ca: true },
   { host: "livekit.inline.chat", keyExchange: "hybrid", p256Ca: false },
-  {
-    host: "inline-api.fly.dev",
-    keyExchange: "classical",
-    p256Ca: false,
-    onHybrid: "require hybrid on the Cloudflare to origin hop (SSL/TLS > Origin connection & post-quantum encryption)",
-  },
+  // Fly's edge started negotiating X25519MLKEM768 on 7 Dec 2026.
+  { host: "inline-api.fly.dev", keyExchange: "hybrid", p256Ca: false },
   // Apple's push gateway flipped between probes on 4 and 5 Dec 2026.
   { host: "api.push.apple.com", keyExchange: "info", p256Ca: "info" },
 ]

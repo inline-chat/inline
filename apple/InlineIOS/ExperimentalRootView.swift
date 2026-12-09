@@ -166,6 +166,8 @@ private struct ExperimentalAuthedRootView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.auth) private var auth
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+  @Environment(\.verticalSizeClass) private var verticalSizeClass
   @Environment(\.realtimeV2) private var realtimeV2
   @EnvironmentStateObject private var data: DataManager
   @EnvironmentStateObject private var compactSpaceList: CompactSpaceList
@@ -339,7 +341,6 @@ private struct ExperimentalAuthedRootView: View {
       if chatItemRenderModeRaw == ExperimentalHomeChatItemRenderMode.oneLineLastMessage.rawValue {
         chatItemRenderModeRaw = ExperimentalHomeChatItemRenderMode.twoLineLastMessage.rawValue
       }
-      if usesIPadSplitView { router.tracksHistory = true }
     }
     .onChange(of: bindableRouter.selectedTab) { oldValue, newValue in
       if usesIPadSplitView, newValue != IPadNavigationLane.canonicalTab {
@@ -462,10 +463,14 @@ private struct ExperimentalAuthedRootView: View {
     }
   }
 
-  // Keep the device lane stable when an iPad window becomes compact. The
-  // native split view owns size-class adaptation; iPhone never enters this lane.
+  // An iPad window keeps the split view when it becomes compact: the native split view owns
+  // size-class adaptation there. Other devices use it only while the scene is regular in both
+  // dimensions (an unfolded iPhone Duo); the scene root moves the router between the lanes.
   private var usesIPadSplitView: Bool {
-    IPadNavigationLane.isEnabled
+    IPadNavigationLane.usesSplitView(
+      horizontalSizeClass: horizontalSizeClass,
+      verticalSizeClass: verticalSizeClass
+    )
   }
 
   private var iPadSidebarScope: IPadSidebarScope {

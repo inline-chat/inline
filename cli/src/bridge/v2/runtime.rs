@@ -225,6 +225,7 @@ impl V2Config {
             Vocabulary::OpenCode => proto::AgentSessionProvider::OpenCode,
             Vocabulary::Amp => proto::AgentSessionProvider::Amp,
             Vocabulary::Antigravity => proto::AgentSessionProvider::Antigravity,
+            Vocabulary::Pi => proto::AgentSessionProvider::Pi,
             Vocabulary::Grok => proto::AgentSessionProvider::GrokBuild,
         }
     }
@@ -1832,6 +1833,7 @@ impl Runtime {
                 Vocabulary::OpenCode
                 | Vocabulary::Amp
                 | Vocabulary::Antigravity
+                | Vocabulary::Pi
                 | Vocabulary::Grok => None,
             })
             .filter(|mode| settings::permission_allowed(catalog, mode))
@@ -1963,7 +1965,11 @@ impl Runtime {
     async fn catalog_for_chat(&mut self, chat_id: i64) -> Catalog {
         if !matches!(
             self.config.vocabulary,
-            Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Antigravity | Vocabulary::Grok
+            Vocabulary::OpenCode
+                | Vocabulary::Amp
+                | Vocabulary::Antigravity
+                | Vocabulary::Pi
+                | Vocabulary::Grok
         ) {
             return self.catalog().await;
         }
@@ -2669,6 +2675,7 @@ impl Runtime {
                     Vocabulary::OpenCode
                         | Vocabulary::Amp
                         | Vocabulary::Antigravity
+                        | Vocabulary::Pi
                         | Vocabulary::Grok
                 ) {
                     let catalog = self.catalog_for_chat(chat_id).await;
@@ -2862,6 +2869,7 @@ impl Runtime {
                 Vocabulary::OpenCode => "OpenCode",
                 Vocabulary::Amp => "Amp",
                 Vocabulary::Antigravity => "Antigravity",
+                Vocabulary::Pi => "Pi",
                 Vocabulary::Grok => "Grok Build",
             },
             info.executable
@@ -6071,7 +6079,11 @@ fn native_operation_supported(
         // opens. An absent manifest must not remove Claude's existing UI.
         !matches!(
             vocabulary,
-            Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Antigravity | Vocabulary::Grok
+            Vocabulary::OpenCode
+                | Vocabulary::Amp
+                | Vocabulary::Antigravity
+                | Vocabulary::Pi
+                | Vocabulary::Grok
         ),
         |manifest| manifest.availability.op(kind).is_supported(),
     )
@@ -6087,7 +6099,11 @@ fn harness_command_candidate(
     }
     if !matches!(
         vocabulary,
-        Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Antigravity | Vocabulary::Grok
+        Vocabulary::OpenCode
+            | Vocabulary::Amp
+            | Vocabulary::Antigravity
+            | Vocabulary::Pi
+            | Vocabulary::Grok
     ) {
         return false;
     }
@@ -6117,7 +6133,7 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
     if acp
         || matches!(
             vocabulary,
-            Vocabulary::Amp | Vocabulary::Antigravity | Vocabulary::Grok
+            Vocabulary::Amp | Vocabulary::Antigravity | Vocabulary::Pi | Vocabulary::Grok
         )
     {
         return format!(
@@ -6134,8 +6150,8 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
         Vocabulary::OpenCode => {
             "/plan, /plan off · OpenCode's plan agent, or back to build\n/undo · undo the last turn, files and conversation\nOpenCode's own commands and skills work as you type them; /terminal opens this session in OpenCode alongside Inline.\n"
         }
-        Vocabulary::Amp | Vocabulary::Antigravity | Vocabulary::Grok => {
-            unreachable!("ACP providers have capability-limited help above")
+        Vocabulary::Amp | Vocabulary::Antigravity | Vocabulary::Pi | Vocabulary::Grok => {
+            unreachable!("ACP providers and Pi have capability-limited help above")
         }
     };
     let sessions = match vocabulary {

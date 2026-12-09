@@ -13,6 +13,8 @@ final class OutgoingSendOrder: @unchecked Sendable {
   private var lanes: [String: [String]] = [:]
   private var laneByTransaction: [String: String] = [:]
   private var waiters: [String: CheckedContinuation<Void, Never>] = [:]
+  /// Waits for any of several sends' turn (an album sent by one of its items).
+  private var groupWaiters: [UUID: (ids: Set<String>, continuation: CheckedContinuation<Void, Never>)] = [:]
 
   static func laneKey(chatId: Int64, peerId: Peer) -> String {
     chatId != 0 ? "chat:\(chatId)" : "peer:\(peerId)"
@@ -33,8 +35,13 @@ final class OutgoingSendOrder: @unchecked Sendable {
       guard let lane = laneByTransaction.removeValue(forKey: transactionId) else { return [] }
       lanes[lane]?.removeAll { $0 == transactionId }
       if lanes[lane]?.isEmpty == true { lanes[lane] = nil }
-      guard let head = lanes[lane]?.first, let waiter = waiters.removeValue(forKey: head) else { return [] }
-      return [waiter]
+      guard let head = lanes[lane]?.first else { return [] }
+      var resumed = waiters.removeValue(forKey: head).map { [$0] } ?? []
+      for (key, group) in groupWaiters where group.ids.contains(head) {
+        groupWaiters[key] = nil
+        resumed.append(group.continuation)
+      }
+      return resumed
     }
     resumed.forEach { $0.resume() }
   }
@@ -57,6 +64,28 @@ final class OutgoingSendOrder: @unchecked Sendable {
     } onCancel: {
       let waiter = lock.withLock { waiters.removeValue(forKey: transactionId) }
       waiter?.resume()
+    }
+  }
+
+  /// Returns once the lane's next send is one of `transactionIds` (every earlier send settled),
+  /// or on cancellation. Unregistered ids return immediately.
+  func waitForTurn(anyOf transactionIds: Set<String>) async {
+    let key = UUID()
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        let ready: Bool = lock.withLock {
+          guard !Task.isCancelled,
+                let lane = transactionIds.lazy.compactMap({ self.laneByTransaction[$0] }).first,
+                let head = lanes[lane]?.first, !transactionIds.contains(head)
+          else { return true }
+          groupWaiters[key] = (transactionIds, continuation)
+          return false
+        }
+        if ready { continuation.resume() }
+      }
+    } onCancel: {
+      let waiter = lock.withLock { groupWaiters.removeValue(forKey: key) }
+      waiter?.continuation.resume()
     }
   }
 

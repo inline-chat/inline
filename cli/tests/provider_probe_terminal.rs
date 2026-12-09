@@ -85,6 +85,9 @@ printf '{"loggedIn":true}'
                     "--non-interactive",
                 ])
                 .env("PATH", directory.path())
+                // Keep the newest-claude search away from the host's own
+                // installs (~/.local/bin, ~/.claude/local, ...).
+                .env("HOME", directory.path())
                 .env("INLINE_CLI_TELEMETRY", "off")
                 .env("INLINE_DATA_DIR", directory.path().join("data"))
                 .env("FORCE_COLOR", "1")

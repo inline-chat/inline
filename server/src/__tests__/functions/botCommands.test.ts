@@ -224,11 +224,14 @@ describe("bot commands", () => {
     }
     await db.insert(schema.members).values({ userId: creator.id, spaceId: space.id, role: "member" })
 
-    // Created first, so it has the lower user id.
-    const spaceBot = await createBot({ name: "Space Bot", username: "orderedspacebot" }, creatorContext)
-    const threadBot = await createBot({ name: "Thread Bot", username: "orderedthreadbot" }, creatorContext)
-    const spaceBotId = Number(spaceBot.bot?.id ?? 0n)
-    const threadBotId = Number(threadBot.bot?.id ?? 0n)
+    // The space-wide bot gets the lower user id, which used to sort first. Each
+    // pooled connection caches its own block of the user_id sequence, so
+    // creation order does not decide which bot gets it.
+    const first = await createBot({ name: "Ordered Bot A", username: "orderedbotabot" }, creatorContext)
+    const second = await createBot({ name: "Ordered Bot B", username: "orderedbotbbot" }, creatorContext)
+    const [spaceBot, threadBot] = [first.bot!, second.bot!].sort((a, b) => Number(a.id - b.id))
+    const spaceBotId = Number(spaceBot!.id)
+    const threadBotId = Number(threadBot!.id)
     expect(spaceBotId).toBeLessThan(threadBotId)
 
     for (const botUserId of [spaceBotId, threadBotId]) {
@@ -250,7 +253,7 @@ describe("bot commands", () => {
       creatorContext,
     )
 
-    expect(result.bots.map((group) => group.bot?.username)).toEqual(["orderedthreadbot", "orderedspacebot"])
+    expect(result.bots.map((group) => group.bot?.username)).toEqual([threadBot!.username, spaceBot!.username])
   })
 
   test("getPeerBotCommands inherits parent bot commands in reply threads", async () => {

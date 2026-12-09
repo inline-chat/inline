@@ -719,13 +719,20 @@ public actor DurableUploadCoordinator: MediaUploading {
   /// Whether this server takes a video's size at finish, so it can upload while it encodes.
   public nonisolated var acceptsSizeAtFinish: Bool { serverTraits.withLock { $0.takesSizeAtFinish } }
   private var retryingPendingCancellations = false
-  private struct PartTransferWaiter {
+  private struct PartTransferWaiter: Sendable {
     let id: UUID
     let continuation: CheckedContinuation<Bool, Never>
   }
-  private var partTransferWaiters: [PartTransferWaiter] = []
+  /// Waiters for a part-transfer slot, and the ids cancelled before their waiter registered. Behind a
+  /// lock, not actor state: the continuation body registers the waiter, and a TestFlight crash
+  /// (INLINE-IOS-MACOS-567, `Array.remove` in the cancel path) showed it can run off this actor.
+  private struct PartTransferQueue: Sendable {
+    var waiters: [PartTransferWaiter] = []
+    var cancelledBeforeRegistration: Set<UUID> = []
+  }
+  private nonisolated let partTransferQueue = OSAllocatedUnfairLock(initialState: PartTransferQueue())
   /// Transfers (parts, and one-part creates) waiting for a slot in the shared window.
-  var waitingPartTransfers: Int { partTransferWaiters.count }
+  var waitingPartTransfers: Int { partTransferQueue.withLock { $0.waiters.count } }
 
   public init(
     transport: any NativeUploadRPCTransport = Api.realtime,
@@ -1678,7 +1685,7 @@ public actor DurableUploadCoordinator: MediaUploading {
 
   private func acquirePartTransferSlot() async throws {
     try Task.checkCancellation()
-    guard activePartTransfers >= partWindow || !partTransferWaiters.isEmpty else {
+    guard activePartTransfers >= partWindow || waitingPartTransfers > 0 else {
       activePartTransfers += 1
       return
     }
@@ -1686,19 +1693,19 @@ public actor DurableUploadCoordinator: MediaUploading {
     let waiterID = UUID()
     let granted = await withTaskCancellationHandler {
       await withCheckedContinuation { continuation in
-        // The cancellation handler hops back to this actor. Re-check while actor-isolated
-        // registration is synchronous so cancellation cannot run before the waiter exists.
-        guard !Task.isCancelled else {
-          continuation.resume(returning: false)
-          return
+        // A cancellation that ran before this registration left its id behind; honor it here.
+        let cancelled = partTransferQueue.withLock { queue in
+          if queue.cancelledBeforeRegistration.remove(waiterID) != nil || Task.isCancelled { return true }
+          queue.waiters.append(PartTransferWaiter(id: waiterID, continuation: continuation))
+          return false
         }
-        partTransferWaiters.append(
-          PartTransferWaiter(id: waiterID, continuation: continuation)
-        )
+        if cancelled { continuation.resume(returning: false) }
       }
     } onCancel: {
-      Task { await self.cancelPartTransferWaiter(waiterID) }
+      cancelPartTransferWaiter(waiterID)
     }
+    // A cancel that found the waiter already granted left its id; nothing will claim it now.
+    partTransferQueue.withLock { _ = $0.cancelledBeforeRegistration.remove(waiterID) }
     guard granted else { throw CancellationError() }
     if Task.isCancelled {
       releasePartTransferSlot()
@@ -1715,9 +1722,13 @@ public actor DurableUploadCoordinator: MediaUploading {
     } else if let latency {
       partWindow = Self.adaptedPartWindow(partWindow, after: latency)
     }
-    while activePartTransfers < partWindow, !partTransferWaiters.isEmpty {
+    while activePartTransfers < partWindow {
+      let next = partTransferQueue.withLock { queue in
+        queue.waiters.isEmpty ? nil : queue.waiters.removeFirst()
+      }
+      guard let next else { break }
       activePartTransfers += 1
-      partTransferWaiters.removeFirst().continuation.resume(returning: true)
+      next.continuation.resume(returning: true)
     }
   }
 
@@ -1732,12 +1743,15 @@ public actor DurableUploadCoordinator: MediaUploading {
   /// hold a send forever.
   static let maximumMissingPartRounds = 3
 
-  private func cancelPartTransferWaiter(_ id: UUID) {
-    guard let index = partTransferWaiters.firstIndex(where: { $0.id == id }) else {
-      return
+  private nonisolated func cancelPartTransferWaiter(_ id: UUID) {
+    let waiter = partTransferQueue.withLock { queue -> PartTransferWaiter? in
+      guard let index = queue.waiters.firstIndex(where: { $0.id == id }) else {
+        queue.cancelledBeforeRegistration.insert(id)
+        return nil
+      }
+      return queue.waiters.remove(at: index)
     }
-    let waiter = partTransferWaiters.remove(at: index)
-    waiter.continuation.resume(returning: false)
+    waiter?.continuation.resume(returning: false)
   }
 
   @concurrent

@@ -2,7 +2,8 @@ import Foundation
 
 /// What a chat shows in place of the composer when the viewer can't message
 /// its bot. Exists only for a known "no": an unknown answer keeps the composer,
-/// and so does a bot that wrote to the viewer lately.
+/// and so does a bot that wrote to the viewer lately. A deleted bot says so
+/// instead of pointing at sharing.
 public struct BotNoAccessNotice: Equatable, Sendable {
   public let botUserID: Int64
   /// The owner to ask, when the app knows who it is.
@@ -14,6 +15,14 @@ public struct BotNoAccessNotice: Equatable, Sendable {
   public static func make(bot: User, access: AgentGrantAccess?, owner: User?) -> BotNoAccessNotice? {
     guard bot.bot == true, let access, access.isUnreachable else { return nil }
     let botName = bot.shortDisplayName
+    if access.isDeleted {
+      return BotNoAccessNotice(
+        botUserID: bot.id,
+        ownerUserID: nil,
+        text: String(localized: "\(botName) was deleted"),
+        actionTitle: nil
+      )
+    }
     guard access.ownerUserID > 0, let owner, owner.id == access.ownerUserID else {
       return BotNoAccessNotice(
         botUserID: bot.id,

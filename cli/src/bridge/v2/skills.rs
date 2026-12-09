@@ -146,6 +146,7 @@ impl SkillCatalog {
             Vocabulary::Claude
             | Vocabulary::OpenCode
             | Vocabulary::Antigravity
+            | Vocabulary::Pi
             | Vocabulary::Grok => {
                 let roots = skill_roots(
                     self.vocabulary,
@@ -226,6 +227,11 @@ fn skill_roots(
         Vocabulary::Antigravity => (
             &[".agents/skills", ".agent/skills"],
             &[".gemini/antigravity-cli/skills", ".gemini/skills"],
+        ),
+        // Pi reads its own folders and the shared `.agents` ones.
+        Vocabulary::Pi => (
+            &[".pi/skills", ".agents/skills"],
+            &[".pi/agent/skills", ".agents/skills"],
         ),
         // Grok Build reads its own folders and the shared agent and Claude
         // ones, in projects and the home folder.
