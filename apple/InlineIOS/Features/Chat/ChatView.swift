@@ -781,7 +781,7 @@ struct ChatView: View {
       }
       // Respect the iPad detail column without changing phone or preview
       // safe-area behavior, including the existing keyboard handling.
-      .edgesIgnoringSafeArea(IPadNavigationLane.isEnabled && !preview ? .vertical : .all)
+      .edgesIgnoringSafeArea(router.usesSplitView && !preview ? .vertical : .all)
     }
   }
 

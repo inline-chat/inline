@@ -1,44 +1,71 @@
 import InlineKit
+import InlineTranslation
 import SwiftUI
 
-/// Presented in a small popover when chat needs translation
+/// Shown once when a chat is mostly in a language the user doesn't read.
+///
+/// "Translate" turns translation on for this chat. "I read Persian" adds the language to the
+/// languages the user reads, so no chat in it is offered again. Closing it silences this chat.
 public struct TranslationPrompt: View {
   var peer: Peer
-  var action: (() -> Void)? = nil
+  var action: (() -> Void)?
 
   @Environment(\.dismiss) private var dismiss
+  private let language: LanguageTag?
 
+  /// - Parameter action: shows more translation options; called when the label is tapped.
   public init(peer: Peer, action: (() -> Void)? = nil) {
     self.peer = peer
     self.action = action
+    language = TranslationDetector.shared.assessment(for: peer)?.foreignLanguage
   }
 
   public var body: some View {
-    HStack {
-      // TODO: Translate this prompt in common user languages
-      Text(
-        "Translation available"
-      )
-      .fixedSize()
-      .onTapGesture {
-        // If action is provided, call it
-        action?()
+    HStack(spacing: 10) {
+      Text(title)
+        .fixedSize()
+        .onTapGesture { action?() }
+
+      Button("Translate") {
+        TranslationState.shared.setTranslationEnabled(true, for: peer)
+        dismiss()
+      }
+      #if os(macOS)
+      .buttonStyle(.borderedProminent)
+      .buttonBorderShape(.capsule)
+      .controlSize(.small)
+      #endif
+
+      if let language {
+        Button("I read \(language.localizedName())") {
+          ReadingLanguagesStore.shared.addChosenLanguage(language)
+          dismiss()
+        }
+        #if os(macOS)
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .controlSize(.small)
+        #endif
       }
 
       #if os(macOS)
-      // Close button
       dismissButton
       #endif
     }
+    .padding(.horizontal, 12)
     #if os(macOS)
-    .padding(.horizontal, 12)
-    .padding(.vertical, 6)
+      .padding(.vertical, 8)
     #else
-    .padding(.horizontal, 12)
-    .padding(.vertical, 4)
+      .padding(.vertical, 4)
     #endif
   }
 
+  private var title: String {
+    guard let language else { return String(localized: "Translation available") }
+    return String(localized: "Messages in \(language.localizedName())")
+  }
+
+  /// "Not now" for this chat.
   @ViewBuilder var dismissButton: some View {
     Button {
       TranslationAlertDismiss.shared.dismissForPeer(peer)
@@ -49,6 +76,7 @@ public struct TranslationPrompt: View {
     }
     .buttonStyle(.plain)
     .focusable(false)
+    .help("Don't suggest translation in this chat")
   }
 }
 

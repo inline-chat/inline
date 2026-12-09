@@ -36,7 +36,7 @@ import {
   type BucketId,
   type FrameInterceptor,
 } from "./server-model"
-import { useFakeTime, type FakeTime } from "./virtual-clock"
+import { realTurn, useFakeTime, type FakeTime } from "./virtual-clock"
 
 /**
  * A real account core (Db on in-memory SQLite, RealtimeClient with its real
@@ -148,6 +148,10 @@ export class CoreHarness {
       sink: false,
       recordSinks: [this.logs],
     })
+    // SQLite WASM start-up is real I/O. Under load it can outlast the whole
+    // virtual budget of `settleUntil`, which spends 120 s of fake time in a
+    // few hundred real milliseconds, so wait for it on the real clock first.
+    await this.awaitRealIo(this.disk.sharedDatabase(), "SQLite start-up")
     const store = this.disk.openStore(
       options.crashRule ? { crashRule: options.crashRule } : {},
     )
@@ -271,6 +275,35 @@ export class CoreHarness {
     const settled = outcome!
     if ("error" in settled) throw settled.error
     return settled.value
+  }
+
+  /**
+   * Await real I/O that no timer drives, without spending virtual time.
+   * `performance` is not faked, so the deadline is real.
+   */
+  private async awaitRealIo<T>(
+    promise: Promise<T>,
+    description: string,
+    realTimeoutMs = 60_000,
+  ): Promise<T> {
+    let outcome: { value: T } | { error: unknown } | undefined
+    promise.then(
+      (value) => {
+        outcome = { value }
+      },
+      (error: unknown) => {
+        outcome = { error }
+      },
+    )
+    const deadline = performance.now() + realTimeoutMs
+    while (outcome == null) {
+      if (performance.now() > deadline) {
+        throw new Error(`${description} did not finish within ${realTimeoutMs} ms of real time`)
+      }
+      await realTurn()
+    }
+    if ("error" in outcome) throw outcome.error
+    return outcome.value
   }
 
   connected() {

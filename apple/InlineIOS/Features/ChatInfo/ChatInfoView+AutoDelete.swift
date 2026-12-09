@@ -80,7 +80,7 @@ extension ChatInfoView {
       return
     }
 
-    DelayedDestructiveActionScheduler.shared.cancelAll()
+    DelayedDestructiveActionScheduler.shared.commitAll()
     let token = DelayedDestructiveActionScheduler.shared.schedule(
       action: send,
       onSuccess: {

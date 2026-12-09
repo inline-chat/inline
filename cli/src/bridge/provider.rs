@@ -74,6 +74,12 @@ pub(crate) fn bridge_provider_setup_descriptors() -> Vec<BridgeProviderSetupDesc
             runtime_executable: support.login_program,
         }
     }));
+    // Pi has no ACP route; its native driver is listed after them.
+    descriptors.push(BridgeProviderSetupDescriptor {
+        provider_id: "pi",
+        display_name: "Pi",
+        runtime_executable: "pi",
+    });
     descriptors
 }
 
@@ -107,6 +113,10 @@ pub(super) fn provider_profile_asset(provider_id: &str) -> Option<ProviderProfil
             "inline-antigravity-avatar.png",
             include_bytes!("../../assets/provider-avatars/antigravity.png"),
         ),
+        "pi" => (
+            "inline-pi-avatar.png",
+            include_bytes!("../../assets/provider-avatars/pi.png"),
+        ),
         "dots" => (
             "inline-dots-avatar.png",
             include_bytes!("../../assets/provider-avatars/dots.png"),
@@ -124,6 +134,7 @@ pub(super) fn provider_profile_asset(provider_id: &str) -> Option<ProviderProfil
             "opencode" => "opencode",
             "amp" => "amp",
             "antigravity" => "antigravity",
+            "pi" => "pi",
             "dots" => "dots",
             "muse" => "muse",
             _ => unreachable!(),
@@ -164,6 +175,7 @@ pub(super) fn provider_profile_asset_digest(asset: ProviderProfileAsset) -> Stri
 pub(super) fn provider_display_name(provider_id: &str) -> Option<&'static str> {
     match provider_id {
         "codex" => Some("Codex"),
+        "pi" => Some("Pi"),
         super::dots::DOTS_PROVIDER_ID => Some(super::dots::DOTS_DISPLAY_NAME),
         super::muse::MUSE_PROVIDER_ID => Some(super::muse::MUSE_DISPLAY_NAME),
         provider_id => provider_support(provider_id).map(|support| support.display_name),
@@ -202,6 +214,8 @@ pub(super) fn probe_provider(provider_id: &str) -> Result<ProviderProbe, String>
     }
     let (display_name, executable, aliases) = if provider_id == "codex" {
         ("Codex", "codex", &[][..])
+    } else if provider_id == "pi" {
+        ("Pi", "pi", &[][..])
     } else {
         let support = verified_acp_support(provider_id)?;
         (
@@ -352,6 +366,9 @@ fn probe_configured_provider_with_runtime(
 ) -> Result<ProviderProbe, String> {
     if provider_id == "claude" && super::v2_enabled_for(provider_id) {
         return probe_native_claude(Some(executable));
+    }
+    if provider_id == "pi" {
+        return probe_pi(executable);
     }
     if provider_id == "codex" {
         let version = probe_command(provider_id, executable, &["--version"], "Codex version")?;
@@ -526,6 +543,43 @@ fn probe_configured_provider_with_runtime(
         display_name: support.display_name,
         executable: executable.to_path_buf(),
         provider_runtime,
+        version,
+    })
+}
+
+/// Pi's version, checked against the oldest release the driver supports.
+pub(super) fn pi_version(executable: &std::path::Path) -> Result<String, String> {
+    let version = probe_command("pi", executable, &["--version"], "Pi version")?;
+    let parsed = inline_agent_driver_pi::version::parse(&version).ok_or_else(|| {
+        format!(
+            "the executable at {} did not report a Pi version",
+            executable.display()
+        )
+    })?;
+    if !inline_agent_driver_pi::version::supported(&parsed) {
+        return Err(format!(
+            "Pi {parsed} is too old for this Inline bridge; update Pi to {} or later (`npm install -g @earendil-works/pi-coding-agent`), then retry",
+            inline_agent_driver_pi::CORE_FLOOR
+        ));
+    }
+    Ok(parsed.to_string())
+}
+
+/// Pi has no login status command: it can work once it lists a model.
+fn probe_pi(executable: &std::path::Path) -> Result<ProviderProbe, String> {
+    let version = pi_version(executable)?;
+    let models = probe_command_allow_empty("pi", executable, &["--list-models"], "Pi models")?;
+    if models.trim().is_empty() || models.contains("No models available") {
+        return Err(
+            "Pi has no models it can use; run `pi`, sign in with /login (or set a provider API key), then rerun setup"
+                .to_string(),
+        );
+    }
+    Ok(ProviderProbe {
+        provider_id: "pi",
+        display_name: "Pi",
+        executable: executable.to_path_buf(),
+        provider_runtime: None,
         version,
     })
 }
@@ -2041,7 +2095,7 @@ mod tests {
     #[test]
     fn every_provider_has_a_distinct_valid_512_profile_asset() {
         let mut digests = HashSet::new();
-        for provider_id in ["codex", "claude", "opencode", "amp", "antigravity"] {
+        for provider_id in ["codex", "claude", "opencode", "amp", "antigravity", "pi"] {
             let asset = provider_profile_asset(provider_id).expect("profile asset");
             validate_provider_profile_asset(asset).expect("valid profile asset");
             assert_eq!(asset.provider_id, provider_id);

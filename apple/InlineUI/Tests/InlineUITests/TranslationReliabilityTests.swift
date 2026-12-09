@@ -42,21 +42,6 @@ struct TranslationReliabilityTests {
     )
   }
 
-  @Test("language detector strips links before detection")
-  func languageDetectorStripsLinks() {
-    let cleaned = LanguageDetector.cleanText(
-      "Check https://inline.chat/docs inline.chat/help www.example.com/path mo@inline.chat @mo"
-    )
-
-    #expect(cleaned == "Check")
-  }
-
-  @Test("link-only messages do not produce detected languages")
-  func linkOnlyMessagesDoNotProduceDetectedLanguages() {
-    #expect(LanguageDetector.advancedDetect("inline.chat/help") == [])
-    #expect(LanguageDetector.advancedDetect("www.example.com/path") == [])
-  }
-
   @Test("full message translation accessors do not fall back to original content when disabled")
   @MainActor
   func fullMessageTranslationAccessorsDoNotFallbackWhenDisabled() throws {

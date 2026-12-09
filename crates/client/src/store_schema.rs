@@ -243,9 +243,40 @@ pub(crate) fn open_file(
 ) -> StoreResult<Connection> {
     let target = v1_path(path);
     if !target.exists() {
+        convert_once(path, &target, &prepare)?;
+    }
+    prepare(&target)?;
+    let connection = Connection::open(&target).map_err(sqlite_error)?;
+    configure(&connection, true)?;
+    migrate(&connection)?;
+    Ok(connection)
+}
+
+/// Builds the version 1 file once, even when two processes open a new store
+/// together: they share one building file, so the second waits on a lock and
+/// then finds the store the first installed.
+fn convert_once(
+    path: &Path,
+    target: &Path,
+    prepare: &impl Fn(&Path) -> StoreResult<()>,
+) -> StoreResult<()> {
+    let lock_path = target.with_extension("sqlite.building-lock");
+    prepare(&lock_path)?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|error| StoreError::internal(format!("open store v1 lock: {error}")))?;
+    lock.lock()
+        .map_err(|error| StoreError::internal(format!("lock store v1 conversion: {error}")))?;
+    if !target.exists() {
         let building = target.with_extension("sqlite.building");
+        // A build that crashed leaves its file, and now its WAL, behind; a
+        // stale WAL must never be replayed into the new file.
         let _ = std::fs::remove_file(&building);
-        let _ = std::fs::remove_file(building.with_extension("building-journal"));
+        for suffix in ["building-journal", "building-wal", "building-shm"] {
+            let _ = std::fs::remove_file(building.with_extension(suffix));
+        }
         prepare(&building)?;
         {
             let connection = Connection::open(&building).map_err(sqlite_error)?;
@@ -262,15 +293,19 @@ pub(crate) fn open_file(
             connection
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(sqlite_error)?;
+            // Install it already in WAL mode: switching a shared file to WAL
+            // fails at once, without waiting, while another opener reads it.
+            // Closing the only connection checkpoints and removes the WAL.
+            connection
+                .pragma_update(None, "journal_mode", "WAL")
+                .map_err(sqlite_error)?;
         }
-        std::fs::rename(&building, &target)
+        std::fs::rename(&building, target)
             .map_err(|error| StoreError::internal(format!("install store v1: {error}")))?;
     }
-    prepare(&target)?;
-    let connection = Connection::open(&target).map_err(sqlite_error)?;
-    configure(&connection, true)?;
-    migrate(&connection)?;
-    Ok(connection)
+    // Anyone who opens the lock path after this sees the installed store first.
+    let _ = std::fs::remove_file(&lock_path);
+    Ok(())
 }
 
 /// Creates or upgrades the schema on an open connection.
@@ -294,6 +329,11 @@ pub(crate) fn migrate(connection: &Connection) -> StoreResult<()> {
 
 /// Connection settings: WAL for files so readers never wait on the writer.
 pub(crate) fn configure(connection: &Connection, file: bool) -> StoreResult<()> {
+    // First, so switching to WAL waits for another opener instead of failing
+    // with "database is locked".
+    connection
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(sqlite_error)?;
     if file {
         connection
             .pragma_update(None, "journal_mode", "WAL")
@@ -302,9 +342,6 @@ pub(crate) fn configure(connection: &Connection, file: bool) -> StoreResult<()> 
             .pragma_update(None, "synchronous", "NORMAL")
             .map_err(sqlite_error)?;
     }
-    connection
-        .busy_timeout(std::time::Duration::from_secs(5))
-        .map_err(sqlite_error)?;
     Ok(())
 }
 

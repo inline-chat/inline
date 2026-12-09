@@ -464,6 +464,10 @@ final class NewPhotoView: UIView {
   /// The photo drawn at this bubble's size in pixels, so it loads the smallest server size that
   /// fills the bubble (or the sender's own file). Unmeasured photos keep the full size.
   private func displayedPhotoInfo(for message: FullMessage) -> PhotoInfo? {
+    // TODO: A photo view configured before it joins a window has no display scale yet, so this
+    // guesses the main screen's. Guessing 1x and re-requesting on a `UITraitDisplayScale` change
+    // would load every such photo twice; instead, choose the size once the view has traits
+    // (in `didMoveToWindow` or layout) and drop this fallback.
     let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
     if let plannedSize, plannedSize.width > 0, plannedSize.height > 0 {
       return message.photoInfo?.displayed(in: PhotoPixelBox(points: plannedSize, scale: scale))

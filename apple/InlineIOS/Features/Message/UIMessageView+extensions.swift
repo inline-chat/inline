@@ -44,7 +44,7 @@ final class MessageBubbleView: UIView {
     super.backgroundColor = .clear
     isOpaque = false
     layer.cornerRadius = Self.cornerRadius
-    fillLayer.contentsScale = UIScreen.main.scale
+    fillLayer.contentsScale = max(traitCollection.displayScale, 1)
     fillLayer.fillRule = .nonZero
     fillLayer.fillColor = UIColor.black.cgColor
 
@@ -74,6 +74,9 @@ final class MessageBubbleView: UIView {
     colorTraitRegistration = registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
       (view: MessageBubbleView, _: UITraitCollection) in
       view.updateShape()
+    }
+    registerForTraitChanges([UITraitDisplayScale.self]) { (view: MessageBubbleView, _: UITraitCollection) in
+      view.fillLayer.contentsScale = max(view.traitCollection.displayScale, 1)
     }
   }
 
@@ -246,7 +249,7 @@ final class MessageBubbleView: UIView {
       gradient.endPoint = lightingLayer.endPoint
 
       let tailMask = CAShapeLayer()
-      tailMask.contentsScale = UIScreen.main.scale
+      tailMask.contentsScale = max(traitCollection.displayScale, 1)
       tailMask.fillColor = UIColor.black.cgColor
       tailMask.frame = bounds
       tailMask.path = path.cgPath
@@ -254,7 +257,7 @@ final class MessageBubbleView: UIView {
       fadeLayer = gradient
     } else {
       let shape = CAShapeLayer()
-      shape.contentsScale = UIScreen.main.scale
+      shape.contentsScale = max(traitCollection.displayScale, 1)
       shape.fillColor = color.cgColor
       shape.path = path.cgPath
       fadeLayer = shape

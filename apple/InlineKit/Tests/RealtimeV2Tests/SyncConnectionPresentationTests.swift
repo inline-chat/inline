@@ -40,4 +40,71 @@ struct SyncConnectionPresentationTests {
     try await Task.sleep(for: .milliseconds(350))
     #expect(state.displayedConnectionState == nil)
   }
+
+  @Test("sync work that starts while connected stays hidden for its first second on both platforms")
+  @MainActor
+  func connectedUpdatingStaysHidden() async throws {
+    #expect(RealtimeConnectionDisplayPolicy.iOS.connectedUpdatingDelaySeconds == 1)
+    #expect(RealtimeConnectionDisplayPolicy.macOS.connectedUpdatingDelaySeconds == 1)
+
+    let state = RealtimeState(displayPolicy: .iOS)
+    state.applyConnectionState(.connected)
+    state.applyConnectionState(.updating)
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(state.displayedConnectionState == nil)
+    state.applyConnectionState(.connected)
+    try await Task.sleep(for: .milliseconds(600))
+    #expect(state.displayedConnectionState == nil)
+  }
+
+  @Test("long sync work while connected shows Updating after the connected grace")
+  @MainActor
+  func longConnectedUpdatingShows() async throws {
+    let state = RealtimeState(displayPolicy: .init(
+      coldStartDelaySeconds: 0,
+      reconnectDelaySeconds: 0.05,
+      hideDelaySeconds: 0,
+      connectedUpdatingDelaySeconds: 0.3
+    ))
+    state.applyConnectionState(.connected)
+    state.applyConnectionState(.updating)
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(state.displayedConnectionState == nil)
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(state.displayedConnectionState == .updating)
+  }
+
+  @Test("a lost connection during the connected grace shows Connecting at the reconnect delay")
+  @MainActor
+  func connectingCutsConnectedGraceShort() async throws {
+    let state = RealtimeState(displayPolicy: .init(
+      coldStartDelaySeconds: 0,
+      reconnectDelaySeconds: 0.1,
+      hideDelaySeconds: 0,
+      connectedUpdatingDelaySeconds: 5
+    ))
+    state.applyConnectionState(.connected)
+    state.applyConnectionState(.updating)
+    try await Task.sleep(for: .milliseconds(50))
+    state.applyConnectionState(.connecting)
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(state.displayedConnectionState == .connecting)
+  }
+
+  @Test("catch-up after a reconnect keeps the reconnect grace, not the connected one")
+  @MainActor
+  func reconnectCatchUpUsesReconnectGrace() async throws {
+    let state = RealtimeState(displayPolicy: .init(
+      coldStartDelaySeconds: 0,
+      reconnectDelaySeconds: 0.1,
+      hideDelaySeconds: 0,
+      connectedUpdatingDelaySeconds: 5
+    ))
+    state.applyConnectionState(.connected)
+    state.applyConnectionState(.connecting)
+    try await Task.sleep(for: .milliseconds(30))
+    state.applyConnectionState(.updating)
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(state.displayedConnectionState == .updating)
+  }
 }

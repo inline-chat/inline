@@ -122,6 +122,30 @@ describe("messages.setChatAutoDelete", () => {
     expect(persistedInfo?.oneofKind === "chatInfo" ? persistedInfo.chatInfo.autoDeletePeriod : undefined).toBe(7 * DAY)
   })
 
+  test("turning it on clears more than one pass of older history before answering", async () => {
+    const { userA, userB, chat } = await createDm("auto-delete-backlog-now")
+    const old = 1_200
+    await db.insert(schema.messages).values(
+      Array.from({ length: old }, (_, index) => ({
+        chatId: chat.id,
+        messageId: index + 1,
+        fromId: userA.id,
+        date: secondsAgo(30 * DAY - index),
+        text: `message ${index + 1}`,
+      })),
+    )
+    await insertMessage({ chatId: chat.id, messageId: old + 1, fromId: userB.id, date: secondsAgo(HOUR) })
+
+    const result = await setChatAutoDelete(
+      { peer: inputPeerForUser(userB.id), period: 7 * DAY },
+      testUtils.functionContext({ userId: userA.id }),
+    )
+
+    // Two capped passes, both before the answer; then the recent message and the service message.
+    expect(result.updates.map((update) => update.update.oneofKind)).toEqual(["chatInfo", "clearChatHistory", "clearChatHistory"])
+    expect(await messageIds(chat.id)).toEqual([old + 1, old + 2])
+  })
+
   test("the same value is a no-op and turning it off keeps history", async () => {
     const { userA, userB, chat } = await createDm("auto-delete-off")
     const context = testUtils.functionContext({ userId: userB.id })

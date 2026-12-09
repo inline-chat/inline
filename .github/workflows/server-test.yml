@@ -234,6 +234,25 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      # Test databases are disposable; skip the disk syncs that make every
+      # commit and per-test cleanup wait on the runner's slow disk.
+      - name: Make CI PostgreSQL non-durable
+        env:
+          PGPASSWORD: postgres
+        run: |
+          set -euo pipefail
+          admin=(psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -Atq)
+          for setting in "fsync = off" "synchronous_commit = off" "full_page_writes = off"; do
+            "${admin[@]}" -c "ALTER SYSTEM SET $setting"
+          done
+          "${admin[@]}" -c "SELECT pg_reload_conf()"
+          for _ in $(seq 1 20); do
+            [ "$("${admin[@]}" -c "SHOW fsync")" = off ] && exit 0
+            sleep 0.25
+          done
+          echo "PostgreSQL did not apply fsync = off"
+          exit 1
+
       - name: Ensure public workspaces
         run: bash scripts/ci/ensure-public-workspaces.sh
 

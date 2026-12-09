@@ -382,10 +382,17 @@ describe("cached pure AES backend", () => {
     const key = Uint8Array.from(randomBytes(32))
     const iv = Uint8Array.from(randomBytes(32))
     const record = Uint8Array.from(randomBytes(64 * 1024))
+    // Best of several runs after a warm-up: one sample loses to a JIT tier-up
+    // or a preempted thread on a loaded machine, the minimum does not.
     const time = (run: () => void) => {
-      const started = performance.now()
       run()
-      return performance.now() - started
+      let best = Infinity
+      for (let sample = 0; sample < 5; sample += 1) {
+        const started = performance.now()
+        run()
+        best = Math.min(best, performance.now() - started)
+      }
+      return best
     }
     const pureMs = time(() => pure.igeDecrypt(record, key, iv))
     const cachedMs = time(() => cached.igeDecrypt(record, key, iv))

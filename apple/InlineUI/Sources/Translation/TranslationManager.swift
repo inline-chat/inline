@@ -2,6 +2,7 @@ import Foundation
 import GRDB
 import InlineKit
 import InlineProtocol
+import InlineTranslation
 import Logger
 
 actor TranslationManager {
@@ -32,13 +33,15 @@ actor TranslationManager {
     log.debug("Successfully sent translation request to API")
   }
 
-  /// Filter messages that need translation
+  /// Messages from others in a language the user doesn't read, without a current translation.
+  /// See `TranslationPolicy`.
   func filterMessagesNeedingTranslation(
     messages: [FullMessage],
     targetLanguage: String
   ) async throws -> [InlineKit.Message] {
     log.debug("Filtering \(messages.count) messages for translation needs")
 
+    let reading = ReadingLanguagesStore.shared.current
     var messagesNeedingTranslation: [InlineKit.Message] = []
 
     for fullMessage in messages {
@@ -57,12 +60,9 @@ actor TranslationManager {
         }
       }
 
-      // Detect message language outside of DB transaction
-      let detectedLanguages = LanguageDetector.advancedDetect(text)
-      log.debug("Detected languages: \(detectedLanguages) for message \(message.messageId)")
-
-      // Translate if it contains a language other than the target language
-      if detectedLanguages.count > 0, detectedLanguages.contains(where: { $0 != targetLanguage }) {
+      let key = LanguageDetectionCache.Key(chatID: message.chatId, messageID: message.messageId, revision: message.rev)
+      let detection = await LanguageDetectionCache.shared.detection(for: .init(key: key, text: text)).detection
+      if TranslationPolicy.shouldTranslate(detection, isOutgoing: message.out == true, reading: reading) {
         messagesNeedingTranslation.append(message)
       }
     }

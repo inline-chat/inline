@@ -411,7 +411,7 @@ extension LiquidGlassComposeView: UITextViewDelegate {
 
   func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
     // Handle return key for sending
-    if text == "\n", UIDevice.current.userInterfaceIdiom != .pad {
+    if text == "\n", traitCollection.userInterfaceIdiom != .pad {
       sendTapped()
       return false
     }

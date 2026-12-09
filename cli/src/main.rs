@@ -686,7 +686,7 @@ One-pass review:
 enum ComputerUseCommand {
     #[command(
         about = "Serve computer-use tools over stdio MCP",
-        after_help = "Inline's agent bridge gives this server to Claude, OpenCode, Amp and Antigravity sessions.\nTo use it in another agent:\n  claude mcp add computer -- inline computer-use mcp"
+        after_help = "Inline's agent bridge gives this server to Claude, OpenCode, Amp, Antigravity and Pi sessions.\nTo use it in another agent:\n  claude mcp add computer -- inline computer-use mcp"
     )]
     Mcp,
 }
@@ -737,6 +737,7 @@ impl Command {
                 Some(SetupCommand::Claude(_)) => "setup_claude",
                 Some(SetupCommand::Amp(_)) => "setup_amp",
                 Some(SetupCommand::Antigravity(_)) => "setup_antigravity",
+                Some(SetupCommand::Pi(_)) => "setup_pi",
                 Some(SetupCommand::Dots(_)) => "setup_dots",
                 Some(SetupCommand::Muse(_)) => "setup_muse",
                 Some(SetupCommand::Hermes(_)) => "setup_hermes",
@@ -800,6 +801,8 @@ enum SetupCommand {
     Amp(SetupAgentArgs),
     #[command(about = "Set up Antigravity as an experimental personal Inline bot")]
     Antigravity(SetupAgentArgs),
+    #[command(about = "Set up Pi as an experimental personal Inline bot")]
+    Pi(SetupAgentArgs),
     #[command(about = "Bridge your ChatGPT Dot into Inline as a personal bot")]
     Dots(SetupDotsArgs),
     /// Personal alpha: bridge your Meta Muse main chat into Inline.
@@ -3286,7 +3289,31 @@ fn main() {
         return;
     }
 
-    run_cli(cli, flags, started_at);
+    run_on_large_stack(move || run_cli(cli, flags, started_at));
+}
+
+/// Stack for the thread that runs a command. Every command's future is
+/// polled from one function, and in debug builds its frame grows with each
+/// bridge compiled in; 8 MiB on the process's main thread is not enough.
+/// Only the pages touched are committed.
+const CLI_STACK_BYTES: usize = 64 * 1024 * 1024;
+
+fn run_on_large_stack(run: impl FnOnce() + Send + 'static) {
+    let thread = std::thread::Builder::new()
+        .name("inline-cli".into())
+        .stack_size(CLI_STACK_BYTES)
+        .spawn(run);
+    match thread {
+        Ok(thread) => {
+            if let Err(panic) = thread.join() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+        Err(error) => {
+            eprintln!("Error: could not start: {error}");
+            std::process::exit(1);
+        }
+    }
 }
 
 /// True when `--help` (or a missing subcommand) is for the root or a command
@@ -3644,6 +3671,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             SetupCommand::Claude(args) => ("claude", args),
                             SetupCommand::Amp(args) => ("amp", args),
                             SetupCommand::Antigravity(args) => ("antigravity", args),
+                            SetupCommand::Pi(args) => ("pi", args),
                             SetupCommand::Dots(args) => (
                                 "dots",
                                 SetupAgentArgs {
@@ -9960,7 +9988,7 @@ mod cli_parsing_tests {
 
     #[test]
     fn parses_all_provider_setup_and_bridge_lifecycle_commands() {
-        for provider in ["codex", "opencode", "claude", "amp", "antigravity"] {
+        for provider in ["codex", "opencode", "claude", "amp", "antigravity", "pi"] {
             let cli = Cli::try_parse_from([
                 "inline",
                 "setup",
@@ -9990,6 +10018,10 @@ mod cli_parsing_tests {
                 }
                 | Command::Setup {
                     command: Some(SetupCommand::Antigravity(args)),
+                    ..
+                }
+                | Command::Setup {
+                    command: Some(SetupCommand::Pi(args)),
                     ..
                 } => args,
                 _ => panic!("expected provider setup command"),

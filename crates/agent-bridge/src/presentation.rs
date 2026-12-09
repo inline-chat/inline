@@ -1018,8 +1018,22 @@ fn redact_url(token: &str, keep_locations: bool) -> String {
     }
 }
 
+/// Whether a URL query or fragment parameter carries a secret.
+fn secret_url_parameter(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    // Signed URLs name their signature per provider (`X-Amz-Signature`,
+    // `X-Goog-Signature`, `sig`).
+    sensitive_assignment_name(name)
+        || lower.ends_with("signature")
+        || matches!(
+            lower.as_str(),
+            "key" | "sig" | "code" | "auth" | "x-amz-credential" | "x-amz-security-token"
+        )
+}
+
 /// A URL with only its secrets removed: the password, and the values of
-/// query parameters named like secrets (`token`, `api_key`, signatures).
+/// query and fragment parameters named like secrets (`token`, `api_key`,
+/// signatures). OAuth implicit flows return `#access_token=…`.
 fn redact_url_secrets(token: &str) -> String {
     let Some((start, url_end, mut parsed)) = parse_url_span(token) else {
         return token.to_string();
@@ -1034,21 +1048,7 @@ fn redact_url_secrets(token: &str) -> String {
             .query_pairs()
             .map(|(name, value)| (name.into_owned(), value.into_owned()))
             .collect();
-        let secret = |name: &str| {
-            let lower = name.to_ascii_lowercase();
-            sensitive_assignment_name(name)
-                || matches!(
-                    lower.as_str(),
-                    "key"
-                        | "sig"
-                        | "signature"
-                        | "code"
-                        | "auth"
-                        | "x-amz-signature"
-                        | "x-amz-credential"
-                        | "x-amz-security-token"
-                )
-        };
+        let secret = secret_url_parameter;
         if pairs.iter().any(|(name, _)| secret(name)) {
             let mut query = parsed.query_pairs_mut();
             query.clear();
@@ -1056,6 +1056,24 @@ fn redact_url_secrets(token: &str) -> String {
                 query.append_pair(name, if secret(name) { "[redacted]" } else { value });
             }
             drop(query);
+            changed = true;
+        }
+    }
+    if let Some(fragment) = parsed.fragment().filter(|fragment| fragment.contains('=')) {
+        let pairs: Vec<(String, String)> = url::form_urlencoded::parse(fragment.as_bytes())
+            .map(|(name, value)| (name.into_owned(), value.into_owned()))
+            .collect();
+        if pairs.iter().any(|(name, _)| secret_url_parameter(name)) {
+            let mut redacted = url::form_urlencoded::Serializer::new(String::new());
+            for (name, value) in &pairs {
+                let value = if secret_url_parameter(name) {
+                    "[redacted]"
+                } else {
+                    value
+                };
+                redacted.append_pair(name, value);
+            }
+            parsed.set_fragment(Some(&redacted.finish()));
             changed = true;
         }
     }
@@ -1739,6 +1757,16 @@ mod tests {
         }
         assert!(hidden.contains("page=2"), "{hidden}");
         assert!(hidden.contains("api.example.com/v1"), "{hidden}");
+        // Signed URLs from any provider, and OAuth tokens in a fragment.
+        let hidden = sanitize_shared_output(
+            "https://storage.googleapis.com/b/o?X-Goog-Algorithm=GOOG4&X-Goog-Signature=0a1b2c3d https://app.example.com/cb#access_token=ya29tok&state=s1",
+        )
+        .expect("text");
+        for secret in ["0a1b2c3d", "ya29tok"] {
+            assert!(!hidden.contains(secret), "{secret} leaked: {hidden}");
+        }
+        assert!(hidden.contains("X-Goog-Algorithm=GOOG4"), "{hidden}");
+        assert!(hidden.contains("state=s1"), "{hidden}");
         // Diagnostics keep redacting paths.
         assert_eq!(
             sanitize_diagnostic_text("/Users/mo/dev/app/src/main.rs").as_deref(),

@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class InstallerTest(unittest.TestCase):
-    def install(self, shell, architecture, libc, *, bad_checksum=False, jq=False, signed=False, bad_signature=False, wrong_channel=False, unsafe_archive=False, preserve_existing=False, preserve_symlink=False, options=(), setup_env=None):
+    def install(self, shell, architecture, libc, *, terminal=None, bad_checksum=False, jq=False, signed=False, bad_signature=False, wrong_channel=False, unsafe_archive=False, preserve_existing=False, preserve_symlink=False, options=(), setup_env=None, hermes=False):
         with tempfile.TemporaryDirectory(prefix="inline-installer-") as directory:
             root = Path(directory)
             tools = root / "tools"
@@ -94,6 +94,8 @@ class InstallerTest(unittest.TestCase):
                 environment.pop("INLINE_RELEASE_MANIFEST_URL")
             if setup_env is not None:
                 environment["INLINE_SETUP"] = setup_env
+            if hermes:
+                environment["HERMES_HOME"] = str(root / "hermes")
             if preserve_existing:
                 existing = tools / "inline"
                 existing.write_text("foreign installation must survive")
@@ -104,9 +106,14 @@ class InstallerTest(unittest.TestCase):
                 original = root / "package-owned"
                 original.write_text("package manager owns this")
                 (destination / "inline").symlink_to(original)
-            # A new session has no controlling terminal, like CI: /dev/tty fails.
-            result = subprocess.run([shell, "-s", "--", *options], input=script,
-                text=True, capture_output=True, timeout=20, env=environment, start_new_session=True)
+            if terminal is None:
+                # A new session has no controlling terminal, like CI: /dev/tty fails.
+                result = subprocess.run([shell, "-s", "--", *options], input=script,
+                    text=True, capture_output=True, timeout=20, env=environment, start_new_session=True)
+            else:
+                result, terminal["output"] = self.run_with_terminal(
+                    [shell, "-s", "--", *options], script, environment,
+                    stderr_is_terminal=terminal["stderr"], answer=terminal.get("answer", ""))
             if preserve_existing:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(existing.read_text(), "foreign installation must survive")
@@ -120,11 +127,70 @@ class InstallerTest(unittest.TestCase):
                 self.assertFalse((destination / "inline").exists())
             else:
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f"Detected target: {target}", result.stderr)
+                log = terminal["output"] if terminal and terminal["stderr"] else result.stderr
+                self.assertIn(f"Detected target: {target}", log)
                 self.assertEqual((destination / "inline").read_bytes(), payload)
                 self.assertTrue(os.access(destination / "inline", os.X_OK))
                 calls = (root / "home" / "inline-calls.log").read_text().splitlines()
                 return result, calls
+
+    @staticmethod
+    def run_with_terminal(command, script, environment, *, stderr_is_terminal, answer):
+        """Run with a pseudo-terminal as the controlling terminal and stdin from the script.
+
+        The answer is typed only once the question shows on the terminal, as a person would.
+        """
+        import fcntl
+        import pty
+        import select
+        import termios
+        import time
+        master, slave = pty.openpty()
+
+        def attach():
+            os.setsid()
+            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+        output = b""
+        with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            stdin.write(script.encode())
+            stdin.seek(0)
+            try:
+                process = subprocess.Popen(command, stdin=stdin, stdout=stdout,
+                    stderr=slave if stderr_is_terminal else stderr, env=environment,
+                    preexec_fn=attach, pass_fds=(slave,))
+                deadline = time.monotonic() + 20
+                answered = False
+                while process.poll() is None:
+                    if time.monotonic() > deadline:
+                        process.kill()
+                        process.wait()
+                        raise AssertionError(f"installer did not finish; terminal showed {output!r}")
+                    ready, _, _ = select.select([master], [], [], 0.05)
+                    if ready:
+                        try:
+                            output += os.read(master, 4096)
+                        except OSError:
+                            pass
+                    if not answered and b"[Y/n]" in output:
+                        os.write(master, answer.encode())
+                        answered = True
+                while select.select([master], [], [], 0)[0]:
+                    try:
+                        chunk = os.read(master, 4096)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    output += chunk
+            finally:
+                os.close(slave)
+                os.close(master)
+            stdout.seek(0)
+            stderr.seek(0)
+            result = subprocess.CompletedProcess(command, process.returncode,
+                stdout.read().decode(), stderr.read().decode())
+        return result, output.decode(errors="replace")
 
     def test_linux_architectures_libcs_and_shells(self):
         for shell in dict.fromkeys(filter(None, [shutil.which("sh"), shutil.which("dash"), shutil.which("bash")])):
@@ -153,6 +219,25 @@ class InstallerTest(unittest.TestCase):
         result, calls = self.install(sh, "x86_64", "gnu", setup_env="1")
         self.assertEqual(calls[-1], "setup")
         result, calls = self.install(sh, "x86_64", "gnu", options=["--no-setup"], setup_env="1")
+        self.assertNotIn("setup", calls)
+        result, calls = self.install(sh, "x86_64", "gnu", hermes=True)
+        self.assertNotIn("setup", calls)
+
+    def test_setup_question_needs_stderr_on_the_terminal(self):
+        sh = shutil.which("sh")
+        # A tool that captures the installer's output must never get an unseen question.
+        terminal = {"stderr": False, "answer": "\n"}
+        result, calls = self.install(sh, "x86_64", "gnu", terminal=terminal)
+        self.assertNotIn("setup", calls)
+        self.assertNotIn("Set up this computer now?", terminal["output"])
+        self.assertIn("Next: run 'inline setup'", result.stderr)
+        # A person at the terminal still gets the question, and Enter means yes.
+        terminal = {"stderr": True, "answer": "\n"}
+        result, calls = self.install(sh, "x86_64", "gnu", terminal=terminal)
+        self.assertIn("Set up this computer now?", terminal["output"])
+        self.assertEqual(calls[-1], "setup")
+        terminal = {"stderr": True, "answer": "n\n"}
+        result, calls = self.install(sh, "x86_64", "gnu", terminal=terminal)
         self.assertNotIn("setup", calls)
 
     def test_unknown_installer_option_installs_nothing(self):

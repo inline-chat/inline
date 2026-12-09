@@ -30,7 +30,7 @@ _MACHINE_SETUP_PROTOCOL_VERSION = 1
 # Hermes' own tolerance: macOS readings of one process's start time drift about a second
 # after boot-clock adjustments, and 200 is 2 s on every platform's scale.
 _START_TIME_DRIFT_TOLERANCE = 200
-_PROBE_USER_AGENT = "inline-hermes-agent-adapter/1.2.8"
+_PROBE_USER_AGENT = "inline-hermes-agent-adapter/1.2.9"
 _ENV_REFERENCE_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 
 
@@ -211,7 +211,8 @@ def _install_inline_cli(hermes_setup) -> str | None:
             return None
         try:
             result = subprocess.run(
-                [shell_bin, "-s"],
+                # Hermes runs its own setup; never let the installer start `inline setup`.
+                [shell_bin, "-s", "--", "--no-setup"],
                 input=download.stdout,
                 timeout=180,
                 check=False,

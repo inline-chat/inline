@@ -673,8 +673,14 @@ pub(super) async fn deliver_pending_final_with_attachments_transport<T: StreamMe
             peer: PeerRef::Chat {
                 chat_id: InlineId::new(chat_id),
             },
+            // The server stores photos as JPEG or PNG; WebP and GIF go as files.
             kind: match attachment.kind {
-                OutputAttachmentKind::Image => MediaKind::Photo,
+                OutputAttachmentKind::Image
+                    if matches!(attachment.mime_type.as_str(), "image/jpeg" | "image/png") =>
+                {
+                    MediaKind::Photo
+                }
+                OutputAttachmentKind::Image => MediaKind::Document,
             },
             file_name: Some(attachment.file_name.clone()),
             mime_type: Some(attachment.mime_type.clone()),

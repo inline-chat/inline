@@ -232,6 +232,7 @@ mod tests {
         assert_eq!(AgentTarget::Claude.descriptor().executable, "claude");
         assert_eq!(AgentTarget::Amp.descriptor().executable, "amp");
         assert_eq!(AgentTarget::Antigravity.descriptor().executable, "agy");
+        assert_eq!(AgentTarget::Pi.descriptor().executable, "pi");
     }
 
     #[cfg(unix)]
