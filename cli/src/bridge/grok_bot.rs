@@ -44,7 +44,10 @@ use tokio::sync::{broadcast, watch};
 use tokio::time::Instant;
 
 use super::account::ProviderInstallationConfig;
-use super::dots::{BotDm, ProfileSync, RelayHost, relay_event, report_readiness, serve_relay};
+use super::dots::{
+    BotDm, ProfileSync, RelayHost, admit_guest, guest_candidate, relay_event, report_readiness,
+    serve_relay,
+};
 use super::supervisor::{ProviderConnectionLease, ProviderReadiness};
 
 /// Provider id of the Grok Bot bridge.
@@ -455,7 +458,11 @@ pub(crate) async fn run_grokbot_relay(
                     report: &report,
                 },
                 until_stopped(this_stopped),
-                async |event: &ClientEvent| relay_event(event, dm_chat_id),
+                async |event: &ClientEvent| match guest_candidate(event, dm_chat_id, owner_user_id)
+                {
+                    Some(candidate) => admit_guest(&bot, &bot_store, dm_chat_id, candidate).await,
+                    None => relay_event(event, dm_chat_id),
+                },
             );
             tokio::pin!(serve);
             tokio::select! {
@@ -1507,7 +1514,7 @@ async fn run_satellite(
                     satellite.name.clone()
                 },
                 bot.clone(),
-                store,
+                store.clone(),
                 dm_chat_id,
                 &dir.join("grokbot-relay.sqlite"),
                 Some(ProfileSync {
@@ -1523,6 +1530,7 @@ async fn run_satellite(
                 satellite.bot_user_id,
             )
             .await?;
+            let guest_store = store;
             let report = |health: &RelayHealth| {
                 log::info!(target: LOG, "{label}: {:?}", health.connector);
             };
@@ -1539,7 +1547,11 @@ async fn run_satellite(
                     report: &report,
                 },
                 until_stopped(stopped.clone()),
-                async |event: &ClientEvent| relay_event(event, dm_chat_id),
+                async |event: &ClientEvent| match guest_candidate(event, dm_chat_id, owner_user_id)
+                {
+                    Some(candidate) => admit_guest(&bot, &guest_store, dm_chat_id, candidate).await,
+                    None => relay_event(event, dm_chat_id),
+                },
             )
             .await;
             let _ = bot.shutdown().await;

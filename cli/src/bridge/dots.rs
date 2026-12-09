@@ -900,7 +900,7 @@ async fn server_chat_parent(bot: &InlineClient, chat_id: InlineId) -> Option<Inl
 /// People need it shared with them; any chat but their own DM with the bot
 /// also needs a mention. The owner can mention it anywhere, and needs none in
 /// a subthread of their DM, which gets its own thread with the Dot.
-async fn admit_guest(
+pub(crate) async fn admit_guest(
     bot: &InlineClient,
     store: &SqliteStore,
     dm_chat_id: InlineId,
@@ -970,7 +970,7 @@ async fn admit_guest(
                 PeerRef::Chat {
                     chat_id: InlineId::new(candidate.chat_id),
                 },
-                "This Dot hasn't been shared with you. Its owner can share it with /share.",
+                "This bot hasn't been shared with you. Its owner can share it with /share.",
             );
             reply.reply_to_message_id = Some(InlineId::new(candidate.message_id));
             if let Ok(external_id) = BotDm::external(&format!(

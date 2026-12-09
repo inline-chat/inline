@@ -19,7 +19,9 @@ use inline_muse::{LinkOptions, MuseClient, MuseConnector, MuseSettings};
 use inline_relay::{Relay, RelayConfig, RelayHealth, RelayStore};
 
 use super::account::ProviderInstallationConfig;
-use super::dots::{BotDm, RelayHost, relay_event, report_readiness, serve_relay};
+use super::dots::{
+    BotDm, RelayHost, admit_guest, guest_candidate, relay_event, report_readiness, serve_relay,
+};
 use super::supervisor::{ProviderConnectionLease, ProviderReadiness};
 
 /// Provider id of the Muse bridge.
@@ -266,7 +268,8 @@ pub(crate) async fn run_muse_relay(
             _ = super::setup::wait_for_control_shutdown(&mut external_shutdown) => {}
         }
     };
-    // Muse is personal: only the owner's DM traffic is relayed.
+    // The owner's DM, plus mentions elsewhere by the owner or people it's
+    // shared with; each chat gets its own Muse side chat.
     let result = serve_relay(
         RelayHost {
             label: "",
@@ -280,7 +283,10 @@ pub(crate) async fn run_muse_relay(
             report: &report,
         },
         stop,
-        async |event: &ClientEvent| relay_event(event, dm_chat_id),
+        async |event: &ClientEvent| match guest_candidate(event, dm_chat_id, owner_user_id) {
+            Some(candidate) => admit_guest(&bot, &bot_store, dm_chat_id, candidate).await,
+            None => relay_event(event, dm_chat_id),
+        },
     )
     .await
     .map_err(io::Error::other);
