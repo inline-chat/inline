@@ -6174,6 +6174,30 @@ async def assert_callback_state_lifecycle():
     assert "confirm-cancel" not in adapter._slash_sessions
     assert edits[-1][1:] == ("Cancelled.", {"rows": []})
 
+    # Hermes 1.0 publishes the resolver as approval.slash_confirm; it wins over the tools shim.
+    approval_pkg = types.ModuleType("approval")
+    public_slash_confirm = types.ModuleType("approval.slash_confirm")
+    public_slash_calls = []
+
+    async def resolve_public_slash(session_key, confirm_id, choice):
+        public_slash_calls.append((session_key, confirm_id, choice))
+        return "public slash done"
+
+    public_slash_confirm.resolve = resolve_public_slash
+    approval_pkg.slash_confirm = public_slash_confirm
+    sys.modules["approval"] = approval_pkg
+    sys.modules["approval.slash_confirm"] = public_slash_confirm
+    try:
+        slash_calls_before = len(slash_state["calls"])
+        adapter._slash_sessions["confirm-public"] = "session-6"
+        assert await adapter._handle_slash_action(action_event("sc:always:confirm-public", "interaction-public"))
+        assert public_slash_calls == [("session-6", "confirm-public", "always")]
+        assert len(slash_state["calls"]) == slash_calls_before
+        assert edits[-1][1:] == ("public slash done", {"rows": []})
+    finally:
+        del sys.modules["approval"]
+        del sys.modules["approval.slash_confirm"]
+
     adapter._clarify_sessions["clarify-2"] = "session-5"
     adapter._clarify_choices["clarify-2"] = ["A", "B"]
     clarify_state["resolve"] = False

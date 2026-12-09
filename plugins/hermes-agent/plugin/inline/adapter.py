@@ -3404,7 +3404,7 @@ class InlineAdapter(BasePlatformAdapter):
             return status
 
     async def refresh_skill_group(self) -> tuple[int, int]:
-        """Republish Inline catalogs after Hermes `/reload-skills`."""
+        """Republish Inline catalogs after Hermes `/reload skills` (`/reload-skills` before 1.0)."""
         status = await self._sync_inline_catalogs(reason="reload_skills")
         return (int(status["skills"].get("count") or 0), 0)
 
@@ -5813,7 +5813,11 @@ class InlineAdapter(BasePlatformAdapter):
             await self._answer_action(str(event.get("interactionId") or ""), refusal)
             return True
         try:
-            from tools import slash_confirm as slash_confirm_mod
+            try:
+                # Public since Hermes 1.0; `tools.slash_confirm` is a forwarding shim there.
+                from approval import slash_confirm as slash_confirm_mod
+            except ImportError:
+                from tools import slash_confirm as slash_confirm_mod
         except Exception as exc:
             _hermes_seam_unavailable("tools.slash_confirm.resolve", "Inline slash-confirm buttons cannot answer", exc)
             await self._finish_action(event, "Unavailable", "This Hermes version cannot record that choice.")
