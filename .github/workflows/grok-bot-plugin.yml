@@ -1,0 +1,39 @@
+name: Grok Bot plugin
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/grok-bot-plugin.yml'
+      - '.cursor-plugin/**'
+      - 'plugins/grok-bot/**'
+      - 'skills/inline/**'
+      - 'scripts/check-grok-bot-plugin.mjs'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/grok-bot-plugin.yml'
+      - '.cursor-plugin/**'
+      - 'plugins/grok-bot/**'
+      - 'skills/inline/**'
+      - 'scripts/check-grok-bot-plugin.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: grok-bot-plugin-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bundle:
+    name: Grok Bot plugin bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - name: Validate manifest, MCP config, skills, and canonical skill mirror
+        run: bun --no-env-file scripts/check-grok-bot-plugin.mjs
