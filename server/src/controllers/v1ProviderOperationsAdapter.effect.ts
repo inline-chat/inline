@@ -3,14 +3,12 @@ import {
   CreateLinearIssueResult,
   CreateNotionTaskResult,
   DeleteAttachmentResult,
-  DisconnectIntegrationResult,
   GetIntegrationsResult,
   GetLinearTeamsResult,
   GetNotionDatabasesResult,
   type CreateLinearIssueInput,
   type CreateNotionTaskInput,
   type DeleteAttachmentInput,
-  type DisconnectIntegrationInput,
   type GetIntegrationsInput,
   type GetLinearTeamsInput,
   type GetNotionDatabasesInput,
@@ -44,10 +42,6 @@ export interface LegacyV1ProviderOperations {
   ) => Promise<unknown>
   readonly deleteAttachment: (
     input: DeleteAttachmentInput,
-    context: V1MessagingProvidersContext,
-  ) => Promise<unknown>
-  readonly disconnectIntegration: (
-    input: DisconnectIntegrationInput,
     context: V1MessagingProvidersContext,
   ) => Promise<unknown>
   readonly getIntegrations: (
@@ -86,10 +80,6 @@ export const makeV1ProviderOperations = (legacy: LegacyV1ProviderOperations): V1
   deleteAttachment: (input, context) =>
     invokeLegacyV1Operation("v1.deleteAttachment", DeleteAttachmentResult, () =>
       legacy.deleteAttachment(input, context),
-    ),
-  disconnectIntegration: (input, context) =>
-    invokeLegacyV1Operation("v1.disconnectIntegration", DisconnectIntegrationResult, () =>
-      legacy.disconnectIntegration(input, context),
     ),
   getIntegrations: (input, context) =>
     invokeLegacyV1Operation("v1.getIntegrations", GetIntegrationsResult, () =>

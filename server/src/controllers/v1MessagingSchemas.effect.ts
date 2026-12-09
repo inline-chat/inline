@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { UnixSeconds, WirePositiveInteger, WireSafeInteger } from "../core/schema/scalars"
 import { UserInfo, UserPhoto } from "../modules/auth/identitySchemas.effect"
+import { MAX_MESSAGE_TEXT_UTF16_UNITS } from "../modules/encryption/limits"
 import {
   ChatInfo,
   DialogInfo,
@@ -144,11 +145,6 @@ export const DeleteMessageInput = Schema.Struct({
 }).annotate({ identifier: "DeleteMessageInput" })
 export type DeleteMessageInput = typeof DeleteMessageInput.Type
 
-export const GetAlphaTextInput = Schema.Struct({}).annotate({ identifier: "GetAlphaTextInput" })
-export type GetAlphaTextInput = typeof GetAlphaTextInput.Type
-export const GetAlphaTextResult = Schema.String.annotate({ identifier: "GetAlphaTextResult" })
-export type GetAlphaTextResult = typeof GetAlphaTextResult.Type
-
 export const GetChatHistoryInput = Schema.Struct({
   ...PeerInputFields,
   limit: Schema.optionalKey(WireSafeInteger),
@@ -170,15 +166,6 @@ export const GetDialogsResult = Schema.Struct({
   users: Schema.Array(UserInfo),
 }).annotate({ identifier: "GetDialogsResult" })
 export type GetDialogsResult = typeof GetDialogsResult.Type
-
-export const GetDraftInput = Schema.Struct({
-  peerUserId: Schema.optionalKey(V1InputId),
-}).annotate({ identifier: "GetDraftInput" })
-export type GetDraftInput = typeof GetDraftInput.Type
-export const GetDraftResult = Schema.Struct({
-  draft: Schema.String,
-}).annotate({ identifier: "GetDraftResult" })
-export type GetDraftResult = typeof GetDraftResult.Type
 
 export const GetPrivateChatsInput = Schema.Struct({}).annotate({ identifier: "GetPrivateChatsInput" })
 export type GetPrivateChatsInput = typeof GetPrivateChatsInput.Type
@@ -247,7 +234,8 @@ export const UpdateDialogInput = Schema.Struct({
   peerId: Schema.optionalKey(V1InputId),
   peerUserId: Schema.optionalKey(V1InputId),
   peerThreadId: Schema.optionalKey(V1InputId),
-  draft: Schema.optionalKey(Schema.String),
+  // A draft is unsent message text, so it shares the message text ceiling.
+  draft: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(MAX_MESSAGE_TEXT_UTF16_UNITS))),
   archived: Schema.optionalKey(Schema.Boolean),
   order: Schema.optionalKey(DialogOrder),
   pinnedOrder: Schema.optionalKey(DialogOrder),

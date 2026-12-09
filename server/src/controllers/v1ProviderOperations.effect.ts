@@ -8,8 +8,6 @@ import type {
   CreateNotionTaskResult,
   DeleteAttachmentInput,
   DeleteAttachmentResult,
-  DisconnectIntegrationInput,
-  DisconnectIntegrationResult,
   GetIntegrationsInput,
   GetIntegrationsResult,
   GetLinearTeamsInput,
@@ -33,10 +31,6 @@ export interface V1ProviderOperationsShape {
     input: DeleteAttachmentInput,
     context: V1MessagingProvidersContext,
   ) => Effect.Effect<DeleteAttachmentResult, V1MessagingProvidersOperationError>
-  readonly disconnectIntegration: (
-    input: DisconnectIntegrationInput,
-    context: V1MessagingProvidersContext,
-  ) => Effect.Effect<DisconnectIntegrationResult, V1MessagingProvidersOperationError>
   readonly getIntegrations: (
     input: GetIntegrationsInput,
     context: V1MessagingProvidersContext,

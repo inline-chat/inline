@@ -49,7 +49,6 @@ export const AuthApiGroup = HttpApiGroup.make("auth").add(
   IdentityEndpoints.getCheckInviteCode,
   IdentityEndpoints.postCheckInviteCode,
   IdentityEndpoints.getLogout,
-  IdentityEndpoints.getLogoutWithToken,
   IdentityEndpoints.postLogout,
   OAuthEndpoints.providerStart,
   OAuthEndpoints.providerNativeAppleStart,
@@ -187,30 +186,10 @@ export const makeAuthRouteGroup = () => {
           ),
         )
         .handleRaw("getLogout", ({ request }) =>
-          execute(
-            executeIdentityLogout(
-              request,
-              undefined,
-            ),
-          ),
-        )
-        .handleRaw(
-          "getLogoutWithToken",
-          ({ params, request }) =>
-            execute(
-              executeIdentityLogout(
-                request,
-                params.token ?? undefined,
-              ),
-            ),
+          execute(executeIdentityLogout(request)),
         )
         .handleRaw("postLogout", ({ request }) =>
-          execute(
-            executeIdentityLogout(
-              request,
-              undefined,
-            ),
-          ),
+          execute(executeIdentityLogout(request)),
         )
         .handleRaw("providerStart", ({ request }) =>
           execute(executeOAuth("providerStart", request)),

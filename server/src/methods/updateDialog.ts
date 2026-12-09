@@ -21,6 +21,7 @@ import { dialogOpenDefaultsForChat, dialogOpenFieldsForOpen, nextDialogOrder } f
 import { FractionalIndex } from "@in/server/modules/fractionalIndex"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
+import { MAX_MESSAGE_TEXT_UTF16_UNITS } from "@in/server/modules/encryption/limits"
 
 const TDialogOrder = Type.String({ minLength: 1, maxLength: 128, pattern: "^[0-9A-Za-z]+$" })
 
@@ -30,7 +31,7 @@ export const Input = Type.Object({
   peerUserId: Optional(TInputId),
   peerThreadId: Optional(TInputId),
   /** @deprecated Current clients keep compose drafts locally. */
-  draft: Optional(Type.String()),
+  draft: Optional(Type.String({ maxLength: MAX_MESSAGE_TEXT_UTF16_UNITS })),
   archived: Optional(Type.Boolean()),
   order: Optional(TDialogOrder),
   pinnedOrder: Optional(TDialogOrder),
@@ -50,12 +51,18 @@ export const handler = async (
   if (input.pinnedOrder !== undefined && !FractionalIndex.isValid(input.pinnedOrder)) {
     throw new InlineError(InlineError.ApiError.BAD_REQUEST)
   }
+  // A draft is unsent message text, so it shares the message text ceiling.
+  if (input.draft !== undefined && input.draft.length > MAX_MESSAGE_TEXT_UTF16_UNITS) {
+    throw new InlineError(InlineError.ApiError.BAD_REQUEST)
+  }
 
-  const peerId: { userId: number } | { threadId: number } = input.peerUserId
+  // `peerId` is a bare id on the wire and cannot say whether it names a user or
+  // a thread, so only the explicit fields select the peer.
+  const peerId: { userId: number } | { threadId: number } | undefined = input.peerUserId
     ? { userId: Number(input.peerUserId) }
     : input.peerThreadId
     ? { threadId: Number(input.peerThreadId) }
-    : (input.peerId as unknown as { userId: number } | { threadId: number })
+    : undefined
 
   if (!peerId) {
     throw new InlineError(InlineError.ApiError.PEER_INVALID)

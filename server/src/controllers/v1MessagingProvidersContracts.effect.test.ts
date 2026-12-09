@@ -20,8 +20,9 @@ describe("Effect /v1 messaging and provider contract", () => {
       0,
     )
 
-    expect(Object.keys(spec.paths)).toHaveLength(47)
-    expect(operations).toBe(70)
+    expect(Object.keys(spec.paths)).toHaveLength(21)
+    expect(operations).toBe(41)
+    expect(Object.keys(spec.paths).filter((path) => path.includes("{token}"))).toEqual([])
     expect(spec.paths["/v1/uploadFile"]?.post).toBeDefined()
     expect(spec.paths["/v1/uploadFile"]?.get).toBeUndefined()
     expect(
@@ -33,7 +34,7 @@ describe("Effect /v1 messaging and provider contract", () => {
       required: ["type", "file"],
     })
     expect(uploadSchema?.["required"]).not.toContain("thumbnail")
-    expect(spec.paths["/v1/{token}/sendMessage20250509"]?.get).toBeDefined()
+    expect(spec.paths["/v1/sendMessage20250509"]?.get).toBeDefined()
     expect(
       spec.paths["/v1/sendMessage20250509"]?.post?.responses["400"]?.content?.[
         "application/json"

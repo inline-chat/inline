@@ -4,10 +4,8 @@ import {
   CreatePrivateChatInput,
   CreateThreadInput,
   DeleteMessageInput,
-  GetAlphaTextInput,
   GetChatHistoryInput,
   GetDialogsInput,
-  GetDraftInput,
   GetPrivateChatsInput,
   ReadMessagesInput,
   SendComposeActionInput,
@@ -29,7 +27,6 @@ import {
   CreateLinearIssueInput,
   CreateNotionTaskInput,
   DeleteAttachmentInput,
-  DisconnectIntegrationInput,
   GetIntegrationsInput,
   GetLinearTeamsInput,
   GetNotionDatabasesInput,
@@ -179,26 +176,6 @@ export const prepareV1MessagingProvidersOperation = (
           ),
         emptySuccess,
       )
-    case "disconnectIntegration":
-      return prepare(
-        DisconnectIntegrationInput,
-        rawInput,
-        (input, context, services) =>
-          services.providers.disconnectIntegration(
-            input,
-            context,
-          ),
-      )
-    case "getAlphaText":
-      return prepare(
-        GetAlphaTextInput,
-        rawInput,
-        (input, context, services) =>
-          services.messaging.getAlphaText(
-            input,
-            context,
-          ),
-      )
     case "getChatHistory":
       return prepare(
         GetChatHistoryInput,
@@ -215,16 +192,6 @@ export const prepareV1MessagingProvidersOperation = (
         rawInput,
         (input, context, services) =>
           services.messaging.getDialogs(
-            input,
-            context,
-          ),
-      )
-    case "getDraft":
-      return prepare(
-        GetDraftInput,
-        rawInput,
-        (input, context, services) =>
-          services.messaging.getDraft(
             input,
             context,
           ),

@@ -1,14 +1,14 @@
 {
   "version": 1,
-  "count": 337,
+  "count": 285,
   "methodCounts": {
     "DELETE": 1,
-    "GET": 158,
-    "POST": 176,
+    "GET": 112,
+    "POST": 170,
     "PUT": 1,
     "WS": 1
   },
-  "sha256": "a573454036e641287617e60c1634f8b5edd1244e88747b83114934d695505b21",
+  "sha256": "fdbacec0c7850395b3da3abed56a98e5b469a2f081256ee43e249eef99856bf5",
   "routes": [
     {
       "method": "DELETE",
@@ -344,14 +344,6 @@
     },
     {
       "method": "GET",
-      "path": "/v1/disconnectIntegration"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/getAlphaText"
-    },
-    {
-      "method": "GET",
       "path": "/v1/getChatHistory"
     },
     {
@@ -360,15 +352,7 @@
     },
     {
       "method": "GET",
-      "path": "/v1/getDraft"
-    },
-    {
-      "method": "GET",
       "path": "/v1/getIntegrations"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/getInviteCodes"
     },
     {
       "method": "GET",
@@ -436,10 +420,6 @@
     },
     {
       "method": "GET",
-      "path": "/v1/searchContacts"
-    },
-    {
-      "method": "GET",
       "path": "/v1/sendComposeAction"
     },
     {
@@ -472,175 +452,11 @@
     },
     {
       "method": "GET",
-      "path": "/v1/updateStatus"
-    },
-    {
-      "method": "GET",
       "path": "/v1/verifyEmailCode"
     },
     {
       "method": "GET",
       "path": "/v1/verifySmsCode"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/addMember"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/addReaction"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/checkUsername"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/createLinearIssue"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/createNotionTask"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/createPrivateChat"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/createSpace"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/createThread"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/deleteAttachment"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/deleteMessage"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/deleteSpace"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/disconnectIntegration"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/getAlphaText"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/getChatHistory"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/getDialogs"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/getDraft"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/getIntegrations"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/getInviteCodes"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/getLinearTeams"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/getMe"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/getNotionDatabases"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/getPrivateChats"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/getSpace"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/getSpaceMembers"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/getSpaces"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/getUser"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/leaveSpace"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/logout"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/readMessages"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/saveLinearTeamId"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/saveNotionDatabaseId"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/savePushNotification"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/searchContacts"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/sendComposeAction"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/sendMessage"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/sendMessage20250509"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/updateDialog"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/updateProfile"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/updateProfilePhoto"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/{token}/updateStatus"
     },
     {
       "method": "GET",
@@ -1200,14 +1016,6 @@
     },
     {
       "method": "POST",
-      "path": "/v1/disconnectIntegration"
-    },
-    {
-      "method": "POST",
-      "path": "/v1/getAlphaText"
-    },
-    {
-      "method": "POST",
       "path": "/v1/getChatHistory"
     },
     {
@@ -1216,15 +1024,7 @@
     },
     {
       "method": "POST",
-      "path": "/v1/getDraft"
-    },
-    {
-      "method": "POST",
       "path": "/v1/getIntegrations"
-    },
-    {
-      "method": "POST",
-      "path": "/v1/getInviteCodes"
     },
     {
       "method": "POST",
@@ -1288,10 +1088,6 @@
     },
     {
       "method": "POST",
-      "path": "/v1/searchContacts"
-    },
-    {
-      "method": "POST",
       "path": "/v1/sendComposeAction"
     },
     {
@@ -1325,10 +1121,6 @@
     {
       "method": "POST",
       "path": "/v1/updateProfilePhoto"
-    },
-    {
-      "method": "POST",
-      "path": "/v1/updateStatus"
     },
     {
       "method": "POST",

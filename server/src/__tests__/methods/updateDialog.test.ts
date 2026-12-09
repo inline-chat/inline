@@ -13,6 +13,7 @@ import { getChat } from "@in/server/functions/messages.getChat"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { InlineError } from "@in/server/types/errors"
+import { MAX_MESSAGE_TEXT_UTF16_UNITS } from "@in/server/modules/encryption/limits"
 
 describe("updateDialog", () => {
   setupTestLifecycle()
@@ -31,6 +32,19 @@ describe("updateDialog", () => {
       .map((update) => UpdatesModel.decrypt(update))
       .filter((update) => update.payload.update.oneofKind === "userDialogArchived")
   }
+
+  test("rejects a bare peerId and an oversized draft as client errors before touching the dialog", async () => {
+    const user = await testUtils.createUser("bad-input-dialog@example.test")
+    const context = makeContext(user.id)
+
+    await expect(handler({ peerId: 42, pinned: true }, context))
+      .rejects.toMatchObject({ type: InlineError.ApiError.PEER_INVALID[0], code: 400 })
+    await expect(handler({ peerId: "42", pinned: true }, context))
+      .rejects.toMatchObject({ type: InlineError.ApiError.PEER_INVALID[0], code: 400 })
+    await expect(handler({ peerUserId: user.id, draft: "x".repeat(MAX_MESSAGE_TEXT_UTF16_UNITS + 1) }, context))
+      .rejects.toMatchObject({ type: InlineError.ApiError.BAD_REQUEST[0], code: 400 })
+    expect(await db.query.dialogs.findMany({ where: { userId: user.id } })).toHaveLength(0)
+  })
 
   test("an invitee archives an empty home group before a dialog is materialized", async () => {
     const owner = await testUtils.createUser("empty-archive-owner@example.test")
