@@ -3482,7 +3482,15 @@ async fn run_provider_installation(
 
 /// OpenCode additionally requires application major version 2. Its existing
 /// 0.x/v1 installations keep the legacy bridge during migration.
-const V2_PROVIDERS: &[&str] = &["codex", "claude", "opencode", "amp", "pi"];
+const V2_PROVIDERS: &[&str] = &[
+    "codex",
+    "claude",
+    "opencode",
+    "amp",
+    "antigravity",
+    "pi",
+    "grok",
+];
 
 fn opencode_uses_v2(setting: Option<&str>, version: &str) -> Result<bool, String> {
     let version = inline_agent_driver_acp::require_supported_opencode_version(version)?;
@@ -3533,7 +3541,7 @@ async fn installation_uses_v2(
     Ok(use_v2)
 }
 
-/// Qualified Codex, Claude, OpenCode v2 and Amp run on bridge v2 by default. An explicit
+/// Qualified Codex, Claude, OpenCode v2, Amp, Antigravity and Grok Build run on bridge v2 by default. An explicit
 /// `INLINE_BRIDGE_V2=codex,claude` (or `all`) selects providers, and `off`
 /// restores v1 for rollback.
 fn v2_enabled_for(provider_id: &str) -> bool {
@@ -3714,7 +3722,7 @@ async fn run_v2_provider(launch: V2Launch<'_>) -> Result<(), Box<dyn std::error:
                 executable,
             )
         }
-        "opencode" | "amp" => {
+        "opencode" | "amp" | "antigravity" | "grok" => {
             acp_route = true;
             let ProviderLaunch::Acp(descriptor) =
                 ProviderLaunch::from_installation(installation).map_err(provider_setup_required)?
@@ -3735,10 +3743,11 @@ async fn run_v2_provider(launch: V2Launch<'_>) -> Result<(), Box<dyn std::error:
             owned_acp = Some(harness.clone());
             (
                 harness,
-                if installation.provider_id == "amp" {
-                    v2::render::Vocabulary::Amp
-                } else {
-                    v2::render::Vocabulary::OpenCode
+                match installation.provider_id.as_str() {
+                    "amp" => v2::render::Vocabulary::Amp,
+                    "antigravity" => v2::render::Vocabulary::Antigravity,
+                    "grok" => v2::render::Vocabulary::Grok,
+                    _ => v2::render::Vocabulary::OpenCode,
                 },
                 executable,
             )

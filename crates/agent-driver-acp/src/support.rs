@@ -270,7 +270,75 @@ const AMP: AcpProviderSupport = AcpProviderSupport {
     },
 };
 
-const PROVIDERS: &[AcpProviderSupport] = &[OPENCODE, CLAUDE, AMP];
+const ANTIGRAVITY: AcpProviderSupport = AcpProviderSupport {
+    provider_id: "antigravity",
+    display_name: "Antigravity",
+    executable: "agy",
+    executable_aliases: &[],
+    arguments: &["acp"],
+    distribution: AcpDistribution::Native,
+    version_discovery: VersionDiscovery::Command(&["--version"]),
+    login_program: "agy",
+    login_arguments: &["acp", "--login"],
+    // `agy` has no non-interactive status command, and a signed-out CLI
+    // doesn't answer with ACP AuthRequired: it replies with a `⚠` line, which
+    // the driver turns into a login step (`antigravity::failure_reply`).
+    auth_probe: None,
+    environment: SensitiveEnvironmentPolicy {
+        allowed_prefixes: &[],
+        // API-key sign-in and Application Default Credentials for
+        // `agent-platform`. Google sign-in is cached by the CLI itself.
+        allowed_exact: &["GEMINI_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"],
+        removed_exact: &[],
+        // The CLI is closed source; these come from its public docs.
+        evidence_complete: false,
+    },
+    expected_mode_ids: &["default", "accept-edits", "plan"],
+    capabilities: AcpCapabilityExpectations {
+        authentication: true,
+        load_session: Some(true),
+        durable_session_resume: true,
+        permission_requests: Some(true),
+        session_config_options: Some(true),
+    },
+};
+
+const GROK: AcpProviderSupport = AcpProviderSupport {
+    provider_id: "grok",
+    display_name: "Grok Build",
+    executable: "grok",
+    executable_aliases: &[],
+    arguments: &["agent", "stdio"],
+    distribution: AcpDistribution::Native,
+    version_discovery: VersionDiscovery::Command(&["--version"]),
+    login_program: "grok",
+    login_arguments: &["login"],
+    // `grok whoami` exits 0 even when signed out, so setup reads its output
+    // instead (`grok_signed_out`). A signed-out CLI answers `session/new`
+    // with ACP AuthRequired, which the driver reports as a login step.
+    auth_probe: None,
+    environment: SensitiveEnvironmentPolicy {
+        allowed_prefixes: &["GROK_"],
+        // API-key sign-in. Browser and device-code sign-in are cached by
+        // the CLI under `~/.grok`.
+        allowed_exact: &["XAI_API_KEY"],
+        removed_exact: &[],
+        // Custom models can name any `env_key`; only xAI's own are known.
+        evidence_complete: false,
+    },
+    // Agent, Plan and Ask in grok 2.0. Model, reasoning effort and speed
+    // are session config options.
+    expected_mode_ids: &["default", "plan", "ask"],
+    capabilities: AcpCapabilityExpectations {
+        authentication: true,
+        load_session: Some(true),
+        durable_session_resume: true,
+        permission_requests: Some(true),
+        session_config_options: Some(true),
+    },
+};
+
+const PROVIDERS: &[AcpProviderSupport] = &[OPENCODE, CLAUDE, AMP, ANTIGRAVITY, GROK];
 
 /// Returns all ACP providers supported by the v1 bridge.
 pub const fn provider_support_catalog() -> &'static [AcpProviderSupport] {
@@ -303,6 +371,26 @@ mod tests {
         let amp = provider_support("amp").expect("amp support");
         assert_eq!(amp.executable, "amp-acp");
         assert_eq!(amp.arguments, [] as [&str; 0]);
+
+        let antigravity = provider_support("antigravity").expect("antigravity support");
+        assert_eq!(antigravity.executable, "agy");
+        assert_eq!(antigravity.arguments, ["acp"]);
+        assert_eq!(antigravity.distribution, AcpDistribution::Native);
+        assert_eq!(antigravity.login_arguments, ["acp", "--login"]);
+        assert!(antigravity.capabilities.durable_session_resume);
+        let descriptor = antigravity.launch_descriptor(None);
+        assert_eq!(descriptor.adapter_version, None);
+        assert_eq!(descriptor.validate(), Ok(()));
+
+        let grok = provider_support("grok").expect("grok support");
+        assert_eq!(grok.executable, "grok");
+        assert_eq!(grok.arguments, ["agent", "stdio"]);
+        assert_eq!(grok.distribution, AcpDistribution::Native);
+        assert_eq!(grok.login_arguments, ["login"]);
+        assert!(grok.capabilities.durable_session_resume);
+        let descriptor = grok.launch_descriptor(None);
+        assert_eq!(descriptor.adapter_version, None);
+        assert_eq!(descriptor.validate(), Ok(()));
     }
 
     #[test]
@@ -336,6 +424,22 @@ mod tests {
         assert!(amp.environment.evidence_complete);
         assert!(amp.environment.allows("AMP_API_KEY"));
         assert!(!amp.environment.allows("AMP_TOKEN"));
+
+        let antigravity = provider_support("antigravity").expect("antigravity support");
+        assert!(antigravity.environment.allows("GEMINI_API_KEY"));
+        assert!(
+            antigravity
+                .environment
+                .allows("GOOGLE_APPLICATION_CREDENTIALS")
+        );
+        assert!(!antigravity.environment.allows("GOOGLE_API_KEY"));
+        assert!(!antigravity.environment.allows("INLINE_TOKEN"));
+
+        let grok = provider_support("grok").expect("grok support");
+        assert!(grok.environment.allows("XAI_API_KEY"));
+        assert!(grok.environment.allows("GROK_AUTH_TOKEN"));
+        assert!(!grok.environment.allows("OPENAI_API_KEY"));
+        assert!(!grok.environment.allows("INLINE_TOKEN"));
     }
 
     #[test]

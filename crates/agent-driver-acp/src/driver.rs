@@ -27,8 +27,8 @@ use crate::elicitation::{ElicitationField, answer_response, normalize_form};
 use crate::host_tools::AcpHostToolProxy;
 use crate::mapping::{
     ToolCallSnapshots, available_commands, permission_command, permission_options,
-    permission_summary, select_config_id, session_modes, session_update_events, settings_catalog,
-    turn_outcome,
+    permission_paths, permission_summary, select_config_id, session_modes, session_update_events,
+    settings_catalog, turn_outcome,
 };
 
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -227,6 +227,10 @@ struct ActiveTurn {
     text: String,
     separate_next_agent_message: bool,
     tool_calls: ToolCallSnapshots,
+    /// Antigravity: the turn's failure arrives as a `⚠` answer, so text
+    /// that starts with one isn't streamed; it ends as the failure or, if it
+    /// goes on, as the answer.
+    antigravity: bool,
 }
 
 type ActiveTurns = Arc<StdMutex<HashMap<String, ActiveTurn>>>;
@@ -393,7 +397,13 @@ pub struct AcpDriver {
     auth_methods: Arc<[String]>,
     agent_version: Option<String>,
     agent_name: Option<String>,
+    /// How long a session's catalog waits for the agent's commands.
+    commands_wait: Duration,
 }
+
+/// Agents send commands just before or after `session/new` answers; bound
+/// the wait for agents that send none.
+const COMMANDS_WAIT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResumeMode {
@@ -457,6 +467,11 @@ impl AcpDriver {
         // A session that cannot be reopened is not worth listing or forking.
         self.session_ops.list = false;
         self.session_ops.fork = false;
+    }
+
+    /// Grok Build sends its commands about half a second after `session/new`.
+    pub(crate) fn set_commands_wait(&mut self, wait: Duration) {
+        self.commands_wait = wait;
     }
 
     pub(crate) fn set_stdio_mcp_servers(
@@ -668,7 +683,17 @@ impl AcpDriver {
             epoch,
             auth_methods,
             agent_name: response.agent_info.as_ref().map(|info| info.name.clone()),
-            agent_version: response.agent_info.map(|info| info.version),
+            // Grok Build sends no agentInfo; its version is in `_meta`.
+            agent_version: response.agent_info.map(|info| info.version).or_else(|| {
+                response
+                    .meta
+                    .as_ref()
+                    .and_then(|meta| meta.get("agentVersion"))
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|version| version.len() <= 64)
+                    .map(str::to_owned)
+            }),
+            commands_wait: COMMANDS_WAIT,
         })
     }
 
@@ -1141,7 +1166,7 @@ impl AgentDriver for AcpDriver {
                 .expect("ACP session registry poisoned")
                 .commands_changed
                 .clone();
-            let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+            let deadline = tokio::time::Instant::now() + self.commands_wait;
             loop {
                 // Commands are a separate notification, sometimes before the
                 // new-session response, sometimes just after it. Subscribe
@@ -1344,6 +1369,10 @@ impl AgentDriver for AcpDriver {
                 acp_prompt_blocks(input, &self.prompt_capabilities, native_command).await?;
             let turn_id = TurnId::new(self.next_id("turn"))
                 .map_err(|error| DriverError::Protocol(error.to_string()))?;
+            let antigravity = self
+                .agent_name
+                .as_deref()
+                .is_some_and(|name| name.starts_with("Antigravity"));
             let (sender, events) = AgentEventReceiver::default_channel();
             sender.send(Ok(AgentEvent::TurnStarted {
                 turn_id: turn_id.clone(),
@@ -1363,6 +1392,7 @@ impl AgentDriver for AcpDriver {
                         text: String::new(),
                         separate_next_agent_message: false,
                         tool_calls: ToolCallSnapshots::new(),
+                        antigravity,
                     },
                 );
             }
@@ -1381,6 +1411,7 @@ impl AgentDriver for AcpDriver {
                     &elicitations,
                     &session_key,
                     &auth_methods,
+                    antigravity,
                     result,
                 );
             });
@@ -1748,7 +1779,11 @@ async fn handle_session_update(
             text: text.to_string(),
         }));
     }
+    let held = turn.antigravity && turn.text.trim_start().starts_with('⚠');
     for event in session_update_events(&turn.turn_id, &mut turn.tool_calls, notification.update) {
+        if held && matches!(event, AgentEvent::AgentTextDelta { .. }) {
+            continue;
+        }
         if !turn.sender.send(Ok(event)) {
             break;
         }
@@ -1899,6 +1934,7 @@ fn handle_permission_request(
     drop(active);
     let summary = permission_summary(&request);
     let command = permission_command(&request);
+    let paths = permission_paths(&request);
     let options = bounded_permission_options(request.options);
     let approval_id = format!(
         "acp-approval-{epoch}-{}",
@@ -1913,6 +1949,7 @@ fn handle_permission_request(
         summary,
         command,
         cwd: None,
+        paths,
         options: permission_options(&options),
     });
     let mut pending_approvals = approvals.lock().expect("ACP approvals poisoned");
@@ -2175,6 +2212,7 @@ fn finish_turn(
     elicitations: &PendingElicitations,
     session_key: &str,
     auth_methods: &[String],
+    antigravity: bool,
     result: Result<acp::PromptResponse, agent_client_protocol::Error>,
 ) {
     cancel_pending_approvals(approvals, Some(session_key));
@@ -2186,6 +2224,16 @@ fn finish_turn(
     else {
         return;
     };
+    // Antigravity answers with a warning line instead of failing the turn.
+    let failure = match &result {
+        Ok(response) if antigravity && response.stop_reason == acp::StopReason::EndTurn => {
+            crate::antigravity::failure_reply(&turn.text)
+        }
+        _ => None,
+    };
+    if failure.is_some() {
+        turn.text.clear();
+    }
     if !turn.text.is_empty() {
         turn.sender.send(Ok(AgentEvent::AgentTextCompleted {
             turn_id: turn.turn_id.clone(),
@@ -2196,6 +2244,15 @@ fn finish_turn(
         turn.sender.send(Ok(event));
     }
     let (outcome, error) = match result {
+        Ok(_) if failure.is_some() => {
+            let (signed_out, error) = failure.expect("checked above");
+            let outcome = if signed_out {
+                TurnOutcome::AuthenticationRequired
+            } else {
+                TurnOutcome::Failed
+            };
+            (outcome, Some(error))
+        }
         Ok(response) => (turn_outcome(response.stop_reason), None),
         Err(error) if error.code == acp::ErrorCode::RequestCancelled => {
             (TurnOutcome::Interrupted, None)
@@ -2709,6 +2766,7 @@ mod tests {
                 text: String::new(),
                 separate_next_agent_message: false,
                 tool_calls: ToolCallSnapshots::new(),
+                antigravity: false,
             },
         );
 
@@ -2896,6 +2954,7 @@ mod tests {
                 text: String::new(),
                 separate_next_agent_message: false,
                 tool_calls: ToolCallSnapshots::new(),
+                antigravity: false,
             },
         );
 

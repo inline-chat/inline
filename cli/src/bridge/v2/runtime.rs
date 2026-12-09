@@ -224,7 +224,9 @@ impl V2Config {
             Vocabulary::Claude => proto::AgentSessionProvider::Claude,
             Vocabulary::OpenCode => proto::AgentSessionProvider::OpenCode,
             Vocabulary::Amp => proto::AgentSessionProvider::Amp,
+            Vocabulary::Antigravity => proto::AgentSessionProvider::Antigravity,
             Vocabulary::Pi => proto::AgentSessionProvider::Pi,
+            Vocabulary::Grok => proto::AgentSessionProvider::GrokBuild,
         }
     }
 }
@@ -1828,7 +1830,11 @@ impl Runtime {
             .or_else(|| match self.config.vocabulary {
                 Vocabulary::Claude => Some(settings::PERMISSION_FULL_ACCESS[0].to_owned()),
                 Vocabulary::Codex => Some(settings::PERMISSION_FULL_ACCESS[1].to_owned()),
-                Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Pi => None,
+                Vocabulary::OpenCode
+                | Vocabulary::Amp
+                | Vocabulary::Antigravity
+                | Vocabulary::Pi
+                | Vocabulary::Grok => None,
             })
             .filter(|mode| settings::permission_allowed(catalog, mode))
     }
@@ -1959,7 +1965,11 @@ impl Runtime {
     async fn catalog_for_chat(&mut self, chat_id: i64) -> Catalog {
         if !matches!(
             self.config.vocabulary,
-            Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Pi
+            Vocabulary::OpenCode
+                | Vocabulary::Amp
+                | Vocabulary::Antigravity
+                | Vocabulary::Pi
+                | Vocabulary::Grok
         ) {
             return self.catalog().await;
         }
@@ -2662,7 +2672,11 @@ impl Runtime {
                 );
                 if matches!(
                     self.config.vocabulary,
-                    Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Pi
+                    Vocabulary::OpenCode
+                        | Vocabulary::Amp
+                        | Vocabulary::Antigravity
+                        | Vocabulary::Pi
+                        | Vocabulary::Grok
                 ) {
                     let catalog = self.catalog_for_chat(chat_id).await;
                     let info = self.agent.harness.describe();
@@ -2854,7 +2868,9 @@ impl Runtime {
                 Vocabulary::Claude => "Claude Code",
                 Vocabulary::OpenCode => "OpenCode",
                 Vocabulary::Amp => "Amp",
+                Vocabulary::Antigravity => "Antigravity",
                 Vocabulary::Pi => "Pi",
+                Vocabulary::Grok => "Grok Build",
             },
             info.executable
                 .version
@@ -6063,7 +6079,11 @@ fn native_operation_supported(
         // opens. An absent manifest must not remove Claude's existing UI.
         !matches!(
             vocabulary,
-            Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Pi
+            Vocabulary::OpenCode
+                | Vocabulary::Amp
+                | Vocabulary::Antigravity
+                | Vocabulary::Pi
+                | Vocabulary::Grok
         ),
         |manifest| manifest.availability.op(kind).is_supported(),
     )
@@ -6079,7 +6099,11 @@ fn harness_command_candidate(
     }
     if !matches!(
         vocabulary,
-        Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Pi
+        Vocabulary::OpenCode
+            | Vocabulary::Amp
+            | Vocabulary::Antigravity
+            | Vocabulary::Pi
+            | Vocabulary::Grok
     ) {
         return false;
     }
@@ -6106,7 +6130,12 @@ fn harness_command_text(text: &str, bot_username: &str) -> String {
 
 /// `/help`: what this agent answers to.
 fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
-    if acp || matches!(vocabulary, Vocabulary::Amp | Vocabulary::Pi) {
+    if acp
+        || matches!(
+            vocabulary,
+            Vocabulary::Amp | Vocabulary::Antigravity | Vocabulary::Pi | Vocabulary::Grok
+        )
+    {
         return format!(
             "{agent_name} commands:\n/status · current model and folder\n/model, /reasoning, /permissions · settings for this thread\n/stop · stop the current turn; /pause and /resume\n/new <task> · a new thread with a fresh session\n/follow, /unfollow · choose which messages to answer\n/share @name, /unshare @name · who may use me (owner)\n/release · close this session while preserving its history\nThe agent's advertised commands and installed skills work as you type them."
         );
@@ -6121,8 +6150,8 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
         Vocabulary::OpenCode => {
             "/plan, /plan off · OpenCode's plan agent, or back to build\n/undo · undo the last turn, files and conversation\nOpenCode's own commands and skills work as you type them; /terminal opens this session in OpenCode alongside Inline.\n"
         }
-        Vocabulary::Amp | Vocabulary::Pi => {
-            unreachable!("Amp and Pi have capability-limited help above")
+        Vocabulary::Amp | Vocabulary::Antigravity | Vocabulary::Pi | Vocabulary::Grok => {
+            unreachable!("ACP providers and Pi have capability-limited help above")
         }
     };
     let sessions = match vocabulary {
