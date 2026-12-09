@@ -2679,10 +2679,7 @@ async fn a_guest_and_the_owner_answered_together_stays_with_the_owner() {
     let h = harness();
     *h.connector.turns.lock().unwrap() = true;
     send_guest_in_turn(&h, 77, 5, "r1").await;
-    h.relay
-        .handle_inline(owner_text(10, "mine"))
-        .await
-        .unwrap();
+    h.relay.handle_inline(owner_text(10, "mine")).await.unwrap();
     let sent = h.connector.sends.lock().unwrap().last().cloned().unwrap();
     remote(
         &h,
