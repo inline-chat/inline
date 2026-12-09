@@ -2150,8 +2150,9 @@ impl Relay {
             // The agent's own messages (routines, reminders) are the owner's.
             (None, None) if self.connector.capabilities().turns => None,
             // No turns: the last guest, for a while, unless the owner spoke.
-            (None, None) => stored(GUEST_ROUTE_KEY)?
-                .filter(|target| now() - target.at <= GUEST_ROUTE_SECONDS),
+            (None, None) => {
+                stored(GUEST_ROUTE_KEY)?.filter(|target| now() - target.at <= GUEST_ROUTE_SECONDS)
+            }
         };
         let Some(target) = target else {
             return Ok(false);
