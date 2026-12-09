@@ -2474,9 +2474,11 @@ async fn guest_request_is_labelled_and_the_answer_goes_back_to_them() {
     assert!(
         sent[0]
             .text
-            .starts_with("💬 From Alice via Inline in “Pricing”")
+            .starts_with("**Alice** @alice asked in **# Pricing**\n> signup numbers?\n"),
+        "{}",
+        sent[0].text
     );
-    assert!(sent[0].text.ends_with("signup numbers?"));
+    assert!(sent[0].text.ends_with(" · from a guest*"));
     // Redelivery doesn't send again; the echo never reaches the owner DM.
     h.relay
         .handle_inline(guest(77, 5, "signup numbers?"))
@@ -3407,7 +3409,7 @@ fn wake_card_quotes_every_line_and_handles_dms() {
         username: Some("mo".into()),
     };
     assert_eq!(
-        render::wake_card(&mo, Some("Pricing"), "line one\n\nline two", "r7k2m"),
+        render::wake_card(&mo, Some("Pricing"), "line one\n\nline two", "r7k2m", false),
         "**Mo** @mo asked in **# Pricing**\n> line one\n>\n> line two\n\n*Inline · request r7k2m*"
     );
     let alice = Person {
@@ -3415,10 +3417,86 @@ fn wake_card_quotes_every_line_and_handles_dms() {
         username: None,
     };
     assert_eq!(
-        render::wake_card(&alice, None, "hi", "abcde"),
-        "**Alice** wrote\n> hi\n\n*Inline · request abcde*"
+        render::wake_card(&alice, None, "hi", "abcde", true),
+        "**Alice** wrote\n> hi\n\n*Inline · request abcde · from a guest*"
     );
     let id = render::short_request_id("x");
     assert_eq!(id.len(), 5);
     assert_eq!(id, render::short_request_id("x"));
+}
+
+#[tokio::test]
+async fn without_threads_a_guest_gets_a_flat_request_card_marked_as_a_guest() {
+    // Grok-shaped: no threads, no hidden field. The card says who and where,
+    // and that the sender isn't the owner.
+    let h = harness();
+    *h.connector.turns.lock().unwrap() = true;
+    h.relay
+        .handle_inline(guest(77, 5, "numbers?"))
+        .await
+        .unwrap();
+    h.relay
+        .handle_inline(owner_mention(88, 9, "Launch", "and mine?"))
+        .await
+        .unwrap();
+    let sends = h.connector.sends.lock().unwrap().clone();
+    assert_eq!(sends.len(), 2);
+    assert_eq!(sends[0].reply_to, None);
+    assert!(
+        sends[0].text.starts_with(
+            "**Alice** @alice asked in **# Pricing**\n> numbers?\n\n*Inline · request "
+        ) && sends[0].text.ends_with(" · from a guest*"),
+        "{}",
+        sends[0].text
+    );
+    assert!(sends[0].context.is_some());
+    assert!(
+        sends[1]
+            .text
+            .starts_with("**Mo** @mo asked in **# Launch**")
+    );
+    assert!(!sends[1].text.contains("guest"), "{}", sends[1].text);
+}
+
+#[tokio::test]
+async fn with_turns_typing_shows_in_the_chat_whose_turn_is_open() {
+    let h = harness();
+    *h.connector.turns.lock().unwrap() = true;
+    send_guest_in_turn(&h, 77, 5, "r1").await;
+    h.relay
+        .handle_remote(ConnectorEvent::Typing(true))
+        .await
+        .unwrap();
+    assert_eq!(*h.inline.typing_in.lock().unwrap(), vec![(77, true)]);
+    assert_eq!(*h.inline.typing.lock().unwrap(), vec![false]);
+    remote(&h, answer_in("a1", "for Alice", "r1")).await;
+    h.relay
+        .handle_remote(ConnectorEvent::Typing(false))
+        .await
+        .unwrap();
+    assert_eq!(
+        *h.inline.typing_in.lock().unwrap(),
+        vec![(77, true), (77, false)]
+    );
+    assert_eq!(*h.inline.typing.lock().unwrap(), vec![false, false]);
+
+    // The owner's own turn types in the DM only.
+    h.relay.handle_inline(owner_text(10, "mine")).await.unwrap();
+    let sent = h.connector.sends.lock().unwrap().last().cloned().unwrap();
+    remote(
+        &h,
+        RemoteMessage {
+            speaker: Speaker::Owner,
+            client_request_id: Some(sent.request_id),
+            turn: Some("r2".into()),
+            ..agent("remote-sent-2", "mine", "e1")
+        },
+    )
+    .await;
+    h.relay
+        .handle_remote(ConnectorEvent::Typing(true))
+        .await
+        .unwrap();
+    assert_eq!(h.inline.typing_in.lock().unwrap().len(), 2);
+    assert_eq!(*h.inline.typing.lock().unwrap(), vec![false, false, true]);
 }

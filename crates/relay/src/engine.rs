@@ -72,6 +72,8 @@ const GUEST_PENDING_PREFIX: &str = "guest.pending:";
 /// one waiting guest request. Later ones (reminders, scheduled updates) stay
 /// with the owner.
 const GUEST_ROUTE_SECONDS: i64 = 15 * 60;
+/// Guest chats shown the agent typing, so they can be cleared.
+const TYPING_GUESTS_KEY: &str = "typing.guests";
 /// Turns of a network that reports them (see `Turns`).
 const TURNS_KEY: &str = "guest.turns";
 /// Answered turns remembered, for the agent's later messages in them.
@@ -523,10 +525,7 @@ impl Relay {
         match event {
             ConnectorEvent::Message(message) => self.apply_message(message).await,
             ConnectorEvent::Task(task) => self.apply_task(task).await,
-            ConnectorEvent::Typing(active) => {
-                self.inline_soft(self.inline.typing(active).await);
-                Ok(())
-            }
+            ConnectorEvent::Typing(active) => self.apply_typing(active).await,
             ConnectorEvent::LaneTyping { lane, active } => {
                 if let Some(chat_id) = self
                     .store
@@ -551,6 +550,51 @@ impl Relay {
             ConnectorEvent::ReadUpTo(remote_id) => self.apply_read(&remote_id).await,
             ConnectorEvent::Profile(profile) => self.apply_profile(profile).await,
         }
+    }
+
+    /// The agent's typing shows where its open turns came from: the owner's
+    /// DM, and the chat of each guest it's answering. Guests never see it
+    /// while it works on the owner's message alone.
+    async fn apply_typing(&self, active: bool) -> RelayResult<()> {
+        let mut owner = true;
+        let mut guests: Vec<i64> = Vec::new();
+        if active && self.connector.capabilities().turns {
+            let since = now() - GUEST_ROUTE_SECONDS;
+            let open: Vec<Option<i64>> = self
+                .turns()?
+                .open
+                .iter()
+                .filter(|open| open.at >= since)
+                .map(|open| open.guest.as_ref().map(|guest| guest.chat_id))
+                .collect();
+            if !open.is_empty() {
+                owner = open.iter().any(Option::is_none);
+                guests = open.into_iter().flatten().collect();
+                guests.sort_unstable();
+                guests.dedup();
+            }
+        }
+        let shown: Vec<i64> = self
+            .store
+            .kv_get(TYPING_GUESTS_KEY)?
+            .and_then(|value| serde_json::from_str(&value).ok())
+            .unwrap_or_default();
+        for chat_id in shown.iter().filter(|chat| !guests.contains(chat)) {
+            self.inline_soft(self.inline.typing_in(*chat_id, false).await);
+        }
+        for chat_id in &guests {
+            self.inline_soft(self.inline.typing_in(*chat_id, true).await);
+        }
+        if guests.is_empty() {
+            self.store.kv_delete(TYPING_GUESTS_KEY)?;
+        } else {
+            self.store.kv_set(
+                TYPING_GUESTS_KEY,
+                &serde_json::to_string(&guests).expect("chat ids serialize"),
+            )?;
+        }
+        self.inline_soft(self.inline.typing(active && owner).await);
+        Ok(())
     }
 
     async fn apply_read(&self, remote_id: &str) -> RelayResult<()> {
@@ -2012,7 +2056,6 @@ impl Relay {
         // in it; without, only an owner DM subthread does, rooted at its first
         // message.
         let lanes = self.connector.capabilities().reply_threads;
-        let from = from.filter(|_| lanes);
         let thread_key = format!("guest.thread:{chat_id}");
         let mut thread_root = if lanes || threaded {
             self.store.kv_get(&thread_key)?
@@ -2041,13 +2084,18 @@ impl Relay {
             name: sender_name.unwrap_or("Someone").to_owned(),
             username: None,
         });
+        // A request card wherever who asked is known: every lane message, and
+        // flat sends outside the owner's DM subthreads.
+        let card = lanes || (from.is_some() && thread_root.is_none());
         let outbound = OutboundMessage {
-            text: match (lanes, &thread_root) {
-                (true, _) => render::wake_card(&who, chat_title, text, &short),
+            text: match (card, &thread_root) {
+                (true, _) => {
+                    render::wake_card(&who, chat_title, text, &short, sender_name.is_some())
+                }
                 (false, Some(_)) => render::guest_followup(text),
                 (false, None) => render::guest_request(sender_name, chat_title, text),
             },
-            context: lanes.then(|| {
+            context: card.then(|| {
                 render::wake_context(
                     &who,
                     sender_name.is_none(),

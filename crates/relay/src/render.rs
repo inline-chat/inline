@@ -119,7 +119,16 @@ fn person(who: &Person) -> String {
 ///
 /// *Inline · request r7k2m*
 /// ```
-pub fn wake_card(who: &Person, chat_title: Option<&str>, text: &str, short_id: &str) -> String {
+///
+/// `guest` marks a sender who isn't the owner, for agents that only see the
+/// card (the request still comes from the owner's account).
+pub fn wake_card(
+    who: &Person,
+    chat_title: Option<&str>,
+    text: &str,
+    short_id: &str,
+    guest: bool,
+) -> String {
     let place = chat_title
         .map(one_line)
         .filter(|title| !title.is_empty())
@@ -136,8 +145,9 @@ pub fn wake_card(who: &Person, chat_title: Option<&str>, text: &str, short_id: &
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let guest = if guest { " · from a guest" } else { "" };
     format!(
-        "{}{place}\n{quote}\n\n*Inline · request {short_id}*",
+        "{}{place}\n{quote}\n\n*Inline · request {short_id}{guest}*",
         person(who)
     )
 }
