@@ -74,8 +74,8 @@ const MAX_ANSWERED_TURNS: usize = 64;
 struct Turns {
     /// Owner messages with no agent answer yet, oldest first.
     open: Vec<OpenTurn>,
-    /// Answered turns, oldest first, and the guest their answers go to.
-    answered: VecDeque<(String, Option<GuestTarget>)>,
+    /// Answered turns, oldest first.
+    answered: VecDeque<AnsweredTurn>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -84,6 +84,21 @@ struct OpenTurn {
     /// `None` for the owner.
     guest: Option<GuestTarget>,
     at: i64,
+    /// The owner's message, when it replied to something: the answer then
+    /// quotes it, so a reply in Inline reads as answered in place.
+    #[serde(default)]
+    reply: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct AnsweredTurn {
+    turn: String,
+    /// Where its answers go; `None` for the owner.
+    guest: Option<GuestTarget>,
+    /// The agent message that answered first, and the owner message it
+    /// quotes (see `OpenTurn::reply`).
+    first: String,
+    quote: Option<String>,
 }
 
 /// Where an agent answer for a guest goes.
@@ -593,6 +608,7 @@ impl Relay {
         });
         let reply_to = match message.reply_to.as_deref() {
             Some(parent) => self.store.inline_for_remote(parent)?,
+            None if message.speaker == Speaker::Agent => self.turn_quote(message)?,
             None => None,
         };
         let mirror = message.speaker != Speaker::Owner || self.mirror_owner()?;
@@ -2055,7 +2071,7 @@ impl Relay {
             }
             Speaker::Agent => {
                 let turn = match message.turn.as_deref() {
-                    Some(turn) => Some(self.answer_turn(turn)?),
+                    Some(turn) => Some(self.answer_turn(turn, &message.id)?),
                     None => None,
                 };
                 let routed = self.route_to_guest(message, turn).await?;
@@ -2196,12 +2212,13 @@ impl Relay {
         };
         let mut turns = self.turns()?;
         if turns.open.iter().any(|open| open.turn == turn)
-            || turns.answered.iter().any(|(answered, _)| answered == turn)
+            || turns.answered.iter().any(|answered| answered.turn == turn)
         {
             return Ok(());
         }
         turns.open.push(OpenTurn {
             turn: turn.to_owned(),
+            reply: (guest.is_none() && message.reply_to.is_some()).then(|| message.id.clone()),
             guest,
             at: now(),
         });
@@ -2211,10 +2228,10 @@ impl Relay {
     /// Where the agent's messages in `turn` go; `None` for the owner. The
     /// first answer closes the turn along with the earlier open ones it
     /// answers too. A turn nobody opened (the agent's own) is the owner's.
-    fn answer_turn(&self, turn: &str) -> RelayResult<Option<GuestTarget>> {
+    fn answer_turn(&self, turn: &str, message_id: &str) -> RelayResult<Option<GuestTarget>> {
         let mut turns = self.turns()?;
-        if let Some((_, guest)) = turns.answered.iter().find(|(answered, _)| answered == turn) {
-            return Ok(guest.clone());
+        if let Some(answered) = turns.answered.iter().find(|answered| answered.turn == turn) {
+            return Ok(answered.guest.clone());
         }
         let Some(index) = turns.open.iter().position(|open| open.turn == turn) else {
             return Ok(None);
@@ -2231,12 +2248,34 @@ impl Relay {
                     .is_some_and(|other| other.chat_id == guest.chat_id)
             })
         });
-        turns.answered.push_back((turn.to_owned(), guest.clone()));
+        turns.answered.push_back(AnsweredTurn {
+            turn: turn.to_owned(),
+            guest: guest.clone(),
+            first: message_id.to_owned(),
+            quote: last.reply.clone(),
+        });
         while turns.answered.len() > MAX_ANSWERED_TURNS {
             turns.answered.pop_front();
         }
         self.save_turns(&turns)?;
         Ok(guest)
+    }
+
+    /// The owner message an agent message quotes in the owner DM: the
+    /// owner's reply that opened its turn, for the turn's first answer only.
+    fn turn_quote(&self, message: &RemoteMessage) -> RelayResult<Option<i64>> {
+        let Some(turn) = message.turn.as_deref() else {
+            return Ok(None);
+        };
+        let quote = self.turns()?.answered.into_iter().find_map(|answered| {
+            (answered.turn == turn && answered.first == message.id)
+                .then_some(answered.quote)
+                .flatten()
+        });
+        match quote {
+            Some(remote_id) => Ok(self.store.inline_for_remote(&remote_id)?),
+            None => Ok(None),
+        }
     }
 
     async fn command(&self, text: &str) -> RelayResult<Option<String>> {

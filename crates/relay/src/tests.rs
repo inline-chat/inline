@@ -2767,3 +2767,71 @@ async fn a_remote_reply_in_the_owner_dm_quotes_its_parent() {
         ]
     );
 }
+
+#[tokio::test]
+async fn an_owner_reply_is_answered_as_a_reply_in_the_dm() {
+    let h = harness();
+    *h.connector.turns.lock().unwrap() = true;
+    remote(&h, answer_in("a1", "one", "r0")).await;
+    let answer = h.inline.posts()[0].0;
+    // The owner replies to it in Inline; the agent answers without threading.
+    h.relay
+        .handle_inline(InlineEvent::Message {
+            message_id: 10,
+            sender_id: OWNER,
+            text: "and two?".into(),
+            reply_to: Some(answer),
+            media: None,
+            edited: false,
+        })
+        .await
+        .unwrap();
+    let sent = h.connector.sends.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(sent.reply_to.as_deref(), Some("a1"));
+    remote(
+        &h,
+        RemoteMessage {
+            speaker: Speaker::Owner,
+            client_request_id: Some(sent.request_id),
+            reply_to: Some("a1".into()),
+            turn: Some("r1".into()),
+            ..agent("remote-sent-1", "and two?", "e1")
+        },
+    )
+    .await;
+    remote(&h, answer_in("a2", "two", "r1")).await;
+    remote(&h, answer_in("a3", "and more", "r1")).await;
+    // A plain message gets a plain answer.
+    h.relay
+        .handle_inline(owner_text(11, "three?"))
+        .await
+        .unwrap();
+    let sent = h.connector.sends.lock().unwrap().last().cloned().unwrap();
+    remote(
+        &h,
+        RemoteMessage {
+            speaker: Speaker::Owner,
+            client_request_id: Some(sent.request_id),
+            turn: Some("r2".into()),
+            ..agent("remote-sent-2", "three?", "e1")
+        },
+    )
+    .await;
+    remote(&h, answer_in("a4", "three", "r2")).await;
+    let replies: Vec<_> = h
+        .inline
+        .posts()
+        .iter()
+        .map(|(_, post)| (post.text.clone(), post.reply_to))
+        .collect();
+    assert_eq!(
+        replies,
+        [
+            ("one".to_owned(), None),
+            // Only the turn's first answer quotes the owner's reply.
+            ("two".to_owned(), Some(10)),
+            ("and more".to_owned(), None),
+            ("three".to_owned(), None),
+        ]
+    );
+}
