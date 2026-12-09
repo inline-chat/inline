@@ -42,7 +42,10 @@ impl IsolatedAcpHarness {
         bridge_version: impl Into<String>,
         tools: Option<HostToolConfiguration>,
     ) -> Result<Self, DriverError> {
-        if !matches!(descriptor.provider_id.as_str(), "opencode" | "amp") {
+        if !matches!(
+            descriptor.provider_id.as_str(),
+            "opencode" | "amp" | "antigravity"
+        ) {
             return Err(DriverError::Unsupported("isolated ACP provider"));
         }
         reap_session_hosts(&descriptor).await?;
@@ -233,6 +236,20 @@ async fn launch(
     let reported = spawned.driver.agent_version().unwrap_or_default();
     let version = if provider.as_str() == "opencode" {
         require_opencode_v2(reported).map(|version| version.to_string())
+    } else if provider.as_str() == "antigravity" {
+        // Setup already gated `agy --version`; agent info may omit it. Continuity
+        // resumes saved sessions in fresh processes, so resume is required.
+        match crate::parse_antigravity_version(reported) {
+            Some(_) => crate::require_antigravity_acp(reported).map(|version| version.to_string()),
+            None => Ok(reported.to_owned()),
+        }
+        .and_then(|version| {
+            if spawned.driver.capabilities().resume_session {
+                Ok(version)
+            } else {
+                Err("This Antigravity CLI does not offer ACP session resume; update it and rerun `inline setup antigravity`".to_string())
+            }
+        })
     } else if matches!(crate::provider_support("amp").map(|support| support.distribution), Some(crate::AcpDistribution::EmbeddedAdapter(pin)) if pin.version == reported)
         && spawned.driver.capabilities().resume_session
     {

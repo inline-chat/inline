@@ -231,6 +231,7 @@ mod tests {
     fn catalog_runtime_names_are_user_installed_clis() {
         assert_eq!(AgentTarget::Claude.descriptor().executable, "claude");
         assert_eq!(AgentTarget::Amp.descriptor().executable, "amp");
+        assert_eq!(AgentTarget::Antigravity.descriptor().executable, "agy");
         assert_eq!(AgentTarget::Pi.descriptor().executable, "pi");
     }
 

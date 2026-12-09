@@ -479,7 +479,7 @@ pub(crate) fn resolve_setup(
             [] => {
                 return Err(cli_error(
                     "no_local_agents",
-                    "No supported local agent installations were found (Hermes, OpenClaw, Codex, OpenCode, Claude, Amp, or Pi).",
+                    "No supported local agent installations were found (Hermes, OpenClaw, Codex, OpenCode, Claude, Amp, Antigravity, or Pi).",
                 )
                 .into());
             }
@@ -623,7 +623,11 @@ pub(crate) async fn setup(
                     .map_err(Into::into)
             }
             // The Dot itself is checked in the integration phase.
-            AgentTarget::Codex | AgentTarget::Amp | AgentTarget::Pi | AgentTarget::Dots => Ok(()),
+            AgentTarget::Codex
+            | AgentTarget::Amp
+            | AgentTarget::Antigravity
+            | AgentTarget::Pi
+            | AgentTarget::Dots => Ok(()),
         };
         if let Err(error) = preflight {
             return report_setup_failure(error, target, &progress, false, json, json_format);
@@ -636,6 +640,7 @@ pub(crate) async fn setup(
         | AgentTarget::Opencode
         | AgentTarget::Claude
         | AgentTarget::Amp
+        | AgentTarget::Antigravity
         | AgentTarget::Pi
         | AgentTarget::Dots => {
             let outcome = match bridge::setup_provider_core_with_progress(

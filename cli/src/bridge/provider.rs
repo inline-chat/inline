@@ -109,6 +109,10 @@ pub(super) fn provider_profile_asset(provider_id: &str) -> Option<ProviderProfil
             "inline-amp-avatar.png",
             include_bytes!("../../assets/provider-avatars/amp.png"),
         ),
+        "antigravity" => (
+            "inline-antigravity-avatar.png",
+            include_bytes!("../../assets/provider-avatars/antigravity.png"),
+        ),
         "pi" => (
             "inline-pi-avatar.png",
             include_bytes!("../../assets/provider-avatars/pi.png"),
@@ -129,6 +133,7 @@ pub(super) fn provider_profile_asset(provider_id: &str) -> Option<ProviderProfil
             "claude" => "claude",
             "opencode" => "opencode",
             "amp" => "amp",
+            "antigravity" => "antigravity",
             "pi" => "pi",
             "dots" => "dots",
             "muse" => "muse",
@@ -443,6 +448,10 @@ fn probe_configured_provider_with_runtime(
         // This probe also serves existing accounts and doctor. New setup is
         // gated separately in probe_provider before reaching authentication.
         inline_agent_driver_acp::require_supported_opencode_version(&version)?;
+    }
+    if provider_id == "antigravity" {
+        // `agy acp` and `session/resume` arrived together in 1.5.0.
+        inline_agent_driver_acp::require_antigravity_acp(&version)?;
     }
     let mut provider_runtime = None;
     if provider_id == "opencode" {
@@ -2086,7 +2095,7 @@ mod tests {
     #[test]
     fn every_provider_has_a_distinct_valid_512_profile_asset() {
         let mut digests = HashSet::new();
-        for provider_id in ["codex", "claude", "opencode", "amp", "pi"] {
+        for provider_id in ["codex", "claude", "opencode", "amp", "antigravity", "pi"] {
             let asset = provider_profile_asset(provider_id).expect("profile asset");
             validate_provider_profile_asset(asset).expect("valid profile asset");
             assert_eq!(asset.provider_id, provider_id);

@@ -1207,7 +1207,11 @@ async fn pending_final_and_closed_card_recover_after_actor_restart() {
 
 #[tokio::test]
 async fn acp_migration_does_not_silently_replace_a_missing_v1_session() {
-    for vocabulary in [Vocabulary::OpenCode, Vocabulary::Amp] {
+    for vocabulary in [
+        Vocabulary::OpenCode,
+        Vocabulary::Amp,
+        Vocabulary::Antigravity,
+    ] {
         let (mut runtime, harness, _cleanup) = fixture(false);
         Arc::get_mut(&mut runtime.agent).unwrap().vocabulary = vocabulary;
         harness.missing.lock().unwrap().push("fault-session".into());
@@ -1223,7 +1227,11 @@ async fn acp_migration_does_not_silently_replace_a_missing_v1_session() {
 
 #[tokio::test]
 async fn acp_unsupported_commands_offer_a_useful_next_step_without_opening_a_session() {
-    for vocabulary in [Vocabulary::OpenCode, Vocabulary::Amp] {
+    for vocabulary in [
+        Vocabulary::OpenCode,
+        Vocabulary::Amp,
+        Vocabulary::Antigravity,
+    ] {
         let (mut runtime, harness, _cleanup) = fixture(false);
         runtime.config.vocabulary = vocabulary;
         runtime.config.acp = true;
@@ -1262,7 +1270,11 @@ async fn native_opencode_keeps_the_full_command_set() {
 #[tokio::test]
 async fn acp_advertised_commands_use_the_threads_folder_and_preserve_inline_controls() {
     use inline_agent_bridge::{DriverCommand, DriverCommandInput};
-    for vocabulary in [Vocabulary::OpenCode, Vocabulary::Amp] {
+    for vocabulary in [
+        Vocabulary::OpenCode,
+        Vocabulary::Amp,
+        Vocabulary::Antigravity,
+    ] {
         let (mut runtime, harness, mut cleanup) = fixture(false);
         runtime.config.vocabulary = vocabulary;
         runtime.config.acp = true;
@@ -1270,6 +1282,11 @@ async fn acp_advertised_commands_use_the_threads_folder_and_preserve_inline_cont
         runtime.thread_settings.entry(9).or_default().folder = Some(folder.clone());
         let advertised = if vocabulary == Vocabulary::OpenCode {
             vec!["compact", "plan", "review", "undo", "clear", "init"]
+        } else if vocabulary == Vocabulary::Antigravity {
+            // What agy 1.5 advertises, less its skills.
+            vec![
+                "goal", "compact", "schedule", "browser", "grill-me", "learn",
+            ]
         } else {
             vec!["init", "review"]
         };
@@ -1332,6 +1349,8 @@ async fn acp_advertised_commands_use_the_threads_folder_and_preserve_inline_cont
         );
         let name = if vocabulary == Vocabulary::OpenCode {
             "compact"
+        } else if vocabulary == Vocabulary::Antigravity {
+            "goal"
         } else {
             "init"
         };
@@ -2113,7 +2132,11 @@ async fn an_already_registered_legacy_session_keeps_its_folder_without_overridin
 
 #[tokio::test]
 async fn registered_acp_legacy_sessions_inherit_only_their_matching_folder() {
-    for vocabulary in [Vocabulary::OpenCode, Vocabulary::Amp] {
+    for vocabulary in [
+        Vocabulary::OpenCode,
+        Vocabulary::Amp,
+        Vocabulary::Antigravity,
+    ] {
         for (legacy_session, explicit_folder, use_legacy) in [
             ("fault-session", false, true),
             ("fault-session", true, false),

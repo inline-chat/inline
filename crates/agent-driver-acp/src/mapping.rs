@@ -226,6 +226,28 @@ pub(crate) fn permission_summary(request: &RequestPermissionRequest) -> String {
     .to_string()
 }
 
+/// The files an edit, delete or move would touch, as the approval names them.
+pub(crate) fn permission_paths(request: &RequestPermissionRequest) -> Vec<std::path::PathBuf> {
+    let fields = &request.tool_call.fields;
+    if !matches!(
+        fields.kind,
+        Some(ToolKind::Edit | ToolKind::Delete | ToolKind::Move)
+    ) {
+        return Vec::new();
+    }
+    let mut paths = Vec::new();
+    for location in fields.locations.iter().flatten() {
+        if location.path.is_absolute()
+            && location.path.as_os_str().as_encoded_bytes().len() <= MAX_RETAINED_TOOL_PATH_BYTES
+            && !paths.contains(&location.path)
+        {
+            paths.push(location.path.clone());
+        }
+    }
+    paths.truncate(MAX_RETAINED_TOOL_LOCATIONS);
+    paths
+}
+
 pub(crate) fn permission_command(request: &RequestPermissionRequest) -> Option<String> {
     let fields = &request.tool_call.fields;
     command_preview(fields.raw_input.as_ref()).or_else(|| {
@@ -314,6 +336,10 @@ fn session_update_body(
         },
         SessionUpdate::AgentThoughtChunk(_) => Vec::new(),
         SessionUpdate::ToolCall(call) => {
+            if let Some(plan) = steps_plan(turn_id, &call) {
+                retain_tool_call(tool_calls, call);
+                return vec![plan];
+            }
             let mut events = if let Some(activity) = activity_upsert(&call) {
                 vec![AgentEvent::ActivityUpsert {
                     turn_id: turn_id.clone(),
@@ -335,17 +361,7 @@ fn session_update_body(
                 .into_iter()
                 .take(MAX_PLAN_STEPS)
                 .filter_map(|entry| {
-                    let text = entry
-                        .content
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .chars()
-                        .take(MAX_PLAN_TEXT_CHARS)
-                        .collect::<String>();
-                    if text.is_empty() {
-                        return None;
-                    }
+                    let text = plan_text(&entry.content)?;
                     let status = match entry.status {
                         PlanEntryStatus::Pending => PlanStepStatus::Pending,
                         PlanEntryStatus::InProgress => PlanStepStatus::InProgress,
@@ -378,12 +394,22 @@ fn tool_update_events(
         .as_deref()
         .is_some_and(|title| !title.trim().is_empty());
     let tool_call_id = update.tool_call_id.to_string();
+    let known = tool_calls.contains_key(&tool_call_id);
     let snapshot = if let Some(mut existing) = tool_calls.get(&tool_call_id).cloned() {
         existing.update(update.fields);
         Some(existing)
     } else {
         ToolCall::try_from(update).ok()
     };
+    if let Some(call) = snapshot
+        .as_ref()
+        .filter(|call| agent_tool_name(call.kind, &call.title) == Some(STEPS_TOOL))
+    {
+        // The list came with the call; a status patch repeats it.
+        let plan = (!known).then(|| steps_plan(turn_id, call)).flatten();
+        retain_tool_call(tool_calls, call.clone());
+        return plan.into_iter().collect();
+    }
     if let Some(activity) = snapshot.as_ref().and_then(activity_upsert) {
         events.push(AgentEvent::ActivityUpsert {
             turn_id: turn_id.clone(),
@@ -424,12 +450,17 @@ fn retain_tool_call(tool_calls: &mut ToolCallSnapshots, mut call: ToolCall) {
     }
 
     let presentation = native_tool_activity(&call.title, activity_kind(call.kind));
-    let command = if presentation.kind == ActivitySemanticKind::Execute {
+    let named = agent_tool_name(call.kind, &call.title).map(str::to_owned);
+    let command = if named.is_none() && presentation.kind == ActivitySemanticKind::Execute {
         command_preview(call.raw_input.as_ref()).or_else(|| command_title_preview(&call.title))
     } else {
         None
     };
-    call.title = display_tool_title(&call.title, presentation.title);
+    // A named tool keeps its `Run <tool_name>` title (a bare identifier, no
+    // arguments), so a later status-only patch still reads as that tool.
+    if named.is_none() {
+        call.title = display_tool_title(&call.title, presentation.title);
+    }
     call.content.clear();
     // Retain only the already-sanitized, bounded command preview so a later
     // status-only patch can keep verbose progress useful without retaining the
@@ -507,6 +538,17 @@ fn activity(turn_id: &TurnId, summary: impl Into<String>) -> AgentEvent {
 }
 
 fn activity_upsert(call: &ToolCall) -> Option<ActivityUpsert> {
+    if let Some(name) = agent_tool_name(call.kind, &call.title) {
+        return ActivityUpsert::new(
+            call.tool_call_id.to_string(),
+            ActivitySemanticKind::Other,
+            activity_status(call.status),
+            name,
+        )
+        .map(|activity| {
+            activity.with_paths(call.locations.iter().map(|location| location.path.clone()))
+        });
+    }
     let presentation = native_tool_activity(&call.title, activity_kind(call.kind));
     ActivityUpsert::new(
         call.tool_call_id.to_string(),
@@ -545,6 +587,66 @@ fn activity_upsert(call: &ToolCall) -> Option<ActivityUpsert> {
             activity
         };
         activity.with_paths(call.locations.iter().map(|location| location.path.clone()))
+    })
+}
+
+/// Antigravity's task list tool: its input is the whole list.
+const STEPS_TOOL: &str = "update_steps";
+
+/// An agent tool some providers (Antigravity) report as `kind: other` titled
+/// `Run <tool_name>`. It names a tool, not a shell command, so it must not
+/// read as one.
+fn agent_tool_name(kind: ToolKind, title: &str) -> Option<&str> {
+    if !matches!(kind, ToolKind::Other) {
+        return None;
+    }
+    let name = title.strip_prefix("Run ")?;
+    (!name.is_empty()
+        && name.len() <= 96
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')))
+    .then_some(name)
+}
+
+fn plan_text(text: &str) -> Option<String> {
+    let text = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_PLAN_TEXT_CHARS)
+        .collect::<String>();
+    (!text.is_empty()).then_some(text)
+}
+
+/// `update_steps` as a plan update: `{"steps": [{"title", "status"}]}`.
+fn steps_plan(turn_id: &TurnId, call: &ToolCall) -> Option<AgentEvent> {
+    if agent_tool_name(call.kind, &call.title)? != STEPS_TOOL {
+        return None;
+    }
+    let steps = call
+        .raw_input
+        .as_ref()?
+        .get("steps")?
+        .as_array()?
+        .iter()
+        .take(MAX_PLAN_STEPS)
+        .filter_map(|step| {
+            let text = plan_text(step.get("title")?.as_str()?)?;
+            let status = match step.get("status")?.as_str()? {
+                "pending" => PlanStepStatus::Pending,
+                "in_progress" => PlanStepStatus::InProgress,
+                "completed" | "done" => PlanStepStatus::Completed,
+                _ => return None,
+            };
+            Some(PlanStep { text, status })
+        })
+        .collect::<Vec<_>>();
+    (!steps.is_empty()).then(|| AgentEvent::PlanUpdated {
+        turn_id: turn_id.clone(),
+        explanation: None,
+        steps,
     })
 }
 
@@ -1342,5 +1444,125 @@ mod tests {
             turn_outcome(StopReason::MaxTurnRequests),
             TurnOutcome::TurnLimit
         );
+    }
+
+    #[test]
+    fn named_agent_tools_are_not_shell_commands() {
+        let turn_id = TurnId::new("turn-1").expect("turn id");
+        let mut tool_calls = ToolCallSnapshots::new();
+        let events = session_update_events(
+            &turn_id,
+            &mut tool_calls,
+            SessionUpdate::ToolCall(
+                ToolCall::new("tool-1", "Run invoke_subagent")
+                    .kind(ToolKind::Other)
+                    .raw_input(serde_json::json!({ "Prompt": "find parse", "Role": "Explore" })),
+            ),
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [AgentEvent::ActivityUpsert { activity, .. }]
+                if activity.kind == ActivitySemanticKind::Other
+                    && activity.title == "invoke_subagent"
+                    && activity.details.is_empty()
+        ));
+        // A status-only patch keeps reading as the same tool.
+        let events = session_update_events(
+            &turn_id,
+            &mut tool_calls,
+            SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                "tool-1",
+                ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
+            )),
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [AgentEvent::ActivityUpsert { activity, .. }]
+                if activity.kind == ActivitySemanticKind::Other
+                    && activity.title == "invoke_subagent"
+                    && activity.status == ActivityStatus::Completed
+        ));
+        // A real command titled with arguments is still a command.
+        assert_eq!(agent_tool_name(ToolKind::Execute, "Run update_steps"), None);
+        assert_eq!(agent_tool_name(ToolKind::Other, "Run cargo test"), None);
+    }
+
+    #[test]
+    fn update_steps_is_a_task_list() {
+        let turn_id = TurnId::new("turn-1").expect("turn id");
+        let mut tool_calls = ToolCallSnapshots::new();
+        let steps = serde_json::json!({ "steps": [
+            { "title": "Fix parse", "status": "completed" },
+            { "title": "Run  tests", "status": "in_progress" },
+            { "title": "Update NOTES.md", "status": "pending" },
+            { "title": "Unknown", "status": "skipped" },
+        ]});
+        let events = session_update_events(
+            &turn_id,
+            &mut tool_calls,
+            SessionUpdate::ToolCall(
+                ToolCall::new("steps-1", "Run update_steps")
+                    .kind(ToolKind::Other)
+                    .raw_input(steps.clone()),
+            ),
+        );
+        assert_eq!(
+            events,
+            vec![AgentEvent::PlanUpdated {
+                turn_id: turn_id.clone(),
+                explanation: None,
+                steps: vec![
+                    PlanStep {
+                        text: "Fix parse".to_string(),
+                        status: PlanStepStatus::Completed,
+                    },
+                    PlanStep {
+                        text: "Run tests".to_string(),
+                        status: PlanStepStatus::InProgress,
+                    },
+                    PlanStep {
+                        text: "Update NOTES.md".to_string(),
+                        status: PlanStepStatus::Pending,
+                    },
+                ],
+            }]
+        );
+        // Its completion repeats the list: nothing new to show.
+        let events = session_update_events(
+            &turn_id,
+            &mut tool_calls,
+            SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                "steps-1",
+                ToolCallUpdateFields::new()
+                    .status(ToolCallStatus::Completed)
+                    .title("Run update_steps")
+                    .kind(ToolKind::Other)
+                    .raw_input(steps),
+            )),
+        );
+        assert!(events.is_empty(), "{events:?}");
+    }
+
+    #[test]
+    fn edit_approvals_name_their_files() {
+        let request = |kind| {
+            RequestPermissionRequest::new(
+                "session-1",
+                ToolCallUpdate::new(
+                    "tool-1",
+                    ToolCallUpdateFields::new().kind(kind).locations(vec![
+                        ToolCallLocation::new("/repo/NOTES.md"),
+                        ToolCallLocation::new("/repo/NOTES.md"),
+                        ToolCallLocation::new("relative.md"),
+                    ]),
+                ),
+                Vec::new(),
+            )
+        };
+        assert_eq!(
+            permission_paths(&request(ToolKind::Edit)),
+            [std::path::PathBuf::from("/repo/NOTES.md")]
+        );
+        assert!(permission_paths(&request(ToolKind::Read)).is_empty());
     }
 }

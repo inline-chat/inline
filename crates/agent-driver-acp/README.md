@@ -1,12 +1,13 @@
 # Inline ACP Agent Driver
 
 Agent Client Protocol (stable v1) driver for Inline's local coding-agent bridge.
-OpenCode, Claude (`claude-agent-acp`) and Amp (`amp-acp`) are launch descriptors of
+OpenCode, Claude (`claude-agent-acp`), Amp (`amp-acp`) and Antigravity (`agy acp`) are
+launch descriptors of
 this one driver (`src/support.rs`), not separate crates.
 
 ## Routing
 
-- Bridge v2: Amp, and OpenCode 2.0–2.1 (or any v2 with `INLINE_OPENCODE_DRIVER=acp`),
+- Bridge v2: Amp, Antigravity, and OpenCode 2.0–2.1 (or any v2 with `INLINE_OPENCODE_DRIVER=acp`),
   run through `IsolatedAcpHarness`. OpenCode 2.2+ uses `inline-agent-driver-opencode`;
   Claude uses `inline-agent-driver-claude`.
 - The legacy v1 bridge spawns this driver via `spawn_acp_driver`.
@@ -14,6 +15,8 @@ this one driver (`src/support.rs`), not separate crates.
   discovered). v1 installs get migration guidance; unknown majors fail clearly.
 - Amp installs that predate the current pinned adapter stay on bridge v1 until
   `inline setup amp` updates them.
+- Antigravity needs `agy` 1.5.0+ (ACP and `session/resume` arrived together;
+  `src/antigravity.rs`). Its ACP server is native, so there is no adapter pin.
 
 ## Behavior and invariants
 
@@ -22,7 +25,7 @@ this one driver (`src/support.rs`), not separate crates.
 - Form elicitation: only bounded single/multi-select fields (plus Claude's marked
   optional custom answers) map to Inline questions. Free-text and other forms fail
   closed; URL elicitation is not advertised.
-- Durable resume is per provider (`durable_session_resume`): on for OpenCode and Amp,
+- Durable resume is per provider (`durable_session_resume`): on for OpenCode, Amp and Antigravity,
   off for Claude (its adapter can wedge on resume, so Inline starts a fresh session per
   epoch). New sessions go through one prewarm task per folder because the Claude
   adapter can acknowledge `session/new` before it is ready.

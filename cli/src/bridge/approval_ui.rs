@@ -249,6 +249,7 @@ mod tests {
             summary: "Run the focused test suite".to_string(),
             command: Some("cargo test -p inline-agent-bridge".to_string()),
             cwd: Some(PathBuf::from("/private/project")),
+            paths: Vec::new(),
             options: vec![ApprovalOption::ApproveOnce, ApprovalOption::Reject],
         }
     }

@@ -103,7 +103,7 @@ pub(crate) fn card(
                     .collect();
                 write_diffs(inner, &shown, folder);
                 inner.fields(&[
-                    ("Files", path_list(&listed), true),
+                    ("Files", path_list(&listed, folder), true),
                     (
                         "Write access to",
                         grant_root
@@ -249,13 +249,14 @@ fn relative(path: &Path, folder: Option<&Path>) -> String {
         .to_string()
 }
 
-/// Paths one per line, the first 50 of a long list and a count of the rest.
-fn path_list(paths: &[&std::path::PathBuf]) -> String {
+/// Paths one per line, relative to the work's folder like the diffs above them:
+/// the first 50 of a long list and a count of the rest.
+fn path_list(paths: &[&std::path::PathBuf], folder: Option<&Path>) -> String {
     const SHOWN: usize = 50;
     let mut lines: Vec<String> = paths
         .iter()
         .take(SHOWN)
-        .map(|path| path.display().to_string())
+        .map(|path| relative(path, folder))
         .collect();
     if paths.len() > SHOWN {
         lines.push(format!("and {} more", paths.len() - SHOWN));

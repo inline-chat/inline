@@ -2429,6 +2429,7 @@ fn agent_session_provider(provider_id: &ProviderId) -> io::Result<proto::AgentSe
         "claude" => proto::AgentSessionProvider::Claude,
         "open-code" | "open_code" | "opencode" => proto::AgentSessionProvider::OpenCode,
         "amp" => proto::AgentSessionProvider::Amp,
+        "antigravity" => proto::AgentSessionProvider::Antigravity,
         "pi" => proto::AgentSessionProvider::Pi,
         _ => {
             return Err(io::Error::new(
