@@ -9,7 +9,6 @@ import {
   V1MessagingProvidersResponseContractFailure,
 } from "./v1MessagingProvidersErrors.effect"
 import { invokeLegacyV1Operation } from "./v1MessagingProvidersOperationsAdapter.effect"
-import { alphaWelcomeText, getAlphaTextEffect } from "./v1MessagingOperationsAdapter.effect"
 import { normalizeV1MessagingProvidersInput } from "./v1MessagingProvidersRequest.effect"
 import { makeV1ProviderOperations } from "./v1ProviderOperationsAdapter.effect"
 import { makeProviderTaskAuthorizer } from "./v1ProviderTaskAuthorization"
@@ -27,13 +26,6 @@ const decode = <A>(
 ): A => Schema.decodeUnknownSync(schema)(input)
 
 describe("Effect /v1 messaging and provider operations", () => {
-  it.effect("returns the alpha welcome text", () =>
-    Effect.gen(function* () {
-      const effectText = yield* getAlphaTextEffect
-      expect(effectText).toBe(alphaWelcomeText)
-    }),
-  )
-
   it.effect("keeps declared Inline failures typed", () =>
     Effect.gen(function* () {
       const result = yield* Effect.flip(
@@ -222,7 +214,6 @@ describe("Effect /v1 messaging and provider operations", () => {
         createLinearIssue: async () => undefined,
         createNotionTask: async () => undefined,
         deleteAttachment: async () => undefined,
-        disconnectIntegration: async () => undefined,
         getIntegrations: async () => undefined,
         getLinearTeams: async () => undefined,
         getNotionDatabases: async () => {
@@ -274,7 +265,6 @@ describe("Effect /v1 messaging and provider operations", () => {
           return { url: "https://notion.so/task", taskTitle: "Task" }
         },
         deleteAttachment: async () => undefined,
-        disconnectIntegration: async () => undefined,
         getIntegrations: async () => undefined,
         getLinearTeams: async () => undefined,
         getNotionDatabases: async () => undefined,

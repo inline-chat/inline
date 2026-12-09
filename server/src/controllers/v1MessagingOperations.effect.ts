@@ -8,14 +8,10 @@ import type {
   CreateThreadInput,
   CreateThreadResult,
   DeleteMessageInput,
-  GetAlphaTextInput,
-  GetAlphaTextResult,
   GetChatHistoryInput,
   GetChatHistoryResult,
   GetDialogsInput,
   GetDialogsResult,
-  GetDraftInput,
-  GetDraftResult,
   GetPrivateChatsInput,
   GetPrivateChatsResult,
   ReadMessagesInput,
@@ -53,10 +49,6 @@ export interface V1MessagingOperationsShape {
     input: DeleteMessageInput,
     context: V1MessagingProvidersContext,
   ) => Effect.Effect<void, V1MessagingProvidersOperationError>
-  readonly getAlphaText: (
-    input: GetAlphaTextInput,
-    context: V1MessagingProvidersContext,
-  ) => Effect.Effect<GetAlphaTextResult, V1MessagingProvidersOperationError>
   readonly getChatHistory: (
     input: GetChatHistoryInput,
     context: V1MessagingProvidersContext,
@@ -65,10 +57,6 @@ export interface V1MessagingOperationsShape {
     input: GetDialogsInput,
     context: V1MessagingProvidersContext,
   ) => Effect.Effect<GetDialogsResult, V1MessagingProvidersOperationError>
-  readonly getDraft: (
-    input: GetDraftInput,
-    context: V1MessagingProvidersContext,
-  ) => Effect.Effect<GetDraftResult, V1MessagingProvidersOperationError>
   readonly getPrivateChats: (
     input: GetPrivateChatsInput,
     context: V1MessagingProvidersContext,

@@ -1029,8 +1029,8 @@ describe("Effect OAuth routes", () => {
       "/v1/sendSmsCode",
       "/v1/verifyEmailCode",
       "/v1/verifySmsCode",
-      "/v1/{token}/logout",
     ])
+    expect(spec.paths).not.toHaveProperty("/v1/{token}/logout")
     expect(spec.paths).toHaveProperty("/register")
     expect(spec.paths).toHaveProperty("/authorize")
     expect(spec.paths).toHaveProperty("/token")
@@ -1190,21 +1190,5 @@ describe("Effect OAuth routes", () => {
           parameter.name === "authorization",
       ),
     ).toMatchObject({ required: true })
-
-    const pathLogoutGet = spec.paths[
-      "/v1/{token}/logout"
-    ]?.get as
-      | {
-        readonly parameters?: ReadonlyArray<{
-          readonly name?: string
-        }>
-      }
-      | undefined
-    expect(
-      pathLogoutGet?.parameters?.some(
-        (parameter) =>
-          parameter.name === "authorization",
-      ),
-    ).toBe(false)
   })
 })

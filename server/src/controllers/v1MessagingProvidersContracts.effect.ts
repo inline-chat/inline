@@ -10,14 +10,10 @@ import {
   CreateThreadInput,
   CreateThreadResult,
   DeleteMessageInput,
-  GetAlphaTextInput,
-  GetAlphaTextResult,
   GetChatHistoryInput,
   GetChatHistoryResult,
   GetDialogsInput,
   GetDialogsResult,
-  GetDraftInput,
-  GetDraftResult,
   GetPrivateChatsInput,
   GetPrivateChatsResult,
   ReadMessagesInput,
@@ -37,8 +33,6 @@ import {
   CreateNotionTaskResult,
   DeleteAttachmentInput,
   DeleteAttachmentResult,
-  DisconnectIntegrationInput,
-  DisconnectIntegrationResult,
   GetIntegrationsInput,
   GetIntegrationsResult,
   GetLinearTeamsInput,
@@ -110,8 +104,8 @@ const headerDescription = "Required session token using the Bearer scheme."
 const postPayloads = <S extends Schema.Top>(schema: S) =>
   [schema, schema.pipe(HttpApiSchema.asFormUrlEncoded()), schema.pipe(HttpApiSchema.asMultipart())] as const
 
-// TODO(effect-cutover): remove token-in-path GET variants after supported
-// clients use the Authorization header; URL tokens leak into common logs.
+// Session tokens travel only in the Authorization header; token-in-path GET
+// variants (`/v1/:token/<method>`) were removed because URL tokens leak into logs.
 const authenticatedEndpoints = <
   Name extends string,
   Method extends string,
@@ -129,12 +123,6 @@ const authenticatedEndpoints = <
     success: successSchema,
     error: standardErrors,
   }).annotateMerge(requireOpenApiRequestHeader("authorization", headerDescription)),
-  HttpApiEndpoint.get(`get${name}WithToken`, `/v1/:token/${method}`, {
-    params: { token: Schema.String },
-    payload: input.fields,
-    success: successSchema,
-    error: standardErrors,
-  }),
   HttpApiEndpoint.post(`post${name}`, `/v1/${method}`, {
     headers: AuthorizationHeader,
     payload: postPayloads(input),
@@ -160,12 +148,6 @@ const botCompatEndpoints = <
     success: successSchema,
     error: phaseAwareBotCompatErrors,
   }).annotateMerge(requireOpenApiRequestHeader("authorization", headerDescription)),
-  HttpApiEndpoint.get(`get${name}WithToken`, `/v1/:token/${method}`, {
-    params: { token: Schema.String },
-    payload: input.fields,
-    success: successSchema,
-    error: phaseAwareBotCompatErrors,
-  }),
   HttpApiEndpoint.post(`post${name}`, `/v1/${method}`, {
     headers: AuthorizationHeader,
     payload: postPayloads(input),
@@ -216,18 +198,6 @@ const DeleteMessageEndpoints = authenticatedEndpoints(
   DeleteMessageInput,
   emptySuccess("DeleteMessageSuccess"),
 )
-const DisconnectIntegrationEndpoints = authenticatedEndpoints(
-  "DisconnectIntegration",
-  "disconnectIntegration",
-  DisconnectIntegrationInput,
-  success(DisconnectIntegrationResult).annotate({ identifier: "DisconnectIntegrationSuccess" }),
-)
-const GetAlphaTextEndpoints = authenticatedEndpoints(
-  "GetAlphaText",
-  "getAlphaText",
-  GetAlphaTextInput,
-  success(GetAlphaTextResult).annotate({ identifier: "GetAlphaTextSuccess" }),
-)
 const GetChatHistoryEndpoints = authenticatedEndpoints(
   "GetChatHistory",
   "getChatHistory",
@@ -239,12 +209,6 @@ const GetDialogsEndpoints = authenticatedEndpoints(
   "getDialogs",
   GetDialogsInput,
   success(GetDialogsResult).annotate({ identifier: "GetDialogsSuccess" }),
-)
-const GetDraftEndpoints = authenticatedEndpoints(
-  "GetDraft",
-  "getDraft",
-  GetDraftInput,
-  success(GetDraftResult).annotate({ identifier: "GetDraftSuccess" }),
 )
 const GetIntegrationsEndpoints = authenticatedEndpoints(
   "GetIntegrations",
@@ -328,11 +292,8 @@ export const V1MessagingProvidersApiGroup = HttpApiGroup.make("v1MessagingProvid
   ...CreateThreadEndpoints,
   ...DeleteAttachmentEndpoints,
   ...DeleteMessageEndpoints,
-  ...DisconnectIntegrationEndpoints,
-  ...GetAlphaTextEndpoints,
   ...GetChatHistoryEndpoints,
   ...GetDialogsEndpoints,
-  ...GetDraftEndpoints,
   ...GetIntegrationsEndpoints,
   ...GetLinearTeamsEndpoints,
   ...GetNotionDatabasesEndpoints,
@@ -355,11 +316,8 @@ export type V1MessagingProvidersOperation =
   | "createThread"
   | "deleteAttachment"
   | "deleteMessage"
-  | "disconnectIntegration"
-  | "getAlphaText"
   | "getChatHistory"
   | "getDialogs"
-  | "getDraft"
   | "getIntegrations"
   | "getLinearTeams"
   | "getNotionDatabases"

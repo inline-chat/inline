@@ -8,6 +8,7 @@ import { defineExecutableHttpApi, makeHttpApplication } from "../core/http/appli
 import { defineOpenApiDocument, makeBotApiBase, makePlatformApiBase } from "../core/http/openApi"
 import { HttpRequestContext } from "../core/http/requestContext"
 import { RequestId } from "../core/helpers/requestId"
+import { MAX_MESSAGE_TEXT_UTF16_UNITS } from "../modules/encryption/limits"
 import {
   SessionAuthentication,
   makeSessionIdentity,
@@ -175,10 +176,6 @@ const makeMessaging = (
     calls.push("deleteMessage")
     return Effect.void
   },
-  getAlphaText: () => {
-    calls.push("getAlphaText")
-    return Effect.succeed("alpha")
-  },
   getChatHistory: () => {
     calls.push("getChatHistory")
     return Effect.succeed({ messages: [message] })
@@ -186,10 +183,6 @@ const makeMessaging = (
   getDialogs: () => {
     calls.push("getDialogs")
     return Effect.succeed({ dialogs: [dialog], chats: [chat], messages: [message], users: [user] })
-  },
-  getDraft: () => {
-    calls.push("getDraft")
-    return Effect.succeed({ draft: "draft" })
   },
   getPrivateChats: () => {
     calls.push("getPrivateChats")
@@ -236,10 +229,6 @@ const makeProviders = (
   deleteAttachment: () => {
     calls.push("deleteAttachment")
     return Effect.succeed({ success: true })
-  },
-  disconnectIntegration: () => {
-    calls.push("disconnectIntegration")
-    return Effect.succeed({ ok: true })
   },
   getIntegrations: () => {
     calls.push("getIntegrations")
@@ -372,11 +361,8 @@ const routeCases: ReadonlyArray<{
   { operation: "createThread", input: { title: "General", spaceId: 9 } },
   { operation: "deleteAttachment", input: { externalTaskId: 1, pageId: "page", messageId: 7, chatId: 8 } },
   { operation: "deleteMessage", input: { messageId: 7, chatId: 8, peerUserId: 43 } },
-  { operation: "disconnectIntegration", input: { spaceId: 9, provider: "linear" } },
-  { operation: "getAlphaText", input: {} },
   { operation: "getChatHistory", input: { peerUserId: 43, limit: 10 } },
   { operation: "getDialogs", input: { spaceId: 9 } },
-  { operation: "getDraft", input: { peerUserId: 43 } },
   { operation: "getIntegrations", input: { userId: 42, spaceId: 9 } },
   { operation: "getLinearTeams", input: { spaceId: 9 } },
   { operation: "getNotionDatabases", input: { spaceId: 9 } },
@@ -447,7 +433,7 @@ describe("Effect /v1 messaging and provider routes", () => {
     expect(secondEntered).toBe(true)
   })
 
-  it("serves every retained GET, path-token GET, POST, and multipart form", async () => {
+  it("serves every retained GET, POST, and multipart form and no token-in-path GET", async () => {
     const calls: Array<V1MessagingProvidersOperation> = []
     const tokens: Array<string> = []
     const kernel = makeKernel({
@@ -472,13 +458,12 @@ describe("Effect /v1 messaging and provider routes", () => {
             }),
           ),
         )
-        await expectSuccess(
-          await kernel.handler(
-            new Request(`http://inline.test/v1/path-token/${testCase.operation}${suffix}`, {
-              headers: { authorization: "Bearer ignored-header-token" },
-            }),
-          ),
+        const pathTokenResponse = await kernel.handler(
+          new Request(`http://inline.test/v1/path-token/${testCase.operation}${suffix}`, {
+            headers: { authorization: "Bearer ignored-header-token" },
+          }),
         )
+        expect(pathTokenResponse.status).toBe(404)
         await expectSuccess(
           await kernel.handler(
             new Request(`http://inline.test/v1/${testCase.operation}`, {
@@ -507,11 +492,11 @@ describe("Effect /v1 messaging and provider routes", () => {
       )
 
       for (const testCase of routeCases) {
-        expect(calls.filter((operation) => operation === testCase.operation)).toHaveLength(3)
+        expect(calls.filter((operation) => operation === testCase.operation)).toHaveLength(2)
       }
       expect(calls.filter((operation) => operation === "uploadFile")).toHaveLength(1)
-      expect(calls).toHaveLength(70)
-      expect(tokens.filter((token) => token === "path-token")).toHaveLength(23)
+      expect(calls).toHaveLength(41)
+      expect(tokens).not.toContain("path-token")
       expect(tokens).not.toContain("ignored-header-token")
     } finally {
       await kernel.dispose()
@@ -1201,7 +1186,7 @@ describe("Effect /v1 messaging and provider routes", () => {
 
     try {
       const unauthorized = await kernel.handler(
-        new Request("http://inline.test/v1/getAlphaText"),
+        new Request("http://inline.test/v1/getPrivateChats"),
       )
       expect(unauthorized.status).toBe(401)
       expect(await unauthorized.json()).toMatchObject({
@@ -1211,7 +1196,6 @@ describe("Effect /v1 messaging and provider routes", () => {
 
       for (
         const operation of [
-          "getAlphaText",
           "getChatHistory",
           "getPrivateChats",
         ] as const
@@ -1235,7 +1219,7 @@ describe("Effect /v1 messaging and provider routes", () => {
       }
 
       const malformed = await kernel.handler(
-        new Request("http://inline.test/v1/getDraft", {
+        new Request("http://inline.test/v1/getDialogs", {
           method: "POST",
           headers: {
             authorization: "Bearer token",
@@ -1317,7 +1301,7 @@ describe("Effect /v1 messaging and provider routes", () => {
     const calls: Array<V1MessagingProvidersOperation> = []
     const kernel = makeKernel({
       messaging: makeMessaging(calls, {
-        getDraft: () =>
+        getDialogs: () =>
           Effect.fail(
             new V1MessagingProvidersPublicError({
               error: "PEER_INVALID",
@@ -1332,7 +1316,7 @@ describe("Effect /v1 messaging and provider routes", () => {
 
     try {
       const response = await kernel.handler(
-        new Request("http://inline.test/v1/getDraft?peerUserId=43", {
+        new Request("http://inline.test/v1/getDialogs?spaceId=9", {
           headers: { authorization: "Bearer token" },
         }),
       )
@@ -1343,6 +1327,74 @@ describe("Effect /v1 messaging and provider routes", () => {
         errorCode: 400,
         description: "Invalid peer",
       })
+    } finally {
+      await kernel.dispose()
+    }
+  })
+
+  it("no longer routes removed legacy methods", async () => {
+    const calls: Array<V1MessagingProvidersOperation> = []
+    const tokens: Array<string> = []
+    const kernel = makeKernel({
+      messaging: makeMessaging(calls),
+      providers: makeProviders(calls),
+      uploads: makeUploads(calls),
+      sessionAuthentication: {
+        authenticate: (token) => {
+          tokens.push(token)
+          return Effect.succeed(makeSessionIdentity(42, 7))
+        },
+      },
+    })
+
+    try {
+      for (const method of ["disconnectIntegration", "getAlphaText", "getDraft"]) {
+        const get = await kernel.handler(
+          new Request(`http://inline.test/v1/${method}?spaceId=9&provider=linear&peerUserId=43`, {
+            headers: { authorization: "Bearer token" },
+          }),
+        )
+        expect(get.status).toBe(404)
+        const post = await kernel.handler(
+          new Request(`http://inline.test/v1/${method}`, {
+            method: "POST",
+            headers: { authorization: "Bearer token", "content-type": "application/json" },
+            body: JSON.stringify({ spaceId: 9, provider: "linear", peerUserId: 43 }),
+          }),
+        )
+        expect(post.status).toBe(404)
+      }
+      expect(calls).toEqual([])
+      expect(tokens).toEqual([])
+    } finally {
+      await kernel.dispose()
+    }
+  })
+
+  it("rejects an updateDialog draft longer than the message text ceiling", async () => {
+    const calls: Array<V1MessagingProvidersOperation> = []
+    const kernel = makeKernel({
+      messaging: makeMessaging(calls),
+      providers: makeProviders(calls),
+      uploads: makeUploads(calls),
+    })
+
+    try {
+      const post = (draft: string) =>
+        kernel.handler(
+          new Request("http://inline.test/v1/updateDialog", {
+            method: "POST",
+            headers: { authorization: "Bearer token", "content-type": "application/json" },
+            body: JSON.stringify({ peerUserId: 43, draft }),
+          }),
+        )
+      const tooLong = await post("x".repeat(MAX_MESSAGE_TEXT_UTF16_UNITS + 1))
+      expect(tooLong.status).toBe(400)
+      expect(await tooLong.json()).toMatchObject({ ok: false, errorCode: 400 })
+      expect(calls).toEqual([])
+
+      await expectSuccess(await post("x".repeat(MAX_MESSAGE_TEXT_UTF16_UNITS)))
+      expect(calls).toEqual(["updateDialog"])
     } finally {
       await kernel.dispose()
     }

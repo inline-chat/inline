@@ -7,8 +7,6 @@ import type {
   CreateSpaceInput,
   CreateSpaceResult,
   DeleteSpaceInput,
-  GetInviteCodesInput,
-  GetInviteCodesResult,
   GetMeInput,
   GetMeResult,
   GetSpaceInput,
@@ -22,14 +20,10 @@ import type {
   LeaveSpaceInput,
   LeaveSpaceResult,
   SavePushNotificationInput,
-  SearchContactsInput,
-  SearchContactsResult,
   UpdateProfileInput,
   UpdateProfilePhotoInput,
   UpdateProfilePhotoResult,
   UpdateProfileResult,
-  UpdateStatusInput,
-  UpdateStatusResult,
 } from "./v1IdentitySpacesSchemas.effect"
 
 export interface V1IdentitySpacesContext {
@@ -79,10 +73,6 @@ export interface V1IdentitySpacesOperationsShape {
     input: GetUserInput,
     context: V1IdentitySpacesContext,
   ) => Effect.Effect<GetUserResult, V1IdentitySpacesOperationError>
-  readonly searchContacts: (
-    input: SearchContactsInput,
-    context: V1IdentitySpacesContext,
-  ) => Effect.Effect<SearchContactsResult, V1IdentitySpacesOperationError>
   readonly updateProfile: (
     input: UpdateProfileInput,
     context: V1IdentitySpacesContext,
@@ -91,10 +81,6 @@ export interface V1IdentitySpacesOperationsShape {
     input: UpdateProfilePhotoInput,
     context: V1IdentitySpacesContext,
   ) => Effect.Effect<UpdateProfilePhotoResult, V1IdentitySpacesOperationError>
-  readonly updateStatus: (
-    input: UpdateStatusInput,
-    context: V1IdentitySpacesContext,
-  ) => Effect.Effect<UpdateStatusResult, V1IdentitySpacesOperationError>
   readonly createSpace: (
     input: CreateSpaceInput,
     context: V1IdentitySpacesContext,
@@ -111,10 +97,6 @@ export interface V1IdentitySpacesOperationsShape {
     input: GetSpaceInput,
     context: V1IdentitySpacesContext,
   ) => Effect.Effect<GetSpaceResult, V1IdentitySpacesOperationError>
-  readonly getInviteCodes: (
-    input: GetInviteCodesInput,
-    context: V1IdentitySpacesContext,
-  ) => Effect.Effect<GetInviteCodesResult, V1IdentitySpacesOperationError>
   readonly addMember: (
     input: AddMemberInput,
     context: V1IdentitySpacesContext,
