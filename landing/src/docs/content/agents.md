@@ -91,7 +91,7 @@ inline agents setup --target codex
 Hermes and OpenClaw run their own service; set them up by name.
 
 Targets are `codex`, `claude` (Claude Code), `opencode`, `amp`, `antigravity`, `pi`,
-`hermes`, and `openclaw`.
+`grok` (Grok Build), `hermes`, and `openclaw`.
 
 The agent's bot is private: only you can message it, and nobody else sees a
 composer for it or can mention it. Share it during setup with `--share-user ID`,
@@ -106,6 +106,7 @@ Support status:
 - Amp: experimental.
 - Antigravity: experimental.
 - Pi: experimental.
+- Grok Build: experimental.
 - Hermes Agent: beta.
 - OpenClaw: experimental.
 
@@ -131,6 +132,12 @@ chat, on ordinary Pi sessions you can reopen in the terminal with
 `pi --session <id>`. Pi has no approval prompts, so it always works with full
 access in the bot's folder.
 
+Grok Build works the same way through its built-in ACP server
+(`grok agent stdio`). It needs Grok Build 2.0 or later. Sign in once on the
+bridge machine with `grok login` (or set `XAI_API_KEY`) before
+`inline setup grok`. The model, reasoning effort and Agent, Plan or Ask mode
+can be changed per thread.
+
 Advertised provider commands are forwarded to the current session, including
 OpenCode `/compact`. Amp explains alternatives when compaction is unavailable.
 If an older saved session cannot be resumed, its binding stays intact; retry
@@ -138,7 +145,7 @@ or use `/new` to explicitly start a fresh conversation.
 
 ### Skills
 
-Skills installed for Codex, Claude Code, OpenCode, Amp, Antigravity or Pi on the bridge machine
+Skills installed for Codex, Claude Code, OpenCode, Amp, Antigravity, Pi or Grok Build on the bridge machine
 work in Inline. The bridge publishes their names and descriptions to Inline
 when it starts and checks for changes every few minutes, using the skills
 available in the bot's default folder.
@@ -185,7 +192,7 @@ Open the bot via CMD+K or search on iOS and start chatting.
 
 ## Status
 
-Check a local bridge (for Codex/Claude/OpenCode/Amp/Antigravity setups that use our bridge):
+Check a local bridge (for Codex/Claude/OpenCode/Amp/Antigravity/Grok Build setups that use our bridge):
 
 ```bash
 inline bridge status
