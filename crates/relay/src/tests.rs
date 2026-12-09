@@ -248,6 +248,8 @@ struct FakeConnector {
     read_marks: Mutex<Vec<String>>,
     /// Runs that fail right away, in order, before runs succeed.
     run_errors: Mutex<VecDeque<ConnectorError>>,
+    /// Reported as `Capabilities::turns`.
+    turns: Mutex<bool>,
 }
 
 impl Connector for FakeConnector {
@@ -257,6 +259,7 @@ impl Connector for FakeConnector {
             send_files: true,
             max_file_bytes: 1024,
             edits: false,
+            turns: *self.turns.lock().unwrap(),
         }
     }
     fn run<'a>(
@@ -433,6 +436,7 @@ fn agent(id: &str, text: &str, revision: &str) -> RemoteMessage {
         confirmation: None,
         options: Vec::new(),
         revision: revision.into(),
+        turn: None,
     }
 }
 
@@ -2582,4 +2586,184 @@ async fn unknown_owner_commands_go_to_the_inline_side() {
         .unwrap();
     assert_eq!(h.inline.texts(), vec!["shared with @alice"]);
     assert!(h.connector.sends.lock().unwrap().is_empty());
+}
+
+/// Applies a remote message.
+async fn remote(h: &Harness, message: RemoteMessage) {
+    h.relay
+        .handle_remote(ConnectorEvent::Message(message))
+        .await
+        .unwrap();
+}
+
+/// Sends a guest message and applies its echo in `turn`.
+async fn send_guest_in_turn(h: &Harness, chat_id: i64, message_id: i64, turn: &str) {
+    h.relay
+        .handle_inline(guest(chat_id, message_id, "question"))
+        .await
+        .unwrap();
+    let sent = h.connector.sends.lock().unwrap().last().cloned().unwrap();
+    remote(
+        h,
+        RemoteMessage {
+            speaker: Speaker::Owner,
+            client_request_id: Some(sent.request_id),
+            turn: Some(turn.into()),
+            ..agent(
+                &format!("remote-sent-{}", h.connector.sends.lock().unwrap().len()),
+                &sent.text,
+                "e1",
+            )
+        },
+    )
+    .await;
+}
+
+fn answer_in(id: &str, text: &str, turn: &str) -> RemoteMessage {
+    RemoteMessage {
+        turn: Some(turn.into()),
+        ..agent(id, text, "r1")
+    }
+}
+
+fn guest_texts(h: &Harness) -> Vec<(i64, String)> {
+    h.inline
+        .guest_posts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(chat, _, post)| (*chat, post.text.clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn answers_go_to_the_guest_whose_turn_they_answer() {
+    let h = harness();
+    *h.connector.turns.lock().unwrap() = true;
+    send_guest_in_turn(&h, 77, 5, "r1").await;
+    send_guest_in_turn(&h, 88, 6, "r2").await;
+    // Bob (88) wrote last, but the first answer is in Alice's turn.
+    remote(&h, answer_in("a1", "for Alice", "r1")).await;
+    remote(&h, answer_in("a2", "for Bob", "r2")).await;
+    // A later message in Alice's turn still reaches her.
+    remote(&h, answer_in("a3", "more for Alice", "r1")).await;
+    assert_eq!(
+        guest_texts(&h),
+        [
+            (77, "for Alice".to_owned()),
+            (88, "for Bob".to_owned()),
+            (77, "more for Alice".to_owned())
+        ]
+    );
+    assert!(h.inline.posts().is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_to_two_guests_at_once_goes_to_neither() {
+    let h = harness();
+    *h.connector.turns.lock().unwrap() = true;
+    send_guest_in_turn(&h, 77, 5, "r1").await;
+    send_guest_in_turn(&h, 88, 6, "r2").await;
+    // The agent was busy and answers both in the later turn.
+    remote(&h, answer_in("a1", "alpha", "r2")).await;
+    remote(&h, answer_in("a2", "bravo", "r2")).await;
+    assert!(guest_texts(&h).is_empty());
+    assert_eq!(h.inline.texts(), ["alpha", "bravo"]);
+    // Alice's turn is answered with Bob's, so it stays with the owner too.
+    remote(&h, answer_in("a3", "late", "r1")).await;
+    assert!(guest_texts(&h).is_empty());
+}
+
+#[tokio::test]
+async fn a_guest_and_the_owner_answered_together_stays_with_the_owner() {
+    let h = harness();
+    *h.connector.turns.lock().unwrap() = true;
+    send_guest_in_turn(&h, 77, 5, "r1").await;
+    h.relay
+        .handle_inline(owner_text(10, "mine"))
+        .await
+        .unwrap();
+    let sent = h.connector.sends.lock().unwrap().last().cloned().unwrap();
+    remote(
+        &h,
+        RemoteMessage {
+            speaker: Speaker::Owner,
+            client_request_id: Some(sent.request_id),
+            turn: Some("r2".into()),
+            ..agent("remote-sent-2", "mine", "e1")
+        },
+    )
+    .await;
+    remote(&h, answer_in("a1", "both", "r2")).await;
+    assert!(guest_texts(&h).is_empty());
+    assert_eq!(h.inline.texts(), ["both"]);
+}
+
+#[tokio::test]
+async fn a_guest_writing_twice_is_answered_once_together() {
+    let h = harness();
+    *h.connector.turns.lock().unwrap() = true;
+    send_guest_in_turn(&h, 77, 5, "r1").await;
+    send_guest_in_turn(&h, 77, 6, "r2").await;
+    remote(&h, answer_in("a1", "both answered", "r2")).await;
+    let posts = h.inline.guest_posts.lock().unwrap().clone();
+    assert_eq!(posts.len(), 1);
+    // Quoting the latest message, the one whose turn it is.
+    assert_eq!((posts[0].0, posts[0].2.reply_to), (77, Some(6)));
+}
+
+#[tokio::test]
+async fn with_turns_the_agents_own_messages_stay_with_the_owner() {
+    let h = harness();
+    *h.connector.turns.lock().unwrap() = true;
+    send_guest_in_turn(&h, 77, 5, "r1").await;
+    // No turn (a routine, a reminder), right after a guest wrote.
+    remote(&h, agent("a1", "daily summary", "r1")).await;
+    // A turn nobody here opened.
+    remote(&h, answer_in("a2", "scheduled", "r9")).await;
+    assert!(guest_texts(&h).is_empty());
+    assert_eq!(h.inline.texts(), ["daily summary", "scheduled"]);
+    // Alice's own answer still reaches her.
+    remote(&h, answer_in("a3", "for Alice", "r1")).await;
+    assert_eq!(guest_texts(&h), [(77, "for Alice".to_owned())]);
+}
+
+#[tokio::test]
+async fn a_remote_reply_in_the_owner_dm_quotes_its_parent() {
+    let h = harness();
+    *h.connector.turns.lock().unwrap() = true;
+    remote(&h, answer_in("a1", "first", "r0")).await;
+    let parent = h.inline.posts()[0].0;
+    // The owner replies to it in the remote app; the agent answers under it.
+    remote(
+        &h,
+        RemoteMessage {
+            speaker: Speaker::Owner,
+            reply_to: Some("a1".into()),
+            turn: Some("r1".into()),
+            ..agent("u1", "about that", "e1")
+        },
+    )
+    .await;
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some("a1".into()),
+            ..answer_in("a2", "sure", "r1")
+        },
+    )
+    .await;
+    let posts = h.inline.posts();
+    let replies: Vec<_> = posts
+        .iter()
+        .map(|(_, post)| (post.text.as_str(), post.reply_to))
+        .collect();
+    assert_eq!(
+        replies,
+        [
+            ("first", None),
+            ("about that", Some(parent)),
+            ("sure", Some(parent))
+        ]
+    );
 }

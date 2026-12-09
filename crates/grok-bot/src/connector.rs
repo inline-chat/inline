@@ -514,7 +514,15 @@ fn to_message(entry: &Entry, files: &BTreeMap<&str, Vec<&Entry>>) -> Option<Remo
         client_request_id: None,
         text: String::new(),
         files: Vec::new(),
-        reply_to: entry.reply_to_id.clone(),
+        reply_to: entry.reply_to.clone().or_else(|| {
+            // A sent message also carries it inside its body.
+            entry
+                .message
+                .as_ref()
+                .and_then(|body| body.get("reply_to"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        }),
         deleted: false,
         agent_reaction: entry
             .reactions
@@ -531,6 +539,7 @@ fn to_message(entry: &Entry, files: &BTreeMap<&str, Vec<&Entry>>) -> Option<Remo
         confirmation: None,
         options: Vec::new(),
         revision: entry.entry_version.to_string(),
+        turn: entry.request_id.clone(),
     };
     let attachment = |file: &Entry| -> Option<RemoteFile> {
         Some(RemoteFile {
@@ -705,6 +714,7 @@ impl Connector for GrokAgentConnector {
             send_files: true,
             max_file_bytes: MAX_FILE_BYTES,
             edits: false,
+            turns: true,
         }
     }
 
@@ -1017,6 +1027,35 @@ mod tests {
         assert_eq!(cursor, 31);
         assert_eq!(messages[0].id, "u9");
         assert_eq!(messages[0].files.len(), 1);
+    }
+
+    #[test]
+    fn replies_and_turns_are_read_as_grok_bot_writes_them() {
+        // As seen live: an owner reply, then two queued messages answered in
+        // the later one's turn; the answer replies under the thread's root.
+        let list = entries(json!([
+            {"kind": "message", "id": "t6u", "role": "user", "content": "a", "replyTo": "t4u", "requestId": "r6", "author": {"kind": "cursor_user"}, "entryVersion": 15},
+            {"kind": "message", "id": "t7u", "role": "user", "content": "b", "requestId": "r7", "author": {"kind": "cursor_user"}, "entryVersion": 16},
+            {"kind": "send-message", "id": "t7s0", "message": {"type": "text", "content": "alpha-1", "reply_to": "t4u"}, "replyTo": "t4u", "requestId": "r7", "entryVersion": 17},
+            {"kind": "send-message", "id": "t7s1", "message": {"type": "text", "content": "bravo-1", "reply_to": "t5u"}, "requestId": "r7", "entryVersion": 18},
+            {"kind": "send-message", "id": "tbs0", "message": {"type": "text", "content": "hello"}, "entryVersion": 19}
+        ]));
+        let (messages, _) = changed_messages(&list, 0);
+        let got: Vec<_> = messages
+            .iter()
+            .map(|m| (m.id.as_str(), m.reply_to.as_deref(), m.turn.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("t6u", Some("t4u"), Some("r6")),
+                ("t7u", None, Some("r7")),
+                ("t7s0", Some("t4u"), Some("r7")),
+                // Only inside the body: still a reply.
+                ("t7s1", Some("t5u"), Some("r7")),
+                ("tbs0", None, None),
+            ]
+        );
     }
 
     #[test]

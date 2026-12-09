@@ -285,6 +285,7 @@ impl MuseConnector {
                     confirmation: None,
                     options: Vec::new(),
                     revision: String::new(),
+                    turn: None,
                 };
                 self.emit(state, message, event, events).await;
             }
@@ -525,6 +526,7 @@ fn agent_message(
         confirmation: None,
         options: Vec::new(),
         revision: String::new(),
+        turn: None,
     }
 }
 
@@ -1033,6 +1035,7 @@ impl Connector for MuseConnector {
             send_files: false,
             max_file_bytes: 2 * 1024 * 1024,
             edits: false,
+            turns: false,
         }
     }
 
