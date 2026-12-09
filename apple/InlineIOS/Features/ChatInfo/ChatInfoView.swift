@@ -1079,7 +1079,7 @@ private struct IOSClearChatHistorySheet: View {
     let selectedSpaceId = clearSpace ? spaceId : nil
     isSubmitting = true
 
-    DelayedDestructiveActionScheduler.shared.cancelAll()
+    DelayedDestructiveActionScheduler.shared.commitAll()
     let token = DelayedDestructiveActionScheduler.shared.schedule(
       onPerforming: {
         ToastManager.shared.hideToast()
