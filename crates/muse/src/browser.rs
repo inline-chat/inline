@@ -13,6 +13,20 @@
 //! signed-in profile, and it runs only for the few seconds a capture,
 //! sign-in or cookie import takes.
 //!
+//! muse.ai web sessions last about seven days. When one has ended, the page
+//! either signs back in through the owner's Meta account by itself (its
+//! auth.meta.com cookies), or offers the remembered account ("Remember this
+//! device") as a one-tap "Log in" card, which the headless capture presses
+//! once. Either way the bridge renews its session without the owner. A
+//! sign-in that needs a code still needs `inline setup muse`, and after one
+//! one-tap fell back to a code the capture stops pressing it (Muse emails a
+//! code each time).
+//!
+//! Only one Chrome runs on the profile at a time, across processes: a capture
+//! or sign-in holds an exclusive lock next to the profile, so `inline setup
+//! muse` and a running bridge wait for each other instead of stopping each
+//! other's Chrome.
+//!
 //! The profile uses `--password-store=basic --use-mock-keychain` so a
 //! headless Chrome never waits on a keychain prompt; its cookies are
 //! therefore only obfuscated on disk. The profile directory is kept
@@ -35,8 +49,47 @@ use crate::error::{MuseError, MuseResult};
 use crate::link::{Credentials, is_muse_gateway};
 
 const MUSE_URL: &str = "https://muse.ai/";
+/// The bridge service only writes `inline::bridge*` targets to its log.
+const LOG: &str = "inline::bridge::muse";
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long to wait for the page to open its Muse link after pressing the
+/// remembered account's one-tap "Log in".
+const ONE_TAP_TIMEOUT: Duration = Duration::from_secs(45);
+/// A page that has shown the sign-in screen this long is treated as signed
+/// out (the remembered-account card can take a moment to appear, and a page
+/// that finds the owner's Meta account signs in through Meta on its own).
+const SIGNED_OUT_SETTLE: Duration = Duration::from_secs(15);
+/// How long a capture or sign-in waits for another process using the profile.
+const PROFILE_LOCK_WAIT: Duration = Duration::from_secs(120);
 const LOGIN_MARKERS: [&str; 4] = ["Log in", "Enter your code", "Sign up", "Continue with"];
+const CODE_MARKERS: [&str; 4] = [
+    "Enter your code",
+    "Enter the code",
+    "confirmation code",
+    "Password",
+];
+/// Reads what the page shows. Returns flags only, never page content.
+const PAGE_STATE_JS: &str = r#"(() => {
+  const text = document.body ? document.body.innerText.slice(0, 3000) : '';
+  const html = document.documentElement ? document.documentElement.innerHTML : '';
+  const labels = [...document.querySelectorAll('button')].map(b => (b.innerText || '').trim());
+  return {
+    text,
+    oneTapAvailable: /oneTapAvailable\\*"?\s*:\s*true/.test(html),
+    logInButton: labels.includes('Log in'),
+    otherAccountButton: labels.includes('Use another account'),
+  };
+})()"#;
+/// Presses the remembered account's "Log in" (the account chooser has
+/// exactly one such button next to "Use another account").
+const ONE_TAP_JS: &str = r#"(() => {
+  const buttons = [...document.querySelectorAll('button')];
+  const other = buttons.some(b => (b.innerText || '').trim() === 'Use another account');
+  const logIn = buttons.filter(b => (b.innerText || '').trim() === 'Log in');
+  if (!other || logIn.length !== 1) return false;
+  logIn[0].click();
+  return true;
+})()"#;
 const MAX_CDP_MESSAGE: usize = 32 * 1024 * 1024;
 
 /// Where and how to run Chrome.
@@ -94,13 +147,27 @@ impl BrowserCredentials {
 
     async fn fresh(&self) -> MuseResult<Credentials> {
         let _busy = self.busy.lock().await;
+        let _profile = ProfileLock::acquire(&self.config.profile_dir, PROFILE_LOCK_WAIT).await?;
+        let marker = one_tap_marker(&self.config.profile_dir);
+        let one_tap = !marker.exists();
         let mut chrome = Chrome::launch(&self.config, true, "about:blank").await?;
+        let mut outcome = Capture::default();
         let result = async {
             chrome.attach_page().await?;
-            capture(&mut chrome, CAPTURE_TIMEOUT).await
+            capture(&mut chrome, CAPTURE_TIMEOUT, one_tap, &mut outcome).await
         }
         .await;
         chrome.close().await;
+        if outcome.tapped && result.is_err() {
+            // A one-tap that falls back to a code makes Muse email the owner
+            // one; never repeat it until a sign-in succeeds.
+            log::warn!(target: LOG,
+                "muse: one-tap sign-in was not accepted; not retrying it until `inline setup muse`"
+            );
+            let _ = tokio::fs::write(&marker, b"").await;
+        } else if result.is_ok() && !one_tap {
+            let _ = tokio::fs::remove_file(&marker).await;
+        }
         result
     }
 
@@ -129,23 +196,29 @@ impl CredentialSource for BrowserCredentials {
 
 /// Opens a visible Chrome window on the bridge profile at muse.ai and waits
 /// until the owner has signed in (the page opens its Muse connection).
+///
+/// Fails when the window is closed (on macOS Chrome keeps running without
+/// windows, so this watches for the page rather than the process) or when
+/// `timeout` passes.
 pub async fn login(config: &BrowserConfig, timeout: Duration) -> MuseResult<()> {
+    let _profile = ProfileLock::acquire(&config.profile_dir, PROFILE_LOCK_WAIT).await?;
     let mut chrome = Chrome::launch(config, false, MUSE_URL).await?;
     let deadline = Instant::now() + timeout;
     let result = async {
         chrome.attach_page().await?;
+        let _ = chrome.call("Page.bringToFront", json!({})).await;
         loop {
             if Instant::now() > deadline {
                 return Err(MuseError::NeedsLogin(
                     "sign-in was not finished in time".into(),
                 ));
             }
-            if chrome.exited() {
+            if chrome.exited() || !chrome.follow_page().await? {
                 return Err(MuseError::NeedsLogin(
                     "the sign-in window was closed".into(),
                 ));
             }
-            match watch_for_socket(&mut chrome, Duration::from_secs(10), false).await {
+            match watch_for_socket(&mut chrome, Duration::from_secs(5)).await {
                 Ok(Some(_)) => return Ok(()),
                 Ok(None) => {}
                 Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
@@ -154,11 +227,17 @@ pub async fn login(config: &BrowserConfig, timeout: Duration) -> MuseResult<()> 
     }
     .await;
     chrome.close().await;
+    if result.is_ok() {
+        // A fresh sign-in comes with a fresh remembered-device token.
+        let _ = tokio::fs::remove_file(one_tap_marker(&config.profile_dir)).await;
+    }
     result
 }
 
 /// Loads cookies exported as CDP `Network.Cookie` JSON into the bridge
-/// profile (used to move an existing sign-in to another machine).
+/// profile (used to move an existing sign-in to another machine). Keeps
+/// muse.ai and meta.com cookies: the Meta account cookies let muse.ai sign
+/// back in through Meta when its own session ends.
 pub async fn import_cookies(config: &BrowserConfig, cookies_json: &Path) -> MuseResult<usize> {
     let raw: Vec<Value> = serde_json::from_str(
         &tokio::fs::read_to_string(cookies_json)
@@ -171,7 +250,7 @@ pub async fn import_cookies(config: &BrowserConfig, cookies_json: &Path) -> Muse
         .filter(|c| {
             c.get("domain")
                 .and_then(Value::as_str)
-                .is_some_and(|d| d.trim_start_matches('.').ends_with("muse.ai"))
+                .is_some_and(is_session_domain)
         })
         .map(|c| {
             let mut p = serde_json::Map::new();
@@ -192,6 +271,7 @@ pub async fn import_cookies(config: &BrowserConfig, cookies_json: &Path) -> Muse
             Value::Object(p)
         })
         .collect();
+    let _profile = ProfileLock::acquire(&config.profile_dir, PROFILE_LOCK_WAIT).await?;
     let mut chrome = Chrome::launch(config, true, "about:blank").await?;
     let result = async {
         chrome.attach_page().await?;
@@ -208,60 +288,201 @@ pub async fn import_cookies(config: &BrowserConfig, cookies_json: &Path) -> Muse
     }
     .await;
     chrome.close().await;
+    if result.is_ok() {
+        let _ = tokio::fs::remove_file(one_tap_marker(&config.profile_dir)).await;
+    }
     result
 }
 
-/// Loads muse.ai and reads credentials from the page's Noise socket.
-async fn capture(chrome: &mut Chrome, timeout: Duration) -> MuseResult<Credentials> {
-    if let Some(creds) = watch_for_socket(chrome, timeout, true).await? {
-        return Ok(creds);
+/// What the muse.ai page shows while no Muse link is open yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageState {
+    /// Still loading, or signed in and about to connect.
+    Loading,
+    /// Signed out, with the remembered account offered as a one-tap card.
+    OneTap,
+    /// Signed out; the sign-in screen asks for a code or password, or offers
+    /// no remembered account.
+    SignedOut,
+    /// Muse's error page (for example from a region it does not serve).
+    Unavailable,
+}
+
+impl PageState {
+    fn from_value(value: &Value) -> Self {
+        let text = value.get("text").and_then(Value::as_str).unwrap_or("");
+        let flag = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
+        if flag("oneTapAvailable") && flag("logInButton") && flag("otherAccountButton") {
+            PageState::OneTap
+        } else if LOGIN_MARKERS.iter().any(|m| text.contains(m)) {
+            PageState::SignedOut
+        } else if text.contains("Something went wrong") {
+            PageState::Unavailable
+        } else {
+            PageState::Loading
+        }
     }
-    let head = chrome
-        .call("Runtime.evaluate", json!({ "expression": "document.body ? document.body.innerText.slice(0, 200) : ''", "returnByValue": true }))
+
+    fn asks_for_code(value: &Value) -> bool {
+        let text = value.get("text").and_then(Value::as_str).unwrap_or("");
+        CODE_MARKERS.iter().any(|m| text.contains(m))
+    }
+}
+
+/// What a capture did besides its result.
+#[derive(Default)]
+struct Capture {
+    /// One-tap "Log in" was pressed.
+    tapped: bool,
+}
+
+/// Set after a one-tap sign-in fell back to a code: the bridge stops pressing
+/// one-tap until a sign-in succeeds, so Muse does not email a code on every
+/// retry.
+fn one_tap_marker(profile: &Path) -> PathBuf {
+    let mut name = profile
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| "chrome-profile".into());
+    name.push(".one-tap-needs-code");
+    profile.with_file_name(name)
+}
+
+fn is_session_domain(domain: &str) -> bool {
+    let domain = domain.trim_start_matches('.');
+    ["muse.ai", "meta.com"]
+        .iter()
+        .any(|d| domain == *d || domain.ends_with(&format!(".{d}")))
+}
+
+/// Loads muse.ai and reads credentials from the page's Noise socket. When
+/// `one_tap` is set, a page that shows the remembered-account card gets its
+/// one-tap "Log in" pressed once, which starts a new muse.ai session without
+/// a code.
+async fn capture(
+    chrome: &mut Chrome,
+    timeout: Duration,
+    one_tap: bool,
+    outcome: &mut Capture,
+) -> MuseResult<Credentials> {
+    chrome.call("Network.enable", json!({})).await?;
+    chrome
+        .send("Page.navigate", json!({ "url": MUSE_URL }), true)
+        .await?;
+    let mut deadline = Instant::now() + timeout;
+    let mut next_check = Instant::now() + Duration::from_secs(3);
+    let mut signed_out_since: Option<Instant> = None;
+    let mut tapped = false;
+    let mut last = Value::Null;
+    let mut logged: Option<PageState> = None;
+    while Instant::now() < deadline {
+        if let Some(creds) = next_socket(chrome, Duration::from_secs(1)).await? {
+            if tapped {
+                log::info!(target: LOG,"muse: signed back in with the remembered Muse account");
+            }
+            return Ok(creds);
+        }
+        if Instant::now() < next_check {
+            continue;
+        }
+        next_check = Instant::now() + Duration::from_secs(2);
+        let Some(value) = page_value(chrome, PAGE_STATE_JS).await else {
+            continue;
+        };
+        let state = PageState::from_value(&value);
+        last = value;
+        if logged != Some(state) {
+            log::debug!(target: LOG,"muse: muse.ai page shows {state:?} (one-tap allowed: {one_tap})");
+            logged = Some(state);
+        }
+        match state {
+            PageState::OneTap if one_tap && !tapped => {
+                let pressed = page_value(chrome, ONE_TAP_JS).await;
+                if pressed.as_ref().and_then(Value::as_bool) != Some(true) {
+                    log::debug!(target: LOG,"muse: one-tap button not pressed ({pressed:?})");
+                }
+                if pressed.and_then(|v| v.as_bool()) == Some(true) {
+                    log::info!(target: LOG,
+                        "muse: the muse.ai session has ended; signing back in with the remembered account"
+                    );
+                    tapped = true;
+                    outcome.tapped = true;
+                    signed_out_since = None;
+                    deadline = Instant::now() + ONE_TAP_TIMEOUT;
+                    next_check = Instant::now() + Duration::from_secs(5);
+                }
+            }
+            PageState::OneTap | PageState::SignedOut => {
+                if tapped && PageState::asks_for_code(&last) {
+                    break;
+                }
+                let since = *signed_out_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= SIGNED_OUT_SETTLE {
+                    break;
+                }
+            }
+            PageState::Unavailable | PageState::Loading => signed_out_since = None,
+        }
+    }
+    if last.is_null() {
+        last = page_value(chrome, PAGE_STATE_JS)
+            .await
+            .unwrap_or(Value::Null);
+    }
+    match PageState::from_value(&last) {
+        PageState::OneTap | PageState::SignedOut if tapped => Err(MuseError::NeedsLogin(
+            "the Muse session has ended and the remembered sign-in needs a code; run `inline setup muse` again".into(),
+        )),
+        PageState::OneTap | PageState::SignedOut => Err(MuseError::NeedsLogin(
+            "the Muse session is signed out; run `inline setup muse` again".into(),
+        )),
+        PageState::Unavailable => Err(MuseError::Unavailable(
+            "muse.ai did not load (Muse may not be available in this region)".into(),
+        )),
+        PageState::Loading => Err(MuseError::Timeout("muse.ai credentials")),
+    }
+}
+
+/// Evaluates `expression` on the page; `None` while the page is navigating.
+async fn page_value(chrome: &mut Chrome, expression: &str) -> Option<Value> {
+    chrome
+        .call(
+            "Runtime.evaluate",
+            json!({ "expression": expression, "returnByValue": true }),
+        )
         .await
         .ok()
-        .and_then(|r| r.pointer("/result/value").and_then(Value::as_str).map(str::to_string))
-        .unwrap_or_default();
-    if LOGIN_MARKERS.iter().any(|m| head.contains(m)) {
-        Err(MuseError::NeedsLogin(
-            "the Muse session is signed out; run `inline setup muse` again".into(),
-        ))
-    } else if head.contains("Something went wrong") {
-        Err(MuseError::Unavailable(
-            "muse.ai did not load (Muse may not be available in this region)".into(),
-        ))
-    } else {
-        Err(MuseError::Timeout("muse.ai credentials"))
+        .and_then(|r| r.pointer("/result/value").cloned())
+}
+
+/// Credentials from the next Muse socket the page opens within `wait`.
+async fn next_socket(chrome: &mut Chrome, wait: Duration) -> MuseResult<Option<Credentials>> {
+    let deadline = Instant::now() + wait;
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let Some(event) = chrome.event(remaining).await? else {
+            return Ok(None);
+        };
+        if let Some(creds) = socket_credentials(&event) {
+            return Ok(Some(creds));
+        }
     }
+    Ok(None)
+}
+
+fn socket_credentials(event: &Value) -> Option<Credentials> {
+    if event.get("method").and_then(Value::as_str) != Some("Network.webSocketCreated") {
+        return None;
+    }
+    credentials_from_socket_url(event.pointer("/params/url").and_then(Value::as_str)?)
 }
 
 async fn watch_for_socket(
     chrome: &mut Chrome,
     timeout: Duration,
-    navigate: bool,
 ) -> MuseResult<Option<Credentials>> {
     chrome.call("Network.enable", json!({})).await?;
-    if navigate {
-        chrome
-            .send("Page.navigate", json!({ "url": MUSE_URL }), true)
-            .await?;
-    }
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        let Some(event) = chrome.event(Duration::from_secs(2)).await? else {
-            continue;
-        };
-        if event.get("method").and_then(Value::as_str) != Some("Network.webSocketCreated") {
-            continue;
-        }
-        let Some(url) = event.pointer("/params/url").and_then(Value::as_str) else {
-            continue;
-        };
-        if let Some(creds) = credentials_from_socket_url(url) {
-            return Ok(Some(creds));
-        }
-    }
-    Ok(None)
+    next_socket(chrome, timeout).await
 }
 
 /// Parses `wss://<gateway>/v1/noise?vm_id&auth_token…`. Sockets to any host
@@ -299,6 +520,7 @@ struct Chrome {
     next_id: u64,
     backlog: VecDeque<Value>,
     session: Option<String>,
+    target: Option<String>,
 }
 
 impl Chrome {
@@ -377,6 +599,7 @@ impl Chrome {
             next_id: 1,
             backlog: VecDeque::new(),
             session: None,
+            target: None,
         })
     }
 
@@ -384,22 +607,44 @@ impl Chrome {
         self.child.try_wait().ok().flatten().is_some()
     }
 
+    /// Ids of the open pages (tabs).
+    async fn pages(&mut self) -> MuseResult<Vec<String>> {
+        let targets = self.call_browser("Target.getTargets", json!({})).await?;
+        Ok(targets
+            .get("targetInfos")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|t| t.get("type").and_then(Value::as_str) == Some("page"))
+                    .filter_map(|t| t.get("targetId").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// Keeps the session on an open page: re-attaches when the owner closed
+    /// the tab it was on but another is open. False when no page is left.
+    async fn follow_page(&mut self) -> MuseResult<bool> {
+        let pages = self.pages().await?;
+        if pages.is_empty() {
+            return Ok(false);
+        }
+        if self.target.as_ref().is_some_and(|t| pages.contains(t)) {
+            return Ok(true);
+        }
+        self.backlog.clear();
+        self.attach_page().await?;
+        self.call("Network.enable", json!({})).await?;
+        Ok(true)
+    }
+
     /// Attaches to the window's page (the one Chrome opened at launch).
     async fn attach_page(&mut self) -> MuseResult<()> {
         let deadline = Instant::now() + Duration::from_secs(20);
         let target = loop {
-            let targets = self.call_browser("Target.getTargets", json!({})).await?;
-            let page = targets
-                .get("targetInfos")
-                .and_then(Value::as_array)
-                .and_then(|items| {
-                    items
-                        .iter()
-                        .find(|t| t.get("type").and_then(Value::as_str) == Some("page"))
-                })
-                .and_then(|t| t.get("targetId").and_then(Value::as_str))
-                .map(str::to_string);
-            if let Some(page) = page {
+            if let Some(page) = self.pages().await?.into_iter().next() {
                 break page;
             }
             if Instant::now() > deadline {
@@ -420,6 +665,7 @@ impl Chrome {
                 .ok_or(MuseError::Shape("Chrome DevTools"))?
                 .to_string(),
         );
+        self.target = Some(target);
         Ok(())
     }
 
@@ -521,6 +767,71 @@ impl Chrome {
     }
 }
 
+/// Exclusive use of a Chrome profile across processes (`flock` on a file
+/// beside the profile; released when dropped or when the process exits).
+struct ProfileLock {
+    _file: std::fs::File,
+}
+
+impl ProfileLock {
+    fn lock_path(profile: &Path) -> PathBuf {
+        let mut name = profile
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_else(|| "chrome-profile".into());
+        name.push(".lock");
+        profile.with_file_name(name)
+    }
+
+    fn try_acquire(profile: &Path) -> std::io::Result<Option<ProfileLock>> {
+        let path = Self::lock_path(profile);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)?;
+        // SAFETY: flock on a descriptor this function owns.
+        #[allow(unsafe_code)]
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc == 0 {
+            return Ok(Some(ProfileLock { _file: file }));
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            Ok(None)
+        } else {
+            Err(error)
+        }
+    }
+
+    /// Waits up to `wait` for the profile to be free.
+    async fn acquire(profile: &Path, wait: Duration) -> MuseResult<ProfileLock> {
+        let deadline = Instant::now() + wait;
+        let mut logged = false;
+        loop {
+            match Self::try_acquire(profile) {
+                Ok(Some(lock)) => return Ok(lock),
+                Ok(None) if Instant::now() < deadline => {
+                    if !logged {
+                        log::info!(target: LOG,"muse: waiting for another Muse sign-in or capture to finish");
+                        logged = true;
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                Ok(None) => {
+                    return Err(MuseError::Connect(
+                        "the Muse browser profile is in use by another inline process (a sign-in may be open)".into(),
+                    ));
+                }
+                Err(e) => return Err(MuseError::Connect(format!("profile lock: {e}"))),
+            }
+        }
+    }
+}
+
 /// Stops a Chrome that outlived an earlier bridge run (for example after a
 /// SIGKILL) and clears its profile lock, so this launch does not hand off to
 /// it or wait on the lock.
@@ -539,7 +850,7 @@ async fn clear_stale_chrome(profile: &Path) {
     if let Some(pid) = pid
         && process_uses_profile(pid, profile).await
     {
-        log::info!("muse: stopping a leftover Chrome on the bridge profile");
+        log::info!(target: LOG,"muse: stopping a leftover Chrome on the bridge profile");
         signal(pid, "-TERM").await;
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline && signal(pid, "-0").await {
@@ -606,5 +917,94 @@ mod tests {
         ] {
             assert!(credentials_from_socket_url(url).is_none(), "{url}");
         }
+    }
+    #[test]
+    fn imports_only_muse_and_meta_cookies() {
+        for domain in [
+            "muse.ai",
+            ".muse.ai",
+            "auth.muse.ai",
+            ".auth.meta.com",
+            "meta.com",
+        ] {
+            assert!(is_session_domain(domain), "{domain}");
+        }
+        for domain in [
+            "evilmuse.ai",
+            ".facebook.com",
+            "muse.ai.evil.test",
+            "notmeta.com",
+        ] {
+            assert!(!is_session_domain(domain), "{domain}");
+        }
+    }
+
+    #[test]
+    fn classifies_sign_in_pages() {
+        let page = |text: &str, one_tap: bool, log_in: bool, other: bool| {
+            json!({
+                "text": text,
+                "oneTapAvailable": one_tap,
+                "logInButton": log_in,
+                "otherAccountButton": other,
+            })
+        };
+        // The remembered-account chooser muse.ai shows once a session ends.
+        let chooser = page(
+            "Log into Muse\nM\nMuse\nm***@example.com\nLog in\nUse another account",
+            true,
+            true,
+            true,
+        );
+        assert_eq!(PageState::from_value(&chooser), PageState::OneTap);
+        // Same chooser when Muse says one-tap is not available: needs a code.
+        let no_one_tap = page(
+            "Log into Muse\nLog in\nUse another account",
+            false,
+            true,
+            true,
+        );
+        assert_eq!(PageState::from_value(&no_one_tap), PageState::SignedOut);
+        let code = page("Enter your code", false, false, false);
+        assert_eq!(PageState::from_value(&code), PageState::SignedOut);
+        assert!(PageState::asks_for_code(&code));
+        assert!(!PageState::asks_for_code(&chooser));
+        assert_eq!(
+            PageState::from_value(&page("Something went wrong", false, false, false)),
+            PageState::Unavailable
+        );
+        assert_eq!(
+            PageState::from_value(&page("Chats\nMuse", false, false, false)),
+            PageState::Loading
+        );
+        assert_eq!(PageState::from_value(&Value::Null), PageState::Loading);
+    }
+
+    #[tokio::test]
+    async fn profile_lock_is_exclusive_until_dropped() {
+        let dir = std::env::temp_dir().join(format!("inline-muse-lock-{}", std::process::id()));
+        let profile = dir.join("chrome-profile");
+        assert_eq!(
+            ProfileLock::lock_path(&profile),
+            dir.join("chrome-profile.lock")
+        );
+        assert_eq!(
+            one_tap_marker(&profile),
+            dir.join("chrome-profile.one-tap-needs-code")
+        );
+        let held = ProfileLock::acquire(&profile, Duration::from_millis(10))
+            .await
+            .unwrap();
+        // flock is per open file, so a second open in this process conflicts
+        // the same way another process would.
+        assert!(ProfileLock::try_acquire(&profile).unwrap().is_none());
+        let err = ProfileLock::acquire(&profile, Duration::from_millis(300))
+            .await
+            .err()
+            .unwrap();
+        assert!(matches!(err, MuseError::Connect(_)));
+        drop(held);
+        assert!(ProfileLock::try_acquire(&profile).unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
