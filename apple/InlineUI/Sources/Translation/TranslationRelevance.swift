@@ -4,8 +4,8 @@ import InlineTranslation
 import SwiftUI
 
 /// Whether a chat's translate control belongs in the toolbar: translation is on, or the chat
-/// is mostly in a language the user doesn't read (unless translation suggestions are off).
-/// Everywhere else it stays in the chat menu.
+/// is mostly in a language the user doesn't read (unless translation suggestions are off or
+/// the user dismissed translation in that chat). Everywhere else it stays in the chat menu.
 @MainActor
 public enum TranslationRelevance {
   public static func isRelevant(_ peer: Peer) -> Bool {
@@ -32,6 +32,9 @@ private struct TranslationRelevanceTracker: ViewModifier {
         refresh()
       }
       .onReceive(NotificationCenter.default.publisher(for: TranslationPreferencesStore.didChangeNotification).receive(on: DispatchQueue.main)) { _ in
+        refresh()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: TranslationAlertDismiss.didChangeNotification)) { _ in
         refresh()
       }
   }

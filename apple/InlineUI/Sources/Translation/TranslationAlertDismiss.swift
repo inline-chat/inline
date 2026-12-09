@@ -6,6 +6,8 @@ import NaturalLanguage
 @MainActor
 public final class TranslationAlertDismiss {
   public static let shared = TranslationAlertDismiss()
+  /// Posted on the main actor when a chat is dismissed or all dismissals are reset.
+  public static let didChangeNotification = Notification.Name("TranslationAlertDismiss.didChange")
 
   private let userDefaults = UserDefaults.standard
   private let dismissedKeyPrefix = "translation_alert_dismissed_"
@@ -16,8 +18,10 @@ public final class TranslationAlertDismiss {
   /// Store the dismissed state for a specific peer
   public func dismissForPeer(_ peer: Peer) {
     let key = dismissedKeyPrefix + peer.toString()
+    guard !userDefaults.bool(forKey: key) else { return }
     userDefaults.set(true, forKey: key)
     log.debug("Dismissed translation alert for peer: \(peer.toString())")
+    NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
   }
 
   /// Check if translation alert is dismissed for a specific peer
@@ -38,5 +42,6 @@ public final class TranslationAlertDismiss {
     }
 
     log.debug("Reset all translation alert dismiss states")
+    NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
   }
 }

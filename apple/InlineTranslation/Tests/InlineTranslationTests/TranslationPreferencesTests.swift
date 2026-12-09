@@ -141,4 +141,14 @@ struct ChatTranslationSuggestionTests {
     #expect(shows(nil, mode: .off, isEnabled: true))
     #expect(!shows(persianChat, reading: ReadingLanguages(target: .english, readable: [.persian])))
   }
+
+  @Test func dismissingInAChatMovesTheButtonToTheMenu() {
+    let dismissed = ChatTranslationSuggestion.Context(
+      mode: .suggest, isEnabled: false, reading: englishReader, isDismissedInChat: true
+    )
+    #expect(!ChatTranslationSuggestion.showsButton(for: persianChat, context: dismissed))
+    #expect(!ChatTranslationSuggestion.showsButton(for: persianChat, context: { var c = dismissed; c.mode = .automatic; return c }()))
+    // Turning translation back on from the menu brings the button back while it's on.
+    #expect(ChatTranslationSuggestion.showsButton(for: persianChat, context: { var c = dismissed; c.isEnabled = true; return c }()))
+  }
 }
