@@ -388,7 +388,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .connectors: ["integrations", "apps", "linear", "notion", "github"]
     case .focusInlineHotkey: ["shortcut", "keyboard", "global", "activate"]
     case .gridMicrophoneHotkey: ["shortcut", "keyboard", "mute", "unmute", "push to talk"]
-    case .agentSetup: ["cli", "codex", "claude", "opencode", "amp", "pi", "hermes", "openclaw"]
+    case .agentSetup: ["cli", "codex", "claude", "opencode", "amp", "antigravity", "pi", "hermes", "openclaw"]
     case .createBot: ["new bot", "token"]
     case .yourBots: ["manage", "token"]
     case .skilledAgents: ["agents", "mention", "roles"]

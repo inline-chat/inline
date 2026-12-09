@@ -128,6 +128,7 @@ private struct AgentSetupTelemetryFailure: PrivacySafeErrorCategoryProviding {
 
   private static let allowlistedTargets: Set<String> = [
     "amp",
+    "antigravity",
     "claude",
     "codex",
     "dots",
