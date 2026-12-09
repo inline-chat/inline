@@ -109,16 +109,18 @@ pub(crate) async fn prepare(
         log::info!(target: LOG, "imported {count} muse.ai cookies");
     }
     let source = BrowserCredentials::new(config.clone());
+    if allow_window {
+        eprintln!("Checking for a Muse session in the bridge's browser profile…");
+    }
     let mut creds = source.credentials(true).await;
     if let Err(error) = &creds
         && error.is_auth()
         && allow_window
     {
         source.shutdown().await;
-        eprintln!("Sign in to Muse in the Chrome window that opened (waiting up to 10 minutes)…");
-        browser::login(&config, SIGN_IN_TIMEOUT)
-            .await
-            .map_err(|e| e.to_string())?;
+        eprintln!("{}", sign_in_instructions(SIGN_IN_TIMEOUT));
+        sign_in_with_progress(&config).await?;
+        eprintln!("Signed in. Connecting to your Muse…");
         creds = source.credentials(true).await;
     }
     let result = async {
@@ -142,6 +144,40 @@ pub(crate) async fn prepare(
     .await;
     source.shutdown().await;
     result
+}
+
+fn sign_in_instructions(timeout: Duration) -> String {
+    format!(
+        "Sign in to Muse in the new Chrome window. It is a separate Chrome with its own \
+         Dock icon, so it may open behind this one.\n\
+         Keep \"Remember this device\" checked: Muse sessions last about a week, and the \
+         bridge renews them with that remembered sign-in.\n\
+         Waiting up to {} minutes; closing the window or Ctrl-C cancels.",
+        timeout.as_secs() / 60
+    )
+}
+
+/// Runs the visible sign-in, printing how long is left every two minutes.
+async fn sign_in_with_progress(config: &BrowserConfig) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    let login = browser::login(config, SIGN_IN_TIMEOUT);
+    tokio::pin!(login);
+    let mut ticker = tokio::time::interval(Duration::from_secs(120));
+    ticker.tick().await;
+    loop {
+        tokio::select! {
+            result = &mut login => {
+                return result.map_err(|e| e.to_string());
+            }
+            _ = ticker.tick() => {
+                let left = SIGN_IN_TIMEOUT.saturating_sub(started.elapsed());
+                eprintln!(
+                    "Still waiting for Muse sign-in ({} min left)…",
+                    left.as_secs().div_ceil(60)
+                );
+            }
+        }
+    }
 }
 
 pub(crate) struct MuseLaunch<'a> {
