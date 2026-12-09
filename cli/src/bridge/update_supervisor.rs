@@ -1325,8 +1325,16 @@ mod tests {
         let stop_during_trial = async {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
             loop {
+                // Stop once the candidate answers on its control socket, which
+                // is probation. The fixture traces "start" before it binds the
+                // socket; a stop in that gap finds nothing to send shutdown to,
+                // so the supervisor kills the candidate and "stop" is never
+                // traced.
                 if fs::read_to_string(f.paths.root.join("trace"))
                     .is_ok_and(|trace| trace.contains("start healthy"))
+                    && service::control_request(&f.paths, &f.secrets, ControlCommand::Status)
+                        .await
+                        .is_ok()
                 {
                     request_stop(&f.paths).unwrap();
                     break;

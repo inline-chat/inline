@@ -50,7 +50,10 @@ final class MessageActionButton: UIButton {
     detailLabel.isAccessibilityElement = false
     addSubview(detailLabel)
     layer.cornerRadius = 10
-    layer.borderWidth = 1 / UIScreen.main.scale
+    layer.borderWidth = 1 / max(traitCollection.displayScale, 1)
+    registerForTraitChanges([UITraitDisplayScale.self]) { (button: MessageActionButton, _: UITraitCollection) in
+      button.layer.borderWidth = 1 / max(button.traitCollection.displayScale, 1)
+    }
     clipsToBounds = true
 
     spinner.translatesAutoresizingMaskIntoConstraints = false

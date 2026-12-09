@@ -2801,6 +2801,16 @@ extension InlineProtocol.UpdateMessageId {
 
       if !message.isGridTranscript {
         try Chat.updateLastMsgId(db, chatId: message.chatId, lastMsgId: message.messageId, date: message.date)
+        // A pending send wins a same-date tie, but its confirmed id can be lower than a message
+        // that arrived meanwhile with that date. Recheck once the send is the chat's last.
+        let lastMsgId = try Int64.fetchOne(
+          db,
+          sql: "SELECT lastMsgId FROM chat WHERE id = ?",
+          arguments: [message.chatId]
+        )
+        if lastMsgId == message.messageId {
+          try Message.promoteLastMessage(db, chatId: message.chatId)
+        }
       }
     }
   }

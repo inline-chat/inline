@@ -22,6 +22,7 @@ inline-agent-bridge = { path = "../crates/agent-bridge" }
 inline-agent-driver-acp = { path = "../crates/agent-driver-acp" }
 inline-agent-driver-codex = { path = "../crates/agent-driver-codex" }
 inline-agent-driver-opencode = { path = "../crates/agent-driver-opencode" }
+inline-agent-driver-pi = { path = "../crates/agent-driver-pi" }
 inline-agent-driver-claude = { path = "../crates/agent-driver-claude" }
 inline-dots = { path = "../crates/dots" }
 inline-muse = { path = "../crates/muse", optional = true }

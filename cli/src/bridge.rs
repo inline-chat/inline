@@ -3482,7 +3482,7 @@ async fn run_provider_installation(
 
 /// OpenCode additionally requires application major version 2. Its existing
 /// 0.x/v1 installations keep the legacy bridge during migration.
-const V2_PROVIDERS: &[&str] = &["codex", "claude", "opencode", "amp"];
+const V2_PROVIDERS: &[&str] = &["codex", "claude", "opencode", "amp", "pi"];
 
 fn opencode_uses_v2(setting: Option<&str>, version: &str) -> Result<bool, String> {
     let version = inline_agent_driver_acp::require_supported_opencode_version(version)?;
@@ -3505,6 +3505,10 @@ async fn installation_uses_v2(
             );
         }
         return Ok(current && v2_enabled_for("amp"));
+    }
+    if installation.provider_id == "pi" {
+        // Pi has no bridge v1 route: its native driver is the only one.
+        return Ok(true);
     }
     if installation.provider_id != "opencode" {
         return Ok(v2_enabled_for(&installation.provider_id));
@@ -3682,6 +3686,33 @@ async fn run_v2_provider(launch: V2Launch<'_>) -> Result<(), Box<dyn std::error:
             let harness = Arc::new(inline_agent_driver_opencode::OpenCodeHarness::new(config));
             owned_opencode = Some(harness.clone());
             (harness, v2::render::Vocabulary::OpenCode, executable)
+        }
+        "pi" => {
+            let executable = installation.executable.clone();
+            let probe = executable.clone();
+            let version = tokio::task::spawn_blocking(move || provider::pi_version(&probe))
+                .await?
+                .map_err(provider_setup_required)?;
+            let mut config = inline_agent_driver_pi::PiHarnessConfig::new(
+                executable.clone(),
+                env!("CARGO_PKG_VERSION"),
+            );
+            config.version = Some(version);
+            config.host_tools = Some(tools.configuration());
+            config.stdio_mcp_servers = computer_use_servers();
+            config.scratch_root = Some(installation.state_dir.join("pi"));
+            // Pi and the commands it runs never inherit Inline's secrets.
+            config.scrub_env = std::env::vars_os()
+                .map(|(name, _)| name)
+                .filter(|name| {
+                    inline_agent_driver_acp::should_scrub_acp_environment_name(name, "pi")
+                })
+                .collect();
+            (
+                Arc::new(inline_agent_driver_pi::PiHarness::new(config)),
+                v2::render::Vocabulary::Pi,
+                executable,
+            )
         }
         "opencode" | "amp" => {
             acp_route = true;

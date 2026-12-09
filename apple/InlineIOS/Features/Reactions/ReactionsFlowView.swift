@@ -265,6 +265,10 @@ class ReactionsFlowView: UIView {
     guard !views.isEmpty else { return (0, []) }
 
     // Use a generous max width to allow reactions to expand naturally
+    // TODO: The screen's width overshoots a split view's chat column and a resized window. Take
+    // the bubble's maximum width from the message layout instead (passed in like `outgoing`); the
+    // window's width won't do, because cells are measured before they join a window and would
+    // wrap every reaction onto its own row.
     let maxWidth = bounds.width > 0
       ? max(bounds.width, UIScreen.main.bounds.width * 0.8)
       : UIScreen.main.bounds.width * 0.8
@@ -377,6 +381,7 @@ class ReactionsFlowView: UIView {
     }
 
     // Check if single row fits within reasonable bounds (80% of screen width)
+    // TODO: Same screen-width overshoot as in `calculateLayout`; use the bubble's maximum width.
     let maxReasonableWidth = UIScreen.main.bounds.width * 0.8
     if totalWidthSingleRow <= maxReasonableWidth {
       return totalWidthSingleRow

@@ -21,11 +21,10 @@ enum AttachmentPickerTileMetrics {
   static let defaultInitialRecentLimit = 25
   static let defaultRecentLimit = defaultInitialRecentLimit * 3
 
-  static var thumbnailPixelSize: CGSize {
-    let scale = UIScreen.main.scale
-    return CGSize(
-      width: thumbnailSide * scale,
-      height: thumbnailSide * scale
+  static func thumbnailPixelSize(displayScale: CGFloat) -> CGSize {
+    CGSize(
+      width: thumbnailSide * displayScale,
+      height: thumbnailSide * displayScale
     )
   }
 }

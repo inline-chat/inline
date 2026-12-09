@@ -1,0 +1,22 @@
+{
+  "name": "inline",
+  "displayName": "Inline",
+  "version": "0.1.0",
+  "description": "Let your Grok Bot read Inline threads, search history, open subthreads, and reply in Inline work chat.",
+  "minClientVersions": {
+    "cursor": "never"
+  },
+  "author": {
+    "name": "Inline",
+    "email": "hey@inline.chat"
+  },
+  "homepage": "https://inline.chat/docs",
+  "repository": "https://github.com/inline-chat/inline",
+  "license": "Apache-2.0",
+  "keywords": ["inline", "chat", "work chat", "messaging", "threads", "grok-bot", "mcp"],
+  "category": "productivity",
+  "tags": ["inline", "chat", "messaging", "threads", "mcp"],
+  "logo": "assets/logo.svg",
+  "skills": "skills/",
+  "mcpServers": "mcp.json"
+}

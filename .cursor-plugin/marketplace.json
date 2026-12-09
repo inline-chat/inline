@@ -1,0 +1,20 @@
+{
+  "name": "inline-chat",
+  "owner": {
+    "name": "Inline",
+    "email": "hey@inline.chat"
+  },
+  "metadata": {
+    "description": "Inline plugins for Grok Bot."
+  },
+  "plugins": [
+    {
+      "name": "inline",
+      "source": "plugins/grok-bot",
+      "description": "Let your Grok Bot read Inline threads, search history, open subthreads, and reply in Inline work chat.",
+      "minClientVersions": {
+        "cursor": "never"
+      }
+    }
+  ]
+}

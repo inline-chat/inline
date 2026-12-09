@@ -17,6 +17,7 @@ import type { DbFullDocument, DbFullPlainFile, DbFullVoice } from "@in/server/db
 import { MessageModel } from "@in/server/db/models/messages"
 import { UsersModel } from "@in/server/db/models/users"
 import { db } from "@in/server/db"
+import type { Transaction } from "@in/server/db/types"
 import { chats, messageAttachments, messages, type DbChat, type DbMessage } from "@in/server/db/schema"
 import type { FunctionContext } from "@in/server/functions/_types"
 import { addChatParticipant } from "@in/server/functions/messages.addChatParticipant"
@@ -171,6 +172,22 @@ type Input = {
   via?: InputMessageVia
   /** Album: consecutive photos/videos from one sender sharing this id. Zero means none. */
   groupedId?: bigint
+  /**
+   * Runs the insert in a transaction the caller owns, so several sends can be
+   * stored together (`sendMultiMedia`). Defaults to a transaction of its own.
+   */
+  insertRunner?: <T>(insert: (tx: Transaction) => Promise<T>) => Promise<T>
+}
+
+/**
+ * Rejects an `insertRunner` insert when the caller abandons the whole batch (another album item
+ * failed). It passes through the insert's error handling untouched: the caller reports the item
+ * that actually failed.
+ */
+export class InsertRunnerAborted extends Error {
+  constructor(readonly reason: unknown) {
+    super("insert abandoned with its batch")
+  }
 }
 
 type Output = {
@@ -537,7 +554,7 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
       message: newMessage,
       update,
       agentContextUpdate,
-    } = await db.transaction(async (tx) => {
+    } = await (input.insertRunner ?? ((insert) => db.transaction(insert)))(async (tx) => {
       const inserted = await MessageModel.insertMessage(
         {
           chatId: chatId,
@@ -604,6 +621,7 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
       return inserted
     }))
   } catch (error) {
+    if (error instanceof InsertRunnerAborted) throw error
     if (error instanceof ModelError && error.code === ModelError.Codes.AGENT_CONTEXT_ALREADY_SET) {
       if (input.randomId && encodedInitialAgentContext && initialAgentContext) {
         const recovered = await recoverInitialAgentMessageRetry({

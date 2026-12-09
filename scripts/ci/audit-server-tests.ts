@@ -16,7 +16,11 @@ const seen = new Map<string, { executed: number; skipped: number }>()
 let executed = 0
 let skipped = 0
 
-const runPaths = readdirSync(reportRoot, { recursive: true }).filter((entry): entry is string =>
+// An earlier step can fail before any lane runs (the dependency audit, for one).
+// Report that as missing results rather than crash on the absent directory and
+// bury the step that actually failed.
+if (!existsSync(reportRoot)) failures.push(`no test results at ${reportRoot}; no lane ran`)
+const runPaths = (existsSync(reportRoot) ? readdirSync(reportRoot, { recursive: true }) : []).filter((entry): entry is string =>
   typeof entry === "string" && (entry.endsWith("/run.json") || entry === "effect-run.json"))
 const runs = runPaths.map((entry) => ({ directory: path.dirname(path.join(reportRoot, entry)),
   run: JSON.parse(readFileSync(path.join(reportRoot, entry), "utf8")) as Run }))

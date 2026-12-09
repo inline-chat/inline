@@ -7379,6 +7379,12 @@ export interface RpcCall {
          */
         setChatAutoDelete: SetChatAutoDeleteInput;
     } | {
+        oneofKind: "sendMultiMedia";
+        /**
+         * @generated from protobuf field: SendMultiMediaInput sendMultiMedia = 188;
+         */
+        sendMultiMedia: SendMultiMediaInput;
+    } | {
         oneofKind: undefined;
     };
 }
@@ -8449,6 +8455,12 @@ export interface RpcResult {
          * @generated from protobuf field: SetChatAutoDeleteResult setChatAutoDelete = 178;
          */
         setChatAutoDelete: SetChatAutoDeleteResult;
+    } | {
+        oneofKind: "sendMultiMedia";
+        /**
+         * @generated from protobuf field: SendMultiMediaResult sendMultiMedia = 188;
+         */
+        sendMultiMedia: SendMultiMediaResult;
     } | {
         oneofKind: undefined;
     };
@@ -12807,6 +12819,85 @@ export interface SendMessageResult {
      * @generated from protobuf field: repeated int64 unadded_user_ids = 4;
      */
     unaddedUserIds: bigint[];
+}
+/**
+ * An album: photos, videos and files sent together in one call. The server
+ * stores every item or none, as consecutive messages in the order given, each
+ * with `grouped_id`. Recipients get one newMessage per item, as if each had
+ * been sent alone, so clients without this method still draw the album.
+ *
+ * @generated from protobuf message SendMultiMediaInput
+ */
+export interface SendMultiMediaInput {
+    /**
+     * @generated from protobuf field: InputPeer peer_id = 1;
+     */
+    peerId?: InputPeer;
+    /**
+     * Message ID of the message being replied to; the first item carries it.
+     *
+     * @generated from protobuf field: optional int64 reply_to_msg_id = 2;
+     */
+    replyToMsgId?: bigint;
+    /**
+     * @generated from protobuf field: optional MessageSendMode send_mode = 3;
+     */
+    sendMode?: MessageSendMode;
+    /**
+     * Sender-chosen non-zero album id, stored as Message.grouped_id.
+     *
+     * @generated from protobuf field: int64 grouped_id = 4;
+     */
+    groupedId: bigint;
+    /**
+     * 2 to 10 items, in order.
+     *
+     * @generated from protobuf field: repeated InputMultiMediaItem items = 5;
+     */
+    items: InputMultiMediaItem[];
+    /**
+     * Date of sending, applied to every item (until we fix the client reordering).
+     *
+     * @generated from protobuf field: optional int64 temporary_send_date = 1000;
+     */
+    temporarySendDate?: bigint;
+}
+/**
+ * @generated from protobuf message InputMultiMediaItem
+ */
+export interface InputMultiMediaItem {
+    /**
+     * Random ID to prevent duplicate messages. A retry with every item's
+     * random_id already stored returns those messages.
+     *
+     * @generated from protobuf field: int64 random_id = 1;
+     */
+    randomId: bigint;
+    /**
+     * Photo, video or document.
+     *
+     * @generated from protobuf field: InputMedia media = 2;
+     */
+    media?: InputMedia;
+    /**
+     * Caption.
+     *
+     * @generated from protobuf field: optional string message = 3;
+     */
+    message?: string;
+    /**
+     * @generated from protobuf field: optional MessageEntities entities = 4;
+     */
+    entities?: MessageEntities;
+}
+/**
+ * @generated from protobuf message SendMultiMediaResult
+ */
+export interface SendMultiMediaResult {
+    /**
+     * @generated from protobuf field: repeated Update updates = 1;
+     */
+    updates: Update[];
 }
 /**
  * @generated from protobuf message InvokeMessageActionInput
@@ -18628,7 +18719,11 @@ export enum AgentSessionProvider {
     /**
      * @generated from protobuf enum value: AGENT_SESSION_PROVIDER_AMP = 5;
      */
-    AMP = 5
+    AMP = 5,
+    /**
+     * @generated from protobuf enum value: AGENT_SESSION_PROVIDER_PI = 7;
+     */
+    PI = 7
 }
 /**
  * @generated from protobuf enum AgentSessionMessageRole
@@ -19741,7 +19836,11 @@ export enum Method {
     /**
      * @generated from protobuf enum value: SET_CHAT_AUTO_DELETE = 177;
      */
-    SET_CHAT_AUTO_DELETE = 177
+    SET_CHAT_AUTO_DELETE = 177,
+    /**
+     * @generated from protobuf enum value: SEND_MULTI_MEDIA = 187;
+     */
+    SEND_MULTI_MEDIA = 187
 }
 /**
  * @generated from protobuf enum GridTranscriptionState
@@ -34749,7 +34848,8 @@ class RpcCall$Type extends MessageType<RpcCall> {
             { no: 175, name: "getBilling", kind: "message", oneof: "input", T: () => GetBillingInput },
             { no: 176, name: "createBillingCheckout", kind: "message", oneof: "input", T: () => CreateBillingCheckoutInput },
             { no: 177, name: "createBillingPortal", kind: "message", oneof: "input", T: () => CreateBillingPortalInput },
-            { no: 178, name: "setChatAutoDelete", kind: "message", oneof: "input", T: () => SetChatAutoDeleteInput }
+            { no: 178, name: "setChatAutoDelete", kind: "message", oneof: "input", T: () => SetChatAutoDeleteInput },
+            { no: 188, name: "sendMultiMedia", kind: "message", oneof: "input", T: () => SendMultiMediaInput }
         ]);
     }
     create(value?: PartialMessage<RpcCall>): RpcCall {
@@ -35824,6 +35924,12 @@ class RpcCall$Type extends MessageType<RpcCall> {
                         setChatAutoDelete: SetChatAutoDeleteInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).setChatAutoDelete)
                     };
                     break;
+                case /* SendMultiMediaInput sendMultiMedia */ 188:
+                    message.input = {
+                        oneofKind: "sendMultiMedia",
+                        sendMultiMedia: SendMultiMediaInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).sendMultiMedia)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -36367,6 +36473,9 @@ class RpcCall$Type extends MessageType<RpcCall> {
         /* SetChatAutoDeleteInput setChatAutoDelete = 178; */
         if (message.input.oneofKind === "setChatAutoDelete")
             SetChatAutoDeleteInput.internalBinaryWrite(message.input.setChatAutoDelete, writer.tag(178, WireType.LengthDelimited).fork(), options).join();
+        /* SendMultiMediaInput sendMultiMedia = 188; */
+        if (message.input.oneofKind === "sendMultiMedia")
+            SendMultiMediaInput.internalBinaryWrite(message.input.sendMultiMedia, writer.tag(188, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -36557,7 +36666,8 @@ class RpcResult$Type extends MessageType<RpcResult> {
             { no: 175, name: "getBilling", kind: "message", oneof: "result", T: () => GetBillingResult },
             { no: 176, name: "createBillingCheckout", kind: "message", oneof: "result", T: () => CreateBillingCheckoutResult },
             { no: 177, name: "createBillingPortal", kind: "message", oneof: "result", T: () => CreateBillingPortalResult },
-            { no: 178, name: "setChatAutoDelete", kind: "message", oneof: "result", T: () => SetChatAutoDeleteResult }
+            { no: 178, name: "setChatAutoDelete", kind: "message", oneof: "result", T: () => SetChatAutoDeleteResult },
+            { no: 188, name: "sendMultiMedia", kind: "message", oneof: "result", T: () => SendMultiMediaResult }
         ]);
     }
     create(value?: PartialMessage<RpcResult>): RpcResult {
@@ -37632,6 +37742,12 @@ class RpcResult$Type extends MessageType<RpcResult> {
                         setChatAutoDelete: SetChatAutoDeleteResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).setChatAutoDelete)
                     };
                     break;
+                case /* SendMultiMediaResult sendMultiMedia */ 188:
+                    message.result = {
+                        oneofKind: "sendMultiMedia",
+                        sendMultiMedia: SendMultiMediaResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).sendMultiMedia)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -38175,6 +38291,9 @@ class RpcResult$Type extends MessageType<RpcResult> {
         /* SetChatAutoDeleteResult setChatAutoDelete = 178; */
         if (message.result.oneofKind === "setChatAutoDelete")
             SetChatAutoDeleteResult.internalBinaryWrite(message.result.setChatAutoDelete, writer.tag(178, WireType.LengthDelimited).fork(), options).join();
+        /* SendMultiMediaResult sendMultiMedia = 188; */
+        if (message.result.oneofKind === "sendMultiMedia")
+            SendMultiMediaResult.internalBinaryWrite(message.result.sendMultiMedia, writer.tag(188, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -51898,6 +52017,204 @@ class SendMessageResult$Type extends MessageType<SendMessageResult> {
  * @generated MessageType for protobuf message SendMessageResult
  */
 export const SendMessageResult = new SendMessageResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class SendMultiMediaInput$Type extends MessageType<SendMultiMediaInput> {
+    constructor() {
+        super("SendMultiMediaInput", [
+            { no: 1, name: "peer_id", kind: "message", T: () => InputPeer },
+            { no: 2, name: "reply_to_msg_id", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 3, name: "send_mode", kind: "enum", opt: true, T: () => ["MessageSendMode", MessageSendMode] },
+            { no: 4, name: "grouped_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 5, name: "items", kind: "message", repeat: 1 /*RepeatType.PACKED*/, T: () => InputMultiMediaItem },
+            { no: 1000, name: "temporary_send_date", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+    create(value?: PartialMessage<SendMultiMediaInput>): SendMultiMediaInput {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.groupedId = 0n;
+        message.items = [];
+        if (value !== undefined)
+            reflectionMergePartial<SendMultiMediaInput>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: SendMultiMediaInput): SendMultiMediaInput {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* InputPeer peer_id */ 1:
+                    message.peerId = InputPeer.internalBinaryRead(reader, reader.uint32(), options, message.peerId);
+                    break;
+                case /* optional int64 reply_to_msg_id */ 2:
+                    message.replyToMsgId = reader.int64().toBigInt();
+                    break;
+                case /* optional MessageSendMode send_mode */ 3:
+                    message.sendMode = reader.int32();
+                    break;
+                case /* int64 grouped_id */ 4:
+                    message.groupedId = reader.int64().toBigInt();
+                    break;
+                case /* repeated InputMultiMediaItem items */ 5:
+                    message.items.push(InputMultiMediaItem.internalBinaryRead(reader, reader.uint32(), options));
+                    break;
+                case /* optional int64 temporary_send_date */ 1000:
+                    message.temporarySendDate = reader.int64().toBigInt();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: SendMultiMediaInput, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* InputPeer peer_id = 1; */
+        if (message.peerId)
+            InputPeer.internalBinaryWrite(message.peerId, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        /* optional int64 reply_to_msg_id = 2; */
+        if (message.replyToMsgId !== undefined)
+            writer.tag(2, WireType.Varint).int64(message.replyToMsgId);
+        /* optional MessageSendMode send_mode = 3; */
+        if (message.sendMode !== undefined)
+            writer.tag(3, WireType.Varint).int32(message.sendMode);
+        /* int64 grouped_id = 4; */
+        if (message.groupedId !== 0n)
+            writer.tag(4, WireType.Varint).int64(message.groupedId);
+        /* repeated InputMultiMediaItem items = 5; */
+        for (let i = 0; i < message.items.length; i++)
+            InputMultiMediaItem.internalBinaryWrite(message.items[i], writer.tag(5, WireType.LengthDelimited).fork(), options).join();
+        /* optional int64 temporary_send_date = 1000; */
+        if (message.temporarySendDate !== undefined)
+            writer.tag(1000, WireType.Varint).int64(message.temporarySendDate);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message SendMultiMediaInput
+ */
+export const SendMultiMediaInput = new SendMultiMediaInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class InputMultiMediaItem$Type extends MessageType<InputMultiMediaItem> {
+    constructor() {
+        super("InputMultiMediaItem", [
+            { no: 1, name: "random_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 2, name: "media", kind: "message", T: () => InputMedia },
+            { no: 3, name: "message", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 4, name: "entities", kind: "message", T: () => MessageEntities }
+        ]);
+    }
+    create(value?: PartialMessage<InputMultiMediaItem>): InputMultiMediaItem {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.randomId = 0n;
+        if (value !== undefined)
+            reflectionMergePartial<InputMultiMediaItem>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: InputMultiMediaItem): InputMultiMediaItem {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int64 random_id */ 1:
+                    message.randomId = reader.int64().toBigInt();
+                    break;
+                case /* InputMedia media */ 2:
+                    message.media = InputMedia.internalBinaryRead(reader, reader.uint32(), options, message.media);
+                    break;
+                case /* optional string message */ 3:
+                    message.message = reader.string();
+                    break;
+                case /* optional MessageEntities entities */ 4:
+                    message.entities = MessageEntities.internalBinaryRead(reader, reader.uint32(), options, message.entities);
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: InputMultiMediaItem, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int64 random_id = 1; */
+        if (message.randomId !== 0n)
+            writer.tag(1, WireType.Varint).int64(message.randomId);
+        /* InputMedia media = 2; */
+        if (message.media)
+            InputMedia.internalBinaryWrite(message.media, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        /* optional string message = 3; */
+        if (message.message !== undefined)
+            writer.tag(3, WireType.LengthDelimited).string(message.message);
+        /* optional MessageEntities entities = 4; */
+        if (message.entities)
+            MessageEntities.internalBinaryWrite(message.entities, writer.tag(4, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message InputMultiMediaItem
+ */
+export const InputMultiMediaItem = new InputMultiMediaItem$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class SendMultiMediaResult$Type extends MessageType<SendMultiMediaResult> {
+    constructor() {
+        super("SendMultiMediaResult", [
+            { no: 1, name: "updates", kind: "message", repeat: 1 /*RepeatType.PACKED*/, T: () => Update }
+        ]);
+    }
+    create(value?: PartialMessage<SendMultiMediaResult>): SendMultiMediaResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.updates = [];
+        if (value !== undefined)
+            reflectionMergePartial<SendMultiMediaResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: SendMultiMediaResult): SendMultiMediaResult {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* repeated Update updates */ 1:
+                    message.updates.push(Update.internalBinaryRead(reader, reader.uint32(), options));
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: SendMultiMediaResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* repeated Update updates = 1; */
+        for (let i = 0; i < message.updates.length; i++)
+            Update.internalBinaryWrite(message.updates[i], writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message SendMultiMediaResult
+ */
+export const SendMultiMediaResult = new SendMultiMediaResult$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class InvokeMessageActionInput$Type extends MessageType<InvokeMessageActionInput> {
     constructor() {

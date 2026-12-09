@@ -686,7 +686,7 @@ One-pass review:
 enum ComputerUseCommand {
     #[command(
         about = "Serve computer-use tools over stdio MCP",
-        after_help = "Inline's agent bridge gives this server to Claude, OpenCode and Amp sessions.\nTo use it in another agent:\n  claude mcp add computer -- inline computer-use mcp"
+        after_help = "Inline's agent bridge gives this server to Claude, OpenCode, Amp and Pi sessions.\nTo use it in another agent:\n  claude mcp add computer -- inline computer-use mcp"
     )]
     Mcp,
 }
@@ -736,6 +736,7 @@ impl Command {
                 Some(SetupCommand::Opencode(_)) => "setup_opencode",
                 Some(SetupCommand::Claude(_)) => "setup_claude",
                 Some(SetupCommand::Amp(_)) => "setup_amp",
+                Some(SetupCommand::Pi(_)) => "setup_pi",
                 Some(SetupCommand::Dots(_)) => "setup_dots",
                 Some(SetupCommand::Muse(_)) => "setup_muse",
                 Some(SetupCommand::GrokBot(_)) => "setup_grokbot",
@@ -798,6 +799,8 @@ enum SetupCommand {
     Claude(SetupAgentArgs),
     #[command(about = "Set up Amp as an experimental personal Inline bot")]
     Amp(SetupAgentArgs),
+    #[command(about = "Set up Pi as an experimental personal Inline bot")]
+    Pi(SetupAgentArgs),
     #[command(about = "Bridge your ChatGPT Dot into Inline as a personal bot")]
     Dots(SetupDotsArgs),
     /// Personal alpha: bridge your Meta Muse main chat into Inline.
@@ -3697,6 +3700,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             SetupCommand::Opencode(args) => ("opencode", args),
                             SetupCommand::Claude(args) => ("claude", args),
                             SetupCommand::Amp(args) => ("amp", args),
+                            SetupCommand::Pi(args) => ("pi", args),
                             SetupCommand::Dots(args) => (
                                 "dots",
                                 SetupAgentArgs {
@@ -10037,7 +10041,7 @@ mod cli_parsing_tests {
 
     #[test]
     fn parses_all_provider_setup_and_bridge_lifecycle_commands() {
-        for provider in ["codex", "opencode", "claude", "amp"] {
+        for provider in ["codex", "opencode", "claude", "amp", "pi"] {
             let cli = Cli::try_parse_from([
                 "inline",
                 "setup",
@@ -10063,6 +10067,10 @@ mod cli_parsing_tests {
                 }
                 | Command::Setup {
                     command: Some(SetupCommand::Amp(args)),
+                    ..
+                }
+                | Command::Setup {
+                    command: Some(SetupCommand::Pi(args)),
                     ..
                 } => args,
                 _ => panic!("expected provider setup command"),

@@ -279,6 +279,46 @@ fn a_final_page_behind_its_hint_retries_then_reports() {
 }
 
 #[test]
+fn a_gap_during_a_failure_backoff_waits_for_the_backoff_instead_of_spinning() {
+    let mut harness = connected(SyncConfig::default(), 12);
+    harness.server_write(CHAT, false);
+    harness.input(Input::Live(vec![hint_for(CHAT, 3)]));
+    for _ in 0..20 {
+        if harness.requests.is_empty() && harness.writes.is_empty() {
+            let at = harness.deadline.unwrap();
+            harness.advance(at.saturating_duration_since(harness.now));
+        } else if !harness.writes.is_empty() {
+            harness.commit(0);
+        } else {
+            harness.answer(0);
+        }
+        if problems(&harness).contains(&Problem::BehindTarget) {
+            break;
+        }
+    }
+    assert!(problems(&harness).contains(&Problem::BehindTarget));
+    // The bucket now backs off. A live update past a gap arrives meanwhile.
+    let date = harness.date();
+    harness.input(Input::Live(vec![inline_core::testing::update_for(
+        CHAT, 9, date,
+    )]));
+    let grace = SyncConfig::default().gap_grace;
+    harness.advance(grace + Duration::from_millis(1));
+    // Until the backoff ends nothing can run, so the next deadline must not be "now".
+    for _ in 0..100 {
+        if !harness.requests.is_empty() || !harness.writes.is_empty() {
+            break;
+        }
+        let Some(at) = harness.deadline else { break };
+        assert!(
+            at > harness.now,
+            "deadline due immediately while the bucket backs off"
+        );
+        harness.advance(at.saturating_duration_since(harness.now));
+    }
+}
+
+#[test]
 fn nothing_is_sent_offline_and_work_resumes_on_reconnect() {
     let mut harness = connected(SyncConfig::default(), 13);
     harness.server_write(CHAT, false);

@@ -43,8 +43,10 @@ actor ImagePrefetcher {
     // MARK: - Public Methods
     
     /// Prefetch images for a collection of messages
-    /// - Parameter messages: Array of messages that may contain images to prefetch
-    func prefetchImages(for messages: [FullMessage]) async {
+    /// - Parameters:
+    ///   - messages: Array of messages that may contain images to prefetch
+    ///   - scale: The display scale of the list that will show them
+    func prefetchImages(for messages: [FullMessage], scale: CGFloat) async {
         let thumbnailWarmup = await prepareThumbnails(for: messages)
         trackThumbnailPrefetch(thumbnailWarmup, messages: messages)
 
@@ -60,7 +62,7 @@ actor ImagePrefetcher {
         #endif
         
         for message in limitedMessages {
-            await prefetchImage(for: message)
+            await prefetchImage(for: message, scale: scale)
         }
     }
 
@@ -142,10 +144,10 @@ actor ImagePrefetcher {
     
     /// Prefetch a single image for a message
     /// - Parameter message: Message containing the image to prefetch
-    private func prefetchImage(for message: FullMessage) async {
+    private func prefetchImage(for message: FullMessage, scale: CGFloat) async {
         // The size the bubble will show, not the full photo.
         guard let photoInfo = await MainActor.run(body: {
-            NewPhotoView.displayedPhotoInfo(for: message, scale: UIScreen.main.scale)
+            NewPhotoView.displayedPhotoInfo(for: message, scale: scale)
         }) else { return }
         
         let photoId = photoInfo.id
@@ -255,8 +257,9 @@ actor ImagePrefetcher {
     /// Prefetch images in batches to reduce the number of tasks
     /// - Parameters:
     ///   - messages: Array of messages to prefetch
+    ///   - scale: The display scale of the list that will show them
     ///   - batchSize: Size of each batch
-    func prefetchImagesInBatches(for messages: [FullMessage], batchSize: Int = 4) async {
+    func prefetchImagesInBatches(for messages: [FullMessage], scale: CGFloat, batchSize: Int = 4) async {
         let thumbnailWarmup = await prepareThumbnails(for: messages)
         trackThumbnailPrefetch(thumbnailWarmup, messages: messages)
 
@@ -277,7 +280,7 @@ actor ImagePrefetcher {
                 for message in batch {
                     if Task.isCancelled { break }
                     
-                    await self.prefetchImage(for: message)
+                    await self.prefetchImage(for: message, scale: scale)
                 }
             }
             

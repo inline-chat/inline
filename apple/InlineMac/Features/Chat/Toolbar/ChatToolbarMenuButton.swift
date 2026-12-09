@@ -789,7 +789,7 @@ private struct ClearChatHistorySheet: View {
     let selectedSpaceId = clearSpace ? spaceId : nil
     isSubmitting = true
 
-    DelayedDestructiveActionScheduler.shared.cancelAll()
+    DelayedDestructiveActionScheduler.shared.commitAll()
     let token = DelayedDestructiveActionScheduler.shared.schedule(
       onPerforming: {
         ToastCenter.shared.showLoading("Deleting history...")
@@ -931,7 +931,7 @@ extension ChatToolbarMenuButton {
       return
     }
 
-    DelayedDestructiveActionScheduler.shared.cancelAll()
+    DelayedDestructiveActionScheduler.shared.commitAll()
     let token = DelayedDestructiveActionScheduler.shared.schedule(
       action: send,
       onSuccess: {

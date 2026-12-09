@@ -63,9 +63,9 @@ enum ContextMenuAccessoryLayout {
   static let accessoryHostHeight: CGFloat = reactionPickerHeight + 12
 
   static func reactionPickerWidth(for containerWidth: CGFloat) -> CGFloat {
-    let fallbackWidth = UIScreen.main.bounds.width
-    let effectiveWidth = containerWidth > 0 ? containerWidth : fallbackWidth
-    let availableWidth = effectiveWidth - reactionPickerHorizontalMargin
+    // With no container to measure, the picker takes its own preferred width.
+    guard containerWidth > 0 else { return reactionPickerMaxWidth }
+    let availableWidth = containerWidth - reactionPickerHorizontalMargin
     return min(max(availableWidth, 0), reactionPickerMaxWidth)
   }
 }

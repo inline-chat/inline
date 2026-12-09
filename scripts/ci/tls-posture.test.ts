@@ -72,13 +72,20 @@ describe("TLS posture classification", () => {
 
 describe("TLS posture drift", () => {
   const api = expectedHosts.find((host) => host.host === "api.inline.chat")!
-  const fly = expectedHosts.find((host) => host.host === "inline-api.fly.dev")!
+  const liveFly = expectedHosts.find((host) => host.host === "inline-api.fly.dev")!
+  // The Fly origin's entry before it negotiated the hybrid group; keeps the onHybrid path covered.
+  const fly = {
+    host: "inline-api.fly.dev",
+    keyExchange: "classical",
+    p256Ca: false,
+    onHybrid: "require hybrid on the Cloudflare to origin hop (SSL/TLS > Origin connection & post-quantum encryption)",
+  } as const
   const livekit = expectedHosts.find((host) => host.host === "livekit.inline.chat")!
   const apple = expectedHosts.find((host) => host.host === "api.push.apple.com")!
 
   it("passes today's state", () => {
     expect(evaluate(api, { keyExchange: "hybrid", chain: p256Chain }, beforeWindow)).toEqual([])
-    expect(evaluate(fly, { keyExchange: "classical", chain: p384Chain }, beforeWindow)).toEqual([])
+    expect(evaluate(liveFly, { keyExchange: "hybrid", chain: p384Chain }, beforeWindow)).toEqual([])
     expect(evaluate(livekit, { keyExchange: "hybrid", chain: p384Chain }, beforeWindow)).toEqual([])
   })
 

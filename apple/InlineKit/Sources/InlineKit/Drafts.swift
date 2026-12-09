@@ -245,6 +245,9 @@ public final class Drafts: @unchecked Sendable {
         log.warning("Skipping draft clear because dialog is missing for peer \(peerId)")
         return false
       }
+      // Every send clears the draft. When none was saved, rewriting the dialog row would only wake every
+      // dialog observer (chat list, activity, catalog) for nothing.
+      guard dialog.draftMessage != nil else { return true }
 
       dialog.draftMessage = nil
       try dialog.save(db)

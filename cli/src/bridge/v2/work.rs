@@ -191,7 +191,7 @@ impl Agent {
             Vocabulary::Codex => Some(HandoffProvider::Codex),
             Vocabulary::Claude => Some(HandoffProvider::Claude),
             Vocabulary::OpenCode if !self.acp => Some(HandoffProvider::OpenCode),
-            Vocabulary::OpenCode | Vocabulary::Amp => None,
+            Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Pi => None,
         }
     }
 
@@ -205,7 +205,7 @@ impl Agent {
 fn idle_release_for(vocabulary: Vocabulary) -> IdleRelease {
     match vocabulary {
         Vocabulary::Codex => IdleRelease::codex(inline_agent_bridge::group::CODEX_IDLE_WINDOW),
-        Vocabulary::Claude | Vocabulary::OpenCode | Vocabulary::Amp => {
+        Vocabulary::Claude | Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Pi => {
             IdleRelease::claude(inline_agent_bridge::group::CLAUDE_IDLE_WINDOW)
         }
     }
@@ -2031,7 +2031,7 @@ impl Actor {
         };
         if matches!(
             self.agent.vocabulary,
-            Vocabulary::OpenCode | Vocabulary::Amp
+            Vocabulary::OpenCode | Vocabulary::Amp | Vocabulary::Pi
         ) {
             // Changing OpenCode application generations does not prove its
             // old session IDs migrated. Preserve the binding on every failure.
@@ -4078,7 +4078,12 @@ impl Actor {
             peer: inline_client::PeerRef::Chat {
                 chat_id: InlineId::new(self.chat_id),
             },
-            kind: inline_client::MediaKind::Photo,
+            // The server stores photos as JPEG or PNG; WebP and GIF go as files.
+            kind: if matches!(mime, "image/jpeg" | "image/png") {
+                inline_client::MediaKind::Photo
+            } else {
+                inline_client::MediaKind::Document
+            },
             file_name: path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -5105,7 +5110,7 @@ mod tests {
     #[test]
     fn acp_followups_keep_the_process_warm_until_thirty_idle_minutes() {
         use inline_agent_bridge::harness::LiveWork;
-        for vocabulary in [Vocabulary::OpenCode, Vocabulary::Amp] {
+        for vocabulary in [Vocabulary::OpenCode, Vocabulary::Amp, Vocabulary::Pi] {
             let mut hold = HoldMachine::new(idle_release_for(vocabulary));
             hold.handle(HoldEvent::AcquireRequested { input: None }, 0);
             hold.handle(HoldEvent::Acquired, 0);

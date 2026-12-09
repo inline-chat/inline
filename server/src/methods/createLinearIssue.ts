@@ -15,6 +15,7 @@ import {
   getLinearUsers,
 } from "@in/server/libs/linear"
 import { openaiClient } from "../libs/openAI"
+import { recordAIUsage } from "@in/server/libs/aiUsage"
 import { Log } from "../utils/log"
 import { messageAttachments, externalTasks, type DbExternalTask } from "../db/schema/attachments"
 import { encrypt } from "../modules/encryption/encryption"
@@ -294,6 +295,7 @@ export const handler = async (input: Static<typeof Input>, context: Context): Pr
       return null
     })
   if (!completion) return { link: undefined }
+  recordAIUsage({ feature: "linear_issue", model: completion.model, usage: completion.usage })
 
   try {
     const response = completion.choices[0]?.message.parsed

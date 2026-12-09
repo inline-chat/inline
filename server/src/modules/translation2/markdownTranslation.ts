@@ -3,6 +3,7 @@ import invariant from "tiny-invariant"
 import { z } from "zod/v4"
 import { zodResponseFormat } from "openai/helpers/zod"
 import { openaiClient } from "@in/server/libs/openAI"
+import { recordAIUsage } from "@in/server/libs/aiUsage"
 import { getCachedUserName } from "@in/server/modules/cache/userNames"
 import { HARDCODED_TRANSLATION_CONTEXT } from "@in/server/env"
 import { Log } from "@in/server/utils/log"
@@ -175,6 +176,7 @@ export async function translateMarkdowns(input: MarkdownTranslationCallInput): P
     log.traceContent("Markdown translation provider failure", error)
     throw new Error("Markdown translation provider request failed")
   })
+  recordAIUsage({ feature: "translation_markdown", model: response.model, usage: response.usage })
 
   const finishReason = response.choices[0]?.finish_reason
   if (finishReason !== "stop") {

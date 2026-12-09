@@ -185,7 +185,7 @@ inline agents setup --target hermes --profile work --non-interactive --json
 inline bridge status
 ```
 
-Targets: `codex`, `claude`, `opencode`, `amp`, `openclaw`, `hermes`, and `dots`
+Targets: `codex`, `claude`, `opencode`, `amp`, `pi`, `openclaw`, `hermes`, and `dots`
 (ChatGPT Dot). `inline setup grok-bot` bridges each of your Grok bots
 (experimental, unofficial). Bots answer only their owner by default; see `--access`,
 `--allow-user`, and `inline bridge operators add USER_ID`. Manage the service

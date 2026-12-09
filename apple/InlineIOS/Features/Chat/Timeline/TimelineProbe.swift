@@ -29,8 +29,11 @@ final class TimelineProbe: NSObject {
     try? FileManager.default.removeItem(at: url)
     lines.append("t,target,presented,settled,tracking,decelerating,fingerY,listMaxY,keyboardTop,composerTop,newestMaxY,wall")
     let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-    let maximum = Float(UIScreen.main.maximumFramesPerSecond)
-    link.preferredFrameRateRange = CAFrameRateRange(minimum: maximum, maximum: maximum, preferred: maximum)
+    // The chat's own display; without one yet, the link keeps its default rate.
+    if let screen = host.window?.windowScene?.screen {
+      let maximum = Float(screen.maximumFramesPerSecond)
+      link.preferredFrameRateRange = CAFrameRateRange(minimum: maximum, maximum: maximum, preferred: maximum)
+    }
     link.add(to: .main, forMode: .common)
     self.link = link
   }

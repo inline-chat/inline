@@ -87,7 +87,7 @@ extension DocumentRow {
     guard let thumbnail = documentInfo.thumbnail,
           thumbnail.hasDisplayablePreview || InlineTinyThumbnailDecoder.strippedBytes(from: thumbnail) != nil
     else { return nil }
-    return ChatInfoResourceThumbnailContent(photo: thumbnail, side: 48)
+    return ChatInfoResourceThumbnailContent(photo: thumbnail, side: 48, displayScale: displayScale)
   }
 
   var fileTypeIconName: String {

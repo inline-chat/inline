@@ -6,6 +6,7 @@ members = [
   "crates/agent-driver-claude",
   "crates/agent-driver-codex",
   "crates/agent-driver-opencode",
+  "crates/agent-driver-pi",
   "crates/client",
   "crates/computer-use",
   "crates/core",

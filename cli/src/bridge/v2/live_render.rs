@@ -2,7 +2,7 @@
 //! through the v2 harness, rendered as Inline would post it (opt-in; it
 //! spends model usage).
 //!
-//! `INLINE_LIVE_RENDER=codex|claude INLINE_LIVE_OUT=<dir> cargo test -p
+//! `INLINE_LIVE_RENDER=codex|claude|pi INLINE_LIVE_OUT=<dir> cargo test -p
 //! inline-cli --bin inline live_render -- --ignored --nocapture`
 //!
 //! The agent works in a scratch git repository under the out folder on a
@@ -295,7 +295,26 @@ fn harness(provider: &str, out: &Path) -> (Arc<dyn HarnessDriver>, Vocabulary, &
                 "Claude",
             )
         }
-        other => panic!("INLINE_LIVE_RENDER must be codex or claude, not {other}"),
+        // Pi with whichever model its agent folder has: a real provider after
+        // `/login`, or `crates/agent-driver-pi/tests/fixtures/fake-openai.mjs`
+        // in a `models.json` (`INLINE_LIVE_PI_AGENT_DIR`).
+        "pi" => {
+            let mut config = inline_agent_driver_pi::PiHarnessConfig::new(
+                which("pi"),
+                env!("CARGO_PKG_VERSION"),
+            );
+            config.agent_dir = std::env::var_os("INLINE_LIVE_PI_AGENT_DIR").map(PathBuf::from);
+            config.scratch_root = Some(out.join("pi-scratch"));
+            if let Ok(model) = std::env::var("INLINE_LIVE_MODEL") {
+                config.extra_args = vec!["--model".to_owned(), model];
+            }
+            (
+                Arc::new(inline_agent_driver_pi::PiHarness::new(config)),
+                Vocabulary::Pi,
+                "Pi",
+            )
+        }
+        other => panic!("INLINE_LIVE_RENDER must be codex, claude or pi, not {other}"),
     }
 }
 
@@ -700,6 +719,7 @@ async fn live_render() {
                 .collect();
             let (vocabulary, agent) = match provider.as_str() {
                 "codex" => (Vocabulary::Codex, "Codex"),
+                "pi" => (Vocabulary::Pi, "Pi"),
                 _ => (Vocabulary::Claude, "Claude"),
             };
             // The folder the run worked in, as its settings reported it.

@@ -11,6 +11,7 @@ struct AttachmentPickerAssetThumbnail: View {
   let localIdentifier: String
   let mediaType: AttachmentPickerModel.RecentMediaType
 
+  @Environment(\.displayScale) private var displayScale
   @State private var image: UIImage?
   @State private var requestID: PHImageRequestID = PHInvalidImageRequestID
 
@@ -56,7 +57,7 @@ struct AttachmentPickerAssetThumbnail: View {
 
     requestID = AttachmentPickerThumbnailManager.shared.requestImage(
       for: asset,
-      targetSize: AttachmentPickerTileMetrics.thumbnailPixelSize,
+      targetSize: AttachmentPickerTileMetrics.thumbnailPixelSize(displayScale: displayScale),
       contentMode: .aspectFill,
       options: options
     ) { image, _ in

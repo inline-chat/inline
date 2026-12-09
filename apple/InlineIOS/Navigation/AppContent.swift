@@ -358,7 +358,7 @@ extension Router {
   }
 
   func navigateFromExternalNotification(peer: Peer, contextSpaceID: Int64?, messageID: Int64? = nil) {
-    let targetTab = IPadNavigationLane.isEnabled
+    let targetTab = usesSplitView
       ? IPadNavigationLane.canonicalTab
       : selectedTab.experimentalHomeFallbackTab
     let destination = Destination.externalChat(peer: peer, contextSpaceID: contextSpaceID, messageID: messageID)
@@ -390,7 +390,7 @@ extension Router {
   }
 
   private var canonicalDeepLinkTab: AppTab {
-    if IPadNavigationLane.isEnabled {
+    if usesSplitView {
       return IPadNavigationLane.canonicalTab
     }
     return switch selectedTab {

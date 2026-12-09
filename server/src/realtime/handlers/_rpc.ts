@@ -11,6 +11,7 @@ import { deleteMessageAttachment } from "@in/server/realtime/handlers/messages.d
 import { clearChatHistoryHandler } from "@in/server/realtime/handlers/messages.clearChatHistory"
 import { setChatAutoDeleteHandler } from "@in/server/realtime/handlers/messages.setChatAutoDelete"
 import { sendMessage } from "@in/server/realtime/handlers/messages.sendMessage"
+import { sendMultiMedia } from "@in/server/realtime/handlers/messages.sendMultiMedia"
 import { getChatHistory } from "@in/server/realtime/handlers/messages.getChatHistory"
 import { getChatTranscript } from "@in/server/realtime/handlers/messages.getChatTranscript"
 import { getMessages } from "@in/server/realtime/handlers/messages.getMessages"
@@ -341,6 +342,14 @@ export const handleRpcCall = async (call: RpcCall, handlerContext: HandlerContex
       }
       let result = await sendMessage(call.input.sendMessage, handlerContext)
       return { oneofKind: "sendMessage", sendMessage: result }
+    }
+
+    case Method.SEND_MULTI_MEDIA: {
+      if (call.input.oneofKind !== "sendMultiMedia") throw RealtimeRpcError.BadRequest()
+      return {
+        oneofKind: "sendMultiMedia",
+        sendMultiMedia: await sendMultiMedia(call.input.sendMultiMedia, handlerContext),
+      }
     }
 
     case Method.GET_CHAT_HISTORY: {

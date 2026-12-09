@@ -2046,6 +2046,35 @@ public extension Message {
 }
 
 public extension Message {
+  /// Points the chat's `lastMsgId` at its newest message: the highest confirmed id, unless a
+  /// pending or failed send sorts after it.
+  internal static func promoteLastMessage(_ db: Database, chatId: Int64) throws {
+    let confirmedCursor = try Message
+      .filter(Column("chatId") == chatId && Column("messageId") > 0)
+      .filter(Column("status") == nil || Column("status") == MessageSendingStatus.sent)
+      .order(Column("messageId").desc)
+      .fetchCursor(db)
+    let confirmed = try firstActivityMessage(in: confirmedCursor)
+    let optimisticCursor = try Message
+      .filter(Column("chatId") == chatId)
+      .filter(Column("messageId") <= 0 || [MessageSendingStatus.sending, .failed].contains(Column("status")))
+      // Newest first, as the timeline sorts them: at one date a pending send follows a numbered
+      // row, and pending sends keep their insertion order (their temporary ids are random).
+      .order(sql: "date DESC, messageId > 0, CASE WHEN messageId > 0 THEN messageId END DESC, globalId DESC")
+      .fetchCursor(db)
+    let optimistic = try firstActivityMessage(in: optimisticCursor)
+    var survivor = confirmed
+    if let optimistic, Chat.shouldAdvanceLastMessage(
+      currentLastMsgId: confirmed?.messageId,
+      currentLastMsgDate: confirmed?.date,
+      newLastMsgId: optimistic.messageId,
+      newDate: optimistic.date
+    ) {
+      survivor = optimistic
+    }
+    try Chat.filter(Chat.Columns.id == chatId).updateAll(db, Chat.Columns.lastMsgId.set(to: survivor?.messageId))
+  }
+
   /// Deletes the given messages from the database and makes sure the parent chat's
   /// `lastMsgId` stays consistent after the deletion.
   ///
@@ -2072,28 +2101,7 @@ public extension Message {
         .filter(chunk.contains(Column("messageId"))).deleteAll(db)
     }
     if promotesLast {
-      let confirmedCursor = try Message
-        .filter(Column("chatId") == chatId && Column("messageId") > 0)
-        .filter(Column("status") == nil || Column("status") == MessageSendingStatus.sent)
-        .order(Column("messageId").desc)
-        .fetchCursor(db)
-      let confirmed = try firstActivityMessage(in: confirmedCursor)
-      let optimisticCursor = try Message
-        .filter(Column("chatId") == chatId)
-        .filter(Column("messageId") <= 0 || [MessageSendingStatus.sending, .failed].contains(Column("status")))
-        .order(Column("date").desc, Column("messageId").desc)
-        .fetchCursor(db)
-      let optimistic = try firstActivityMessage(in: optimisticCursor)
-      var survivor = confirmed
-      if let optimistic, Chat.shouldAdvanceLastMessage(
-        currentLastMsgId: confirmed?.messageId,
-        currentLastMsgDate: confirmed?.date,
-        newLastMsgId: optimistic.messageId,
-        newDate: optimistic.date
-      ) {
-        survivor = optimistic
-      }
-      try Chat.filter(Chat.Columns.id == chatId).updateAll(db, Chat.Columns.lastMsgId.set(to: survivor?.messageId))
+      try promoteLastMessage(db, chatId: chatId)
     }
     // A delete of an uncached coordinate still fences every dispatched page.
     try HistoryPageAdmissionToken.advanceRevision(db, chatId: chatId)

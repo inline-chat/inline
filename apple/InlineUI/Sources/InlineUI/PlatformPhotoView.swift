@@ -707,7 +707,10 @@ public final class PlatformPhotoView: PlatformView {
 
   private func backingScaleFactor() -> CGFloat {
     #if os(iOS)
-    return UIScreen.main.scale
+    // TODO: Before the view joins a window it has no display scale, so this guesses the main
+    // screen's. Choose the photo size once the view has traits (in `didMoveToWindow`) and drop it.
+    let displayScale = traitCollection.displayScale
+    return displayScale > 0 ? displayScale : UIScreen.main.scale
     #else
     return window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
     #endif

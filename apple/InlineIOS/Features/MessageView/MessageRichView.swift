@@ -581,7 +581,10 @@ private final class RichTableView: UIView, RichScrollResetting {
     super.init(frame: frame)
     layer.cornerRadius = 8
     layer.cornerCurve = .continuous
-    layer.borderWidth = 1 / UIScreen.main.scale
+    layer.borderWidth = 1 / max(traitCollection.displayScale, 1)
+    registerForTraitChanges([UITraitDisplayScale.self]) { (view: RichTableView, _: UITraitCollection) in
+      view.layer.borderWidth = 1 / max(view.traitCollection.displayScale, 1)
+    }
     clipsToBounds = true
     scroll.showsHorizontalScrollIndicator = false
     addSubview(scroll)

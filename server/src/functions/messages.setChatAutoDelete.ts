@@ -47,6 +47,9 @@ export function normalizeAutoDeletePeriod(period: number): number | null {
  * on or shortening it clears what is already older than the period right away, the same as the
  * one-shot clear would; the sweeper keeps it that way afterwards.
  */
+/** Batches the RPC clears before answering; the rest is left to the sweeper. */
+const IMMEDIATE_CLEAR_MAX_PASSES = 10
+
 export async function setChatAutoDelete(
   input: SetChatAutoDeleteInput,
   context: FunctionContext,
@@ -108,16 +111,21 @@ export async function setChatAutoDelete(
   const updates: Update[] = [chatInfoUpdate]
 
   // Turning it on or shortening it removes what is already past the new period now, as the
-  // confirmation said, instead of within the next sweep.
+  // confirmation said, instead of within the next sweep. Each pass clears a bounded batch; a chat
+  // with more history than IMMEDIATE_CLEAR_MAX_PASSES batches finishes in the sweeper.
   if (committed.next != null && (committed.previous == null || committed.next < committed.previous)) {
     try {
-      const cleared = await clearExpiredChatHistory({
-        chat: updatedChat,
-        period: committed.next,
-        cutoffDate: new Date(Date.now() - committed.next * 1000),
-        caller: { userId: context.currentUserId, peer: input.peer },
-      })
-      updates.push(...cleared.updates)
+      const cutoffDate = new Date(Date.now() - committed.next * 1000)
+      for (let pass = 0; pass < IMMEDIATE_CLEAR_MAX_PASSES; pass += 1) {
+        const cleared = await clearExpiredChatHistory({
+          chat: updatedChat,
+          period: committed.next,
+          cutoffDate,
+          caller: { userId: context.currentUserId, peer: input.peer },
+        })
+        updates.push(...cleared.updates)
+        if (!cleared.more) break
+      }
     } catch (error) {
       // The sweeper retries; the period itself is saved.
       log.error("Failed to clear history after setting auto-delete", { chatId: updatedChat.id, error })
