@@ -12,6 +12,7 @@ pub(crate) enum AgentTarget {
     Amp,
     Antigravity,
     Pi,
+    Grok,
     Dots,
 }
 
@@ -88,6 +89,13 @@ pub(crate) const TARGETS: &[TargetDescriptor] = &[
         id: "antigravity",
         display_name: "Antigravity",
         executable: "agy",
+        family: TargetFamily::Bridge,
+    },
+    TargetDescriptor {
+        target: AgentTarget::Grok,
+        id: "grok",
+        display_name: "Grok Build",
+        executable: "grok",
         family: TargetFamily::Bridge,
     },
     TargetDescriptor {

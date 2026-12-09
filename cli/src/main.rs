@@ -686,7 +686,7 @@ One-pass review:
 enum ComputerUseCommand {
     #[command(
         about = "Serve computer-use tools over stdio MCP",
-        after_help = "Inline's agent bridge gives this server to Claude, OpenCode, Amp, Antigravity and Pi sessions.\nTo use it in another agent:\n  claude mcp add computer -- inline computer-use mcp"
+        after_help = "Inline's agent bridge gives this server to Claude, OpenCode, Amp, Antigravity, Pi and Grok Build sessions.\nTo use it in another agent:\n  claude mcp add computer -- inline computer-use mcp"
     )]
     Mcp,
 }
@@ -738,6 +738,7 @@ impl Command {
                 Some(SetupCommand::Amp(_)) => "setup_amp",
                 Some(SetupCommand::Antigravity(_)) => "setup_antigravity",
                 Some(SetupCommand::Pi(_)) => "setup_pi",
+                Some(SetupCommand::Grok(_)) => "setup_grok",
                 Some(SetupCommand::Dots(_)) => "setup_dots",
                 Some(SetupCommand::Muse(_)) => "setup_muse",
                 Some(SetupCommand::Hermes(_)) => "setup_hermes",
@@ -803,6 +804,8 @@ enum SetupCommand {
     Antigravity(SetupAgentArgs),
     #[command(about = "Set up Pi as an experimental personal Inline bot")]
     Pi(SetupAgentArgs),
+    #[command(about = "Set up Grok Build as an experimental personal Inline bot")]
+    Grok(SetupAgentArgs),
     #[command(about = "Bridge your ChatGPT Dot into Inline as a personal bot")]
     Dots(SetupDotsArgs),
     /// Personal alpha: bridge your Meta Muse main chat into Inline.
@@ -3672,6 +3675,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             SetupCommand::Amp(args) => ("amp", args),
                             SetupCommand::Antigravity(args) => ("antigravity", args),
                             SetupCommand::Pi(args) => ("pi", args),
+                            SetupCommand::Grok(args) => ("grok", args),
                             SetupCommand::Dots(args) => (
                                 "dots",
                                 SetupAgentArgs {
@@ -9988,7 +9992,15 @@ mod cli_parsing_tests {
 
     #[test]
     fn parses_all_provider_setup_and_bridge_lifecycle_commands() {
-        for provider in ["codex", "opencode", "claude", "amp", "antigravity", "pi"] {
+        for provider in [
+            "codex",
+            "opencode",
+            "claude",
+            "amp",
+            "antigravity",
+            "pi",
+            "grok",
+        ] {
             let cli = Cli::try_parse_from([
                 "inline",
                 "setup",
@@ -10022,6 +10034,10 @@ mod cli_parsing_tests {
                 }
                 | Command::Setup {
                     command: Some(SetupCommand::Pi(args)),
+                    ..
+                }
+                | Command::Setup {
+                    command: Some(SetupCommand::Grok(args)),
                     ..
                 } => args,
                 _ => panic!("expected provider setup command"),

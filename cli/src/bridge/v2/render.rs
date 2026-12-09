@@ -42,6 +42,7 @@ pub(crate) enum Vocabulary {
     Amp,
     Antigravity,
     Pi,
+    Grok,
 }
 
 impl Vocabulary {
@@ -54,6 +55,7 @@ impl Vocabulary {
             Self::Amp => "Amp",
             Self::Antigravity => "Antigravity",
             Self::Pi => "Pi",
+            Self::Grok => "Grok Build",
         }
     }
 }
@@ -1436,7 +1438,8 @@ impl Renderer {
             | Vocabulary::OpenCode
             | Vocabulary::Amp
             | Vocabulary::Antigravity
-            | Vocabulary::Pi => (
+            | Vocabulary::Pi
+            | Vocabulary::Grok => (
                 if running { "Exploring" } else { "Explored" }.to_owned(),
                 codex_explore_lines(run, folder),
             ),
@@ -1656,7 +1659,8 @@ fn group_title(vocabulary: Vocabulary, rows: &[&Row], running: bool) -> String {
         | Vocabulary::OpenCode
         | Vocabulary::Amp
         | Vocabulary::Antigravity
-        | Vocabulary::Pi => tally.codex(running),
+        | Vocabulary::Pi
+        | Vocabulary::Grok => tally.codex(running),
     };
     let line = parts.join(", ");
     let mut title = line
@@ -2305,6 +2309,7 @@ fn row_title(
                 | Vocabulary::Amp
                 | Vocabulary::Antigravity
                 | Vocabulary::Pi
+                | Vocabulary::Grok
                     if exploring =>
                 {
                     (
@@ -2317,7 +2322,8 @@ fn row_title(
                 | Vocabulary::OpenCode
                 | Vocabulary::Amp
                 | Vocabulary::Antigravity
-                | Vocabulary::Pi => (
+                | Vocabulary::Pi
+                | Vocabulary::Grok => (
                     format!("Ran {}", command_title(&scrub(command))),
                     meta,
                     ActivityKind::Command,
@@ -2338,7 +2344,8 @@ fn row_title(
                             | Vocabulary::OpenCode
                             | Vocabulary::Amp
                             | Vocabulary::Antigravity
-                            | Vocabulary::Pi,
+                            | Vocabulary::Pi
+                            | Vocabulary::Grok,
                             FileChangeKind::Add,
                         ) => "Added",
                         (
@@ -2346,7 +2353,8 @@ fn row_title(
                             | Vocabulary::OpenCode
                             | Vocabulary::Amp
                             | Vocabulary::Antigravity
-                            | Vocabulary::Pi,
+                            | Vocabulary::Pi
+                            | Vocabulary::Grok,
                             FileChangeKind::Delete,
                         ) => "Deleted",
                         (
@@ -2354,7 +2362,8 @@ fn row_title(
                             | Vocabulary::OpenCode
                             | Vocabulary::Amp
                             | Vocabulary::Antigravity
-                            | Vocabulary::Pi,
+                            | Vocabulary::Pi
+                            | Vocabulary::Grok,
                             _,
                         ) => "Edited",
                         (Vocabulary::Claude, FileChangeKind::Add) => "Write",
@@ -2459,7 +2468,8 @@ fn row_title(
                     | Vocabulary::OpenCode
                     | Vocabulary::Amp
                     | Vocabulary::Antigravity
-                    | Vocabulary::Pi,
+                    | Vocabulary::Pi
+                    | Vocabulary::Grok,
                     Some(server),
                 ) => {
                     format!("Called {server}.{name}")
@@ -2482,7 +2492,8 @@ fn row_title(
                 | Vocabulary::OpenCode
                 | Vocabulary::Amp
                 | Vocabulary::Antigravity
-                | Vocabulary::Pi => "Updated Plan",
+                | Vocabulary::Pi
+                | Vocabulary::Grok => "Updated Plan",
                 Vocabulary::Claude => "Update Todos",
             }
             .to_owned(),
@@ -2496,7 +2507,8 @@ fn row_title(
                 | Vocabulary::OpenCode
                 | Vocabulary::Amp
                 | Vocabulary::Antigravity
-                | Vocabulary::Pi => "Sub-agent",
+                | Vocabulary::Pi
+                | Vocabulary::Grok => "Sub-agent",
                 Vocabulary::Claude => "Task",
             };
             let title = match prompt {

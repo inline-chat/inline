@@ -36,6 +36,7 @@ use sha2::{Digest, Sha256};
 const PROVIDER_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const PROVIDER_PROBE_OUTPUT_BYTES: usize = 64 * 1024;
 const PROVIDER_PROBE_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+const GROK_WHOAMI_TIMEOUT: Duration = Duration::from_secs(10);
 const AMP_ADAPTER_INCOMPATIBLE_MESSAGE: &str = "the pinned Amp ACP adapter is incompatible with the installed Amp CLI; update Amp or Inline, then rerun setup";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,6 +118,10 @@ pub(super) fn provider_profile_asset(provider_id: &str) -> Option<ProviderProfil
             "inline-pi-avatar.png",
             include_bytes!("../../assets/provider-avatars/pi.png"),
         ),
+        "grok" => (
+            "inline-grok-avatar.png",
+            include_bytes!("../../assets/provider-avatars/grok.png"),
+        ),
         "dots" => (
             "inline-dots-avatar.png",
             include_bytes!("../../assets/provider-avatars/dots.png"),
@@ -135,6 +140,7 @@ pub(super) fn provider_profile_asset(provider_id: &str) -> Option<ProviderProfil
             "amp" => "amp",
             "antigravity" => "antigravity",
             "pi" => "pi",
+            "grok" => "grok",
             "dots" => "dots",
             "muse" => "muse",
             _ => unreachable!(),
@@ -452,6 +458,27 @@ fn probe_configured_provider_with_runtime(
     if provider_id == "antigravity" {
         // `agy acp` and `session/resume` arrived together in 1.5.0.
         inline_agent_driver_acp::require_antigravity_acp(&version)?;
+    }
+    if provider_id == "grok" {
+        inline_agent_driver_acp::require_grok_acp(&version)?;
+        // `grok whoami` exits 0 when signed out; an API key needs no sign-in.
+        // Only an explicit "Not logged in" fails: the service repeats this
+        // probe at start, and an offline `whoami` must not block it.
+        if std::env::var_os("XAI_API_KEY").is_none_or(|key| key.is_empty())
+            && let Ok(whoami) = probe_command_output_with_timeout(
+                provider_id,
+                executable,
+                &["whoami"],
+                "Grok Build authentication",
+                GROK_WHOAMI_TIMEOUT,
+            )
+            && inline_agent_driver_acp::grok_signed_out(&strip_ansi(&whoami.value))
+        {
+            return Err(
+                "Grok Build is signed out on this computer; run `grok login`, then rerun `inline setup grok`"
+                    .to_string(),
+            );
+        }
     }
     let mut provider_runtime = None;
     if provider_id == "opencode" {
@@ -2095,7 +2122,15 @@ mod tests {
     #[test]
     fn every_provider_has_a_distinct_valid_512_profile_asset() {
         let mut digests = HashSet::new();
-        for provider_id in ["codex", "claude", "opencode", "amp", "antigravity", "pi"] {
+        for provider_id in [
+            "codex",
+            "claude",
+            "opencode",
+            "amp",
+            "antigravity",
+            "pi",
+            "grok",
+        ] {
             let asset = provider_profile_asset(provider_id).expect("profile asset");
             validate_provider_profile_asset(asset).expect("valid profile asset");
             assert_eq!(asset.provider_id, provider_id);

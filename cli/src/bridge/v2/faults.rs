@@ -1211,6 +1211,7 @@ async fn acp_migration_does_not_silently_replace_a_missing_v1_session() {
         Vocabulary::OpenCode,
         Vocabulary::Amp,
         Vocabulary::Antigravity,
+        Vocabulary::Grok,
     ] {
         let (mut runtime, harness, _cleanup) = fixture(false);
         Arc::get_mut(&mut runtime.agent).unwrap().vocabulary = vocabulary;
@@ -1231,6 +1232,7 @@ async fn acp_unsupported_commands_offer_a_useful_next_step_without_opening_a_ses
         Vocabulary::OpenCode,
         Vocabulary::Amp,
         Vocabulary::Antigravity,
+        Vocabulary::Grok,
     ] {
         let (mut runtime, harness, _cleanup) = fixture(false);
         runtime.config.vocabulary = vocabulary;
@@ -1274,6 +1276,7 @@ async fn acp_advertised_commands_use_the_threads_folder_and_preserve_inline_cont
         Vocabulary::OpenCode,
         Vocabulary::Amp,
         Vocabulary::Antigravity,
+        Vocabulary::Grok,
     ] {
         let (mut runtime, harness, mut cleanup) = fixture(false);
         runtime.config.vocabulary = vocabulary;
@@ -1286,6 +1289,16 @@ async fn acp_advertised_commands_use_the_threads_folder_and_preserve_inline_cont
             // What agy 1.5 advertises, less its skills.
             vec![
                 "goal", "compact", "schedule", "browser", "grill-me", "learn",
+            ]
+        } else if vocabulary == Vocabulary::Grok {
+            // What grok 2.0 advertises, less its skills.
+            vec![
+                "compact",
+                "context",
+                "session-info",
+                "memory",
+                "deep-research",
+                "workflow",
             ]
         } else {
             vec!["init", "review"]
@@ -1351,6 +1364,8 @@ async fn acp_advertised_commands_use_the_threads_folder_and_preserve_inline_cont
             "compact"
         } else if vocabulary == Vocabulary::Antigravity {
             "goal"
+        } else if vocabulary == Vocabulary::Grok {
+            "context"
         } else {
             "init"
         };
@@ -2136,6 +2151,7 @@ async fn registered_acp_legacy_sessions_inherit_only_their_matching_folder() {
         Vocabulary::OpenCode,
         Vocabulary::Amp,
         Vocabulary::Antigravity,
+        Vocabulary::Grok,
     ] {
         for (legacy_session, explicit_folder, use_legacy) in [
             ("fault-session", false, true),

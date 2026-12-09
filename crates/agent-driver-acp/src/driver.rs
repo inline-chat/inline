@@ -397,7 +397,13 @@ pub struct AcpDriver {
     auth_methods: Arc<[String]>,
     agent_version: Option<String>,
     agent_name: Option<String>,
+    /// How long a session's catalog waits for the agent's commands.
+    commands_wait: Duration,
 }
+
+/// Agents send commands just before or after `session/new` answers; bound
+/// the wait for agents that send none.
+const COMMANDS_WAIT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResumeMode {
@@ -461,6 +467,11 @@ impl AcpDriver {
         // A session that cannot be reopened is not worth listing or forking.
         self.session_ops.list = false;
         self.session_ops.fork = false;
+    }
+
+    /// Grok Build sends its commands about half a second after `session/new`.
+    pub(crate) fn set_commands_wait(&mut self, wait: Duration) {
+        self.commands_wait = wait;
     }
 
     pub(crate) fn set_stdio_mcp_servers(
@@ -672,7 +683,17 @@ impl AcpDriver {
             epoch,
             auth_methods,
             agent_name: response.agent_info.as_ref().map(|info| info.name.clone()),
-            agent_version: response.agent_info.map(|info| info.version),
+            // Grok Build sends no agentInfo; its version is in `_meta`.
+            agent_version: response.agent_info.map(|info| info.version).or_else(|| {
+                response
+                    .meta
+                    .as_ref()
+                    .and_then(|meta| meta.get("agentVersion"))
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|version| version.len() <= 64)
+                    .map(str::to_owned)
+            }),
+            commands_wait: COMMANDS_WAIT,
         })
     }
 
@@ -1145,7 +1166,7 @@ impl AgentDriver for AcpDriver {
                 .expect("ACP session registry poisoned")
                 .commands_changed
                 .clone();
-            let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+            let deadline = tokio::time::Instant::now() + self.commands_wait;
             loop {
                 // Commands are a separate notification, sometimes before the
                 // new-session response, sometimes just after it. Subscribe

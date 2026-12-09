@@ -2431,6 +2431,7 @@ fn agent_session_provider(provider_id: &ProviderId) -> io::Result<proto::AgentSe
         "amp" => proto::AgentSessionProvider::Amp,
         "antigravity" => proto::AgentSessionProvider::Antigravity,
         "pi" => proto::AgentSessionProvider::Pi,
+        "grok" => proto::AgentSessionProvider::GrokBuild,
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,

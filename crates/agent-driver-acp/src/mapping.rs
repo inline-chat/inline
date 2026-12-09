@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use agent_client_protocol::schema::v1::{
     ContentBlock, PermissionOption, PermissionOptionKind, PlanEntryStatus,
-    RequestPermissionRequest, SessionUpdate, StopReason, ToolCall, ToolCallContent,
+    RequestPermissionRequest, SessionUpdate, StopReason, ToolCall, ToolCallContent, ToolCallId,
     ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolKind,
 };
 use inline_agent_bridge::{
@@ -235,13 +235,30 @@ pub(crate) fn permission_paths(request: &RequestPermissionRequest) -> Vec<std::p
     ) {
         return Vec::new();
     }
+    let mut candidates: Vec<std::path::PathBuf> = fields
+        .locations
+        .iter()
+        .flatten()
+        .map(|location| location.path.clone())
+        .collect();
+    // Grok Build sends no locations; its edit input names the file.
+    if candidates.is_empty()
+        && let Some(raw) = fields.raw_input.as_ref()
+    {
+        candidates.extend(
+            ["file_path", "path"]
+                .iter()
+                .filter_map(|key| raw.get(*key).and_then(serde_json::Value::as_str))
+                .map(std::path::PathBuf::from),
+        );
+    }
     let mut paths = Vec::new();
-    for location in fields.locations.iter().flatten() {
-        if location.path.is_absolute()
-            && location.path.as_os_str().as_encoded_bytes().len() <= MAX_RETAINED_TOOL_PATH_BYTES
-            && !paths.contains(&location.path)
+    for path in candidates {
+        if path.is_absolute()
+            && path.as_os_str().as_encoded_bytes().len() <= MAX_RETAINED_TOOL_PATH_BYTES
+            && !paths.contains(&path)
         {
-            paths.push(location.path.clone());
+            paths.push(path);
         }
     }
     paths.truncate(MAX_RETAINED_TOOL_LOCATIONS);
@@ -284,11 +301,30 @@ fn command_title_preview(title: &str) -> Option<String> {
     sanitize_visible_command(title)
 }
 
+/// Grok Build's tool call ids hold a newline (`call-…-0\nfc_…`). The id only
+/// pairs a call with its updates, so each control character becomes a space.
+fn normalize_tool_call_ids(mut update: SessionUpdate) -> SessionUpdate {
+    let id = match &mut update {
+        SessionUpdate::ToolCall(call) => &mut call.tool_call_id,
+        SessionUpdate::ToolCallUpdate(update) => &mut update.tool_call_id,
+        _ => return update,
+    };
+    if id.0.chars().any(char::is_control) {
+        let cleaned: String =
+            id.0.chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+        *id = ToolCallId::new(cleaned);
+    }
+    update
+}
+
 pub(crate) fn session_update_events(
     turn_id: &TurnId,
     tool_calls: &mut ToolCallSnapshots,
     update: SessionUpdate,
 ) -> Vec<AgentEvent> {
+    let update = normalize_tool_call_ids(update);
     if let SessionUpdate::AgentThoughtChunk(chunk) = &update {
         return match &chunk.content {
             ContentBlock::Text(text) => thought_events(turn_id, tool_calls, text.text.clone()),
@@ -1013,6 +1049,53 @@ mod tests {
     }
 
     #[test]
+    fn grok_tool_call_ids_with_newlines_still_pair_into_one_command_row() {
+        // Captured from Grok Build 2.0.15: the id holds a newline, the first
+        // update has no kind, and a later update supplies kind and title.
+        let id = "call-8b92-0\nfc_29a9_0";
+        let updates = [
+            serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": id,
+                "title": "run_terminal_command", "rawInput": {"command": "echo hi"}}),
+            serde_json::json!({"sessionUpdate": "tool_call_update", "toolCallId": id,
+                "kind": "execute", "title": "Execute `echo hi`", "locations": []}),
+            serde_json::json!({"sessionUpdate": "tool_call_update", "toolCallId": id,
+                "kind": "execute", "status": "completed", "title": "Execute `echo hi`",
+                "content": [{"type": "content", "content": {"type": "text", "text": "hi\n"}}]}),
+        ];
+        let turn_id = TurnId::new("turn-1").expect("turn id");
+        let mut tool_calls = ToolCallSnapshots::new();
+        let events: Vec<AgentEvent> = updates
+            .into_iter()
+            .flat_map(|update| {
+                let update: SessionUpdate = serde_json::from_value(update).expect("update");
+                session_update_events(&turn_id, &mut tool_calls, update)
+            })
+            .collect();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::Activity { .. })),
+            "{events:?}"
+        );
+        let upserts: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ActivityUpsert { activity, .. } => Some(activity),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            upserts
+                .iter()
+                .all(|activity| !activity.activity_id.contains('\n'))
+        );
+        let last = upserts.last().expect("activity rows");
+        assert_eq!(last.kind, ActivitySemanticKind::Execute);
+        assert_eq!(last.status, ActivityStatus::Completed);
+        assert_eq!(tool_calls.len(), 0);
+    }
+
+    #[test]
     fn read_locations_are_not_reported_as_file_changes() {
         let turn_id = TurnId::new("turn-1").expect("turn id");
         let mut tool_calls = ToolCallSnapshots::new();
@@ -1564,5 +1647,34 @@ mod tests {
             [std::path::PathBuf::from("/repo/NOTES.md")]
         );
         assert!(permission_paths(&request(ToolKind::Read)).is_empty());
+    }
+
+    #[test]
+    fn edit_approvals_without_locations_name_the_input_file() {
+        // What grok 2.0 sends for a write: no locations, the path in rawInput.
+        let request = |raw| {
+            RequestPermissionRequest::new(
+                "session-1",
+                ToolCallUpdate::new(
+                    "tool-1",
+                    ToolCallUpdateFields::new()
+                        .kind(ToolKind::Edit)
+                        .title("Write `/repo/hello.txt`")
+                        .raw_input(raw),
+                ),
+                Vec::new(),
+            )
+        };
+        assert_eq!(
+            permission_paths(&request(serde_json::json!({
+                "variant": "Write",
+                "file_path": "/repo/hello.txt",
+                "content": "hi\n",
+            }))),
+            [std::path::PathBuf::from("/repo/hello.txt")]
+        );
+        assert!(
+            permission_paths(&request(serde_json::json!({"file_path": "relative.txt"}))).is_empty()
+        );
     }
 }

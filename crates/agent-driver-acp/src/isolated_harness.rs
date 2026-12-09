@@ -44,7 +44,7 @@ impl IsolatedAcpHarness {
     ) -> Result<Self, DriverError> {
         if !matches!(
             descriptor.provider_id.as_str(),
-            "opencode" | "amp" | "antigravity"
+            "opencode" | "amp" | "antigravity" | "grok"
         ) {
             return Err(DriverError::Unsupported("isolated ACP provider"));
         }
@@ -225,6 +225,11 @@ async fn launch(
         .await
         .map_err(|error| DriverError::Unavailable(error.to_string()))?;
     spawned.driver.set_stdio_mcp_servers(stdio_mcp_servers);
+    if provider.as_str() == "grok" {
+        spawned
+            .driver
+            .set_commands_wait(std::time::Duration::from_millis(1500));
+    }
     if let Some(lock_file) = lock_file {
         let status = spawned.process_status.clone();
         tokio::spawn(async move {
@@ -248,6 +253,20 @@ async fn launch(
                 Ok(version)
             } else {
                 Err("This Antigravity CLI does not offer ACP session resume; update it and rerun `inline setup antigravity`".to_string())
+            }
+        })
+    } else if provider.as_str() == "grok" {
+        // Setup gated `grok --version`. Continuity resumes saved sessions in
+        // fresh processes, so resume is required.
+        match crate::parse_grok_version(reported) {
+            Some(_) => crate::require_grok_acp(reported).map(|version| version.to_string()),
+            None => Ok(reported.to_owned()),
+        }
+        .and_then(|version| {
+            if spawned.driver.capabilities().resume_session {
+                Ok(version)
+            } else {
+                Err("This Grok Build CLI does not offer ACP session resume; run `grok update` and rerun `inline setup grok`".to_string())
             }
         })
     } else if matches!(crate::provider_support("amp").map(|support| support.distribution), Some(crate::AcpDistribution::EmbeddedAdapter(pin)) if pin.version == reported)
