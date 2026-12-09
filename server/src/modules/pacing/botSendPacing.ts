@@ -245,7 +245,8 @@ const defaultPacer = (): BotSendPacer => {
  */
 export const enforceBotSendPacing = async (input: {
   senderUserId: number
-  chatId: number
+  /** A resolver runs only when a bot is actually paced, so off and human sends skip the lookup. */
+  chatId: number | (() => Promise<number>)
   isBot?: boolean
   /** Sends taken together, all or none: an album's items. */
   count?: number
@@ -255,7 +256,8 @@ export const enforceBotSendPacing = async (input: {
   if (!current.enabled) return
   const isBot = input.isBot ?? await isBotUser(input.senderUserId)
   if (!isBot) return
-  const decision = current.take(input.senderUserId, input.chatId, input.count)
+  const chatId = typeof input.chatId === "number" ? input.chatId : await input.chatId()
+  const decision = current.take(input.senderUserId, chatId, input.count)
   if (decision.allowed) return
   throw RealtimeRpcError.RateLimit(retryAfterSecondsFromMs(decision.retryAfterMs))
 }
