@@ -216,13 +216,18 @@ impl MuseConnector {
 
     /// Every event after `seq`, oldest first, paging back through history
     /// so a long gap (a night asleep, a sign-out) isn't cut to one page.
-    async fn missed_since(&self, client: &MuseClient, seq: i64) -> MuseResult<Vec<ChatEvent>> {
+    async fn missed_since(
+        &self,
+        client: &MuseClient,
+        session: Option<&str>,
+        seq: i64,
+    ) -> MuseResult<Vec<ChatEvent>> {
         const MAX_PAGES: usize = 20;
         let mut missed: Vec<ChatEvent> = Vec::new();
         let mut before = None;
         for page in 0.. {
             let (history, more) = client
-                .history(None, self.settings.catch_up_limit, before)
+                .history(session, self.settings.catch_up_limit, before)
                 .await?;
             let oldest = history.iter().filter_map(seq_of).min();
             missed.extend(
@@ -255,6 +260,9 @@ impl MuseConnector {
         events: &mpsc::Sender<ConnectorEvent>,
     ) -> MuseResult<()> {
         let client = self.connect().await?;
+        // Lanes a send opens from here on reach this sync, not a closed one.
+        let (lane_tx, mut lane_rx) = mpsc::unbounded_channel::<String>();
+        *self.new_lanes.lock().expect("lanes lock") = Some(lane_tx);
         *self.client.lock().await = Some(client.clone());
         *self.stuck.lock().expect("stuck lock") = None;
         let _keep_fresh = KeepFresh::start(self.credentials.clone(), KEEP_FRESH_EVERY);
@@ -288,12 +296,14 @@ impl MuseConnector {
         {
             log::warn!("muse: discarding an old-format checkpoint; relaying from now on");
         }
-        let (lane_tx, mut lane_rx) = mpsc::unbounded_channel::<String>();
-        *self.new_lanes.lock().expect("lanes lock") = Some(lane_tx);
-        let (lane_events_tx, mut lane_events) = mpsc::channel::<(String, ChatEvent)>(256);
+        // Lane streams live in this set, so they end with this sync and
+        // can't keep an old link open.
+        let mut lane_tasks = tokio::task::JoinSet::new();
+        let mut lane_ended: HashMap<String, Instant> = HashMap::new();
+        let (lane_events_tx, mut lane_events) = mpsc::channel::<(String, Option<ChatEvent>)>(256);
         let mut state = match checkpoint.filter(|cp| cp.v >= CHECKPOINT_VERSION) {
             Some(cp) => {
-                let history = self.missed_since(&client, cp.seq).await?;
+                let history = self.missed_since(&client, None, cp.seq).await?;
                 let mut state = StreamState::new(cp.seq);
                 state.lanes = cp.lanes.clone();
                 for event in &history {
@@ -309,20 +319,16 @@ impl MuseConnector {
             }
         };
         // Follow every lane again, relaying what it got while we were away.
-        for (session, seen) in state.lanes.clone() {
-            self.follow_lane(&client, &session, &lane_events_tx).await;
-            if let Ok((history, _)) = client
-                .history(Some(&session), self.settings.catch_up_limit, None)
+        for session in state.lanes.keys().cloned().collect::<Vec<_>>() {
+            if let Err(error) = self
+                .follow_lane(&client, &session, &lane_events_tx, &mut lane_tasks)
                 .await
             {
-                for event in history
-                    .iter()
-                    .filter(|e| seq_of(e).is_some_and(|s| s > seen))
-                {
-                    self.apply(&mut state, event, Some(&session), events, true)
-                        .await;
-                }
+                log::warn!(target: "inline::bridge::muse", "muse: can't follow a side chat: {error}");
+                continue;
             }
+            self.catch_up_lane(&client, &mut state, &session, events)
+                .await;
         }
         let _ = events
             .send(ConnectorEvent::Checkpoint(Checkpoint::of(&state)))
@@ -337,14 +343,35 @@ impl MuseConnector {
                 Some(session) = lane_rx.recv() => {
                     if !state.lanes.contains_key(&session) {
                         state.lanes.insert(session.clone(), 0);
-                        self.follow_lane(&client, &session, &lane_events_tx).await;
                         let _ = events
                             .send(ConnectorEvent::Checkpoint(Checkpoint::of(&state)))
+                            .await;
+                        // Checkpointed first: a reconnect follows it again.
+                        self.follow_lane(&client, &session, &lane_events_tx, &mut lane_tasks)
+                            .await?;
+                        // Anything it said before the stream opened.
+                        self.catch_up_lane(&client, &mut state, &session, events)
                             .await;
                     }
                     continue;
                 }
                 Some((session, event)) = lane_events.recv() => {
+                    let Some(event) = event else {
+                        // A lane that stops streaming would go deaf: follow it
+                        // again and catch up. One that keeps ending gets a
+                        // fresh link instead.
+                        let again = lane_ended
+                            .insert(session.clone(), Instant::now())
+                            .is_some_and(|at| at.elapsed() < Duration::from_secs(60));
+                        if again || client.link().close_reason().is_some() {
+                            return Err(MuseError::Closed(Some("a side chat stream ended".into())));
+                        }
+                        self.follow_lane(&client, &session, &lane_events_tx, &mut lane_tasks)
+                            .await?;
+                        self.catch_up_lane(&client, &mut state, &session, events)
+                            .await;
+                        continue;
+                    };
                     self.apply(&mut state, &event, Some(&session), events, false).await;
                     continue;
                 }
@@ -365,29 +392,48 @@ impl MuseConnector {
         }
     }
 
-    /// Streams a lane side chat's events into `tx` until the link drops.
+    /// Streams a lane side chat's events into `tx`; `None` once the stream
+    /// ends.
     async fn follow_lane(
         &self,
         client: &MuseClient,
         session: &str,
-        tx: &mpsc::Sender<(String, ChatEvent)>,
-    ) {
-        let mut stream = match client.subscribe(Some(session)).await {
-            Ok(stream) => stream,
-            Err(error) => {
-                log::warn!(target: "inline::bridge::muse", "muse: can't follow a side chat: {error}");
-                return;
-            }
-        };
+        tx: &mpsc::Sender<(String, Option<ChatEvent>)>,
+        tasks: &mut tokio::task::JoinSet<()>,
+    ) -> MuseResult<()> {
+        let mut stream = client.subscribe(Some(session)).await?;
         let tx = tx.clone();
         let session = session.to_owned();
-        tokio::spawn(async move {
+        tasks.spawn(async move {
             while let Ok(Some(event)) = stream.next().await {
-                if tx.send((session.clone(), event)).await.is_err() {
+                if tx.send((session.clone(), Some(event))).await.is_err() {
                     return;
                 }
             }
+            let _ = tx.send((session, None)).await;
         });
+        Ok(())
+    }
+
+    /// Relays what a lane got after the last event seen in it.
+    async fn catch_up_lane(
+        &self,
+        client: &MuseClient,
+        state: &mut StreamState,
+        session: &str,
+        events: &mpsc::Sender<ConnectorEvent>,
+    ) {
+        let seen = state.lanes.get(session).copied().unwrap_or(0);
+        match self.missed_since(client, Some(session), seen).await {
+            Ok(history) => {
+                for event in &history {
+                    self.apply(state, event, Some(session), events, true).await;
+                }
+            }
+            Err(error) => {
+                log::warn!(target: "inline::bridge::muse", "muse: side chat catch-up failed: {error}");
+            }
+        }
     }
 
     /// Applies one event of the main chat (`lane: None`) or of a lane side
@@ -449,6 +495,7 @@ impl MuseConnector {
                 message.options = rendered.options;
                 self.emit(state, message, event, events).await;
                 if lane.is_none() {
+                    state.typing = false;
                     let _ = events.send(ConnectorEvent::Typing(false)).await;
                 }
             }
@@ -483,6 +530,7 @@ impl MuseConnector {
                     .or_insert_with(Streaming::new);
                 entry.text.push_str(text);
                 entry.updated = Instant::now();
+                entry.flushed = false;
                 if entry.last_emit.is_none_or(|t| t.elapsed() >= interval)
                     && !entry.text.trim().is_empty()
                 {
@@ -623,14 +671,19 @@ impl MuseConnector {
         let stale: Vec<String> = state
             .streaming
             .iter()
-            .filter(|(_, s)| s.updated.elapsed() > Duration::from_secs(60))
+            .filter(|(_, s)| !s.flushed && s.updated.elapsed() > Duration::from_secs(60))
             .map(|(id, _)| id.clone())
             .collect();
         for id in stale {
-            if let Some(s) = state.streaming.remove(&id) {
-                self.emit_snapshot(state, agent_message(&id, s.text, Vec::new(), None), events)
-                    .await;
-            }
+            // Show what came so far without the "still writing" mark; keep it,
+            // so text that resumes later continues it.
+            let Some(entry) = state.streaming.get_mut(&id) else {
+                continue;
+            };
+            entry.flushed = true;
+            let text = render_widgets(&entry.text, &[]).text;
+            self.emit_snapshot(state, agent_message(&id, text, Vec::new(), None), events)
+                .await;
         }
     }
 }
@@ -639,6 +692,8 @@ struct Streaming {
     text: String,
     updated: Instant,
     last_emit: Option<Instant>,
+    /// Shown without the "still writing" mark after a long pause.
+    flushed: bool,
 }
 
 impl Streaming {
@@ -647,6 +702,7 @@ impl Streaming {
             text: String::new(),
             updated: Instant::now(),
             last_emit: None,
+            flushed: false,
         }
     }
 }

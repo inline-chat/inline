@@ -149,8 +149,14 @@ impl BrowserCredentials {
         }
     }
 
-    async fn fresh(&self) -> MuseResult<Credentials> {
+    async fn fresh(&self, asked: Instant) -> MuseResult<Credentials> {
         let _busy = self.busy.lock().await;
+        // Another caller captured while this one waited: that's fresh enough.
+        if let Some((creds, at)) = self.cache.lock().await.as_ref()
+            && *at >= asked
+        {
+            return Ok(creds.clone());
+        }
         // Offline, the page can't load: say so instead of spending a headless
         // Chrome and a minute on it.
         if !muse_reachable(&self.config).await {
@@ -167,9 +173,10 @@ impl BrowserCredentials {
         }
         .await;
         chrome.close().await;
-        if outcome.tapped && result.is_err() {
+        if outcome.asked_for_code {
             // A one-tap that falls back to a code makes Muse email the owner
-            // one; never repeat it until a sign-in succeeds.
+            // one; never repeat it until a sign-in succeeds. Other failures
+            // (network, a slow page) leave one-tap for the next try.
             log::warn!(target: LOG,
                 "muse: one-tap sign-in was not accepted; not retrying it until `inline setup muse`"
             );
@@ -201,7 +208,7 @@ impl CredentialSource for BrowserCredentials {
             {
                 return Ok(creds.clone());
             }
-            let creds = self.fresh().await?;
+            let creds = self.fresh(Instant::now()).await?;
             *self.cache.lock().await = Some((creds.clone(), Instant::now()));
             Ok(creds)
         })
@@ -365,6 +372,8 @@ impl PageState {
 struct Capture {
     /// One-tap "Log in" was pressed.
     tapped: bool,
+    /// After the tap, Muse asked for a code.
+    asked_for_code: bool,
 }
 
 /// Set after a one-tap sign-in fell back to a code: the bridge stops pressing
@@ -445,7 +454,12 @@ async fn capture(
             }
             PageState::OneTap | PageState::SignedOut => {
                 if tapped && PageState::asks_for_code(&last) {
+                    outcome.asked_for_code = true;
                     break;
+                }
+                // After a tap, the sign-in gets its full time.
+                if tapped {
+                    continue;
                 }
                 let since = *signed_out_since.get_or_insert_with(Instant::now);
                 if since.elapsed() >= SIGNED_OUT_SETTLE {
@@ -468,7 +482,7 @@ async fn capture(
             "the Muse session is signed out; run `inline setup muse` again".into(),
         )),
         PageState::Unavailable => Err(MuseError::Unavailable(
-            "muse.ai did not load (Muse may not be available in this region)".into(),
+            "muse.ai did not load (Muse may not be available in this region; `inline setup muse --socks5 HOST:PORT` routes it through a proxy)".into(),
         )),
         PageState::Loading => Err(MuseError::Timeout("muse.ai credentials")),
     }
