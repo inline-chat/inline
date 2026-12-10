@@ -1594,10 +1594,14 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
 
   /// Places the rows in the first layout that gives the list a size, window or not (a chat switch can lay the new
   /// view out before it joins the window: waiting for the window cost the first frame). Without a window the
-  /// toolbar's height is the standard one; the next pass corrects the insets, keeping the reading row.
+  /// toolbar's height is unknown (0); the first pass in a window corrects the insets and lands the opening place
+  /// again, so the unread line or saved place sits below the toolbar instead of under it.
   private func rootDidLayout() {
     noteWidthChange()
+    var landing: TimelineScroll<RowID>?
     if let window = view.window {
+      landing = landingBeforeChrome
+      landingBeforeChrome = nil
       let chrome = window.frame.height - window.contentLayoutRect.height
       if abs(chrome - toolbarHeight) > 0.5 || !hasMeasuredChrome {
         hasMeasuredChrome = true
@@ -1614,12 +1618,17 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       guard list.bounds.width > 0, list.bounds.height > 0 else { return }
       hasPlacedInitialRows = true
       placeInitialRows()
+    } else if let landing {
+      // Nothing was shown or scrolled yet: the reading row keeping its pixel place would leave it under the toolbar.
+      list.apply(TimelineTransaction(scroll: landing, topInset: topInset, bottomInset: bottomInset))
     } else {
       list.setInsets(top: topInset, bottom: bottomInset)
     }
   }
 
   private var hasMeasuredChrome = false
+  /// The first frame's scroll when it was placed outside a window, landed again once the toolbar is measured.
+  private var landingBeforeChrome: TimelineScroll<RowID>?
 
   private var topInset: CGFloat {
     toolbarHeight + additionalTopContentInset + topOverlayHeight + visiblePinnedHeaderHeight
@@ -1648,6 +1657,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       scroll = .to(ids[unread], .top(8))
     }
     if let anchor { chatRows.setHistoryAnchor(anchor) }
+    if view.window == nil, scroll != .latest { landingBeforeChrome = scroll }
     list.apply(TimelineTransaction(
       rows: ids, coverage: coverage(), scroll: scroll, topInset: topInset, bottomInset: bottomInset
     ))
