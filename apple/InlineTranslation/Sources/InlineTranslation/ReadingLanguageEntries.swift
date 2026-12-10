@@ -6,8 +6,6 @@ public enum ReadingLanguageSource: Int, Sendable, Hashable, Comparable {
   case target
   /// Listed in the system's preferred languages.
   case system
-  /// An enabled keyboard is in it.
-  case keyboard
   /// The user added it ("I read this").
   case chosen
   /// The user writes in it.
@@ -37,7 +35,7 @@ public struct ReadingLanguageEntry: Sendable, Hashable, Identifiable {
 }
 
 public extension ReadingLanguagesStore {
-  /// Every readable language once, by source: target, system order, keyboard order, then added
+  /// Every readable language once, by source: target, system order, then added
   /// and learned languages by name.
   var entries: [ReadingLanguageEntry] {
     let current = current
@@ -53,7 +51,6 @@ public extension ReadingLanguagesStore {
     }
     add([current.target], .target)
     add(systemReadingLanguages, .system)
-    add(inputReadingLanguages, .keyboard)
     add(byName(chosenLanguages), .chosen)
     add(byName(learnedLanguages), .learned)
     return entries
@@ -68,7 +65,7 @@ public extension ReadingLanguagesStore {
         if learnedLanguages.contains(entry.language) { forgetLearnedLanguage(entry.language) }
       case .learned:
         forgetLearnedLanguage(entry.language)
-      case .target, .system, .keyboard:
+      case .target, .system:
         break
     }
   }

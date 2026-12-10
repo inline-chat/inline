@@ -141,7 +141,7 @@ public actor TranslationCoordinator {
     })
     var requested: [(message: Message, key: WorkKey)] = []
     for (candidate, result) in zip(candidates, results) {
-      if TranslationPolicy.shouldTranslate(result.detection, isOutgoing: candidate.message.out == true, reading: reading) {
+      if TranslationPolicy.shouldTranslate(result.detection, isOutgoing: candidate.message.out == true, into: reading.target) {
         requested.append((candidate.message, candidate.key))
       } else {
         inFlight.remove(candidate.key)

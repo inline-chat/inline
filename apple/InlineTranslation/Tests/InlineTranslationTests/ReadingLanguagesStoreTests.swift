@@ -6,12 +6,11 @@ import Testing
 struct ReadingLanguagesStoreTests {
   private func makeStore(
     system: [String] = ["en-US", "fa-IR"],
-    input: [String] = [],
     seed: [String: Any] = [:]
   ) -> ReadingLanguagesStore {
     let defaults = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
     for (key, value) in seed { defaults.set(value, forKey: key) }
-    return ReadingLanguagesStore(defaults: defaults, learnThreshold: 3, systemLanguages: { system }, inputLanguages: { input })
+    return ReadingLanguagesStore(defaults: defaults, learnThreshold: 3, systemLanguages: { system })
   }
 
   @Test("every system language is readable; the first is the target")
@@ -32,11 +31,11 @@ struct ReadingLanguagesStoreTests {
   @Test("chosen languages are readable and persist")
   func chosen() {
     let defaults = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
-    let store = ReadingLanguagesStore(defaults: defaults, systemLanguages: { ["en"] }, inputLanguages: { [] })
+    let store = ReadingLanguagesStore(defaults: defaults, systemLanguages: { ["en"] })
     store.addChosenLanguage(.arabic)
     #expect(store.current.canRead(.arabic))
 
-    let reopened = ReadingLanguagesStore(defaults: defaults, systemLanguages: { ["en"] }, inputLanguages: { [] })
+    let reopened = ReadingLanguagesStore(defaults: defaults, systemLanguages: { ["en"] })
     #expect(reopened.chosenLanguages == [.arabic])
     reopened.removeChosenLanguage(.arabic)
     #expect(!reopened.current.canRead(.arabic))
@@ -60,10 +59,10 @@ struct ReadingLanguagesStoreTests {
   @Test("the same messages seen after a relaunch don't count twice")
   func learnedAcrossLaunches() {
     let defaults = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
-    let first = ReadingLanguagesStore(defaults: defaults, learnThreshold: 3, systemLanguages: { ["en"] }, inputLanguages: { [] })
+    let first = ReadingLanguagesStore(defaults: defaults, learnThreshold: 3, systemLanguages: { ["en"] })
     first.recordWrittenMessage("1:1", in: .persian)
     first.recordWrittenMessage("1:2", in: .persian)
-    let relaunched = ReadingLanguagesStore(defaults: defaults, learnThreshold: 3, systemLanguages: { ["en"] }, inputLanguages: { [] })
+    let relaunched = ReadingLanguagesStore(defaults: defaults, learnThreshold: 3, systemLanguages: { ["en"] })
     relaunched.recordWrittenMessage("1:1", in: .persian)
     relaunched.recordWrittenMessage("1:2", in: .persian)
     #expect(!relaunched.current.canRead(.persian))
@@ -83,37 +82,6 @@ struct ReadingLanguagesStoreTests {
     store.addChosenLanguage(.persian)
     store.recordWrittenMessage("1:1", in: .german)  // below threshold: no change
     #expect(notified.value == 1)
-  }
-
-  @Test("enabled keyboards are readable; non-languages like emoji are skipped")
-  @MainActor
-  func keyboards() {
-    let store = makeStore(system: ["en"], input: ["fa-IR", "emoji", "en-US", "fa"])
-    #expect(store.inputReadingLanguages == [.persian, .english])
-    #expect(store.current.canRead(.persian))
-    #expect(store.current.target == .english)
-  }
-
-  @Test("a keyboard change updates the readable set and notifies")
-  @MainActor
-  func keyboardChange() {
-    let keyboards = Box(["en-US"])
-    let defaults = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
-    let store = ReadingLanguagesStore(defaults: defaults, systemLanguages: { ["en"] }, inputLanguages: { keyboards.value })
-    #expect(!store.current.canRead(.persian))
-
-    let notified = Counter()
-    let token = NotificationCenter.default.addObserver(
-      forName: ReadingLanguagesStore.didChangeNotification, object: store, queue: nil
-    ) { _ in notified.increment() }
-    defer { NotificationCenter.default.removeObserver(token) }
-
-    store.refreshInputLanguages()  // unchanged
-    #expect(notified.value == 0)
-    keyboards.value = ["en-US", "fa-IR"]
-    store.refreshInputLanguages()
-    #expect(notified.value == 1)
-    #expect(store.current.canRead(.persian))
   }
 
   @Test("a forgotten learned language stays forgotten until the user adds it")
@@ -136,11 +104,11 @@ struct ReadingLanguagesStoreTests {
   @Test("forgetting persists, and a reset starts learning again")
   func forgetPersistsAndReset() {
     let defaults = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
-    let first = ReadingLanguagesStore(defaults: defaults, learnThreshold: 3, systemLanguages: { ["en"] }, inputLanguages: { [] })
+    let first = ReadingLanguagesStore(defaults: defaults, learnThreshold: 3, systemLanguages: { ["en"] })
     for id in 1...3 { first.recordWrittenMessage("1:\(id)", in: .german) }
     first.forgetLearnedLanguage(.german)
 
-    let relaunched = ReadingLanguagesStore(defaults: defaults, learnThreshold: 3, systemLanguages: { ["en"] }, inputLanguages: { [] })
+    let relaunched = ReadingLanguagesStore(defaults: defaults, learnThreshold: 3, systemLanguages: { ["en"] })
     for id in 4...6 { relaunched.recordWrittenMessage("1:\(id)", in: .german) }
     #expect(!relaunched.current.canRead(.german))
 
@@ -159,16 +127,6 @@ private extension LanguageTag {
   static let german = LanguageTag("de")!
 }
 
-final class Box<Value>: @unchecked Sendable {
-  private let lock = NSLock()
-  private var stored: Value
-  init(_ value: Value) { stored = value }
-  var value: Value {
-    get { lock.withLock { stored } }
-    set { lock.withLock { stored = newValue } }
-  }
-}
-
 final class Counter: @unchecked Sendable {
   private let lock = NSLock()
   private var count = 0
@@ -178,24 +136,25 @@ final class Counter: @unchecked Sendable {
 
 @Suite("ReadingLanguagesStore entries")
 struct ReadingLanguageEntriesTests {
-  private func makeStore(system: [String], input: [String] = [], target: String? = nil) -> ReadingLanguagesStore {
+  private func makeStore(system: [String], target: String? = nil) -> ReadingLanguagesStore {
     let defaults = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
     if let target { defaults.set(target, forKey: "preferred_translation_language") }
-    return ReadingLanguagesStore(defaults: defaults, learnThreshold: 2, systemLanguages: { system }, inputLanguages: { input })
+    return ReadingLanguagesStore(defaults: defaults, learnThreshold: 2, systemLanguages: { system })
   }
 
   @Test("each language appears once, under its first source, target first")
   @MainActor
   func order() {
-    let store = makeStore(system: ["en-US", "fa-IR"], input: ["fa", "ja"], target: "zh-Hant")
+    let store = makeStore(system: ["en-US", "fa-IR"], target: "zh-Hant")
     store.addChosenLanguage(.english)
+    store.addChosenLanguage(.japanese)
     store.addChosenLanguage(.korean)
     for id in 1...2 { store.recordWrittenMessage("1:\(id)", in: LanguageTag("de")!) }
 
     let entries = store.entries
     #expect(entries.map(\.language.identifier) == ["zh-Hant", "en", "fa", "ja", "ko", "de"])
-    #expect(entries.map(\.source) == [.target, .system, .system, .keyboard, .chosen, .learned])
-    #expect(entries.map(\.source.isRemovable) == [false, false, false, false, true, true])
+    #expect(entries.map(\.source) == [.target, .system, .system, .chosen, .chosen, .learned])
+    #expect(entries.map(\.source.isRemovable) == [false, false, false, true, true, true])
   }
 
   @Test("removing an added or learned language makes it unreadable and keeps it gone")

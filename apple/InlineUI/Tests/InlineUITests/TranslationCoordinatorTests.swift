@@ -20,7 +20,7 @@ struct TranslationCoordinatorTests {
     translating: TranslatingLog = TranslatingLog()
   ) -> TranslationCoordinator {
     let defaults = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
-    let reading = ReadingLanguagesStore(defaults: defaults, systemLanguages: { reads }, inputLanguages: { [] })
+    let reading = ReadingLanguagesStore(defaults: defaults, systemLanguages: { reads })
     return TranslationCoordinator(
       service: service,
       isEnabled: { _ in enabled },
@@ -31,7 +31,7 @@ struct TranslationCoordinatorTests {
     )
   }
 
-  @Test("translates others' messages in unreadable languages, once")
+  @Test("translates others' messages not in the target language, once")
   func translatesForeignOnce() async {
     let service = MockTranslationService()
     let coordinator = makeCoordinator(service: service)
@@ -50,12 +50,12 @@ struct TranslationCoordinatorTests {
     #expect(await service.requests == [[1]])
   }
 
-  @Test("a bilingual reader's other language is left alone")
+  @Test("once on, everything not in the target is translated, even a language the user reads")
   func bilingual() async {
     let service = MockTranslationService()
     let coordinator = makeCoordinator(service: service, reads: ["en", "fa"])
-    #expect(await coordinator.translate(peer: peer, messages: [message(1, persian), message(2, japanese)]) == .completed)
-    #expect(await service.requests == [[2]])
+    #expect(await coordinator.translate(peer: peer, messages: [message(1, persian), message(2, japanese), message(3, english)]) == .completed)
+    #expect(await service.requests == [[1, 2]])
   }
 
   @Test("messages with a current translation are skipped; an edit translates again")
@@ -252,7 +252,7 @@ struct TranslationSettingsModelTests {
   @Test("reflects store changes and offers only languages the user doesn't read")
   func model() {
     let defaults = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
-    let reading = ReadingLanguagesStore(defaults: defaults, systemLanguages: { ["en", "fa"] }, inputLanguages: { [] })
+    let reading = ReadingLanguagesStore(defaults: defaults, systemLanguages: { ["en", "fa"] })
     let preferences = TranslationPreferencesStore(defaults: defaults)
     let model = TranslationSettingsModel(reading: reading, preferences: preferences)
 
