@@ -52,7 +52,8 @@ const WORKING_SEND_TIMEOUT: Duration = Duration::from_secs(2);
 /// A session start this long is logged, by provider.
 const SLOW_OPEN: Duration = Duration::from_secs(2);
 /// Waits before each attempt to post an answer or card; after the last one
-/// it waits for the next tick.
+/// it waits for the next tick. The actor waits on a timer, never inside
+/// itself, so `/stop`, taps and agent events are not held behind a retry.
 const PUBLISH_RETRIES: [Duration; 3] = [
     Duration::ZERO,
     Duration::from_millis(500),
@@ -60,6 +61,10 @@ const PUBLISH_RETRIES: [Duration; 3] = [
 ];
 /// The longest a rate-limited answer waits within one publish attempt.
 const MAX_PUBLISH_WAIT: Duration = Duration::from_secs(30);
+/// One attempt to post an answer or card gives up after this, instead of
+/// the SDK's 60 s RPC timeout on a half-open link. A retry carries the same
+/// random ID, so an attempt that landed after all is not posted twice.
+const PUBLISH_TIMEOUT: Duration = Duration::from_secs(20);
 const NOT_PENDING: &str = "This request is no longer pending.";
 const NOTHING_RUNNING: &str = "Nothing is running.";
 /// Trusted instructions for the speak gate's side call.
@@ -571,6 +576,8 @@ pub(crate) fn spawn(
         lead_inputs: HashSet::new(),
         directed_turns: HashSet::new(),
         plan_card: None,
+        outbox_due: None,
+        outbox_attempt: 0,
     };
     let task = tokio::spawn(actor.run(rx));
     WorkHandle {
@@ -782,6 +789,11 @@ struct Actor {
     /// The latest Codex plan card posted: (chat, message, what it shows).
     /// A newer plan, or the next turn, supersedes it.
     plan_card: Option<(i64, i64, Doc)>,
+    /// When the outbox tries its first item again; `None` waits for the
+    /// next tick.
+    outbox_due: Option<tokio::time::Instant>,
+    /// Quick retries the outbox's first item has had this round.
+    outbox_attempt: usize,
 }
 
 impl Actor {
@@ -826,6 +838,16 @@ impl Actor {
                     self.consider_now().await;
                     self.wrap_up_for_update().await;
                     self.publish_phase();
+                }
+                _ = sleep_until(self.outbox_due), if !crate::bridge::update_activity::global().draining() => {
+                    match crate::bridge::update_activity::global().maintenance() {
+                        Some(_activity) => {
+                            self.flush_outbox().await;
+                            self.publish_phase();
+                        }
+                        // The next tick tries again.
+                        None => self.outbox_due = None,
+                    }
                 }
                 _ = sleep_until(next_edit) => self.flush_edits(false).await,
                 _ = sleep_until(next_working) => {}
@@ -3512,6 +3534,22 @@ impl Actor {
         self.flush_outbox().await;
     }
 
+    /// Schedules the outbox's next attempt: two quick retries, then the next
+    /// tick, and never sooner than a rate limit asks.
+    fn retry_outbox(&mut self, after: Option<Duration>) {
+        self.outbox_attempt += 1;
+        let quick = PUBLISH_RETRIES.get(self.outbox_attempt).copied();
+        if quick.is_none() {
+            self.outbox_attempt = 0;
+        }
+        let wait = after.map(|after| after.min(MAX_PUBLISH_WAIT));
+        let delay = match (quick, wait) {
+            (Some(quick), wait) => Some(quick.max(wait.unwrap_or_default())),
+            (None, wait) => wait,
+        };
+        self.outbox_due = delay.map(|delay| tokio::time::Instant::now() + delay);
+    }
+
     /// An answer or card Inline refused (or whose chat is gone): one plain-text
     /// try, then it is dropped with a notice, so it never blocks the outbox.
     async fn drop_refused(&mut self, outgoing: Outgoing, failure: Failure) {
@@ -3603,6 +3641,13 @@ impl Actor {
     }
 
     async fn flush_outbox(&mut self) {
+        if self
+            .outbox_due
+            .is_some_and(|due| due > tokio::time::Instant::now())
+        {
+            return;
+        }
+        self.outbox_due = None;
         while let Some(outgoing) = self.outbox.pop_front() {
             // Persist before the first attempt, including a closed card's replacement.
             let saved = serde_json::to_string(&outgoing)
@@ -3623,15 +3668,9 @@ impl Actor {
                 self.outbox.push_front(outgoing);
                 return;
             }
-            let mut sent = None;
-            let mut failure = Failure::Retry(None);
-            for delay in PUBLISH_RETRIES {
-                let delay = match failure {
-                    Failure::Retry(Some(after)) => delay.max(after.min(MAX_PUBLISH_WAIT)),
-                    _ => delay,
-                };
-                tokio::time::sleep(delay).await;
-                match api::send_doc_as(
+            let attempt = tokio::time::timeout(
+                PUBLISH_TIMEOUT,
+                api::send_doc_as(
                     &self.agent.bot,
                     outgoing.chat,
                     outgoing.reply_to,
@@ -3639,45 +3678,50 @@ impl Actor {
                     outgoing.actions.clone(),
                     Notify::Normal,
                     outgoing.random_id,
-                )
-                .await
-                {
-                    Ok(id) => {
-                        sent = Some(id);
-                        break;
-                    }
-                    Err(error) => {
-                        log::warn!(target: "inline::bridge::v2", "chat={} publish failed: {error}", outgoing.chat);
-                        failure = error.failure();
-                        if !matches!(failure, Failure::Retry(_)) {
-                            break;
-                        }
-                    }
+                ),
+            )
+            .await;
+            let sent = match attempt {
+                Ok(Ok(id)) => Ok(id),
+                Ok(Err(error)) => {
+                    log::warn!(target: "inline::bridge::v2", "chat={} publish failed: {error}", outgoing.chat);
+                    Err(error.failure())
                 }
-            }
-            let Some(message_id) = sent else {
-                match failure {
-                    // Kept in order; the next tick tries again, until it
-                    // has failed for too long.
-                    Failure::Retry(_) => {
+                Err(_) => {
+                    log::warn!(target: "inline::bridge::v2", "chat={} publish timed out after {PUBLISH_TIMEOUT:?}", outgoing.chat);
+                    Err(Failure::Retry(None))
+                }
+            };
+            let message_id = match sent {
+                Ok(message_id) => {
+                    self.outbox_attempt = 0;
+                    message_id
+                }
+                Err(failure) => match failure {
+                    // Kept in order; a timer tries again, until it has
+                    // failed for too long.
+                    Failure::Retry(after) => {
                         let mut outgoing = outgoing;
                         let now = unix_seconds();
                         let since = *outgoing.retrying_since.get_or_insert(now);
                         if now.saturating_sub(since) >= OUTBOX_GIVE_UP.as_secs() {
+                            self.outbox_attempt = 0;
                             self.drop_refused(outgoing, Failure::Gone).await;
                             continue;
                         }
                         // Saved with its first failure by the next flush.
                         self.outbox.push_front(outgoing);
+                        self.retry_outbox(after);
                         return;
                     }
                     // Never retried as it is, so later output is not stuck
                     // behind it.
                     Failure::Refused | Failure::Gone => {
+                        self.outbox_attempt = 0;
                         self.drop_refused(outgoing, failure).await;
                         continue;
                     }
-                }
+                },
             };
             // A closed card also drops its buttons; a refused or vanished
             // card has nothing left to close.
@@ -5607,6 +5651,8 @@ pub(crate) mod recovery_tests {
             lead_inputs: HashSet::new(),
             directed_turns: HashSet::new(),
             plan_card: None,
+            outbox_due: None,
+            outbox_attempt: 0,
         }
     }
 

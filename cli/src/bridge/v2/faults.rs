@@ -318,7 +318,15 @@ impl HarnessDriver for FakeHarness {
 }
 
 fn runtime(cleanup: &mut Cleanup, harness: Arc<FakeHarness>) -> Runtime {
-    let built = InlineClient::builder().build();
+    runtime_on(cleanup, harness, inline_client::InMemoryBackend::new())
+}
+
+fn runtime_on(
+    cleanup: &mut Cleanup,
+    harness: Arc<FakeHarness>,
+    backend: inline_client::InMemoryBackend,
+) -> Runtime {
+    let built = InlineClient::builder().backend(backend).build();
     cleanup.tasks.push(tokio::spawn(built.runner.run()));
     Runtime::new(
         V2Config {
@@ -355,6 +363,20 @@ fn session_fixture(
     turns: bool,
     steers: bool,
 ) -> (Runtime, Arc<FakeHarness>, Cleanup) {
+    session_fixture_on(
+        unknown_first,
+        turns,
+        steers,
+        inline_client::InMemoryBackend::new(),
+    )
+}
+
+fn session_fixture_on(
+    unknown_first: bool,
+    turns: bool,
+    steers: bool,
+    backend: inline_client::InMemoryBackend,
+) -> (Runtime, Arc<FakeHarness>, Cleanup) {
     let dir = std::env::temp_dir().join(format!("inline-v2-faults-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&dir).unwrap();
     let mut cleanup = Cleanup { dir, tasks: vec![] };
@@ -387,7 +409,11 @@ fn session_fixture(
         catalog_gate: Mutex::new(None),
         catalog_fails: std::sync::atomic::AtomicBool::new(false),
     });
-    (runtime(&mut cleanup, harness.clone()), harness, cleanup)
+    (
+        runtime_on(&mut cleanup, harness.clone(), backend),
+        harness,
+        cleanup,
+    )
 }
 
 fn input(runtime: &Runtime, message: i64) -> (String, Command) {
@@ -3816,4 +3842,121 @@ async fn a_late_transcript_saved_for_the_work_goes_once_after_a_restart_before_t
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(sends(&harness), 2);
     stop_bridge(again, &mut cleanup);
+}
+
+/// How Inline answers the bot's `sendMessage` while its outbox retries.
+#[derive(Clone, Copy, Debug)]
+enum SendScript {
+    /// Fails at once (offline, a refused socket).
+    Fails,
+    /// Rate limited, retry after this many seconds.
+    RateLimited(u64),
+    /// No answer until the SDK's RPC timeout (a half-open link).
+    Hangs(Duration),
+}
+
+/// A turn runs, its approval card cannot be posted, and the person
+/// taps Stop. Returns how long the Stop waited for its answer, and when the
+/// card was tried over the next 40 s (virtual time, from the first try).
+async fn stop_wait_while_a_card_is_retried(script: SendScript) -> (Duration, Vec<Duration>) {
+    use inline_client::{BackendError, ClientErrorCategory};
+    let backend = inline_client::InMemoryBackend::new();
+    let sends = Arc::new(Mutex::new(Vec::<tokio::time::Instant>::new()));
+    let counted = sends.clone();
+    backend.handle_rpc(move |_, input| {
+        // Only the card's posts; progress messages fail at once.
+        let is_send = matches!(
+            &input,
+            proto::rpc_call::Input::SendMessage(send)
+                if send.message.as_deref().is_some_and(|text| text.contains("Run the migration?"))
+        );
+        if is_send {
+            counted.lock().unwrap().push(tokio::time::Instant::now());
+        }
+        Box::pin(async move {
+            match (is_send, script) {
+                (true, SendScript::RateLimited(seconds)) => Err(BackendError::new(
+                    ClientErrorCategory::RateLimited,
+                    "rate limited",
+                )
+                .with_retry_after_seconds(seconds)),
+                (true, SendScript::Hangs(after)) => {
+                    tokio::time::sleep(after).await;
+                    Err(BackendError::new(
+                        ClientErrorCategory::Timeout,
+                        "rpc timed out",
+                    ))
+                }
+                _ => Err(BackendError::new(ClientErrorCategory::Network, "offline")),
+            }
+        })
+    });
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend);
+    let tx = spawn_work(&runtime, &mut cleanup);
+    let (_, command) = input(&runtime, 900);
+    tx.send(command).await.unwrap();
+    until(|| live(&harness)).await;
+    let turn = harness.session.live.lock().unwrap().clone();
+    harness.session.hub.emit(Event::Interaction(
+        inline_agent_bridge::harness::Interaction {
+            id: inline_agent_bridge::harness::InteractionId::new("lab-approval").unwrap(),
+            turn,
+            item: None,
+            parent: None,
+            kind: inline_agent_bridge::harness::InteractionKind::Approval {
+                subject: inline_agent_bridge::harness::ApprovalSubject::Other {
+                    title: "Run the migration?".to_owned(),
+                    detail: None,
+                },
+                decisions: Vec::new(),
+            },
+            native: serde_json::Value::Null,
+        },
+    ));
+    tokio::time::timeout(Duration::from_secs(600), async {
+        while sends.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the card is posted");
+    let started = tokio::time::Instant::now();
+    let (reply, answer) = oneshot::channel();
+    tx.send(Command::Control {
+        control: Control::Stop,
+        actor: 1,
+        reply,
+    })
+    .await
+    .unwrap();
+    let _ = answer.await;
+    let waited = started.elapsed();
+    assert_eq!(
+        harness.session.stops.lock().unwrap().as_slice(),
+        ["interrupt"],
+        "the stop reached the turn"
+    );
+    tokio::time::sleep(Duration::from_secs(40)).await;
+    let sends = sends.lock().unwrap();
+    let tries = sends.iter().map(|at| *at - sends[0]).collect();
+    (waited, tries)
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_is_answered_while_the_outbox_retries() {
+    for (script, bound) in [
+        (SendScript::Fails, Duration::ZERO),
+        (SendScript::RateLimited(7), Duration::ZERO),
+        (SendScript::RateLimited(30), Duration::ZERO),
+        // One attempt in flight, cut at the publish timeout.
+        (
+            SendScript::Hangs(Duration::from_secs(60)),
+            Duration::from_secs(20),
+        ),
+    ] {
+        let (waited, tries) = stop_wait_while_a_card_is_retried(script).await;
+        eprintln!("outbox {script:?}: stop answered after {waited:?}; card tried at {tries:?}");
+        assert!(waited <= bound, "{script:?}: stop waited {waited:?}");
+        assert!(tries.len() >= 2, "{script:?}: the card is still retried");
+    }
 }
