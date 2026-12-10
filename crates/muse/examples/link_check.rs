@@ -71,6 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 session_id: Some(session.clone()),
                 in_reply_to: None,
                 request_id: Some(uuid::Uuid::new_v4().to_string()),
+                context: None,
             })
             .await?;
         println!(

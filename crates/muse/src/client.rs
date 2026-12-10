@@ -19,6 +19,9 @@ pub struct SendChat {
     pub in_reply_to: Option<String>,
     /// Client correlation id, echoed as `metadata.client_request_id`.
     pub request_id: Option<String>,
+    /// Background Muse reads but keeps out of the chat (a
+    /// `context_attachment` item).
+    pub context: Option<String>,
 }
 
 /// Muse's acknowledgement of a sent message.
@@ -152,7 +155,22 @@ impl MuseClient {
 
     /// `POST /chat/stream`: posts a message as the owner.
     pub async fn send(&self, message: &SendChat) -> MuseResult<ChatAck> {
-        let mut body = json!({ "message": message.text, "output_modality": "text" });
+        let mut body = match &message.context {
+            // `message` and `items` are alternatives; context only fits in
+            // items.
+            Some(context) => json!({
+                "items": [
+                    { "type": "text", "text": message.text },
+                    {
+                        "type": "context_attachment",
+                        "context_type": "inline_chat",
+                        "data": { "title": "Inline", "content": context },
+                    },
+                ],
+                "output_modality": "text",
+            }),
+            None => json!({ "message": message.text, "output_modality": "text" }),
+        };
         if let Some(session) = &message.session_id {
             body["session_id"] = json!(session);
         }
