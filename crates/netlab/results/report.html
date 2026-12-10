@@ -1,0 +1,231 @@
+<title>Netlab network architecture</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a lab report Mo signs off on
+   IDEA a test-bench printout: finding first, the bench's numbers, then the parts list
+   PICTURE per fault family, today vs candidate vs candidate+server fix, as aligned dot rows
+   COLOUR white, ink #101418, one yellow slab behind the headline numbers, slate, blue accent for "next"
+   TYPE Manrope 800 display + Manrope text
+   LAYOUT finding + key figures across the top, the dot chart full width beneath; phone stacks */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#101418);--ink:light-dark(#101418,#e9edf1);--muted:light-dark(#5b6670,#9aa6b1);--rule:light-dark(#e3e7eb,#26303a);--panel:light-dark(#f6f8fa,#161d24);--slab:light-dark(#ffd84a,#6b5a12);--slab-ink:light-dark(#101418,#fff6cf);--today:light-dark(#9aa4ae,#6f7b86);--next:light-dark(#1f5fd1,#6ea3ff);--fix:light-dark(#0e8f62,#3ed39b)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Manrope,system-ui,sans-serif;overflow-x:clip;margin:0}
+.band{padding-block:clamp(24px,4vw,52px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1180px;margin:0 auto}
+h1{font-size:clamp(30px,4.2vw,48px);line-height:1.08;letter-spacing:-.02em;margin:0 0 14px;font-weight:800;max-width:24ch}
+h2{font-size:24px;line-height:1.2;letter-spacing:-.01em;margin:0 0 12px;font-weight:800}
+h3{font-size:17px;margin:18px 0 6px}
+p{margin:0 0 12px;max-width:72ch}
+.lede{font-size:18px;color:var(--ink);max-width:68ch}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(11em,1fr));gap:12px;margin-top:22px}
+.fig1{padding:14px 16px;border:1px solid var(--rule);border-radius:10px}
+.fig1.hot{background:var(--slab);color:var(--slab-ink);border-color:transparent}
+.fig1 b{display:block;font-size:clamp(26px,3vw,34px);line-height:1.05;letter-spacing:-.02em;white-space:nowrap}
+.fig1 span{font-size:14px;color:inherit;opacity:.8}
+.legend{display:flex;flex-wrap:wrap;gap:16px;font-size:14px;color:var(--muted);margin:6px 0 14px}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:28px}
+.chart h3{margin:0 0 4px}
+.chart .note{font-size:14px;color:var(--muted);margin-bottom:10px}
+.row{display:grid;grid-template-columns:6.5em minmax(0,1fr) 7.5em;align-items:center;gap:10px;height:40px;border-top:1px solid var(--rule)}
+.row .name{font-weight:700;font-size:15px}
+.track{position:relative;height:100%}
+.track::before{content:"";position:absolute;left:0;right:0;top:50%;border-top:1px dashed var(--rule)}
+.dot{position:absolute;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;border:2px solid var(--bg)}
+.span{position:absolute;top:50%;height:4px;margin-top:-2px;background:color-mix(in srgb,var(--next) 25%,transparent)}
+.vals{font-size:13px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--muted)}
+.vals b{color:var(--ink)}
+.axis{display:grid;grid-template-columns:6.5em minmax(0,1fr) 7.5em;gap:10px;font-size:12px;color:var(--muted);border-top:1px solid var(--rule);padding-top:4px}
+.axis div{display:flex;justify-content:space-between}
+.layers{display:grid;gap:8px;margin-top:6px}
+.layer{display:grid;grid-template-columns:9.5em minmax(0,1fr);gap:12px;align-items:start;padding:12px 14px;border-radius:10px;background:var(--panel);border:1px solid var(--rule)}
+.layer .tag{font-weight:800;font-size:14px}
+.layer.new{border-color:var(--next)}
+.layer small{color:var(--muted);font-size:14px}
+.pill{display:inline-block;font-size:12px;font-weight:700;padding:1px 8px;border-radius:99px;margin-left:6px;background:color-mix(in srgb,var(--next) 16%,transparent);color:var(--next)}
+.scroll{overflow-x:auto;margin:8px 0 16px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:700;color:var(--muted)}
+td.n{white-space:nowrap;font-variant-numeric:tabular-nums}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:28px}
+.decide{display:grid;gap:12px}
+.card{padding:14px 16px;border-radius:10px;border:1px solid var(--rule)}
+.card h3{margin:0 0 6px}
+.card p{font-size:15px;margin:0 0 6px}
+.rec{font-weight:700;color:var(--next)}
+ul{margin:0 0 12px;padding-left:20px;max-width:74ch}
+li{margin:3px 0}
+code{font-size:14px;overflow-wrap:anywhere}
+.alt{background:var(--panel)}
+@media(max-width:600px){.row,.axis{grid-template-columns:5.2em minmax(0,1fr) 6.4em}.layer{grid-template-columns:1fr}table{font-size:13px}th,td{padding:6px 4px}}
+</style>
+
+<header class="band">
+<div class="wrap">
+<h1>Durable sessions and progress liveness remove lost writes; a server key store finishes the job</h1>
+<p class="lede">I built a deterministic network lab that runs the real <code>inline-core</code> sync engine and a new connection policy against a model of our V3 server under seven fault families, then confirmed the key behaviour on the real server. The winning client design keeps one session across sockets, resends unanswered requests under their original IDs, waits instead of failing callers, and judges liveness by overdue answers. One server change, keeping temporary keys across deploys, makes deploys lossless too.</p>
+<div class="figs">
+<div class="fig1 hot"><b>392 → 0</b><span>writes ending "unknown", zombie sockets, 500 runs</span></div>
+<div class="fig1"><b>2 → 1</b><span>copies of a non-deduped send killed mid-flight, real server</span></div>
+<div class="fig1"><b>81 → 96%</b><span>UI reads that succeed, mixed faults</span></div>
+<div class="fig1"><b>620 → 31</b><span>pings per hour on mobile</span></div>
+<div class="fig1"><b>52 → 10 µs</b><span>encrypted round trip in Rust with ARMv8 AES</span></div>
+</div>
+</div>
+</header>
+
+<section class="band" style="padding-top:0">
+<div class="wrap">
+<div class="legend"><span><i style="background:var(--today)"></i>today's Apple client</span><span><i style="background:var(--next)"></i>next (client only)</span><span><i style="background:var(--fix)"></i>next + temporary keys survive deploys</span></div>
+<div class="charts">
+<div class="chart"><h3>Writes whose outcome is unknown</h3><div class="note">Non-deduped writes (create thread, forward) per 500 runs of 20 minutes. Lower is better.</div><div id="unknown"></div></div>
+<div class="chart"><h3>UI reads that succeed</h3><div class="note">History and profile reads with a 30 s patience. Higher is better.</div><div id="reads"></div></div>
+</div>
+</div>
+</section>
+
+<section class="band alt">
+<div class="wrap two">
+<div>
+<h2>The architecture to build</h2>
+<p>One owner per layer, structs in and structs out, a dumb loop on top. Each pure layer owns the one below and pumps its events. The lab drives the same modules, so every number here comes from code that ships.</p>
+<div class="layers">
+<div class="layer"><div class="tag">Host loop</div><div>One task: socket, timers, commands, store receipts. Feeds one input, drains outputs. <small>tokio on the CLI and bridge; a Swift task or UniFFI on Apple.</small></div></div>
+<div class="layer new"><div class="tag">inline-core::link <span class="pill">new</span></div><div>When to open, when a socket is dead, how long to wait. Answer timeout 12 s, idle ping 15 s, connect timeout counted from handshake progress, jittered Telegram steps, 5 s spread after a drain.</div></div>
+<div class="layer"><div class="tag">inline-core::sync</div><div>Existing pure sync engine, unchanged. Converged in every one of 42,000 runs.</div></div>
+<div class="layer new"><div class="tag">inline-session <span class="pill">durable</span></div><div>Session outlives the socket: <code>attach</code> resends unanswered requests under their original IDs; 503 retried under a new ID, 504 asked again under the same one, "still running" backed off.</div></div>
+<div class="layer"><div class="tag">inline-protocol</div><div>Types, crypto, framing. AES now uses ARMv8 instructions on aarch64.</div></div>
+</div>
+</div>
+<div>
+<h2>How the lab works</h2>
+<ul>
+<li>Virtual time and one seed per run: the same seed gives a byte-identical event trace; tables match on 1 or 4 threads.</li>
+<li>Model server built from the V3 host's code: per-socket sessions, acks on receipt, replay rows keyed by key, session and message ID, 503 and 504 at the 30 s deadline, drain that closes on the next frame, temporary keys lost on restart.</li>
+<li>Faults: offline with and without OS notice, zombie sockets, resets, route changes, slow links, deploys, database stalls, iOS background, macOS sleep.</li>
+<li>Oracle: the store equals the server's journal, no write runs twice, every intent ends. Two deliberately broken variants are caught (no replay table: 9–13 duplicates; no catch-up: only 100–134 of 300 runs converge).</li>
+<li>Speed: 42,000 runs, about half a million simulated hours, in 6.7 s.</li>
+</ul>
+<p>Today's client is expressed as a configuration of the same code: new session per socket, fail-fast reads, 5 s pings with a 6 s timeout, power backoff, attempts reset after 20 s open.</p>
+</div>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap">
+<h2>What each change bought (500 seeds per family)</h2>
+<div class="scroll"><table>
+<thead><tr><th>Change</th><th>Effect</th><th>Evidence</th></tr></thead>
+<tbody>
+<tr><td>Durable session</td><td>Socket loss never leaves a write unknown or doubled</td><td class="n">unknown 66→0 mobile, 392→0 zombie</td></tr>
+<tr><td>Callers wait</td><td>No "not connected" or "stopped" for reads</td><td class="n">reads 84–88% → 97–98%</td></tr>
+<tr><td>Progress liveness</td><td>Pings only when idle; slow links survive</td><td class="n">pings 620→31/h; false teardowns 1987→41</td></tr>
+<tr><td>Milestone connect timeout</td><td>Slow handshakes finish, dead ones still fail in 10 s</td><td class="n">false teardowns 934→41 vs a flat 10 s</td></tr>
+<tr><td>Temporary keys survive deploys</td><td>Replay rows stay reachable; no key-exchange storm</td><td class="n">deploy unknown 137→0; key exchanges 2,237→0</td></tr>
+<tr><td>Rejected</td><td>Adaptive answer timeout; 8 s timeout; flat 20 s connect timeout</td><td class="n">747 / 137 / slower dead-network retries</td></tr>
+</tbody></table></div>
+<p>Idle zombie detection is the price of fewer pings: p50 16 s, p95 26 s against 10 s today. A request in flight is still judged within 12 s. After a deploy, 2,000 clients on today's policy reconnect within 70 ms, each with a key exchange; the drain spread caps it near 400 per second.</p>
+</div>
+</section>
+
+<section class="band alt">
+<div class="wrap two">
+<div>
+<h2>Confirmed on the real server</h2>
+<p>Local dev server on main, real <code>inline-session</code>, a <code>sendMessage</code> with no random ID so only the replay table can stop a second run, socket killed after the bytes leave.</p>
+<div class="scroll"><table>
+<thead><tr><th>Kill after</th><th>Today, caller retries</th><th>Durable session</th></tr></thead>
+<tbody>
+<tr><td class="n">0 ms</td><td class="n">0–1 copies (server cached a 503)</td><td class="n">1 copy, no error shown</td></tr>
+<tr><td class="n">5 ms</td><td class="n">2 copies ×5</td><td class="n">1 copy ×5</td></tr>
+<tr><td class="n">10–15 ms</td><td class="n">2 copies ×9</td><td class="n">1 copy ×9</td></tr>
+<tr><td class="n">40 ms</td><td class="n">2 copies ×5</td><td class="n">1 copy ×5</td></tr>
+</tbody></table></div>
+<p>A server restart between the kill and the resend makes the server refuse the old key (4401, "authorization unavailable"), exactly as the lab predicted. That is the case the key store fixes.</p>
+</div>
+<div>
+<h2>What it costs</h2>
+<div class="scroll"><table>
+<thead><tr><th>Path</th><th>Per call</th></tr></thead>
+<tbody>
+<tr><td>Pure core call (Swift)</td><td class="n">11 ns</td></tr>
+<tr><td>Sans-IO core behind one task (Swift)</td><td class="n">2.0 µs</td></tr>
+<tr><td>Today's actor chain shape (Swift)</td><td class="n">8.0 µs</td></tr>
+<tr><td>UniFFI scalar call / 1 KB / event callback</td><td class="n">11 ns / 1.1 µs / 0.7 µs</td></tr>
+<tr><td>UniFFI 64 KB payload</td><td class="n">82 µs</td></tr>
+<tr><td>Encrypted round trip, Rust, software AES</td><td class="n">51.6 µs</td></tr>
+<tr><td>Same with ARMv8 AES</td><td class="n">10.3 µs</td></tr>
+</tbody></table></div>
+<p>None of this matters against network round trips except the AES finding, which every Rust client was paying. Media must cross UniFFI as file paths, never bytes. The shape decision rests on correctness and testability.</p>
+</div>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap">
+<h2>Decisions for you</h2>
+<div class="decide">
+<div class="card"><h3>1. Adopt the durable session, link policy and waiting callers in the Rust SDK runtime first</h3><p>The CLI, bridge and FFI get it before Apple; behaviour is behind <code>SessionConfig::resend_window</code>. No protocol change.</p><p class="rec">Recommend: yes, as the next PR.</p></div>
+<div class="card"><h3>2. Keep temporary keys (and bindings) in shared storage on the server</h3><p>Options: Postgres table (a schema change, needs your sign-off) or Redis. Removes the per-deploy key-exchange storm and makes deploys lossless with durable sessions.</p><p class="rec">Recommend: yes; Postgres unless Redis is already in the request path.</p></div>
+<div class="card"><h3>3. Apple: share the Rust brain or port the policies to Swift</h3><p>(a) Rust core over UniFFI for session, link and sync decisions, with Swift applying store operations to GRDB through the existing store contract; (b) port the same rules into RealtimeV2. FFI costs are microseconds; the real cost of (a) is the build and the store boundary, of (b) two implementations of the hardest contracts.</p><p class="rec">Recommend: spike (a) with GRDB kept as the store; fall back to (b) for the link policy alone if the spike stalls.</p></div>
+<div class="card"><h3>4. Merge the ARMv8 AES build flag</h3><p>One line in <code>.cargo/config.toml</code>; every checkout rebuilds once.</p><p class="rec">Recommend: yes, at a quiet moment.</p></div>
+</div>
+</div>
+</section>
+
+<section class="band alt">
+<div class="wrap two">
+<div>
+<h2>In the branch</h2>
+<ul>
+<li><code>crates/core/src/link.rs</code>: the connection policy, with tests.</li>
+<li><code>crates/session</code>: durable mode, 503/504 and still-running handling, 6 new tests; all 19 existing pass.</li>
+<li><code>crates/netlab</code>: the lab, results in <code>results/campaign-500.md</code>, Swift shape bench.</li>
+<li><code>crates/sdk/examples/durable_probe.rs</code>: the real-server check.</li>
+<li><code>.cargo/config.toml</code>: ARMv8 AES on aarch64.</li>
+</ul>
+<p>Protocol changes: none. Database schema changes: none.</p>
+</div>
+<div>
+<h2>Limits of this evidence</h2>
+<ul>
+<li>The server is a model built from code reading; only continuity and restart were checked against the real one.</li>
+<li>Today's client is modelled from its parameters and rules, not by running the Swift code.</li>
+<li>The production composer (session, link and sync wired in the SDK runtime) is not written yet; the lab composes them over its own wire.</li>
+<li>Push latency includes time an app is suspended, which inflates the lifecycle tails for every variant alike.</li>
+<li>A write sent just before a long sleep can still end unknown: the server refuses IDs older than 300 s.</li>
+</ul>
+</div>
+</div>
+</section>
+
+<script>
+{
+const fams=[
+ {n:"Mobile",u:[66,0,0],r:[87.9,97.9,97.9]},
+ {n:"Zombie",u:[392,0,0],r:[84.5,97.0,97.0]},
+ {n:"Deploy",u:[57,137,0],r:[89.0,98.2,99.3]},
+ {n:"Mixed",u:[192,72,1],r:[81.3,95.5,96.1]},
+ {n:"Lifecycle",u:[5,5,5],r:[99.3,99.9,99.9]},
+ {n:"Calm",u:[1,0,0],r:[99.9,100,100]}
+];
+const cols=["var(--today)","var(--next)","var(--fix)"];
+const draw=(id,key,lo,hi,fmt,ticks)=>{
+ const pos=v=>((v-lo)/(hi-lo))*100;
+ const rows=fams.map(f=>{
+  const v=f[key];
+  const a=Math.min(pos(v[0]),pos(v[1])),b=Math.max(pos(v[0]),pos(v[1]));
+  const dots=v.map((x,i)=>`<span class="dot" style="left:${pos(x)}%;background:${cols[i]};z-index:${3-i}"></span>`).reverse().join('');
+  return `<div class="row"><div class="name">${f.n}</div><div class="track"><span class="span" style="left:${a}%;width:${b-a}%"></span>${dots}</div><div class="vals">${fmt(v[0])} → <b>${fmt(v[1])}</b> · ${fmt(v[2])}</div></div>`;
+ }).join('');
+ const axis=`<div class="axis"><div></div><div>${ticks.map(t=>`<span>${fmt(t)}</span>`).join('')}</div><div></div></div>`;
+ document.getElementById(id).innerHTML=rows+axis;
+};
+draw("unknown","u",0,400,v=>String(v),[0,100,200,300,400]);
+draw("reads","r",80,100,v=>(Math.round(v*10)/10)+"%",[80,85,90,95,100]);
+}
+</script>

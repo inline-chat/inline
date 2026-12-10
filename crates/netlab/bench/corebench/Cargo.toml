@@ -1,0 +1,32 @@
+[package]
+name = "corebench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Apple-host benchmarks: the real Rust record layer, session and protobuf decode behind UniFFI."
+
+# Standalone: resolves only what it drives.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "staticlib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[[bin]]
+name = "native"
+path = "src/bin/native.rs"
+
+[dependencies]
+inline-protocol = { path = "../../../protocol" }
+inline-session = { path = "../../../session", features = ["testing"] }
+inline-core = { path = "../../../core" }
+prost = "0.12.6"
+uniffi = { version = "0.33", features = ["cli"] }
+
+[profile.release]
+debug = false
+lto = "thin"
+codegen-units = 1

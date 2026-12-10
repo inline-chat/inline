@@ -2,3 +2,11 @@
 # Keep one workspace target without accumulating large per-crate incremental caches.
 # Opt in locally with CARGO_INCREMENTAL=1 when the extra disk use is acceptable.
 incremental = false
+
+# `aes` 0.8 uses the ARMv8 AES instructions only behind this cfg (it still
+# checks the CPU at runtime and falls back to software). Without it every
+# Inline Protocol record on Apple Silicon and ARM Android is encrypted in
+# software: AES-IGE 512 B 7.5 µs -> 0.6 µs, a full encrypted round trip
+# 52 µs -> 10 µs (crates/session/tests/throughput.rs).
+[target.'cfg(target_arch = "aarch64")']
+rustflags = ["--cfg", "aes_armv8"]

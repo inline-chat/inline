@@ -11,6 +11,7 @@ pub(crate) const BAD_MSG_NOTIFICATION: u32 = 0xa7ef_f811;
 pub(crate) const BAD_SERVER_SALT: u32 = 0xedab_447b;
 pub(crate) const PING: u32 = 0x7abe_77ec;
 pub(crate) const PONG: u32 = 0x3477_73c5;
+pub(crate) const MSGS_STATE_INFO: u32 = 0x04de_b57d;
 
 /// A structurally invalid service message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

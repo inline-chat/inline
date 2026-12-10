@@ -1,18 +1,24 @@
 //! The session state machine.
 //!
-//! One [`Session`] owns one carrier: the obfuscated2 streams, the handshake or
-//! the established key, message IDs, sequence numbers, the server clock, acks,
-//! the ping, and every request still waiting for its result. It never touches a
-//! socket or a clock. The host feeds it [`Input`]s and drains
-//! [`Session::poll_output`] until it returns [`Output::Timeout`] after every input
-//! and every call that queues work.
+//! One [`Session`] owns the established key, the session ID, message IDs,
+//! sequence numbers, the server clock, acks, the ping, and every request still
+//! waiting for its result, plus the carrier (obfuscated2 streams) of the link it
+//! is on. It never touches a socket or a clock. The host feeds it [`Input`]s and
+//! drains [`Session::poll_output`] until it returns [`Output::Timeout`] after
+//! every input and every call that queues work.
+//!
+//! With [`SessionConfig::resend_window`] set, the session outlives its link:
+//! a closed link detaches it, [`Session::attach`] starts a new carrier, and
+//! every unanswered request goes out again under its original message ID. The
+//! server keeps a replay row per `(key, session, message ID)`, so a write that
+//! already ran is answered from that row instead of running twice.
 
 use crate::clock::{MessageIds, SequenceNumbers, ServerClock};
 use crate::rng::Rng;
 use crate::time::{Instant, Now};
 use crate::wire::{
-    self, BAD_MSG_NOTIFICATION, BAD_SERVER_SALT, BOOL_TRUE, MSGS_ACK, NEW_SESSION_CREATED, PONG,
-    RPC_RESULT, read_i32, read_i64, read_u32,
+    self, BAD_MSG_NOTIFICATION, BAD_SERVER_SALT, BOOL_TRUE, MSGS_ACK, MSGS_STATE_INFO,
+    NEW_SESSION_CREATED, PONG, RPC_RESULT, read_i32, read_i64, read_u32,
 };
 use inline_protocol::secure::binding::{
     create_temporary_key_binding_proof, encode_bind_temporary_auth_key,
@@ -26,15 +32,18 @@ use inline_protocol::secure::handshake::client::{
 };
 use inline_protocol::secure::{
     AbridgedFrame, ContainerMessage, Direction, INLINE_REALTIME_LAYER, InlineApplicationObject,
-    RecordFields, decode_abridged_frame, decode_inline_application_object, decrypt_record,
-    encode_abridged_packet_with_quick_ack, encode_inline_invoke, encode_message_container,
-    encode_msgs_ack, encrypt_record,
+    RecordFields, decode_abridged_frame, decode_inline_application_object, decode_rpc_error_code,
+    decrypt_record, encode_abridged_packet_with_quick_ack, encode_inline_invoke,
+    encode_message_container, encode_msgs_ack, encrypt_record,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::Duration;
 
 const TEMPORARY_KEY_LIFETIME: Duration = Duration::from_secs(86_400);
+/// Carrier 503/504 answers a durable session absorbs per request before it
+/// hands the error to its owner.
+const MAX_CARRIER_RETRIES: u32 = 8;
 
 /// Authorization-key material owned by the host and persisted by it.
 #[derive(Clone, PartialEq, Eq)]
@@ -117,6 +126,12 @@ pub struct SessionConfig {
     /// How long before a temporary key expires the session stops admitting
     /// work so the host can rotate it.
     pub temporary_key_rotation_lead: Duration,
+    /// Keep the session across links: a closed link detaches it instead of
+    /// closing it, and [`Session::attach`] resends every unanswered request
+    /// under its original message ID while that ID is younger than this. The
+    /// server refuses IDs older than 300 s, so stay under that. `None` closes
+    /// the session with its link and releases every request.
+    pub resend_window: Option<Duration>,
 }
 
 impl Default for SessionConfig {
@@ -129,8 +144,15 @@ impl Default for SessionConfig {
             ack_flush_pending: 16,
             max_tracked_containers: 128,
             temporary_key_rotation_lead: TEMPORARY_KEY_LIFETIME / 5,
+            resend_window: None,
         }
     }
+}
+
+impl SessionConfig {
+    /// The resend window that leaves a minute of margin under the server's
+    /// 300 s message ID limit.
+    pub const DURABLE_RESEND_WINDOW: Duration = Duration::from_secs(240);
 }
 
 /// Identity of one request for its whole life in this session, stable across
@@ -144,7 +166,8 @@ pub enum Input<'a> {
     Frame(Now, &'a [u8]),
     /// Time passed; deadlines at or before `now` fire.
     Timeout(Now),
-    /// The socket is gone. Every pending request is released.
+    /// The socket is gone. A durable session detaches and keeps its requests
+    /// for [`Session::attach`]; otherwise every pending request is released.
     LinkClosed(Now),
 }
 
@@ -211,7 +234,8 @@ pub enum Event {
     /// The temporary key reached its rotation boundary. The session still
     /// accepts requests; the owner decides when to stop and rotate.
     RotationDue,
-    /// The session closed before this request got its result.
+    /// The session closed before this request got its result, or (durable)
+    /// its message ID grew too old to resend.
     Released {
         /// The request.
         id: RequestId,
@@ -241,6 +265,8 @@ pub enum StartError {
     EmptyKeyRing,
     /// The handshake could not begin or the carrier header failed.
     Protocol,
+    /// [`Session::attach`] needs a detached session.
+    NotDetached,
 }
 
 enum Phase {
@@ -248,6 +274,8 @@ enum Phase {
     // the session `Sync` and is only ever reached through `get_mut`.
     Handshaking(Box<Mutex<InlineHandshakeClient>>),
     Open,
+    /// Durable and between links: requests wait for [`Session::attach`].
+    Detached,
     Closed,
 }
 
@@ -273,6 +301,10 @@ struct Pending {
     message_id: i64,
     sequence_number: i32,
     transmitted: bool,
+    /// The server said it is still running a duplicate: ask again then.
+    resend_at: Option<Instant>,
+    /// "Still running" answers so far, for the resend backoff.
+    still_running: u32,
 }
 
 struct Ping {
@@ -326,15 +358,7 @@ impl Session {
         now: Now,
         mut rng: Box<dyn Rng>,
     ) -> Result<Self, StartError> {
-        let mut random_header = [0; 64];
-        loop {
-            rng.fill(&mut random_header);
-            if is_valid_obfuscated_header(&random_header) {
-                break;
-            }
-        }
-        let carrier = create_obfuscated_client_header(&random_header, config.dc)
-            .map_err(|_| StartError::Protocol)?;
+        let carrier = new_carrier(rng.as_mut(), config.dc)?;
         let wire_header = carrier.wire_header.to_vec();
         let session_id = rng.next_i64();
         let clock = ServerClock::seeded(now, config.server_time_offset_ms);
@@ -414,7 +438,11 @@ impl Session {
             }
             Input::LinkClosed(now) => {
                 self.observe(now);
-                self.close(CloseReason::LinkClosed);
+                if self.config.resend_window.is_some() && matches!(self.phase, Phase::Open) {
+                    self.detach();
+                } else {
+                    self.close(CloseReason::LinkClosed);
+                }
             }
         }
     }
@@ -506,6 +534,97 @@ impl Session {
             &proof,
         )
         .map_err(|_| SendError::Encode)
+    }
+
+    /// Puts a detached durable session on a new link: queues a new carrier
+    /// header, then every unanswered request under its original message ID,
+    /// oldest first. Requests whose ID is past the resend window are released
+    /// instead. Drain [`Session::poll_output`] afterwards and send what it
+    /// returns on the new socket.
+    pub fn attach(&mut self, now: Now) -> Result<(), StartError> {
+        let now = self.observe(now);
+        if !matches!(self.phase, Phase::Detached) {
+            return Err(StartError::NotDetached);
+        }
+        self.carrier = new_carrier(self.rng.as_mut(), self.config.dc)?;
+        self.queue.push_back(Queued::Transmit(Transmit {
+            bytes: self.carrier.wire_header.to_vec(),
+            carries: Vec::new(),
+        }));
+        self.phase = Phase::Open;
+        if let Some(heartbeat) = &mut self.heartbeat {
+            heartbeat.ping = None;
+            heartbeat.next_ping_at = now.mono.saturating_add(heartbeat.config.interval);
+        }
+        if !self.acks.is_empty() {
+            self.ack_deadline = Some(now.mono.saturating_add(self.config.ack_flush_delay));
+        }
+        let mut order: Vec<(i64, RequestId)> = self
+            .pending
+            .iter()
+            .map(|(id, pending)| (pending.message_id, *id))
+            .collect();
+        order.sort_unstable();
+        for (_, id) in order {
+            self.resend(id, now);
+            if matches!(self.phase, Phase::Closed) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a durable session is between links.
+    pub fn is_detached(&self) -> bool {
+        matches!(self.phase, Phase::Detached)
+    }
+
+    fn detach(&mut self) {
+        self.phase = Phase::Detached;
+        // Bytes the host never took were never sent; requests stay pending and
+        // go out again on the next link. Pending acks wait for it too.
+        self.queue
+            .retain(|queued| matches!(queued, Queued::Event(_)));
+        self.containers.clear();
+        self.ack_deadline = None;
+        if let Some(heartbeat) = &mut self.heartbeat {
+            heartbeat.ping = None;
+        }
+    }
+
+    /// Sends a pending request again under its original message ID, or
+    /// releases it when that ID is too old for the server to accept.
+    fn resend(&mut self, id: RequestId, now: Now) {
+        let Some(pending) = self.pending.get_mut(&id) else {
+            return;
+        };
+        pending.resend_at = None;
+        let sent_at_ms = (pending.message_id >> 32).saturating_mul(1_000);
+        let age = self.clock.now_ms(now).saturating_sub(sent_at_ms);
+        let window = self
+            .config
+            .resend_window
+            .map_or(0, |window| window.as_millis() as i64);
+        if age >= window {
+            let transmitted = pending.transmitted;
+            let message_id = pending.message_id;
+            self.pending.remove(&id);
+            self.by_message_id.remove(&message_id);
+            self.queue
+                .push_back(Queued::Event(Event::Released { id, transmitted }));
+            return;
+        }
+        let (message_id, sequence_number, body) = (
+            pending.message_id,
+            pending.sequence_number,
+            pending.body.clone(),
+        );
+        if self
+            .queue_record(message_id, sequence_number, &body, true, vec![id])
+            .is_err()
+        {
+            self.close(CloseReason::Protocol);
+        }
     }
 
     /// Forgets a request: its result, if it ever arrives, is ignored.
@@ -634,6 +753,11 @@ impl Session {
         if let Some(at) = self.rotation_deadline() {
             consider(at);
         }
+        for pending in self.pending.values() {
+            if let Some(at) = pending.resend_at {
+                consider(at);
+            }
+        }
         deadline
     }
 
@@ -687,10 +811,20 @@ impl Session {
             self.rotation_signalled = true;
             self.queue.push_back(Queued::Event(Event::RotationDue));
         }
+        let due: Vec<RequestId> = self
+            .pending
+            .iter()
+            .filter(|(_, pending)| pending.resend_at.is_some_and(|at| at <= now.mono))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in due {
+            self.resend(id, now);
+        }
     }
 
     fn admit(&self) -> Result<(), SendError> {
-        if matches!(self.phase, Phase::Open) {
+        // A detached durable session takes requests and sends them on attach.
+        if matches!(self.phase, Phase::Open | Phase::Detached) {
             Ok(())
         } else {
             Err(SendError::NotOpen)
@@ -723,30 +857,10 @@ impl Session {
     ) -> Result<RequestId, SendError> {
         let id = RequestId(self.next_request);
         self.next_request += 1;
-        // An invoke carries pending acks in one container `[request, msgs_ack]`.
-        // Child IDs precede the container's, and the non-content seqno follows
-        // the request's, as the server's window requires.
-        if matches!(kind, RequestKind::Invoke) && !self.acks.is_empty() {
-            let acks = self.take_acks();
-            let ack_message_id = self.next_message_id(now);
-            let non_content = self.sequence_numbers.next(false);
-            let container = encode_message_container(&[
-                ContainerMessage {
-                    message_id,
-                    sequence_number,
-                    body: body.clone(),
-                },
-                ContainerMessage {
-                    message_id: ack_message_id,
-                    sequence_number: non_content,
-                    body: encode_msgs_ack(&acks),
-                },
-            ])
-            .map_err(|_| SendError::Encode)?;
-            let container_id = self.next_message_id(now);
-            self.track_container(container_id, message_id, non_content);
-            self.queue_record(container_id, non_content, &container, true, vec![id])
-                .map_err(|_| SendError::Encode)?;
+        if matches!(self.phase, Phase::Detached) {
+            // No carrier to encrypt for yet; attach sends it with the rest.
+        } else if matches!(kind, RequestKind::Invoke) && !self.acks.is_empty() {
+            self.send_with_acks(id, message_id, sequence_number, &body, now)?;
         } else {
             self.queue_record(message_id, sequence_number, &body, true, vec![id])
                 .map_err(|_| SendError::Encode)?;
@@ -760,9 +874,44 @@ impl Session {
                 message_id,
                 sequence_number,
                 transmitted: false,
+                resend_at: None,
+                still_running: 0,
             },
         );
         Ok(id)
+    }
+
+    /// An invoke carries pending acks in one container `[request, msgs_ack]`.
+    fn send_with_acks(
+        &mut self,
+        id: RequestId,
+        message_id: i64,
+        sequence_number: i32,
+        body: &[u8],
+        now: Now,
+    ) -> Result<(), SendError> {
+        // Child IDs precede the container's, and the non-content seqno follows
+        // the request's, as the server's window requires.
+        let acks = self.take_acks();
+        let ack_message_id = self.next_message_id(now);
+        let non_content = self.sequence_numbers.next(false);
+        let container = encode_message_container(&[
+            ContainerMessage {
+                message_id,
+                sequence_number,
+                body: body.to_vec(),
+            },
+            ContainerMessage {
+                message_id: ack_message_id,
+                sequence_number: non_content,
+                body: encode_msgs_ack(&acks),
+            },
+        ])
+        .map_err(|_| SendError::Encode)?;
+        let container_id = self.next_message_id(now);
+        self.track_container(container_id, message_id, non_content);
+        self.queue_record(container_id, non_content, &container, true, vec![id])
+            .map_err(|_| SendError::Encode)
     }
 
     fn track_container(&mut self, container_id: i64, request: i64, sequence_number: i32) {
@@ -961,11 +1110,12 @@ impl Session {
                 self.authorization.server_salt = read_i64(&body, 20)?;
             }
             MSGS_ACK => {}
+            MSGS_STATE_INFO => self.receive_state_info(&body, now)?,
             PONG => self.receive_pong(&body)?,
             BAD_MSG_NOTIFICATION | BAD_SERVER_SALT => {
                 self.receive_rejection(constructor, &body, fields.message_id, now)?;
             }
-            RPC_RESULT => self.receive_result(&body)?,
+            RPC_RESULT => self.receive_result(&body, now)?,
             _ => {
                 if let Ok(InlineApplicationObject::Update(payload)) =
                     decode_inline_application_object(&body)
@@ -973,6 +1123,28 @@ impl Session {
                     self.queue.push_back(Queued::Event(Event::Update(payload)));
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// The server is still running a duplicate of a request (it reached this
+    /// link while the original, sent on an earlier one, runs). Its result will
+    /// not come here: ask again after a growing delay, under the same ID.
+    fn receive_state_info(&mut self, body: &[u8], now: Now) -> Result<(), wire::Malformed> {
+        let request_message_id = read_i64(body, 4)?;
+        let length = usize::from(*body.get(12).ok_or(wire::Malformed)?);
+        let still_running = length >= 1 && body.get(13).is_some_and(|state| state & 0x07 == 0x04);
+        if !still_running {
+            return Ok(());
+        }
+        if let Some(pending) = self
+            .by_message_id
+            .get(&request_message_id)
+            .and_then(|id| self.pending.get_mut(id))
+        {
+            pending.still_running = pending.still_running.saturating_add(1);
+            let delay = Duration::from_millis(500 << pending.still_running.min(5));
+            pending.resend_at = Some(now.mono.saturating_add(delay.min(Duration::from_secs(8))));
         }
         Ok(())
     }
@@ -1119,15 +1291,22 @@ impl Session {
         }
     }
 
-    fn receive_result(&mut self, body: &[u8]) -> Result<(), wire::Malformed> {
+    fn receive_result(&mut self, body: &[u8], now: Now) -> Result<(), wire::Malformed> {
         let request_message_id = read_i64(body, 4)?;
-        let Some(id) = self.by_message_id.remove(&request_message_id) else {
+        let Some(&id) = self.by_message_id.get(&request_message_id) else {
             return Ok(());
         };
+        let result = wire::unpack_gzip(body[12..].to_vec());
+        if let Ok(result) = &result
+            && self.carrier_retry(id, result, now)
+        {
+            return Ok(());
+        }
+        self.by_message_id.remove(&request_message_id);
         self.pending.remove(&id);
         self.containers
             .retain(|_, (request, _)| *request != request_message_id);
-        match wire::unpack_gzip(body[12..].to_vec()) {
+        match result {
             Ok(result) => {
                 self.queue
                     .push_back(Queued::Event(Event::Result { id, body: result }));
@@ -1140,11 +1319,76 @@ impl Session {
             }
         }
     }
+
+    /// A durable session answers two carrier errors itself, so its owner only
+    /// ever sees a real outcome:
+    ///
+    /// - 503, rejected before execution: it never ran, and the server cached
+    ///   the 503 under this ID, so send it again under a new one.
+    /// - 504, outcome unknown: the server may still finish it and store the
+    ///   real result under this ID, so ask again under the same one until the
+    ///   resend window runs out (then it is released as possibly run).
+    ///
+    /// Returns whether the result was absorbed.
+    fn carrier_retry(&mut self, id: RequestId, result: &[u8], now: Now) -> bool {
+        if self.config.resend_window.is_none() {
+            return false;
+        }
+        let Ok(Some(code)) = decode_rpc_error_code(result) else {
+            return false;
+        };
+        let Some(pending) = self.pending.get(&id) else {
+            return false;
+        };
+        // A bind's proof names its message ID; its owner rebuilds it instead.
+        if !matches!(pending.kind, RequestKind::Invoke)
+            || pending.still_running >= MAX_CARRIER_RETRIES
+        {
+            return false;
+        }
+        let delay = |attempts: u32| {
+            Duration::from_millis(500 << attempts.min(4)).min(Duration::from_secs(8))
+        };
+        match code {
+            503 => {
+                let old = pending.message_id;
+                let message_id = self.next_message_id(now);
+                let sequence_number = self.sequence_numbers.next(true);
+                self.by_message_id.remove(&old);
+                self.by_message_id.insert(message_id, id);
+                let pending = self.pending.get_mut(&id).expect("present");
+                pending.message_id = message_id;
+                pending.sequence_number = sequence_number;
+                pending.transmitted = false;
+                pending.still_running += 1;
+                pending.resend_at = Some(now.mono.saturating_add(delay(pending.still_running)));
+                true
+            }
+            504 => {
+                let pending = self.pending.get_mut(&id).expect("present");
+                pending.still_running += 1;
+                pending.resend_at = Some(now.mono.saturating_add(delay(pending.still_running)));
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Whether a bind or other boolean result is `boolTrue`.
 pub fn is_bool_true(body: &[u8]) -> bool {
     body == BOOL_TRUE.to_le_bytes()
+}
+
+fn new_carrier(rng: &mut dyn Rng, dc: i16) -> Result<ObfuscatedClientHeader, StartError> {
+    let mut random_header = [0; 64];
+    loop {
+        rng.fill(&mut random_header);
+        if is_valid_obfuscated_header(&random_header) {
+            break;
+        }
+    }
+    create_obfuscated_client_header(&random_header, dc).map_err(|_| StartError::Protocol)
 }
 
 fn placeholder_authorization() -> Authorization {
