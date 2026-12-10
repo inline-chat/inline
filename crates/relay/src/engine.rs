@@ -247,6 +247,9 @@ pub struct Relay {
     /// When set, the owner is told once in the DM that the connector needs
     /// sign-in, followed by this hint (how to sign in again).
     sign_out_notice: Option<String>,
+    /// When the connector first stopped since it was last ready, and why: a
+    /// reconnect logs how long the agent was unreachable.
+    down_since: std::sync::Mutex<Option<(std::time::Instant, String)>>,
 }
 
 impl std::fmt::Debug for Relay {
@@ -277,6 +280,7 @@ impl Relay {
             health,
             owner_typing_at: Default::default(),
             sign_out_notice: None,
+            down_since: Default::default(),
         }
     }
 
@@ -406,6 +410,10 @@ impl Relay {
                         log::warn!(target: "inline::bridge::relay", "connector stopped: {}", error.message);
                     }
                     last_stop = Some(error.message.clone());
+                    self.down_since
+                        .lock()
+                        .expect("down_since lock")
+                        .get_or_insert_with(|| (std::time::Instant::now(), error.message.clone()));
                     self.set_connector_health(health);
                     if error.kind == FailureKind::NeedsLogin
                         && let Err(notice_error) = self.tell_signed_out(&error).await
@@ -490,6 +498,15 @@ impl Relay {
 
     /// Updates connection health, including failures of the hosting worker.
     pub fn set_connector_health(&self, health: ConnectorHealth) {
+        if health == ConnectorHealth::Ready
+            && let Some((since, reason)) = self.down_since.lock().expect("down_since lock").take()
+        {
+            log::info!(
+                target: "inline::bridge::relay",
+                "connector ready again after {}s (stopped: {reason})",
+                since.elapsed().as_secs()
+            );
+        }
         self.health
             .send_modify(|current| current.connector = Some(health));
     }
