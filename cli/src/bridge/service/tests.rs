@@ -110,7 +110,10 @@ fn fixture() -> (AccountBridgeConfig, ProviderInstallationConfig, BridgePaths) {
             host_label: "Test Mac".to_string(),
             api_base_url: "http://localhost:8000/v1".to_string(),
             realtime_url: "ws://localhost:8000/realtime".to_string(),
-            service_label: service_label(42),
+            service_label: service_label(
+                42,
+                &crate::config::default_data_dir(cfg!(debug_assertions)),
+            ),
             service_binary: PathBuf::from("/tmp/Inline & Bridge/bin/inline"),
             provider_path: "/opt/homebrew/bin:/usr/bin:/bin".to_string(),
             superseded_service_labels: Vec::new(),
@@ -445,9 +448,59 @@ fn stable_binary_refresh_atomically_replaces_the_service_copy() {
 
 #[test]
 fn service_label_is_stable_and_separates_debug() {
-    let label = service_label(1_600);
+    let default = crate::config::default_data_dir(cfg!(debug_assertions));
+    let label = service_label(1_600, &default);
     assert!(label.starts_with("chat.inline.agent-bridge"));
     assert!(label.ends_with(".1600"));
+    let flavor = if cfg!(debug_assertions) { ".dev" } else { "" };
+    assert_eq!(label, format!("chat.inline.agent-bridge{flavor}.1600"));
+}
+
+#[test]
+fn another_data_folder_gets_its_own_stable_label() {
+    let default = crate::config::default_data_dir(cfg!(debug_assertions));
+    let alpha = PathBuf::from("/Users/someone/.local/share/inline-muse-alpha");
+    let label = service_label(1_600, &alpha);
+    assert_ne!(label, service_label(1_600, &default));
+    assert_eq!(label, service_label(1_600, &alpha));
+    assert_ne!(label, service_label(1_600, Path::new("/tmp/other")));
+    assert!(super::super::account::is_safe_identifier(&label), "{label}");
+    assert!(label.ends_with(".1600"));
+}
+
+#[test]
+fn a_definition_running_another_config_is_left_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    let (account, _, paths) = fixture();
+    let definition = temp.path().join("label.plist");
+    // Nothing installed yet.
+    ensure_definition_is_ours(&definition, &paths).unwrap();
+    let ours = render_launch_agent_plist(&account, &paths).unwrap();
+    assert_eq!(definition_config(&ours).as_deref(), paths.config.to_str());
+    fs::write(&definition, &ours).unwrap();
+    ensure_definition_is_ours(&definition, &paths).unwrap();
+    // Another data folder's live config: refused.
+    let other_config = temp.path().join("other & alpha/config.json");
+    fs::create_dir_all(other_config.parent().unwrap()).unwrap();
+    fs::write(&other_config, "{}").unwrap();
+    let other = ours.replace(
+        &xml_escape(paths.config.to_str().unwrap()),
+        &xml_escape(other_config.to_str().unwrap()),
+    );
+    assert_eq!(definition_config(&other).as_deref(), other_config.to_str());
+    fs::write(&definition, &other).unwrap();
+    let error = ensure_definition_is_ours(&definition, &paths).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    // A config that no longer exists doesn't hold the label.
+    fs::remove_file(&other_config).unwrap();
+    ensure_definition_is_ours(&definition, &paths).unwrap();
+}
+
+#[test]
+fn a_systemd_unit_names_its_config() {
+    let (account, _, paths) = fixture();
+    let unit = render_systemd_user_unit(&account, &paths).unwrap();
+    assert_eq!(definition_config(&unit).as_deref(), paths.config.to_str());
 }
 
 #[test]

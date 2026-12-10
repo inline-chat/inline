@@ -334,6 +334,10 @@ fn launch(artifact: &Artifact, paths: &BridgePaths, store: &Store) -> Result<Chi
                 .parent()
                 .ok_or_else(|| std::io::Error::other("missing runtime data root"))?,
         )
+        .env(
+            super::setup::SUPERVISOR_PID_ENV,
+            std::process::id().to_string(),
+        )
         .stdin(Stdio::null())
         .kill_on_drop(true);
     // Agents run tools from the owner's own PATH, not only the one saved at setup.

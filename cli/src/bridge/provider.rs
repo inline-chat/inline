@@ -761,6 +761,17 @@ fn claude_auth_is_logged_in(output: &str) -> Option<bool> {
         .and_then(|value| value.get("loggedIn").and_then(serde_json::Value::as_bool))
 }
 
+/// Claude keeps its sign-in in the macOS login keychain, which an SSH session
+/// usually can't read, so `claude auth status` there reports signed out even
+/// when the bridge (in the owner's login session) is signed in.
+const CLAUDE_UNREADABLE_OVER_SSH: &str = "Claude looks signed out from this SSH session, which usually can't read the login keychain; \
+     check on the Mac itself, or see `inline bridge status` for what the running bridge reports";
+
+fn over_ssh_on_macos() -> bool {
+    cfg!(target_os = "macos")
+        && (std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some())
+}
+
 fn validate_claude_auth_status(output: &ProbeCommandOutput, label: &str) -> Result<(), String> {
     let mut logged_in = claude_auth_is_logged_in(&output.stdout);
     if logged_in.is_none() && output.stdout.is_empty() {
@@ -770,6 +781,7 @@ fn validate_claude_auth_status(output: &ProbeCommandOutput, label: &str) -> Resu
     }
     match (output.success, logged_in) {
         (true, Some(true)) => Ok(()),
+        (_, Some(false)) if over_ssh_on_macos() => Err(CLAUDE_UNREADABLE_OVER_SSH.to_string()),
         (_, Some(false)) => {
             Err("Claude is not authenticated; run `claude` and `/login`, then retry".to_string())
         }

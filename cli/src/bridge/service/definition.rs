@@ -26,7 +26,82 @@ pub(super) fn validate_service_paths(
         }
         utf8_service_path(path, label)?;
     }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    ensure_definition_is_ours(&service_definition_path(&account.service_label)?, paths)?;
     Ok(())
+}
+
+/// A service definition already installed under this label must run this
+/// account's config. One that runs another install's config (another data
+/// folder of the same user) is left alone: starting, stopping or rewriting it
+/// here would take that install's service over. A definition whose config is
+/// gone, or that can't be read as a bridge, is ours to replace.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+pub(super) fn ensure_definition_is_ours(definition: &Path, paths: &BridgePaths) -> io::Result<()> {
+    let existing = match std::fs::read_to_string(definition) {
+        Ok(existing) => existing,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let Some(other) = definition_config(&existing) else {
+        return Ok(());
+    };
+    let other = PathBuf::from(other);
+    if other == paths.config || !other.is_file() {
+        return Ok(());
+    }
+    if let (Ok(other), Ok(ours)) = (other.canonicalize(), paths.config.canonicalize())
+        && other == ours
+    {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!(
+            "{} already runs another Inline bridge ({}); leaving it alone. \
+             Set this bridge up again so it gets its own service",
+            definition.display(),
+            other.display()
+        ),
+    ))
+}
+
+/// The `--config` path a launchd plist or systemd unit runs, if it has one.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+pub(super) fn definition_config(definition: &str) -> Option<String> {
+    // launchd: <string>--config</string> then <string>path</string>.
+    if let Some(at) = definition.find("<string>--config</string>") {
+        let rest = &definition[at + "<string>--config</string>".len()..];
+        let start = rest.find("<string>")? + "<string>".len();
+        let end = rest[start..].find("</string>")? + start;
+        return Some(xml_unescape(&rest[start..end]));
+    }
+    // systemd: ExecStart=... "--config" "path"
+    let line = definition
+        .lines()
+        .find(|line| line.trim_start().starts_with("ExecStart="))?;
+    let at = line.find("\"--config\"")? + "\"--config\"".len();
+    let rest = line[at..].trim_start().strip_prefix('"')?;
+    let mut value = String::new();
+    let mut chars = rest.chars();
+    while let Some(character) = chars.next() {
+        match character {
+            '\\' => value.push(chars.next()?),
+            '"' => return Some(value.replace("%%", "%").replace("$$", "$")),
+            other => value.push(other),
+        }
+    }
+    None
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn xml_unescape(value: &str) -> String {
+    value
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 pub(super) fn utf8_service_path<'a>(path: &'a Path, label: &str) -> io::Result<&'a str> {

@@ -319,9 +319,24 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     difference == 0
 }
 
-pub(super) fn service_label(owner_user_id: i64) -> String {
-    let flavor = if cfg!(debug_assertions) { ".dev" } else { "" };
-    format!("chat.inline.agent-bridge{flavor}.{owner_user_id}")
+/// The launchd/systemd label for an account's bridge. A data folder other
+/// than the default one (an alpha or test install next to the real one) gets
+/// its own label, so installing it never replaces the default install.
+pub(super) fn service_label(owner_user_id: i64, data_dir: &Path) -> String {
+    let debug = cfg!(debug_assertions);
+    let flavor = if debug { ".dev" } else { "" };
+    let folder = if data_dir == crate::config::default_data_dir(debug) {
+        String::new()
+    } else {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(data_dir.to_string_lossy().as_bytes());
+        let tag: String = digest[..4]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!(".{tag}")
+    };
+    format!("chat.inline.agent-bridge{flavor}{folder}.{owner_user_id}")
 }
 
 pub(super) fn install_service(
@@ -444,6 +459,8 @@ pub(super) async fn stop_service(
     secrets: &AccountBridgeSecrets,
     installation: &ProviderInstallationConfig,
 ) -> Result<BridgeStatus, Box<dyn std::error::Error>> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    ensure_definition_is_ours(&service_definition_path(&account.service_label)?, paths)?;
     record_stop_intent(paths);
     #[cfg(target_os = "macos")]
     let mut stopped_cleanly = false;

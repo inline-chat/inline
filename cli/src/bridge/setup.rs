@@ -131,16 +131,46 @@ pub(super) async fn wait_for_termination() {
                 tokio::select! {
                     _ = tokio::signal::ctrl_c() => {}
                     _ = terminate.recv() => {}
+                    _ = supervisor_gone() => {}
                 }
             }
             Err(_) => {
-                let _ = tokio::signal::ctrl_c().await;
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = supervisor_gone() => {}
+                }
             }
         }
     }
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// Set by the update supervisor on the `bridge run` it starts: its own pid.
+pub(super) const SUPERVISOR_PID_ENV: &str = "INLINE_BRIDGE_SUPERVISOR_PID";
+const SUPERVISOR_WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Completes when the supervisor that started this process is gone. A
+/// supervisor killed outright can't stop its bridge, which would keep serving
+/// unsupervised (no updates, no rollback) while the restarted supervisor's
+/// bridge waits on standby. Exiting hands the account to that one. Never
+/// completes for a process the supervisor didn't start directly.
+#[cfg(unix)]
+async fn supervisor_gone() {
+    let supervisor = std::env::var(SUPERVISOR_PID_ENV)
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok());
+    match supervisor {
+        Some(supervisor) if std::os::unix::process::parent_id() == supervisor => loop {
+            tokio::time::sleep(SUPERVISOR_WATCH_INTERVAL).await;
+            if std::os::unix::process::parent_id() != supervisor {
+                eprintln!("The bridge supervisor stopped; handing the account to its replacement.");
+                return;
+            }
+        },
+        _ => std::future::pending().await,
     }
 }
 
@@ -295,7 +325,7 @@ pub(super) async fn provision_dev_bot(
                     host_label: local_host_label(),
                     api_base_url: config.api_base_url.clone(),
                     realtime_url: config.realtime_url.clone(),
-                    service_label: service::service_label(me.id),
+                    service_label: service::service_label(me.id, &config.data_dir),
                     service_binary: paths.installed_binary.clone(),
                     provider_path,
                     superseded_service_labels: Vec::new(),
@@ -336,7 +366,7 @@ pub(super) async fn provision_dev_bot(
     account.operator_user_ids.dedup();
     adopt_service_identity(
         &mut account,
-        service::service_label(me.id),
+        service::service_label(me.id, &config.data_dir),
         paths.installed_binary.clone(),
     );
     account.provider_path = default_provider_path();
