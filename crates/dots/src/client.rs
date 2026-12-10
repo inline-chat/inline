@@ -370,6 +370,60 @@ impl DotsClient {
         Ok(created)
     }
 
+    /// Like [`Self::send`], with extra top-level body fields the ChatGPT apps
+    /// send (`page_context`, `message_metadata`). Lab use: their schemas are
+    /// unverified. Returns the raw response or the HTTP error.
+    pub async fn send_with_extras(
+        &self,
+        room_id: &str,
+        message: &SendMessage,
+        extras: &serde_json::Map<String, Value>,
+    ) -> DotsResult<Value> {
+        let body = SendBody {
+            content: SendContent {
+                text: message.text.clone(),
+                attachments: Vec::new(),
+            },
+            request_id: message.request_id.clone(),
+            idempotency_token: message.request_id.clone(),
+            reply_to: message
+                .reply_to
+                .clone()
+                .map(|message_id| ReplyTo { message_id }),
+            timezone_offset_min: timezone_offset_min(),
+        };
+        let mut value = serde_json::to_value(&body).expect("serializable");
+        if let Value::Object(map) = &mut value {
+            for (key, extra) in extras {
+                map.insert(key.clone(), extra.clone());
+            }
+        }
+        self.call_raw(
+            Method::POST,
+            "/messaging/rooms/{room}/messages",
+            self.api(&["messaging", "rooms", room_id, "messages"]),
+            Some(Body::Json(value)),
+            Retry::OnUnauthorized,
+        )
+        .await
+    }
+
+    /// Lab: posts a raw JSON body to the room's messages endpoint and returns
+    /// the HTTP status and body text, for reading validation errors.
+    pub async fn post_message_raw(&self, room_id: &str, body: Value) -> DotsResult<(u16, String)> {
+        let response = self
+            .request(
+                Method::POST,
+                self.api(&["messaging", "rooms", room_id, "messages"]),
+                Some(Body::Json(body)),
+                Retry::OnUnauthorized,
+            )
+            .await?;
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap_or_default();
+        Ok((status, text.chars().take(2000).collect()))
+    }
+
     /// `POST /messaging/rooms/{room}/files`; returns the file id.
     pub async fn upload(
         &self,

@@ -1673,6 +1673,7 @@ async fn dots_not_offered_here_waits_instead_of_failing() {
             text: "[inline test] region".into(),
             file: None,
             reply_to: None,
+            context: None,
         })
         .await
         .unwrap_err();

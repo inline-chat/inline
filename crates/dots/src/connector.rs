@@ -1119,6 +1119,7 @@ impl Connector for DotsConnector {
             max_file_bytes: MAX_FILE_BYTES,
             edits: false,
             turns: false,
+            reply_threads: true,
         }
     }
 
