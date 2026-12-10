@@ -125,6 +125,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 text: text.clone(),
                 file: None,
                 reply_to: None,
+                context: None,
             };
             let started = std::time::Instant::now();
             let result = connector.send(&message).await;

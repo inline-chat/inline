@@ -715,6 +715,7 @@ impl Connector for GrokAgentConnector {
             max_file_bytes: MAX_FILE_BYTES,
             edits: false,
             turns: true,
+            reply_threads: false,
         }
     }
 
