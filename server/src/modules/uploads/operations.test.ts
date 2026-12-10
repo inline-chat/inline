@@ -126,6 +126,49 @@ const finalizer: MediaUploadFinalizer = {
   },
 }
 
+
+/**
+ * Early-part waits that end only when a test says so, so no assertion depends on wall-clock time.
+ * `parked(n)` resolves once n waits are pending; `expireAll` ends them as their timeout would.
+ */
+class ManualEarlyPartWaits {
+  readonly pending = new Set<{ ms: number; expire: () => void }>()
+  #changed = Promise.withResolvers<void>()
+
+  readonly timer = (expire: () => void, ms: number): (() => void) => {
+    const wait = { ms, expire }
+    this.pending.add(wait)
+    this.#notify()
+    return () => {
+      this.pending.delete(wait)
+      this.#notify()
+    }
+  }
+
+  async parked(count: number): Promise<void> {
+    while (this.pending.size < count) await this.#changed.promise
+  }
+
+  expireAll(): void {
+    const waits = [...this.pending]
+    this.pending.clear()
+    for (const wait of waits) wait.expire()
+    this.#notify()
+  }
+
+  #notify(): void {
+    this.#changed.resolve()
+    this.#changed = Promise.withResolvers<void>()
+  }
+}
+
+/** Tracks whether a promise has settled, without changing its outcome. */
+const tracked = <T>(promise: Promise<T>) => {
+  const state = { settled: false, promise }
+  promise.then(() => { state.settled = true }, () => { state.settled = true })
+  return state
+}
+
 describe("native upload operations", () => {
   setupTestLifecycle()
 
@@ -290,10 +333,13 @@ describe("native upload operations", () => {
     }, requestContext)
     await operations.savePart({ uploadId: created.uploadId, partIndex: 0, data: body }, requestContext)
 
+    // The renewal never settles, so a finish that waited on it would never answer. The bound only
+    // tells a pinned finish apart from a slow host; it is not a latency budget.
+    let pinned: ReturnType<typeof setTimeout> | undefined
     const result = await Promise.race([
       operations.finish({ uploadId: created.uploadId }, requestContext),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("finish request was pinned")), 250)),
-    ])
+      new Promise<never>((_, reject) => { pinned = setTimeout(() => reject(new Error("finish request was pinned")), 10_000) }),
+    ]).finally(() => clearTimeout(pinned))
     expect(result.state.oneofKind).toBe("processing")
   })
 
@@ -894,12 +940,16 @@ describe("native upload operations", () => {
     expect(wakes).toEqual([])
   })
 
-  const fastOperations = (store: MemoryPartStore, options: { intake?: UploadPartIntake } = {}) =>
+  const fastOperations = (
+    store: MemoryPartStore,
+    options: { intake?: UploadPartIntake; earlyPartWaitTimer?: ManualEarlyPartWaits["timer"] } = {},
+  ) =>
     new NativeUploadOperations(new InlineUploadRepository(), store, finalizer, () => {}, async () => {}, () => {}, {
       intake: options.intake ?? new UploadPartIntake({
         isStorageOutage: (error) => (error as { codeNumber?: number }).codeNumber === 503,
       }),
       pieces: new UploadPieceAssembler(),
+      earlyPartWaitTimer: options.earlyPartWaitTimer,
     })
 
   const createDocument = async (
@@ -1053,7 +1103,8 @@ describe("native upload operations", () => {
     const user = await testUtils.createUser("native-upload-client-id@example.com")
     const account = await testUtils.createSessionForUser(user.id)
     const store = new MemoryPartStore()
-    const operations = fastOperations(store)
+    const waits = new ManualEarlyPartWaits()
+    const operations = fastOperations(store, { earlyPartWaitTimer: waits.timer })
     const requestContext = context(user.id, account.session.id)
     const body = new Uint8Array(INLINE_TRANSFER_PART_SIZE + 7).fill(5)
     const proposed = new Uint8Array(16).fill(0x7a)
@@ -1065,9 +1116,11 @@ describe("native upload operations", () => {
     }
     // The part is handled first, as it may be when both are dispatched together.
     const part = operations.savePart({ uploadId: proposed, partIndex: 0, data: body.subarray(0, INLINE_TRANSFER_PART_SIZE) }, requestContext)
-    await Bun.sleep(20)
+    await waits.parked(1)
     const created = await operations.create(createInput, requestContext)
     expect(Buffer.from(created.uploadId)).toEqual(Buffer.from(proposed))
+    // The create woke the part; its wait never had to end.
+    expect(waits.pending.size).toBe(0)
     expect(await part).toEqual({ alreadyPresent: false })
     expect(await operations.savePart({ uploadId: proposed, partIndex: 1, data: body.subarray(INLINE_TRANSFER_PART_SIZE) }, requestContext))
       .toEqual({ alreadyPresent: false })
@@ -1080,15 +1133,17 @@ describe("native upload operations", () => {
   test("a part for an upload nobody creates is rejected after a short wait", async () => {
     const user = await testUtils.createUser("native-upload-no-create@example.com")
     const account = await testUtils.createSessionForUser(user.id)
-    const operations = new NativeUploadOperations(
-      new InlineUploadRepository(), new MemoryPartStore(), finalizer, () => {}, async () => {}, () => {},
-      { intake: new UploadPartIntake(), pieces: new UploadPieceAssembler(), earlyPartCreateWaitMs: 50 },
-    )
-    const started = Date.now()
-    await expect(operations.savePart({
+    const waits = new ManualEarlyPartWaits()
+    const operations = waitingOperations(new MemoryPartStore(), 50, waits)
+    const part = tracked(operations.savePart({
       uploadId: new Uint8Array(16).fill(0x7b), partIndex: 0, data: new Uint8Array(3),
-    }, context(user.id, account.session.id))).rejects.toMatchObject({ codeNumber: 400 })
-    expect(Date.now() - started).toBeGreaterThanOrEqual(45)
+    }, context(user.id, account.session.id)))
+    // It waits its window for a create before it fails.
+    await waits.parked(1)
+    expect([...waits.pending].map((wait) => wait.ms)).toEqual([50])
+    expect(part.settled).toBe(false)
+    waits.expireAll()
+    await expect(part.promise).rejects.toMatchObject({ codeNumber: 400 })
   })
 
   test("a proposed upload ID another upload holds falls back to a server-picked one", async () => {
@@ -1110,9 +1165,10 @@ describe("native upload operations", () => {
     expect(proposed.length).toBe(16)
   })
 
-  const waitingOperations = (store: MemoryPartStore, earlyPartCreateWaitMs: number) =>
+  const waitingOperations = (store: MemoryPartStore, earlyPartCreateWaitMs: number, waits?: ManualEarlyPartWaits) =>
     new NativeUploadOperations(new InlineUploadRepository(), store, finalizer, () => {}, async () => {}, () => {}, {
       intake: new UploadPartIntake(), pieces: new UploadPieceAssembler(), earlyPartCreateWaitMs,
+      earlyPartWaitTimer: waits?.timer,
     })
 
   const proposedDocument = (body: Uint8Array, seed: number, uploadId: Uint8Array) => ({
@@ -1126,14 +1182,15 @@ describe("native upload operations", () => {
     const user = await testUtils.createUser("native-upload-ahead-create-fails@example.com")
     const account = await testUtils.createSessionForUser(user.id)
     const store = new MemoryPartStore()
-    const operations = waitingOperations(store, 500)
+    const waits = new ManualEarlyPartWaits()
+    const operations = waitingOperations(store, 500, waits)
     const requestContext = context(user.id, account.session.id)
     const body = new Uint8Array([1, 2, 3])
     // The same client upload ID with other bytes: the second create conflicts after it started.
     await createDocument(operations, requestContext, body, 140)
     const proposed = new Uint8Array(16).fill(0x8a)
     const part = operations.savePart({ uploadId: proposed, partIndex: 0, data: new Uint8Array([9, 9, 9]) }, requestContext)
-    await Bun.sleep(20)
+    await waits.parked(1)
     await expect(operations.create(proposedDocument(new Uint8Array([9, 9, 9]), 140, proposed), requestContext))
       .rejects.toBeDefined()
     await expect(part).rejects.toMatchObject({ codeNumber: 400 })
@@ -1145,36 +1202,49 @@ describe("native upload operations", () => {
     const account = await testUtils.createSessionForUser(user.id)
     const store = new MemoryPartStore()
     const machineA = waitingOperations(store, 200)
-    const machineB = waitingOperations(store, 200)
+    const waitsB = new ManualEarlyPartWaits()
+    const machineB = waitingOperations(store, 200, waitsB)
     const requestContext = context(user.id, account.session.id)
     const body = new Uint8Array([4, 5, 6])
     const proposed = new Uint8Array(16).fill(0x8b)
-    const started = Date.now()
-    const part = machineB.savePart({ uploadId: proposed, partIndex: 0, data: body }, requestContext)
-    await Bun.sleep(20)
+    // B found no row and waits; the create then lands on A, which cannot wake B.
+    const part = tracked(machineB.savePart({ uploadId: proposed, partIndex: 0, data: body }, requestContext))
+    await waitsB.parked(1)
     const created = await machineA.create(proposedDocument(body, 141, proposed), requestContext)
     expect(Buffer.from(created.uploadId)).toEqual(Buffer.from(proposed))
-    expect(await part).toEqual({ alreadyPresent: false })
-    expect(Date.now() - started).toBeGreaterThanOrEqual(190)
+    expect(part.settled).toBe(false)
+    // At the end of its wait B reads the row again and accepts the part.
+    waitsB.expireAll()
+    expect(await part.promise).toEqual({ alreadyPresent: false })
   })
 
   test("a session's parts for uploads nobody creates stop waiting after a few", async () => {
     const user = await testUtils.createUser("native-upload-ahead-cap@example.com")
     const account = await testUtils.createSessionForUser(user.id)
-    const operations = waitingOperations(new MemoryPartStore(), 400)
+    const waits = new ManualEarlyPartWaits()
+    const operations = waitingOperations(new MemoryPartStore(), 400, waits)
     const requestContext = context(user.id, account.session.id)
-    const settle = async (index: number) => {
-      const started = Date.now()
-      try {
-        await operations.savePart({ uploadId: new Uint8Array(16).fill(0x90 + index), partIndex: 0, data: new Uint8Array(1) }, requestContext)
-      } catch {}
-      return Date.now() - started
-    }
-    const waits = await Promise.all(Array.from({ length: 10 }, (_, index) => settle(index)))
-    expect(waits.filter((ms) => ms >= 350).length).toBe(8)
-    expect(waits.filter((ms) => ms < 200).length).toBe(2)
+    const send = (index: number) => tracked(operations.savePart({
+      uploadId: new Uint8Array(16).fill(0x90 + index), partIndex: 0, data: new Uint8Array(1),
+    }, requestContext).then(() => "accepted" as const, () => "rejected" as const))
+    const parts = Array.from({ length: 10 }, (_, index) => send(index))
+    // Eight wait their window; the other two are rejected without waiting.
+    let settledCount = 0
+    const twoSettled = Promise.withResolvers<void>()
+    for (const part of parts) void part.promise.then(() => { if (++settledCount === 2) twoSettled.resolve() })
+    await waits.parked(8)
+    await twoSettled.promise
+    expect(waits.pending.size).toBe(8)
+    expect(parts.filter((part) => part.settled).length).toBe(2)
+    expect(await Promise.all(parts.filter((part) => part.settled).map((part) => part.promise))).toEqual(["rejected", "rejected"])
+    waits.expireAll()
+    expect(await Promise.all(parts.map((part) => part.promise))).toEqual(Array(10).fill("rejected"))
     // The waits are released: a later part waits again.
-    expect(await settle(20)).toBeGreaterThanOrEqual(350)
+    const later = send(20)
+    await waits.parked(1)
+    expect(later.settled).toBe(false)
+    waits.expireAll()
+    expect(await later.promise).toBe("rejected")
   })
 
   test("a part sent to another user's upload is rejected and leaves it untouched", async () => {

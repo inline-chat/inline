@@ -231,6 +231,11 @@ export type NativeUploadOperationsOptions = {
   /** See EARLY_PART_CREATE_WAIT_MS. */
   earlyPartCreateWaitMs?: number
   /**
+   * Ends an early part's wait for its create after `ms` unless canceled; returns the cancel.
+   * Defaults to a timer; tests pass their own to decide when a wait ends.
+   */
+  earlyPartWaitTimer?: (expire: () => void, ms: number) => () => void
+  /**
    * How new uploads are stored. `blocks_v1` holds parts here and writes each block once (see
    * BLOCKS_STORAGE_FORMAT); `identity_v1` stages every part. Production uses `blocks_v1`; uploads
    * created before it stay on their format until they finish or expire.
@@ -255,6 +260,7 @@ export class NativeUploadOperations {
   readonly #creating = new Map<string, Promise<void>>()
   readonly #createWaiters = new Map<string, Set<() => void>>()
   readonly #earlyPartCreateWaitMs: number
+  readonly #earlyPartWaitTimer: NonNullable<NativeUploadOperationsOptions["earlyPartWaitTimer"]>
   readonly #earlyPartWaitsBySession = new Map<number, number>()
   readonly #storageFormat: () => InlineUploadStorageFormat
   readonly #blockBuffer: UploadBlockBuffer
@@ -276,6 +282,10 @@ export class NativeUploadOperations {
     this.#intake = options.intake
     this.#pieces = options.intake ? options.pieces : undefined
     this.#earlyPartCreateWaitMs = options.earlyPartCreateWaitMs ?? EARLY_PART_CREATE_WAIT_MS
+    this.#earlyPartWaitTimer = options.earlyPartWaitTimer ?? ((expire, ms) => {
+      const timer = setTimeout(expire, ms)
+      return () => clearTimeout(timer)
+    })
     const storageFormat = options.storageFormat ?? "identity_v1"
     this.#storageFormat = typeof storageFormat === "function" ? storageFormat : () => storageFormat
     this.#blockBuffer = options.blockBuffer ?? new UploadBlockBuffer()
@@ -323,10 +333,10 @@ export class NativeUploadOperations {
         const waiters = this.#createWaiters.get(key) ?? new Set<() => void>()
         this.#createWaiters.set(key, waiters)
         const wake = () => {
-          clearTimeout(timer)
+          cancel()
           resolve(true)
         }
-        const timer = setTimeout(() => {
+        const cancel = this.#earlyPartWaitTimer(() => {
           waiters.delete(wake)
           if (waiters.size === 0 && this.#createWaiters.get(key) === waiters) this.#createWaiters.delete(key)
           resolve(false)

@@ -948,8 +948,18 @@ describe("native upload multipart worker", () => {
     early?: boolean
     multipart?: MemoryMultipartStore
     repository?: InlineUploadRepository
+    /**
+     * False keeps the worker's poll from claiming queued uploads, so only the request's own
+     * inline finish can. With a fast poll it otherwise wins that claim at random on a busy host.
+     */
+    pollClaims?: boolean
   }) => {
     const repository = options.repository ?? new InlineUploadRepository()
+    if (options.pollClaims === false) {
+      const claimProcessing = repository.claimProcessing.bind(repository)
+      repository.claimProcessing = async (uploadDbId?: number) =>
+        uploadDbId === undefined ? undefined : await claimProcessing(uploadDbId)
+    }
     const staging = options.staging ?? new BatchingPartStore()
     const multipart = options.multipart ?? new MemoryMultipartStore()
     const buffer = options.buffer ?? new UploadGroupBuffer()
@@ -1079,7 +1089,7 @@ describe("native upload multipart worker", () => {
     const requestContext = context(user.id, account.session.id)
     const body = new Uint8Array(40_000).fill(8)
     const multipart = new PuttingMultipartStore()
-    const { worker, operations } = pipeline({ body, multipart, finalizerFor: makeFinalizer })
+    const { worker, operations } = pipeline({ body, multipart, finalizerFor: makeFinalizer, pollClaims: false })
     worker.start()
     const input = {
       clientUploadId: new Uint8Array(16).fill(150),
@@ -1116,7 +1126,7 @@ describe("native upload multipart worker", () => {
     const staging = new GatedPartStore()
     const multipart = new GatedPuttingMultipartStore()
     const repository = new CountingRenewRepository()
-    const { worker, operations } = pipeline({ body, staging, multipart, repository, finalizerFor: makeFinalizer })
+    const { worker, operations } = pipeline({ body, staging, multipart, repository, finalizerFor: makeFinalizer, pollClaims: false })
     worker.start()
     const creating = operations.create({
       clientUploadId: new Uint8Array(16).fill(152),
@@ -1147,7 +1157,7 @@ describe("native upload multipart worker", () => {
     const requestContext = context(user.id, account.session.id)
     const body = new Uint8Array(20_000).fill(6)
     const multipart = new GatedPuttingMultipartStore(1)
-    const { worker, operations } = pipeline({ body, multipart, finalizerFor: makeFinalizer })
+    const { worker, operations } = pipeline({ body, multipart, finalizerFor: makeFinalizer, pollClaims: false })
     worker.start()
     const created = await operations.create({
       clientUploadId: new Uint8Array(16).fill(153),
@@ -1174,7 +1184,7 @@ describe("native upload multipart worker", () => {
     const body = new Uint8Array(12_000).fill(3)
     const multipart = new GatedPuttingMultipartStore(0, true)
     const repository = new ThumbnailLookupRepository()
-    const { worker, operations } = pipeline({ body, multipart, repository, finalizerFor: makeFinalizer })
+    const { worker, operations } = pipeline({ body, multipart, repository, finalizerFor: makeFinalizer, pollClaims: false })
     worker.start()
     const creating = operations.create({
       clientUploadId: new Uint8Array(16).fill(155),
