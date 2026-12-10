@@ -584,6 +584,25 @@ pub trait ClientBackend: fmt::Debug + Send + Sync + 'static {
 #[derive(Clone, Debug, Default)]
 pub struct InMemoryBackend {
     state: Arc<Mutex<InMemoryBackendState>>,
+    rpc: Arc<Mutex<Option<RpcHandler>>>,
+}
+
+/// Answers raw RPCs for an [`InMemoryBackend`], so tests can script
+/// failures, rate limits and slow calls.
+pub type RpcHandlerFn = dyn Fn(
+        proto::Method,
+        proto::rpc_call::Input,
+    ) -> BoxFuture<'static, BackendResult<proto::rpc_result::Result>>
+    + Send
+    + Sync;
+
+#[derive(Clone)]
+struct RpcHandler(Arc<RpcHandlerFn>);
+
+impl fmt::Debug for RpcHandler {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("RpcHandler")
+    }
 }
 
 #[derive(Debug)]
@@ -657,6 +676,21 @@ impl InMemoryBackend {
         if let Some(messages) = state.messages.get_mut(&chat_id) {
             messages.sort_by_key(|message| (message.timestamp, message.message_id.get()));
         }
+    }
+
+    /// Answers raw RPCs ([`ClientBackend::invoke_rpc`]) with `handler`
+    /// instead of reporting them unsupported.
+    pub fn handle_rpc(
+        &self,
+        handler: impl Fn(
+            proto::Method,
+            proto::rpc_call::Input,
+        ) -> BoxFuture<'static, BackendResult<proto::rpc_result::Result>>
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        *self.rpc.lock().expect("in-memory backend poisoned") = Some(RpcHandler(Arc::new(handler)));
     }
 
     /// Queues a server-pushed event batch for [`ClientBackend::receive_events`].
@@ -1740,6 +1774,23 @@ impl ClientBackend for InMemoryBackend {
                 "agent sessions are unavailable in the in-memory backend",
             ))
         })
+    }
+
+    fn invoke_rpc(
+        &self,
+        method: proto::Method,
+        input: proto::rpc_call::Input,
+    ) -> BoxFuture<'static, BackendResult<proto::rpc_result::Result>> {
+        let handler = self.rpc.lock().expect("in-memory backend poisoned").clone();
+        match handler {
+            Some(RpcHandler(handler)) => handler(method, input),
+            None => Box::pin(async {
+                Err(BackendError::new(
+                    ClientErrorCategory::Unsupported,
+                    "raw RPC calls are unavailable in this backend",
+                ))
+            }),
+        }
     }
 
     fn sync_agent_session_messages(
