@@ -19,7 +19,6 @@ import {
   userNotDeleted,
   users,
   type DbChat,
-  type DbDialog,
   type DbUser,
   type DbFile,
 } from "@in/server/db/schema"
@@ -417,40 +416,42 @@ type HydratableChat = Awaited<ReturnType<typeof findHydratableChats>>[number]
 async function readCatalog(input: Input, context: FunctionContext, work: CatalogWork): Promise<Output> {
   const currentUserId = context.currentUserId
   return withHistoryReadSnapshot(async (tx) => {
-    const foldersList = await getDialogFolders(currentUserId, tx)
-
-    // 1. Get all spaces the user is a part of
-    const userSpaces = await tx.query.spaces.findMany({
-      where: {
-        members: {
-          user: {
-            id: currentUserId,
+    // Independent reads share one snapshot connection; issuing them together
+    // pipelines them instead of paying a round trip each.
+    const [foldersList, userSpaces, candidates] = await Promise.all([
+      getDialogFolders(currentUserId, tx),
+      // All spaces the user is a part of
+      tx.query.spaces.findMany({
+        where: {
+          members: {
+            user: {
+              id: currentUserId,
+            },
+          },
+          deleted: {
+            isNull: true,
           },
         },
-        deleted: {
-          isNull: true,
-        },
-      },
-    })
-
-    // Discovery is not authorization. Check every candidate against this exact
-    // catalog snapshot before reading its metadata, previews or senders.
-    const candidates = await tx.query.chats.findMany({
-      columns: { id: true },
-      where: await getCatalogWhere(currentUserId, input.includeSubthreads === true, tx),
-    })
+      }),
+      getCatalogWhere(currentUserId, input.includeSubthreads === true, tx).then((where) =>
+        tx.query.chats.findMany({ columns: { id: true }, where })),
+    ])
     work.candidateChats = candidates.length
-    const chatAccess = await getEffectiveChatAccessUserIds(
-      tx,
-      candidates.map((chat) => chat.id),
-      {
+
+    // Discovery is not authorization. The access check and the candidate rows
+    // are read together from this exact snapshot, and nothing derived from a
+    // chat (previews, senders, projections, encoding) runs or is returned
+    // unless the check grants it to the caller.
+    const candidateIds = candidates.map((chat) => chat.id)
+    const [chatAccess, found] = await Promise.all([
+      getEffectiveChatAccessUserIds(tx, candidateIds, {
         userIds: [currentUserId],
         source: "chats.list",
         committed: true,
-      },
-    )
-    const allowedIds = candidates.flatMap((chat) => (chatAccess.get(chat.id)?.has(currentUserId) === true ? [chat.id] : []))
-    const chats = allowedIds.length === 0 ? [] : await findHydratableChats(tx, currentUserId, { id: { in: allowedIds } })
+      }),
+      candidateIds.length === 0 ? [] : findHydratableChats(tx, currentUserId, { id: { in: candidateIds } }),
+    ])
+    const chats = found.filter((chat) => chatAccess.get(chat.id)?.has(currentUserId) === true)
     const hydrated = await hydrateChats(tx, currentUserId, chats)
 
     return {
@@ -470,29 +471,34 @@ async function hydrateChats(
   currentUserId: number,
   chats: HydratableChat[],
 ): Promise<Pick<Output, "chats" | "dialogs" | "users" | "messages">> {
-  const dialogsList: DbDialog[] = []
   const usersList: (DbUser & { photoFile?: DbFile | null })[] = []
   const chatsList: DbChat[] = []
 
-  const processedLastMessages = await MessageModel.processMessages(
-    chats.flatMap((chat) => (chat.lastMsg ? [chat.lastMsg] : [])),
-    tx,
-  )
-  const processedLastMessagesByGlobalId = new Map(processedLastMessages.map((message) => [message.globalId, message]))
-  const threadProjectionsByParent = await getMessageThreadProjectionsByParent({
-    parentMessages: chats.flatMap((chat) =>
-      chat.lastMsgId == null
-        ? []
-        : [
-            {
-              chatId: chat.id,
-              messageId: chat.lastMsgId,
-            },
-          ],
+  // These reads depend only on the chat rows, so they are issued together and
+  // pipeline on the snapshot connection instead of waiting on each other.
+  const [processedLastMessages, threadProjectionsByParent, encodedDialogs, encodedChats] = await Promise.all([
+    MessageModel.processMessages(
+      chats.flatMap((chat) => (chat.lastMsg ? [chat.lastMsg] : [])),
+      tx,
     ),
-    userId: currentUserId,
-    tx,
-  })
+    getMessageThreadProjectionsByParent({
+      parentMessages: chats.flatMap((chat) =>
+        chat.lastMsgId == null
+          ? []
+          : [
+              {
+                chatId: chat.id,
+                messageId: chat.lastMsgId,
+              },
+            ],
+      ),
+      userId: currentUserId,
+      tx,
+    }),
+    encodeViewerDialogs(tx, currentUserId, chats.flatMap((chat) => (chat.dialogs[0] ? [chat.dialogs[0]] : []))),
+    Encoders.chatsForUser(chats, { encodingForUserId: currentUserId, tx }),
+  ])
+  const processedLastMessagesByGlobalId = new Map(processedLastMessages.map((message) => [message.globalId, message]))
 
   // Add chats to results
   const messagesByKey = new Map<string, Message>()
@@ -532,7 +538,6 @@ async function hydrateChats(
 
     const dialog = chat.dialogs[0]
     if (dialog) {
-      dialogsList.push(dialog)
       // peer user
       if (dialog.peerUser) {
         usersList.push(dialog.peerUser)
@@ -583,8 +588,6 @@ async function hydrateChats(
     }))
   }
 
-  // Encode everything to protocol buffer types
-  const encodedDialogs = await encodeViewerDialogs(tx, currentUserId, dialogsList)
 
   const usersById = new Map<number, DbUser & { photoFile?: DbFile | null }>()
   for (const user of usersList) {
@@ -594,15 +597,16 @@ async function hydrateChats(
     }
   }
 
-  const encodedChats = await Encoders.chatsForUser(chatsList, { encodingForUserId: currentUserId, tx })
   const privateChats = chatsList.filter((chat) => chat.type === "private")
   const dmPeerUserIds = new Set(privateChats.flatMap((chat) => {
     const peerUserId = chat.minUserId === currentUserId ? chat.maxUserId : chat.minUserId
     return peerUserId == null ? [] : [peerUserId]
   }))
   const dmPeers = Array.from(usersById.values()).filter((user) => dmPeerUserIds.has(user.id))
-  const timeZoneVisible = await resolveTimeZoneVisibility(tx, currentUserId, dmPeers)
-  const focusByUserId = await resolveFocusForViewer(tx, currentUserId, dmPeers.filter((user) => user.bot !== true))
+  const [timeZoneVisible, focusByUserId] = await Promise.all([
+    resolveTimeZoneVisibility(tx, currentUserId, dmPeers),
+    resolveFocusForViewer(tx, currentUserId, dmPeers.filter((user) => user.bot !== true)),
+  ])
   const encodedUsers = Array.from(usersById.values()).map((user) =>
     Encoders.user({
       user,
