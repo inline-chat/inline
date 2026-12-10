@@ -19,7 +19,8 @@
         "openclaw",
         "hermes",
         { "slug": "chatgpt-dots", "label": "ChatGPT Dots" },
-        { "slug": "grok-bot", "label": "Grok Bot" }
+        { "slug": "grok-bot", "label": "Grok Bot" },
+        { "slug": "muse", "label": "Muse" }
       ]
     },
     {
