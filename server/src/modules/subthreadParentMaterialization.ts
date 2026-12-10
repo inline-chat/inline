@@ -15,7 +15,7 @@ import {
 } from "@in/server/db/schema"
 import { updateThreadInfo } from "@in/server/functions/messages.updateChatInfo"
 import {
-  getMessageThreadProjectionsMap,
+  getMessageThreadProjectionsForUsers,
   getChatById,
 } from "@in/server/modules/subthreads"
 import {
@@ -216,14 +216,13 @@ async function materializeSubthreadParentMessage(input: {
     { threadId: parentChatId },
     { currentUserId: input.currentUserId },
   )
+  const threadProjections = await getMessageThreadProjectionsForUsers({
+    parentChatId,
+    parentMessageId: parentMessage.messageId,
+    userIds: updateGroup.userIds,
+  })
   for (const userId of updateGroup.userIds) {
-    const threadProjection = (
-      await getMessageThreadProjectionsMap({
-        parentChatId,
-        parentMessageIds: [parentMessage.messageId],
-        userId,
-      })
-    ).get(parentMessage.messageId)
+    const threadProjection = threadProjections.get(userId)
 
     const update: Update = {
       seq: inserted.update.seq,

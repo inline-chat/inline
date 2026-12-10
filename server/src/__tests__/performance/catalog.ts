@@ -31,7 +31,8 @@ export const scenarios: readonly ScenarioSpec[] = [
   { id: "send.dm.closed", kind: "sendDm", size: 1, variant: "closed", maxCommands: 42 + dmOpenPeerCommands },
   { id: "send.dm.retry", kind: "sendDm", size: 1, variant: "retry", maxCommands: 7 + dmSenderIdentityCommands },
   ...[1, 10, 100].map((size): ScenarioSpec => ({ id: `send.public.${size}`, kind: "sendThread", size, maxCommands: 32 })),
-  ...[1, 10, 100].map((size): ScenarioSpec => ({ id: `send.reply.${size}`, kind: "sendThread", size, variant: "reply", maxCommands: 66 + 7 * size })),
+  // The parent card refresh reads every recipient's thread projection in one batch.
+  ...[1, 10, 100].map((size): ScenarioSpec => ({ id: `send.reply.${size}`, kind: "sendThread", size, variant: "reply", maxCommands: 58 })),
   ...[1, 10, 100].map((size): ScenarioSpec => ({ id: `getChats.${size}`, kind: "getChats", size, maxCommands: 11 + snapshotCommands + catalogAdmissionCommands + unreadActivityCommands })),
   { id: "history.50", kind: "history", size: 50, maxCommands: 7 + snapshotCommands + unreadActivityCommands },
   { id: "updates.replay.empty", kind: "replay", size: 0, variant: "empty", maxCommands: 7 },

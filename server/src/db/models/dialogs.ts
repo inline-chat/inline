@@ -49,6 +49,45 @@ export class DialogsModel {
     }))
   }
 
+  /** Same semantics as getBatchUnreadCounts for many users in one statement. */
+  static async getBatchUnreadCountsForUsers({
+    userIds,
+    chatIds,
+    tx,
+  }: {
+    userIds: number[]
+    chatIds: number[]
+    tx?: Transaction
+  }) {
+    if (userIds.length === 0 || chatIds.length === 0) return []
+    const query = tx ?? db
+    const unreadCounts = await query
+      .select({
+        userId: dialogs.userId,
+        chatId: dialogs.chatId,
+        unreadCount: sql<number>`count(${messages.chatId})::int`,
+        unreadMark: dialogs.unreadMark,
+      })
+      .from(dialogs)
+      .leftJoin(
+        messages,
+        and(
+          eq(messages.chatId, dialogs.chatId),
+          gt(messages.messageId, sql`COALESCE(${dialogs.readInboxMaxId}, 0)`),
+          ne(messages.fromId, dialogs.userId),
+          eq(messages.countsAsUnread, true),
+        ),
+      )
+      .where(and(inArray(dialogs.userId, userIds), inArray(dialogs.chatId, chatIds)))
+      .groupBy(dialogs.userId, dialogs.chatId, dialogs.unreadMark)
+
+    const unreadByKey = new Map(unreadCounts.map((row) => [`${row.userId}:${row.chatId}`, row]))
+    return userIds.flatMap((userId) => chatIds.map((chatId) => {
+      const row = unreadByKey.get(`${userId}:${chatId}`)
+      return { userId, chatId, unreadCount: row?.unreadCount ?? 0, unreadMark: row?.unreadMark === true }
+    }))
+  }
+
   static async getUnreadCount(chatId: number, userId: number, tx?: Transaction) {
     const query = tx ?? db
     const [result] = await query

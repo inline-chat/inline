@@ -147,8 +147,8 @@ Do not disable domain jobs to make a path pass its budget.
 including costly linear fanout; they are not desired targets. Lower them with a
 proven optimization. Do not automatically regenerate budgets or loosen one to
 hide a regression. The 1/10/100 cases expose scaling: the reviewed public-send budget is now constant at
-`32` after batching sidebar owner locks, reply sends retain a conservative
-`66 + 7 × recipients` bound, and user update batches
+`32` after batching sidebar owner locks, reply sends are constant at `58` after
+batching the parent card's per-recipient thread projection, and user update batches
 `2 + 4 × updates` for these fixtures. Unchanged dialog batches cost 5 commands at 1/10/100 owners. Chat-list
 command budgets include their snapshot and admission overhead while remaining
 constant as result volume grows. These are local fixture observations, not production

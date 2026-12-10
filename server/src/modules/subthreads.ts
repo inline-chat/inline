@@ -324,6 +324,43 @@ export async function getMessageThreadProjectionsByParent(input: {
   userId: number
   tx?: Transaction
 }): Promise<Map<number, Map<number, MessageThreadProjection>>> {
+  const byUser = await getMessageThreadProjectionsByParentForUsers({
+    parentMessages: input.parentMessages,
+    userIds: [input.userId],
+    tx: input.tx,
+  })
+  return byUser.get(input.userId) ?? new Map()
+}
+
+/**
+ * One parent message's thread card for every user of a fanout. Thread lookups,
+ * access, reply counts and recent repliers are shared; only unread state is per
+ * user, read in one statement. Cost is constant in the number of users.
+ */
+export async function getMessageThreadProjectionsForUsers(input: {
+  parentChatId: number
+  parentMessageId: number
+  userIds: number[]
+}): Promise<Map<number, MessageThreadProjection>> {
+  const byUser = await getMessageThreadProjectionsByParentForUsers({
+    parentMessages: [{ chatId: input.parentChatId, messageId: input.parentMessageId }],
+    userIds: input.userIds,
+  })
+  const result = new Map<number, MessageThreadProjection>()
+  for (const [userId, projections] of byUser) {
+    const projection = projections.get(input.parentChatId)?.get(input.parentMessageId)
+    if (projection) result.set(userId, projection)
+  }
+  return result
+}
+
+async function getMessageThreadProjectionsByParentForUsers(input: {
+  parentMessages: { chatId: number; messageId: number }[]
+  userIds: number[]
+  tx?: Transaction
+}): Promise<Map<number, Map<number, Map<number, MessageThreadProjection>>>> {
+  const userIds = Array.from(new Set(input.userIds))
+  const projectionsByUser = new Map<number, Map<number, Map<number, MessageThreadProjection>>>()
   const parentMessages = Array.from(
     new Map(
       input.parentMessages
@@ -331,9 +368,8 @@ export async function getMessageThreadProjectionsByParent(input: {
         .map((message) => [`${message.chatId}:${message.messageId}`, message]),
     ).values(),
   )
-  const projectionsByParent = new Map<number, Map<number, MessageThreadProjection>>()
-  if (parentMessages.length === 0) {
-    return projectionsByParent
+  if (parentMessages.length === 0 || userIds.length === 0) {
+    return projectionsByUser
   }
 
   const query = input.tx ?? db
@@ -418,7 +454,7 @@ export async function getMessageThreadProjectionsByParent(input: {
     query,
     childThreads.map((thread) => thread.chatId),
     {
-      userIds: [input.userId],
+      userIds,
       // Its own Insights tag: reply badges on app history and chat reads, not
       // the access check that admits the read.
       source: "thread.badges",
@@ -426,52 +462,65 @@ export async function getMessageThreadProjectionsByParent(input: {
       committed: true,
     },
   )
-  const visibleChildThreads = childThreads.filter((thread) => childAccess.get(thread.chatId)?.has(input.userId))
+  const visibleChildThreads = childThreads.filter((thread) => (childAccess.get(thread.chatId)?.size ?? 0) > 0)
   if (visibleChildThreads.length === 0) {
-    return projectionsByParent
+    return projectionsByUser
   }
 
-  const activityByChatId = await getThreadActivityByChatId({
+  const activityByUser = await getThreadActivityByUser({
     chatIds: visibleChildThreads.map((thread) => thread.chatId),
-    userId: input.userId,
+    userIds,
     tx: input.tx,
   })
 
-  for (const childThread of visibleChildThreads) {
-    const activity = activityByChatId.get(childThread.chatId) ?? emptyThreadActivity
-    const title = normalizedTitle(childThread.title)
-    const subthread: MessageSubthread = {
-      chatId: BigInt(childThread.chatId),
-      kind: childThread.kind,
-      title:
-        childThread.kind === MessageSubthread_Kind.SUBTHREAD
-          ? title ?? GENERIC_SUBTHREAD_TITLE
-          : usableReplyThreadTitle(childThread),
-      messageCount: activity.messageCount,
-      hasUnread: activity.hasUnread,
-      recentAuthorUserIds: activity.recentAuthorUserIds,
+  for (const userId of userIds) {
+    const activityByChatId = activityByUser.get(userId)
+    const projectionsByParent = new Map<number, Map<number, MessageThreadProjection>>()
+    for (const childThread of visibleChildThreads) {
+      if (!childAccess.get(childThread.chatId)?.has(userId)) continue
+      addThreadProjection(projectionsByParent, childThread, activityByChatId?.get(childThread.chatId) ?? emptyThreadActivity)
     }
-
-    let parentProjections = projectionsByParent.get(childThread.parentChatId)
-    if (!parentProjections) {
-      parentProjections = new Map()
-      projectionsByParent.set(childThread.parentChatId, parentProjections)
-    }
-    parentProjections.set(childThread.parentMessageId, {
-      subthread,
-      replies:
-        childThread.kind === MessageSubthread_Kind.REPLY
-          ? {
-              chatId: subthread.chatId,
-              replyCount: subthread.messageCount,
-              hasUnread: subthread.hasUnread,
-              recentReplierUserIds: subthread.recentAuthorUserIds,
-            }
-          : undefined,
-    })
+    if (projectionsByParent.size > 0) projectionsByUser.set(userId, projectionsByParent)
   }
 
-  return projectionsByParent
+  return projectionsByUser
+}
+
+function addThreadProjection(
+  projectionsByParent: Map<number, Map<number, MessageThreadProjection>>,
+  childThread: ChildThreadProjection,
+  activity: ThreadActivity,
+): void {
+  const title = normalizedTitle(childThread.title)
+  const subthread: MessageSubthread = {
+    chatId: BigInt(childThread.chatId),
+    kind: childThread.kind,
+    title:
+      childThread.kind === MessageSubthread_Kind.SUBTHREAD
+        ? title ?? GENERIC_SUBTHREAD_TITLE
+        : usableReplyThreadTitle(childThread),
+    messageCount: activity.messageCount,
+    hasUnread: activity.hasUnread,
+    recentAuthorUserIds: activity.recentAuthorUserIds,
+  }
+
+  let parentProjections = projectionsByParent.get(childThread.parentChatId)
+  if (!parentProjections) {
+    parentProjections = new Map()
+    projectionsByParent.set(childThread.parentChatId, parentProjections)
+  }
+  parentProjections.set(childThread.parentMessageId, {
+    subthread,
+    replies:
+      childThread.kind === MessageSubthread_Kind.REPLY
+        ? {
+            chatId: subthread.chatId,
+            replyCount: subthread.messageCount,
+            hasUnread: subthread.hasUnread,
+            recentReplierUserIds: subthread.recentAuthorUserIds,
+          }
+        : undefined,
+  })
 }
 
 const GENERIC_SUBTHREAD_TITLE = "New subthread"
@@ -516,15 +565,15 @@ const usableReplyThreadTitle = (thread: ChildThreadProjection): string | undefin
   return isDefaultReplyThreadTitle(title, thread.anchorMessage) ? undefined : title
 }
 
-async function getThreadActivityByChatId(input: {
+async function getThreadActivityByUser(input: {
   chatIds: number[]
-  userId: number
+  userIds: number[]
   tx?: Transaction
-}): Promise<Map<number, ThreadActivity>> {
+}): Promise<Map<number, Map<number, ThreadActivity>>> {
   const chatIds = Array.from(new Set(input.chatIds))
-  const activityByChatId = new Map<number, ThreadActivity>()
-  if (chatIds.length === 0) {
-    return activityByChatId
+  const activityByUser = new Map<number, Map<number, ThreadActivity>>()
+  if (chatIds.length === 0 || input.userIds.length === 0) {
+    return activityByUser
   }
 
   const query = input.tx ?? db
@@ -539,12 +588,22 @@ async function getThreadActivityByChatId(input: {
 
   const replyCountByChatId = new Map(replyCounts.map((row) => [row.chatId, row.replyCount]))
 
-  const unreadCounts = await DialogsModel.getBatchUnreadCounts({
-    userId: input.userId,
-    chatIds,
-    tx: input.tx,
-  })
-  const hasUnreadByChatId = new Map(unreadCounts.map((row) => [row.chatId, row.unreadCount > 0 || row.unreadMark]))
+  // Single-user reads keep their existing statement; fanouts read every user's
+  // unread state in one statement instead of one per user.
+  const singleUserId = input.userIds.length === 1 ? input.userIds[0]! : undefined
+  const unreadCounts = singleUserId !== undefined
+    ? (await DialogsModel.getBatchUnreadCounts({ userId: singleUserId, chatIds, tx: input.tx }))
+      .map((row) => ({ ...row, userId: singleUserId }))
+    : await DialogsModel.getBatchUnreadCountsForUsers({ userIds: input.userIds, chatIds, tx: input.tx })
+  const hasUnreadByUser = new Map<number, Map<number, boolean>>()
+  for (const row of unreadCounts) {
+    let byChat = hasUnreadByUser.get(row.userId)
+    if (!byChat) {
+      byChat = new Map()
+      hasUnreadByUser.set(row.userId, byChat)
+    }
+    byChat.set(row.chatId, row.unreadCount > 0 || row.unreadMark)
+  }
 
   const recentReplierRows = await query.execute<{ chatId: number; fromId: number }>(sql`
     with distinct_recent_repliers as (
@@ -581,15 +640,20 @@ async function getThreadActivityByChatId(input: {
     recentReplierIdsByChatId.set(row.chatId, existing)
   }
 
-  for (const chatId of chatIds) {
-    activityByChatId.set(chatId, {
-      messageCount: replyCountByChatId.get(chatId) ?? 0,
-      hasUnread: hasUnreadByChatId.get(chatId) ?? false,
-      recentAuthorUserIds: recentReplierIdsByChatId.get(chatId) ?? [],
-    })
+  for (const userId of input.userIds) {
+    const hasUnreadByChatId = hasUnreadByUser.get(userId)
+    const activityByChatId = new Map<number, ThreadActivity>()
+    for (const chatId of chatIds) {
+      activityByChatId.set(chatId, {
+        messageCount: replyCountByChatId.get(chatId) ?? 0,
+        hasUnread: hasUnreadByChatId?.get(chatId) ?? false,
+        recentAuthorUserIds: recentReplierIdsByChatId.get(chatId) ?? [],
+      })
+    }
+    activityByUser.set(userId, activityByChatId)
   }
 
-  return activityByChatId
+  return activityByUser
 }
 
 export async function getDirectParticipantUserIds(chatId: number): Promise<number[]> {
@@ -654,14 +718,14 @@ export async function pushMessageRepliesUpdate(input: {
 
   const updateGroup = await getUpdateGroup({ threadId: input.parentChatId }, { currentUserId: input.currentUserId })
 
+  const threadProjections = await getMessageThreadProjectionsForUsers({
+    parentChatId: input.parentChatId,
+    parentMessageId: input.parentMessageId,
+    userIds: updateGroup.userIds,
+  })
+
   for (const userId of updateGroup.userIds) {
-    const threadProjection = (
-      await getMessageThreadProjectionsMap({
-        parentChatId: input.parentChatId,
-        parentMessageIds: [input.parentMessageId],
-        userId,
-      })
-    ).get(input.parentMessageId)
+    const threadProjection = threadProjections.get(userId)
 
     const editMessageUpdate: Update = {
       seq: input.update.seq,
