@@ -154,7 +154,8 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
   private var warmups: [InlineTinyThumbnailWarmup] = []
 
   // Translation
-  private var hasDetectedLanguages = false
+  /// Newest message assessed for the chat's language; only newer ones trigger another assessment.
+  private var newestDetectedMessageID: Int64?
 
   // Uncached unread line
   /// The unread line was not cached when the chat opened: the list stays empty and hidden while
@@ -993,8 +994,10 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     let messages = ids.flatMap { Self.chatMessages(snapshot.row(for: $0)) }.filter { !$0.message.isServiceMessage }
     guard !messages.isEmpty else { return }
     TranslationCoordinator.shared.messagesDisplayed(peer: peer, messages: messages)
-    if !hasDetectedLanguages {
-      hasDetectedLanguages = true
+    // The first rows shown, then only newly arrived messages (not ones scrolled back to).
+    let newest = messages.map(\.message.messageId).max()
+    if let newest, newest > (newestDetectedMessageID ?? .min) {
+      newestDetectedMessageID = newest
       let peer = peer
       Task { await TranslationDetector.shared.analyzeMessages(peer: peer, messages: messages) }
     }
