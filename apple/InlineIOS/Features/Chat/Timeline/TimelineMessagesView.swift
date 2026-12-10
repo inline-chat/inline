@@ -1365,6 +1365,10 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
             ? try await MessageHistoryRepairCoordinator.shared.loadOlder(peer: peer, beforeID: boundary)
             : try await MessageHistoryRepairCoordinator.shared.loadNewer(peer: peer, afterID: boundary)
           if outcome == .empty {
+            // The page proved nothing lies past this edge, in the database only. The window's coverage is read
+            // again (and published), or a list showing the newest message never learns it is at the live end
+            // (chat syncs mark every chat's history unknown) and stops following arrivals at the bottom.
+            _ = await viewModel.loadBatchAsync(at: direction, allowUnavailableLocal: true)
             block()
             return
           }
