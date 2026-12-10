@@ -809,8 +809,11 @@ enum SetupCommand {
     Grok(SetupAgentArgs),
     #[command(about = "Bridge your ChatGPT Dot into Inline as a personal bot")]
     Dots(SetupDotsArgs),
-    /// Personal alpha: bridge your Meta Muse main chat into Inline.
-    #[command(hide = true)]
+    /// Bridge your Muse (by Meta) main chat into Inline as a personal bot (experimental)
+    ///
+    /// Experimental and unofficial: not affiliated with or endorsed by Meta. It
+    /// uses Muse's private web-app protocol, may stop working at any time, and
+    /// is used at your own risk.
     Muse(SetupMuseArgs),
     /// Bridge each of your Grok bots into Inline as its own bot (experimental)
     ///
@@ -879,9 +882,15 @@ struct SetupMuseArgs {
     #[arg(
         long,
         value_name = "HOST:PORT",
-        help = "SOCKS5 proxy for Muse traffic (Muse is only served in some regions)"
+        help = "SOCKS5 proxy for Muse traffic (Muse is only served in some regions); kept for later runs"
     )]
     socks5: Option<String>,
+    #[arg(
+        long,
+        conflicts_with = "socks5",
+        help = "Stop using a saved SOCKS5 proxy"
+    )]
+    no_socks5: bool,
     #[arg(long, value_name = "PATH", help = "Chrome or Chromium executable")]
     chrome: Option<PathBuf>,
     #[arg(
@@ -3760,9 +3769,16 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                                 },
                             ),
                             SetupCommand::Muse(args) => {
+                                // Re-running setup (say, after a sign-out)
+                                // keeps the proxy and Chrome given before.
+                                let saved = bridge::muse_load_settings();
                                 let settings = bridge::MuseLocalSettings {
-                                    socks5: args.socks5.clone(),
-                                    chrome: args.chrome.clone(),
+                                    socks5: if args.no_socks5 {
+                                        None
+                                    } else {
+                                        args.socks5.clone().or(saved.socks5)
+                                    },
+                                    chrome: args.chrome.clone().or(saved.chrome),
                                 };
                                 let muse_name = bridge::muse_prepare(
                                     &settings,

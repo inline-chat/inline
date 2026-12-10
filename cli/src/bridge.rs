@@ -100,7 +100,10 @@ pub(crate) use dots::{DOTS_DISPLAY_NAME, DOTS_PROVIDER_ID, available as dots_ava
 pub(crate) use grok_bot::{GROKBOT_PROVIDER_ID, GrokBotLocalSettings, prepare as grokbot_prepare};
 use inline_tools::*;
 pub(crate) use machine_setup::{MachineSetupCandidate, setup_machine};
-pub(crate) use muse::{MUSE_PROVIDER_ID, MuseLocalSettings, prepare as muse_prepare};
+pub(crate) use muse::{
+    MUSE_PROVIDER_ID, MuseLocalSettings, load_settings as muse_load_settings,
+    prepare as muse_prepare,
+};
 pub(crate) use provider::bridge_provider_setup_descriptors;
 pub(crate) use provider::opencode_startup_version;
 pub(crate) use provider::opencode_version;

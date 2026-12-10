@@ -150,8 +150,8 @@ pub(crate) async fn prepare(
 
 fn sign_in_instructions(timeout: Duration) -> String {
     format!(
-        "Sign in to Muse in the new Chrome window. It is a separate Chrome with its own \
-         Dock icon, so it may open behind this one.\n\
+        "Sign in to Muse in the new Chrome window. It is a separate Chrome, so it may \
+         open behind this one.\n\
          Keep \"Remember this device\" checked: Muse sessions last about a week, and the \
          bridge renews them with that remembered sign-in.\n\
          Waiting up to {} minutes; closing the window or Ctrl-C cancels.",
