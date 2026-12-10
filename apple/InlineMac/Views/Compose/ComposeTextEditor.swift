@@ -402,6 +402,7 @@ class ComposeTextEditor: NSView {
 
 
   var isPlaceholderVisible: Bool = false
+  private var placeholderSettledInWindow = false
 
   #if DEBUG
   /// The placeholder's opacity as it shows now (journeys).
@@ -449,6 +450,9 @@ class ComposeTextEditor: NSView {
       placeholderWaitsForSend = show
       if show { return }
     }
+    // The first state in a window is the mount (opening or switching chats): it shows as is, only later changes animate.
+    let animated = window != nil && placeholderSettledInWindow
+    if window != nil { placeholderSettledInWindow = true }
     if isPlaceholderVisible == show, !(show && placeholder.superview == nil) { return }
     isPlaceholderVisible = show
 
@@ -462,6 +466,15 @@ class ComposeTextEditor: NSView {
         placeholder.centerYAnchor.constraint(equalTo: centerYAnchor),
       ])
       layoutSubtreeIfNeeded()
+    }
+
+    guard animated else {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      placeholder.layer?.removeAnimation(forKey: "placeholderVisibility")
+      placeholder.alphaValue = show ? 1 : 0
+      CATransaction.commit()
+      return
     }
 
     // Animate an offset from AppKit's current layout position, never a cached
