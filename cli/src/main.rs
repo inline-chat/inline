@@ -2307,6 +2307,9 @@ const MESSAGE_SEND_HELP: &str = r#"Rich text formatting (parsed by the server au
   Footers: <footer>Attribution or brief metadata</footer> on its own line.
 
 Text and attachment captions use the same formatting. Whitespace is preserved.
+Put pasted logs, terminal output, HTTP headers, diffs and stack traces in a
+fenced code block: unfenced, lines starting with >, *, - or # become quotes,
+lists or headings, and */* turns into italics. Or send with --plain-text.
 With --mention, Markdown is kept literal so UTF-16 offsets stay valid; use
 Markdown mention links to combine mentions with formatting instead.
 Escape punctuation with a backslash for literal syntax. Footnotes and arbitrary
@@ -2392,6 +2395,12 @@ struct MessagesSendArgs {
         help = "Attachment path (file or folder). Repeatable; folders are zipped before upload."
     )]
     attachments: Vec<PathBuf>,
+
+    #[arg(
+        long,
+        help = "Send the text exactly as written, without Markdown formatting (for logs and terminal output)"
+    )]
+    plain_text: bool,
 
     #[arg(
         long,
@@ -2823,6 +2832,12 @@ struct MessagesEditArgs {
         help = "New message text"
     )]
     text: Option<String>,
+
+    #[arg(
+        long,
+        help = "Send the text exactly as written, without Markdown formatting (for logs and terminal output)"
+    )]
+    plain_text: bool,
 
     #[arg(
         long,
@@ -4959,6 +4974,8 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                     let peer = input_peer_from_args(args.chat_id, args.user_id)?;
                     let caption = resolve_message_source(args.text, args.stdin, args.text_file.as_deref())?;
                     let mention_entities = parse_mention_entities(&args.mentions)?;
+                    let parse_markdown =
+                        !args.plain_text && parse_markdown_for_entities(&mention_entities);
                     let via = args.signature.input()?;
                     let via_label = message_via_label(&via);
                     if mention_entities.is_some() && caption.is_none() {
@@ -5004,7 +5021,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             &peer,
                             Some(text),
                             None,
-                            parse_markdown_for_entities(&mention_entities),
+                            parse_markdown,
                             reply_to,
                             mention_entities,
                             via,
@@ -5024,6 +5041,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             &mut realtime,
                             &peer,
                             caption,
+                            parse_markdown,
                             reply_to,
                             mention_entities,
                             via,
@@ -5297,7 +5315,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                         .ok_or_else(CliError::missing_text_or_stdin)?;
                     let mut realtime =
                         connect_authenticated_realtime(&config, &auth_store).await?;
-                    let input = edit_message_input(peer, message_id, text);
+                    let input = edit_message_input(peer, message_id, text, !args.plain_text);
                     let payload = realtime.call(input).await?;
                     if cli.json {
                         output::print_json(&payload, json_format)?;
@@ -6127,13 +6145,14 @@ fn edit_message_input(
     peer: proto::InputPeer,
     message_id: i64,
     text: String,
+    parse_markdown: bool,
 ) -> proto::EditMessageInput {
     proto::EditMessageInput {
         message_id,
         peer_id: Some(peer),
         text,
         entities: None,
-        parse_markdown: Some(true),
+        parse_markdown: Some(parse_markdown),
         actions: None,
         ..Default::default()
     }
@@ -6144,6 +6163,7 @@ async fn send_messages_with_attachments(
     realtime: &mut AuthenticatedRealtime,
     peer: &proto::InputPeer,
     caption: Option<String>,
+    parse_markdown: bool,
     reply_to_msg_id: Option<i64>,
     mention_entities: Option<proto::MessageEntities>,
     via: Option<proto::InputMessageVia>,
@@ -6173,7 +6193,7 @@ async fn send_messages_with_attachments(
             peer,
             caption.clone(),
             Some(media),
-            caption.is_some() && parse_markdown_for_entities(&mention_entities),
+            caption.is_some() && parse_markdown,
             reply_to_msg_id,
             mention_entities.clone(),
             via.clone(),
@@ -10410,9 +10430,28 @@ mod cli_parsing_tests {
     #[test]
     fn message_edit_enables_inline_markdown_parsing() {
         let peer = input_peer_from_args(Some(1), None).unwrap();
-        let input = edit_message_input(peer, 2, "updated **Markdown**".to_string());
+        let input = edit_message_input(peer, 2, "updated **Markdown**".to_string(), true);
 
         assert_eq!(input.parse_markdown, Some(true));
+    }
+
+    #[test]
+    fn plain_text_sends_and_edits_without_markdown_parsing() {
+        let cli = Cli::try_parse_from([
+            "inline", "messages", "send", "-c", "1", "--plain-text", "--text", "> Accept: */*",
+        ])
+        .unwrap();
+        let Command::Messages {
+            command: MessagesCommand::Send(args),
+        } = cli.command
+        else {
+            panic!("expected message send")
+        };
+        assert!(args.plain_text);
+
+        let peer = input_peer_from_args(Some(1), None).unwrap();
+        let input = edit_message_input(peer, 2, "> Accept: */*".to_string(), false);
+        assert_eq!(input.parse_markdown, Some(false));
     }
 
     #[test]
