@@ -4,9 +4,7 @@
 # (`.tracking(regions: ...)`) or use `.trackingConstantRegion`. Format: <count> <path>
 2 apple/InlineIOS/Features/ChatInfo/ChatInfoView.swift
 1 apple/InlineKit/Sources/InlineKit/Agents/AgentGrants.swift
-1 apple/InlineKit/Sources/InlineKit/Agents/AgentThreadToolbarModel.swift
 1 apple/InlineKit/Sources/InlineKit/PeerInfo/PeerInfoThreadsModel.swift
-1 apple/InlineKit/Sources/InlineKit/ViewModels/ChatActivityNavigator.swift
 1 apple/InlineKit/Sources/InlineKit/ViewModels/ChatParticipantsViewModel.swift
 1 apple/InlineKit/Sources/InlineKit/ViewModels/ChatResourceWindow.swift
 1 apple/InlineKit/Sources/InlineKit/ViewModels/CompactSpaceList.swift
