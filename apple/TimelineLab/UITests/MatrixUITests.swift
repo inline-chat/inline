@@ -1,0 +1,225 @@
+import XCTest
+
+/// Overnight lab (2026-12-10): drives the Inline Debug app's real home with `--perf-harness` (signed in as a
+/// fixture user, in-memory database) for screenshot matrices, chat open timings and scroll probes.
+/// Env (through `TEST_RUNNER_`): `MATRIX_ARGS` launch arguments (space separated), `MATRIX_CHATS` chat names
+/// separated by `|`, `MATRIX_ROUNDS` open rounds, `MATRIX_ORIENT` `landscape` to rotate first.
+final class MatrixUITests: XCTestCase {
+  var app: XCUIApplication!
+  let env = ProcessInfo.processInfo.environment
+
+  override func setUp() {
+    continueAfterFailure = true
+  }
+
+  func stamp(_ what: String) {
+    print("[UITEST] \(what) t=\(String(format: "%.3f", Date().timeIntervalSince1970))")
+  }
+
+  func shot(_ name: String) {
+    let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+    a.name = name
+    a.lifetime = .keepAlways
+    add(a)
+    stamp("shot \(name)")
+  }
+
+  func launch(_ extra: [String] = []) {
+    app = XCUIApplication(bundleIdentifier: "chat.inline.InlineIOS.debug")
+    let raw = env["MATRIX_ARGS"] ?? "--perf-harness"
+    // `;` separates arguments when one of them has spaces (a draft's text).
+    let args = raw.split(separator: raw.contains(";") ? ";" : " ").map(String.init)
+    app.launchArguments = args + extra
+    // `MATRIX_ENV_X=v` becomes the app's `X=v` (a frame probe injected with DYLD_INSERT_LIBRARIES).
+    for (key, value) in env where key.hasPrefix("MATRIX_ENV_") {
+      app.launchEnvironment[String(key.dropFirst("MATRIX_ENV_".count))] = value
+    }
+    if env["MATRIX_ORIENT"] == "landscape" { XCUIDevice.shared.orientation = .landscapeLeft } else {
+      XCUIDevice.shared.orientation = .portrait
+    }
+    app.launch()
+    Thread.sleep(forTimeInterval: 4)
+    dismissFirstRun()
+  }
+
+  /// The notification prompt (SpringBoard) and What's New, once per simulator.
+  func dismissFirstRun() {
+    let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    let deny = springboard.buttons["Don’t Allow"]
+    if deny.waitForExistence(timeout: 2) { deny.tap(); stamp("denied notifications"); Thread.sleep(forTimeInterval: 1) }
+    let cont = app.buttons["Continue"]
+    if cont.exists, cont.isHittable { cont.tap(); stamp("closed what's new"); Thread.sleep(forTimeInterval: 1.5) }
+  }
+
+  var chats: [String] { (env["MATRIX_CHATS"] ?? "Ava Stone").split(separator: "|").map(String.init) }
+
+  func row(_ name: String) -> XCUIElement {
+    app.descendants(matching: .any)
+      .matching(NSPredicate(format: "label BEGINSWITH %@ AND (elementType == %d OR elementType == %d OR elementType == %d)",
+                            name, XCUIElement.ElementType.button.rawValue, XCUIElement.ElementType.cell.rawValue,
+                            XCUIElement.ElementType.other.rawValue))
+      .firstMatch
+  }
+
+  func back() {
+    let bar = app.navigationBars.firstMatch
+    let button = bar.buttons.firstMatch
+    if button.exists, button.isHittable { button.tap() } else {
+      app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 30, dy: 70)).tap()
+    }
+    Thread.sleep(forTimeInterval: 1.2)
+  }
+
+  var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+  /// One screenshot after launch (in `MATRIX_ORIENT`), after `MATRIX_WAIT` seconds; for orientation matrices of
+  /// launch-argument fixtures.
+  func testShot() {
+    launch()
+    Thread.sleep(forTimeInterval: Double(env["MATRIX_WAIT"] ?? "") ?? 3)
+    shot(env["MATRIX_NAME"] ?? "shot")
+  }
+
+  /// Home, then each chat: at rest, a message's menu, older history, its info screen.
+  func testTour() {
+    launch()
+    shot("home")
+    for line in app.debugDescription.split(separator: "\n").prefix(400) { print("[UITEST] tree \(line)") }
+    for name in chats {
+      let r = row(name)
+      guard r.waitForExistence(timeout: 5) else { stamp("missing \(name)"); continue }
+      r.tap()
+      Thread.sleep(forTimeInterval: 2.5)
+      let tag = name.replacingOccurrences(of: " ", with: "-").lowercased()
+      shot("chat-\(tag)")
+      let w = app.windows.firstMatch.frame
+      // A message near the middle of the list: hold for its menu.
+      let mid = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: isPad ? 0.7 : 0.5, dy: 0.62))
+      mid.press(forDuration: 0.8)
+      Thread.sleep(forTimeInterval: 1.2)
+      shot("chat-\(tag)-menu")
+      app.coordinate(withNormalizedOffset: CGVector(dx: isPad ? 0.6 : 0.5, dy: 0.12)).tap()
+      Thread.sleep(forTimeInterval: 1)
+      // Older history.
+      let x = isPad ? w.width * 0.7 : w.width / 2
+      let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: w.height * 0.3))
+      start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: w.height * 0.45)),
+                  withVelocity: XCUIGestureVelocity(3000), thenHoldForDuration: 0)
+      Thread.sleep(forTimeInterval: 2.5)
+      shot("chat-\(tag)-older")
+      // Info: the title in the bar.
+      let title = app.navigationBars.firstMatch.staticTexts.firstMatch
+      if title.exists, title.isHittable {
+        title.tap()
+        Thread.sleep(forTimeInterval: 2)
+        shot("chat-\(tag)-info")
+        back()
+      }
+      if !isPad { back() }
+    }
+    shot("home-end")
+  }
+
+  /// Opens each chat and goes back, `MATRIX_ROUNDS` times; `ChatOpen` lines are read from the device log.
+  func testOpens() {
+    launch()
+    let rounds = Int(env["MATRIX_ROUNDS"] ?? "") ?? 5
+    var centers: [String: CGPoint] = [:]
+    for name in chats {
+      let r = row(name)
+      guard r.waitForExistence(timeout: 5) else { stamp("missing \(name)"); continue }
+      centers[name] = CGPoint(x: r.frame.midX, y: r.frame.midY)
+    }
+    let backButton = app.navigationBars.firstMatch.buttons.firstMatch
+    _ = backButton
+    let screen = XCUIApplication(bundleIdentifier: "com.apple.springboard").coordinate(withNormalizedOffset: .zero)
+    func tap(_ p: CGPoint) { screen.withOffset(CGVector(dx: p.x, dy: p.y)).tap() }
+    let backPoint = CGPoint(x: Double(env["MATRIX_BACK_X"] ?? "") ?? 37, y: Double(env["MATRIX_BACK_Y"] ?? "") ?? 80)
+    for round in 0 ..< rounds {
+      for name in chats {
+        guard let c = centers[name] else { continue }
+        stamp("open \(name) round=\(round)")
+        tap(c)
+        Thread.sleep(forTimeInterval: 2.5)
+        if round == 0 { shot("open-\(name.replacingOccurrences(of: " ", with: "-").lowercased())") }
+        if !isPad {
+          stamp("back \(name) round=\(round)")
+          tap(backPoint)
+          Thread.sleep(forTimeInterval: 1.8)
+        }
+      }
+    }
+    stamp("done")
+  }
+
+  /// Opens the first chat and flings through its history: older, then back to the newest end.
+  func testFlings() {
+    launch()
+    let name = chats.first ?? "Ava Stone"
+    let r = row(name)
+    guard r.waitForExistence(timeout: 5) else { return XCTFail("missing \(name)") }
+    r.tap()
+    Thread.sleep(forTimeInterval: 2.5)
+    let w = app.windows.firstMatch.frame
+    let x = isPad ? w.width * 0.7 : w.width / 2
+    let top = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: w.height * 0.25))
+    let bottom = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: w.height * 0.72))
+    stamp("flings-start")
+    for (i, v) in [2500.0, 4000, 6000, 6000, 6000, 6000, 6000, 6000].enumerated() {
+      stamp("older-\(i)")
+      top.press(forDuration: 0.05, thenDragTo: bottom, withVelocity: XCUIGestureVelocity(v), thenHoldForDuration: 0)
+      Thread.sleep(forTimeInterval: 2.2)
+    }
+    shot("flings-older")
+    stamp("slow-drag")
+    top.press(forDuration: 0.05, thenDragTo: bottom, withVelocity: XCUIGestureVelocity(300), thenHoldForDuration: 0.2)
+    Thread.sleep(forTimeInterval: 1)
+    for (i, v) in [3000.0, 6000, 6000, 6000, 6000, 6000, 6000, 6000].enumerated() {
+      stamp("newer-\(i)")
+      bottom.press(forDuration: 0.05, thenDragTo: top, withVelocity: XCUIGestureVelocity(v), thenHoldForDuration: 0)
+      Thread.sleep(forTimeInterval: 2.2)
+    }
+    shot("flings-newest")
+    stamp("flings-end")
+  }
+
+  /// Auto-delete undo (no server): Ben Ortiz's info with `--auto-delete-harness-confirm` raises the
+  /// "turn on" confirmation; Turn On starts the undo countdown, Undo cancels it before anything is sent.
+  func testAutoDeleteUndo() {
+    launch()
+    let r = row("Ben Ortiz")
+    guard r.waitForExistence(timeout: 5) else { return XCTFail("missing Ben Ortiz") }
+    r.tap()
+    Thread.sleep(forTimeInterval: 2)
+    let title = app.navigationBars.firstMatch.staticTexts["Ben Ortiz"].firstMatch
+    if title.exists { title.tap() } else {
+      app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.windows.firstMatch.frame.midX - 40, dy: 80)).tap()
+    }
+    Thread.sleep(forTimeInterval: 2.5)
+    shot("autodelete-confirm")
+    let turnOn = app.buttons["Turn On"].firstMatch
+    guard turnOn.waitForExistence(timeout: 5) else {
+      for line in app.debugDescription.split(separator: "\n").prefix(200) { print("[UITEST] tree \(line)") }
+      return XCTFail("no confirmation")
+    }
+    turnOn.tap()
+    stamp("turned on")
+    Thread.sleep(forTimeInterval: 0.6)
+    shot("autodelete-countdown")
+    let undo = app.buttons["Undo"].firstMatch
+    if undo.waitForExistence(timeout: 3) {
+      stamp("undo hittable=\(undo.isHittable) frame=\(undo.frame)")
+      undo.tap()
+      stamp("undo tapped")
+    } else {
+      stamp("no undo button")
+      for line in app.debugDescription.split(separator: "\n").prefix(200) { print("[UITEST] tree \(line)") }
+    }
+    Thread.sleep(forTimeInterval: 0.5)
+    shot("autodelete-after-undo")
+    let canceled = app.staticTexts["Auto-delete canceled"].firstMatch.waitForExistence(timeout: 3)
+    stamp("canceled toast=\(canceled)")
+    Thread.sleep(forTimeInterval: 6)
+    shot("autodelete-settled")
+  }
+}
