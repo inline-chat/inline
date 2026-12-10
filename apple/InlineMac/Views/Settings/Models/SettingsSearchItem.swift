@@ -362,7 +362,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .translationControls: ["translate", "language"]
     case .translationMode: ["translate", "automatic", "auto translate", "prompt", "suggest"]
     case .translationLanguage: ["translate", "target", "language"]
-    case .readableLanguages: ["translate", "language", "bilingual", "multilingual", "keyboard", "i read"]
+    case .readableLanguages: ["translate", "language", "bilingual", "multilingual", "i read"]
     case .openReplyThreadsInSidePane: ["thread", "replies", "split"]
     case .openChatsCleanup: ["archive", "close", "tabs"]
     case .developerMode: ["debug", "ids", "chat id", "user id", "api", "bots", "integrations"]
