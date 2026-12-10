@@ -22,7 +22,7 @@ use inline_dots::{
 };
 use inline_relay::{
     BoxFuture, Button, ConnectorHealth, FileData, InlineError, InlineEvent, InlineMedia,
-    InlinePost, InlineResult, InlineSide, Relay, RelayConfig, RelayHealth, RelayStore,
+    InlinePost, InlineResult, InlineSide, Person, Relay, RelayConfig, RelayHealth, RelayStore,
 };
 use sha2::{Digest, Sha256};
 
@@ -487,6 +487,21 @@ impl BotDm {
 }
 
 /// A user's name: the bot's local copy, else Inline, else their id.
+/// The sender as the agent's request card shows them: name and @username.
+async fn guest_person(bot: &InlineClient, store: &SqliteStore, user_id: i64) -> Person {
+    let username = store
+        .user(InlineId::new(user_id))
+        .await
+        .ok()
+        .flatten()
+        .and_then(|user| user.username)
+        .filter(|username| !username.trim().is_empty());
+    Person {
+        name: user_display_name(bot, store, user_id).await,
+        username,
+    }
+}
+
 async fn user_display_name(bot: &InlineClient, store: &SqliteStore, user_id: i64) -> String {
     let local = store.user(InlineId::new(user_id)).await.ok().flatten();
     let local = local.and_then(|user| {
@@ -649,6 +664,18 @@ impl InlineSide for BotDm {
             self.bot
                 .typing(TypingRequest {
                     chat_id: self.chat_id,
+                    is_typing: active,
+                })
+                .await
+                .map_err(inline_error)
+        })
+    }
+
+    fn typing_in(&self, chat_id: i64, active: bool) -> BoxFuture<'_, InlineResult<()>> {
+        Box::pin(async move {
+            self.bot
+                .typing(TypingRequest {
+                    chat_id: InlineId::new(chat_id),
                     is_typing: active,
                 })
                 .await
@@ -899,6 +926,7 @@ async fn admit_guest(
             message_id: candidate.message_id,
             sender_name: None,
             chat_title: dialog.and_then(|dialog| dialog.title),
+            from: None,
             threaded: true,
             text: candidate.text,
         });
@@ -919,6 +947,7 @@ async fn admit_guest(
             message_id: candidate.message_id,
             sender_name: None,
             chat_title,
+            from: Some(guest_person(bot, store, candidate.sender_id).await),
             threaded: false,
             text: candidate.text,
         });
@@ -956,11 +985,13 @@ async fn admit_guest(
         }
         return None;
     }
+    let from = guest_person(bot, store, candidate.sender_id).await;
     Some(InlineEvent::Guest {
         chat_id: candidate.chat_id,
         message_id: candidate.message_id,
-        sender_name: Some(user_display_name(bot, store, candidate.sender_id).await),
+        sender_name: Some(from.name.clone()),
         chat_title,
+        from: Some(from),
         threaded: false,
         text: candidate.text,
     })
