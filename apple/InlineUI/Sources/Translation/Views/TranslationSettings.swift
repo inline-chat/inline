@@ -67,9 +67,8 @@ public final class TranslationSettingsModel {
     TranslationAlertDismiss.shared.resetAllDismissStates()
   }
 
-  /// Picks up keyboard changes made while the app was in the background.
+  /// Picks up system language changes made while the app was in the background.
   public func refresh() {
-    reading.refreshInputLanguages()
     reload()
   }
 
@@ -106,7 +105,6 @@ public extension ReadingLanguageSource {
     switch self {
       case .target: "Translation language"
       case .system: "System"
-      case .keyboard: "Keyboard"
       case .chosen: "Added"
       case .learned: "From your messages"
     }

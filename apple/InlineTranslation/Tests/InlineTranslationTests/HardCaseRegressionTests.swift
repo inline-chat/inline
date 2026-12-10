@@ -35,7 +35,7 @@ struct HardCaseRegressionTests {
     }
   }
 
-  static func score(_ cases: [Case], reading: ReadingLanguages) -> Score {
+  static func score(_ cases: [Case], into target: LanguageTag) -> Score {
     let detector = TextLanguageDetector()
     var score = Score()
     for item in cases {
@@ -46,8 +46,8 @@ struct HardCaseRegressionTests {
 
       // Short replies are optional either way; everything else must be decided right.
       guard item.kind != "short", item.lang != "und" || item.kind != "short" else { continue }
-      let truth = LanguageTag(item.lang).map { !reading.canRead($0) } ?? false
-      let decided = TranslationPolicy.shouldTranslate(detection, isOutgoing: false, reading: reading)
+      let truth = LanguageTag(item.lang).map { $0 != target } ?? false
+      let decided = TranslationPolicy.shouldTranslate(detection, isOutgoing: false, into: target)
       score.decisions += 1
       if decided, !truth { score.wrongTranslate += 1 }
       if !decided, truth { score.missedTranslate += 1 }
@@ -61,22 +61,22 @@ struct HardCaseRegressionTests {
     let cases = try Self.load(url)
     #expect(cases.count >= 130)
 
-    let english = Self.score(cases, reading: ReadingLanguages(target: .english))
-    let bilingual = Self.score(cases, reading: ReadingLanguages(target: .english, readable: [.persian]))
-    print("hard cases, English reader: \(english)")
-    print("hard cases, English + Persian reader: \(bilingual)")
+    let english = Self.score(cases, into: .english)
+    let persian = Self.score(cases, into: .persian)
+    print("hard cases, into English: \(english)")
+    print("hard cases, into Persian: \(persian)")
     print("misses: \(english.misses.joined(separator: ", "))")
 
     #expect(english.accuracy >= 0.88, "\(english)")
     #expect(english.decisionErrorRate <= 0.08, "\(english)")
-    #expect(bilingual.decisionErrorRate <= 0.08, "\(bilingual)")
+    #expect(persian.decisionErrorRate <= 0.08, "\(persian)")
   }
 
   @Test("private evaluation set", .enabled(if: ProcessInfo.processInfo.environment["INLINE_TRANSLATION_EVAL_SET"] != nil))
   func privateSet() throws {
     let path = try #require(ProcessInfo.processInfo.environment["INLINE_TRANSLATION_EVAL_SET"])
     let cases = try Self.load(URL(fileURLWithPath: path))
-    print("private set, English reader: \(Self.score(cases, reading: ReadingLanguages(target: .english)))")
-    print("private set, English + Persian reader: \(Self.score(cases, reading: ReadingLanguages(target: .english, readable: [.persian])))")
+    print("private set, into English: \(Self.score(cases, into: .english))")
+    print("private set, into Persian: \(Self.score(cases, into: .persian))")
   }
 }
