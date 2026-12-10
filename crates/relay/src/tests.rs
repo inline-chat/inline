@@ -29,6 +29,10 @@ struct FakeInline {
     owner_reactions: Mutex<Vec<(i64, String, bool)>>,
     guest_posts: Mutex<Vec<(i64, i64, InlinePost)>>,
     guest_edits: Mutex<Vec<(i64, i64, String)>>,
+    /// Messages the agent sent with its own Inline tools: (chat, id, reply_to).
+    tool_messages: Mutex<Vec<(i64, i64, Option<i64>)>>,
+    /// Typing shown in other chats: (chat, active).
+    typing_in: Mutex<Vec<(i64, bool)>>,
 }
 
 impl FakeInline {
@@ -150,6 +154,12 @@ impl InlineSide for FakeInline {
             Ok(())
         })
     }
+    fn typing_in(&self, chat_id: i64, active: bool) -> BoxFuture<'_, InlineResult<()>> {
+        Box::pin(async move {
+            self.typing_in.lock().unwrap().push((chat_id, active));
+            Ok(())
+        })
+    }
     fn answer_action<'a>(
         &'a self,
         _interaction_id: i64,
@@ -211,6 +221,32 @@ impl InlineSide for FakeInline {
             Ok(id)
         })
     }
+    fn agent_messages_after<'a>(
+        &'a self,
+        chat_id: i64,
+        after: i64,
+    ) -> BoxFuture<'a, InlineResult<Vec<(i64, Option<i64>)>>> {
+        Box::pin(async move {
+            // The bot's own posts count too, as they would in Inline.
+            let mut found: Vec<(i64, Option<i64>)> = self
+                .guest_posts
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(chat, id, _)| *chat == chat_id && *id > after)
+                .map(|(_, id, post)| (*id, post.reply_to))
+                .collect();
+            found.extend(
+                self.tool_messages
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(chat, id, _)| *chat == chat_id && *id > after)
+                    .map(|(_, id, reply_to)| (*id, *reply_to)),
+            );
+            Ok(found)
+        })
+    }
     fn edit_in<'a>(
         &'a self,
         chat_id: i64,
@@ -250,9 +286,24 @@ struct FakeConnector {
     run_errors: Mutex<VecDeque<ConnectorError>>,
     /// Reported as `Capabilities::turns`.
     turns: Mutex<bool>,
+    reply_threads: Mutex<bool>,
+    /// Opens lanes itself (like Muse side chats): titles asked for.
+    side_lanes: Mutex<Option<Vec<Option<String>>>>,
 }
 
 impl Connector for FakeConnector {
+    fn open_lane<'a>(
+        &'a self,
+        chat_title: Option<&'a str>,
+    ) -> BoxFuture<'a, ConnectorResult<Option<String>>> {
+        Box::pin(async move {
+            let mut lanes = self.side_lanes.lock().unwrap();
+            Ok(lanes.as_mut().map(|opened| {
+                opened.push(chat_title.map(str::to_owned));
+                format!("side:{}", opened.len())
+            }))
+        })
+    }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             reactions: true,
@@ -260,6 +311,7 @@ impl Connector for FakeConnector {
             max_file_bytes: 1024,
             edits: false,
             turns: *self.turns.lock().unwrap(),
+            reply_threads: *self.reply_threads.lock().unwrap(),
         }
     }
     fn run<'a>(
@@ -2302,6 +2354,10 @@ fn guest(chat_id: i64, message_id: i64, text: &str) -> InlineEvent {
         message_id,
         sender_name: Some("Alice".into()),
         chat_title: Some("Pricing".into()),
+        from: Some(Person {
+            name: "Alice".into(),
+            username: Some("alice".into()),
+        }),
         threaded: false,
         text: text.into(),
     }
@@ -2313,6 +2369,7 @@ fn owner_subthread(chat_id: i64, message_id: i64, text: &str) -> InlineEvent {
         message_id,
         sender_name: None,
         chat_title: Some("Launch".into()),
+        from: None,
         threaded: true,
         text: text.into(),
     }
@@ -2831,4 +2888,537 @@ async fn an_owner_reply_is_answered_as_a_reply_in_the_dm() {
             ("three".to_owned(), None),
         ]
     );
+}
+
+// ------------------------------------------------------------ lanes lab
+//
+// Shaped by live probes on 2026-12-08:
+// - ChatGPT Dot: a message sent as a reply in a thread is answered in that
+//   thread, replying to that exact message; it leaves a "don't answer"
+//   header alone, and keeps each thread's context apart.
+// - Grok Bot: no reply threads; messages sent close together are answered
+//   in one turn, in order, and the answers reply to nothing.
+
+/// Handles a guest event, then echoes every send it made (header and/or
+/// message) the way the remote side does. Returns the new remote ids.
+async fn guest_with_echoes(h: &Harness, event: InlineEvent) -> Vec<(String, OutboundMessage)> {
+    let before = h.connector.sends.lock().unwrap().len();
+    h.relay.handle_inline(event).await.unwrap();
+    let sends = h.connector.sends.lock().unwrap().clone();
+    let mut made = Vec::new();
+    for (index, sent) in sends.iter().enumerate().skip(before) {
+        let remote_id = format!("remote-sent-{}", index + 1);
+        let echo = RemoteMessage {
+            speaker: Speaker::Owner,
+            client_request_id: Some(sent.request_id.clone()),
+            reply_to: sent.reply_to.clone(),
+            ..agent(&remote_id, &sent.text, "e1")
+        };
+        h.relay
+            .handle_remote(ConnectorEvent::Message(echo))
+            .await
+            .unwrap();
+        made.push((remote_id, sent.clone()));
+    }
+    made
+}
+
+fn owner_mention(chat_id: i64, message_id: i64, title: &str, text: &str) -> InlineEvent {
+    InlineEvent::Guest {
+        chat_id,
+        message_id,
+        sender_name: None,
+        chat_title: Some(title.into()),
+        from: Some(Person {
+            name: "Mo".into(),
+            username: Some("mo".into()),
+        }),
+        threaded: false,
+        text: text.into(),
+    }
+}
+
+fn guest_posts(h: &Harness) -> Vec<(i64, Option<i64>, String)> {
+    h.inline
+        .guest_posts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(chat, _, post)| (*chat, post.reply_to, post.text.clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn lanes_give_each_chat_one_thread_and_answers_route_exactly() {
+    let h = harness();
+    *h.connector.reply_threads.lock().unwrap() = true;
+
+    // Chat 77 (Alice) and chat 88 (the owner) interleave, as in the probe.
+    let a1 = guest_with_echoes(&h, guest(77, 5, "remember 47")).await;
+    let b1 = guest_with_echoes(&h, owner_mention(88, 9, "Launch", "remember pineapple")).await;
+    let a2 = guest_with_echoes(&h, guest(77, 6, "what did I ask you to remember?")).await;
+    let b2 = guest_with_echoes(&h, owner_mention(88, 10, "Launch", "and here?")).await;
+
+    // First message of a chat: a header roots its thread, the message is a
+    // reply under it. Later ones reply to the same root. No new header.
+    assert_eq!(a1.len(), 2);
+    let (root_a, header_a) = &a1[0];
+    assert_eq!(header_a.reply_to, None);
+    assert!(header_a.text.starts_with("💬 Inline: “Pricing”."));
+    assert_eq!(a1[1].1.reply_to.as_deref(), Some(root_a.as_str()));
+    let card = &a1[1].1.text;
+    assert!(
+        card.starts_with(
+            "**Alice** @alice asked in **# Pricing**\n> remember 47\n\n*Inline · request "
+        ),
+        "{card}"
+    );
+    let context = a1[1].1.context.as_deref().unwrap_or_default();
+    assert!(context.contains("not your owner"), "{context}");
+    assert_eq!(b1.len(), 2);
+    let (root_b, _) = &b1[0];
+    assert!(
+        b1[1]
+            .1
+            .text
+            .starts_with("**Mo** @mo asked in **# Launch**\n> remember pineapple\n")
+    );
+    assert!(
+        b1[1]
+            .1
+            .context
+            .as_deref()
+            .unwrap_or_default()
+            .contains("your owner,")
+    );
+    assert_eq!(a2.len(), 1);
+    assert_eq!(a2[0].1.reply_to.as_deref(), Some(root_a.as_str()));
+    assert_eq!(b2[0].1.reply_to.as_deref(), Some(root_b.as_str()));
+    // Headers and messages are never mirrored to the owner DM.
+    assert!(h.inline.posts().is_empty());
+
+    // The Dot answers each message in its thread, out of order.
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some(b2[0].0.clone()),
+            ..agent("d1", "none here", "r")
+        },
+    )
+    .await;
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some(a1[1].0.clone()),
+            ..agent("d2", "ok 47", "r")
+        },
+    )
+    .await;
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some(a2[0].0.clone()),
+            ..agent("d3", "47", "r")
+        },
+    )
+    .await;
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some(b1[1].0.clone()),
+            ..agent("d4", "ok pineapple", "r")
+        },
+    )
+    .await;
+    // A further answer replying to the Dot's own message in thread B.
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some("d4".into()),
+            ..agent("d5", "also noted", "r")
+        },
+    )
+    .await;
+
+    assert_eq!(
+        guest_posts(&h),
+        vec![
+            (88, Some(10), "none here".to_owned()),
+            (77, Some(5), "ok 47".to_owned()),
+            (77, Some(6), "47".to_owned()),
+            (88, Some(9), "ok pineapple".to_owned()),
+            (88, Some(9), "also noted".to_owned()),
+        ]
+    );
+    assert!(h.inline.posts().is_empty());
+
+    // Nothing is waiting any more: an unthreaded agent message is the owner's.
+    remote(&h, agent("d6", "Reminder: standup", "r")).await;
+    assert_eq!(h.inline.texts(), vec!["Reminder: standup"]);
+    assert_eq!(guest_posts(&h).len(), 5);
+}
+
+#[tokio::test]
+async fn a_lane_header_that_fails_tells_the_guest_and_opens_next_time() {
+    let h = harness();
+    *h.connector.reply_threads.lock().unwrap() = true;
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(FailureKind::Transient, "503")));
+    h.relay.handle_inline(guest(77, 5, "hi")).await.unwrap();
+    let posts = guest_posts(&h);
+    assert_eq!(posts.len(), 1);
+    assert!(posts[0].2.starts_with("Couldn't send this to Dot"));
+    assert_eq!(h.connector.sends.lock().unwrap().len(), 1);
+
+    let next = guest_with_echoes(&h, guest(77, 6, "hi again")).await;
+    assert_eq!(next.len(), 2, "header again, then the message");
+    assert_eq!(next[0].1.reply_to, None);
+    assert_eq!(next[1].1.reply_to.as_deref(), Some(next[0].0.as_str()));
+}
+
+#[tokio::test]
+async fn without_threads_an_unthreaded_answer_with_two_waiting_goes_to_the_owner() {
+    // Grok-shaped: both requests go out, one turn answers both, the answers
+    // reply to nothing. The old "last asker" rule sent both to chat 88.
+    let h = harness();
+    send_guest(&h, 77, 5, "alpha?").await;
+    send_guest(&h, 88, 9, "bravo?").await;
+    remote(&h, agent("g1", "alpha-1", "r")).await;
+    remote(&h, agent("g2", "bravo-1", "r")).await;
+    assert!(guest_posts(&h).is_empty(), "{:?}", guest_posts(&h));
+    assert_eq!(h.inline.texts(), vec!["alpha-1", "bravo-1"]);
+}
+
+#[tokio::test]
+async fn without_threads_one_waiting_request_takes_one_answer_then_the_owner_gets_the_rest() {
+    let h = harness();
+    send_guest(&h, 77, 5, "numbers?").await;
+    remote(&h, agent("g1", "About 420.", "r")).await;
+    // A reminder minutes later used to land in the guest chat too.
+    remote(&h, agent("g2", "Reminder: invoice due", "r")).await;
+    assert_eq!(
+        guest_posts(&h),
+        vec![(77, Some(5), "About 420.".to_owned())]
+    );
+    assert_eq!(h.inline.texts(), vec!["Reminder: invoice due"]);
+}
+
+#[tokio::test]
+async fn a_turn_tagged_answer_routes_exactly_without_threads() {
+    // Grok-shaped with turn ids: the connector names the request a turn
+    // answers as `reply_to` (one request per turn), so routing is exact
+    // even with several waiting.
+    let h = harness();
+    let first = send_guest(&h, 77, 5, "alpha?").await;
+    let second = send_guest(&h, 88, 9, "bravo?").await;
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some(second),
+            ..agent("g2", "bravo-1", "r")
+        },
+    )
+    .await;
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some(first),
+            ..agent("g1", "alpha-1", "r")
+        },
+    )
+    .await;
+    assert_eq!(
+        guest_posts(&h),
+        vec![
+            (88, Some(9), "bravo-1".to_owned()),
+            (77, Some(5), "alpha-1".to_owned()),
+        ]
+    );
+    assert!(h.inline.posts().is_empty());
+}
+
+#[tokio::test]
+async fn parallel_requests_route_exactly_and_header_answers_stay_in_their_chat() {
+    let h = harness();
+    *h.connector.reply_threads.lock().unwrap() = true;
+
+    // Three mentions land before any answer: two in chat 77, one in 88.
+    let a1 = guest_with_echoes(&h, guest(77, 5, "fix the chart")).await;
+    let a2 = guest_with_echoes(&h, guest(77, 6, "and the date")).await;
+    let b1 = guest_with_echoes(&h, owner_mention(88, 9, "Launch", "status?")).await;
+    let (root_a, _) = a1[0].clone();
+    let (root_b, _) = b1[0].clone();
+    assert_eq!(a2.len(), 1);
+
+    // Answers arrive out of order, each replying to its own request.
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some(a2[0].0.clone()),
+            ..agent("d1", "date fixed", "r")
+        },
+    )
+    .await;
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some(a1[1].0.clone()),
+            ..agent("d2", "chart fixed", "r")
+        },
+    )
+    .await;
+    // An answer to chat 88's header: one request waits there, so it quotes it.
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some(root_b.clone()),
+            ..agent("d3", "on track", "r")
+        },
+    )
+    .await;
+    // Two more mentions in 77, then an answer to 77's header: the chat is
+    // certain, the request isn't, so it is posted unquoted in 77.
+    guest_with_echoes(&h, guest(77, 7, "one more")).await;
+    guest_with_echoes(&h, guest(77, 8, "and another")).await;
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some(root_a.clone()),
+            ..agent("d4", "on both", "r")
+        },
+    )
+    .await;
+
+    assert_eq!(
+        guest_posts(&h),
+        vec![
+            (77, Some(6), "date fixed".to_owned()),
+            (77, Some(5), "chart fixed".to_owned()),
+            (88, Some(9), "on track".to_owned()),
+            (77, None, "on both".to_owned()),
+        ]
+    );
+    assert!(h.inline.posts().is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_the_agent_already_posted_with_tools_stays_in_its_app() {
+    let h = harness();
+    *h.connector.reply_threads.lock().unwrap() = true;
+
+    let a1 = guest_with_echoes(&h, guest(77, 5, "fix the chart")).await;
+    // The agent answers in Inline itself, replying to the request...
+    h.inline
+        .tool_messages
+        .lock()
+        .unwrap()
+        .push((77, 50, Some(5)));
+    // ...then notes it in its own app, in two parts.
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some(a1[1].0.clone()),
+            ..agent("d1", "Replied in # Pricing", "r")
+        },
+    )
+    .await;
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some("d1".into()),
+            ..agent("d2", "(the chart query)", "r")
+        },
+    )
+    .await;
+    assert!(guest_posts(&h).is_empty());
+    assert!(h.inline.posts().is_empty());
+
+    // Next request, answered only in the agent's app: posted, in two parts;
+    // the relay's own first part doesn't hide the second.
+    let a2 = guest_with_echoes(&h, guest(77, 60, "and the date")).await;
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some(a2[0].0.clone()),
+            ..agent("d3", "March 14", "r")
+        },
+    )
+    .await;
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some(a2[0].0.clone()),
+            ..agent("d4", "budget 40k", "r")
+        },
+    )
+    .await;
+    assert_eq!(
+        guest_posts(&h),
+        vec![
+            (77, Some(60), "March 14".to_owned()),
+            (77, Some(60), "budget 40k".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_tool_answer_to_one_parallel_request_does_not_hide_the_other() {
+    let h = harness();
+    *h.connector.reply_threads.lock().unwrap() = true;
+
+    let a1 = guest_with_echoes(&h, guest(77, 5, "fix the chart")).await;
+    let a2 = guest_with_echoes(&h, guest(77, 6, "and the date")).await;
+    // Tools answer request 6, after both were asked.
+    h.inline
+        .tool_messages
+        .lock()
+        .unwrap()
+        .push((77, 50, Some(6)));
+    // A tool message that quotes nothing can't be told apart while two wait.
+    h.inline.tool_messages.lock().unwrap().push((77, 51, None));
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some(a1[1].0.clone()),
+            ..agent("d1", "chart fixed", "r")
+        },
+    )
+    .await;
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some(a2[0].0.clone()),
+            ..agent("d2", "Replied in # Pricing", "r")
+        },
+    )
+    .await;
+    assert_eq!(
+        guest_posts(&h),
+        vec![(77, Some(5), "chart fixed".to_owned())]
+    );
+
+    // With one request waiting, an unquoted tool message answers it.
+    let a3 = guest_with_echoes(&h, guest(77, 70, "budget?")).await;
+    h.inline.tool_messages.lock().unwrap().push((77, 71, None));
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some(a3[0].0.clone()),
+            ..agent("d3", "Replied in # Pricing", "r")
+        },
+    )
+    .await;
+    assert_eq!(guest_posts(&h).len(), 1);
+}
+
+#[tokio::test]
+async fn side_chat_lanes_need_no_header_and_type_in_their_chat() {
+    let h = harness();
+    *h.connector.reply_threads.lock().unwrap() = true;
+    *h.connector.side_lanes.lock().unwrap() = Some(Vec::new());
+
+    let a1 = guest_with_echoes(&h, guest(77, 5, "first")).await;
+    let b1 = guest_with_echoes(&h, owner_mention(88, 9, "Launch", "other chat")).await;
+    let a2 = guest_with_echoes(&h, guest(77, 6, "second")).await;
+    // No header message: the connector opened each lane itself.
+    assert_eq!((a1.len(), b1.len(), a2.len()), (1, 1, 1));
+    assert_eq!(a1[0].1.reply_to.as_deref(), Some("side:1"));
+    assert_eq!(b1[0].1.reply_to.as_deref(), Some("side:2"));
+    assert_eq!(a2[0].1.reply_to.as_deref(), Some("side:1"));
+    assert_eq!(
+        h.connector.side_lanes.lock().unwrap().clone().unwrap(),
+        vec![Some("Pricing".to_owned()), Some("Launch".to_owned())]
+    );
+    let ids: Vec<String> = [&a1[0].1.text, &a2[0].1.text]
+        .iter()
+        .map(|t| {
+            t.rsplit("request ")
+                .next()
+                .unwrap()
+                .trim_end_matches('*')
+                .to_owned()
+        })
+        .collect();
+    assert_ne!(ids[0], ids[1], "each request gets its own id");
+
+    // Working in a lane shows typing in that lane's chat.
+    h.relay
+        .handle_remote(ConnectorEvent::LaneTyping {
+            lane: "side:2".into(),
+            active: true,
+        })
+        .await
+        .unwrap();
+    h.relay
+        .handle_remote(ConnectorEvent::LaneTyping {
+            lane: "side:9".into(),
+            active: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(h.inline.typing_in.lock().unwrap().clone(), vec![(88, true)]);
+
+    // Two requests wait in chat 77; the agent answers both in one message
+    // in the lane: posted once, unquoted, and both are done.
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some("side:1".into()),
+            ..agent("m1", "both answered", "r")
+        },
+    )
+    .await;
+    // A later single request is quoted again.
+    let a3 = guest_with_echoes(&h, guest(77, 7, "third")).await;
+    assert_eq!(a3[0].1.reply_to.as_deref(), Some("side:1"));
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some("side:1".into()),
+            ..agent("m2", "third answered", "r")
+        },
+    )
+    .await;
+    remote(
+        &h,
+        RemoteMessage {
+            reply_to: Some("side:2".into()),
+            ..agent("m3", "launch answered", "r")
+        },
+    )
+    .await;
+    assert_eq!(
+        guest_posts(&h),
+        vec![
+            (77, None, "both answered".to_owned()),
+            (77, Some(7), "third answered".to_owned()),
+            (88, Some(9), "launch answered".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn wake_card_quotes_every_line_and_handles_dms() {
+    let mo = Person {
+        name: "Mo".into(),
+        username: Some("mo".into()),
+    };
+    assert_eq!(
+        render::wake_card(&mo, Some("Pricing"), "line one\n\nline two", "r7k2m"),
+        "**Mo** @mo asked in **# Pricing**\n> line one\n>\n> line two\n\n*Inline · request r7k2m*"
+    );
+    let alice = Person {
+        name: "Alice".into(),
+        username: None,
+    };
+    assert_eq!(
+        render::wake_card(&alice, None, "hi", "abcde"),
+        "**Alice** wrote\n> hi\n\n*Inline · request abcde*"
+    );
+    let id = render::short_request_id("x");
+    assert_eq!(id.len(), 5);
+    assert_eq!(id, render::short_request_id("x"));
 }

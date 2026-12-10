@@ -155,6 +155,14 @@ pub enum ConnectorEvent {
     Task(TaskUpdate),
     /// The agent is (or stopped) typing.
     Typing(bool),
+    /// The agent is (or stopped) working in a lane the connector opened with
+    /// [`Connector::open_lane`]; shown in that lane's Inline chat.
+    LaneTyping {
+        /// The lane's root id.
+        lane: String,
+        /// Typing or not.
+        active: bool,
+    },
     /// The agent has read everything up to and including this remote message.
     ReadUpTo(String),
     /// The agent's name or avatar (may be unchanged; the relay compares).
@@ -164,6 +172,18 @@ pub enum ConnectorEvent {
     Checkpoint(String),
     /// Health change.
     Health(ConnectorHealth),
+}
+
+/// Messages as `(id, reply_to)`.
+pub type AgentMessages = Vec<(i64, Option<i64>)>;
+
+/// A person as the agent sees them on a request card.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Person {
+    /// Display name.
+    pub name: String,
+    /// Inline username, without `@`.
+    pub username: Option<String>,
 }
 
 /// File bytes moving through the relay.
@@ -188,7 +208,7 @@ impl fmt::Debug for FileData {
 }
 
 /// Message the relay sends to the remote network.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct OutboundMessage {
     /// Stable correlation id; identical across retries of the same message.
     pub request_id: String,
@@ -198,6 +218,9 @@ pub struct OutboundMessage {
     pub file: Option<FileData>,
     /// Remote parent id.
     pub reply_to: Option<String>,
+    /// Background for the agent that its app keeps out of view (who asked,
+    /// where, how to read more). Connectors without such a field drop it.
+    pub context: Option<String>,
 }
 
 /// Result of answering a confirmation.
@@ -224,6 +247,10 @@ pub struct Capabilities {
     /// Messages carry [`RemoteMessage::turn`]. Agent messages without one
     /// are then the agent's own (routines, reminders) and stay with the owner.
     pub turns: bool,
+    /// Messages sent as a reply to a thread root are answered inside that
+    /// thread, each answer replying to the message it answers. Guest chats
+    /// then each get their own remote thread, so answers route exactly.
+    pub reply_threads: bool,
 }
 
 /// How certain a failure is about delivery.
@@ -324,6 +351,16 @@ pub trait Connector: Send + Sync + 'static {
 
     /// A short status line for `/status`.
     fn describe(&self) -> BoxFuture<'_, String>;
+    /// Opens a lane for an Inline chat itself (a side chat, say) and returns
+    /// its root id, which later sends carry as `reply_to` and answers in it
+    /// carry back as theirs. `None`: the relay roots the lane with a header
+    /// message instead (connectors with `reply_threads`).
+    fn open_lane<'a>(
+        &'a self,
+        _chat_title: Option<&'a str>,
+    ) -> BoxFuture<'a, ConnectorResult<Option<String>>> {
+        Box::pin(async { Ok(None) })
+    }
 
     /// Tells the remote the owner is typing. Default: unsupported, no-op.
     fn owner_typing(&self) -> BoxFuture<'_, ConnectorResult<()>> {
@@ -439,6 +476,11 @@ pub trait InlineSide: Send + Sync + 'static {
     ) -> BoxFuture<'a, InlineResult<()>>;
     /// Shows or clears the bot's typing indicator.
     fn typing(&self, active: bool) -> BoxFuture<'_, InlineResult<()>>;
+    /// Shows or clears the bot's typing indicator in another chat. The
+    /// default shows nothing.
+    fn typing_in(&self, _chat_id: i64, _active: bool) -> BoxFuture<'_, InlineResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
     /// Answers a button click with an optional toast.
     fn answer_action<'a>(
         &'a self,
@@ -467,6 +509,17 @@ pub trait InlineSide: Send + Sync + 'static {
         chat_id: i64,
         post: &'a InlinePost,
     ) -> BoxFuture<'a, InlineResult<i64>>;
+    /// Messages in `chat_id` after `after` that this bot sent or that someone
+    /// sent through an agent ("Sent via"), as `(id, reply_to)`. People's own
+    /// messages are left out. Lets the relay see that the agent already
+    /// answered with its own Inline tools. The default knows of none.
+    fn agent_messages_after<'a>(
+        &'a self,
+        _chat_id: i64,
+        _after: i64,
+    ) -> BoxFuture<'a, InlineResult<AgentMessages>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
     /// Replaces the text of a bot message posted with [`InlineSide::post_in`].
     fn edit_in<'a>(
         &'a self,
@@ -548,6 +601,8 @@ pub enum InlineEvent {
         sender_name: Option<String>,
         /// Chat title, when it isn't a DM.
         chat_title: Option<String>,
+        /// Who wrote it, owner included, for the card the agent sees.
+        from: Option<Person>,
         /// The owner writing in a subthread of their DM: the chat's messages
         /// share one remote reply thread, and answers come back unquoted.
         threaded: bool,

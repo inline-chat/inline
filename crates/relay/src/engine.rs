@@ -20,6 +20,17 @@ use crate::store::{
 };
 
 const CHECKPOINT_KEY: &str = "connector.checkpoint";
+
+/// A message from an Inline chat for the agent (see [`InlineEvent::Guest`]).
+struct GuestIn<'a> {
+    chat_id: i64,
+    message_id: i64,
+    sender_name: Option<&'a str>,
+    chat_title: Option<&'a str>,
+    from: Option<&'a Person>,
+    threaded: bool,
+    text: &'a str,
+}
 const MIRROR_OWNER_KEY: &str = "settings.mirror_owner";
 const PENDING_RETRY_TICK: Duration = Duration::from_secs(15);
 /// A signed-out or unavailable connector waits this long before its first
@@ -43,8 +54,6 @@ const MAX_APPLY_ATTEMPTS: u32 = 5;
 /// An event is only given up on after failing this long too, so an Inline
 /// outage (a deploy, a network drop) delays messages instead of losing them.
 const MIN_APPLY_FAILING_FOR: Duration = Duration::from_secs(5 * 60);
-/// The guest whose request went to the agent last.
-const GUEST_ROUTE_KEY: &str = "guest.route";
 /// Set while the owner's latest prompt has no agent answer yet. A guest who
 /// writes meanwhile isn't routed answers: the next one is likely the owner's,
 /// and the owner may see a guest's answer but a guest must never see theirs.
@@ -57,8 +66,11 @@ pub(crate) const MIRROR_INTENT_PREFIX: &str = "mirror.intent\u{1f}";
 /// Reposts of a stuck intent before it is dropped, so one Inline can't take
 /// never blocks the owner's messages.
 const MAX_MIRROR_INTENT_ATTEMPTS: u32 = 3;
-/// How long agent messages that don't reply to anything still go to the last
-/// guest. Later ones (reminders, scheduled updates) stay with the owner.
+/// Guest requests sent and not answered yet, by remote id.
+const GUEST_PENDING_PREFIX: &str = "guest.pending:";
+/// How long an agent message that replies to nothing may still answer the
+/// one waiting guest request. Later ones (reminders, scheduled updates) stay
+/// with the owner.
 const GUEST_ROUTE_SECONDS: i64 = 15 * 60;
 /// Turns of a network that reports them (see `Turns`).
 const TURNS_KEY: &str = "guest.turns";
@@ -433,7 +445,9 @@ impl Relay {
             ConnectorEvent::Checkpoint(_) => "checkpoint".into(),
             ConnectorEvent::ReadUpTo(id) => format!("read:{id}"),
             ConnectorEvent::Profile(_) => "profile".into(),
-            ConnectorEvent::Health(_) | ConnectorEvent::Typing(_) => "transient".into(),
+            ConnectorEvent::Health(_)
+            | ConnectorEvent::Typing(_)
+            | ConnectorEvent::LaneTyping { .. } => "transient".into(),
         };
         let skipped_key = format!("apply_skipped:{}", text_hash(&key));
         let fingerprint = text_hash(&format!("{event:?}"));
@@ -511,6 +525,16 @@ impl Relay {
             ConnectorEvent::Task(task) => self.apply_task(task).await,
             ConnectorEvent::Typing(active) => {
                 self.inline_soft(self.inline.typing(active).await);
+                Ok(())
+            }
+            ConnectorEvent::LaneTyping { lane, active } => {
+                if let Some(chat_id) = self
+                    .store
+                    .kv_get(&format!("guest.root:{lane}"))?
+                    .and_then(|value| value.parse::<i64>().ok())
+                {
+                    self.inline_soft(self.inline.typing_in(chat_id, active).await);
+                }
                 Ok(())
             }
             ConnectorEvent::Checkpoint(checkpoint) => {
@@ -1071,17 +1095,19 @@ impl Relay {
                 message_id,
                 sender_name,
                 chat_title,
+                from,
                 threaded,
                 text,
             } => {
-                self.guest_message(
+                self.guest_message(GuestIn {
                     chat_id,
                     message_id,
-                    sender_name.as_deref(),
-                    chat_title.as_deref(),
+                    sender_name: sender_name.as_deref(),
+                    chat_title: chat_title.as_deref(),
+                    from: from.as_ref(),
                     threaded,
-                    &text,
-                )
+                    text: &text,
+                })
                 .await
             }
             InlineEvent::Deleted { message_id } => self.owner_delete(message_id).await,
@@ -1297,7 +1323,7 @@ impl Relay {
             return Ok(());
         }
         // The owner is talking now; the agent's next answers are theirs.
-        self.store.kv_delete(GUEST_ROUTE_KEY)?;
+        self.clear_pending_guests()?;
         self.store.kv_set(OWNER_WAITING_KEY, "1")?;
         let remote_reply_to = match reply_to {
             Some(parent) => self.remote_target(parent)?,
@@ -1405,6 +1431,7 @@ impl Relay {
             text: pending.text.clone(),
             file,
             reply_to: pending.reply_to.clone(),
+            context: None,
         };
         let [attempted_key, ..] = crate::store::send_scratch_keys(pending.inline_id);
         self.store
@@ -1959,23 +1986,20 @@ impl Relay {
 
     /// Sends a guest's message to the agent, labelled with who it is from.
     /// Not queued: if it can't be sent, the guest is told to try again.
-    async fn guest_message(
-        &self,
-        chat_id: i64,
-        message_id: i64,
-        sender_name: Option<&str>,
-        chat_title: Option<&str>,
-        threaded: bool,
-        text: &str,
-    ) -> RelayResult<()> {
+    async fn guest_message(&self, guest: GuestIn<'_>) -> RelayResult<()> {
+        let GuestIn {
+            chat_id,
+            message_id,
+            sender_name,
+            chat_title,
+            from,
+            threaded,
+            text,
+        } = guest;
         let seen = format!("guest.in:{chat_id}:{message_id}");
         if text.trim().is_empty() || self.store.kv_get(&seen)?.is_some() {
             return Ok(());
         }
-        let request_id = correlation_id(
-            &format!("{}\0guest\0{chat_id}", self.config.request_salt),
-            message_id,
-        );
         let target = serde_json::to_string(&GuestTarget {
             chat_id,
             message_id,
@@ -1983,22 +2007,56 @@ impl Relay {
             threaded,
         })
         .expect("guest target serializes");
-        self.store
-            .kv_set(&format!("guest.request:{request_id}"), &target)?;
-        // A subthread's first message starts a remote reply thread; the rest
-        // go into it, so the agent keeps the subthread's context apart.
+        // Each chat keeps one remote thread. With reply threads every chat
+        // gets one, opened by a header so even the first message is a reply
+        // in it; without, only an owner DM subthread does, rooted at its first
+        // message.
+        let lanes = self.connector.capabilities().reply_threads;
+        let from = from.filter(|_| lanes);
         let thread_key = format!("guest.thread:{chat_id}");
-        let thread_root = if threaded {
+        let mut thread_root = if lanes || threaded {
             self.store.kv_get(&thread_key)?
         } else {
             None
         };
+        if lanes && thread_root.is_none() {
+            match self.open_lane(chat_id, chat_title, &target).await {
+                Ok(root) => thread_root = Some(root),
+                Err(error) => {
+                    self.guest_send_failed(chat_id, message_id, &error.message)
+                        .await?;
+                    self.store.kv_set(&seen, "1")?;
+                    return Ok(());
+                }
+            }
+        }
+        let request_id = correlation_id(
+            &format!("{}\0guest\0{chat_id}", self.config.request_salt),
+            message_id,
+        );
+        self.store
+            .kv_set(&format!("guest.request:{request_id}"), &target)?;
+        let short = render::short_request_id(&request_id);
+        let who = from.cloned().unwrap_or_else(|| Person {
+            name: sender_name.unwrap_or("Someone").to_owned(),
+            username: None,
+        });
         let outbound = OutboundMessage {
-            request_id,
-            text: match thread_root {
-                Some(_) => render::guest_followup(text),
-                None => render::guest_request(sender_name, chat_title, text),
+            text: match (lanes, &thread_root) {
+                (true, _) => render::wake_card(&who, chat_title, text, &short),
+                (false, Some(_)) => render::guest_followup(text),
+                (false, None) => render::guest_request(sender_name, chat_title, text),
             },
+            context: lanes.then(|| {
+                render::wake_context(
+                    &who,
+                    sender_name.is_none(),
+                    chat_title,
+                    &short,
+                    &self.config.agent_name,
+                )
+            }),
+            request_id,
             file: None,
             reply_to: thread_root.clone(),
         };
@@ -2006,40 +2064,191 @@ impl Relay {
             Ok(remote_id) => {
                 self.store
                     .kv_set(&format!("guest.remote:{remote_id}"), &target)?;
-                if self.store.kv_get(OWNER_WAITING_KEY)?.is_none() {
-                    self.store.kv_set(GUEST_ROUTE_KEY, &target)?;
-                }
+                self.store
+                    .kv_set(&format!("{GUEST_PENDING_PREFIX}{remote_id}"), &target)?;
                 if threaded && thread_root.is_none() {
                     self.store.kv_set(&thread_key, &remote_id)?;
                 }
             }
             Err(error) => {
-                log::warn!(
-                    target: "inline::bridge::relay",
-                    "guest message not sent: {}",
-                    error.message
-                );
-                self.inline
-                    .post_in(
-                        chat_id,
-                        &InlinePost {
-                            text: format!(
-                                "Couldn't send this to {} right now. Try again in a bit.",
-                                self.config.agent_name
-                            ),
-                            reply_to: Some(message_id),
-                            key: format!("guest-failed:{chat_id}:{message_id}"),
-                            file: None,
-                            buttons: Vec::new(),
-                            silent: true,
-                            as_owner: false,
-                        },
-                    )
+                self.guest_send_failed(chat_id, message_id, &error.message)
                     .await?;
             }
         }
         self.store.kv_set(&seen, "1")?;
         Ok(())
+    }
+
+    /// Sends the header that roots a chat's remote thread and remembers it.
+    async fn open_lane(
+        &self,
+        chat_id: i64,
+        chat_title: Option<&str>,
+        target: &str,
+    ) -> Result<String, ConnectorError> {
+        let request_id =
+            correlation_id(&format!("{}\0lane\0{chat_id}", self.config.request_salt), 0);
+        let store_error =
+            |error: StoreError| ConnectorError::new(FailureKind::Transient, error.to_string());
+        let root = match self.connector.open_lane(chat_title).await? {
+            Some(root) => root,
+            None => {
+                self.store
+                    .kv_set(&format!("guest.request:{request_id}"), target)
+                    .map_err(store_error)?;
+                self.connector
+                    .send(&OutboundMessage {
+                        request_id,
+                        text: render::lane_header(chat_title),
+                        ..Default::default()
+                    })
+                    .await?
+            }
+        };
+        self.store
+            .kv_set(&format!("guest.remote:{root}"), target)
+            .map_err(store_error)?;
+        self.store
+            .kv_set(&format!("guest.thread:{chat_id}"), &root)
+            .map_err(store_error)?;
+        self.store
+            .kv_set(&format!("guest.root:{root}"), &chat_id.to_string())
+            .map_err(store_error)?;
+        Ok(root)
+    }
+
+    async fn guest_send_failed(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        reason: &str,
+    ) -> RelayResult<()> {
+        log::warn!(
+            target: "inline::bridge::relay",
+            "guest message not sent: {reason}"
+        );
+        self.inline
+            .post_in(
+                chat_id,
+                &InlinePost {
+                    text: format!(
+                        "Couldn't send this to {} right now. Try again in a bit.",
+                        self.config.agent_name
+                    ),
+                    reply_to: Some(message_id),
+                    key: format!("guest-failed:{chat_id}:{message_id}"),
+                    file: None,
+                    buttons: Vec::new(),
+                    silent: true,
+                    as_owner: false,
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    fn clear_pending_guests(&self) -> RelayResult<()> {
+        for (key, _) in self.store.kv_prefix(GUEST_PENDING_PREFIX)? {
+            self.store.kv_delete(&key)?;
+        }
+        Ok(())
+    }
+
+    /// The guest request an answer that replies to nothing belongs to: only
+    /// when exactly one is waiting, and recently. Otherwise the answer is
+    /// the owner's.
+    fn sole_pending_guest(&self) -> RelayResult<Option<(String, GuestTarget)>> {
+        let mut waiting = Vec::new();
+        for (key, value) in self.store.kv_prefix(GUEST_PENDING_PREFIX)? {
+            match serde_json::from_str::<GuestTarget>(&value) {
+                Ok(target) if now() - target.at <= GUEST_ROUTE_SECONDS => {
+                    waiting.push((key, target))
+                }
+                _ => self.store.kv_delete(&key)?,
+            }
+        }
+        Ok(if waiting.len() == 1 {
+            waiting.pop()
+        } else {
+            None
+        })
+    }
+
+    /// The request an answer to `chat_id`'s lane header belongs to: its only
+    /// waiting request (cleared), or, when several or none wait, the chat
+    /// itself (posted without quoting).
+    fn pending_in_chat(&self, chat_id: i64) -> RelayResult<Option<GuestTarget>> {
+        let mut waiting = Vec::new();
+        for (key, value) in self.store.kv_prefix(GUEST_PENDING_PREFIX)? {
+            if let Ok(target) = serde_json::from_str::<GuestTarget>(&value)
+                && target.chat_id == chat_id
+                && now() - target.at <= GUEST_ROUTE_SECONDS
+            {
+                waiting.push((key, target));
+            }
+        }
+        if waiting.len() == 1 {
+            let (key, target) = waiting.pop().expect("one");
+            self.store.kv_delete(&key)?;
+            return Ok(Some(target));
+        }
+        // Several wait: the agent answers them in one turn, so this answer
+        // covers them all.
+        for (key, _) in waiting {
+            self.store.kv_delete(&key)?;
+        }
+        Ok(Some(GuestTarget {
+            chat_id,
+            message_id: 0,
+            at: now(),
+            threaded: true,
+        }))
+    }
+
+    /// Whether the agent already answered `target` in Inline with its own
+    /// tools: a message it sent (as the bot, or "Sent via" an agent) after
+    /// the request that replies to it, or replies to nothing while it is the
+    /// chat's only waiting request. The relay's own posts don't count. On
+    /// error it answers no, so an answer is never lost (at worst doubled).
+    async fn answered_with_tools(&self, target: &GuestTarget) -> bool {
+        if target.message_id == 0 {
+            return false;
+        }
+        let found = match self
+            .inline
+            .agent_messages_after(target.chat_id, target.message_id)
+            .await
+        {
+            Ok(found) => found,
+            Err(error) => {
+                log::warn!(target: "inline::bridge::relay", "agent reply check failed: {error}");
+                return false;
+            }
+        };
+        let others_waiting = self
+            .store
+            .kv_prefix(GUEST_PENDING_PREFIX)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|(_, value)| serde_json::from_str::<GuestTarget>(value).ok())
+                    .any(|other| {
+                        other.chat_id == target.chat_id && other.message_id != target.message_id
+                    })
+            })
+            .unwrap_or(true);
+        found.iter().any(|(id, reply_to)| {
+            let ours = self
+                .store
+                .kv_get(&format!("guest.posted:{}:{id}", target.chat_id))
+                .ok()
+                .flatten()
+                .is_some();
+            !ours
+                && match reply_to {
+                    Some(parent) => *parent == target.message_id,
+                    None => !others_waiting,
+                }
+        })
     }
 
     /// Handles remote messages that belong to a guest: the echo of a guest's
@@ -2064,7 +2273,7 @@ impl Relay {
                 self.open_turn(message, None)?;
                 // The owner wrote in the remote app; answers are theirs.
                 if self.store.link(&message.id, part::TEXT)?.is_none() {
-                    self.store.kv_delete(GUEST_ROUTE_KEY)?;
+                    self.clear_pending_guests()?;
                     self.store.kv_set(OWNER_WAITING_KEY, "1")?;
                 }
                 Ok(false)
@@ -2144,19 +2353,56 @@ impl Relay {
                 .and_then(|value| serde_json::from_str::<GuestTarget>(&value).ok()))
         };
         let target = match (message.reply_to.as_deref(), turn) {
+            // An answer to a lane's header belongs to that chat: to its one
+            // waiting request, or to the chat itself when several wait.
+            (Some(parent), _)
+                if self
+                    .store
+                    .kv_get(&format!("guest.root:{parent}"))?
+                    .is_some() =>
+            {
+                let chat_id: i64 = self
+                    .store
+                    .kv_get(&format!("guest.root:{parent}"))?
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or_default();
+                self.pending_in_chat(chat_id)?
+            }
             // A reply goes where its parent came from: a guest, or the owner.
-            (Some(parent), _) => stored(&format!("guest.remote:{parent}"))?,
+            (Some(parent), _) => {
+                let target = stored(&format!("guest.remote:{parent}"))?;
+                if target.is_some() {
+                    self.store
+                        .kv_delete(&format!("{GUEST_PENDING_PREFIX}{parent}"))?;
+                }
+                target
+            }
             (None, Some(turn)) => turn,
             // The agent's own messages (routines, reminders) are the owner's.
             (None, None) if self.connector.capabilities().turns => None,
-            // No turns: the last guest, for a while, unless the owner spoke.
-            (None, None) => {
-                stored(GUEST_ROUTE_KEY)?.filter(|target| now() - target.at <= GUEST_ROUTE_SECONDS)
-            }
+            // The owner spoke since: the answer is likely theirs.
+            (None, None) if self.store.kv_get(OWNER_WAITING_KEY)?.is_some() => None,
+            // No turns: the one waiting guest request, for a while.
+            (None, None) => match self.sole_pending_guest()? {
+                Some((key, target)) => {
+                    self.store.kv_delete(&key)?;
+                    Some(target)
+                }
+                None => None,
+            },
         };
         let Some(target) = target else {
             return Ok(false);
         };
+        if self.answered_with_tools(&target).await {
+            // Its note here ("Replied in # Pricing") stays in the agent's app.
+            self.store.kv_set(&reply_key, "kept")?;
+            self.store.kv_set(
+                &format!("guest.remote:{}", message.id),
+                &serde_json::to_string(&target).expect("guest target serializes"),
+            )?;
+            return Ok(true);
+        }
         let inline_id = self
             .inline
             .post_in(
@@ -2172,6 +2418,8 @@ impl Relay {
                 },
             )
             .await?;
+        self.store
+            .kv_set(&format!("guest.posted:{}:{inline_id}", target.chat_id), "1")?;
         self.store.kv_set(
             &reply_key,
             &serde_json::to_string(&GuestReply {

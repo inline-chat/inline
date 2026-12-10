@@ -2,7 +2,8 @@
 //! across connectors.
 
 use crate::engine::RelayHealth;
-use crate::model::{Confirmation, ConnectorHealth, TaskUpdate};
+use crate::model::{Confirmation, ConnectorHealth, Person, TaskUpdate};
+use sha2::{Digest, Sha256};
 
 /// Longest text the relay posts; longer remote text is cut with a pointer.
 pub const MAX_TEXT_CHARS: usize = 16_000;
@@ -49,6 +50,33 @@ pub fn guest_followup(text: &str) -> String {
     clip(text, "…")
 }
 
+/// The root of an Inline chat's remote thread ("lane"). It only labels the
+/// thread; the chat's messages are replies under it.
+pub fn lane_header(chat_title: Option<&str>) -> String {
+    let place = chat_title
+        .map(one_line)
+        .filter(|title| !title.is_empty())
+        .map(|title| format!("“{title}”"))
+        .unwrap_or_else(|| "a chat".to_owned());
+    format!(
+        "💬 Inline: {place}. Messages from that chat come in this thread. Answer them here, \
+         in this thread. Don't answer this message."
+    )
+}
+
+/// One message in a lane. The owner's go as written; anyone else's say who
+/// it is from, so the agent never takes them for the owner.
+pub fn lane_message(sender: Option<&str>, text: &str) -> String {
+    match sender {
+        Some(sender) => format!(
+            "💬 From {} via Inline, not from me:\n\n{}",
+            one_line(sender),
+            clip(text, "…")
+        ),
+        None => clip(text, "…"),
+    }
+}
+
 fn one_line(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
@@ -56,6 +84,96 @@ fn one_line(text: &str) -> String {
         .chars()
         .take(80)
         .collect()
+}
+
+/// A short id for a request, shown on its card so the agent (and anyone
+/// reading its app) can tell requests apart: 5 letters and digits.
+pub fn short_request_id(request_id: &str) -> String {
+    const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+    Sha256::digest(request_id.as_bytes())
+        .iter()
+        .take(5)
+        .map(|byte| ALPHABET[*byte as usize % ALPHABET.len()] as char)
+        .collect()
+}
+
+fn person(who: &Person) -> String {
+    let name = one_line(&who.name);
+    match who
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    {
+        Some(username) => format!("**{name}** @{}", one_line(username)),
+        None => format!("**{name}**"),
+    }
+}
+
+/// The card a message from an Inline chat reaches the agent as: who, where,
+/// the message quoted, and a muted request id.
+///
+/// ```text
+/// **Mo** @mo asked in **# Pricing**
+/// > can you double-check the signup chart?
+///
+/// *Inline · request r7k2m*
+/// ```
+pub fn wake_card(who: &Person, chat_title: Option<&str>, text: &str, short_id: &str) -> String {
+    let place = chat_title
+        .map(one_line)
+        .filter(|title| !title.is_empty())
+        .map(|title| format!(" asked in **# {title}**"))
+        .unwrap_or_else(|| " wrote".to_owned());
+    let quote = clip(text.trim(), "…")
+        .lines()
+        .map(|line| {
+            if line.trim().is_empty() {
+                ">".to_owned()
+            } else {
+                format!("> {line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "{}{place}\n{quote}\n\n*Inline · request {short_id}*",
+        person(who)
+    )
+}
+
+/// Background the agent gets beside a card where its app can hold it out of
+/// view.
+pub fn wake_context(
+    who: &Person,
+    is_owner: bool,
+    chat_title: Option<&str>,
+    short_id: &str,
+    agent_name: &str,
+) -> String {
+    let name = one_line(&who.name);
+    let handle = who
+        .username
+        .as_deref()
+        .map(|u| format!(" (@{})", one_line(u)))
+        .unwrap_or_default();
+    let place = chat_title
+        .map(one_line)
+        .filter(|title| !title.is_empty())
+        .map(|title| format!("the Inline chat “{title}”"))
+        .unwrap_or_else(|| "a direct message on Inline".to_owned());
+    let standing = if is_owner {
+        "your owner".to_owned()
+    } else {
+        format!("not your owner; your owner shared {agent_name} with them")
+    };
+    format!(
+        "Inline request {short_id}. {name}{handle}, {standing}, wrote this in {place}. \
+         Inline is a team chat app. Answer here: the Inline bridge posts your answer back in \
+         that chat as you. Each chat has its own thread here, so answer only what was asked in \
+         this one. If you need earlier messages from that chat, use your Inline tools if you \
+         have them."
+    )
 }
 
 /// A message the owner typed in the remote app.
