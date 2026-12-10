@@ -179,3 +179,16 @@ describe("native formatting at arbitrary scalar boundaries", () => {
     expect(parsed.sourceToOutput.every((offset, index) => offset === index)).toBe(true)
   })
 })
+
+describe("pasted output", () => {
+  test("emphasis around only punctuation stays literal", () => {
+    for (const text of ["Accept: */*", "a *-* b", "**/**", "x *!?* y"]) {
+      const parsed = parseMarkdownWithSourceMap(text)
+      expect(parsed.text).toBe(text)
+      expect(parsed.entities).toEqual([])
+    }
+    const italic = parseMarkdownWithSourceMap("*/a/*")
+    expect(italic.text).toBe("/a/")
+    expect(italic.entities).toEqual([entity(MessageEntity_Type.ITALIC, 0, 3)])
+  })
+})
