@@ -126,7 +126,7 @@ Run inside a coding agent, the CLI signs what it sends: recipients see “Sent v
 
 Destructive commands never prompt in JSON mode and require `--yes`. Pass it only for the exact user-approved target. After an uncertain write result, inspect the target before retrying to avoid duplicates.
 
-Send text and attachment captions support [rich Markdown](message-formatting.md), including tables, code, images, disclosures, inline styles, and math. Use `--text-file report.md` or `--stdin` for multiline content, or single-quote `--text` to protect backticks and dollar signs from the shell. `inline messages send --help` lists the syntax. Explicit `--mention` ranges disable Markdown parsing; use Markdown mention links when combining mentions with formatting.
+Send text and attachment captions support [rich Markdown](message-formatting.md), including tables, code, images, disclosures, inline styles, and math. Use `--text-file report.md` or `--stdin` for multiline content, or single-quote `--text` to protect backticks and dollar signs from the shell. `inline messages send --help` lists the syntax. Explicit `--mention` ranges disable Markdown parsing; use Markdown mention links when combining mentions with formatting. Put pasted logs and terminal output in a fenced code block, or send them with `--plain-text` to skip Markdown entirely (also on `inline messages edit`).
 
 ## Wait for a reply
 
