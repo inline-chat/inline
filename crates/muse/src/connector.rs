@@ -70,6 +70,50 @@ impl Default for MuseSettings {
     }
 }
 
+/// How often the muse.ai sign-in is renewed while the link stays up. A
+/// reconnect renews it anyway; this covers links that stay up for days, so an
+/// ended session is renewed (one-tap) while idle, not when a message waits.
+const KEEP_FRESH_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Renews credentials in the background while a link is up. Dropping it stops
+/// further renewals; one already running finishes (its Chrome is closed
+/// properly) and its fresh credentials serve the next connect.
+struct KeepFresh(Option<tokio::sync::oneshot::Sender<()>>);
+
+impl KeepFresh {
+    fn start(credentials: Arc<dyn CredentialSource>, every: Duration) -> Self {
+        let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(every) => {}
+                    _ = &mut stopped => return,
+                }
+                match credentials.credentials(true).await {
+                    Ok(_) => log::info!(target: "inline::bridge::muse", "muse.ai sign-in renewed"),
+                    Err(MuseError::NeedsLogin(reason)) => log::warn!(
+                        target: "inline::bridge::muse",
+                        "muse.ai needs a sign-in; Muse keeps working until its link drops: {reason}"
+                    ),
+                    Err(error) => log::info!(
+                        target: "inline::bridge::muse",
+                        "muse.ai sign-in not renewed this time: {error}"
+                    ),
+                }
+            }
+        });
+        Self(Some(stop))
+    }
+}
+
+impl Drop for KeepFresh {
+    fn drop(&mut self) {
+        if let Some(stop) = self.0.take() {
+            let _ = stop.send(());
+        }
+    }
+}
+
 /// Checkpoints written before `v` existed mixed live-stream and chat seqs.
 const CHECKPOINT_VERSION: u32 = 2;
 
@@ -213,6 +257,7 @@ impl MuseConnector {
         let client = self.connect().await?;
         *self.client.lock().await = Some(client.clone());
         *self.stuck.lock().expect("stuck lock") = None;
+        let _keep_fresh = KeepFresh::start(self.credentials.clone(), KEEP_FRESH_EVERY);
 
         if let Ok(identity) = client.identity().await
             && let Some(name) = identity
@@ -1484,6 +1529,31 @@ mod tests {
         fn credentials(&self, _: bool) -> BoxFuture<'_, MuseResult<Credentials>> {
             Box::pin(async { Err(MuseError::NeedsLogin("test".into())) })
         }
+    }
+
+    struct CountingCreds(std::sync::atomic::AtomicUsize);
+    impl CredentialSource for CountingCreds {
+        fn credentials(&self, refresh: bool) -> BoxFuture<'_, MuseResult<Credentials>> {
+            assert!(refresh, "keep-fresh always asks for fresh credentials");
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Err(MuseError::NeedsLogin("test".into())) })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keep_fresh_renews_on_schedule_and_stops_when_dropped() {
+        let creds = Arc::new(CountingCreds(Default::default()));
+        let keep = KeepFresh::start(creds.clone(), Duration::from_secs(60));
+        let count = || creds.0.load(std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(59)).await;
+        assert_eq!(count(), 0);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(count(), 1);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(count(), 2);
+        drop(keep);
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert_eq!(count(), 2);
     }
 
     fn connector() -> MuseConnector {

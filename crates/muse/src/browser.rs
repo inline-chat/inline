@@ -52,6 +52,10 @@ const MUSE_URL: &str = "https://muse.ai/";
 /// The bridge service only writes `inline::bridge*` targets to its log.
 const LOG: &str = "inline::bridge::muse";
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long muse.ai may take to accept a TCP connection before it counts as
+/// unreachable.
+const REACH_TIMEOUT: Duration = Duration::from_secs(10);
+const OFFLINE: &str = "muse.ai is unreachable; the network may be down";
 /// How long to wait for the page to open its Muse link after pressing the
 /// remembered account's one-tap "Log in".
 const ONE_TAP_TIMEOUT: Duration = Duration::from_secs(45);
@@ -147,6 +151,11 @@ impl BrowserCredentials {
 
     async fn fresh(&self) -> MuseResult<Credentials> {
         let _busy = self.busy.lock().await;
+        // Offline, the page can't load: say so instead of spending a headless
+        // Chrome and a minute on it.
+        if !muse_reachable(&self.config).await {
+            return Err(MuseError::Connect(OFFLINE.into()));
+        }
         let _profile = ProfileLock::acquire(&self.config.profile_dir, PROFILE_LOCK_WAIT).await?;
         let marker = one_tap_marker(&self.config.profile_dir);
         let one_tap = !marker.exists();
@@ -167,6 +176,11 @@ impl BrowserCredentials {
             let _ = tokio::fs::write(&marker, b"").await;
         } else if result.is_ok() && !one_tap {
             let _ = tokio::fs::remove_file(&marker).await;
+        }
+        // A page still loading at the deadline is usually the network
+        // dropping mid-capture, not Muse.
+        if matches!(result, Err(MuseError::Timeout(_))) && !muse_reachable(&self.config).await {
+            return Err(MuseError::Connect(OFFLINE.into()));
         }
         result
     }
@@ -192,6 +206,23 @@ impl CredentialSource for BrowserCredentials {
             Ok(creds)
         })
     }
+}
+
+/// Whether muse.ai accepts a connection at all, through the proxy when one is
+/// set.
+async fn muse_reachable(config: &BrowserConfig) -> bool {
+    let host = MUSE_URL
+        .trim_start_matches("https://")
+        .trim_end_matches('/');
+    let connect = async {
+        match &config.socks5 {
+            Some(proxy) => crate::link::socks5_connect(proxy, host, 443).await.is_ok(),
+            None => tokio::net::TcpStream::connect((host, 443)).await.is_ok(),
+        }
+    };
+    tokio::time::timeout(REACH_TIMEOUT, connect)
+        .await
+        .unwrap_or(false)
 }
 
 /// Opens a visible Chrome window on the bridge profile at muse.ai and waits

@@ -711,7 +711,7 @@ async fn handshake(ws: &mut Ws) -> MuseResult<snow::TransportState> {
 }
 
 /// Minimal SOCKS5 CONNECT with remote DNS (RFC 1928, no auth).
-async fn socks5_connect(proxy: &str, host: &str, port: u16) -> MuseResult<TcpStream> {
+pub(crate) async fn socks5_connect(proxy: &str, host: &str, port: u16) -> MuseResult<TcpStream> {
     let err = |what: &str| MuseError::Connect(format!("proxy: {what}"));
     let mut s = TcpStream::connect(proxy)
         .await
