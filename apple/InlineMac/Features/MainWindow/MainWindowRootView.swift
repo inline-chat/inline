@@ -18,6 +18,7 @@ struct MainWindowRootView: View {
   @State private var nativeTab = NativeWindowTabModel()
   @State private var nativeTabShortcutUnsubscribe: (() -> Void)?
   @State private var topLevelRoute: TopLevelRoute = .loading
+  @AppStorage(DevBarPreference.visibleKey) private var devBarVisible = false
   private let nav3: Nav3
   private let chatOpenPreloader: Nav3ChatOpenPreloadBridge
   private let keyMonitor: KeyMonitor
@@ -63,7 +64,12 @@ struct MainWindowRootView: View {
   }
 
   var body: some View {
-    topLevelContent
+    VStack(spacing: 0) {
+      topLevelContent
+      if devBarVisible {
+        DevBar()
+      }
+    }
     .environment(dependencies: windowDependencies)
     .environment(\.nav, nav3)
     .environment(\.mainWindowID, windowID)
@@ -100,6 +106,7 @@ struct MainWindowRootView: View {
     .nativeWindowTab(title: nativeTab.title, icon: nativeTab.iconPeer)
     .onAppear {
       PerformanceTrace.event("MainWindowRootAppear", category: .launch)
+      LaunchTimeline.mark(.firstWindow)
       syncTopLevelRoute(viewModel.topLevelRoute)
       nativeTab.update(peer: currentSelectedPeer)
       syncCurrentPeer()
@@ -187,6 +194,7 @@ struct MainWindowRootView: View {
 
   private func syncTopLevelRoute(_ route: TopLevelRoute) {
     if route == .main {
+      LaunchTimeline.mark(.mainUI)
       AppSettings.shared.resolveSidebarModeForCurrentAccount()
       MacPermissions.ensureNotificationAuthorizationIfNeeded()
       sidebarViewModel.setTemporaryPeer(

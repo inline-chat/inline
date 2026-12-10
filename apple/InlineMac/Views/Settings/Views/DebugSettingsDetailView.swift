@@ -14,6 +14,7 @@ struct DebugSettingsDetailView: View {
   @State private var databaseErrorMessage = ""
   @State private var showDatabaseError = false
   @State private var unredactedLogs = Log.unredactedLocalLogs
+  @AppStorage(DevBarPreference.visibleKey) private var devBarVisible = false
 #if DEBUG || DEBUG_BUILD
   @State private var showThemeWorkshop = false
   @State private var messageGestureTracing = MessageGestureTrace.isEnabled
@@ -76,6 +77,14 @@ struct DebugSettingsDetailView: View {
           )
         }
         .settingsSearchAnchor(.macDevtools)
+
+        Toggle(isOn: $devBarVisible) {
+          SettingsRowLabel(
+            .devBar,
+            description: "Show live FPS, frame time, memory, CPU and load time with quick appearance switches at the bottom of the main window. Toggle with ⌥⌘B."
+          )
+        }
+        .settingsSearchAnchor(.devBar)
 
 #if DEBUG || DEBUG_BUILD
         LabeledContent {

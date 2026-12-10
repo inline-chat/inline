@@ -130,6 +130,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationDidFinishLaunching(_: Notification) {
+    LaunchTimeline.mark(.didFinishLaunching)
     #if DEBUG
     if PeerInfoDebugFixture.isRequested {
       setupMainMenu()

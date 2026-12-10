@@ -113,6 +113,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
   case appPermissions
   case connectionSecurity
   case macDevtools
+  case devBar
   case onboarding
   case playground
   case appCache
@@ -171,7 +172,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
          .quickForward, .coreTextMessageText, .timelineMessageList,
          .fileBrowser, .uploadWhileWriting:
       .experimental
-    case .syncEngine, .appPermissions, .connectionSecurity, .macDevtools, .onboarding, .playground,
+    case .syncEngine, .appPermissions, .connectionSecurity, .macDevtools, .devBar, .onboarding, .playground,
          .appCache, .mediaCache, .dismissedPopovers, .themeWorkshop, .localDatabase:
       .debug
     }
@@ -260,6 +261,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .appPermissions: "App Permissions"
     case .connectionSecurity: "Connection Security"
     case .macDevtools: "MacDevtools"
+    case .devBar: "Dev Bar"
     case .onboarding: "Onboarding"
     case .playground: "Playground"
     case .appCache: "App Cache"
@@ -319,7 +321,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
       "Agents"
     case .quickForward, .coreTextMessageText, .timelineMessageList: "Messages"
     case .fileBrowser, .uploadWhileWriting: "Files"
-    case .syncEngine, .appPermissions, .connectionSecurity, .macDevtools, .onboarding, .playground: "Tools"
+    case .syncEngine, .appPermissions, .connectionSecurity, .macDevtools, .devBar, .onboarding, .playground: "Tools"
     case .appCache, .mediaCache, .dismissedPopovers: "Recovery"
     case .themeWorkshop: "Appearance"
     case .localDatabase: "Database"
@@ -410,6 +412,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .appPermissions: ["notifications", "microphone", "permissions"]
     case .connectionSecurity: ["protocol", "authentication"]
     case .macDevtools: ["developer tools"]
+    case .devBar: ["fps", "frame rate", "memory", "cpu", "performance", "launch time", "appearance"]
     case .onboarding: []
     case .playground: ["components", "fixtures"]
     case .appCache: ["clear", "reset", "reload"]

@@ -885,6 +885,16 @@ final class AppMenu: NSObject {
     macDevtoolsItem.image = NSImage(systemSymbolName: "ladybug", accessibilityDescription: nil)
     windowMenu.addItem(macDevtoolsItem)
 
+    let devBarItem = NSMenuItem(
+      title: "Show Dev Bar",
+      action: #selector(toggleDevBar(_:)),
+      keyEquivalent: "b"
+    )
+    devBarItem.keyEquivalentModifierMask = [.command, .option]
+    devBarItem.target = self
+    devBarItem.image = NSImage(systemSymbolName: "gauge.with.dots.needle.33percent", accessibilityDescription: nil)
+    windowMenu.addItem(devBarItem)
+
 #if DEBUG || DEBUG_BUILD
     let playgroundItem = NSMenuItem(
       title: "Open Playground",
@@ -1127,6 +1137,10 @@ final class AppMenu: NSObject {
 
   @objc private func openMacDevtools(_ sender: Any?) {
     MacDevtoolsWindowController.show(sender: sender)
+  }
+
+  @objc private func toggleDevBar(_: Any?) {
+    DevBarPreference.toggle()
   }
 
 #if DEBUG || DEBUG_BUILD
@@ -1530,6 +1544,11 @@ extension AppMenu: NSMenuItemValidation {
     if menuItem.action == #selector(toggleAlwaysOnTop(_:)) {
       menuItem.state = NSApp.keyWindow?.level == .floating ? .on : .off
       return NSApp.keyWindow != nil
+    }
+
+    if menuItem.action == #selector(toggleDevBar(_:)) {
+      menuItem.state = DevBarPreference.isVisible ? .on : .off
+      return true
     }
 
     guard let dependencies else { return false }
