@@ -509,6 +509,8 @@ struct ChatView: View {
         }
       )
     }
+    // The root's toasts sit under this sheet; chat info's own (auto-delete's undo countdown) show here.
+    .toastView()
     .navigationTransition(.zoom(sourceID: TransitionID.chatInfo, in: chatInfoTransition))
     .presentationDetents([.large])
     .presentationDragIndicator(.hidden)
