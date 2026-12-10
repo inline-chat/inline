@@ -74,6 +74,11 @@ const GUEST_PENDING_PREFIX: &str = "guest.pending:";
 const GUEST_ROUTE_SECONDS: i64 = 15 * 60;
 /// Guest chats shown the agent typing, so they can be cleared.
 const TYPING_GUESTS_KEY: &str = "typing.guests";
+/// Inline clients drop a typing indicator after about 6 s, so a long turn
+/// re-sends it.
+const TYPING_REFRESH: Duration = Duration::from_secs(4);
+/// A connector that never says it stopped typing stops showing after this.
+const TYPING_MAX: Duration = Duration::from_secs(15 * 60);
 /// Turns of a network that reports them (see `Turns`).
 const TURNS_KEY: &str = "guest.turns";
 /// Answered turns remembered, for the agent's later messages in them.
@@ -250,6 +255,14 @@ pub struct Relay {
     /// When the connector first stopped since it was last ready, and why: a
     /// reconnect logs how long the agent was unreachable.
     down_since: std::sync::Mutex<Option<(std::time::Instant, String)>>,
+    /// Since when the agent shows as typing, and in which lane chats.
+    typing: std::sync::Mutex<TypingShown>,
+}
+
+#[derive(Default)]
+struct TypingShown {
+    agent: Option<std::time::Instant>,
+    lanes: HashMap<i64, std::time::Instant>,
 }
 
 impl std::fmt::Debug for Relay {
@@ -281,6 +294,7 @@ impl Relay {
             owner_typing_at: Default::default(),
             sign_out_notice: None,
             down_since: Default::default(),
+            typing: Default::default(),
         }
     }
 
@@ -356,6 +370,8 @@ impl Relay {
                 tokio::pin!(run);
                 let mut tick = tokio::time::interval(PENDING_RETRY_TICK);
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                let mut typing_tick = tokio::time::interval(TYPING_REFRESH);
+                typing_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 let mut run_result = None;
                 loop {
                     tokio::select! {
@@ -380,6 +396,11 @@ impl Relay {
                             // Drain anything the connector queued before returning.
                             run_result = Some(result);
                         }
+                        _ = typing_tick.tick() => {
+                            if let Err(error) = self.refresh_typing().await {
+                                log::debug!(target: "inline::bridge::relay", "typing refresh failed: {error}");
+                            }
+                        },
                         _ = tick.tick() => {
                             if let Err(error) = self.retry_pending().await {
                                 log::warn!(target: "inline::bridge::relay", "pending retry failed: {error}");
@@ -389,6 +410,7 @@ impl Relay {
                     }
                 }
             };
+            self.forget_typing();
             if outcome.is_ok() || started.elapsed() > Duration::from_secs(120) {
                 parked_delay = PARKED_RETRY_MIN;
                 last_stop = None;
@@ -542,13 +564,34 @@ impl Relay {
         match event {
             ConnectorEvent::Message(message) => self.apply_message(message).await,
             ConnectorEvent::Task(task) => self.apply_task(task).await,
-            ConnectorEvent::Typing(active) => self.apply_typing(active).await,
+            ConnectorEvent::Typing(active) => {
+                {
+                    let mut shown = self.typing.lock().expect("typing lock");
+                    shown.agent = if active {
+                        Some(shown.agent.unwrap_or_else(std::time::Instant::now))
+                    } else {
+                        None
+                    };
+                }
+                self.apply_typing(active).await
+            }
             ConnectorEvent::LaneTyping { lane, active } => {
                 if let Some(chat_id) = self
                     .store
                     .kv_get(&format!("guest.root:{lane}"))?
                     .and_then(|value| value.parse::<i64>().ok())
                 {
+                    {
+                        let mut shown = self.typing.lock().expect("typing lock");
+                        if active {
+                            shown
+                                .lanes
+                                .entry(chat_id)
+                                .or_insert_with(std::time::Instant::now);
+                        } else {
+                            shown.lanes.remove(&chat_id);
+                        }
+                    }
                     self.inline_soft(self.inline.typing_in(chat_id, active).await);
                 }
                 Ok(())
@@ -560,6 +603,9 @@ impl Relay {
             ConnectorEvent::Health(health) => {
                 if health == ConnectorHealth::Ready {
                     self.store.kv_delete(SIGNED_OUT_NOTICE_KEY)?;
+                    // Messages that waited out a sign-in or an outage go now,
+                    // not when their backoff runs out.
+                    self.store.pending_due_by(now())?;
                 }
                 self.set_connector_health(health);
                 Ok(())
@@ -567,6 +613,36 @@ impl Relay {
             ConnectorEvent::ReadUpTo(remote_id) => self.apply_read(&remote_id).await,
             ConnectorEvent::Profile(profile) => self.apply_profile(profile).await,
         }
+    }
+
+    /// Re-sends typing that is still on, so it lasts through a long turn.
+    pub(crate) async fn refresh_typing(&self) -> RelayResult<()> {
+        let (agent, lanes) = {
+            let mut shown = self.typing.lock().expect("typing lock");
+            if shown
+                .agent
+                .is_some_and(|since| since.elapsed() > TYPING_MAX)
+            {
+                shown.agent = None;
+            }
+            shown.lanes.retain(|_, since| since.elapsed() <= TYPING_MAX);
+            (
+                shown.agent.is_some(),
+                shown.lanes.keys().copied().collect::<Vec<_>>(),
+            )
+        };
+        if agent {
+            self.apply_typing(true).await?;
+        }
+        for chat_id in lanes {
+            self.inline_soft(self.inline.typing_in(chat_id, true).await);
+        }
+        Ok(())
+    }
+
+    /// Typing ends with the connector run that showed it.
+    fn forget_typing(&self) {
+        *self.typing.lock().expect("typing lock") = TypingShown::default();
     }
 
     /// The agent's typing shows where its open turns came from: the owner's
@@ -1266,6 +1342,12 @@ impl Relay {
 
     /// Deletions cannot reach the remote; say so once for a delivered message.
     async fn owner_delete(&self, message_id: i64) -> RelayResult<()> {
+        // Deleted before it reached the agent: it never will.
+        if let Some(pending) = self.store.pending_by_inline(message_id)? {
+            self.store.settle_send(&pending.request_id, None)?;
+            self.publish_pending_count()?;
+            return Ok(());
+        }
         let Some(remote_id) = self.store.remote_for_inline(message_id)? else {
             return Ok(());
         };
@@ -2019,9 +2101,14 @@ impl Relay {
             }
             _ => None,
         };
-        self.inline
-            .edit(inline_id, text, buttons.as_deref())
-            .await?;
+        if let Err(error) = self.inline.edit(inline_id, text, buttons.as_deref()).await {
+            if !message_gone(&error) {
+                return Err(error.into());
+            }
+            // Deleted in Inline: nothing left to update.
+            log::debug!(target: "inline::bridge::relay", "not editing message {inline_id}; it was deleted in Inline");
+            return Ok(());
+        }
         match record {
             Some(mut record) => {
                 record.text = text.to_owned();
@@ -2390,9 +2477,14 @@ impl Relay {
             };
             let rendered = text_hash(&text);
             if reply.rendered != rendered && !message.text.trim().is_empty() {
-                self.inline
+                if let Err(error) = self
+                    .inline
                     .edit_in(reply.chat_id, reply.inline_id, &text)
-                    .await?;
+                    .await
+                    && !message_gone(&error)
+                {
+                    return Err(error.into());
+                }
                 reply.rendered = rendered;
                 self.store.kv_set(
                     &reply_key,
@@ -2739,4 +2831,17 @@ fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or_default()
+}
+
+/// Inline refused an edit because the message is gone (deleted).
+fn message_gone(error: &InlineError) -> bool {
+    let text = error.0.to_ascii_lowercase();
+    [
+        "message_id_invalid",
+        "invalid message id",
+        "message id is invalid",
+        "message not found",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
 }

@@ -12,6 +12,8 @@ struct FakeInline {
     fail_next_post: Mutex<bool>,
     fail_next_file_post: Mutex<bool>,
     fail_next_edit: Mutex<bool>,
+    /// Edits fail as Inline does for a deleted message.
+    edits_gone: Mutex<bool>,
     fail_next_reaction: Mutex<bool>,
     fail_next_button_post: Mutex<bool>,
     fail_post_count: Mutex<u32>,
@@ -95,6 +97,11 @@ impl InlineSide for FakeInline {
         Box::pin(async move {
             if std::mem::take(&mut *self.fail_next_edit.lock().unwrap()) {
                 return Err(InlineError("temporary Inline outage".into()));
+            }
+            if *self.edits_gone.lock().unwrap() {
+                return Err(InlineError(
+                    "Invalid message id (MESSAGE_ID_INVALID)".into(),
+                ));
             }
             self.edits.lock().unwrap().push((
                 message_id,
@@ -3499,4 +3506,92 @@ async fn with_turns_typing_shows_in_the_chat_whose_turn_is_open() {
         .unwrap();
     assert_eq!(h.inline.typing_in.lock().unwrap().len(), 2);
     assert_eq!(*h.inline.typing.lock().unwrap(), vec![false, false, true]);
+}
+
+#[tokio::test]
+async fn an_edit_of_a_message_deleted_in_inline_is_dropped() {
+    let h = harness();
+    h.relay
+        .handle_remote(ConnectorEvent::Message(agent("m1", "first", "r1")))
+        .await
+        .unwrap();
+    *h.inline.edits_gone.lock().unwrap() = true;
+    h.relay
+        .handle_remote(ConnectorEvent::Message(agent("m1", "first, longer", "r2")))
+        .await
+        .expect("a gone message doesn't stall the relay");
+}
+
+#[tokio::test]
+async fn a_queued_message_deleted_before_delivery_is_never_sent() {
+    let h = harness();
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(
+            FailureKind::NeedsLogin,
+            "signed out",
+        )));
+    h.relay.handle_inline(owner_text(7, "hello")).await.unwrap();
+    assert_eq!(h.store.pending_sends().unwrap().len(), 1);
+    h.relay
+        .handle_inline(InlineEvent::Deleted { message_id: 7 })
+        .await
+        .unwrap();
+    assert!(h.store.pending_sends().unwrap().is_empty());
+    h.relay.retry_pending().await.unwrap();
+    assert_eq!(
+        h.connector.sends.lock().unwrap().len(),
+        1,
+        "only the first try"
+    );
+}
+
+#[tokio::test]
+async fn queued_messages_go_as_soon_as_the_connector_is_ready() {
+    let h = harness();
+    {
+        let mut results = h.connector.send_results.lock().unwrap();
+        for _ in 0..4 {
+            results.push_back(Err(ConnectorError::new(
+                FailureKind::NeedsLogin,
+                "signed out",
+            )));
+        }
+    }
+    h.relay.handle_inline(owner_text(7, "hello")).await.unwrap();
+    let wall = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+    };
+    assert!(h.store.pending_sends().unwrap()[0].next_attempt_at > wall());
+    h.relay
+        .handle_remote(ConnectorEvent::Health(ConnectorHealth::Ready))
+        .await
+        .unwrap();
+    assert!(h.store.pending_sends().unwrap()[0].next_attempt_at <= wall());
+}
+
+#[tokio::test]
+async fn typing_is_sent_again_while_the_agent_works() {
+    let h = harness();
+    h.relay
+        .handle_remote(ConnectorEvent::Typing(true))
+        .await
+        .unwrap();
+    h.relay.refresh_typing().await.unwrap();
+    h.relay.refresh_typing().await.unwrap();
+    assert_eq!(*h.inline.typing.lock().unwrap(), vec![true, true, true]);
+    h.relay
+        .handle_remote(ConnectorEvent::Typing(false))
+        .await
+        .unwrap();
+    h.relay.refresh_typing().await.unwrap();
+    assert_eq!(
+        *h.inline.typing.lock().unwrap(),
+        vec![true, true, true, false]
+    );
 }

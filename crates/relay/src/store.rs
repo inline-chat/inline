@@ -408,6 +408,15 @@ impl RelayStore {
         Ok(())
     }
 
+    /// Makes every queued send due by `at` at the latest.
+    pub fn pending_due_by(&self, at: i64) -> StoreResult<()> {
+        self.lock().execute(
+            "UPDATE pending_sends SET next_attempt_at = ?1 WHERE next_attempt_at > ?1",
+            params![at],
+        )?;
+        Ok(())
+    }
+
     /// Finds a reservation by correlation id.
     pub fn pending_by_request(&self, request_id: &str) -> StoreResult<Option<PendingSend>> {
         Ok(self
