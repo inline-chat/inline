@@ -739,7 +739,7 @@ impl SdkBackend {
             Ok(response) => Ok(response),
             Err(error) => {
                 if realtime_error_closes_session(&error) {
-                    self.clear_realtime().await;
+                    self.clear_realtime_if_current(&realtime).await;
                 }
                 if realtime_error_invalidates_account_authority(&error) {
                     // Logout owns the marker and the final local purge. Do
@@ -917,6 +917,25 @@ impl SdkBackend {
         let receiver = realtime.subscribe();
         *self.realtime.lock().await = Some(realtime);
         *self.realtime_events.lock().await = Some(receiver);
+    }
+
+    /// Clears the session only while it is still the one that failed: a
+    /// call that was in flight on an old socket (one a resume replaced)
+    /// must not tear down the new one.
+    async fn clear_realtime_if_current(&self, failed: &RealtimeSession) {
+        {
+            let mut current = self.realtime.lock().await;
+            if current
+                .as_ref()
+                .is_some_and(|current| !current.same_session(failed))
+            {
+                return;
+            }
+            *current = None;
+            *self.realtime_events.lock().await = None;
+        }
+        self.queued_realtime_events.lock().await.clear();
+        self.sync_required.store(true, Ordering::Release);
     }
 
     async fn clear_realtime(&self) {
@@ -9314,6 +9333,230 @@ mod tests {
         assert!(first.unwrap().dialogs.is_empty());
         assert!(second.unwrap().dialogs.is_empty());
         server.await.unwrap();
+    }
+
+    /// What a fake legacy realtime server does with the first held RPC.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum HeldRpc {
+        /// Never answered; the socket stays healthy and answers pings.
+        Slow,
+        /// The server closes the socket 1 s after the call reaches it.
+        SocketDrops,
+        /// The server goes silent (no results, no pongs) but keeps TCP open.
+        HalfOpen,
+    }
+
+    /// Serves one fake realtime connection: answers pings and `getChat`,
+    /// and holds `held_method` on the first connection as `held` says.
+    async fn serve_resume_lab_connection(
+        stream: tokio::net::TcpStream,
+        first: bool,
+        held: HeldRpc,
+        held_method: proto::Method,
+    ) {
+        let mut ws = accept_async(stream).await.unwrap();
+        let _ = read_test_client_message(&mut ws).await;
+        send_test_server_message(
+            &mut ws,
+            proto::ServerProtocolMessage {
+                id: 1,
+                body: Some(proto::server_protocol_message::Body::ConnectionOpen(
+                    proto::ConnectionOpen::default(),
+                )),
+            },
+        )
+        .await;
+        let mut next_id = 2;
+        let mut silent = false;
+        while let Some(Ok(frame)) = ws.next().await {
+            let WsMessage::Binary(data) = frame else {
+                continue;
+            };
+            if silent {
+                continue;
+            }
+            let message = proto::ClientMessage::decode(&*data).unwrap();
+            next_id += 1;
+            match message.body {
+                Some(proto::client_message::Body::Ping(ping)) => {
+                    send_test_server_message(
+                        &mut ws,
+                        proto::ServerProtocolMessage {
+                            id: next_id,
+                            body: Some(proto::server_protocol_message::Body::Pong(proto::Pong {
+                                nonce: ping.nonce,
+                            })),
+                        },
+                    )
+                    .await;
+                }
+                Some(proto::client_message::Body::RpcCall(call))
+                    if first && call.method == held_method as i32 =>
+                {
+                    match held {
+                        HeldRpc::Slow => {}
+                        HeldRpc::SocketDrops => {
+                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                            let _ = ws.close(None).await;
+                            return;
+                        }
+                        HeldRpc::HalfOpen => silent = true,
+                    }
+                }
+                Some(proto::client_message::Body::RpcCall(call))
+                    if call.method == proto::Method::GetChat as i32 =>
+                {
+                    send_test_server_message(
+                        &mut ws,
+                        rpc_result_message(
+                            next_id,
+                            message.id,
+                            proto::rpc_result::Result::GetChat(proto::GetChatResult::default()),
+                        ),
+                    )
+                    .await;
+                }
+                // Sync and everything else stay unanswered: only the
+                // runner's own waits are measured.
+                _ => {}
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    #[allow(dead_code)] // Read through Debug in the lab's report.
+    struct ResumeLab {
+        resume: std::time::Duration,
+        later_rpc: std::time::Duration,
+        held_outcome: String,
+        held_settled: std::time::Duration,
+        connections: usize,
+    }
+
+    /// One RPC is in flight on a real socket when the bridge resumes the
+    /// client (as `keep_connected` does after a Disconnected status). The
+    /// backend is built like the bridge's (no handshake on resume).
+    async fn real_socket_resume_lab(held: HeldRpc, held_method: proto::Method) -> ResumeLab {
+        use std::sync::atomic::AtomicUsize;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let counted = connections.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let first = counted.fetch_add(1, Ordering::AcqRel) == 0;
+                tokio::spawn(serve_resume_lab_connection(
+                    stream,
+                    first,
+                    held,
+                    held_method,
+                ));
+            }
+        });
+        let store = InMemoryStore::new();
+        store.save_session(connect_session()).await.unwrap();
+        let backend = SdkBackend::builder()
+            // Nothing listens here: the event receiver's sync fails fast and
+            // never reaches a real API.
+            .api_base_url("http://127.0.0.1:9")
+            .store(store)
+            .realtime_url(format!("ws://{addr}/realtime"))
+            .build()
+            .unwrap();
+        let client = InlineClient::builder().backend(backend).build().spawn();
+        let origin = tokio::time::Instant::now();
+        let held_call = {
+            let client = client.clone();
+            let input = match held_method {
+                proto::Method::SendMessage => {
+                    proto::rpc_call::Input::SendMessage(Default::default())
+                }
+                _ => proto::rpc_call::Input::GetChatHistory(Default::default()),
+            };
+            tokio::spawn(async move {
+                let result = client.invoke_rpc(held_method, input).await;
+                (
+                    match result {
+                        Ok(_) => "ok".to_owned(),
+                        Err(crate::ClientRequestError::Backend(error)) => {
+                            format!("{:?}", error.category)
+                        }
+                        Err(error) => error.to_string(),
+                    },
+                    origin.elapsed(),
+                )
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let started = tokio::time::Instant::now();
+        let resume = {
+            let client = client.clone();
+            tokio::spawn(async move {
+                let _ = client.resume_session().await;
+                started.elapsed()
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        client
+            .invoke_rpc(
+                proto::Method::GetChat,
+                proto::rpc_call::Input::GetChat(Default::default()),
+            )
+            .await
+            .unwrap();
+        let later_rpc = started.elapsed();
+        let resume = resume.await.unwrap();
+        let (held_outcome, held_settled) = held_call.await.unwrap();
+        // A call after the held one settled: does it still find the session
+        // the resume made, or open another?
+        client
+            .invoke_rpc(
+                proto::Method::GetChat,
+                proto::rpc_call::Input::GetChat(Default::default()),
+            )
+            .await
+            .unwrap();
+        server.abort();
+        ResumeLab {
+            resume,
+            later_rpc,
+            held_outcome,
+            held_settled,
+            connections: connections.load(Ordering::Acquire),
+        }
+    }
+
+    /// Lab (2026-12-10, rust-reconnect): real sockets, real timeouts (the
+    /// slow case takes the SDK's full 60 s). Run with `--ignored`.
+    #[tokio::test]
+    #[ignore = "lab: real sockets, about 80 s"]
+    async fn lab_resume_with_an_rpc_in_flight_on_a_real_socket() {
+        for (held, method) in [
+            (HeldRpc::SocketDrops, proto::Method::SendMessage),
+            (HeldRpc::HalfOpen, proto::Method::SendMessage),
+            (HeldRpc::HalfOpen, proto::Method::GetChatHistory),
+            (HeldRpc::Slow, proto::Method::SendMessage),
+        ] {
+            let lab = real_socket_resume_lab(held, method).await;
+            eprintln!("resume-lab: {held:?} {}: {lab:?}", method.as_str_name());
+        }
+    }
+
+    /// A read-only call that was in flight on the old socket fails when that
+    /// socket closes; it must not tear down the session the resume made.
+    #[tokio::test]
+    async fn a_resume_is_not_held_by_an_rpc_on_a_dropping_socket() {
+        let lab = real_socket_resume_lab(HeldRpc::SocketDrops, proto::Method::GetChatHistory).await;
+        assert!(
+            lab.resume < std::time::Duration::from_millis(500),
+            "{lab:?}"
+        );
+        assert!(
+            lab.later_rpc < std::time::Duration::from_millis(500),
+            "{lab:?}"
+        );
+        assert_eq!(lab.connections, 2, "{lab:?}");
     }
 
     #[tokio::test]

@@ -1148,7 +1148,14 @@ impl ClientRunner {
                     self.spawn_concurrent_request(*request, respond_to);
                     return true;
                 }
-                self.finish_concurrent_requests().await;
+                // A resume keeps the account, so calls already in flight are
+                // left to finish on their own socket (or fail when it
+                // closes). Waiting for them held the reconnect, the events it
+                // restarts and every later call behind one RPC for up to its
+                // 60 s timeout.
+                if request.changes_account() {
+                    self.finish_concurrent_requests().await;
+                }
                 let response = self.handle_request(*request).await;
                 let _ = respond_to.send(response);
                 true
@@ -1973,6 +1980,12 @@ impl ClientRequest {
         )
     }
 
+    /// Session requests that may sign in, out or as someone else: calls in
+    /// flight finish first, so none of them runs across the change.
+    const fn changes_account(&self) -> bool {
+        !matches!(self, Self::Resume)
+    }
+
     const fn kind(&self) -> &'static str {
         match self {
             Self::AuthStart(_) => "auth_start",
@@ -2336,6 +2349,109 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// How long a resume and the work behind it waited, while one RPC that
+    /// was already in flight hung for `hang` (the SDK's RPC timeout is 60 s).
+    #[derive(Debug)]
+    struct ResumeStall {
+        resume: Duration,
+        later_rpc: Duration,
+        inbound: Duration,
+    }
+
+    async fn resume_stall_behind_a_hung_rpc(hang: Duration) -> ResumeStall {
+        let backend = InMemoryBackend::new();
+        backend.handle_rpc(move |method, _| {
+            Box::pin(async move {
+                if method == proto::Method::SendMessage {
+                    tokio::time::sleep(hang).await;
+                    return Err(BackendError::new(
+                        ClientErrorCategory::CommitOutcomeUnknown,
+                        "rpc timed out",
+                    ));
+                }
+                Ok(proto::rpc_result::Result::GetChat(Default::default()))
+            })
+        });
+        let client = InlineClient::builder()
+            .backend(backend.clone())
+            .build()
+            .spawn();
+        let mut events = client.subscribe();
+        client.connect(token_connect()).await.unwrap();
+        // One chat's send is in flight and hangs.
+        let hung = {
+            let client = client.clone();
+            tokio::spawn(async move {
+                client
+                    .invoke_rpc(
+                        proto::Method::SendMessage,
+                        proto::rpc_call::Input::SendMessage(Default::default()),
+                    )
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        // The event stream fails in a way the runner does not retry on its
+        // own, so the bridge resumes; meanwhile another chat gets a message.
+        client
+            .set_status(
+                ClientStatus::Disconnected,
+                Some(ClientFailure::new(ClientErrorCategory::Internal, "lab")),
+            )
+            .await
+            .unwrap();
+        backend.push_event_batch(vec![ClientEvent::MessageDeleted {
+            chat_id: InlineId::new(8),
+            message_id: InlineId::new(1),
+        }]);
+        let started = tokio::time::Instant::now();
+        let resume = {
+            let client = client.clone();
+            tokio::spawn(async move {
+                client.resume_session().await.unwrap();
+                started.elapsed()
+            })
+        };
+        let inbound = tokio::spawn(async move {
+            loop {
+                if let ClientEvent::MessageDeleted { chat_id, .. } = events.recv().await.unwrap()
+                    && chat_id == InlineId::new(8)
+                {
+                    return started.elapsed();
+                }
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        // Another chat's call, made after the resume began.
+        client
+            .invoke_rpc(
+                proto::Method::GetChat,
+                proto::rpc_call::Input::GetChat(Default::default()),
+            )
+            .await
+            .unwrap();
+        let later_rpc = started.elapsed();
+        let stall = ResumeStall {
+            resume: resume.await.unwrap(),
+            later_rpc,
+            inbound: inbound.await.unwrap(),
+        };
+        assert!(hung.await.unwrap().is_err());
+        stall
+    }
+
+    /// A resume does not wait for RPCs already in flight, so one hung call
+    /// (up to the SDK's 60 s timeout) no longer holds the reconnect, the
+    /// events it restarts, or the calls made after it.
+    #[tokio::test(start_paused = true)]
+    async fn resume_does_not_wait_for_a_hung_rpc() {
+        let stall = resume_stall_behind_a_hung_rpc(Duration::from_secs(60)).await;
+        eprintln!("client-lab: hung rpc 60 s: {stall:?}");
+        assert!(stall.resume < Duration::from_secs(1), "{stall:?}");
+        assert!(stall.later_rpc < Duration::from_secs(1), "{stall:?}");
+        assert!(stall.inbound < Duration::from_secs(1), "{stall:?}");
     }
 
     #[tokio::test]
