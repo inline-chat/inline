@@ -149,7 +149,6 @@ class MessageListAppKit: NSViewController {
   private var toolbarDisplayModeObservation: NSKeyValueObservation?
 
   // Translation system
-  private var hasAnalyzedInitialMessages = false
   private var deferredTranslationTask: Task<Void, Never>?
   private var hasDeferredInitialTranslation = false
   private var lastVisibleReadCandidateID: Int64?
@@ -290,10 +289,9 @@ class MessageListAppKit: NSViewController {
       .sink { [weak self] enabled in
         guard let self else { return }
         if !enabled {
-          // Stop any pending work and clear "already analyzed" flags so re-enabling works.
+          // Stop any pending work so re-enabling starts fresh.
           deferredTranslationTask?.cancel()
           deferredTranslationTask = nil
-          hasAnalyzedInitialMessages = false
           hasDeferredInitialTranslation = false
         }
       }
@@ -4378,12 +4376,10 @@ class MessageListAppKit: NSViewController {
 
     TranslationCoordinator.shared.messagesDisplayed(peer: peerId, messages: messages)
 
-    guard analyzeForDetection, !hasAnalyzedInitialMessages else { return }
-
+    // New messages are assessed with the ones before them, so a chat that turns foreign while
+    // open gets its button without reopening.
+    guard analyzeForDetection else { return }
     await TranslationDetector.shared.analyzeMessages(peer: peerId, messages: messages)
-    await MainActor.run {
-      self.hasAnalyzedInitialMessages = true
-    }
   }
 
   private func delayForInitialScroll() async {

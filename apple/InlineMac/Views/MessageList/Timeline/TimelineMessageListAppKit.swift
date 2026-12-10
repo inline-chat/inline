@@ -978,7 +978,6 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
 
   // MARK: - Translation
 
-  private var hasAnalyzedInitialMessages = false
   private var deferredTranslationTask: Task<Void, Never>?
   private var hasDeferredInitialTranslation = false
   private var translationSettingCancellable: AnyCancellable?
@@ -988,16 +987,15 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       .receive(on: DispatchQueue.main)
       .sink { [weak self] enabled in
         guard let self, !enabled else { return }
-        // Stop pending work and forget what was analysed, so turning it back on works.
+        // Stop pending work, so turning it back on starts fresh.
         deferredTranslationTask?.cancel()
         deferredTranslationTask = nil
-        hasAnalyzedInitialMessages = false
         hasDeferredInitialTranslation = false
       }
   }
 
   /// Messages shown or changed are offered for translation, as the table list does; new ones are also analysed for
-  /// the chat's language once.
+  /// the chat's language.
   private func handleTranslationForUpdate(_ update: MessagesProgressiveViewModel.MessagesChangeSet) {
     guard AppSettings.shared.translationUIEnabled else { return }
     switch update {
@@ -1027,9 +1025,10 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       if Task.isCancelled { return }
     }
     TranslationCoordinator.shared.messagesDisplayed(peer: peerId, messages: messages)
-    guard analyzeForDetection, !hasAnalyzedInitialMessages else { return }
+    // New messages are assessed with the ones before them, so a chat that turns foreign while
+    // open gets its button without reopening.
+    guard analyzeForDetection else { return }
     await TranslationDetector.shared.analyzeMessages(peer: peerId, messages: messages)
-    hasAnalyzedInitialMessages = true
   }
 
   // MARK: - Status notice
