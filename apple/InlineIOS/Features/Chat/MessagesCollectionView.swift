@@ -5675,11 +5675,10 @@ extension MessagesCollectionView.Coordinator {
         if !addedMessages.isEmpty {
           TranslationCoordinator.shared.messagesDisplayed(peer: peerId, messages: addedMessages)
 
-          // Also analyze new messages for translation detection if we haven't done initial analysis
-          if !hasAnalyzedInitialMessages {
-            await TranslationDetector.shared.analyzeMessages(peer: peerId, messages: addedMessages)
-            hasAnalyzedInitialMessages = true
-          }
+          // New messages are assessed with the ones before them, so a chat that turns foreign
+          // while open gets its button without reopening.
+          await TranslationDetector.shared.analyzeMessages(peer: peerId, messages: addedMessages)
+          hasAnalyzedInitialMessages = true
         }
 
       case let .messagesUpdated(_, messageIds, _):
