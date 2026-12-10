@@ -2294,6 +2294,14 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
             : try await MessageHistoryRepairCoordinator.shared.loadNewer(peer: peerId, afterID: boundary)
           if outcome == .empty {
             blocks = true
+            // The page proved nothing lies past this edge, in the database only. Read the window's coverage again,
+            // or a list showing the newest message never learns it is at the live end (chat syncs mark every
+            // chat's history unknown): arrivals and growing rows would not keep it at the bottom, and leaving it
+            // there would save a reading place a little above the bottom.
+            _ = await chatRows.loadBatchAsync(at: direction, publish: false, allowUnavailableLocal: true)
+            guard !Task.isCancelled, !isDisposed else { return }
+            _ = chatRows.syncFromViewModelAfterManualMutation()
+            list.apply(TimelineTransaction(rows: chatRows.rows, coverage: coverage(), arrives: false))
             return
           }
         } catch is CancellationError {
