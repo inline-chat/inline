@@ -21,7 +21,6 @@
 1 apple/InlineMac/Features/AllChats/AllChatsRouteView.swift
 1 apple/InlineMac/Features/Chat/Toolbar/ChatRouteToolbarTitleModel.swift
 1 apple/InlineMac/Features/Chat/Toolbar/ChatToolbarMenuButton.swift
-1 apple/InlineMac/Features/Chat/Toolbar/ChatToolbarNotificationButton.swift
 1 apple/InlineMac/Features/Chat/Toolbar/ChatToolbarShareButton.swift
 1 apple/InlineMac/Features/Sidebar/SidebarViewModel.swift
 1 apple/InlineMacUI/Sources/InlineMacUI/Files/FileBrowserViewController.swift

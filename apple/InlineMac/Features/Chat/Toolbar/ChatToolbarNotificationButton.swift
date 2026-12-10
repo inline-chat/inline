@@ -324,9 +324,11 @@ private final class ChatToolbarNotificationModel: ObservableObject {
     db.warnIfInMemoryDatabaseForObservation("ChatToolbarNotificationModel.dialog")
     // The stored observation pipeline must not capture its owner through the fetch closure.
     let peer = peer
+    let dialogId = Dialog.getDialogId(peerId: peer)
+    // The dialog row only, declared: fetched on a reader after a commit, not on the writer inside it.
     dialogCancellable = ValueObservation
-      .tracking { db in
-        try Dialog.fetchOne(db, id: Dialog.getDialogId(peerId: peer))
+      .tracking(regions: [Dialog.filter(id: dialogId)]) { db in
+        try Dialog.fetchOne(db, id: dialogId)
       }
       // Fetched on a reader, delivered on the main queue (the hop to main already deferred the value; `.immediate`
       // only made the main thread fetch it, and wait for a reader, at each chat open).
