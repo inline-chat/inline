@@ -113,11 +113,11 @@ public extension AppDatabase {
     let log = Log.scoped("HomeChatListItemSnapshot")
     warnIfInMemoryDatabaseForObservation("HomeChatListItemSnapshot.publisher")
 
-    return ValueObservation
-      .tracking(regions: ChatDestinationCatalogSnapshotQuery.observedRegion) { db in
+    // The catalog reads every dialog (100–400 ms on a large account): one reader fetch per 100 ms at most.
+    return ThrottledObservation
+      .publisher(in: dbWriter, regions: ChatDestinationCatalogSnapshotQuery.observedRegion, immediate: true) { db in
         try ChatDestinationCatalogSnapshotQuery.fetchAll(db)
       }
-      .publisher(in: reader, scheduling: .immediate)
       .retry(2)
       .catch { error -> Empty<[HomeChatListItemSnapshot], Never> in
         log.error("Failed to observe Forward destinations", error: error)
