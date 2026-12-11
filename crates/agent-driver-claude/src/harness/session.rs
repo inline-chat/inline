@@ -362,12 +362,15 @@ impl ClaudeHarness {
         options
     }
 
-    async fn live_sessions(&self, cwd: &std::path::Path) -> Vec<LiveSession> {
-        let spec = self
-            .config
+    /// How to run `claude agents` from `cwd`.
+    fn agents_command(&self, cwd: &std::path::Path) -> CommandSpec {
+        self.config
             .launch(cwd.to_path_buf(), SessionStart::Fresh)
-            .command();
-        list_live_sessions(&spec, false, Duration::from_secs(10))
+            .command()
+    }
+
+    async fn live_sessions(&self, cwd: &std::path::Path) -> Vec<LiveSession> {
+        list_live_sessions(&self.agents_command(cwd), false, Duration::from_secs(10))
             .await
             .unwrap_or_default()
     }
@@ -741,9 +744,10 @@ impl HarnessDriver for ClaudeHarness {
                             return Err(OpenError::HeldElsewhere(held_by(live)));
                         }
                     }
-                    // Any resumed session may also be open in Claude's app,
-                    // whose waiting copy goes stale with each turn here.
-                    app_copy = true;
+                    // The app's copy of a session taken over from it goes
+                    // stale with each turn here. Other sessions are left to
+                    // whoever opens them, as with a terminal.
+                    app_copy = took_over;
                     if self
                         .store()
                         .and_then(|store| store.find(session.as_str(), None))
@@ -904,7 +908,11 @@ impl HarnessDriver for ClaudeHarness {
         session: &'a ProviderSessionId,
     ) -> HarnessFuture<'a, (), TakeOverError> {
         Box::pin(async move {
-            let live = self.live_sessions(std::path::Path::new("/")).await;
+            let spec = self.agents_command(std::path::Path::new("/"));
+            // Without a listing there is no telling who holds the session.
+            let live = list_live_sessions(&spec, false, Duration::from_secs(10))
+                .await
+                .map_err(|error| TakeOverError::Failed(unlisted(&error)))?;
             let own = self.own_pids();
             let holders: Vec<&LiveSession> = live
                 .iter()
@@ -926,15 +934,70 @@ impl HarnessDriver for ClaudeHarness {
             }
             for holder in holders {
                 let Some(pid) = holder.pid else { continue };
-                if !stop_process(pid, Duration::from_secs(5)).await {
-                    return Err(TakeOverError::Failed(
-                        "Claude's app did not let go of the session".to_owned(),
-                    ));
+                match stop_idle_copy(&spec, session.as_str(), pid).await {
+                    Ok(()) => {}
+                    Err(StopRefused::Busy) => return Err(TakeOverError::Busy(held_by(holder))),
+                    Err(StopRefused::Unlisted(error)) => {
+                        return Err(TakeOverError::Failed(unlisted(&error)));
+                    }
+                    Err(StopRefused::Stuck) => {
+                        return Err(TakeOverError::Failed(
+                            "Claude's app did not let go of the session".to_owned(),
+                        ));
+                    }
                 }
             }
             self.state().taken_over.insert(session.as_str().to_owned());
             Ok(())
         })
+    }
+}
+
+fn unlisted(error: &std::io::Error) -> String {
+    format!("couldn't see which Claude sessions are open ({error})")
+}
+
+/// What a listing taken just now says about one copy of a session.
+#[derive(Debug, PartialEq, Eq)]
+enum Recheck {
+    Gone,
+    Idle,
+    Busy,
+}
+
+fn recheck(live: &[LiveSession], session: &str, pid: u32) -> Recheck {
+    match live
+        .iter()
+        .find(|live| live.session_id == session && live.pid == Some(pid))
+    {
+        None => Recheck::Gone,
+        Some(live) if is_idle(live) => Recheck::Idle,
+        Some(_) => Recheck::Busy,
+    }
+}
+
+#[derive(Debug)]
+enum StopRefused {
+    /// A turn started in the app since the first listing.
+    Busy,
+    Unlisted(std::io::Error),
+    /// Still running after SIGTERM.
+    Stuck,
+}
+
+/// Stops copy `pid` of `session` only if a listing taken right before the
+/// signal still shows it waiting for input. The listing that found it can be
+/// seconds old, and a turn typed in the app since must not be cut off. What
+/// is left is the time one listing takes (about 0.1s).
+async fn stop_idle_copy(spec: &CommandSpec, session: &str, pid: u32) -> Result<(), StopRefused> {
+    let live = list_live_sessions(spec, false, Duration::from_secs(10))
+        .await
+        .map_err(StopRefused::Unlisted)?;
+    match recheck(&live, session, pid) {
+        Recheck::Gone => Ok(()),
+        Recheck::Busy => Err(StopRefused::Busy),
+        Recheck::Idle if stop_process(pid, Duration::from_secs(5)).await => Ok(()),
+        Recheck::Idle => Err(StopRefused::Stuck),
     }
 }
 
@@ -1092,9 +1155,9 @@ struct SessionInner {
     /// What a side call launches: this session's program, environment and
     /// model.
     sample: SampleSpec,
-    /// A resumed session: how to list live sessions, to stop a waiting copy
-    /// in Claude's desktop app after each turn so the app starts it again
-    /// from the transcript that has the turn.
+    /// A session taken over from Claude's desktop app: how to list live
+    /// sessions, to stop the app's waiting copy after each turn so the app
+    /// starts it again from the transcript that has the turn.
     app_copy: Option<CommandSpec>,
 }
 
@@ -1200,8 +1263,12 @@ impl SessionInner {
                 live.session_id == session_id && live.pid != own && is_app_copy(live)
             }) {
                 let Some(pid) = copy.pid else { continue };
-                if !stop_process(pid, Duration::from_secs(5)).await {
-                    log::warn!(target: "inline::claude", "the desktop app's copy of {session_id} did not stop");
+                match stop_idle_copy(&spec, &session_id, pid).await {
+                    Ok(()) | Err(StopRefused::Busy) => {}
+                    Err(refused) => log::warn!(
+                        target: "inline::claude",
+                        "the desktop app's copy of {session_id} was not refreshed: {refused:?}"
+                    ),
                 }
             }
         });
@@ -2009,5 +2076,51 @@ mod sample_tests {
     fn claude_offers_the_speak_gate_side_call() {
         let matrix = availability(&[], CORE_FLOOR);
         assert!(matrix.op(OpKind::Sample).is_supported());
+    }
+}
+
+#[cfg(test)]
+mod takeover_tests {
+    use super::*;
+
+    fn copy(pid: u32, status: &str) -> LiveSession {
+        LiveSession {
+            pid: Some(pid),
+            kind: "interactive".into(),
+            session_id: "s".into(),
+            status: Some(status.into()),
+            ..LiveSession::default()
+        }
+    }
+
+    #[test]
+    fn a_copy_is_stopped_only_while_the_latest_listing_shows_it_waiting() {
+        assert_eq!(recheck(&[copy(7, "idle")], "s", 7), Recheck::Idle);
+        // A turn typed in the app since the first listing.
+        assert_eq!(recheck(&[copy(7, "busy")], "s", 7), Recheck::Busy);
+        // No status reported is not a copy known to be waiting.
+        let mut unknown = copy(7, "idle");
+        unknown.status = None;
+        assert_eq!(recheck(&[unknown], "s", 7), Recheck::Busy);
+        // Already gone, or another process or session.
+        assert_eq!(recheck(&[], "s", 7), Recheck::Gone);
+        assert_eq!(recheck(&[copy(8, "busy")], "s", 7), Recheck::Gone);
+        assert_eq!(recheck(&[copy(7, "busy")], "other", 7), Recheck::Gone);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_listing_takes_nothing_over() {
+        // `false agents --json` fails like a claude that cannot list.
+        let harness = ClaudeHarness::new(ClaudeHarnessConfig::new(
+            std::path::PathBuf::from("/usr/bin/false"),
+            "test",
+        ));
+        let session = ProviderSessionId::new("4f9d7f0e-2a8b-4c1d-9e3f-5a6b7c8d9e0f").unwrap();
+        assert!(matches!(
+            harness.take_over(&session).await,
+            Err(TakeOverError::Failed(message)) if message.starts_with("couldn't see which Claude sessions are open")
+        ));
+        assert!(harness.state().taken_over.is_empty());
     }
 }
