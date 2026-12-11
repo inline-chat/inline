@@ -177,13 +177,10 @@ final class NewPhotoView: NSView {
     updateMasks()
     updateTinyThumbnailBackground()
 
-    // Only reload if file id or image source has changed
-    if
-      prev.photoInfo?.id == fullMessage.photoInfo?.id,
-      // and the size it shows wasn't downloaded to cache
-      displayedPhotoInfo(prev)?.displayPhotoSize()?.localPath
-        == displayedPhotoInfo(fullMessage)?.displayPhotoSize()?.localPath
-    {
+    // Same photo, and the frame still calls for the size (and file) last loaded. Compared with what was loaded, not
+    // with the previous message: a view sized before it joined a window loaded at the main screen's scale, and the
+    // download that finishes later reloads a message whose old and new snapshots agree on the size it now wants.
+    if prev.photoInfo?.id == fullMessage.photoInfo?.id, !displayedSizeChanged() {
       Log.shared.debug("not reloading image view")
       return
     }
@@ -285,6 +282,13 @@ final class NewPhotoView: NSView {
       }
 
     } else {
+      // Outside a window the scale is a guess (the main screen's), and the size it picks may not be the one the
+      // window needs: download once the view joins one (`viewDidMoveToWindow`).
+      guard window != nil else {
+        shownSize = nil
+        showLoadingView()
+        return
+      }
       // If no URL, trigger download and show loading
       if let photoInfo = displayedPhotoInfo(fullMessage) {
         Task.detached { [weak self] in
@@ -410,12 +414,32 @@ final class NewPhotoView: NSView {
     updateMasks()
     updateImageLayerFrame()
     // A larger frame (an album tile, a wider window) may need a larger size.
-    if displayedPhotoInfo(fullMessage)?.displayPhotoSize() != shownSize { updateImage() }
+    if displayedSizeChanged() { updateImage() }
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    guard window != nil else { return }
+    updateLayerScaling()
+    // Sized before it joined the window, it chose at the main screen's scale.
+    if displayedSizeChanged() { updateImage() }
   }
 
   override func viewDidChangeBackingProperties() {
     super.viewDidChangeBackingProperties()
     updateLayerScaling()
+    // Moved between a 1x and a 2x display: the size that fills the frame changed.
+    if displayedSizeChanged() { updateImage() }
+  }
+
+  /// Whether the frame now calls for another size, or another file of it, than `updateImage` last loaded. A new
+  /// link matters only while the file is still to download, so a failed download retries with it.
+  private func displayedSizeChanged() -> Bool {
+    let wanted = displayedPhotoInfo(fullMessage)?.displayPhotoSize()
+    guard wanted?.photoId == shownSize?.photoId, wanted?.type == shownSize?.type,
+          wanted?.localPath == shownSize?.localPath
+    else { return true }
+    return wanted?.localPath == nil && wanted?.cdnUrl != shownSize?.cdnUrl
   }
 
   // Update the mask path based on current bounds
