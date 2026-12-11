@@ -4240,6 +4240,10 @@ message NotificationSettings {
 
   // If true, direct message notifications are disabled
   optional bool disable_dm_notifications = 6;
+
+  // If true, the user is notified when someone reacts to their message.
+  // Absent means false on read and unchanged on save.
+  optional bool reactions = 7;
 }
 
 message DialogNotificationSettings {

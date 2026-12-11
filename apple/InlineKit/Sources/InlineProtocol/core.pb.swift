@@ -19763,6 +19763,17 @@ public nonisolated struct NotificationSettings: Sendable {
   /// Clears the value of `disableDmNotifications`. Subsequent reads from it will return its default value.
   public mutating func clearDisableDmNotifications() {self._disableDmNotifications = nil}
 
+  /// If true, the user is notified when someone reacts to their message.
+  /// Absent means false on read and unchanged on save.
+  public var reactions: Bool {
+    get {_reactions ?? false}
+    set {_reactions = newValue}
+  }
+  /// Returns true if `reactions` has been explicitly set.
+  public var hasReactions: Bool {self._reactions != nil}
+  /// Clears the value of `reactions`. Subsequent reads from it will return its default value.
+  public mutating func clearReactions() {self._reactions = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum Mode: SwiftProtobuf.Enum, Swift.CaseIterable {
@@ -19823,6 +19834,7 @@ public nonisolated struct NotificationSettings: Sendable {
   fileprivate var _zenModeUsesDefaultRules: Bool? = nil
   fileprivate var _zenModeCustomRules: String? = nil
   fileprivate var _disableDmNotifications: Bool? = nil
+  fileprivate var _reactions: Bool? = nil
 }
 
 public nonisolated struct DialogNotificationSettings: Sendable {
@@ -55441,7 +55453,7 @@ nonisolated extension PrivacyTarget: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 nonisolated extension NotificationSettings: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "NotificationSettings"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}mode\0\u{1}silent\0\u{3}zen_mode_requires_mention\0\u{3}zen_mode_uses_default_rules\0\u{3}zen_mode_custom_rules\0\u{3}disable_dm_notifications\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}mode\0\u{1}silent\0\u{3}zen_mode_requires_mention\0\u{3}zen_mode_uses_default_rules\0\u{3}zen_mode_custom_rules\0\u{3}disable_dm_notifications\0\u{1}reactions\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -55455,6 +55467,7 @@ nonisolated extension NotificationSettings: SwiftProtobuf.Message, SwiftProtobuf
       case 4: try { try decoder.decodeSingularBoolField(value: &self._zenModeUsesDefaultRules) }()
       case 5: try { try decoder.decodeSingularStringField(value: &self._zenModeCustomRules) }()
       case 6: try { try decoder.decodeSingularBoolField(value: &self._disableDmNotifications) }()
+      case 7: try { try decoder.decodeSingularBoolField(value: &self._reactions) }()
       default: break
       }
     }
@@ -55483,6 +55496,9 @@ nonisolated extension NotificationSettings: SwiftProtobuf.Message, SwiftProtobuf
     try { if let v = self._disableDmNotifications {
       try visitor.visitSingularBoolField(value: v, fieldNumber: 6)
     } }()
+    try { if let v = self._reactions {
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 7)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -55493,6 +55509,7 @@ nonisolated extension NotificationSettings: SwiftProtobuf.Message, SwiftProtobuf
     if lhs._zenModeUsesDefaultRules != rhs._zenModeUsesDefaultRules {return false}
     if lhs._zenModeCustomRules != rhs._zenModeCustomRules {return false}
     if lhs._disableDmNotifications != rhs._disableDmNotifications {return false}
+    if lhs._reactions != rhs._reactions {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -11342,6 +11342,13 @@ export interface NotificationSettings {
      * @generated from protobuf field: optional bool disable_dm_notifications = 6;
      */
     disableDmNotifications?: boolean;
+    /**
+     * If true, the user is notified when someone reacts to their message.
+     * Absent means false on read and unchanged on save.
+     *
+     * @generated from protobuf field: optional bool reactions = 7;
+     */
+    reactions?: boolean;
 }
 /**
  * @generated from protobuf enum NotificationSettings.Mode
@@ -47835,7 +47842,8 @@ class NotificationSettings$Type extends MessageType<NotificationSettings> {
             { no: 3, name: "zen_mode_requires_mention", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
             { no: 4, name: "zen_mode_uses_default_rules", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
             { no: 5, name: "zen_mode_custom_rules", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
-            { no: 6, name: "disable_dm_notifications", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ }
+            { no: 6, name: "disable_dm_notifications", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
+            { no: 7, name: "reactions", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ }
         ]);
     }
     create(value?: PartialMessage<NotificationSettings>): NotificationSettings {
@@ -47867,6 +47875,9 @@ class NotificationSettings$Type extends MessageType<NotificationSettings> {
                 case /* optional bool disable_dm_notifications */ 6:
                     message.disableDmNotifications = reader.bool();
                     break;
+                case /* optional bool reactions */ 7:
+                    message.reactions = reader.bool();
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -47897,6 +47908,9 @@ class NotificationSettings$Type extends MessageType<NotificationSettings> {
         /* optional bool disable_dm_notifications = 6; */
         if (message.disableDmNotifications !== undefined)
             writer.tag(6, WireType.Varint).bool(message.disableDmNotifications);
+        /* optional bool reactions = 7; */
+        if (message.reactions !== undefined)
+            writer.tag(7, WireType.Varint).bool(message.reactions);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
