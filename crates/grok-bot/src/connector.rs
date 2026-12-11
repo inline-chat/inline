@@ -716,6 +716,7 @@ impl Connector for GrokAgentConnector {
             edits: false,
             turns: true,
             reply_threads: false,
+            interrupt: true,
         }
     }
 
@@ -836,6 +837,24 @@ impl Connector for GrokAgentConnector {
             self.find_by_nonce(&hub, request_id)
                 .await
                 .map_err(|e| map_error(e, false))
+        })
+    }
+
+    fn interrupt(&self) -> BoxFuture<'_, ConnectorResult<bool>> {
+        Box::pin(async move {
+            let hub = self.connected().await?;
+            hub.interrupt_run(&self.agent_id)
+                .await
+                .map_err(|error| map_error(error, false))
+        })
+    }
+
+    fn mark_read<'a>(&'a self, _message_id: &'a str) -> BoxFuture<'a, ConnectorResult<()>> {
+        Box::pin(async move {
+            let hub = self.connected().await?;
+            hub.mark_agent_read(&self.agent_id)
+                .await
+                .map_err(|error| map_error(error, false))
         })
     }
 
