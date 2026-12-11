@@ -360,6 +360,9 @@ pub enum HoldEvent {
     /// A probe found the session free.
     ElsewhereFreed,
     ForkHere,
+    /// Continue here: end the other client's idle hold, then resume the
+    /// same session (Claude's desktop app starts its copy again later).
+    TakeOver,
 }
 
 /// The hold event for a contract release receipt. `Unsubscribed` means the
@@ -443,6 +446,12 @@ pub enum HoldEffect {
     Fork {
         pending: Vec<PendingInput>,
     },
+    /// End the other client's hold ([`HarnessDriver::take_over`]), then
+    /// acquire as [`HoldEffect::Acquire`]; the pending input runs once
+    /// acquired. A refusal answers [`HoldEvent::AcquireConflict`].
+    ///
+    /// [`HarnessDriver::take_over`]: crate::harness::HarnessDriver::take_over
+    TakeOver,
     /// The connection dropped while held; recover per the runtime's rules.
     Lost,
 }
@@ -1220,6 +1229,14 @@ impl HoldMachine {
                 S::Held {
                     last_activity_ms: now,
                     live: LiveWork::default(),
+                }
+            }
+            (S::HeldElsewhere { pending, .. }, E::TakeOver) => {
+                effects.push(HoldEffect::TakeOver);
+                S::Acquiring {
+                    pending,
+                    offer: Vec::new(),
+                    release: None,
                 }
             }
             (S::HeldElsewhere { pending, .. }, E::ForkHere) => {
@@ -2104,6 +2121,59 @@ mod tests {
                 inputs: vec![input("a")]
             }]
         );
+    }
+
+    #[test]
+    fn continue_here_takes_over_and_then_runs_the_waiting_input() {
+        let mut machine = claude();
+        machine.handle(
+            HoldEvent::AcquireRequested {
+                input: Some(input("a")),
+            },
+            0,
+        );
+        let app = HeldBy {
+            surface: HeldSurface::DesktopApp,
+            detail: Some("Session export".into()),
+        };
+        machine.handle(HoldEvent::AcquireConflict { by: app.clone() }, 0);
+        assert_eq!(
+            machine.handle(HoldEvent::TakeOver, 1),
+            [HoldEffect::TakeOver]
+        );
+        assert!(matches!(machine.state(), HoldState::Acquiring { .. }));
+        assert_eq!(
+            machine.handle(HoldEvent::Acquired, 2),
+            [HoldEffect::Deliver {
+                inputs: vec![input("a")]
+            }]
+        );
+        assert!(machine.admits());
+    }
+
+    #[test]
+    fn a_refused_take_over_keeps_the_input_waiting() {
+        let mut machine = claude();
+        machine.handle(
+            HoldEvent::AcquireRequested {
+                input: Some(input("a")),
+            },
+            0,
+        );
+        let app = HeldBy {
+            surface: HeldSurface::DesktopApp,
+            detail: None,
+        };
+        machine.handle(HoldEvent::AcquireConflict { by: app.clone() }, 0);
+        machine.handle(HoldEvent::TakeOver, 1);
+        assert_eq!(
+            machine.handle(HoldEvent::AcquireConflict { by: app.clone() }, 2),
+            [HoldEffect::ShowHeldElsewhere { by: app }]
+        );
+        let HoldState::HeldElsewhere { pending, .. } = machine.state() else {
+            panic!("expected held elsewhere");
+        };
+        assert_eq!(pending, &vec![input("a")]);
     }
 
     #[test]
