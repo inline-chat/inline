@@ -60,6 +60,12 @@ These recipes use Inline MCP. In a shell-capable environment, use the [Inline CL
 2. `messages.list({ chatId, content: "links", since: "1w ago", limit: 50 })`
 3. Fetch context only for links whose surrounding discussion matters.
 
+## “Send this session to Inline so I can pick it up on my phone”
+
+1. `inline sessions open --current --json --compact` (CLI only; it runs on the machine where the session lives).
+2. Give the user the thread it answers with (`chatId`). The thread has the whole conversation and catches up on turns taken here. A message there continues the same session; when it is also open in Claude's desktop app, **Continue here** takes it over and the app catches up when the user goes back to it.
+3. If it says the agent isn't set up on this machine, offer `inline setup claude` (or `codex`); do not set it up unasked.
+
 ## Collect authored messages into a child thread
 
 Resolve the source DM/person and destination parent independently. Read only the relevant source window and author, and inspect the exact selection before writing:
