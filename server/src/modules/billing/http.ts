@@ -58,13 +58,14 @@ const escapeHtml = (value: string) =>
 
 /**
  * The browser after checkout isn't signed in to Inline, so these pages show no purchase
- * details; the app refreshes its own billing state when it comes back to the front.
+ * details. The app confirms the plan itself: it waits on the pushed user/space update while
+ * checkout is open, so these pages only tell people they can close the tab.
  */
 export const billingPage = (kind: "return" | "cancel" | "managed"): Response => {
   const copy = {
-    return: { title: "Thanks for upgrading", body: "Your payment is confirmed in a few seconds. Inline updates on its own." },
-    cancel: { title: "Checkout canceled", body: "Nothing was charged. You can upgrade any time from Inline's settings." },
-    managed: { title: "Billing updated", body: "Your changes are saved. Inline updates on its own." },
+    return: { title: "Payment received", body: "You can close this tab. Inline shows your plan in a moment." },
+    cancel: { title: "Checkout canceled", body: "Nothing was charged. You can close this tab." },
+    managed: { title: "Billing updated", body: "You can close this tab. Inline shows your changes in a moment." },
   }[kind]
   const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(copy.title)} · Inline</title>
 <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:480px;margin:96px auto;padding:0 24px;color:#171717;text-align:center">
