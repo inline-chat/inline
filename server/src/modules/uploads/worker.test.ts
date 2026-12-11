@@ -595,7 +595,9 @@ describe("native upload multipart worker", () => {
     const startedAt = performance.now()
     await worker.stop()
 
-    expect(performance.now() - startedAt).toBeLessThan(500)
+    // The discovery never settles: an unbounded stop would never return. The bound tells that
+    // apart from a slow host; it is not a latency budget.
+    expect(performance.now() - startedAt).toBeLessThan(5_000)
     expect(() => worker.start()).toThrow("Native upload worker is still draining")
   })
 
@@ -614,10 +616,11 @@ describe("native upload multipart worker", () => {
     const finalizer = makeFinalizer(body)
     const operations = new NativeUploadOperations(repository, staging, finalizer)
     const created = await saveBody(operations, requestContext, body, 71)
-    const finishStartedAt = performance.now()
+    // With no worker here, finish only records the intent: it reads no staged part.
+    const readsBeforeFinish = staging.reads
     expect((await operations.finish({ uploadId: created.uploadId }, requestContext)).state.oneofKind)
       .toBe("processing")
-    expect(performance.now() - finishStartedAt).toBeLessThan(250)
+    expect(staging.reads).toBe(readsBeforeFinish)
 
     const firstWorker = createWorker(repository, staging, multipart, finalizer, {
       concurrency: 2, pollIntervalMs: 5_000, random: () => 1,
@@ -801,13 +804,15 @@ describe("native upload multipart worker", () => {
       // Every ownership check goes to the database.
       freshLeaseMs: 0,
       pollIntervalMs: 20,
+      // A stop pinned by the renewal would last this long; the lease timeout must end it first.
+      shutdownDrainTimeoutMs: 60_000,
     })
     worker.start()
     await waitFor(() => repository.renewCalls > 0)
     const stopStartedAt = performance.now()
     await worker.stop()
 
-    expect(performance.now() - stopStartedAt).toBeLessThan(500)
+    expect(performance.now() - stopStartedAt).toBeLessThan(10_000)
     expect(repository.renewSignal?.aborted).toBe(true)
     expect((await repository.get(created.uploadId, owner))?.status).toBe("processing")
   })

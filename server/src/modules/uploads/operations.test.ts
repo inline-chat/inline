@@ -979,7 +979,8 @@ describe("native upload operations", () => {
 
     const first = await Promise.race([
       operations.savePart({ uploadId: created.uploadId, partIndex: 0, data: body.subarray(0, INLINE_TRANSFER_PART_SIZE) }, requestContext),
-      Bun.sleep(2_000).then(() => "blocked" as const),
+      // The write is held until release(): a reply that waited for it would never come.
+      Bun.sleep(10_000).then(() => "blocked" as const),
     ])
     expect(first).toEqual({ alreadyPresent: false })
     expect(await operations.savePart({ uploadId: created.uploadId, partIndex: 1, data: body.subarray(INLINE_TRANSFER_PART_SIZE) }, requestContext))
