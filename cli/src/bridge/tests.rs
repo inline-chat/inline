@@ -1380,3 +1380,37 @@ async fn dropping_a_provider_task_aborts_it() {
         "the provider task is aborted with its handle"
     );
 }
+
+#[test]
+fn only_proven_outages_count_as_transient_service_exits() {
+    use inline_client::{BackendError, ClientErrorCategory, ClientRequestError};
+    for category in [
+        ClientErrorCategory::Network,
+        ClientErrorCategory::Timeout,
+        ClientErrorCategory::RateLimited,
+    ] {
+        let error: Box<dyn std::error::Error + Send + Sync> =
+            ClientRequestError::Backend(BackendError::new(category, "synthetic")).into();
+        assert!(is_typed_transient(error.as_ref()), "{category:?}");
+    }
+    let revoked: Box<dyn std::error::Error + Send + Sync> = ClientRequestError::Backend(
+        BackendError::new(ClientErrorCategory::Network, "revoked").with_session_invalidated(),
+    )
+    .into();
+    assert!(!is_typed_transient(revoked.as_ref()));
+    let internal: Box<dyn std::error::Error + Send + Sync> = ClientRequestError::Backend(
+        BackendError::new(ClientErrorCategory::Internal, "synthetic"),
+    )
+    .into();
+    assert!(!is_typed_transient(internal.as_ref()));
+    let refused = io::Error::new(io::ErrorKind::ConnectionRefused, "synthetic");
+    assert!(is_typed_transient(&refused));
+    // Unclassified failures stay crashes so a broken build still rolls back.
+    let unknown = io::Error::other("synthetic bug");
+    assert!(!is_typed_transient(&unknown));
+    let stopped = io::Error::new(
+        io::ErrorKind::ConnectionAborted,
+        "all configured agent providers stopped",
+    );
+    assert!(!is_typed_transient(&stopped));
+}

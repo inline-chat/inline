@@ -166,6 +166,56 @@ pub(super) fn classify_failure(error: &(dyn std::error::Error + 'static)) -> Fai
     FailureClass::Transient
 }
 
+/// Whether the error chain proves a failure a restart is expected to heal:
+/// the network or server was unreachable, timed out, or asked for a wait.
+/// Unclassified errors are not transient here; they stay crashes, so a
+/// broken build still counts toward rollback.
+pub(super) fn is_typed_transient(error: &(dyn std::error::Error + 'static)) -> bool {
+    use inline_client::ClientErrorCategory as Category;
+    let mut current = Some(error);
+    while let Some(error) = current {
+        let backend = error
+            .downcast_ref::<inline_client::ClientRequestError>()
+            .and_then(|error| match error {
+                inline_client::ClientRequestError::Backend(backend) => Some(backend),
+                _ => None,
+            })
+            .or_else(|| error.downcast_ref::<inline_client::BackendError>());
+        if let Some(backend) = backend {
+            return !backend.session_invalidated
+                && matches!(
+                    backend.category,
+                    Category::Network | Category::Timeout | Category::RateLimited
+                );
+        }
+        if let Some(inline_sdk::api::ApiError::Http(http)) =
+            error.downcast_ref::<inline_sdk::api::ApiError>()
+        {
+            return http.is_connect() || http.is_timeout();
+        }
+        if let Some(http) = error.downcast_ref::<reqwest::Error>() {
+            return http.is_connect() || http.is_timeout();
+        }
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            use std::io::ErrorKind as Kind;
+            if matches!(
+                io.kind(),
+                Kind::ConnectionRefused
+                    | Kind::ConnectionReset
+                    | Kind::TimedOut
+                    | Kind::NotConnected
+                    | Kind::HostUnreachable
+                    | Kind::NetworkUnreachable
+                    | Kind::NetworkDown
+            ) {
+                return true;
+            }
+        }
+        current = error.source();
+    }
+    false
+}
+
 pub(super) fn classify_backend_error(error: &inline_client::BackendError) -> FailureClass {
     use inline_client::ClientErrorCategory as Category;
     if error.session_invalidated {

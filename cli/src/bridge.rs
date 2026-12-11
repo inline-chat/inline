@@ -633,6 +633,15 @@ pub async fn run_service(
             // restart, then wait out the persisted, jittered backoff.
             let failure = crate::errors::json_cli_error_from_error(error.as_ref()).code;
             service_ledger.record_error(&failure, error.as_ref(), unix_now());
+            if is_typed_transient(error.as_ref()) {
+                // A proven network or server outage is not a bad build: exit
+                // 75 so the update supervisor does not count it toward rollback.
+                eprintln!(
+                    "The bridge could not reach Inline and will restart: {}",
+                    safe_diagnostic(&error.to_string())
+                );
+                return Err(crate::errors::ReportedExit(SERVICE_RETRY_EXIT).into());
+            }
             Err(error)
         }
     }
