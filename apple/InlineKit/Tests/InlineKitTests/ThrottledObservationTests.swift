@@ -35,29 +35,29 @@ struct ThrottledObservationTests {
     #expect((1 ... 2).contains(fetches.count - before), "fetches: \(fetches.count - before)")
   }
 
-  @Test("Changes outside the region don't fetch, and a cancelled observation delivers nothing")
-  func loneChangeAndUnrelatedTable() async throws {
+  @Test("Changes outside the region don't fetch, and a change in it does")
+  func unrelatedTableAndLoneChange() async throws {
     let (db, fetches) = try makeDatabase()
     var values: [Int] = []
     let cancellable = ThrottledObservation
-      .publisher(in: db, regions: [Table("item")], interval: .seconds(5), immediate: true) { db in
+      .publisher(in: db, regions: [Table("item")], interval: .milliseconds(200), immediate: true) { db in
         fetches.add()
         return try Int.fetchOne(db, sql: "SELECT value FROM item WHERE id = 1") ?? -1
       }
       .sink(receiveCompletion: { _ in }, receiveValue: { values.append($0) })
     defer { cancellable.cancel() }
-    // The install's catch-up fetch runs at once (the observation was quiet).
+    // The first value, then the install's catch-up fetch at the end of the first window.
+    #expect(fetches.count == 1)
     #expect(await waitUntil { fetches.count == 2 })
+    try await Task.sleep(for: .milliseconds(300))
 
     try await db.write { db in try db.execute(sql: "INSERT INTO other (id) VALUES (1)") }
-    try await Task.sleep(for: .milliseconds(100))
+    try await Task.sleep(for: .milliseconds(150))
     #expect(fetches.count == 2)
 
-    // Within the 5 s window of the catch-up fetch, so this one trails; cancel before it runs and nothing arrives.
     try await db.write { db in try db.execute(sql: "UPDATE item SET value = 7 WHERE id = 1") }
-    cancellable.cancel()
-    try await Task.sleep(for: .milliseconds(100))
-    #expect(values == [0])
+    #expect(await waitUntil { values == [0, 7] })
+    #expect(fetches.count == 3)
   }
 
   @Test("Without immediate, the first value arrives on the main queue")
