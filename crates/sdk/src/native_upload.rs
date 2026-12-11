@@ -7,7 +7,9 @@ use crate::{
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use inline_protocol::proto;
 use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
@@ -22,6 +24,64 @@ const PROCESSING_TIMEOUT: Duration = Duration::from_secs(600);
 /// Parts in flight per file on a multiplexed session (the server admits 64
 /// applications per account session and per-part saves are idempotent).
 const PARALLEL_PARTS: usize = 4;
+/// A file that fits in one part goes whole inside its create, which stores and finishes it in one
+/// round trip. Servers that predate `inline_data` ignore it and the part uploads as usual.
+const INLINE_MAX_BYTES: u64 = NEGOTIATED_PART_SIZE as u64;
+
+/// What earlier creates showed about the server, as Apple's `DurableUploadCoordinator` remembers
+/// it. Process-wide; every create corrects it.
+struct ServerTraits {
+    /// The last create used the upload ID this client proposed: the server holds a part sent ahead
+    /// of a create's reply until that create lands.
+    takes_client_upload_ids: AtomicBool,
+    /// Takes creates without a digest (`CreateUploadResult.size_at_finish`).
+    takes_size_at_finish: AtomicBool,
+}
+
+impl ServerTraits {
+    const fn new() -> Self {
+        Self {
+            takes_client_upload_ids: AtomicBool::new(false),
+            takes_size_at_finish: AtomicBool::new(false),
+        }
+    }
+}
+
+static SERVER_TRAITS: ServerTraits = ServerTraits::new();
+
+/// The upload ID proposed for a client identity (Apple derives it the same way), so a replayed
+/// create proposes the ID its first attempt did.
+fn proposed_upload_id(client_upload_id: &[u8; 16]) -> Vec<u8> {
+    let mut hash = Sha256::new();
+    hash.update(b"inline-native-upload-id-v1:");
+    hash.update(client_upload_id);
+    hash.finalize()[..16].to_vec()
+}
+
+/// The identity of a create without a digest. The server rejects a replayed create whose digest
+/// differs from the stored one, so creates with and without a digest never share an identity:
+/// switching between them (a trait learned or forgotten between attempts) starts a new upload
+/// instead of failing.
+fn digestless_client_upload_id(client_upload_id: &[u8; 16]) -> [u8; 16] {
+    let mut hash = Sha256::new();
+    hash.update(b"inline-native-upload-digestless-v1:");
+    hash.update(client_upload_id);
+    let mut id = [0_u8; 16];
+    id.copy_from_slice(&hash.finalize()[..16]);
+    id
+}
+
+/// A create the server refused as malformed, as a server without digestless creates answers one.
+fn is_rejected_create(error: &NativeUploadError) -> bool {
+    let bad_request = proto::rpc_error::Code::BadRequest as i32;
+    match error {
+        NativeUploadError::V2(RealtimeError::RpcError { error_code, .. })
+        | NativeUploadError::V3(InlineProtocolV3Error::Rpc { error_code, .. }) => {
+            *error_code == bad_request
+        }
+        _ => false,
+    }
+}
 
 fn bounded_processing_retry_seconds(seconds: u32) -> u64 {
     u64::from(seconds.max(1)).min(MAX_PROCESSING_RETRY_SECONDS)
@@ -356,7 +416,14 @@ async fn upload_with_transport(
     input: NativeUploadInput,
     progress: &mut impl FnMut(NativeUploadProgress),
 ) -> Result<proto::UploadComplete, NativeUploadError> {
-    upload_with_processing_timeout(transport, input, progress, PROCESSING_TIMEOUT).await
+    upload_with_processing_timeout(
+        transport,
+        input,
+        progress,
+        PROCESSING_TIMEOUT,
+        &SERVER_TRAITS,
+    )
+    .await
 }
 
 async fn upload_with_processing_timeout(
@@ -364,20 +431,12 @@ async fn upload_with_processing_timeout(
     input: NativeUploadInput,
     progress: &mut impl FnMut(NativeUploadProgress),
     processing_timeout: Duration,
+    traits: &ServerTraits,
 ) -> Result<proto::UploadComplete, NativeUploadError> {
     let mut file = tokio::fs::File::open(&input.path).await?;
     let byte_count = file.metadata().await?.len();
     if byte_count == 0 {
         return Err(NativeUploadError::Protocol);
-    }
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; HASH_READ_SIZE];
-    loop {
-        let read = file.read(&mut buffer).await?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
     }
     let client_upload_id = input
         .client_upload_id
@@ -388,24 +447,100 @@ async fn upload_with_processing_timeout(
         (None, None) => None,
         _ => return Err(NativeUploadError::Protocol),
     };
-    let created = transport
-        .create(proto::CreateUploadInput {
-            client_upload_id: client_upload_id.to_vec(),
-            file_name: input.file_name,
-            mime_type: input.mime_type,
-            byte_count,
-            sha256: hasher.finalize().to_vec(),
-            kind: input.kind as i32,
-            thumbnail_file_unique_id: input.thumbnail_file_unique_id,
-            metadata,
-            // The CLI streams parts; it does not use the single-call inline path.
-            inline_data: None,
-            // The server picks the ID: the CLI waits for the create's reply.
-            upload_id: None,
-        })
-        .await?;
+    let inline_data = if byte_count <= INLINE_MAX_BYTES {
+        Some(read_part(&mut file, 0, NEGOTIATED_PART_SIZE, byte_count).await?)
+    } else {
+        None
+    };
+    // A server that takes creates without a digest needs no read of the whole file first.
+    let digestless = traits.takes_size_at_finish.load(Ordering::Relaxed);
+    let identity = if digestless {
+        digestless_client_upload_id(&client_upload_id)
+    } else {
+        client_upload_id
+    };
+    let sha256 = if digestless {
+        Vec::new()
+    } else {
+        file_sha256(&mut file, inline_data.as_deref()).await?
+    };
+    let mut create = proto::CreateUploadInput {
+        client_upload_id: identity.to_vec(),
+        file_name: input.file_name,
+        mime_type: input.mime_type,
+        byte_count,
+        sha256,
+        kind: input.kind as i32,
+        thumbnail_file_unique_id: input.thumbnail_file_unique_id,
+        metadata,
+        inline_data,
+        // Picked here, so part 0 can go right behind the create.
+        upload_id: Some(proposed_upload_id(&identity)),
+    };
+    // A server that took this client's upload IDs before holds a part for an upload being created
+    // until the create lands: part 0 goes without waiting for the create's reply.
+    let mut ahead = match transport.fork() {
+        Some(fork)
+            if create.inline_data.is_none()
+                && traits.takes_client_upload_ids.load(Ordering::Relaxed) =>
+        {
+            let part = read_part(&mut file, 0, NEGOTIATED_PART_SIZE, byte_count).await?;
+            let upload_id = create.upload_id.clone().unwrap_or_default();
+            Some(Box::pin(save_indexed(fork, upload_id, 0, part)))
+        }
+        _ => None,
+    };
+    let mut ahead_saved = None;
+    let created = {
+        let call = transport.create(create.clone());
+        match ahead.as_mut() {
+            None => call.await,
+            Some(part) => {
+                tokio::pin!(call);
+                tokio::select! {
+                    created = &mut call => created,
+                    saved = part => {
+                        ahead_saved = Some(saved.1);
+                        call.await
+                    }
+                }
+            }
+        }
+    };
+    if ahead_saved.is_some() {
+        ahead = None;
+    }
+    let mut created = match created {
+        Err(error) if digestless && is_rejected_create(&error) => {
+            // A server that no longer takes digestless creates (a rollback, a machine mid-deploy):
+            // forget the trait and create again with the digest, under the caller's identity.
+            log::debug!(target: "inline::upload", "digestless create rejected, retrying with the digest: {error}");
+            traits.takes_size_at_finish.store(false, Ordering::Relaxed);
+            (ahead, ahead_saved) = (None, None);
+            create.sha256 = file_sha256(&mut file, create.inline_data.as_deref()).await?;
+            create.client_upload_id = client_upload_id.to_vec();
+            create.upload_id = Some(proposed_upload_id(&client_upload_id));
+            transport.create(create.clone()).await?
+        }
+        created => created?,
+    };
     if !valid_upload_geometry(&created, byte_count) {
         return Err(NativeUploadError::Protocol);
+    }
+    let took_proposed_id = create.upload_id.as_deref() == Some(created.upload_id.as_slice());
+    traits
+        .takes_client_upload_ids
+        .store(took_proposed_id, Ordering::Relaxed);
+    traits
+        .takes_size_at_finish
+        .store(created.size_at_finish == Some(true), Ordering::Relaxed);
+    if let Some(complete) = created.complete.take() {
+        // The inline data finished the upload in the create.
+        progress(NativeUploadProgress {
+            accepted_bytes: byte_count,
+            total_bytes: byte_count,
+        });
+        return Ok(complete);
     }
 
     let mut accepted = vec![false; created.part_count as usize];
@@ -414,6 +549,17 @@ async fn upload_with_processing_timeout(
             return Err(NativeUploadError::Protocol);
         };
         *slot = true;
+    }
+    if !took_proposed_id || accepted[0] {
+        // Under another ID the early part reached no upload of ours (part 0 is resent below); an
+        // accepted part 0 needs no second copy.
+        (ahead, ahead_saved) = (None, None);
+    }
+    match ahead_saved {
+        Some(Ok(Some(complete))) => return Ok(complete),
+        Some(Ok(None)) => accepted[0] = true,
+        // Missed its create (another machine, or the server's wait ran out): resent below.
+        Some(Err(_)) | None => {}
     }
     report_progress(&accepted, created.part_size, byte_count, progress);
     let mut processing_deadline = None;
@@ -428,23 +574,41 @@ async fn upload_with_processing_timeout(
             processing_deadline = None;
         }
         if transport.fork().is_some() {
-            let mut queue = missing.into_iter();
             let mut in_flight = FuturesUnordered::new();
+            // Part 0, still on its way since before the create's reply.
+            let mut ahead_in_flight = false;
+            if let Some(part) = ahead.take() {
+                in_flight.push(part);
+                ahead_in_flight = true;
+            }
+            let mut queue: VecDeque<u32> = missing
+                .into_iter()
+                .filter(|index| !(ahead_in_flight && *index == 0))
+                .collect();
             loop {
                 while in_flight.len() < PARALLEL_PARTS {
-                    let Some(index) = queue.next() else { break };
+                    let Some(index) = queue.pop_front() else {
+                        break;
+                    };
                     let part = read_part(&mut file, index, created.part_size, byte_count).await?;
-                    let mut fork = transport.fork().ok_or(NativeUploadError::Protocol)?;
-                    let upload_id = created.upload_id.clone();
-                    in_flight.push(async move {
-                        (index, save_part(&mut fork, &upload_id, index, part).await)
-                    });
+                    let fork = transport.fork().ok_or(NativeUploadError::Protocol)?;
+                    in_flight.push(Box::pin(save_indexed(
+                        fork,
+                        created.upload_id.clone(),
+                        index,
+                        part,
+                    )));
                 }
                 // Dropping the remaining saves on an early return abandons only
                 // idempotent part writes; the manifest stays authoritative.
                 let Some((index, outcome)) = in_flight.next().await else {
                     break;
                 };
+                if index == 0 && std::mem::take(&mut ahead_in_flight) && outcome.is_err() {
+                    // The early part missed its create: send it like any part.
+                    queue.push_back(0);
+                    continue;
+                }
                 if let Some(complete) = outcome? {
                     return Ok(complete);
                 }
@@ -558,6 +722,26 @@ async fn upload_with_processing_timeout(
     }
 }
 
+async fn file_sha256(
+    file: &mut tokio::fs::File,
+    whole: Option<&[u8]>,
+) -> Result<Vec<u8>, NativeUploadError> {
+    if let Some(bytes) = whole {
+        return Ok(Sha256::digest(bytes).to_vec());
+    }
+    file.seek(std::io::SeekFrom::Start(0)).await?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; HASH_READ_SIZE];
+    loop {
+        let read = file.read(&mut buffer).await?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher.finalize().to_vec())
+}
+
 async fn read_part(
     file: &mut tokio::fs::File,
     index: u32,
@@ -570,6 +754,20 @@ async fn read_part(
     file.seek(std::io::SeekFrom::Start(offset)).await?;
     file.read_exact(&mut part).await?;
     Ok(part)
+}
+
+/// Saves one part on its own handle to a multiplexed carrier, tagged with its index.
+async fn save_indexed<T: NativeUploadTransport>(
+    mut transport: T,
+    upload_id: Vec<u8>,
+    index: u32,
+    part: Vec<u8>,
+) -> (
+    u32,
+    Result<Option<proto::UploadComplete>, NativeUploadError>,
+) {
+    let outcome = save_part(&mut transport, &upload_id, index, part).await;
+    (index, outcome)
 }
 
 /// Saves one part, reconciling an ambiguous failure against the manifest.
@@ -950,6 +1148,7 @@ mod tests {
             ),
             &mut |value| progress.push(value.accepted_bytes),
             Duration::from_secs(5),
+            &ServerTraits::new(),
         )
         .await
         .unwrap();
@@ -988,6 +1187,7 @@ mod tests {
             ),
             &mut |value| progress.push(value.accepted_bytes),
             Duration::from_millis(10),
+            &ServerTraits::new(),
         )
         .await;
         assert!(matches!(result, Err(NativeUploadError::ProcessingTimedOut)));
@@ -1097,6 +1297,237 @@ mod tests {
         .await;
         tokio::fs::remove_file(&path).await.unwrap();
         result
+    }
+
+    #[derive(Default)]
+    struct FastPathState {
+        events: Vec<String>,
+        creates: Vec<proto::CreateUploadInput>,
+        saves: Vec<(Vec<u8>, u32)>,
+        /// Answers like a server without `blocks_v1`: a create without a digest is malformed.
+        rejects_digestless: bool,
+        /// Answers like a current server: proposed IDs, digestless creates, inline finishes.
+        current: bool,
+    }
+
+    #[derive(Clone, Default)]
+    struct FastPathTransport(std::sync::Arc<std::sync::Mutex<FastPathState>>);
+
+    impl NativeUploadTransport for FastPathTransport {
+        async fn create(
+            &mut self,
+            input: proto::CreateUploadInput,
+        ) -> Result<proto::CreateUploadResult, NativeUploadError> {
+            let (rejected, current) = {
+                let mut state = self.0.lock().unwrap();
+                state.events.push("create".into());
+                state.creates.push(input.clone());
+                (
+                    state.rejects_digestless && input.sha256.is_empty(),
+                    state.current,
+                )
+            };
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            self.0.lock().unwrap().events.push("created".into());
+            if rejected {
+                return Err(NativeUploadError::V3(InlineProtocolV3Error::Rpc {
+                    status: 400,
+                    error_code: proto::rpc_error::Code::BadRequest as i32,
+                    message: "bad request".into(),
+                }));
+            }
+            Ok(proto::CreateUploadResult {
+                upload_id: if current {
+                    input.upload_id.clone().unwrap()
+                } else {
+                    vec![9; 16]
+                },
+                part_size: NEGOTIATED_PART_SIZE,
+                part_count: input.byte_count.div_ceil(u64::from(NEGOTIATED_PART_SIZE)) as u32,
+                expires_at: 1_900_000_000,
+                accepted_parts: vec![],
+                complete: (current && input.inline_data.is_some()).then(|| proto::UploadComplete {
+                    file_unique_id: "INDinline".into(),
+                    media: None,
+                }),
+                piece_granularity: None,
+                size_at_finish: current.then_some(true),
+            })
+        }
+
+        async fn save(
+            &mut self,
+            input: proto::SaveUploadPartInput,
+        ) -> Result<proto::SaveUploadPartResult, NativeUploadError> {
+            let mut state = self.0.lock().unwrap();
+            state.events.push(format!("save{}", input.part_index));
+            state.saves.push((input.upload_id, input.part_index));
+            Ok(proto::SaveUploadPartResult {
+                already_present: false,
+            })
+        }
+
+        async fn state(
+            &mut self,
+            _upload_id: Vec<u8>,
+        ) -> Result<proto::GetUploadStateResult, NativeUploadError> {
+            Err(NativeUploadError::Protocol)
+        }
+
+        async fn finish(
+            &mut self,
+            _upload_id: Vec<u8>,
+        ) -> Result<proto::FinishUploadResult, NativeUploadError> {
+            self.0.lock().unwrap().events.push("finish".into());
+            Ok(proto::FinishUploadResult {
+                state: Some(proto::finish_upload_result::State::Complete(
+                    proto::UploadComplete {
+                        file_unique_id: "INDfast".into(),
+                        media: None,
+                    },
+                )),
+            })
+        }
+
+        fn fork(&self) -> Option<Self> {
+            Some(self.clone())
+        }
+    }
+
+    async fn fast_path_upload(
+        transport: &FastPathTransport,
+        traits: &ServerTraits,
+        bytes: &[u8],
+        client_upload_id: [u8; 16],
+    ) -> (Result<proto::UploadComplete, NativeUploadError>, Vec<u64>) {
+        let path = std::env::temp_dir().join(format!("inline-fast-path-{}", uuid::Uuid::new_v4()));
+        tokio::fs::write(&path, bytes).await.unwrap();
+        let mut input = NativeUploadInput::new(
+            &path,
+            "fast.bin",
+            "application/octet-stream",
+            proto::UploadKind::Document,
+        );
+        input.client_upload_id = Some(client_upload_id);
+        let mut progress = vec![];
+        let result = upload_with_processing_timeout(
+            transport.clone(),
+            input,
+            &mut |value| progress.push(value.accepted_bytes),
+            Duration::from_secs(5),
+            traits,
+        )
+        .await;
+        tokio::fs::remove_file(path).await.unwrap();
+        (result, progress)
+    }
+
+    #[tokio::test]
+    async fn learned_traits_skip_the_digest_and_send_part_zero_ahead_of_the_create_reply() {
+        let transport = FastPathTransport::default();
+        transport.0.lock().unwrap().current = true;
+        let traits = ServerTraits::new();
+        let bytes = vec![4_u8; NEGOTIATED_PART_SIZE as usize * 2 + 5];
+
+        // Nothing learned yet: digest, caller's identity, part 0 after the reply.
+        let (result, _) = fast_path_upload(&transport, &traits, &bytes, [1; 16]).await;
+        assert_eq!(result.unwrap().file_unique_id, "INDfast");
+        {
+            let mut state = transport.0.lock().unwrap();
+            let create = &state.creates[0];
+            assert_eq!(create.sha256, Sha256::digest(&bytes).to_vec());
+            assert_eq!(create.client_upload_id, vec![1; 16]);
+            assert_eq!(create.upload_id, Some(proposed_upload_id(&[1; 16])));
+            assert!(create.inline_data.is_none());
+            assert_eq!(&state.events[..2], ["create", "created"]);
+            *state = FastPathState {
+                current: true,
+                ..Default::default()
+            };
+        }
+        assert!(traits.takes_client_upload_ids.load(Ordering::Relaxed));
+        assert!(traits.takes_size_at_finish.load(Ordering::Relaxed));
+
+        // Learned: no digest, and part 0 goes before the create's reply.
+        let (result, progress) = fast_path_upload(&transport, &traits, &bytes, [2; 16]).await;
+        assert_eq!(result.unwrap().file_unique_id, "INDfast");
+        assert_eq!(*progress.last().unwrap(), bytes.len() as u64);
+        let state = transport.0.lock().unwrap();
+        assert_eq!(state.creates.len(), 1);
+        let identity = digestless_client_upload_id(&[2; 16]);
+        assert!(state.creates[0].sha256.is_empty());
+        assert_eq!(state.creates[0].client_upload_id, identity.to_vec());
+        let position = |event: &str| state.events.iter().position(|seen| seen == event).unwrap();
+        assert!(
+            position("save0") < position("created"),
+            "{:?}",
+            state.events
+        );
+        let proposed = proposed_upload_id(&identity);
+        let mut saves = state.saves.clone();
+        saves.sort_by_key(|(_, index)| *index);
+        assert_eq!(
+            saves,
+            vec![(proposed.clone(), 0), (proposed.clone(), 1), (proposed, 2)]
+        );
+    }
+
+    #[tokio::test]
+    async fn rejected_digestless_create_falls_back_to_the_digest_and_forgets_the_trait() {
+        let transport = FastPathTransport::default();
+        transport.0.lock().unwrap().rejects_digestless = true;
+        let traits = ServerTraits::new();
+        traits.takes_size_at_finish.store(true, Ordering::Relaxed);
+        traits
+            .takes_client_upload_ids
+            .store(true, Ordering::Relaxed);
+        let bytes = vec![6_u8; NEGOTIATED_PART_SIZE as usize + 9];
+
+        let (result, _) = fast_path_upload(&transport, &traits, &bytes, [3; 16]).await;
+
+        assert_eq!(result.unwrap().file_unique_id, "INDfast");
+        assert!(!traits.takes_size_at_finish.load(Ordering::Relaxed));
+        assert!(!traits.takes_client_upload_ids.load(Ordering::Relaxed));
+        let state = transport.0.lock().unwrap();
+        assert_eq!(state.creates.len(), 2);
+        assert!(state.creates[0].sha256.is_empty());
+        assert_eq!(
+            state.creates[0].client_upload_id,
+            digestless_client_upload_id(&[3; 16]).to_vec()
+        );
+        assert_eq!(state.creates[1].sha256, Sha256::digest(&bytes).to_vec());
+        assert_eq!(state.creates[1].client_upload_id, vec![3; 16]);
+        // The server picked its own ID, so every part goes to it, part 0 included.
+        let mut to_server_id: Vec<u32> = state
+            .saves
+            .iter()
+            .filter(|(id, _)| *id == vec![9; 16])
+            .map(|(_, index)| *index)
+            .collect();
+        to_server_id.sort();
+        assert_eq!(to_server_id, vec![0, 1]);
+    }
+
+    #[tokio::test]
+    async fn a_file_within_one_part_goes_inline_and_finishes_in_the_create() {
+        let transport = FastPathTransport::default();
+        transport.0.lock().unwrap().current = true;
+        let traits = ServerTraits::new();
+        let bytes = vec![8_u8; 1_000];
+
+        let (result, progress) = fast_path_upload(&transport, &traits, &bytes, [4; 16]).await;
+
+        assert_eq!(result.unwrap().file_unique_id, "INDinline");
+        assert_eq!(progress, vec![1_000]);
+        let state = transport.0.lock().unwrap();
+        assert_eq!(state.creates.len(), 1);
+        assert_eq!(
+            state.creates[0].inline_data.as_deref(),
+            Some(bytes.as_slice())
+        );
+        assert_eq!(state.creates[0].sha256, Sha256::digest(&bytes).to_vec());
+        assert!(state.saves.is_empty());
+        assert_eq!(state.events, ["create", "created"]);
     }
 }
 
