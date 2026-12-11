@@ -337,10 +337,24 @@ public final class DebugChatFixture {
 
   /// A drawn JPEG in the photo cache (a diagonal gradient), written once per shape; its local path.
   nonisolated static func photoFile(tall: Bool) -> String? {
-    let name = tall ? "debug-fixture-tall.jpg" : "debug-fixture-wide.jpg"
+    tall
+      ? drawnPhotoFile(name: "debug-fixture-tall.jpg", width: 600, height: 800)
+      : drawnPhotoFile(name: "debug-fixture-wide.jpg", width: 600, height: 400)
+  }
+
+  /// A 9:16 drawn JPEG, a phone's portrait photo or screen recording.
+  nonisolated static func portraitPhotoFile() -> String? {
+    drawnPhotoFile(name: "debug-fixture-portrait.jpg", width: 450, height: 800)
+  }
+
+  /// The portrait photo's stripped thumbnail, as the server makes it (`generateStrippedThumbnail`), 22 × 40.
+  nonisolated static let portraitStrippedBytes = Data(
+    base64Encoded: "ASgWAAwDAQACEQMRAD8AeaaaeaaauLHJDDRSmit0zOxKaaaeaaa5Is3khhopxorZMzsSGkNFFcsWbyGmiiitkzI/"
+  )
+
+  private nonisolated static func drawnPhotoFile(name: String, width: Int, height: Int) -> String? {
     let url = FileHelpers.getLocalCacheDirectory(for: .photos).appendingPathComponent(name)
     if FileManager.default.fileExists(atPath: url.path) { return name }
-    let width = 600, height = tall ? 800 : 400
     guard let context = CGContext(
       data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue

@@ -235,7 +235,7 @@ public enum PerfHarnessFixture {
     for userId in [me, 2, 3] {
       try ChatParticipant(chatId: mediaChatId, userId: userId, date: now).save(db)
     }
-    let kinds = 12
+    let kinds = 14
     let count = Int64(kinds * 2)
     for messageId in Int64(1) ... count {
       let index = Int(messageId - 1)
@@ -257,6 +257,19 @@ public enum PerfHarnessFixture {
         var size = PhotoSize(photoId: photo.id ?? 0, type: "f", width: 1_200, height: tall ? 1_600 : 800)
         size.localPath = DebugChatFixture.photoFile(tall: tall)
         try size.insert(db)
+        return photo
+      }
+
+      /// 9:16, with the stripped thumbnail real photos carry (the blur behind a fitted picture).
+      func portraitPhoto(number: Int64) throws -> Photo {
+        let photo = try Photo(photoId: number, date: now, format: .jpeg).insertAndFetch(db)
+        var size = PhotoSize(photoId: photo.id ?? 0, type: "f", width: 1_080, height: 1_920)
+        size.localPath = DebugChatFixture.portraitPhotoFile()
+        try size.insert(db)
+        if let bytes = DebugChatFixture.portraitStrippedBytes {
+          try PhotoSize(photoId: photo.id ?? 0, type: "s", width: 22, height: 40, size: bytes.count, bytes: bytes)
+            .insert(db)
+        }
         return photo
       }
 
@@ -306,6 +319,25 @@ public enum PerfHarnessFixture {
               $0.recentReplierUserIds = out ? [2] : [2, 3, 1]
             }
           }
+        case 12:
+          // A phone screenshot shared with its link: the caption and preview are wider than the photo.
+          photoId = try portraitPhoto(number: 9_400_000 + id).photoId
+          text = "https://example.com/library/essential-startup-advice#the-pocket-guide-of-essential-advice"
+          preview = UrlPreview(
+            id: 8_400_000 + id, url: "https://example.com/library/essential-startup-advice", siteName: "example.com",
+            title: "Essential startup advice: the pocket guide",
+            description: "Launch now, build something people want, do things that don't scale.",
+            photoId: try photo(tall: false, number: 9_700_000 + id).photoId, duration: nil
+          )
+        case 13:
+          let thumbnail = try portraitPhoto(number: 9_500_000 + id)
+          let video = Video(
+            videoId: 7_400_000 + id, date: now, width: 1_080, height: 1_920, duration: 21, size: 1_000,
+            thumbnailPhotoId: thumbnail.id, cdnUrl: nil, localPath: DebugChatFixture.videoFile()
+          )
+          try video.insert(db)
+          videoId = video.videoId
+          text = "Portrait screen recording: the composer jumps when the keyboard opens, watch the bottom edge"
         case 9:
           text = "Pinned a message"
           payload = .with { $0.serviceMessage = .with { $0.pinnedMessage = .with { $0.messageID = messageId - 2 } } }
