@@ -29,7 +29,12 @@ public struct UserFocus: Codable, FetchableRecord, PersistableRecord, Hashable, 
   /// Stores the server's authoritative value for one person.
   static func save(_ db: Database, userID: Int64, status: InlineProtocol.FocusStatus) throws {
     let updatedAt = status.hasUpdatedAt ? User.lastOnlineDate(from: status.updatedAt) : nil
-    try UserFocus(userId: userID, focused: status.focused, updatedAt: updatedAt).save(db)
+    let focus = UserFocus(userId: userID, focused: status.focused, updatedAt: updatedAt)
+    if let existing = try UserFocus.fetchOne(db, key: userID) {
+      try focus.updateChanges(db, from: existing)
+    } else {
+      try focus.insert(db)
+    }
   }
 }
 

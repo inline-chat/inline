@@ -397,8 +397,8 @@ public extension ApiUser {
         try? FileManager.default.removeItem(at: localURL)
       }
 
-      try user.save(db)
-      // ... anything else?
+      // Only the columns that changed, if any: an unchanged user wakes no observers.
+      try user.updateChanges(db, from: existing)
     } else {
       // NEW USER
       // attach main photo
@@ -513,7 +513,9 @@ public extension User {
       }
 
       // don't preserve pendingSetup
-      try user.save(db)
+      // Only the columns that changed, if any. Sync pages carry their senders as min users on
+      // every page; rewriting an unchanged row would wake every observer that reads users.
+      try user.updateChanges(db, from: existing)
     } else {
       // Backward compatible as the new API doesn't send date for users
       user.date = Date()
