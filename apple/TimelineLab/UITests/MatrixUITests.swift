@@ -222,4 +222,138 @@ final class MatrixUITests: XCTestCase {
     Thread.sleep(forTimeInterval: 6)
     shot("autodelete-settled")
   }
+
+  /// Signs the debug app in against the local dev server: `MATRIX_EMAIL`, and the code read from
+  /// `MATRIX_CODE_FILE` (a host file a watcher fills from the server's email preview).
+  func testSignIn() {
+    app = XCUIApplication(bundleIdentifier: "chat.inline.InlineIOS.debug")
+    app.launch()
+    Thread.sleep(forTimeInterval: 3)
+    dismissFirstRun()
+    shot("signin-start")
+    let start = app.buttons["Get Started"].firstMatch
+    if start.waitForExistence(timeout: 5) { start.tap(); Thread.sleep(forTimeInterval: 1) }
+    let email = app.buttons["Continue with Email"].firstMatch
+    if email.waitForExistence(timeout: 5) { email.tap(); Thread.sleep(forTimeInterval: 1) }
+    let field = app.textFields.firstMatch
+    guard field.waitForExistence(timeout: 5) else {
+      for line in app.debugDescription.split(separator: "\n").prefix(200) { print("[UITEST] tree \(line)") }
+      return XCTFail("no email field")
+    }
+    field.tap()
+    field.typeText((env["MATRIX_EMAIL"] ?? "") + "\n")
+    stamp("email typed")
+    Thread.sleep(forTimeInterval: 3)
+    if app.staticTexts["Sign in with email"].exists {
+      let cont = app.buttons.matching(NSPredicate(format: "label == 'Continue'")).firstMatch
+      if cont.exists { cont.tap(); stamp("tapped continue") }
+      Thread.sleep(forTimeInterval: 3)
+    }
+    shot("signin-code")
+    let path = env["MATRIX_CODE_FILE"] ?? ""
+    var code = ""
+    for _ in 0 ..< 60 {
+      code = ((try? String(contentsOfFile: path, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      if code.count == 6 { break }
+      Thread.sleep(forTimeInterval: 1)
+    }
+    stamp("code read=\(code.count == 6)")
+    let codeField = app.textFields.firstMatch
+    if codeField.waitForExistence(timeout: 5) { codeField.tap(); codeField.typeText(code) }
+    Thread.sleep(forTimeInterval: 6)
+    dismissFirstRun()
+    shot("signin-done")
+    for line in app.debugDescription.split(separator: "\n").prefix(120) { print("[UITEST] tree \(line)") }
+  }
+
+  /// Opens one chat (`MATRIX_CHATS`' first) in the signed-in app and records it as it settles.
+  func testOpenOne() {
+    app = XCUIApplication(bundleIdentifier: "chat.inline.InlineIOS.debug")
+    if env["MATRIX_ORIENT"] == "landscape" { XCUIDevice.shared.orientation = .landscapeLeft } else {
+      XCUIDevice.shared.orientation = .portrait
+    }
+    app.launch()
+    Thread.sleep(forTimeInterval: 5)
+    dismissFirstRun()
+    shot("open-home")
+    let name = chats.first ?? ""
+    let r = row(name)
+    guard r.waitForExistence(timeout: 10) else {
+      for line in app.debugDescription.split(separator: "\n").prefix(200) { print("[UITEST] tree \(line)") }
+      return XCTFail("missing \(name)")
+    }
+    r.tap()
+    stamp("opened")
+    Thread.sleep(forTimeInterval: 0.4)
+    shot("open-0.4s")
+    Thread.sleep(forTimeInterval: 2)
+    shot("open-2.4s")
+  }
+
+  /// Signed in (local server): opens `MATRIX_CHATS`' first chat, goes to the newest end and waits there while
+  /// the host sends messages (bottom pin), then picks two recent photos in the attachment picker and sends
+  /// them as an album.
+  func testPinAndAlbum() {
+    app = XCUIApplication(bundleIdentifier: "chat.inline.InlineIOS.debug")
+    XCUIDevice.shared.orientation = .portrait
+    app.launch()
+    Thread.sleep(forTimeInterval: 5)
+    dismissFirstRun()
+    let r = row(chats.first ?? "")
+    guard r.waitForExistence(timeout: 10) else { return XCTFail("missing chat") }
+    r.tap()
+    Thread.sleep(forTimeInterval: 2.5)
+    let w = app.windows.firstMatch.frame
+    let low = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: w.width / 2, dy: w.height * 0.7))
+    let high = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: w.width / 2, dy: w.height * 0.25))
+    for _ in 0 ..< 4 {
+      low.press(forDuration: 0.05, thenDragTo: high, withVelocity: XCUIGestureVelocity(5000), thenHoldForDuration: 0)
+      Thread.sleep(forTimeInterval: 1.2)
+    }
+    stamp("at-bottom")
+    shot("pin-0")
+    for k in 1 ... 4 {
+      Thread.sleep(forTimeInterval: 4)
+      shot("pin-\(k * 4)s")
+    }
+    // The attachment picker.
+    let plus = app.buttons.matching(NSPredicate(format: "label ==[c] 'Add' OR label ==[c] 'Attach' OR label CONTAINS[c] 'attachment'")).firstMatch
+    if plus.exists { plus.tap() } else {
+      app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 34, dy: w.height - 67)).tap()
+    }
+    Thread.sleep(forTimeInterval: 2)
+    let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    for label in ["Allow Full Access", "Allow Access to All Photos", "Allow"] {
+      let b = springboard.buttons[label]
+      if b.exists { b.tap(); stamp("photos: \(label)"); Thread.sleep(forTimeInterval: 1.5); break }
+    }
+    shot("picker")
+    let recents = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Recent photo'"))
+    stamp("recent photos=\(recents.count)")
+    if recents.count >= 2 {
+      recents.element(boundBy: 0).tap()
+      Thread.sleep(forTimeInterval: 0.6)
+      recents.element(boundBy: 1).tap()
+      Thread.sleep(forTimeInterval: 1)
+    }
+    shot("picker-selected")
+    for line in app.debugDescription.split(separator: "\n").prefix(250) { print("[UITEST] tree \(line)") }
+    let adds = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Add '"))
+    if adds.count > 0 { adds.element(boundBy: 0).tap(); stamp("tapped add (\(adds.count))") } else {
+      stamp("no add element, tapping the picker's bottom button")
+      app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: w.width / 2, dy: w.height * 0.912)).tap()
+    }
+    Thread.sleep(forTimeInterval: 2)
+    shot("compose-album")
+    for line in app.debugDescription.split(separator: "\n").prefix(250) { print("[UITEST] tree2 \(line)") }
+    let send = app.buttons.matching(NSPredicate(format: "(label ==[c] 'Send' OR label ==[c] 'Send message' OR label ==[c] 'Up Arrow' OR identifier CONTAINS[c] 'sendButton') AND NOT (label CONTAINS[c] 'nudge')")).firstMatch
+    if send.exists { send.tap(); stamp("send tapped \(send.label)") } else {
+      stamp("no send button, tapping the composer's trailing edge")
+      app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: w.width - 34, dy: w.height - 67)).tap()
+    }
+    Thread.sleep(forTimeInterval: 1.5)
+    shot("album-sent-1.5s")
+    Thread.sleep(forTimeInterval: 5)
+    shot("album-sent-6.5s")
+  }
 }
