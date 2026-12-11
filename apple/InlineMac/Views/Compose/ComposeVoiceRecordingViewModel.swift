@@ -23,6 +23,10 @@ final class ComposeVoiceRecordingViewModel: ObservableObject {
   @Published private(set) var inputMode: ComposeVoiceInputMode = .voiceMessage
   @Published private(set) var transcriptionError: String?
   @Published private(set) var reachedDictationLimit = false
+  /// Fraction of a first-use local model download, shown in place of "Transcribing".
+  @Published private(set) var modelDownloadProgress: Double?
+  /// Engine picked when this dictation started; a menu change mid-dictation applies to the next one.
+  private(set) var dictationEngine: DictationEngine = .cloud
   private(set) var transcriptionSendsText = false
   private var transcriptionTask: Task<Void, Never>?
   private var transcriptionAccount: AuthAccountMutationToken?
@@ -104,6 +108,12 @@ final class ComposeVoiceRecordingViewModel: ObservableObject {
     inputMode = mode
     transcriptionError = nil
     reachedDictationLimit = false
+    modelDownloadProgress = nil
+    if mode == .transcribe {
+      SpeechLanguages.refresh()
+      dictationEngine = DictationEngine.selected
+      dictationEngine.prewarmIfDownloaded()
+    }
 
     let operationId = UUID()
     self.operationId = operationId
@@ -244,13 +254,25 @@ final class ComposeVoiceRecordingViewModel: ObservableObject {
         return
       }
       self?.phase = .transcribing
+      guard let engine = self?.dictationEngine else { return }
       do {
-        let text = try await DraftVoiceTranscription.transcribe(
-          audio: recording.data,
-          mimeType: recording.mimeType,
-          duration: recording.duration,
-          accountToken: account
-        )
+        let text: String
+        if engine.isLocal {
+          text = try await engine.transcribeLocally(fileURL: recording.fileURL) { fraction in
+            Task { @MainActor [weak self] in
+              guard let self, self.operationId == operationId, self.phase == .transcribing else { return }
+              self.modelDownloadProgress = fraction < 1 ? fraction : nil
+            }
+          }
+          self?.modelDownloadProgress = nil
+        } else {
+          text = try await DraftVoiceTranscription.transcribe(
+            audio: recording.data,
+            mimeType: recording.mimeType,
+            duration: recording.duration,
+            accountToken: account
+          )
+        }
         try Task.checkCancellation()
         try Auth.shared.handle.validateAccountMutation(account)
         guard let self, self.operationId == operationId, self.phase == .transcribing else { return }
@@ -260,6 +282,8 @@ final class ComposeVoiceRecordingViewModel: ObservableObject {
       } catch {
         guard !Task.isCancelled, let self, self.operationId == operationId else { return }
         self.transcriptionTask = nil
+        self.modelDownloadProgress = nil
+        if engine.isLocal { log.error("Local dictation failed (\(engine.rawValue))", error: error) }
         self.transcriptionError = error.localizedDescription
         self.phase = .transcriptionFailed
       }
@@ -272,6 +296,7 @@ final class ComposeVoiceRecordingViewModel: ObservableObject {
     transcriptionTask = nil
     transcriptionAccount = nil
     transcriptionError = nil
+    modelDownloadProgress = nil
     startTask?.cancel()
     startTask = nil
     finishTask?.cancel()

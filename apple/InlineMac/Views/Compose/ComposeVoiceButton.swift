@@ -1,4 +1,5 @@
 import AppKit
+import InlineMacUI
 
 final class ComposeVoiceButton: NSView {
   private let mode: ComposeControlMode
@@ -9,8 +10,9 @@ final class ComposeVoiceButton: NSView {
   private let glassButton: NSButton?
   private var trackingArea: NSTrackingArea?
   private var isHovering = false
-  /// Last mode drawn, so unrelated defaults writes skip the menu and image rebuild.
+  /// Last mode and dictation engine drawn, so unrelated defaults writes skip the menu and image rebuild.
   private var appliedInputMode: ComposeVoiceInputMode?
+  private var appliedDictationEngine: DictationEngine?
 
   var onClick: (() -> Void)?
   var onModeChanged: (() -> Void)?
@@ -154,7 +156,8 @@ final class ComposeVoiceButton: NSView {
     Task { @MainActor [weak self] in
       guard let self else { return }
       let selected = self.fixedInputMode ?? ComposeVoiceInputMode.selected
-      guard selected != self.appliedInputMode else { return }
+      guard selected != self.appliedInputMode || DictationEngine.selected != self.appliedDictationEngine
+      else { return }
       self.refreshInputMode()
     }
   }
@@ -162,6 +165,7 @@ final class ComposeVoiceButton: NSView {
   private func refreshInputMode() {
     let selected = fixedInputMode ?? ComposeVoiceInputMode.selected
     appliedInputMode = selected
+    appliedDictationEngine = DictationEngine.selected
     let iconSize = presentation == .accessoryBar ? mode.silentIconPointSize : mode.voiceButtonIconPointSize
     let image = NSImage(systemSymbolName: selected.symbol, accessibilityDescription: selected.actionTitle)?
       .withSymbolConfiguration(.init(pointSize: iconSize, weight: .medium))
@@ -171,7 +175,7 @@ final class ComposeVoiceButton: NSView {
     glassButton?.toolTip = selected.actionTitle
     setAccessibilityLabel(selected.actionTitle)
     glassButton?.setAccessibilityLabel(selected.actionTitle)
-    let menu = fixedInputMode == nil ? makeInputMenu() : nil
+    let menu = fixedInputMode != .voiceMessage ? makeInputMenu() : nil
     self.menu = menu
     glassButton?.menu = menu
     onModeChanged?()
@@ -179,15 +183,42 @@ final class ComposeVoiceButton: NSView {
 
   private func makeInputMenu() -> NSMenu {
     let menu = NSMenu()
-    for mode in [ComposeVoiceInputMode.voiceMessage, .transcribe] {
-      let item = NSMenuItem(title: mode.title, action: #selector(selectInputMode(_:)), keyEquivalent: "")
+    if fixedInputMode == nil {
+      for mode in [ComposeVoiceInputMode.voiceMessage, .transcribe] {
+        let item = NSMenuItem(title: mode.title, action: #selector(selectInputMode(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = mode.rawValue
+        item.state = ComposeVoiceInputMode.selected == mode ? .on : .off
+        item.image = NSImage(systemSymbolName: mode.symbol, accessibilityDescription: nil)
+        menu.addItem(item)
+      }
+      menu.addItem(.separator())
+    }
+    menu.addItem(.sectionHeader(title: "Transcribe With"))
+    SpeechLanguages.refresh()
+    let selectedEngine = DictationEngine.selected
+    for engine in DictationEngine.available {
+      let item = NSMenuItem(title: engine.title, action: #selector(selectDictationEngine(_:)), keyEquivalent: "")
       item.target = self
-      item.representedObject = mode.rawValue
-      item.state = ComposeVoiceInputMode.selected == mode ? .on : .off
-      item.image = NSImage(systemSymbolName: mode.symbol, accessibilityDescription: nil)
+      item.representedObject = engine.rawValue
+      item.state = selectedEngine == engine ? .on : .off
+      item.subtitle = [engine.detail, engine.pendingDownloadSizeText.map { "\($0) download" }]
+        .compactMap(\.self)
+        .joined(separator: " · ")
       menu.addItem(item)
     }
     return menu
+  }
+
+  /// Picking a model means the user wants dictation, so it also switches the button to Transcribe and starts the
+  /// model's download.
+  @objc private func selectDictationEngine(_ sender: NSMenuItem) {
+    guard let value = sender.representedObject as? String, let engine = DictationEngine(rawValue: value) else { return }
+    DictationEngine.selected = engine
+    // Fetch the weights now so the first dictation doesn't wait; one that starts meanwhile shows the progress.
+    engine.download()
+    if fixedInputMode == nil { ComposeVoiceInputMode.selected = .transcribe }
+    refreshInputMode()
   }
 
   @objc private func selectInputMode(_ sender: NSMenuItem) {

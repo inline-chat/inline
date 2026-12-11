@@ -1,4 +1,5 @@
 import InlineKit
+import InlineMacUI
 import InlineUI
 import SwiftUI
 
@@ -42,11 +43,12 @@ struct ComposeVoiceInputView: View {
     ZStack {
       if viewModel.phase == .transcribing || viewModel.phase == .finishing ||
         (viewModel.phase == .review && !viewModel.reachedDictationLimit) {
-        Text("Transcribing")
+        Text(transcribingTitle)
           .font(.callout)
+          .monospacedDigit()
           .foregroundStyle(.secondary)
           .frame(maxWidth: .infinity, alignment: .center)
-          .accessibilityLabel("Transcribing")
+          .accessibilityLabel(transcribingTitle)
       }
       HStack(spacing: rowSpacing) {
         iconButton("xmark", title: "Cancel dictation", action: onCancel)
@@ -78,6 +80,13 @@ struct ComposeVoiceInputView: View {
     }
     .padding(.horizontal, horizontalPadding)
     .frame(maxWidth: .infinity, minHeight: mode.textMinHeight, maxHeight: mode.textMinHeight)
+  }
+
+  /// First use of an on-device model downloads it here, in place, instead of a toast.
+  private var transcribingTitle: String {
+    guard let progress = viewModel.modelDownloadProgress else { return "Transcribing" }
+    let model = viewModel.dictationEngine.title
+    return "Downloading \(model) \(Int((progress * 100).rounded(.down)))%"
   }
 
   private var voiceBody: some View {
