@@ -90,17 +90,13 @@ impl BoundedLogWriter {
     }
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        use std::fs::OpenOptions;
         use std::io::Write;
 
         if self.size.saturating_add(bytes.len() as u64) > self.maximum_size {
-            // Keep the previous generation instead of losing it.
+            // Keep the previous generation instead of losing it. The file is
+            // emptied in place and opened for append, so this handle (and
+            // launchd's) keeps writing to the live log.
             super::rotate_log_file(&self.path)?;
-            self.file = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(&self.path)?;
             self.size = 0;
         }
         let available = self.maximum_size.saturating_sub(self.size) as usize;

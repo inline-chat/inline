@@ -1285,15 +1285,19 @@ fn rotated_log_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// Moves a full log aside as `<name>.1` (replacing the older one), so the
-/// most recent output before the rollover survives.
+/// Copies a full log aside as `<name>.1` (replacing the older one), then
+/// empties it in place, so the most recent output before the rollover
+/// survives. It is not renamed: launchd holds the supervisor's stdout and
+/// stderr open on these paths, and a rename would move those handles to
+/// `.1` and, at the next rotation, to a deleted file.
 #[cfg(any(target_os = "macos", test))]
 fn rotate_log_file(path: &Path) -> io::Result<()> {
-    match fs::rename(path, rotated_log_path(path)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+    match fs::copy(path, rotated_log_path(path)) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
     }
+    OpenOptions::new().write(true).open(path)?.set_len(0)
 }
 
 pub(super) async fn wait_for_provider_ready(

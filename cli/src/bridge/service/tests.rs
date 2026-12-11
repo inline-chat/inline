@@ -425,10 +425,35 @@ fn oversized_launchd_log_is_capped_before_runtime_start() {
     let file = fs::File::create(&path).unwrap();
     file.set_len(MAX_LOG_FILE_BYTES + 1).unwrap();
     cap_log_file(&path).unwrap();
-    assert!(!path.exists());
+    assert_eq!(path.metadata().unwrap().len(), 0);
     let rotated = rotated_log_path(&path);
     assert_eq!(rotated.metadata().unwrap().len(), MAX_LOG_FILE_BYTES + 1);
     let _ = fs::remove_file(rotated);
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn a_handle_held_across_rotations_keeps_writing_to_the_live_log() {
+    use std::io::Write;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("bridge.error.log");
+    // launchd's handle for the supervisor's stderr: opened once, appending.
+    let mut held = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .unwrap();
+    for generation in ["first", "second", "third"] {
+        held.write_all(generation.as_bytes()).unwrap();
+        rotate_log_file(&path).unwrap();
+        assert_eq!(
+            fs::read(rotated_log_path(&path)).unwrap(),
+            generation.as_bytes()
+        );
+        assert!(fs::read(&path).unwrap().is_empty());
+    }
+    held.write_all(b"after").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"after");
 }
 
 #[test]
