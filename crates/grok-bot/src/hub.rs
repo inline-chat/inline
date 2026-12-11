@@ -26,7 +26,8 @@ use crate::session::Session;
 const URL: &str = "wss://grok.com/ws/bot/";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
-/// Quiet this long, the client pings; quiet twice as long, the socket is
+/// Quiet this long (no message from grok.com), the client pings with
+/// JSON-RPC `ping` as the web app does; quiet twice as long, the socket is
 /// taken for dead (a network change or sleep can leave it hanging).
 const QUIET_PING_MS: u64 = 45_000;
 const QUIET_DEAD_MS: u64 = 90_000;
@@ -153,7 +154,9 @@ impl Hub {
             tokio::spawn(async move {
                 let mut hello_tx = Some(hello_tx);
                 while let Some(frame) = stream.next().await {
-                    if frame.is_ok() {
+                    // Only grok.com's own messages prove it is there: a
+                    // WebSocket pong can come from a proxy in between.
+                    if matches!(frame, Ok(Message::Text(_))) {
                         last_frame.store(now_ms(), Ordering::Relaxed);
                     }
                     let text = match frame {
@@ -204,6 +207,7 @@ impl Hub {
             tokio::spawn(async move {
                 let mut tick = tokio::time::interval(WATCH_EVERY);
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                let mut probes = 0u64;
                 loop {
                     tick.tick().await;
                     let quiet = now_ms().saturating_sub(last_frame.load(Ordering::Relaxed));
@@ -212,9 +216,19 @@ impl Hub {
                         let _ = close.send(true);
                         break;
                     }
-                    if quiet >= QUIET_PING_MS && out.send(Message::Ping(Vec::new().into())).is_err()
-                    {
-                        break;
+                    // A JSON-RPC ping, as the web app probes a quiet socket:
+                    // its answer (ignored by id) is a text frame.
+                    if quiet >= QUIET_PING_MS {
+                        probes += 1;
+                        let ping = json!({
+                            "jsonrpc": "2.0",
+                            "id": format!("watchdog-{probes}"),
+                            "method": "ping",
+                            "params": {},
+                        });
+                        if out.send(Message::Text(ping.to_string().into())).is_err() {
+                            break;
+                        }
                     }
                 }
             })
