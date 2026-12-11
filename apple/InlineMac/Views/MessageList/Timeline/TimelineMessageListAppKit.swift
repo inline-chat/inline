@@ -1905,6 +1905,15 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       if animated { Self.fadeOut(ghost) } else { ghost.superview?.removeFromSuperview() }
     }
     pending.land()
+    // The list held its inset for the arrival while the composer's height changed (an Agent thread's agent row
+    // showing while a mention's participant add holds the message back). `land` found that height already taken
+    // (`composeInset`) and changed nothing, so the hold would stay and the newest rows stay under the composer. One
+    // whose height `land` did change is followed frame by frame (`composerFollowEnd`) and ends on its own.
+    if composeInsetShown != nil, composerFollowEnd == nil, hasPlacedInitialRows, !isDisposed {
+      composeInsetShown = nil
+      let moves = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+      list.setInsets(bottom: bottomInset, timing: moves ? .standard : .none)
+    }
   }
 
   /// The arrival start for an update adding the message just sent, if this is it. The composer lands its height

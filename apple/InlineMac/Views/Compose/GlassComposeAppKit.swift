@@ -2251,8 +2251,25 @@ class GlassComposeAppKit: NSView {
   }
 
   private var currentAgentChainHeight: CGFloat {
-    isAgentChainShown ? Self.agentChainRowHeight : 0
+    #if DEBUG
+    if journeyAgentRowShown { return Self.agentChainRowHeight }
+    #endif
+    return isAgentChainShown ? Self.agentChainRowHeight : 0
   }
+
+  #if DEBUG
+  /// Journeys: the agent row's height, shown as `setAgentChainShown` shows it, in a chat with no agent (the perf
+  /// harness has none). The pill grows by the row with nothing in it.
+  private var journeyAgentRowShown = false
+  func journeySetAgentRowShown(_ shown: Bool) {
+    guard journeyAgentRowShown != shown else { return }
+    journeyAgentRowShown = shown
+    updateHeight(animate: false)
+  }
+
+  /// Journeys: holds a text send's message back this long, as a mention's participant add does before it sends.
+  static var journeySendHold: TimeInterval = 0
+  #endif
 
   private func setupAgentChainObservers() {
     guard let agentChain else { return }
@@ -2884,6 +2901,10 @@ class GlassComposeAppKit: NSView {
       mentionedParticipants.promptForLinkedThreadAccess(text: text, entities: entities, peer: destinationPeerId)
       mentionedParticipants.handle(entities: entities, peer: destinationPeerId, chat: chat) {
         Task.detached(priority: .userInitiated) { // @MainActor in
+          #if DEBUG
+          let hold = await Self.journeySendHold
+          if hold > 0 { try? await Task.sleep(for: .seconds(hold)) }
+          #endif
           try await Api.realtime.send(
             .sendMessage(
               text: text,

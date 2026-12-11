@@ -69,6 +69,7 @@ enum TimelineJourneyRunner {
     Scenario(name: "edit", run: runEdit),
     Scenario(name: "delete", run: runDelete),
     Scenario(name: "send", run: runSend),
+    Scenario(name: "agent-send", run: runAgentSend),
     Scenario(name: "send-anim", run: runSendAnim),
     Scenario(name: "send-photo", run: runSendPhoto),
     Scenario(name: "arrive", run: runArrive),
@@ -1213,6 +1214,57 @@ enum TimelineJourneyRunner {
     j.result["sendFromHistory"] = fromHistory
     j.result["sendFromHistoryNewestVisible"] = shown.map { $0.maxY <= list.bounds.height + 1 && $0.minY >= 0 } ?? false
     await j.capture("sent-from-history")
+  }
+
+  /// An Agent thread's send that mentions a bot not yet in it: sent from the composer at the newest message, the
+  /// message waits for the bot's add (a hold of 0.8 s here, past the arrival's 0.3 s window) and the composer's agent
+  /// row (28 pt) shows meanwhile, as the bot's settings come in. Settled, the newest row keeps its distance to the
+  /// composer's top (`gapChangePt` 0); the same send without the agent row is the control.
+  static func runAgentSend(_ j: Journey) async {
+    await j.show(sendChat)
+    guard let list = j.list() else { return j.fail("no timeline list") }
+    await j.toNewest(list)
+    guard let glass = Journey.largestVisible(GlassComposeAppKit.self, in: j.window.contentView),
+          let textView = Journey.largestVisible(ComposeNSTextView.self, in: j.window.contentView)
+    else { return j.fail("no glass composer") }
+    func composerTop() -> CGFloat {
+      glass.convert(NSPoint(x: 0, y: glass.isFlipped ? 0 : glass.bounds.height), to: nil).y
+    }
+    // The newest message row's bottom over the composer's top (positive: above it).
+    func newest() -> (text: String, gap: Double)? {
+      guard let ref = try? PerfHarnessFixture.newestMessage(peer: sendChat),
+            let frame = list.presentedFrame(for: .message(id: ref.globalId)) else { return nil }
+      return (ref.text, Journey.round(Double(list.convert(NSPoint(x: 0, y: frame.maxY), to: nil).y - composerTop())))
+    }
+    func send(_ text: String, agentRow: Bool, tag: String) async -> [String: Any] {
+      let before = newest()
+      let composerBefore = glass.frame.height
+      j.window.makeFirstResponder(textView)
+      textView.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+      await Journey.sleep(ms: 200)
+      GlassComposeAppKit.journeySendHold = 0.8
+      glass.send()
+      await Journey.sleep(ms: 100)
+      if agentRow { glass.journeySetAgentRowShown(true) }
+      await Journey.sleep(ms: 1700)
+      await j.untilRest(list)
+      GlassComposeAppKit.journeySendHold = 0
+      let after = newest()
+      await j.capture(tag)
+      return [
+        "sentShown": after?.text == text,
+        "gapBeforePt": before?.gap ?? -9999,
+        "gapAfterPt": after?.gap ?? -9999,
+        "gapChangePt": Journey.round((after?.gap ?? -9999) - (before?.gap ?? 0)),
+        "composerGrowthPt": Journey.round(Double(glass.frame.height - composerBefore)),
+        "listBottomInsetPt": Journey.round(Double(list.bottomInset)),
+      ]
+    }
+    j.result["plain"] = await send("Plain send held for an add", agentRow: false, tag: "plain")
+    j.result["agentRow"] = await send("@Agent send held while the agent row shows", agentRow: true, tag: "agent-row")
+    glass.journeySetAgentRowShown(false)
+    await Journey.sleep(ms: 600)
+    await j.untilRest(list)
   }
 
   /// Sends from the composer at the newest row, as the reader sends (typed, then the composer's own send), for the
