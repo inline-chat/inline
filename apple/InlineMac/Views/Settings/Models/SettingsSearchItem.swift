@@ -57,6 +57,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
   // Notifications
   case dockBadge
   case notificationSounds
+  case reactionNotifications
 
   // Privacy
   case appearInGlobalSearch
@@ -149,7 +150,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
       .appearance
     case .inputDevice, .outputDevice, .autoUnmuteOnJoin, .autoMuteWhenAlone, .microphoneSounds:
       .audioAndVideo
-    case .dockBadge, .notificationSounds:
+    case .dockBadge, .notificationSounds, .reactionNotifications:
       .notifications
     case .appearInGlobalSearch, .timeZoneAutomatic, .shareTimeZone, .focusStatus, .transcribeVoiceMessages:
       .privacy
@@ -223,6 +224,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .microphoneSounds: "Microphone Sounds"
     case .dockBadge: "Dock Badge"
     case .notificationSounds: "Notification Sounds"
+    case .reactionNotifications: "Reactions"
     case .appearInGlobalSearch: "Appear in Global Search"
     case .timeZoneAutomatic: "Set Time Zone Automatically"
     case .shareTimeZone: "Who Can See My Local Time"
@@ -298,6 +300,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .autoUnmuteOnJoin, .autoMuteWhenAlone, .microphoneSounds: "Grid"
     case .dockBadge: "Dock"
     case .notificationSounds: "Sound"
+    case .reactionNotifications: "Notify Me For"
     case .appearInGlobalSearch: "Discovery"
     case .timeZoneAutomatic, .shareTimeZone: "Time Zone"
     case .focusStatus: "Focus Status"
@@ -374,6 +377,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .microphoneSounds: ["mute", "unmute", "sound", "effect", "microphone"]
     case .dockBadge: ["unread", "count", "icon"]
     case .notificationSounds: ["alert", "mute"]
+    case .reactionNotifications: ["reaction", "emoji", "react", "notify"]
     case .appearInGlobalSearch: ["username", "find", "discoverable", "visibility"]
     case .timeZoneAutomatic: ["timezone", "manual", "automatic", "local time", "city", "travel"]
     case .shareTimeZone: ["local time", "timezone", "share", "privacy", "exceptions"]

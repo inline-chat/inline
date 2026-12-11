@@ -1,10 +1,24 @@
+import InlineKit
 import SwiftUI
 
 struct NotificationsSettingsDetailView: View {
   @StateObject private var appSettings = AppSettings.shared
+  @ObservedObject private var notificationSettings = INUserSettings.current.notification
 
   var body: some View {
     Form {
+      Section {
+        Toggle(isOn: $notificationSettings.reactions) {
+          SettingsRowLabel(
+            .reactionNotifications,
+            description: "Notify when someone reacts to your message."
+          )
+        }
+        .settingsSearchAnchor(.reactionNotifications)
+      } header: {
+        SettingsSectionHeader("Notify Me For")
+      }
+
       Section {
         Toggle(isOn: $appSettings.showDockBadgeUnreadDMs) {
           SettingsRowLabel(
@@ -27,6 +41,9 @@ struct NotificationsSettingsDetailView: View {
       }
     }
     .settingsFormStyle()
+    .task {
+      await INUserSettings.current.refresh(reason: .settingsPresentation)
+    }
   }
 }
 
