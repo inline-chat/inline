@@ -1010,8 +1010,12 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     guard AppSettings.shared.translationUIEnabled else { return }
     let messages = messages.filter { !$0.message.isServiceMessage }
     guard !messages.isEmpty else { return }
-    deferredTranslationTask?.cancel()
+    // Queued after the previous batch, never instead of it: a message arriving during the
+    // opening delay must not drop the messages the chat opened with.
+    let previous = deferredTranslationTask
     deferredTranslationTask = Task(priority: .userInitiated) { [weak self] in
+      await previous?.value
+      guard !Task.isCancelled else { return }
       await self?.performTranslationWork(messages: messages, analyzeForDetection: analyzeForDetection)
     }
   }
