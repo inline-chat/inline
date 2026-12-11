@@ -37,7 +37,7 @@ struct ReadingLanguagesStoreTests {
 
     let reopened = ReadingLanguagesStore(defaults: defaults, systemLanguages: { ["en"] })
     #expect(reopened.chosenLanguages == [.arabic])
-    reopened.removeChosenLanguage(.arabic)
+    reopened.removeLanguage(.arabic)
     #expect(!reopened.current.canRead(.arabic))
   }
 
@@ -51,9 +51,6 @@ struct ReadingLanguagesStoreTests {
     store.recordWrittenMessage("1:3", in: .traditionalChinese)
     #expect(store.current.canRead(.traditionalChinese))
     #expect(store.learnedLanguages == [.traditionalChinese])
-
-    store.resetLearnedLanguages()
-    #expect(!store.current.canRead(.traditionalChinese))
   }
 
   @Test("the same messages seen after a relaunch don't count twice")
@@ -84,13 +81,13 @@ struct ReadingLanguagesStoreTests {
     #expect(notified.value == 1)
   }
 
-  @Test("a forgotten learned language stays forgotten until the user adds it")
+  @Test("a removed learned language stays removed until the user adds it")
   func forgetLearned() {
     let store = makeStore(system: ["en"])
     for id in 1...3 { store.recordWrittenMessage("1:\(id)", in: .german) }
     #expect(store.current.canRead(.german))
 
-    store.forgetLearnedLanguage(.german)
+    store.removeLanguage(.german)
     #expect(!store.current.canRead(.german))
     #expect(store.learnedLanguages.isEmpty)
     // Reopening the chat records the same and newer messages; still not learned.
@@ -101,20 +98,39 @@ struct ReadingLanguagesStoreTests {
     #expect(store.current.canRead(.german))
   }
 
-  @Test("forgetting persists, and a reset starts learning again")
-  func forgetPersistsAndReset() {
+  @Test("removal persists across launches")
+  func removalPersists() {
     let defaults = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
     let first = ReadingLanguagesStore(defaults: defaults, learnThreshold: 3, systemLanguages: { ["en"] })
     for id in 1...3 { first.recordWrittenMessage("1:\(id)", in: .german) }
-    first.forgetLearnedLanguage(.german)
+    first.removeLanguage(.german)
 
     let relaunched = ReadingLanguagesStore(defaults: defaults, learnThreshold: 3, systemLanguages: { ["en"] })
     for id in 4...6 { relaunched.recordWrittenMessage("1:\(id)", in: .german) }
     #expect(!relaunched.current.canRead(.german))
+  }
 
-    relaunched.resetLearnedLanguages()
-    for id in 4...6 { relaunched.recordWrittenMessage("1:\(id)", in: .german) }
-    #expect(relaunched.current.canRead(.german))
+  @Test("an English system user reading Chinese can stop reading English, and writing English doesn't undo it")
+  func removeSystemLanguage() {
+    let defaults = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
+    let store = ReadingLanguagesStore(defaults: defaults, learnThreshold: 3, systemLanguages: { ["en-US", "fr-FR"] })
+    store.setCustomTarget(.simplifiedChinese)
+    store.removeLanguage(.english)
+    #expect(store.current.readable == [.simplifiedChinese, LanguageTag("fr")!])
+    for id in 1...3 { store.recordWrittenMessage("1:\(id)", in: .english) }
+    #expect(!store.current.canRead(.english))
+
+    let relaunched = ReadingLanguagesStore(defaults: defaults, learnThreshold: 3, systemLanguages: { ["en-US", "fr-FR"] })
+    #expect(!relaunched.current.canRead(.english))
+    relaunched.addChosenLanguage(.english)
+    #expect(relaunched.current.canRead(.english))
+  }
+
+  @Test("the target stays readable even when removed")
+  func targetStays() {
+    let store = makeStore(system: ["en"])
+    store.removeLanguage(.english)
+    #expect(store.current.canRead(.english))
   }
 
   @Test("duplicate system languages collapse")
@@ -154,12 +170,12 @@ struct ReadingLanguageEntriesTests {
     let entries = store.entries
     #expect(entries.map(\.language.identifier) == ["zh-Hant", "en", "fa", "ja", "ko", "de"])
     #expect(entries.map(\.source) == [.target, .system, .system, .chosen, .chosen, .learned])
-    #expect(entries.map(\.source.isRemovable) == [false, false, false, true, true, true])
+    #expect(entries.map(\.source.isRemovable) == [false, true, true, true, true, true])
   }
 
-  @Test("removing an added or learned language makes it unreadable and keeps it gone")
+  @Test("removing any language but the target makes it unreadable and drops its row")
   func remove() {
-    let store = makeStore(system: ["en"])
+    let store = makeStore(system: ["en", "fa"])
     let german = LanguageTag("de")!
     store.addChosenLanguage(german)
     for id in 1...2 { store.recordWrittenMessage("1:\(id)", in: german) }
@@ -169,9 +185,12 @@ struct ReadingLanguageEntriesTests {
     #expect(!store.current.canRead(german))
     store.remove(ReadingLanguageEntry(language: .korean, source: .chosen))
     #expect(!store.current.canRead(.korean))
-    // System languages can't be removed here.
-    store.remove(ReadingLanguageEntry(language: .english, source: .system))
+    store.remove(ReadingLanguageEntry(language: .persian, source: .system))
+    #expect(!store.current.canRead(.persian))
+    // The target can't be removed; change it instead.
+    store.remove(ReadingLanguageEntry(language: .english, source: .target))
     #expect(store.current.canRead(.english))
+    #expect(store.entries.map(\.language) == [.english])
   }
 
   @Test("common languages are valid and distinct")

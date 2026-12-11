@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 @_exported import InlineTranslation
 
@@ -15,5 +16,18 @@ public enum UserLocale {
 
   public static func setPreferredTranslationLanguage(_ languageCode: String?) {
     ReadingLanguagesStore.shared.setCustomTarget(languageCode.flatMap(LanguageTag.init))
+  }
+
+  /// Emits on the main queue whenever the translation target changes (a pick in settings or a
+  /// chat's options, or a system language change when nothing was picked).
+  public static var translationLanguageChanges: AnyPublisher<String, Never> {
+    let store = ReadingLanguagesStore.shared
+    return NotificationCenter.default.publisher(for: ReadingLanguagesStore.didChangeNotification, object: store)
+      .map { _ in store.current.target.identifier }
+      .prepend(store.current.target.identifier)
+      .removeDuplicates()
+      .dropFirst()
+      .receive(on: DispatchQueue.main)
+      .eraseToAnyPublisher()
   }
 }

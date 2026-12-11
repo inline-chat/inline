@@ -11,10 +11,9 @@ public enum ReadingLanguageSource: Int, Sendable, Hashable, Comparable {
   /// The user writes in it.
   case learned
 
-  /// Only languages the app added on the user's behalf, or the user added, can be removed here;
-  /// the rest come from the system settings.
+  /// Everything but the target can be removed; change the target to stop reading it.
   public var isRemovable: Bool {
-    self == .chosen || self == .learned
+    self != .target
   }
 
   public static func < (lhs: Self, rhs: Self) -> Bool {
@@ -50,24 +49,16 @@ public extension ReadingLanguagesStore {
       languages.sorted { $0.localizedName().localizedStandardCompare($1.localizedName()) == .orderedAscending }
     }
     add([current.target], .target)
-    add(systemReadingLanguages, .system)
+    add(systemReadingLanguages.filter(current.canRead), .system)
     add(byName(chosenLanguages), .chosen)
     add(byName(learnedLanguages), .learned)
     return entries
   }
 
-  /// Removes a language the user added or the app learned. Others are left alone.
+  /// Removes any language but the target.
   func remove(_ entry: ReadingLanguageEntry) {
-    switch entry.source {
-      case .chosen:
-        removeChosenLanguage(entry.language)
-        // Otherwise it would come straight back as learned.
-        if learnedLanguages.contains(entry.language) { forgetLearnedLanguage(entry.language) }
-      case .learned:
-        forgetLearnedLanguage(entry.language)
-      case .target, .system:
-        break
-    }
+    guard entry.source.isRemovable else { return }
+    removeLanguage(entry.language)
   }
 }
 

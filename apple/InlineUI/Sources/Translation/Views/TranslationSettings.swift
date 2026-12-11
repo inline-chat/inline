@@ -151,8 +151,7 @@ public struct TranslationTargetPicker: View {
   }
 }
 
-/// One row per readable language, with a way to remove the ones the user added or the app
-/// learned, and a menu to add more.
+/// One row per readable language, each removable but the target, and a menu to add more.
 public struct ReadableLanguagesRows: View {
   /// What languages you read do, and don't do.
   public static let footer: LocalizedStringResource =

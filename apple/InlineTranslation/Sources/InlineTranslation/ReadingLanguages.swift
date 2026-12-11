@@ -22,7 +22,9 @@ public struct ReadingLanguages: Sendable, Hashable {
 ///
 /// Readable languages are the union of: the translation target, every language in the
 /// system's preferred languages, languages the user marked with "I read this", and languages
-/// the user writes in (learned after a few confident messages).
+/// the user writes in (learned after a few confident messages), minus any the user removed.
+/// Removing a system language is how someone with an English system who wants English chats
+/// translated says so.
 ///
 /// Enabled keyboards deliberately don't count: nearly everyone has an English keyboard, and
 /// having one says nothing about whether they want English chats translated.
@@ -46,7 +48,7 @@ public final class ReadingLanguagesStore: @unchecked Sendable {
     var chosen: Set<LanguageTag>
     /// Distinct messages the user wrote per language, kept only up to the threshold.
     var written: [LanguageTag: Set<String>]
-    /// Learned languages the user removed; never learned again unless chosen.
+    /// Languages the user removed: not taken from the system or learned again until chosen.
     var ignored: Set<LanguageTag>
     var cached: ReadingLanguages?
   }
@@ -139,9 +141,17 @@ public final class ReadingLanguagesStore: @unchecked Sendable {
     }
   }
 
-  public func removeChosenLanguage(_ language: LanguageTag) {
-    update { $0.chosen.remove(language) } persist: { defaults, state in
+  /// "I don't read this language": whether it came from the system, the user or their messages.
+  /// It stays unreadable until the user adds it again. The target is always readable.
+  public func removeLanguage(_ language: LanguageTag) {
+    update {
+      $0.chosen.remove(language)
+      $0.written[language] = nil
+      $0.ignored.insert(language)
+    } persist: { [self] defaults, state in
       defaults.set(state.chosen.map(\.identifier).sorted(), forKey: Keys.chosen)
+      defaults.set(state.ignored.map(\.identifier).sorted(), forKey: Keys.ignored)
+      persistWritten()
     }
   }
 
@@ -164,36 +174,14 @@ public final class ReadingLanguagesStore: @unchecked Sendable {
     if change == .learned { notify() }
   }
 
-  /// Stops treating a learned language as readable. It isn't learned again unless the user
-  /// adds it with "I read this".
-  public func forgetLearnedLanguage(_ language: LanguageTag) {
-    update {
-      $0.written[language] = nil
-      $0.ignored.insert(language)
-    } persist: { [self] defaults, state in
-      persistWritten()
-      defaults.set(state.ignored.map(\.identifier).sorted(), forKey: Keys.ignored)
-    }
-  }
-
-  /// Forgets learned languages and starts learning again (chosen ones stay).
-  public func resetLearnedLanguages() {
-    update {
-      $0.written = [:]
-      $0.ignored = []
-    } persist: { defaults, _ in
-      defaults.removeObject(forKey: Keys.written)
-      defaults.removeObject(forKey: Keys.ignored)
-    }
-  }
-
   // MARK: - Private
 
   private func compute(_ state: State) -> ReadingLanguages {
     let system = systemReadingLanguages
     let target = state.customTarget ?? system.first ?? .english
     let learned = learned(in: state)
-    return ReadingLanguages(target: target, readable: Set(system).union(state.chosen).union(learned))
+    let fromSystem = Set(system).subtracting(state.ignored)
+    return ReadingLanguages(target: target, readable: fromSystem.union(state.chosen).union(learned))
   }
 
   private func learned(in state: State) -> Set<LanguageTag> {
