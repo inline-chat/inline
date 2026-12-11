@@ -54,6 +54,10 @@ const MAX_APPLY_ATTEMPTS: u32 = 5;
 /// An event is only given up on after failing this long too, so an Inline
 /// outage (a deploy, a network drop) delays messages instead of losing them.
 const MIN_APPLY_FAILING_FOR: Duration = Duration::from_secs(5 * 60);
+/// An outage or a full disk holds an event this long before its failures
+/// count toward a skip, so one event that always times out (a download
+/// longer than the client allows) cannot block every event behind it.
+const TRANSIENT_APPLY_GRACE: Duration = Duration::from_secs(60 * 60);
 /// Set while the owner's latest prompt has no agent answer yet. A guest who
 /// writes meanwhile isn't routed answers: the next one is likely the owner's,
 /// and the owner may see a guest's answer but a guest must never see theirs.
@@ -505,19 +509,18 @@ impl Relay {
                 self.set_connector_health(ConnectorHealth::Degraded(
                     "couldn't update Inline; retrying".into(),
                 ));
-                // An outage or a full disk says nothing about the event:
-                // keep it and retry, however long that takes. Only failures
-                // Inline or the store gave for this event count toward a skip.
-                if error.is_transient() {
-                    log::warn!(target: "inline::bridge::relay", "remote event apply waiting for Inline or the disk: {error}");
-                    return Ok(false);
-                }
                 let (attempts, since) = failures
                     .entry(key.clone())
                     .or_insert((0, tokio::time::Instant::now()));
+                let failing_for = since.elapsed();
+                // An outage or a full disk says nothing about the event: keep
+                // it and retry for up to an hour before its failures count.
+                if error.is_transient() && failing_for < TRANSIENT_APPLY_GRACE {
+                    log::warn!(target: "inline::bridge::relay", "remote event apply waiting for Inline or the disk: {error}");
+                    return Ok(false);
+                }
                 *attempts += 1;
                 let attempts = *attempts;
-                let failing_for = since.elapsed();
                 if attempts < MAX_APPLY_ATTEMPTS || failing_for < MIN_APPLY_FAILING_FOR {
                     log::warn!(target: "inline::bridge::relay", "remote event apply failed (attempt {attempts}): {error}");
                     return Ok(false);
