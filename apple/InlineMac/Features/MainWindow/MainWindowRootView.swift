@@ -174,7 +174,7 @@ struct MainWindowRootView: View {
   @ViewBuilder private var topLevelContent: some View {
     switch topLevelRoute {
     case .loading:
-      MainWindowLoadingView(viewModel: viewModel)
+      MainWindowLoadingView(viewModel: viewModel, columnVisibility: $columnVisibility)
 
     case .onboarding:
       Onboarding(
@@ -342,104 +342,112 @@ private final class NativeWindowTabModel {
   }
 }
 
+/// Startup placeholder: the main window's sidebar split with nothing in it. Status appears in the
+/// content column only when startup is slow, so the window keeps its shape into the real UI.
 private struct MainWindowLoadingView: View {
   @ObservedObject var viewModel: MainWindowViewModel
-  @State private var showsRecovery = false
+  @Binding var columnVisibility: NavigationSplitViewVisibility
 
   var body: some View {
-    VStack(spacing: 12) {
-      if showsRecovery {
-        ProgressView()
-        Text("Inline is taking longer to open")
-          .font(.headline)
-        explanation
-          .foregroundStyle(.secondary)
-          .multilineTextAlignment(.center)
-          .frame(maxWidth: 360)
+    NavigationSplitView(columnVisibility: $columnVisibility) {
+      Color.clear
+        .navigationSplitViewColumnWidth(
+          min: Theme.minimumSidebarWidth,
+          ideal: Theme.idealSidebarWidth,
+          max: Theme.maximumSidebarWidth
+        )
+        .toolbar(removing: .sidebarToggle)
+    } detail: {
+      MainWindowLoadingStatus(viewModel: viewModel)
+    }
+  }
+}
 
-        HStack(spacing: 12) {
+private struct MainWindowLoadingStatus: View {
+  private enum Phase {
+    case quiet
+    case waiting
+    case stuck
+  }
+
+  @ObservedObject var viewModel: MainWindowViewModel
+  @State private var phase: Phase = .quiet
+  @State private var copied = false
+
+  var body: some View {
+    ZStack {
+      switch phase {
+      case .quiet:
+        Color.clear
+      case .waiting:
+        ProgressView()
+          .controlSize(.small)
+      case .stuck:
+        VStack(spacing: 14) {
+          message
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 360)
           if viewModel.startupLoadingReason.allowsRetry {
             Button("Try Again") {
               viewModel.retryStartup()
             }
             .disabled(viewModel.isRetryingStartup)
-          }
-          Button("Quit Inline") {
-            NSApp.terminate(nil)
+          } else {
+            Button("Quit Inline") {
+              NSApp.terminate(nil)
+            }
           }
         }
-        .padding(.top, 4)
-
-        if let diagnostics = viewModel.startupLoadingDiagnostics {
-          StartupLoadingDetails(diagnostics: diagnostics)
-            .frame(maxWidth: 380)
-            .padding(.top, 6)
-        }
+        .padding(.horizontal, 32)
       }
     }
-    .padding(24)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(Color.clear)
+    .overlay(alignment: .bottom) {
+      if phase == .stuck, let diagnostics = viewModel.startupLoadingDiagnostics {
+        Button(copied ? "Copied" : "Copy Details") {
+          NSPasteboard.general.clearContents()
+          copied = NSPasteboard.general.setString(diagnostics.text, forType: .string)
+        }
+        .buttonStyle(.link)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.bottom, 12)
+      }
+    }
     .task {
-      showsRecovery = false
+      phase = .quiet
       let clock = ContinuousClock()
       let started = clock.now
       do {
-        try await Task.sleep(for: .seconds(5))
+        // Normal launches resolve well before this; don't flash a spinner on them.
+        try await Task.sleep(for: .seconds(1))
+        phase = .waiting
+        try await Task.sleep(for: .seconds(4))
       } catch {
         return
       }
       guard !Task.isCancelled else { return }
       viewModel.reportStartupLoadingDelay(elapsedSeconds: Int(started.duration(to: clock.now).components.seconds))
-      showsRecovery = true
+      phase = .stuck
     }
   }
 
-  @ViewBuilder private var explanation: some View {
+  @ViewBuilder private var message: some View {
     switch viewModel.startupLoadingReason {
-    case .credentials, .keychain:
-      Text("Inline can’t access your saved sign-in details. If macOS is showing a permission prompt, respond to it, then try again.")
+    case .credentials:
+      Text("Waiting for your saved sign-in.")
+    case .keychain:
+      Text("Allow Inline to use your keychain to continue.")
     case .database:
-      Text("Inline is still opening your local data. Quit and reopen Inline if this continues. Your saved data won’t be reset.")
+      Text("Your messages on this Mac are taking a while to open.")
     case .profile:
-      Text("Inline couldn’t finish checking your saved profile. Check your connection, then try again.")
+      Text("Can’t reach Inline to load your account.")
     case .accountRecovery:
-      Text("Inline is finishing account recovery. Quit and reopen Inline to continue recovery safely.")
+      Text("Finishing sign-out. Reopen Inline to continue.")
     case .presentation:
-      Text("Inline couldn’t finish opening this window. Quit and reopen Inline to try again.")
+      Text("Inline didn’t finish opening this window.")
     }
-  }
-}
-
-private struct StartupLoadingDetails: View {
-  let diagnostics: StartupLoadingDiagnostics
-  @State private var isExpanded = false
-  @State private var copied = false
-
-  var body: some View {
-    DisclosureGroup("Technical Details", isExpanded: $isExpanded) {
-      VStack(alignment: .leading, spacing: 10) {
-        Text(verbatim: diagnostics.text)
-          .font(.system(.caption, design: .monospaced))
-          .textSelection(.enabled)
-          .fixedSize(horizontal: false, vertical: true)
-        HStack {
-          Text("No message content or credentials")
-            .foregroundStyle(.secondary)
-          Button {
-            NSPasteboard.general.clearContents()
-            copied = NSPasteboard.general.setString(diagnostics.text, forType: .string)
-          } label: {
-            if copied { Text("Copied") } else { Text("Copy Details") }
-          }
-          .buttonStyle(.link)
-        }
-        .font(.caption)
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.top, 8)
-    }
-    .font(.caption)
   }
 }
 
