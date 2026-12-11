@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import ImageIO
+import InlineUI
 
 final class ImageCacheManager {
   typealias Completion = (NSImage?) -> Void
@@ -20,17 +21,23 @@ final class ImageCacheManager {
   private let diskCacheURL: URL
 
   private init() {
-    memoryCache.countLimit = 100
-    memoryCache.totalCostLimit = 1_024 * 1_024 * 100
+    // Decoded at bubble size, a photo costs one to four MB. This keeps the media of the last few chats, so going back
+    // to one shows its photos from memory; the system still evicts under memory pressure.
+    memoryCache.countLimit = 600
+    memoryCache.totalCostLimit = 1_024 * 1_024 * 256
 
     let cachesDirectory = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first!
     diskCacheURL = cachesDirectory.appendingPathComponent("ImageCache")
     try? fileManager.createDirectory(at: diskCacheURL, withIntermediateDirectories: true)
   }
 
+  /// Calls `completion` before returning when the image is in memory, or when `loadSync` is set for a local file and
+  /// `FirstFrameRenderBudget` has time left this turn to decode it. Otherwise it decodes off the main thread and calls
+  /// back on a later turn.
+  @MainActor
   func image(
     for url: URL,
-    loadSync _: Bool,
+    loadSync: Bool,
     cacheKey: String? = nil,
     targetSize: CGSize? = nil,
     scale: CGFloat = 0,
@@ -41,6 +48,15 @@ final class ImageCacheManager {
 
     if let cachedImage = memoryCache.object(forKey: nsCacheKey) {
       completion(cachedImage)
+      return
+    }
+
+    // Only a file: a remote URL would wait on the network.
+    if loadSync, url.isFileURL,
+       let image = FirstFrameRenderBudget.run({ loadPreparedImage(from: url, targetSize: targetSize, scale: scale) })
+    {
+      memoryCache.setObject(image, forKey: nsCacheKey, cost: Self.cost(of: image))
+      completion(image)
       return
     }
 
@@ -75,6 +91,7 @@ final class ImageCacheManager {
     }
   }
 
+  @MainActor
   func prewarm(
     for url: URL,
     cacheKey: String? = nil,

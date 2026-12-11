@@ -95,6 +95,7 @@ final class URLPreviewAttachmentView: NSView, AttachmentView {
     let view = PlatformPhotoView()
     view.translatesAutoresizingMaskIntoConstraints = true
     view.photoContentMode = .aspectFill
+    view.decodesForFirstFrame = true
     view.showsTinyThumbnailBackground = true
     view.showsLoadingPlaceholder = true
     view.layer?.cornerRadius = mode == .large ? 0 : Layout.imageCornerRadius
@@ -106,6 +107,7 @@ final class URLPreviewAttachmentView: NSView, AttachmentView {
     let view = PlatformPhotoView()
     view.translatesAutoresizingMaskIntoConstraints = true
     view.photoContentMode = .aspectFill
+    view.decodesForFirstFrame = true
     view.showsTinyThumbnailBackground = true
     view.showsLoadingPlaceholder = true
     view.layer?.cornerRadius = Layout.authorAvatarSize / 2

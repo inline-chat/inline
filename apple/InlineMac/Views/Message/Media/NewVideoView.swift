@@ -250,8 +250,11 @@ private final class VideoOverlayView: NSView {
     cancelButton.target = self
     cancelButton.action = #selector(handleCancel)
 
+    // Applied in the same turn as the change (the video view updates its model on the main thread), starting with
+    // the current state: hopping through the main queue would draw one frame with every icon showing, then the
+    // right one.
+    apply(state: viewModel.state)
     cancellable = viewModel.$state
-      .receive(on: DispatchQueue.main)
       .sink { [weak self] state in
         self?.apply(state: state)
       }
@@ -533,7 +536,8 @@ final class NewVideoView: NSView {
     updateTinyThumbnailBackground()
     syncUploadProgressBinding()
 
-    if prev.videoInfo?.id == fullMessage.videoInfo?.id,
+    let sameVideo = prev.videoInfo?.id == fullMessage.videoInfo?.id
+    if sameVideo,
        prev.videoInfo?.thumbnail?.bestPhotoSize()?.localPath
        == fullMessage.videoInfo?.thumbnail?.bestPhotoSize()?.localPath {
       // Even if the thumbnail is unchanged, refresh overlay to reflect download/upload state changes.
@@ -549,7 +553,8 @@ final class NewVideoView: NSView {
     isDownloading = false
     activeTransfer = nil
     refreshDownloadFlags()
-    updateImage()
+    // The same video's thumbnail, downloaded while its placeholder was on screen: it fades in over it.
+    updateImage(fadesIn: sameVideo && currentImage == nil)
     updateDurationLabel()
     updateOverlay()
     requestAutoDownloadIfNeeded()
@@ -583,6 +588,7 @@ final class NewVideoView: NSView {
     layoutParts()
 
     updateTinyThumbnailBackground()
+    // Waits for the message view to give it a frame (`setFrameSize`), which says which size to load.
     updateImage()
     setupMasks()
     setupClickGesture()
@@ -673,29 +679,50 @@ final class NewVideoView: NSView {
 
   // MARK: - Image loading
 
-  private func updateImage() {
-    imageLoadGeneration += 1
-    let generation = imageLoadGeneration
-
-    guard let thumb = fullMessage.videoInfo?.thumbnail,
-          let size = thumb.bestPhotoSize()
-    else {
-      isThumbnailLoading = false
-      updateOverlay()
-      return
-    }
-
+  /// The thumbnail's file (or link), its cache key, and the key of its decode at the view's size.
+  private func thumbnailRequest() -> (size: PhotoSize, url: URL?, cacheKey: String, preparedKey: String)? {
+    guard let thumb = fullMessage.videoInfo?.thumbnail, let size = thumb.bestPhotoSize() else { return nil }
     let videoId = fullMessage.videoInfo?.video.id ?? thumb.id
     let cacheKey = "video-thumb-\(videoId)"
     let url: URL? =
       (size.localPath.flatMap { FileCache.getUrl(for: .photos, localPath: $0) }) ??
       (size.cdnUrl.flatMap { URL(string: $0) })
+    let targetSize = preferredThumbnailTargetSize(from: size)
+    let preparedKey = url.map {
+      ImageCacheManager.cacheKey(for: $0, cacheKey: cacheKey, targetSize: targetSize, scale: backingScale)
+    } ?? cacheKey
+    return (size, url, cacheKey, preparedKey)
+  }
 
+  /// The prepared key last requested, so a new frame size loads the thumbnail at that size (as the list prewarms it).
+  private var requestedThumbnailKey: String?
+
+  /// Shows the thumbnail the frame calls for. A local file is decoded before the frame is drawn when it can be
+  /// (`ImageCacheManager`), so a chat opens with its videos in place; one that arrives on a later turn, or that
+  /// `fadesIn` (it finished downloading under the placeholder), fades in over the blurred thumbnail.
+  private func updateImage(fadesIn: Bool = false) {
+    imageLoadGeneration += 1
+    let generation = imageLoadGeneration
+
+    guard let thumb = fullMessage.videoInfo?.thumbnail, let request = thumbnailRequest() else {
+      requestedThumbnailKey = nil
+      isThumbnailLoading = false
+      updateOverlay()
+      return
+    }
+    let size = request.size
+    let cacheKey = request.cacheKey
+    let url = request.url
+    let preparedCacheKey = request.preparedKey
+
+    // Before the message view places it, the view would guess a size, decode it, and keep that decode.
+    guard bounds.width > 0, bounds.height > 0 else {
+      requestedThumbnailKey = nil
+      return
+    }
+    requestedThumbnailKey = preparedCacheKey
     let targetSize = preferredThumbnailTargetSize(from: size)
     let scale = backingScale
-    let preparedCacheKey = url.map {
-      ImageCacheManager.cacheKey(for: $0, cacheKey: cacheKey, targetSize: targetSize, scale: scale)
-    } ?? cacheKey
 
     if let url,
        let cached = ImageCacheManager.shared.cachedImage(
@@ -737,10 +764,12 @@ final class NewVideoView: NSView {
     }
 
     isThumbnailLoading = false
+    var isLoading = true
+    defer { isLoading = false }
 
     ImageCacheManager.shared.image(
       for: url,
-      loadSync: false,
+      loadSync: !isScrolling && !inLiveResize,
       cacheKey: cacheKey,
       targetSize: targetSize,
       scale: scale
@@ -749,11 +778,14 @@ final class NewVideoView: NSView {
       guard self.imageLoadGeneration == generation else { return }
 
       self.isThumbnailLoading = false
-      self.updateOverlay()
-      guard let image else { return }
+      guard let image else {
+        self.updateOverlay()
+        return
+      }
 
       self.addImageViewIfNeeded()
-      if self.currentImage == nil {
+      // Called back before `image` returned: the thumbnail is drawn in the same frame as the view.
+      if self.currentImage == nil, fadesIn || !isLoading, !self.tinyThumbnailBackgroundView.isHidden {
         self.animateImageTransition(to: image, key: preparedCacheKey)
       } else {
         self.setImage(image, key: preparedCacheKey)
@@ -786,7 +818,7 @@ final class NewVideoView: NSView {
   }
 
   private func updateTinyThumbnailBackground() {
-    tinyThumbnailBackgroundView.setPhoto(fullMessage.videoInfo?.thumbnail)
+    tinyThumbnailBackgroundView.setPhoto(fullMessage.videoInfo?.thumbnail, renderNow: !isScrolling && !inLiveResize)
     if currentImage == nil {
       backgroundView.isHidden = tinyThumbnailBackgroundView.isShowingThumbnail
     }
@@ -1374,6 +1406,20 @@ final class NewVideoView: NSView {
     layoutParts()
     updateMasks()
     updateImageLayerFrame()
+    // The first frame, or a new size (an album tile, a wider window): load the thumbnail at it. A window resizing
+    // live scales the one it has until it ends.
+    guard requestedThumbnailKey == nil || !inLiveResize else { return }
+    reloadThumbnailIfSizeChanged()
+  }
+
+  override func viewDidEndLiveResize() {
+    super.viewDidEndLiveResize()
+    reloadThumbnailIfSizeChanged()
+  }
+
+  private func reloadThumbnailIfSizeChanged() {
+    guard bounds.width > 0, bounds.height > 0, thumbnailRequest()?.preparedKey != requestedThumbnailKey else { return }
+    updateImage()
   }
 
   override func viewDidChangeBackingProperties() {

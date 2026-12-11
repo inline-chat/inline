@@ -170,6 +170,7 @@ class DocumentView: NSView {
     view.translatesAutoresizingMaskIntoConstraints = true
     view.autoresizingMask = [.width, .height]
     view.photoContentMode = .aspectFit
+    view.decodesForFirstFrame = true
     view.showsTinyThumbnailBackground = true
     view.showsLoadingPlaceholder = true
     return view

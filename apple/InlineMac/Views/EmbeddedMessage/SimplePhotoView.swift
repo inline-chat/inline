@@ -239,15 +239,14 @@ final class SimplePhotoView: NSView {
     let decodeGeneration = imageDecodeGeneration
     let targetSize = preferredImageTargetSize()
     let scale = backingScale
-    let isMemoryCached = ImageCacheManager.shared.cachedImage(
-      for: url,
-      targetSize: targetSize,
-      scale: scale
-    ) != nil
+    var isLoading = true
+    defer { isLoading = false }
 
+    // A local file is decoded before the frame is drawn when it can be (`ImageCacheManager`): a reply opens with
+    // its photo in place, and only one that arrives on a later turn fades in over the blurred thumbnail.
     ImageCacheManager.shared.image(
       for: url,
-      loadSync: false,
+      loadSync: true,
       targetSize: targetSize,
       scale: scale
     ) { [weak self] image in
@@ -263,7 +262,7 @@ final class SimplePhotoView: NSView {
 
       self.failedImageURLs.remove(url)
 
-      if !isMemoryCached, shouldFadeImageIn {
+      if !isLoading, shouldFadeImageIn {
         animateImageTransition(to: image)
       } else {
         setImage(image)
@@ -293,7 +292,7 @@ final class SimplePhotoView: NSView {
   }
 
   private func updateTinyThumbnailBackground() {
-    tinyThumbnailBackgroundView.setPhoto(photoInfo)
+    tinyThumbnailBackgroundView.setPhoto(photoInfo, renderNow: true)
 
     if imageLayer.contents == nil {
       backgroundView.isHidden = !shouldShowFlatPlaceholder()

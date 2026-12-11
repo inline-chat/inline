@@ -98,8 +98,8 @@ final class NewPhotoView: NSView {
       backgroundView.isHidden = isVisible
     }
 
-    // setupImage()
     updateTinyThumbnailBackground()
+    // Waits for the message view to give it a frame (`setFrameSize`), which says which size to load.
     updateImage()
     setupMasks()
     setupDragSource()
@@ -188,11 +188,15 @@ final class NewPhotoView: NSView {
       return
     }
 
-    updateImage()
+    // The same photo, downloaded while its placeholder was on screen: it fades in over it.
+    updateImage(fadesIn: prev.photoInfo?.id == fullMessage.photoInfo?.id && currentImage == nil)
   }
 
   private func updateTinyThumbnailBackground() {
-    tinyThumbnailBackgroundView.setPhoto(fullMessage.message.isSticker == true ? nil : fullMessage.photoInfo)
+    tinyThumbnailBackgroundView.setPhoto(
+      fullMessage.message.isSticker == true ? nil : fullMessage.photoInfo,
+      renderNow: shouldLoadSync()
+    )
 
     if currentImage == nil {
       backgroundView.isHidden = tinyThumbnailBackgroundView.isShowingThumbnail
@@ -237,19 +241,24 @@ final class NewPhotoView: NSView {
     self.isScrolling = isScrolling
   }
 
-  private func updateImage() {
+  /// Shows the photo the frame calls for. A local file is decoded before the frame is drawn when it can be
+  /// (`ImageCacheManager`), so a chat opens with its photos in place; one that arrives on a later turn, or that
+  /// `fadesIn` (it finished downloading under the placeholder), fades in over the blurred thumbnail.
+  private func updateImage(fadesIn: Bool = false) {
     imageLoadGeneration += 1
     let generation = imageLoadGeneration
+    // Before the message view places it, the view would guess a size, load it, and load again at its real one.
+    guard bounds.width > 0, bounds.height > 0 else {
+      shownSize = nil
+      return
+    }
     shownSize = displayedPhotoInfo(fullMessage)?.displayPhotoSize()
 
     if let url = displayLocalUrl() {
       let targetSize = preferredImageTargetSize()
       let scale = backingScale
-      let isMemoryCached = ImageCacheManager.shared.cachedImage(
-        for: url,
-        targetSize: targetSize,
-        scale: scale
-      ) != nil
+      var isLoading = true
+      defer { isLoading = false }
 
       ImageCacheManager.shared.image(
         for: url,
@@ -266,7 +275,8 @@ final class NewPhotoView: NSView {
 
         addImageView()
 
-        if !isMemoryCached, shouldFadeImageIn {
+        // Called back before `image` returned: the photo is drawn in the same frame as the view.
+        if (fadesIn || !isLoading), shouldFadeImageIn {
           animateImageTransition(to: image)
         } else {
           setImage(image)
