@@ -191,8 +191,10 @@ final class MatrixUITests: XCTestCase {
     guard r.waitForExistence(timeout: 5) else { return XCTFail("missing Ben Ortiz") }
     r.tap()
     Thread.sleep(forTimeInterval: 2)
+    // The header's title button; on iPad the first navigation bar is the sidebar's.
+    let infoButton = app.buttons["Open chat info for Ben Ortiz"].firstMatch
     let title = app.navigationBars.firstMatch.staticTexts["Ben Ortiz"].firstMatch
-    if title.exists { title.tap() } else {
+    if infoButton.exists { infoButton.tap() } else if title.exists { title.tap() } else {
       app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.windows.firstMatch.frame.midX - 40, dy: 80)).tap()
     }
     Thread.sleep(forTimeInterval: 2.5)
@@ -206,6 +208,15 @@ final class MatrixUITests: XCTestCase {
     stamp("turned on")
     Thread.sleep(forTimeInterval: 0.6)
     shot("autodelete-countdown")
+    countToasts("Turning on auto-delete")
+    // `MATRIX_CLOSE_SHEET=1`: close chat info mid-countdown; the toast moves back to the root.
+    if env["MATRIX_CLOSE_SHEET"] == "1" {
+      let close = app.buttons.matching(NSPredicate(format: "label == 'Close' OR identifier == 'Close'")).firstMatch
+      if close.exists { close.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).tap() }
+      Thread.sleep(forTimeInterval: 1)
+      shot("autodelete-sheet-closed")
+      countToasts("Turning on auto-delete")
+    }
     let undo = app.buttons["Undo"].firstMatch
     if undo.waitForExistence(timeout: 3) {
       stamp("undo hittable=\(undo.isHittable) frame=\(undo.frame)")
@@ -221,6 +232,56 @@ final class MatrixUITests: XCTestCase {
     stamp("canceled toast=\(canceled)")
     Thread.sleep(forTimeInterval: 6)
     shot("autodelete-settled")
+  }
+
+  /// How many copies of a toast the accessibility tree has, and where (one per toast overlay that draws it).
+  func countToasts(_ text: String) {
+    let matches = app.staticTexts.matching(NSPredicate(format: "label == %@", text))
+    stamp("toast '\(text)' count=\(matches.count)")
+    for index in 0 ..< matches.count {
+      let element = matches.element(boundBy: index)
+      stamp("toast '\(text)' #\(index) frame=\(element.frame) hittable=\(element.isHittable)")
+    }
+    let undo = app.buttons.matching(NSPredicate(format: "label == %@", "Undo"))
+    stamp("undo buttons=\(undo.count)")
+  }
+
+  /// A toast raised from the Settings sheet (General > Reset Translation Alerts): drawn in the sheet, or
+  /// only under it on the root.
+  func testSettingsToast() {
+    launch()
+    if isPad {
+      let options = app.buttons["chatListOptions"].firstMatch
+      guard options.waitForExistence(timeout: 5) else { return XCTFail("no chat list options") }
+      options.tap()
+      Thread.sleep(forTimeInterval: 1)
+      let settings = app.buttons["Settings"].firstMatch
+      guard settings.waitForExistence(timeout: 3) else {
+        for line in app.debugDescription.split(separator: "\n").prefix(300) { print("[UITEST] tree \(line)") }
+        return XCTFail("no settings item")
+      }
+      settings.tap()
+    } else {
+      let account = app.buttons["App Settings"].firstMatch
+      guard account.waitForExistence(timeout: 5) else { return XCTFail("no settings button") }
+      account.tap()
+    }
+    Thread.sleep(forTimeInterval: 1.5)
+    shot("settings")
+    let general = app.buttons["General"].firstMatch
+    guard general.waitForExistence(timeout: 3) else {
+      for line in app.debugDescription.split(separator: "\n").prefix(300) { print("[UITEST] tree \(line)") }
+      return XCTFail("no General")
+    }
+    general.tap()
+    Thread.sleep(forTimeInterval: 1.2)
+    let reset = app.buttons["Reset Translation Alerts"].firstMatch
+    if !reset.isHittable { app.swipeUp() ; Thread.sleep(forTimeInterval: 0.8) }
+    guard reset.waitForExistence(timeout: 3) else { return XCTFail("no reset button") }
+    reset.tap()
+    Thread.sleep(forTimeInterval: 0.5)
+    shot("settings-toast")
+    countToasts("Translation alerts reset")
   }
 
   /// Signs the debug app in against the local dev server: `MATRIX_EMAIL`, and the code read from
