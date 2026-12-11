@@ -6015,7 +6015,9 @@ async fn handle_sessions_open(
     if timeout.is_zero() || timeout > Duration::from_secs(15 * 60) {
         return Err(CliError::invalid_args("--timeout must be between 1s and 15m").into());
     }
-    let Some(bot_user_id) = bridge::provider_bot_user_id(config, agent.provider_id())? else {
+    let Some(bot_user_id) = bridge::provider_bot_user_id(config, agent.provider_id())
+        .map_err(|error| -> Box<dyn std::error::Error> { error })?
+    else {
         return Err(CliError {
             code: "bridge_not_set_up",
             message: format!(
