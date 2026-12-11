@@ -87,5 +87,8 @@
   "dependencies": {
     "zustand": "^5.0.9"
   },
-  "license": "AGPL-3.0-only"
+  "license": "AGPL-3.0-only",
+  "patchedDependencies": {
+    "postgres@3.4.7": "server/patches/postgres@3.4.7.patch"
+  }
 }

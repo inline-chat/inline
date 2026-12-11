@@ -582,6 +582,9 @@
       },
     },
   },
+  "patchedDependencies": {
+    "postgres@3.4.7": "server/patches/postgres@3.4.7.patch",
+  },
   "overrides": {
     "@aws-sdk/core@3.749.0": {
       "fast-xml-parser": "4.5.7",

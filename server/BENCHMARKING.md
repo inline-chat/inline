@@ -252,6 +252,16 @@ launcher provides its own disposable-database qualification via `--preparation`.
 assert partial-index selection and zero generic plans after more than five
 executions, plus rollback, changed array bindings and admission pressure.
 
+Unnamed statements no longer pay a separate Describe round trip on repeats:
+the patched driver (`patches/postgres@3.4.7.patch`, see
+`docs/database-observability.md`) remembers the parameter types the server
+described per connection, so every repeated statement is one exchange in every
+mode and queued statements pipeline. On the overnight 2026-12-11 matrix (12
+paths, access mode) exchanges fell to the SQL count (getChats.100 30 → 18,
+send.dm.closed 76 → 43) and latency fell 22–56% at +3/+10 ms RTT
+(getChats.100 149 → 73 ms at +3 ms), matching `all-custom` without retaining
+statements or changing planning.
+
 Measurements from commit `5dc49a0f2` used unconditional broad preparation under
 the database's prior planning policy. They do not describe this safe default or
 qualify `all-custom` latency. New comparisons must record the preparation mode,
