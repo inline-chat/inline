@@ -20,6 +20,8 @@ struct FakeInline {
     /// Posts with exactly this text always fail (a message Inline rejects).
     fail_text: Mutex<Option<String>>,
     outage_post_count: Mutex<u32>,
+    /// Posts with exactly this text always time out.
+    timeout_text: Mutex<Option<String>>,
     next_id: Mutex<i64>,
     posts: Mutex<Vec<(i64, InlinePost)>>,
     edits: Mutex<Vec<(i64, String, usize)>>,
@@ -66,6 +68,9 @@ impl InlineSide for FakeInline {
                     *outages -= 1;
                     return Err(InlineError::transient("Inline is unreachable"));
                 }
+            }
+            if self.timeout_text.lock().unwrap().as_deref() == Some(post.text.as_str()) {
+                return Err(InlineError::transient("the upload timed out"));
             }
             if self.fail_text.lock().unwrap().as_deref() == Some(post.text.as_str()) {
                 return Err(InlineError::new("bad message"));
@@ -1782,7 +1787,7 @@ async fn a_short_inline_outage_delays_messages_without_losing_them() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_inline_outage_never_skips_a_reply() {
+async fn an_inline_outage_under_an_hour_never_skips_a_reply() {
     let h = harness();
     // Well past the five attempts and five minutes that skip a message
     // Inline rejects.
@@ -1803,6 +1808,38 @@ async fn an_inline_outage_never_skips_a_reply() {
     }
     assert_eq!(h.inline.texts(), vec!["reply"]);
     assert!(h.store.kv_prefix("apply_skipped:").unwrap().is_empty());
+    stop.send(true).unwrap();
+    worker.await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_event_that_always_times_out_is_skipped_after_an_hour() {
+    let h = harness();
+    *h.inline.timeout_text.lock().unwrap() = Some("stuck".into());
+    h.connector
+        .run_messages
+        .lock()
+        .unwrap()
+        .extend([agent("m1", "stuck", "r1"), agent("m2", "next", "r1")]);
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let relay = Arc::new(h.relay);
+    let worker = tokio::spawn(async move { relay.run_remote(stopped).await });
+    let step = |minutes| async move {
+        for _ in 0..minutes {
+            for _ in 0..4 {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(std::time::Duration::from_secs(60)).await;
+        }
+    };
+    // Within the hour it waits like an outage; nothing behind it moves yet.
+    step(50).await;
+    assert!(h.inline.texts().is_empty());
+    assert!(h.store.kv_prefix("apply_skipped:").unwrap().is_empty());
+    // Past the hour its failures count, and the usual five attempts skip it.
+    step(30).await;
+    assert_eq!(h.inline.texts(), vec!["next"]);
+    assert_eq!(h.store.kv_prefix("apply_skipped:").unwrap().len(), 1);
     stop.send(true).unwrap();
     worker.await.unwrap().unwrap();
 }
