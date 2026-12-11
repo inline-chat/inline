@@ -1,18 +1,126 @@
+import Auth
 import Foundation
 import InlineProtocol
+import Observation
+import RealtimeV2
 
 // MARK: - Availability
 
-/// Plan & Billing in settings. Parked while plans aren't offered publicly: only debug
-/// builds and Inline team accounts (@inline.chat) see it. The server applies the same
-/// rule until INLINE_BILLING_OPEN is set, so hiding it here is not the only gate.
+/// Whether the Plan row shows in settings. The server decides: `getBilling` succeeds once
+/// billing is open for the account (INLINE_BILLING_OPEN, or the team rule before launch) and
+/// fails with `billing_unavailable` otherwise. The last answer is kept per account, so the
+/// row draws on the first frame and opening billing on the server needs no app release.
+/// Debug builds and Inline team accounts always see it.
 public enum BillingFeature {
+  @MainActor
   public static func isAvailable(email: String?) -> Bool {
 #if DEBUG
     true
 #else
-    email?.lowercased().hasSuffix("@inline.chat") == true
+    email?.lowercased().hasSuffix("@inline.chat") == true || BillingAvailability.shared.isOpen
 #endif
+  }
+}
+
+@MainActor
+@Observable
+public final class BillingAvailability {
+  public static let shared = BillingAvailability()
+
+  /// The last answer for the signed-in account.
+  public private(set) var isOpen: Bool
+
+  @ObservationIgnored private var checkedUserID: Int64?
+  @ObservationIgnored private var checking = false
+  @ObservationIgnored private let defaults = UserDefaults.standard
+
+  private init() {
+    isOpen = Auth.shared.getCurrentUserId().map { UserDefaults.standard.bool(forKey: Self.key($0)) } ?? false
+  }
+
+  /// Asks the server once per run and account. Settings calls this when it appears.
+  public func refresh(_ realtime: RealtimeV2) async {
+    guard let userID = Auth.shared.getCurrentUserId(), checkedUserID != userID, !checking else { return }
+    // After an account switch, show that account's last answer while asking again.
+    isOpen = defaults.bool(forKey: Self.key(userID))
+    checking = true
+    defer { checking = false }
+    do {
+      _ = try await realtime.send(.getBilling())
+      record(open: true, userID: userID)
+    } catch {
+      // Only the server's explicit answer closes it; a dropped connection keeps the last one.
+      if BillingError.reason(of: error) == "billing_unavailable" {
+        record(open: false, userID: userID)
+      }
+    }
+  }
+
+  /// Billing screens report each successful or refused `getBilling` here.
+  public func record(open: Bool, userID: Int64? = Auth.shared.getCurrentUserId()) {
+    guard let userID else { return }
+    checkedUserID = userID
+    defaults.set(open, forKey: Self.key(userID))
+    if Auth.shared.getCurrentUserId() == userID, isOpen != open { isOpen = open }
+  }
+
+  private static func key(_ userID: Int64) -> String { "billing.open.\(userID)" }
+}
+
+// MARK: - Errors
+
+/// What a billing call failure means for the person, from the server's reason code.
+public enum BillingError {
+  /// The server's reason (`already_subscribed`, `checkout_in_progress`, …) when it sent one.
+  public static func reason(of error: any Error) -> String? {
+    guard case let TransactionError2.rpcError(rpc) = error, rpc.errorCode == .badRequest else { return nil }
+    return rpc.message.isEmpty ? nil : rpc.message
+  }
+
+  public struct Message: Equatable, Sendable {
+    public let title: String
+    public let body: String
+  }
+
+  public static func message(for error: any Error, forSpace: Bool) -> Message {
+    if case let TransactionError2.rpcError(rpc) = error {
+      switch rpc.errorCode {
+      case .spaceAdminRequired:
+        return Message(title: "Admins Only", body: "Only admins of this space can change its plan.")
+      case .rateLimit:
+        return Message(title: "Too Many Tries", body: "Wait a minute, then try again.")
+      default:
+        break
+      }
+    }
+    switch reason(of: error) {
+    case "already_subscribed":
+      return Message(
+        title: forSpace ? "Space Already on a Plan" : "You're Already on Pro",
+        body: "Use Manage Billing to change or cancel the plan."
+      )
+    case "checkout_in_progress":
+      return Message(
+        title: "Checkout in Progress",
+        body: "Another admin is checking out for this space right now. Try again in a few minutes."
+      )
+    case "not_payer":
+      return Message(
+        title: "Managed by Another Admin",
+        body: "Only the admin who pays for this plan can change its billing."
+      )
+    case "no_subscription":
+      return Message(title: "Nothing to Manage", body: "There's no paid plan to manage yet.")
+    case "unknown_plan":
+      return Message(title: "Plan Not Offered", body: "That plan isn't offered anymore. Reopen this page to see current plans.")
+    case "billing_unavailable":
+      return Message(title: "Plans Aren't Available Yet", body: "Paid plans aren't open for your account yet.")
+    default:
+      return Message(
+        title: "Couldn't Open Payment",
+        body: "The payment page didn't load. Check your connection and try again."
+      )
+    }
   }
 }
 
@@ -20,8 +128,9 @@ public enum BillingFeature {
 
 /// Display strings for billing plans, shared by the macOS and iOS settings.
 public enum BillingFormat {
-  public static func planTitle(_ plan: String, interval: String) -> String {
-    let name = switch plan {
+  /// The plan's name. The period lives in the price ("$100 a year"), not the name.
+  public static func planName(_ plan: String) -> String {
+    switch plan {
     case "pro": "Pro"
     case "believer": "Believer"
     case "team": "Team"
@@ -29,33 +138,39 @@ public enum BillingFormat {
     case "enterprise": "Enterprise"
     default: plan.capitalized
     }
-    return switch interval {
-    case "month": "\(name) Monthly"
-    case "year": "\(name) Yearly"
-    default: name
-    }
   }
 
+  /// "$100 a year", "$200 for 3 years", "$200 a year per member".
   public static func price(_ offer: BillingPlanOffer) -> String {
     let amount = dollars(offer.usdCents)
     let period = switch offer.interval {
-    case "month": "month"
-    case "year": "year"
-    case "three_years": "3 years"
+    case "month": " a month"
+    case "year": " a year"
+    case "three_years": " for 3 years"
     default: ""
     }
-    let unit = offer.perSeat ? " per member" : ""
-    return period.isEmpty ? "\(amount)\(unit)" : "\(amount)\(unit) / \(period)"
+    return "\(amount)\(period)\(offer.perSeat ? " per member" : "")"
   }
 
+  /// The price plus, where there is one, the reason to pick it.
   public static func offerDescription(_ offer: BillingPlanOffer) -> String {
-    switch (offer.plan, offer.interval) {
-    case ("pro", "year"): "\(price(offer)) · two months free"
-    case ("believer", _): "\(price(offer)) · Pro for people who want to back Inline"
+    switch offer.plan {
+    case "believer": "\(price(offer)) · our best price, with a gold badge"
     default: price(offer)
     }
   }
 
+  /// What Pro adds for a person. Only what the server enforces today.
+  public static let personalPitch = "Pro adds a Pro badge to your profile and raises your bot limit from 50 to 500."
+
+  /// What a space plan adds. Only what the server enforces today.
+  public static let spacePitch =
+    "A space plan turns on Grid transcription for everyone in the space. It's billed per member and follows your member count."
+
+  public static let paymentFooter =
+    "Payments are processed by Stripe; your card statement shows LINK.COM*. Enterprise plans start at $30 per member a month: message the Inline team to set one up."
+
+  /// The one line under an active plan: renewal, end, or why it needs attention.
   public static func status(_ sub: BillingSubscription) -> String {
     let end = sub.hasPaidThrough ? date(sub.paidThrough) : nil
     var text: String = switch sub.funding {
@@ -70,20 +185,34 @@ public enum BillingFormat {
         "Active"
       }
     case "comp":
-      end.map { "Complimentary until \($0)" } ?? "Complimentary"
+      end.map { "Provided by Inline until \($0)" } ?? "Provided by Inline"
     default:
-      end.map { "Paid through \($0)" } ?? "Active"
+      end.map { "Prepaid through \($0)" } ?? "Active"
     }
     if sub.seats > 1 { text += " · \(sub.seats) members" }
     return text
   }
 
+  /// "Pro · Renews Feb 27, 2027"
+  public static func summary(_ sub: BillingSubscription) -> String {
+    "\(planName(sub.plan)) · \(status(sub))"
+  }
+
+  public static func isPastDue(_ sub: BillingSubscription) -> Bool {
+    sub.funding == "stripe" && sub.status == "past_due"
+  }
+
+  /// Remaining credit, BTC trimmed to what a person reads (0.0084 BTC, not 0.00841200).
   public static func wallet(_ wallet: BillingWallet) -> String {
     var parts: [String] = []
     if wallet.hasUsdCents { parts.append(dollars(wallet.usdCents, cents: true)) }
     if wallet.hasBtcSats {
+      let formatter = NumberFormatter()
+      formatter.numberStyle = .decimal
+      formatter.usesSignificantDigits = true
+      formatter.maximumSignificantDigits = 2
       let btc = Double(wallet.btcSats) / 100_000_000
-      parts.append(String(format: "%.8f BTC", btc))
+      parts.append("\(formatter.string(from: NSNumber(value: btc)) ?? "\(btc)") BTC")
     }
     return parts.joined(separator: " · ")
   }
