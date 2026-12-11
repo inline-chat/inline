@@ -69,6 +69,11 @@ use self::bot_settings::{
 
 /// How long a sync step waits for another caller's realtime (re)connect.
 const SYNC_STEP_REALTIME_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Callers queued behind a failed realtime connect share its error for this
+/// long instead of each starting a full connect of its own while offline.
+const REALTIME_RETRY_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(3);
+/// Upper bound on one realtime connect, handshake and authorization included.
+const REALTIME_CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
 const DEFAULT_API_BASE_URL: &str = "https://api.inline.chat/v1";
 const DEFAULT_REALTIME_URL: &str = "wss://api.inline.chat/realtime";
 const CHAT_REPAIR_MESSAGE_LIMIT: usize = 100;
@@ -234,6 +239,7 @@ impl SdkBackendBuilder {
             realtime_handshake: self.realtime_handshake,
             realtime_connector: self.realtime_connector,
             realtime: Arc::new(Mutex::new(None)),
+            realtime_failure: Arc::new(StdMutex::new(None)),
             realtime_events: Arc::new(Mutex::new(None)),
             queued_realtime_events: Arc::new(Mutex::new(VecDeque::new())),
             in_flight_deliveries: Arc::new(StdMutex::new(HashSet::new())),
@@ -275,6 +281,7 @@ pub struct SdkBackend {
     realtime_handshake: bool,
     realtime_connector: Option<Arc<dyn RealtimeConnector>>,
     realtime: Arc<Mutex<Option<RealtimeSession>>>,
+    realtime_failure: Arc<StdMutex<Option<(tokio::time::Instant, BackendError)>>>,
     realtime_events: Arc<Mutex<Option<RealtimeEventReceiver>>>,
     queued_realtime_events: Arc<Mutex<VecDeque<RealtimeEvent>>>,
     in_flight_deliveries: Arc<StdMutex<HashSet<u64>>>,
@@ -873,9 +880,31 @@ impl SdkBackend {
         {
             return Ok(existing.clone());
         }
+        if let Some(error) = self.recent_realtime_failure() {
+            return Err(error);
+        }
 
-        let (connected, replacement_auth) = match self.connect_realtime_session(&session.auth).await
+        let connect = tokio::time::timeout(
+            REALTIME_CONNECT_DEADLINE,
+            self.connect_realtime_session(&session.auth),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(BackendError::new(
+                ClientErrorCategory::Timeout,
+                "realtime connection timed out",
+            ))
+        });
+        if let Err(error) = &connect
+            && error.category != ClientErrorCategory::AuthExpired
         {
+            *self
+                .realtime_failure
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some((tokio::time::Instant::now(), error.clone()));
+        }
+        let (connected, replacement_auth) = match connect {
             Ok(result) => result,
             Err(error) if error.category == ClientErrorCategory::AuthExpired => {
                 drop(realtime);
@@ -910,10 +939,31 @@ impl SdkBackend {
         let receiver = connected.subscribe();
         *self.realtime_events.lock().await = Some(receiver);
         *realtime = Some(connected.clone());
+        *self
+            .realtime_failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         Ok(connected)
     }
 
+    /// The error of a connect that failed moments ago, shared with callers
+    /// that queued behind it.
+    fn recent_realtime_failure(&self) -> Option<BackendError> {
+        let failure = self
+            .realtime_failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        failure
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < REALTIME_RETRY_COOLDOWN)
+            .map(|(_, error)| error.clone())
+    }
+
     async fn install_realtime(&self, realtime: RealtimeSession) {
+        *self
+            .realtime_failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         let receiver = realtime.subscribe();
         *self.realtime.lock().await = Some(realtime);
         *self.realtime_events.lock().await = Some(receiver);
@@ -8320,6 +8370,35 @@ mod tests {
                 .messages,
             vec![removed_message]
         );
+    }
+
+    #[tokio::test]
+    async fn callers_behind_a_failed_realtime_connect_share_its_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicU64::new(0));
+        let server_accepted = accepted.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                server_accepted.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+        let backend = SdkBackend::builder()
+            .realtime_url(format!("ws://{address}/realtime"))
+            .build()
+            .unwrap();
+        let session = StoredSession {
+            auth: AuthCredential::AccessToken {
+                token: AuthToken::try_new("synthetic-offline").unwrap(),
+            },
+            account_namespace: None,
+        };
+        let first = backend.ensure_realtime(&session).await.unwrap_err();
+        let second = backend.ensure_realtime(&session).await.unwrap_err();
+        assert_eq!(first, second);
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+        server.abort();
     }
 
     #[test]
