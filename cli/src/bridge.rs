@@ -1512,6 +1512,23 @@ fn bridge_roots(config: &Config) -> Vec<PathBuf> {
     roots
 }
 
+/// The bot this machine's bridge runs `provider_id` as, for the signed-in
+/// owner: `None` when that agent isn't set up here.
+pub(crate) fn provider_bot_user_id(
+    config: &Config,
+    provider_id: &str,
+) -> Result<Option<i64>, Box<dyn std::error::Error>> {
+    let Some(loaded) = load_installed_account(config)? else {
+        return Ok(None);
+    };
+    Ok(loaded
+        .account
+        .providers
+        .iter()
+        .find(|provider| provider.provider_id == provider_id)
+        .map(|provider| provider.bot_user_id))
+}
+
 pub(crate) fn update_statuses(config: &Config) -> Vec<BridgeUpdateStatus> {
     bridge_roots(config)
         .into_iter()

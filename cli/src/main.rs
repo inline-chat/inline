@@ -34,6 +34,7 @@ mod output;
 mod owner_session;
 mod peer;
 mod plugin;
+mod session_open;
 mod session_output;
 mod sidebar;
 mod skill;
@@ -569,6 +570,11 @@ enum Command {
         #[command(subcommand)]
         command: BridgeCommand,
     },
+    #[command(about = "Open Claude Code or Codex sessions from this machine in Inline")]
+    Sessions {
+        #[command(subcommand)]
+        command: SessionsCommand,
+    },
     #[command(
         about = "List chats and threads",
         visible_aliases = ["chat", "thread", "threads"]
@@ -746,6 +752,9 @@ impl Command {
                 Some(SetupCommand::Openclaw(_)) => "setup_openclaw",
             },
             Self::ComputerUse { .. } => "computer_use_mcp",
+            Self::Sessions { command } => match command {
+                SessionsCommand::Open(_) => "sessions_open",
+            },
             Self::Agents { command } => match command {
                 agents::AgentsCommand::Discover => "agents_discover",
                 agents::AgentsCommand::Setup(_) => "agents_setup",
@@ -953,6 +962,43 @@ struct SetupAgentArgs {
     name: Option<String>,
     #[command(flatten)]
     sharing: bot_sharing::BotSharingArgs,
+}
+
+#[derive(Subcommand)]
+enum SessionsCommand {
+    #[command(
+        about = "Open a session in an Inline thread that keeps syncing, to continue it from anywhere",
+        after_help = "Examples:\n  inline sessions open --current\n  inline sessions open 75f54ba4-1558-4ce9-abba-d981a9582dfa --agent codex\n\nThe bridge on this machine opens it in your DM with the agent's bot, with the whole conversation. A session open in Claude's desktop app can be continued there with Continue here."
+    )]
+    Open(SessionsOpenArgs),
+}
+
+#[derive(Args)]
+struct SessionsOpenArgs {
+    #[arg(
+        value_name = "SESSION_ID",
+        help = "The session's id (as in `claude --resume <id>`)"
+    )]
+    session: Option<String>,
+    #[arg(
+        long,
+        help = "The Claude Code or Codex session this command runs inside"
+    )]
+    current: bool,
+    #[arg(
+        long,
+        value_enum,
+        value_name = "AGENT",
+        help = "claude or codex (detected inside either)"
+    )]
+    agent: Option<session_open::SessionAgent>,
+    #[arg(
+        long,
+        default_value = "90s",
+        value_name = "DURATION",
+        help = "How long to wait for the bridge's answer"
+    )]
+    timeout: String,
 }
 
 #[derive(Subcommand)]
@@ -3865,6 +3911,11 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                     .await?;
                 }
             },
+            Command::Sessions { command } => match command {
+                SessionsCommand::Open(args) => {
+                    handle_sessions_open(args, &config, &auth_store, cli.json, json_format).await?;
+                }
+            },
             Command::Bridge { command } => match command {
                 BridgeCommand::Status => {
                     bridge::status(&config, cli.json, json_format).await.map_err(crate::errors::widen)?;
@@ -5933,6 +5984,164 @@ impl message_wait::HistorySource for RealtimeHistorySource<'_> {
 
 fn wait_duration_arg(flag: &str, raw: &str) -> Result<Duration, CliError> {
     message_wait::parse_wait_duration(flag, raw).map_err(CliError::invalid_args)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionsOpenOutput {
+    agent: &'static str,
+    session_id: String,
+    /// The thread that has the session, when the bridge named one.
+    chat_id: Option<i64>,
+    /// The bridge's answer, as it wrote it.
+    answer: String,
+}
+
+/// Sends the session's resume line to the agent's bot as the owner and waits
+/// for the bridge's answer to it.
+async fn handle_sessions_open(
+    args: SessionsOpenArgs,
+    config: &Config,
+    auth_store: &AuthStore,
+    json: bool,
+    json_format: output::JsonFormat,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (agent, session_id) =
+        session_open::target(args.session.as_deref(), args.current, args.agent, |name| {
+            std::env::var(name).ok()
+        })
+        .map_err(CliError::invalid_args)?;
+    let timeout = wait_duration_arg("--timeout", &args.timeout)?;
+    if timeout.is_zero() || timeout > Duration::from_secs(15 * 60) {
+        return Err(CliError::invalid_args("--timeout must be between 1s and 15m").into());
+    }
+    let Some(bot_user_id) = bridge::provider_bot_user_id(config, agent.provider_id())? else {
+        return Err(CliError {
+            code: "bridge_not_set_up",
+            message: format!(
+                "{} isn't set up as an Inline bot on this machine.",
+                agent.product()
+            ),
+            hint: Some(format!("Run `inline setup {}` first.", agent.provider_id())),
+            examples: Vec::new(),
+        }
+        .into());
+    };
+    let started = tokio::time::Instant::now();
+    let peer = proto::InputPeer {
+        r#type: Some(proto::input_peer::Type::User(proto::InputPeerUser {
+            user_id: bot_user_id,
+        })),
+    };
+    let mut session = WaitSession::connect(config, auth_store).await?;
+    let after_id = session
+        .rpc(proto::GetChatHistoryInput {
+            peer_id: Some(peer.clone()),
+            mode: Some(proto::GetChatHistoryMode::HistoryModeLatest as i32),
+            limit: Some(1),
+            ..Default::default()
+        })
+        .await?
+        .messages
+        .iter()
+        .map(|message| message.id)
+        .max()
+        .unwrap_or(0);
+    // Sent plain, as the owner: the bridge opens a pasted resume line only
+    // from its owner.
+    let random_id = ((rand::random::<u64>() >> 1) as i64).max(1);
+    let sent = session
+        .rpc(proto::SendMessageInput {
+            peer_id: Some(peer.clone()),
+            message: Some(agent.resume_line(&session_id)),
+            random_id: Some(random_id),
+            temporary_send_date: Some(current_epoch_seconds() as i64),
+            parse_markdown: Some(false),
+            ..Default::default()
+        })
+        .await?;
+    let sent_id = sent.updates.iter().find_map(|update| match &update.update {
+        Some(proto::update::Update::NewMessage(new)) => new
+            .message
+            .as_ref()
+            .filter(|message| message.out)
+            .map(|message| message.id),
+        Some(proto::update::Update::UpdateMessageId(update)) if update.random_id == random_id => {
+            Some(update.message_id)
+        }
+        _ => None,
+    });
+
+    let mut plan = message_wait::WaitPlan {
+        after_id,
+        filter: message_wait::SenderFilter::Sender(bot_user_id),
+        started,
+        timeout,
+        settle: Duration::ZERO,
+        poll_interval: Duration::from_secs(2),
+    };
+    let mut source = RealtimeHistorySource {
+        config,
+        auth_store,
+        session: Some(session),
+        peer: peer.clone(),
+        target: message_wait::WaitTarget {
+            chat_id: None,
+            peer_user_id: Some(bot_user_id),
+        },
+    };
+    let answer = loop {
+        let result = message_wait::wait_for_messages(&mut source, &plan).await?;
+        let found = result.messages.into_iter().find(|message| match sent_id {
+            Some(sent_id) => message.reply_to_msg_id == Some(sent_id),
+            None => true,
+        });
+        if let Some(found) = found {
+            break Some(found.message.unwrap_or_default());
+        }
+        if result.timed_out {
+            break None;
+        }
+        plan.after_id = result.cursor;
+    };
+    let Some(answer) = answer else {
+        return Err(CliError {
+            code: "bridge_no_answer",
+            message: format!(
+                "The {} bridge on this machine didn't answer within {}.",
+                agent.product(),
+                args.timeout
+            ),
+            hint: Some("Check it with `inline bridge status`.".to_owned()),
+            examples: Vec::new(),
+        }
+        .into());
+    };
+    let Some(chat_id) = session_open::answered_chat_id(&answer) else {
+        // The bridge answered with why it could not open the session.
+        return Err(CliError {
+            code: "session_not_opened",
+            message: answer,
+            hint: None,
+            examples: Vec::new(),
+        }
+        .into());
+    };
+    let chat_id = Some(chat_id);
+    if json {
+        output::print_json(
+            &SessionsOpenOutput {
+                agent: agent.provider_id(),
+                session_id,
+                chat_id,
+                answer,
+            },
+            json_format,
+        )?;
+    } else {
+        println!("{answer}");
+    }
+    Ok(())
 }
 
 async fn handle_messages_wait(
