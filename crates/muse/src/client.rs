@@ -22,7 +22,33 @@ pub struct SendChat {
     /// Background Muse reads but keeps out of the chat (a
     /// `context_attachment` item).
     pub context: Option<String>,
+    /// A picture for Muse to look at (an `image` item).
+    pub image: Option<ChatImage>,
 }
+
+/// A picture sent with a message: JPEG, PNG, GIF or WebP, at most
+/// [`MAX_IMAGE_BYTES`] (the Gadget SDK's `send_image` contract).
+#[derive(Clone, Default)]
+pub struct ChatImage {
+    /// Encoded picture.
+    pub bytes: Vec<u8>,
+    /// `image/jpeg`, `image/png`, `image/gif` or `image/webp`.
+    pub mime: String,
+    /// File name, if known.
+    pub name: Option<String>,
+}
+
+impl std::fmt::Debug for ChatImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChatImage")
+            .field("bytes", &self.bytes.len())
+            .field("mime", &self.mime)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Largest picture Muse takes in one message.
+pub const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 
 /// Muse's acknowledgement of a sent message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,22 +181,7 @@ impl MuseClient {
 
     /// `POST /chat/stream`: posts a message as the owner.
     pub async fn send(&self, message: &SendChat) -> MuseResult<ChatAck> {
-        let mut body = match &message.context {
-            // `message` and `items` are alternatives; context only fits in
-            // items.
-            Some(context) => json!({
-                "items": [
-                    { "type": "text", "text": message.text },
-                    {
-                        "type": "context_attachment",
-                        "context_type": "inline_chat",
-                        "data": { "title": "Inline", "content": context },
-                    },
-                ],
-                "output_modality": "text",
-            }),
-            None => json!({ "message": message.text, "output_modality": "text" }),
-        };
+        let mut body = chat_body(message);
         if let Some(session) = &message.session_id {
             body["session_id"] = json!(session);
         }
@@ -340,6 +351,39 @@ fn url_encode(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
+/// The `/chat/stream` body. `message` and `items` are alternatives; Muse
+/// reads only the items of a request that has any, so context and pictures
+/// go in items with the text as its own first item.
+fn chat_body(message: &SendChat) -> Value {
+    if message.context.is_none() && message.image.is_none() {
+        return json!({ "message": message.text, "output_modality": "text" });
+    }
+    let mut items = Vec::new();
+    if message.image.is_none() || !message.text.trim().is_empty() {
+        items.push(json!({ "type": "text", "text": message.text }));
+    }
+    if let Some(image) = &message.image {
+        use base64::Engine as _;
+        let mut item = json!({
+            "type": "image",
+            "mime_type": image.mime,
+            "data_base64": base64::engine::general_purpose::STANDARD.encode(&image.bytes),
+        });
+        if let Some(name) = image.name.as_deref().filter(|name| !name.trim().is_empty()) {
+            item["filename"] = json!(name);
+        }
+        items.push(item);
+    }
+    if let Some(context) = &message.context {
+        items.push(json!({
+            "type": "context_attachment",
+            "context_type": "inline_chat",
+            "data": { "title": "Inline", "content": context },
+        }));
+    }
+    json!({ "items": items, "output_modality": "text" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,5 +406,46 @@ mod tests {
         assert_eq!(history.name, "message.assistant");
         assert_eq!(history.message_id(), Some("m2"));
         assert_eq!(history.session_id(), None);
+    }
+
+    #[test]
+    fn plain_text_goes_as_message_and_pictures_as_items() {
+        let plain = chat_body(&SendChat {
+            text: "hi".into(),
+            ..Default::default()
+        });
+        assert_eq!(plain, json!({"message": "hi", "output_modality": "text"}));
+        // Text first, then the picture, as the Gadget SDK sends one.
+        let picture = chat_body(&SendChat {
+            text: "who is it?".into(),
+            image: Some(ChatImage {
+                bytes: b"GIF89a".to_vec(),
+                mime: "image/gif".into(),
+                name: Some("porch.gif".into()),
+            }),
+            context: Some("from Inline".into()),
+            ..Default::default()
+        });
+        let items = picture["items"].as_array().unwrap();
+        assert_eq!(items[0], json!({"type": "text", "text": "who is it?"}));
+        assert_eq!(
+            items[1],
+            json!({"type": "image", "mime_type": "image/gif", "data_base64": "R0lGODlh", "filename": "porch.gif"})
+        );
+        assert_eq!(items[2]["type"], "context_attachment");
+        assert!(picture.get("message").is_none());
+        // A picture alone has no empty text item.
+        let alone = chat_body(&SendChat {
+            image: Some(ChatImage {
+                bytes: b"GIF89a".to_vec(),
+                mime: "image/gif".into(),
+                name: None,
+            }),
+            ..Default::default()
+        });
+        let items = alone["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["type"], "image");
+        assert!(items[0].get("filename").is_none());
     }
 }
