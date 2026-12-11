@@ -12,10 +12,12 @@ use std::path::{Path, PathBuf};
 use super::super::BridgePaths;
 
 const LABEL_PREFIX: &str = "chat.inline.agent-bridge";
+const DEV_LABEL_PREFIX: &str = "chat.inline.agent-bridge.dev.";
 
 /// Why a sibling bridge launch job is stale, or `None` to leave it alone.
 /// Only jobs with proof they cannot run correctly qualify, so a separate
-/// healthy install (another data folder, a dev build) is never touched.
+/// healthy install (another data folder, a dev build, even one sharing the
+/// release config) is never touched.
 pub(super) fn stale_reason(
     own_label: &str,
     own_config: &Path,
@@ -36,6 +38,11 @@ pub(super) fn stale_reason(
     let config = Path::new(config);
     if !config.is_file() {
         return Some("its account configuration was removed");
+    }
+    // A debug build pointed at the release data folder shares its config on
+    // purpose; the dev and release jobs are separate installs, not leftovers.
+    if label.starts_with(DEV_LABEL_PREFIX) != own_label.starts_with(DEV_LABEL_PREFIX) {
+        return None;
     }
     let same_account = match (fs::canonicalize(config), fs::canonicalize(own_config)) {
         (Ok(config), Ok(own)) => config == own,
@@ -192,6 +199,26 @@ mod tests {
         assert_eq!(
             stale_reason(
                 own,
+                &own_config,
+                "chat.inline.agent-bridge.0a1b2c3d.1600",
+                &arguments(&program, &own_config)
+            ),
+            Some("it runs this account under another label")
+        );
+        // A debug build using the release data folder is not a duplicate,
+        // from either side.
+        let dev = "chat.inline.agent-bridge.dev.0a1b2c3d.1600";
+        assert_eq!(
+            stale_reason(own, &own_config, dev, &arguments(&program, &own_config)),
+            None
+        );
+        assert_eq!(
+            stale_reason(dev, &own_config, own, &arguments(&program, &own_config)),
+            None
+        );
+        assert_eq!(
+            stale_reason(
+                dev,
                 &own_config,
                 "chat.inline.agent-bridge.dev.1600",
                 &arguments(&program, &own_config)
