@@ -299,6 +299,8 @@ jobs:
             echo '::endgroup::'
           done
 
+  # Tests and lint run as parallel jobs so the workspace test build is the only
+  # Rust step on the CI critical path. Clippy also covers `cargo check`.
   rust-workspace:
     name: Rust workspace all targets
     runs-on: ubuntu-latest
@@ -307,17 +309,27 @@ jobs:
       - uses: actions/checkout@v6
       - run: bash scripts/ci/ensure-public-workspaces.sh
       - uses: dtolnay/rust-toolchain@1.96.0
-        with:
-          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - name: Install native test dependencies
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler systemd
-      - name: Format and compile all workspace targets
-        run: |
-          cargo fmt --all -- --check
-          cargo check --workspace --all-targets --locked
       - name: Test all workspace targets
         run: cargo test --workspace --all-targets --locked --profile ci-test
+
+  rust-lint:
+    name: Rust workspace format and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - run: bash scripts/ci/ensure-public-workspaces.sh
+      - uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          components: clippy, rustfmt
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - uses: Swatinem/rust-cache@v2
+      - name: Install native build dependencies
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
       - name: Lint all workspace targets
         run: >-
           cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -552,7 +564,7 @@ jobs:
   required:
     name: Integrations required
     if: ${{ always() }}
-    needs: [landing, codex-plugin, mcp, openclaw, openclaw-source, hermes, chat-sdk, shared-packages, rust-workspace, workflow-and-release-contracts, candidate-packages, packed-consumers, openclaw-admission, hermes-admission, local-integration, web]
+    needs: [landing, codex-plugin, mcp, openclaw, openclaw-source, hermes, chat-sdk, shared-packages, rust-workspace, rust-lint, workflow-and-release-contracts, candidate-packages, packed-consumers, openclaw-admission, hermes-admission, local-integration, web]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

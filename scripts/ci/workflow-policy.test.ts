@@ -58,7 +58,7 @@ describe("public CI contracts", () => {
     }
     expect(source).toContain("APPLE_CI_CONFIGURATIONS: ${{ github.event_name == 'pull_request' && 'Debug' || 'Debug Release' }}")
     const integrations = workflow("integrations.yml")
-    for (const job of ["rust-workspace", "shared-packages", "candidate-packages", "packed-consumers", "workflow-and-release-contracts"]) {
+    for (const job of ["rust-workspace", "rust-lint", "shared-packages", "candidate-packages", "packed-consumers", "workflow-and-release-contracts"]) {
       expect(integrations.jobs[job], job).toBeDefined()
     }
   })
