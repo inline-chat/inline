@@ -5,13 +5,13 @@ import GRDB
 import InlineKit
 import RealtimeV2
 import SwiftUI
+import Translation
 
 /// What chat info adds to the chat's More menu when it shows the same menu
 /// from its own toolbar.
 struct ChatInfoMenuExtras {
   var managesBot = false
   var isTranslationEnabled = false
-  var translationUIEnabled = false
   var onToggleTranslation: () -> Void = {}
   var onTranslationOptions: () -> Void = {}
   var onBotSettings: () -> Void = {}
@@ -40,6 +40,8 @@ struct ChatToolbarMenuButton: View {
   @State private var transcriptTask: Task<Void, Never>?
   @State private var pendingTranscript: ChatTranscriptExport?
   @State private var showTranscriptScope = false
+  /// Translation for the chat's own menu; chat info passes its own.
+  @State private var isTranslationEnabled = false
 
   init(peer: Peer, dependencies: AppDependencies, chatInfo: ChatInfoMenuExtras? = nil) {
     self.peer = peer
@@ -90,11 +92,12 @@ struct ChatToolbarMenuButton: View {
         }
       }
 
-      if let chatInfo, chatInfo.translationUIEnabled {
-        Divider()
-        Toggle(isOn: translationBinding(chatInfo)) {
-          Label("Translate Messages", systemImage: "translate")
-        }
+      // Every chat can turn translation on here, whether or not the toolbar shows the button.
+      Divider()
+      Toggle(isOn: translationBinding) {
+        Label("Translate Messages", systemImage: "translate")
+      }
+      if let chatInfo {
         Button("Translation Options…", systemImage: "globe") {
           chatInfo.onTranslationOptions()
         }
@@ -251,6 +254,13 @@ struct ChatToolbarMenuButton: View {
       showClearHistorySheet = false
       pendingAutoDeletePeriod = nil
       pendingDestructiveAction = nil
+      isTranslationEnabled = TranslationState.shared.isTranslationEnabled(for: peer)
+    }
+    .onAppear {
+      isTranslationEnabled = TranslationState.shared.isTranslationEnabled(for: peer)
+    }
+    .onReceive(TranslationState.shared.subject) { changedPeer, enabled in
+      if changedPeer == peer { isTranslationEnabled = enabled }
     }
     .onDisappear {
       cancelHistoryLoad()
@@ -258,8 +268,14 @@ struct ChatToolbarMenuButton: View {
     }
   }
 
-  private func translationBinding(_ chatInfo: ChatInfoMenuExtras) -> Binding<Bool> {
-    Binding(get: { chatInfo.isTranslationEnabled }, set: { _ in chatInfo.onToggleTranslation() })
+  private var translationBinding: Binding<Bool> {
+    if let chatInfo {
+      return Binding(get: { chatInfo.isTranslationEnabled }, set: { _ in chatInfo.onToggleTranslation() })
+    }
+    return Binding(
+      get: { isTranslationEnabled },
+      set: { TranslationState.shared.setTranslationEnabled($0, for: peer) }
+    )
   }
 
   /// Auto-delete, Delete History and the chat's destructive action (leave, delete).

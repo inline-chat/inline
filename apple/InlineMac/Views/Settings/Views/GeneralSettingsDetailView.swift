@@ -124,14 +124,6 @@ struct GeneralSettingsDetailView: View {
         }
         .settingsSearchAnchor(.swipeToReply)
 
-        Toggle(isOn: $appSettings.translationUIEnabled) {
-          SettingsRowLabel(
-            .translationControls,
-            description: "Show translation actions for supported messages."
-          )
-        }
-        .settingsSearchAnchor(.translationControls)
-
         Toggle(isOn: $appSettings.openReplyThreadsInSidePane) {
           SettingsRowLabel(
             .openReplyThreadsInSidePane,

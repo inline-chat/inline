@@ -24,7 +24,6 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
   case doubleClick
   case hold
   case swipeToReply
-  case translationControls
   case translationMode
   case translationLanguage
   case readableLanguages
@@ -144,7 +143,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .plan:
       .billing
     case .launchAtLogin, .automaticSpellCorrection, .checkSpellingWhileTyping, .shortenSupportedLinks,
-         .sendMessages, .syncMessageGestures, .doubleClick, .hold, .swipeToReply, .translationControls,
+         .sendMessages, .syncMessageGestures, .doubleClick, .hold, .swipeToReply,
          .translationMode, .translationLanguage, .readableLanguages,
          .openReplyThreadsInSidePane, .openChatsCleanup, .developerMode:
       .general
@@ -201,7 +200,6 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .doubleClick: "Double-click"
     case .hold: "Hold"
     case .swipeToReply: "Swipe to Reply"
-    case .translationControls: "Translation Controls"
     case .translationMode: "Chats in Other Languages"
     case .translationLanguage: "Translate Into"
     case .readableLanguages: "Languages You Read"
@@ -291,7 +289,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .launchAtLogin: "Startup"
     case .developerMode: "Developer"
     case .automaticSpellCorrection, .checkSpellingWhileTyping, .shortenSupportedLinks, .sendMessages: "Writing"
-    case .syncMessageGestures, .doubleClick, .hold, .swipeToReply, .translationControls,
+    case .syncMessageGestures, .doubleClick, .hold, .swipeToReply,
          .openReplyThreadsInSidePane:
       "Messages"
     case .translationMode, .translationLanguage, .readableLanguages: "Translation"
@@ -358,7 +356,6 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .doubleClick: ["gesture", "mouse", "reply", "react"]
     case .hold: ["long press", "gesture"]
     case .swipeToReply: ["gesture", "trackpad", "direction"]
-    case .translationControls: ["translate", "language"]
     case .translationMode: ["translate", "automatic", "auto translate", "prompt", "suggest"]
     case .translationLanguage: ["translate", "target", "language"]
     case .readableLanguages: ["translate", "language", "bilingual", "multilingual", "i read"]

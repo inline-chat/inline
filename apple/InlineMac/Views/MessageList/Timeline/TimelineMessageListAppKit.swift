@@ -980,24 +980,10 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
 
   private var deferredTranslationTask: Task<Void, Never>?
   private var hasDeferredInitialTranslation = false
-  private var translationSettingCancellable: AnyCancellable?
-
-  private func observeTranslationSetting() {
-    translationSettingCancellable = AppSettings.shared.$translationUIEnabled
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] enabled in
-        guard let self, !enabled else { return }
-        // Stop pending work, so turning it back on starts fresh.
-        deferredTranslationTask?.cancel()
-        deferredTranslationTask = nil
-        hasDeferredInitialTranslation = false
-      }
-  }
 
   /// Messages shown or changed are offered for translation, as the table list does; new ones are also analysed for
   /// the chat's language.
   private func handleTranslationForUpdate(_ update: MessagesProgressiveViewModel.MessagesChangeSet) {
-    guard AppSettings.shared.translationUIEnabled else { return }
     switch update {
       case .reload: scheduleTranslationWork(messages: messages, analyzeForDetection: true)
       case let .added(added, _): scheduleTranslationWork(messages: added, analyzeForDetection: true)
@@ -1007,7 +993,6 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
   }
 
   private func scheduleTranslationWork(messages: [FullMessage], analyzeForDetection: Bool) {
-    guard AppSettings.shared.translationUIEnabled else { return }
     let messages = messages.filter { !$0.message.isServiceMessage }
     guard !messages.isEmpty else { return }
     // Queued after the previous batch, never instead of it: a message arriving during the
@@ -1021,7 +1006,6 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
   }
 
   private func performTranslationWork(messages: [FullMessage], analyzeForDetection: Bool) async {
-    guard AppSettings.shared.translationUIEnabled else { return }
     // The first batch waits out the opening frames; translation is safe to delay.
     if !hasDeferredInitialTranslation {
       hasDeferredInitialTranslation = true
@@ -1201,7 +1185,6 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       self?.apply(update)
       self?.handleTranslationForUpdate(update)
     }
-    observeTranslationSetting()
     observeChatEvents()
     // Whether the space's Notion integration can see this chat (the message menu's "Create Notion task").
     integrationCheckTask = Task { [weak self, peerId = self.peerId, spaceId = chat.spaceId] in
@@ -3554,7 +3537,6 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     unreadFetchTask = nil
     unreadFetchConnection = nil
     statusNoticeCancellable = nil
-    translationSettingCancellable = nil
     integrationCheckTask?.cancel()
     integrationCheckTask = nil
     activityNavigator?.stop()
