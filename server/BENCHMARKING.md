@@ -125,7 +125,7 @@ cardinality and multi-server delivery need separate experiments.
 
 ## Coverage and budgets
 
-The catalog has 26 scenarios:
+The catalog has 29 scenarios:
 
 - DM send with open/closed dialogs and an idempotent retry.
 - Public-thread and reply-thread sends with 1, 10 and 100 recipients.
@@ -134,6 +134,7 @@ The catalog has 26 scenarios:
 - User-bucket replay of 100 private-chat snapshots, including a warmed-grant
   revocation case with 99 visible chats and an accounted skipped sequence.
 - User update batches and unchanged dialog batches at 1, 10 and 100 users.
+- Chat-list opens fanned out to 1, 50 and 500 thread members, with unread counts.
 - Read-position advancement and its unchanged case.
 
 Fixtures are synthetic human-only conversations, silent sends, named threads,
@@ -148,8 +149,9 @@ including costly linear fanout; they are not desired targets. Lower them with a
 proven optimization. Do not automatically regenerate budgets or loosen one to
 hide a regression. The 1/10/100 cases expose scaling: the reviewed public-send budget is now constant at
 `32` after batching sidebar owner locks, reply sends are constant at `58` after
-batching the parent card's per-recipient thread projection, and user update batches
-`2 + 4 × updates` for these fixtures. Unchanged dialog batches cost 5 commands at 1/10/100 owners. Chat-list
+batching the parent card's per-recipient thread projection, user update batches are
+constant at `7` (one fence, one ordered owner lock, one range allocation and one journal
+insert per 1,000 rows) and chat-list opens at `14` for any member count. Unchanged dialog batches cost 5 commands at 1/10/100 owners. Chat-list
 command budgets include their snapshot and admission overhead while remaining
 constant as result volume grows. These are local fixture observations, not production
 traffic statistics.

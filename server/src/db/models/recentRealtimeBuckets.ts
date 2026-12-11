@@ -50,6 +50,26 @@ export const RecentRealtimeBuckets = {
       })
   },
 
+  /** `record` for many buckets in one statement; the highest seq per bucket wins. */
+  async recordMany(tx: Transaction, inputs: RecordedBucket[]): Promise<void> {
+    const latest = new Map<string, RecordedBucket>()
+    for (const input of inputs) {
+      assertCursor(input)
+      assertPositiveInteger(input.seq)
+      const key = `${input.bucket}:${input.entityId}`
+      const current = latest.get(key)
+      if (!current || input.seq > current.seq) latest.set(key, input)
+    }
+    if (latest.size === 0) return
+    const expiry = sql`clock_timestamp() + ${RECENT_REALTIME_BUCKET_TTL_MS} * interval '1 millisecond'`
+    await tx.insert(recentRealtimeBuckets).values([...latest.values()].map((input) => ({ ...input, expiresAt: expiry })))
+      .onConflictDoUpdate({
+        target: [recentRealtimeBuckets.bucket, recentRealtimeBuckets.entityId],
+        set: { seq: sql`excluded.seq`, expiresAt: expiry },
+        setWhere: gt(sql`excluded.seq`, recentRealtimeBuckets.seq),
+      })
+  },
+
   async readPage(input: { after?: RecentRealtimeBucketCursor; limit?: number } = {}): Promise<RecentRealtimeBucket[]> {
     const limit = pageSize(input.limit)
     if (input.after) assertCursor(input.after)

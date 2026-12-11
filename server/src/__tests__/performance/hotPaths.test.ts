@@ -18,8 +18,9 @@ function recoveryWrites(spec: ScenarioSpec): number {
   switch (spec.kind) {
     case "sendDm": return spec.variant === "retry" ? 0 : spec.variant === "closed" ? 2 : 1
     case "sendThread": return spec.variant === "reply" ? 2 : 1
-    case "enqueue": return spec.size
-    case "chatOpen": return spec.size
+    // A batch records every owner's frontier in one upsert.
+    case "enqueue": return 1
+    case "chatOpen": return 1
     case "read": return spec.variant === "noop" ? 0 : 1
     default: return 0
   }

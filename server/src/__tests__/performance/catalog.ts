@@ -41,9 +41,10 @@ export const scenarios: readonly ScenarioSpec[] = [
   { id: "updates.user-replay.100", kind: "userReplay", size: 100, maxCommands: 17 },
   { id: "updates.user-replay.revoked.100", kind: "userReplay", size: 100, variant: "revoked", maxCommands: 17 },
   { id: "updates.checkpoint", kind: "checkpoint", size: 1, maxCommands: 6 },
-  ...[1, 10, 100].map((size): ScenarioSpec => ({ id: `updates.enqueue.${size}`, kind: "enqueue", size, maxCommands: 4 * size + 2 })),
-  // Locks and unread counts per member, then four journal statements per member.
-  ...[1, 50, 500].map((size): ScenarioSpec => ({ id: `chatList.open.${size}`, kind: "chatOpen", size, maxCommands: 6 * size + 7 })),
+  // Fence, ordered owner lock, range allocation and one journal insert for any owner count.
+  ...[1, 10, 100].map((size): ScenarioSpec => ({ id: `updates.enqueue.${size}`, kind: "enqueue", size, maxCommands: 7 })),
+  // One ordered owner lock, one unread count and one journal batch for all members.
+  ...[1, 50, 500].map((size): ScenarioSpec => ({ id: `chatList.open.${size}`, kind: "chatOpen", size, maxCommands: 14 })),
   ...[1, 10, 100].map((size): ScenarioSpec => ({ id: `dialogs.noop.${size}`, kind: "dialog", size, maxCommands: 5 })),
   { id: "read.advance", kind: "read", size: 1, maxCommands: 12 },
   { id: "read.noop", kind: "read", size: 1, variant: "noop", maxCommands: 5 },

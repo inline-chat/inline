@@ -32,7 +32,7 @@ import {
   type MessageSubthread,
   type Update,
 } from "@inline-chat/protocol/core"
-import { and, eq, inArray, or, sql } from "drizzle-orm"
+import { and, asc, eq, inArray, or, sql } from "drizzle-orm"
 import { dialogOpenDefaultsForChat, setDialogOpenForUsers } from "@in/server/modules/dialogOpen"
 import {
   getDirectParticipantUserIds as resolveDirectParticipantUserIds,
@@ -858,28 +858,32 @@ export async function emitChatListOpenUpdates(input: {
   // sender can name the chat; clients save it before the dialog.
   const peerUsersById = await encodedPeerUsers(input.dialogs)
   const projection = await db.transaction(async (tx) => {
-    // All callers use this users -> dialogs order. Lock each user explicitly
-    // so multi-user batches acquire owners deterministically.
-    for (const userId of userIds) {
-      await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for("update").limit(1)
-    }
+    // All callers use this users -> dialogs order. One statement locks every
+    // owner in ascending id order, so multi-user batches acquire owners
+    // deterministically.
+    await tx.select({ id: users.id }).from(users).where(inArray(users.id, userIds)).orderBy(asc(users.id)).for("update")
 
     const freshDialogs = await tx
       .select()
       .from(dialogs)
       .where(and(eq(dialogs.chatId, input.chat.id), inArray(dialogs.userId, userIds)))
     const visibleDialogs = freshDialogs.filter((dialog) => !dialog.chatListHidden)
-    const preparedUpdates = await Promise.all(
-      visibleDialogs.map(async (dialog) => {
-        const unreadCount = await DialogsModel.getUnreadCount(dialog.chatId, dialog.userId, tx)
-        return {
-          dialog,
-          chat: chatsByUserId.get(dialog.userId),
-          encodedDialog: Encoders.dialog(dialog, { unreadCount }),
-          user: dialog.peerUserId ? peerUsersById.get(dialog.peerUserId) : undefined,
-        }
-      }),
+    // Same count as DialogsModel.getUnreadCount for each (chat, user) dialog.
+    const unreadByUserId = new Map(
+      (
+        await DialogsModel.getBatchUnreadCountsForUsers({
+          userIds: visibleDialogs.map((dialog) => dialog.userId),
+          chatIds: [input.chat.id],
+          tx,
+        })
+      ).map((row) => [row.userId, row.unreadCount]),
     )
+    const preparedUpdates = visibleDialogs.map((dialog) => ({
+      dialog,
+      chat: chatsByUserId.get(dialog.userId),
+      encodedDialog: Encoders.dialog(dialog, { unreadCount: unreadByUserId.get(dialog.userId) ?? 0 }),
+      user: dialog.peerUserId ? peerUsersById.get(dialog.peerUserId) : undefined,
+    }))
 
     const userUpdates = await UserBucketUpdates.enqueueMany(
       preparedUpdates.map((prepared) => ({
