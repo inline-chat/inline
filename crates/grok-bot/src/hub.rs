@@ -462,6 +462,32 @@ impl Hub {
         .await
     }
 
+    /// Stops the bot's current run, as the web app's stop button does;
+    /// returns whether one was running.
+    pub async fn interrupt_run(&self, agent_id: &str) -> GrokResult<bool> {
+        let result = self
+            .command(
+                agent_id,
+                "interruptAgentRun",
+                json!({ "id": agent_id }),
+                RPC_TIMEOUT,
+            )
+            .await?;
+        Ok(had_active_run(&result))
+    }
+
+    /// Clears the bot's unread mark in Grok (`setAgentUnread`).
+    pub async fn mark_agent_read(&self, agent_id: &str) -> GrokResult<()> {
+        self.command(
+            agent_id,
+            "setAgentUnread",
+            json!({ "id": agent_id, "isUnread": false }),
+            RPC_TIMEOUT,
+        )
+        .await
+        .map(|_| ())
+    }
+
     /// Toggles the owner's `emoji` reaction on an entry.
     pub async fn toggle_reaction(
         &self,
@@ -681,6 +707,15 @@ fn wke_code(text: &str) -> Option<String> {
     (!code.is_empty()).then_some(code)
 }
 
+/// `interruptAgentRun`'s answer, `{hadActiveRun}`; anything else counts as
+/// nothing running, as the web app reads it.
+fn had_active_run(result: &Value) -> bool {
+    result
+        .get("hadActiveRun")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -797,6 +832,14 @@ mod tests {
             GrokError::Upgrade(502)
         ));
         assert!(refusal(429, false, None, b"").is_retryable());
+    }
+
+    #[test]
+    fn interrupt_answers_read_like_the_web_app() {
+        assert!(had_active_run(&json!({"hadActiveRun": true})));
+        assert!(!had_active_run(&json!({"hadActiveRun": false})));
+        assert!(!had_active_run(&json!({})));
+        assert!(!had_active_run(&Value::Null));
     }
 
     #[test]
