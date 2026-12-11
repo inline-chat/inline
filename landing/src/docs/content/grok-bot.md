@@ -80,6 +80,7 @@ Notices like these appear in the main bot's DM.
 | Command | What it does |
 | --- | --- |
 | `/status` | Connection, and any messages waiting to deliver |
+| `/stop` | Stop the bot's current answer, like the stop button in grok.com |
 | `/mirror on` or `/mirror off` | Show messages you type in grok.com as yours |
 | `/share @name`, `/unshare @name` | Let someone else use this bot, or stop |
 | `/help` | What the bridge does |
