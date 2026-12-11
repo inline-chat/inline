@@ -5,7 +5,7 @@ import { OauthModel } from "@in/server/db/models/oauth"
 import { Encryption2 } from "@in/server/modules/encryption/encryption2"
 import { sha256Base64Url, sha256Hex } from "@inline-chat/oauth-core"
 import { db } from "@in/server/db"
-import { oauthAuthRequests, oauthAuthCodes, oauthGrants, users } from "@in/server/db/schema"
+import { oauthAuthRequests, oauthAuthCodes, oauthGrants, oauthRefreshTokens, users } from "@in/server/db/schema"
 import { eq, inArray } from "drizzle-orm"
 import { authRequestCookieName } from "@in/server/modules/oauth/authRequestCookie"
 import { oauthConfig } from "@in/server/modules/oauth/config"
@@ -482,6 +482,61 @@ describe("OAuth controller", () => {
     expect((await late.json()).error).toBe("invalid_grant")
     expect((await OauthModel.getGrant(grant.id))?.revokedAtMs).toBeNull()
     expect(await OauthModel.getRefreshToken(await sha256Hex(rt4), Date.now())).not.toBeNull()
+  })
+
+  it("ends refresh grace a few minutes after rotation even if the replacement is unused", async () => {
+    const { client, grant, refreshToken: rt0 } = await refreshGrantFixture("grace-window")
+    const rt1 = await refreshedToken(await refreshWith(client.clientId, rt0))
+
+    // An idle client never used rt1; rt0 was rotated just past the grace window.
+    const graceMs = oauthConfig().refreshTokenGraceMs
+    await db
+      .update(oauthRefreshTokens)
+      .set({ revokedAt: new Date(Date.now() - graceMs - 1_000) })
+      .where(eq(oauthRefreshTokens.tokenHash, await sha256Hex(rt0)))
+
+    const stale = await refreshWith(client.clientId, rt0)
+    expect(stale.status).toBe(400)
+    expect((await stale.json()).error).toBe("invalid_grant")
+
+    // The model refuses it too, and the live token and grant are untouched.
+    const nowMs = Date.now()
+    expect(
+      await OauthModel.rotateRefreshToken({
+        currentTokenHash: await sha256Hex(rt0),
+        replacementTokenHash: await sha256Hex(`mcp_rt_${crypto.randomUUID()}`),
+        grantId: grant.id,
+        nowMs,
+        graceMs,
+        accessTokenHash: await sha256Hex(`mcp_at_${crypto.randomUUID()}`),
+        accessTokenExpiresAtMs: nowMs + 60_000,
+        refreshTokenExpiresAtMs: nowMs + 60_000,
+      }),
+    ).toBe(false)
+    expect(await OauthModel.getRefreshToken(await sha256Hex(rt1), Date.now())).not.toBeNull()
+    expect((await OauthModel.getGrant(grant.id))?.revokedAtMs).toBeNull()
+    expect((await refreshWith(client.clientId, rt1)).status).toBe(200)
+  })
+
+  it("does not rotate a refresh token whose grant was revoked after lookup", async () => {
+    const { grant, refreshToken } = await refreshGrantFixture("grant-race")
+    const nowMs = Date.now()
+    // The handler already found the grant live; the revoke lands before rotation.
+    await OauthModel.revokeGrant(grant.id, nowMs)
+    const replacementHash = await sha256Hex(`mcp_rt_${crypto.randomUUID()}`)
+    expect(
+      await OauthModel.rotateRefreshToken({
+        currentTokenHash: await sha256Hex(refreshToken),
+        replacementTokenHash: replacementHash,
+        grantId: grant.id,
+        nowMs,
+        graceMs: oauthConfig().refreshTokenGraceMs,
+        accessTokenHash: await sha256Hex(`mcp_at_${crypto.randomUUID()}`),
+        accessTokenExpiresAtMs: nowMs + 60_000,
+        refreshTokenExpiresAtMs: nowMs + 60_000,
+      }),
+    ).toBe(false)
+    expect(await OauthModel.getRefreshToken(replacementHash, Date.now())).toBeNull()
   })
 
   it("does not apply refresh grace to a revoked grant", async () => {
