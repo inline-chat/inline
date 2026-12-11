@@ -739,6 +739,46 @@ async fn a_late_message_is_noticed_after_a_failed_retry_and_marked_delivered() {
 }
 
 #[tokio::test]
+async fn a_message_that_finally_fails_turns_its_notice_into_the_failure() {
+    let h = harness();
+    let request = correlation_id("bot-1", 9);
+    let offline = || Err(ConnectorError::new(FailureKind::Transient, "offline"));
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(offline());
+    h.relay.handle_inline(owner_text(9, "hi")).await.unwrap();
+    h.connector.find_results.lock().unwrap().push_back(Ok(None));
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(offline());
+    h.store.defer_send(&request, 1, 0).unwrap();
+    h.relay.retry_pending().await.unwrap();
+    let notice_id = h.inline.posts()[0].0;
+    // The last allowed try fails too: the bridge gives up.
+    h.connector.find_results.lock().unwrap().push_back(Ok(None));
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(offline());
+    h.store.defer_send(&request, 7, 0).unwrap();
+    h.relay.retry_pending().await.unwrap();
+    assert!(h.store.pending_sends().unwrap().is_empty());
+    assert_eq!(h.inline.posts().len(), 1, "no second notice");
+    let edits = h.inline.edits.lock().unwrap().clone();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].0, notice_id);
+    assert_eq!(
+        edits[0].1,
+        "Couldn't deliver this to Dot after several tries (offline). Send it again if it isn't there."
+    );
+}
+
+#[tokio::test]
 async fn sign_in_needed_is_noticed_on_the_first_failure() {
     let h = harness();
     h.connector
