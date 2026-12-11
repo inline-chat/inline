@@ -1,6 +1,7 @@
 import Auth
 import GRDBQuery
 import InlineKit
+import RealtimeV2
 import SwiftUI
 import TextProcessing
 
@@ -10,6 +11,7 @@ struct SettingsView: View {
   @Query(CurrentUser()) var currentUser: UserInfo?
   @Environment(Router.self) private var router
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.realtimeV2) private var realtimeV2
   @AppStorage(DeveloperMode.key) private var developerMode = false
 
   var body: some View {
@@ -125,6 +127,8 @@ struct SettingsView: View {
     .navigationTitle("Settings")
     .navigationBarTitleDisplayMode(.inline)
     .navigationBarBackButtonHidden(true)
+    // The server decides whether Plan shows; ask once per run, keep the last answer.
+    .task { await BillingAvailability.shared.refresh(realtimeV2) }
     .hideTabBarIfNeeded()
     .toolbar {
       ToolbarItem(placement: .topBarLeading) {

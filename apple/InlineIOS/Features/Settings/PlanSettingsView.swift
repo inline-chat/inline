@@ -6,7 +6,7 @@ import Logger
 import RealtimeV2
 import SwiftUI
 
-/// Read-only plan status. Purchases and plan changes aren't offered in the iOS app.
+/// Read-only plan status. Purchases and plan changes happen in the Mac app.
 struct PlanSettingsView: View {
   @Environment(\.realtimeV2) private var realtimeV2
   @State private var model = PlanSettingsModel()
@@ -14,11 +14,17 @@ struct PlanSettingsView: View {
   var body: some View {
     List {
       if let billing = model.billing {
-        Section("Your Plan") {
+        Section {
           accountRows(billing.me)
+        } header: {
+          Text("Your Plan")
+        } footer: {
+          if !billing.me.isPro {
+            Text("\(BillingFormat.personalPitch) Upgrade from Inline on your Mac.")
+          }
         }
         if !billing.spaces.isEmpty {
-          Section("Spaces You Manage") {
+          Section {
             ForEach(billing.spaces, id: \.spaceID) { account in
               VStack(alignment: .leading, spacing: 2) {
                 Text(model.spaceNames[account.spaceID] ?? "Space")
@@ -32,6 +38,10 @@ struct PlanSettingsView: View {
                 }
               }
             }
+          } header: {
+            Text("Space Plans")
+          } footer: {
+            Text(BillingFormat.spacePitch)
           }
         }
       } else if model.failed {
@@ -58,13 +68,11 @@ struct PlanSettingsView: View {
   @ViewBuilder
   private func accountRows(_ account: BillingAccount) -> some View {
     VStack(alignment: .leading, spacing: 2) {
-      Text(account.isPro && account.hasSubscription
-        ? BillingFormat.planTitle(account.subscription.plan, interval: account.subscription.interval)
-        : "Free")
+      Text(account.isPro && account.hasSubscription ? BillingFormat.planName(account.subscription.plan) : "Free")
       if account.isPro, account.hasSubscription {
         Text(BillingFormat.status(account.subscription))
           .font(.subheadline)
-          .foregroundStyle(.secondary)
+          .foregroundStyle(BillingFormat.isPastDue(account.subscription) ? Color.red : Color.secondary)
       }
     }
     if account.hasWallet {
@@ -74,8 +82,7 @@ struct PlanSettingsView: View {
 
   private func status(_ account: BillingAccount) -> String {
     guard account.isPro, account.hasSubscription else { return "Free" }
-    let sub = account.subscription
-    return "\(BillingFormat.planTitle(sub.plan, interval: sub.interval)) · \(BillingFormat.status(sub))"
+    return BillingFormat.summary(account.subscription)
   }
 }
 
@@ -104,11 +111,15 @@ final class PlanSettingsModel {
       spaceNames = Dictionary(uniqueKeysWithValues: spaces.map { ($0.id, $0.name) })
       billing = response
       failed = false
+      BillingAvailability.shared.record(open: true)
       if let userID = Auth.shared.getCurrentUserId() {
         Self.cached = (userID, response, spaceNames)
       }
     } catch {
       log.error("Failed to load plan", error: error)
+      if BillingError.reason(of: error) == "billing_unavailable" {
+        BillingAvailability.shared.record(open: false)
+      }
       if billing == nil { failed = true }
     }
   }
