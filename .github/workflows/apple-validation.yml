@@ -159,7 +159,7 @@ jobs:
           key: swiftpm-xcode27-${{ hashFiles('apple/**/Package.resolved') }}
       - name: Verify macOS 27 host
         run: test "$(sw_vers -productVersion | cut -d. -f1)" -ge 27
-      - name: Build and test twelve utility packages
+      - name: Build and test the utility packages
         env:
           APPLE_CI_SKIP_SOURCE_CHECKS: '1'
           APPLE_CI_REPORT_DIR: ${{ runner.temp }}/swift-utility-reports

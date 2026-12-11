@@ -31,6 +31,14 @@ function lanesTouchedBy(file: string) {
 }
 
 describe("Apple lane inputs", () => {
+  it("tests exactly the packages each Swift lane hashes", () => {
+    const workflow = readFileSync(path.join(repoRoot, ".github/workflows/apple-validation.yml"), "utf8")
+    const runs = [...workflow.matchAll(/run: bash scripts\/apple\/run-ci-checks\.sh ([A-Za-z ]+)$/gm)].map((match) => match[1].trim().split(/\s+/))
+    for (const packages of Object.values(appleSwiftPackages)) {
+      expect(runs.some((run) => JSON.stringify([...run].sort()) === JSON.stringify([...packages].sort())), packages.join(" ")).toBe(true)
+    }
+  })
+
   it("follows local package dependencies transitively", () => {
     expect(localPackageClosure(["InlineMacUI"], readManifest)).toEqual(
       ["InlineContextMenu", "InlineKit", "InlineMacSidebarModel", "InlineMacUI", "InlineMath", "InlineSpeech", "InlineThumbnailing", "InlineTimeline", "InlineTranslation", "InlineUI"])
