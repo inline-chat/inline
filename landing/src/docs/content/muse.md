@@ -51,7 +51,8 @@ are delivered once you do.
 | --- | --- | --- |
 | Text and replies | Yes | Yes, streamed as Muse writes |
 | Images and cards Muse makes | — | Yes |
-| Files and photos | Not yet; the bot tells you | — |
+| Pictures (JPEG, PNG, GIF, WebP) | Yes; photos over 2 MB are shrunk to fit | — |
+| Other files | Not possible; the bot tells you | — |
 | Reactions | Yes | Yes |
 | Typing | — | Yes, while Muse works |
 | Questions with choices | Tap a choice, or type it | Shown as buttons |
