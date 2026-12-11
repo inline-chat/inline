@@ -21,6 +21,32 @@ public struct ChatListChange: Sendable, Equatable {
   }
 }
 
+/// Whether sync catch-up is applying pages: a batch is in flight, or one ended moments ago (the next
+/// page is usually a round trip away). Chat lists use it to pace deliveries during a backlog.
+public enum SyncCatchUpActivity {
+  private static let state = OSAllocatedUnfairLock<(inFlight: Int, lastEnd: UInt64)>(initialState: (0, 0))
+
+  static func begin() {
+    state.withLock { $0.inFlight += 1 }
+  }
+
+  static func end() {
+    let now = DispatchTime.now().uptimeNanoseconds
+    state.withLock {
+      $0.inFlight = max(0, $0.inFlight - 1)
+      $0.lastEnd = now
+    }
+  }
+
+  /// True while a catch-up batch applies or within `window` seconds after the last one ended.
+  static func isActive(within window: TimeInterval) -> Bool {
+    let now = DispatchTime.now().uptimeNanoseconds
+    return state.withLock { state in
+      state.inFlight > 0 || (state.lastEnd != 0 && now &- state.lastEnd < UInt64(window * 1e9))
+    }
+  }
+}
+
 /// Maps each committed write to the chat list rows it can change.
 ///
 /// `ValueObservation` over the chat list SQL refetches every row (5 ms for 300 chats, more with more
@@ -341,6 +367,13 @@ public final class ChatListLiveQuery: @unchecked Sendable {
   private var failureCount = 0
   private var retryScheduled = false
   private var clockObservers: [any NSObjectProtocol] = []
+  /// During sync catch-up, at most one delivery per this interval: each page commits on its own, and
+  /// each delivery is a list diff on the main thread. Outside catch-up every change delivers at once.
+  private let catchUpDeliveryInterval: TimeInterval
+  private let isCatchingUp: @Sendable () -> Bool
+  /// Uptime of the last posted delivery, and whether a paced refresh is already scheduled.
+  private var lastDeliveryAt: UInt64 = 0
+  private var pacedRefreshScheduled = false
 
   /// `translationLanguage`, when given, is read before each refresh in place of the parameter's fixed
   /// value; a change refetches every row, as a `ValueObservation` that read the language per fetch did.
@@ -348,12 +381,16 @@ public final class ChatListLiveQuery: @unchecked Sendable {
     writer: any DatabaseWriter,
     parameters: Parameters,
     trace: Trace? = nil,
-    translationLanguage: (@Sendable () -> String)? = nil
+    translationLanguage: (@Sendable () -> String)? = nil,
+    catchUpDeliveryInterval: TimeInterval = 0.1,
+    isCatchingUp: (@Sendable () -> Bool)? = nil
   ) {
     self.writer = writer
     self.parameters = parameters
     self.trace = trace
     self.translationLanguage = translationLanguage
+    self.catchUpDeliveryInterval = catchUpDeliveryInterval
+    self.isCatchingUp = isCatchingUp ?? { SyncCatchUpActivity.isActive(within: catchUpDeliveryInterval) }
     fetchedLanguage = parameters.translationLanguage
   }
 
@@ -459,7 +496,22 @@ public final class ChatListLiveQuery: @unchecked Sendable {
   }
 
   private func refreshIfNeeded() {
-    guard !isCancelled, !isRefreshing, !retryScheduled, !pending.isEmpty else { return }
+    guard !isCancelled, !isRefreshing, !retryScheduled, !pacedRefreshScheduled, !pending.isEmpty else { return }
+    // A lone change still delivers at once (leading edge); the rest of a catch-up burst waits for the
+    // window's end and is read in one refresh.
+    if lastDeliveryAt != 0, isCatchingUp() {
+      let next = lastDeliveryAt &+ UInt64(catchUpDeliveryInterval * 1e9)
+      let now = DispatchTime.now().uptimeNanoseconds
+      if now < next {
+        pacedRefreshScheduled = true
+        queue.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: next)) { [weak self] in
+          guard let self else { return }
+          pacedRefreshScheduled = false
+          refreshIfNeeded()
+        }
+        return
+      }
+    }
     isRefreshing = true
     var change = pending
     pending = ChatListChange()
@@ -560,6 +612,7 @@ public final class ChatListLiveQuery: @unchecked Sendable {
     guard forced || snapshot != emitted else { return }
     emitted = snapshot
     if deliver, let onChange {
+      lastDeliveryAt = DispatchTime.now().uptimeNanoseconds
       let cancelled = cancelled
       deliveryQueue.async {
         // GRDB observations deliver nothing after cancel; neither does this.

@@ -452,6 +452,78 @@ struct ChatListLiveQueryTests {
 
   private static let spaceID: Int64 = 9
   private static let spaceThreadID: Int64 = 900
+  @Test("during sync catch-up the first commit delivers at once and the rest of the burst at the window's end")
+  func catchUpPacesDeliveries() async throws {
+    let database = try Self.makeDatabase()
+    _ = try ChatListChangeRouter.shared(for: database.dbWriter)
+    let recorder = SnapshotRecorder()
+    let cancellable = ChatListLiveQuery(
+      writer: database.dbWriter,
+      parameters: Self.parameters,
+      catchUpDeliveryInterval: 0.6,
+      isCatchingUp: { true }
+    ).start(
+      immediate: true,
+      deliveryQueue: recorder.queue,
+      onError: { Issue.record("live query failed: \($0)") },
+      onChange: recorder.record
+    )
+    #expect(try await Self.settle(recorder, to: Self.fullFetch(database)))
+    // Let any delivery still in flight from the start age out of the window.
+    try await Task.sleep(for: .milliseconds(700))
+    let before = recorder.count
+
+    // Leading edge: a lone page shows without waiting for the window.
+    try await Self.setUnread(2_000, chat: 0, in: database)
+    #expect(try await Self.settle(recorder, to: Self.fullFetch(database), attempts: 80))
+    #expect(recorder.count == before + 1)
+
+    // Pages committed one by one inside the window are read once, at its end.
+    for index in 1 ... 10 {
+      try await Self.setUnread(2_000 + index, chat: index % Self.chatCount, in: database)
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(try await Self.settle(recorder, to: Self.fullFetch(database)))
+    #expect(recorder.count - before <= 3, "\(recorder.count - before) deliveries for 11 paced commits")
+    cancellable.cancel()
+  }
+
+  @Test("outside catch-up every separate commit delivers at once")
+  func liveChangesAreNotPaced() async throws {
+    let database = try Self.makeDatabase()
+    _ = try ChatListChangeRouter.shared(for: database.dbWriter)
+    let recorder = SnapshotRecorder()
+    let cancellable = ChatListLiveQuery(
+      writer: database.dbWriter,
+      parameters: Self.parameters,
+      catchUpDeliveryInterval: 5,
+      isCatchingUp: { false }
+    ).start(
+      immediate: true,
+      deliveryQueue: recorder.queue,
+      onError: { Issue.record("live query failed: \($0)") },
+      onChange: recorder.record
+    )
+    #expect(try await Self.settle(recorder, to: Self.fullFetch(database)))
+    let before = recorder.count
+    for index in 1 ... 5 {
+      try await Self.setUnread(3_000 + index, chat: index, in: database)
+      // Well under the 5 s window: a paced query would hold these back.
+      #expect(try await Self.settle(recorder, to: Self.fullFetch(database), attempts: 200))
+    }
+    #expect(recorder.count - before >= 5)
+    cancellable.cancel()
+  }
+
+  private static func setUnread(_ count: Int, chat index: Int, in database: AppDatabase) async throws {
+    try await database.dbWriter.write { db in
+      try db.execute(
+        sql: "UPDATE dialog SET unreadCount = ? WHERE peerUserId = ?",
+        arguments: [count, Int64(100 + index)]
+      )
+    }
+  }
+
   private static let replyThreadID: Int64 = 901
 
   private static func makeDatabase() throws -> AppDatabase {

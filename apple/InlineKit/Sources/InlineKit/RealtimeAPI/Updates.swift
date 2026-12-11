@@ -426,6 +426,9 @@ public actor UpdatesEngine: Sendable {
     bucketCommit: UpdateBucketCommit? = nil,
     mutationToken: AuthAccountMutationToken? = nil
   ) async -> UpdateApplyResult {
+    // Chat lists pace their deliveries while catch-up pages land (see `SyncCatchUpActivity`).
+    if source == .syncCatchup { SyncCatchUpActivity.begin() }
+    defer { if source == .syncCatchup { SyncCatchUpActivity.end() } }
     let receivingUserID = mutationToken?.userID ?? Auth.shared.getCurrentUserId()
     let validateAccountMutation = validateAccountMutation
     let applyUserSettings = applyUserSettings
