@@ -8,6 +8,8 @@
 //! `GROK_KIT=kit.json` keeps the avatar kit; with `GROK_PROFILE=DIR` (a
 //! Chrome profile) a missing kit is read from Grok's picker, headless.
 //! `live_check --avatars OUT` writes every bot's avatar to OUT.
+//! `live_check --interrupt NAME` asks NAME to stop its run (harmless when
+//! idle) and clears its unread mark.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,6 +48,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             main.as_deref() == Some(agent.id.as_str()),
             avatars.locator(agent)
         );
+    }
+    if args.first().map(String::as_str) == Some("--interrupt") {
+        let name = args.get(1).ok_or("--interrupt NAME")?;
+        let agent = agents
+            .iter()
+            .find(|a| &a.name == name)
+            .ok_or("no such bot")?;
+        if agent.is_running_turn || agent.is_composing_message {
+            return Err("that bot is working; not interrupting it from a check".into());
+        }
+        let had_run = hub.interrupt_run(&agent.id).await?;
+        println!("interruptAgentRun: hadActiveRun={had_run}");
+        hub.mark_agent_read(&agent.id).await?;
+        println!("setAgentUnread: ok");
+        return Ok(());
     }
     if args.first().map(String::as_str) == Some("--avatars") {
         let out = std::path::PathBuf::from(args.get(1).ok_or("--avatars OUT")?);
