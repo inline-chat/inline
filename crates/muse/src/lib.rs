@@ -18,7 +18,7 @@ pub mod link;
 pub mod wire;
 
 pub use browser::{BrowserConfig, BrowserCredentials};
-pub use client::{ChatAck, ChatEvent, MuseClient, SendChat};
+pub use client::{ChatAck, ChatEvent, ChatImage, MAX_IMAGE_BYTES, MuseClient, SendChat};
 pub use connector::{CredentialSource, FileCredentials, MuseConnector, MuseSettings};
 pub use error::{MuseError, MuseResult};
 pub use link::{Credentials, Link, LinkOptions, LinkStream, Response};
