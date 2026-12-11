@@ -178,6 +178,8 @@ final class TimelineMessageMenu: NSObject {
       else { continue }
       // On an album, the menu is for the photo, video or file under the finger.
       let message = rowView.shownMessageView.flatMap { $0.albumItem(at: list.convert(point, to: $0)) } ?? rowMessage
+      // A service row with nothing to offer keeps no menu.
+      if message.message.isServiceMessage, !actions.hasServiceMenu(for: message.message) { return nil }
       // The actions button keeps its own touches.
       if rowView.isActionsButton(at: list.convert(point, to: rowView)) { return nil }
       let host: UIView

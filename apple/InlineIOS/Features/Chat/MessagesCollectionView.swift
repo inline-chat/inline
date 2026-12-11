@@ -2146,6 +2146,8 @@ private extension MessagesCollectionView {
         }
       }
       if cell.isMessageActionsButton(at: collectionView.convert(point, to: cell)) { return nil }
+      // A service row with nothing to offer keeps no menu.
+      if message.message.isServiceMessage, !menuActions.hasServiceMenu(for: message.message) { return nil }
       return (item, message, cell)
     }
 
@@ -5099,6 +5101,7 @@ private extension MessagesCollectionView {
       }
 
       if message.isServiceMessage {
+        guard menuActions.hasServiceMenu(for: message) else { return nil }
         return makeContextMenuConfiguration(
           at: indexPath, identifier: nil, menu: makeServiceMessageMenu(for: message)
         )

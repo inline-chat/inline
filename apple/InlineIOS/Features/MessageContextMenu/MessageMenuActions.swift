@@ -90,22 +90,31 @@ final class MessageMenuActions: NSObject {
 
   // MARK: - Menus
 
+  /// A service row ("pinned a message", "joined") is not a message to answer or pass on, so it
+  /// offers what macOS offers: Copy for a grid transcript, and Delete where allowed.
   func serviceMenu(for message: Message) -> UIMenu {
-    let replyAction = UIAction(title: String(localized: "Reply"), image: UIImage(systemName: "arrowshape.turn.up.left")) { _ in
-      ChatState.shared.setReplyingMessageId(peer: message.peerId, id: message.messageId)
+    var actions: [UIAction] = []
+    if message.isGridTranscript {
+      actions.append(UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "square.on.square")) { _ in
+        UIPasteboard.general.string = message.text ?? ""
+      })
     }
     // Same rule as the gallery and Chat Info: members can't delete others' messages in a space.
-    guard MessageDeletePolicy.checker(peer: message.peerId)(message) else {
-      return UIMenu(children: [replyAction])
+    if MessageDeletePolicy.checker(peer: message.peerId)(message) {
+      actions.append(UIAction(
+        title: String(localized: "Delete"),
+        image: UIImage(systemName: "trash"),
+        attributes: .destructive
+      ) { [weak self] _ in
+        self?.showDeleteConfirmation(messageId: message.messageId, peerId: message.peerId, chatId: message.chatId)
+      })
     }
-    let deleteAction = UIAction(
-      title: String(localized: "Delete"),
-      image: UIImage(systemName: "trash"),
-      attributes: .destructive
-    ) { [weak self] _ in
-      self?.showDeleteConfirmation(messageId: message.messageId, peerId: message.peerId, chatId: message.chatId)
-    }
-    return UIMenu(children: [replyAction, deleteAction])
+    return UIMenu(children: actions)
+  }
+
+  /// Whether a hold on a service row opens a menu: not when it would be empty.
+  func hasServiceMenu(for message: Message) -> Bool {
+    message.isGridTranscript || MessageDeletePolicy.checker(peer: message.peerId)(message)
   }
 
   /// `includesTextCopy` is false while the custom menu offers a copy of selected text instead.
