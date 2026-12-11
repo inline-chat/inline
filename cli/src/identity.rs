@@ -84,12 +84,12 @@ struct PublicRing {
 
 pub fn load_inline_protocol_public_key_ring(
     path: &Path,
-) -> Result<Vec<InlineProtocolPublicKey>, Box<dyn std::error::Error>> {
+) -> Result<Vec<InlineProtocolPublicKey>, Box<dyn std::error::Error + Send + Sync>> {
     parse_inline_protocol_public_key_ring(&std::fs::read(path)?)
 }
 
-pub fn resolve_inline_protocol_public_ring() -> Result<Vec<RsaPublicKey>, Box<dyn std::error::Error>>
-{
+pub fn resolve_inline_protocol_public_ring()
+-> Result<Vec<RsaPublicKey>, Box<dyn std::error::Error + Send + Sync>> {
     resolve_inline_protocol_public_key_ring()?
         .into_iter()
         .map(|key| key.try_into().map_err(Into::into))
@@ -97,7 +97,7 @@ pub fn resolve_inline_protocol_public_ring() -> Result<Vec<RsaPublicKey>, Box<dy
 }
 
 pub fn resolve_inline_protocol_public_key_ring()
--> Result<Vec<InlineProtocolPublicKey>, Box<dyn std::error::Error>> {
+-> Result<Vec<InlineProtocolPublicKey>, Box<dyn std::error::Error + Send + Sync>> {
     match std::env::var_os("INLINE_PROTOCOL_PUBLIC_RING") {
         Some(path) => load_inline_protocol_public_key_ring(Path::new(&path)),
         None => inline_protocol_production_public_key_ring().map_err(Into::into),
@@ -106,7 +106,7 @@ pub fn resolve_inline_protocol_public_key_ring()
 
 fn parse_inline_protocol_public_key_ring(
     bytes: &[u8],
-) -> Result<Vec<InlineProtocolPublicKey>, Box<dyn std::error::Error>> {
+) -> Result<Vec<InlineProtocolPublicKey>, Box<dyn std::error::Error + Send + Sync>> {
     let ring: PublicRing = serde_json::from_slice(bytes)?;
     for key in ring.rsa_public_key_ring.iter().cloned() {
         let _: RsaPublicKey = key.try_into()?;

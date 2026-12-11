@@ -87,7 +87,7 @@ impl OwnerControl {
         owner_user_id: i64,
         owner_auth: &AuthCredential,
         start_after_current: bool,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         retry_owner_control_connection(|| {
             Self::connect_once(
                 config,
@@ -106,7 +106,7 @@ impl OwnerControl {
         owner_user_id: i64,
         owner_auth: &AuthCredential,
         start_after_current: bool,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let (connection_end_tx, connection_end) = tokio::sync::mpsc::unbounded_channel();
         let (link, drain) = Self::open_link(
             config,
@@ -135,7 +135,7 @@ impl OwnerControl {
         paths: &BridgePaths,
         owner_user_id: i64,
         owner_auth: &AuthCredential,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         // Retire the stopped client first: never two owner clients on one store.
         let stale = self.client();
         let _ = tokio::time::timeout(Duration::from_secs(3), stale.shutdown()).await;
@@ -166,7 +166,8 @@ impl OwnerControl {
         owner_auth: &AuthCredential,
         start_after_current: bool,
         connection_end_tx: OwnerConnectionEndSender,
-    ) -> Result<(OwnerLink, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>> {
+    ) -> Result<(OwnerLink, tokio::task::JoinHandle<()>), Box<dyn std::error::Error + Send + Sync>>
+    {
         let store = SqliteStore::open(&paths.owner_client_db)?;
         let backend = SdkBackend::builder()
             .api_base_url(config.api_base_url.clone())
@@ -228,7 +229,7 @@ impl OwnerControl {
     pub(super) async fn follow_mode(
         &self,
         chat_id: i64,
-    ) -> Result<Option<DialogFollowMode>, Box<dyn std::error::Error>> {
+    ) -> Result<Option<DialogFollowMode>, Box<dyn std::error::Error + Send + Sync>> {
         Ok(self
             .store()
             .dialog(InlineId::new(chat_id))
@@ -239,14 +240,14 @@ impl OwnerControl {
     pub(super) async fn user(
         &self,
         user_id: i64,
-    ) -> Result<Option<inline_client::UserRecord>, Box<dyn std::error::Error>> {
+    ) -> Result<Option<inline_client::UserRecord>, Box<dyn std::error::Error + Send + Sync>> {
         Ok(self.store().user(InlineId::new(user_id)).await?)
     }
 
     pub(super) async fn resolve_owner_dm_chat_id(
         &self,
         bot_user_id: i64,
-    ) -> Result<i64, Box<dyn std::error::Error>> {
+    ) -> Result<i64, Box<dyn std::error::Error + Send + Sync>> {
         let direct_message = self
             .client()
             .create_dm(inline_client::CreateDmRequest {
@@ -267,7 +268,7 @@ impl OwnerControl {
         &self,
         chat_id: i64,
         mode: DialogFollowMode,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.client()
             .update_dialog_follow_mode(UpdateDialogFollowModeRequest {
                 chat_id: InlineId::new(chat_id),
@@ -280,18 +281,18 @@ impl OwnerControl {
     pub(super) async fn connect_agent_session(
         &self,
         request: proto::ConnectAgentSessionInput,
-    ) -> Result<proto::ConnectAgentSessionResult, Box<dyn std::error::Error>> {
+    ) -> Result<proto::ConnectAgentSessionResult, Box<dyn std::error::Error + Send + Sync>> {
         Ok(self.client().connect_agent_session(request).await?)
     }
 
     pub(super) async fn get_agent_session(
         &self,
         request: proto::GetAgentSessionInput,
-    ) -> Result<proto::GetAgentSessionResult, Box<dyn std::error::Error>> {
+    ) -> Result<proto::GetAgentSessionResult, Box<dyn std::error::Error + Send + Sync>> {
         Ok(self.client().get_agent_session(request).await?)
     }
 
-    pub(super) async fn shutdown(&self) -> Result<(), Box<dyn std::error::Error>> {
+    pub(super) async fn shutdown(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.client().shutdown().await?;
         let Some(drain) = self.drain.lock().await.take() else {
             return Ok(());
@@ -314,10 +315,10 @@ impl OwnerControl {
 
 pub(super) async fn retry_owner_control_connection<T, F, Fut>(
     mut connect: F,
-) -> Result<T, Box<dyn std::error::Error>>
+) -> Result<T, Box<dyn std::error::Error + Send + Sync>>
 where
     F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<T, Box<dyn std::error::Error>>>,
+    Fut: std::future::Future<Output = Result<T, Box<dyn std::error::Error + Send + Sync>>>,
 {
     let mut failures = 0_u32;
     loop {

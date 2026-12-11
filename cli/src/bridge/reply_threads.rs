@@ -83,7 +83,7 @@ pub(super) struct EffectiveReplyThreadPolicy {
 pub(super) async fn resolve_reply_thread_scope(
     bot_store: &SqliteStore,
     chat_id: i64,
-) -> Result<ReplyThreadScope, Box<dyn std::error::Error>> {
+) -> Result<ReplyThreadScope, Box<dyn std::error::Error + Send + Sync>> {
     let dialog = bot_store.dialog(InlineId::new(chat_id)).await?;
     let anchored_parent = dialog.as_ref().and_then(|dialog| {
         dialog
@@ -104,7 +104,7 @@ pub(super) async fn resolve_reply_thread_policy(
     bot_store: &SqliteStore,
     default: ReplyThreadDefault,
     chat_id: i64,
-) -> Result<EffectiveReplyThreadPolicy, Box<dyn std::error::Error>> {
+) -> Result<EffectiveReplyThreadPolicy, Box<dyn std::error::Error + Send + Sync>> {
     let scope = resolve_reply_thread_scope(bot_store, chat_id).await?;
     if let Some(record) = store.reply_thread_override(installation_id, scope.scope_chat_id)? {
         return Ok(EffectiveReplyThreadPolicy {
@@ -165,7 +165,7 @@ pub(super) async fn prepare_turn_delivery(
     source_binding: &BindingKey,
     record: &InboundRecord,
     instruction: &str,
-) -> Result<BindingKey, Box<dyn std::error::Error>> {
+) -> Result<BindingKey, Box<dyn std::error::Error + Send + Sync>> {
     let policy = resolve_reply_thread_policy(
         store,
         &source_binding.installation_id,

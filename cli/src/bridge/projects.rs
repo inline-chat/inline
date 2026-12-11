@@ -35,7 +35,9 @@ struct ProjectRoot {
     path: PathBuf,
 }
 
-async fn provider_roots(rpc: &impl CodexRpc) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+async fn provider_roots(
+    rpc: &impl CodexRpc,
+) -> Result<Vec<PathBuf>, Box<dyn std::error::Error + Send + Sync>> {
     let mut cursor = None;
     let mut cursors = HashSet::new();
     let mut roots = Vec::new();
@@ -81,7 +83,7 @@ async fn provider_roots(rpc: &impl CodexRpc) -> Result<Vec<PathBuf>, Box<dyn std
 pub(super) async fn refresh_provider_projects<D: AgentDriver + 'static>(
     runtime: &SettingsRuntime<'_, D>,
     snapshot: &ConversationSnapshot,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let Some(rpc) = runtime
         .identity
         .codex_project_rpc
@@ -146,7 +148,7 @@ pub(super) fn project_choices(
     installation_id: &InstallationId,
     selected: Option<&WorkspaceId>,
     codex_state_path: Option<&Path>,
-) -> Result<Vec<WorkspaceChoice>, Box<dyn std::error::Error>> {
+) -> Result<Vec<WorkspaceChoice>, Box<dyn std::error::Error + Send + Sync>> {
     if let Some(path) = codex_state_path {
         discover_saved_projects(store, installation_id, path)?;
     }
@@ -171,7 +173,7 @@ fn discover_saved_projects(
     store: &BridgeStore,
     installation_id: &InstallationId,
     state_path: &Path,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let file = match fs::File::open(state_path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),

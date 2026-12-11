@@ -22,7 +22,7 @@ pub(super) async fn handle_allowlist_command(
     bot: &InlineClient,
     record: &InboundRecord,
     route: &InboundRoute,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let Ok(Some(command)) = parse_command(&record.direction.text, &route.bot_username) else {
         return Ok(false);
     };
@@ -53,7 +53,7 @@ async fn handle_allowlist_command_inner(
     record: &InboundRecord,
     route: &InboundRoute,
     arguments: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if record.sender_user_id != route.owner_user_id {
         return send_allowlist_reply(
             bot,
@@ -186,7 +186,7 @@ pub(super) async fn handle_allowlist_action(
     bot: &InlineClient,
     event: &ClientEvent,
     route: &InboundRoute,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let ClientEvent::MessageActionInvoked {
         interaction_id,
         chat_id,
@@ -288,7 +288,7 @@ pub(super) async fn handle_allowlist_action(
 fn ensure_command_inbound_started(
     store: &BridgeStore,
     record: &InboundRecord,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     match store.get_inbound(&record.event_id)? {
         Some(existing) if existing.state == InboundState::Started => Ok(true),
         Some(existing) if existing.state == InboundState::Accepted => {
@@ -347,7 +347,7 @@ async fn send_allowlist_reply(
     record: &InboundRecord,
     text: &str,
     suffix: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     send_text_reply(
         bot,
         record.binding.chat_id,

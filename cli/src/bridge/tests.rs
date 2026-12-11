@@ -1349,3 +1349,34 @@ fn opencode_routing_preserves_legacy_versions_and_respects_v2_rollback() {
     assert!(opencode_uses_v2(None, "unknown").is_err());
     assert!(opencode_uses_v2(None, "3.0.0").is_err());
 }
+
+#[tokio::test]
+async fn a_panicking_provider_task_ends_only_that_provider() {
+    let task = tokio::spawn(async { panic!("synthetic provider panic") });
+    let (installation_id, provider_name, result) =
+        join_provider_task("codex-1".into(), "Codex".into(), task).await;
+    assert_eq!(installation_id, "codex-1");
+    assert_eq!(provider_name, "Codex");
+    assert!(result.unwrap_err().contains("ended unexpectedly"));
+}
+
+#[tokio::test]
+async fn dropping_a_provider_task_aborts_it() {
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        let _guard = dropped_tx;
+        let _ = started_tx.send(());
+        std::future::pending::<()>().await;
+        ("codex-1".to_owned(), "Codex".to_owned(), Ok(()))
+    });
+    let joined = join_provider_task("codex-1".into(), "Codex".into(), task);
+    started_rx.await.unwrap();
+    drop(joined);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), dropped_rx)
+            .await
+            .is_ok(),
+        "the provider task is aborted with its handle"
+    );
+}

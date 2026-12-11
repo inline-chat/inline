@@ -17,7 +17,7 @@ pub(super) async fn handle_follow_command(
     bot: &InlineClient,
     record: &InboundRecord,
     route: &InboundRoute,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let Ok(Some(command)) = parse_command(&record.direction.text, &route.bot_username) else {
         return Ok(false);
     };
@@ -75,7 +75,7 @@ async fn handle_provider_unavailable_command(
     bot: &InlineClient,
     record: &InboundRecord,
     route: &InboundRoute,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let Ok(Some(command)) = parse_command(&record.direction.text, &route.bot_username) else {
         return Ok(false);
     };
@@ -126,7 +126,7 @@ async fn handle_provider_unavailable_workspace_command(
     record: &InboundRecord,
     route: &InboundRoute,
     command: &CommandInvocation,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     if !ensure_unavailable_command_started(&route.store, record)? {
         return Ok(true);
     }
@@ -202,7 +202,7 @@ async fn handle_provider_unavailable_workspace_command(
 fn ensure_unavailable_command_started(
     store: &BridgeStore,
     record: &InboundRecord,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     if !store.accept_inbound(record)? {
         return Ok(false);
     }
@@ -219,7 +219,7 @@ pub(in crate::bridge) async fn recover_failed_delivery(
     delivery: &LosslessEventDelivery,
     route: &InboundRoute,
     phase: &'static str,
-    error: &(dyn std::error::Error + 'static),
+    error: &(dyn std::error::Error + Send + Sync + 'static),
 ) {
     crate::telemetry::report_bridge_runtime_error(route.provider_id.as_str(), phase, error, None);
     eprintln!(
@@ -276,7 +276,7 @@ pub(in crate::bridge) async fn accept_provider_unavailable_delivery(
     bot: &InlineClient,
     delivery: &LosslessEventDelivery,
     route: &InboundRoute,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if handle_claude_history_action(bot, delivery.event(), route).await? {
         delivery.ack().await?;
         return Ok(());
@@ -355,7 +355,7 @@ pub(super) async fn handle_queue_undo_action(
     bot: &InlineClient,
     event: &ClientEvent,
     route: &InboundRoute,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let ClientEvent::MessageActionInvoked {
         interaction_id,
         chat_id,

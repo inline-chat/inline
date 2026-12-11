@@ -126,7 +126,7 @@ pub(super) async fn handle_session_browser_command<D>(
     record: &InboundRecord,
     route: &InboundRoute,
     settings: &SettingsRuntime<'_, D>,
-) -> Result<bool, Box<dyn std::error::Error>>
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>
 where
     D: AgentDriver + SessionCatalogSource + 'static,
 {
@@ -210,7 +210,7 @@ pub(super) async fn handle_session_browser_action<D>(
     event: &ClientEvent,
     route: &InboundRoute,
     settings: &SettingsRuntime<'_, D>,
-) -> Result<bool, Box<dyn std::error::Error>>
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>
 where
     D: AgentDriver + SessionCatalogSource + 'static,
 {
@@ -342,7 +342,7 @@ pub(super) async fn handle_provider_unavailable_session_browser_action(
     bot: &InlineClient,
     event: &ClientEvent,
     route: &InboundRoute,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let ClientEvent::MessageActionInvoked {
         interaction_id,
         chat_id,
@@ -388,7 +388,7 @@ fn claim_session_browser_action(
     route: &InboundRoute,
     event: &ClientEvent,
     callback: SessionBrowserCallback,
-) -> Result<Option<ClaimedSessionBrowserAction>, Box<dyn std::error::Error>> {
+) -> Result<Option<ClaimedSessionBrowserAction>, Box<dyn std::error::Error + Send + Sync>> {
     let ClientEvent::MessageActionInvoked {
         interaction_id,
         chat_id,
@@ -486,7 +486,7 @@ async fn handle_session_browser_action_inner<D>(
     route: &InboundRoute,
     settings: &SettingsRuntime<'_, D>,
     claimed: Option<ClaimedSessionBrowserAction>,
-) -> Result<bool, Box<dyn std::error::Error>>
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>
 where
     D: AgentDriver + SessionCatalogSource + 'static,
 {
@@ -1239,7 +1239,7 @@ async fn load_older_session_picker_page<D>(
     route: &InboundRoute,
     settings: &SettingsRuntime<'_, D>,
     record: &SessionPickerRecord,
-) -> Result<Option<SessionPickerRecord>, Box<dyn std::error::Error>>
+) -> Result<Option<SessionPickerRecord>, Box<dyn std::error::Error + Send + Sync>>
 where
     D: AgentDriver + SessionCatalogSource + 'static,
 {
@@ -1292,7 +1292,7 @@ async fn resume_linked_session<D>(
     record: &InboundRecord,
     route: &InboundRoute,
     settings: &SettingsRuntime<'_, D>,
-) -> Result<(), Box<dyn std::error::Error>>
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
 where
     D: AgentDriver + SessionCatalogSource + 'static,
 {
@@ -1373,7 +1373,7 @@ where
         workspace_id: linked.workspace_id().clone(),
         window: HistoryWindow::new(MAX_HISTORY_MESSAGE_LIMIT, MAX_HISTORY_TEXT_BYTES),
     };
-    let result: Result<_, Box<dyn std::error::Error>> = async {
+    let result: Result<_, Box<dyn std::error::Error + Send + Sync>> = async {
         tokio::time::timeout(
             SESSION_CATALOG_DEADLINE,
             catalog.read_session(request.clone()),
@@ -1451,7 +1451,7 @@ async fn handle_session_browser_command_inner<D>(
     route: &InboundRoute,
     settings: &SettingsRuntime<'_, D>,
     command: SessionBrowserCommand,
-) -> Result<(), Box<dyn std::error::Error>>
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
 where
     D: AgentDriver + SessionCatalogSource + 'static,
 {
@@ -1705,7 +1705,7 @@ async fn publish_session_picker(
     record: &InboundRecord,
     store: &BridgeStore,
     picker: &SessionPickerRecord,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let presentation = presentation_picker(picker);
     let (text, actions) = session_picker_card(&picker.callback_token, &presentation, picker.page)?;
     let reconcile_text = text.clone();
@@ -1729,7 +1729,7 @@ async fn publish_session_picker(
     message.notification_mode = SendNotificationMode::Silent;
     let request = SendInteractiveTextRequest { message, actions };
     let mut confirmed = None;
-    let mut last_error: Option<Box<dyn std::error::Error>> = None;
+    let mut last_error: Option<Box<dyn std::error::Error + Send + Sync>> = None;
     for attempt in 0..3 {
         match bot.send_interactive_text(request.clone()).await {
             Ok(mutation) if mutation.message_id.is_some() => {
@@ -1789,7 +1789,7 @@ pub(super) async fn recover_session_picker_commands(
     store: &BridgeStore,
     installation_id: &InstallationId,
     bridge_updated: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     for picker in store.session_picker_recovery_cards(installation_id)? {
         if let Err(error) =
             repair_recovered_session_picker_card(bot, store, &picker, bridge_updated).await
@@ -1839,7 +1839,7 @@ async fn repair_recovered_session_picker_card(
     store: &BridgeStore,
     picker: &SessionPickerRecord,
     bridge_updated: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let message_id = picker.picker_message_id.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1895,7 +1895,7 @@ async fn repair_completed_session_picker(
     bot: &InlineClient,
     store: &BridgeStore,
     picker: &SessionPickerRecord,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let thread_id = picker
         .thread_chat_id
         .ok_or_else(|| io::Error::other("completed session picker is missing its thread"))?;
@@ -1919,7 +1919,7 @@ async fn repair_completed_session_picker(
                     io::Error::other("session status pin repair lost its operation").into(),
                 );
             }
-            Ok::<_, Box<dyn std::error::Error>>(())
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         }
         .await;
         if let Err(error) = pin_result {
@@ -1936,7 +1936,7 @@ async fn repair_completed_session_picker(
                     io::Error::other("session picker card repair lost its operation").into(),
                 );
             }
-            Ok::<_, Box<dyn std::error::Error>>(())
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         }
         .await;
         if let Err(error) = projection_result
@@ -2021,7 +2021,7 @@ fn session_unavailable_message(provider_id: &ProviderId) -> String {
 fn ensure_session_command_started(
     store: &BridgeStore,
     record: &InboundRecord,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     match store.get_inbound(&record.event_id)? {
         Some(existing) if existing.state == InboundState::Started => Ok(true),
         Some(existing) if existing.state == InboundState::Accepted => {
@@ -2039,7 +2039,7 @@ fn ensure_session_command_started(
 
 fn session_picker_record_card(
     record: &SessionPickerRecord,
-) -> Result<(String, MessageActions), Box<dyn std::error::Error>> {
+) -> Result<(String, MessageActions), Box<dyn std::error::Error + Send + Sync>> {
     if record.state == SessionPickerState::Retryable {
         let index = record
             .selected_index
@@ -2061,7 +2061,7 @@ fn retry_session_picker_card(
     token: &str,
     session: &SessionSummary,
     index: usize,
-) -> Result<(String, MessageActions), Box<dyn std::error::Error>> {
+) -> Result<(String, MessageActions), Box<dyn std::error::Error + Send + Sync>> {
     Ok((
         format!(
             "Opening **{}** did not finish. Tap **Retry Open** to continue with this session. Run /sessions to choose another session.",
@@ -2088,7 +2088,7 @@ fn session_picker_card(
     token: &str,
     picker: &SessionBrowserPicker,
     page: usize,
-) -> Result<(String, MessageActions), Box<dyn std::error::Error>> {
+) -> Result<(String, MessageActions), Box<dyn std::error::Error + Send + Sync>> {
     let (start, end, page_count) = picker_page(&picker.sessions, page)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid session page"))?;
     let text = format!(
@@ -2175,7 +2175,7 @@ fn session_picker_card(
 async fn thread_needs_explicit_connection(
     store: &SqliteStore,
     chat_id: i64,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let history = store
         .history(HistoryRequest {
             chat_id: InlineId::new(chat_id),
@@ -2189,7 +2189,7 @@ async fn thread_needs_explicit_connection(
 
 fn session_connection_confirmation(
     open: &SessionBrowserOpen,
-) -> Result<(String, MessageActions), Box<dyn std::error::Error>> {
+) -> Result<(String, MessageActions), Box<dyn std::error::Error + Send + Sync>> {
     let provider = session_provider_label(open.session.session().provider().provider_id());
     let text = format!(
         "This thread already has at least {FRESH_THREAD_MESSAGE_LIMIT} messages. Connect it to **{provider}** session **{}**? Existing messages and participants stay here.",
@@ -2452,7 +2452,7 @@ fn agent_session_peer(chat_id: i64) -> Option<proto::InputPeer> {
 
 fn connected_agent_session_chat_id(
     session: &proto::AgentSession,
-) -> Result<i64, Box<dyn std::error::Error>> {
+) -> Result<i64, Box<dyn std::error::Error + Send + Sync>> {
     let chat_id = match session
         .peer_id
         .as_ref()
@@ -2473,7 +2473,7 @@ fn connected_agent_session_chat_id(
 
 fn connect_agent_session_state(
     result: &proto::ConnectAgentSessionResult,
-) -> Result<proto::ConnectAgentSessionState, Box<dyn std::error::Error>> {
+) -> Result<proto::ConnectAgentSessionState, Box<dyn std::error::Error + Send + Sync>> {
     proto::ConnectAgentSessionState::try_from(result.state).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -2487,7 +2487,7 @@ fn canonical_agent_session_lookup(
     result: proto::ConnectAgentSessionResult,
     expected_bot_user_id: i64,
     expected_provider: proto::AgentSessionProvider,
-) -> Result<Option<proto::AgentSession>, Box<dyn std::error::Error>> {
+) -> Result<Option<proto::AgentSession>, Box<dyn std::error::Error + Send + Sync>> {
     match (connect_agent_session_state(&result)?, result.agent_session) {
         (proto::ConnectAgentSessionState::Unspecified, None) => Ok(None),
         (proto::ConnectAgentSessionState::AlreadyConnected, Some(session)) => {
@@ -2508,7 +2508,10 @@ fn validated_agent_session_connection(
     expected_chat_id: i64,
     expected_bot_user_id: i64,
     expected_provider: proto::AgentSessionProvider,
-) -> Result<(proto::AgentSession, proto::ConnectAgentSessionState), Box<dyn std::error::Error>> {
+) -> Result<
+    (proto::AgentSession, proto::ConnectAgentSessionState),
+    Box<dyn std::error::Error + Send + Sync>,
+> {
     let state = connect_agent_session_state(&result)?;
     if !matches!(
         state,
@@ -2542,7 +2545,7 @@ fn validate_agent_session_identity(
     session: &proto::AgentSession,
     expected_bot_user_id: i64,
     expected_provider: proto::AgentSessionProvider,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if session.id <= 0
         || session.bot_user_id != expected_bot_user_id
         || session.provider != expected_provider as i32
@@ -2559,7 +2562,7 @@ fn validate_agent_session_identity(
 fn session_thread_parent_chat_id(
     session: &proto::AgentSession,
     thread_chat_id: i64,
-) -> Result<i64, Box<dyn std::error::Error>> {
+) -> Result<i64, Box<dyn std::error::Error + Send + Sync>> {
     if let Some(parent_chat_id) = session.parent_chat_id {
         if parent_chat_id <= 0 || parent_chat_id == thread_chat_id {
             return Err(io::Error::new(
@@ -2588,7 +2591,7 @@ pub(super) async fn prepare_agent_session_input<D: AgentDriver + 'static>(
     route: &InboundRoute,
     binding: &BindingKey,
     record: &InboundRecord,
-) -> Result<Option<PreparedAgentSessionInput>, Box<dyn std::error::Error>> {
+) -> Result<Option<PreparedAgentSessionInput>, Box<dyn std::error::Error + Send + Sync>> {
     let owner_control = route.owner_control.as_ref().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotConnected,
@@ -2651,7 +2654,7 @@ pub(super) async fn link_accepted_agent_session_input(
     bot: &InlineClient,
     prepared: &PreparedAgentSessionInput,
     message_id: i64,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let result = bot
         .sync_agent_session_messages(proto::SyncAgentSessionMessagesInput {
             agent_session_id: prepared.agent_session_id,
@@ -2690,7 +2693,10 @@ async fn recover_agent_session_binding(
     owner_control: &OwnerControl,
     route: &InboundRoute,
     binding: &BindingKey,
-) -> Result<Option<(SessionThreadBinding, proto::AgentSession)>, Box<dyn std::error::Error>> {
+) -> Result<
+    Option<(SessionThreadBinding, proto::AgentSession)>,
+    Box<dyn std::error::Error + Send + Sync>,
+> {
     let recovered = owner_control
         .get_agent_session(proto::GetAgentSessionInput {
             peer_id: agent_session_peer(binding.chat_id),
@@ -2741,7 +2747,7 @@ pub(super) async fn link_agent_session_assistant_output(
     agent_session_id: i64,
     turn_id: &TurnId,
     message_id: i64,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let result = bot
         .sync_agent_session_messages(proto::SyncAgentSessionMessagesInput {
             agent_session_id,
@@ -2811,7 +2817,7 @@ async fn sync_agent_session_snapshot(
     agent_session_id: i64,
     snapshot: &SessionSnapshot,
     context: &AgentSessionHistoryContext<'_>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if agent_session_id <= 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -3058,7 +3064,7 @@ async fn sync_agent_session_items(
     bot: &InlineClient,
     agent_session_id: i64,
     messages: Vec<proto::AgentSessionMessageSync>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if messages.is_empty() {
         return Ok(());
     }
@@ -3142,7 +3148,7 @@ async fn send_agent_session_status_card(
     workspace_label: &str,
     summary: &SessionSummary,
     history_incomplete: bool,
-) -> Result<i64, Box<dyn std::error::Error>> {
+) -> Result<i64, Box<dyn std::error::Error + Send + Sync>> {
     let session_token = stable_session_token(summary.session());
     let mut request = SendTextRequest::new(
         PeerRef::Chat {
@@ -3188,7 +3194,7 @@ async fn send_session_reply(
     record: &InboundRecord,
     text: &str,
     suffix: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut request = SendTextRequest::new(
         PeerRef::Chat {
             chat_id: InlineId::new(record.binding.chat_id),
@@ -3214,7 +3220,7 @@ async fn answer_session_action(
     bot: &InlineClient,
     interaction_id: InlineId,
     toast: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     bot.answer_message_action(inline_client::AnswerMessageActionRequest {
         interaction_id,
         toast: Some(toast.to_string()),
@@ -3228,7 +3234,7 @@ async fn edit_session_opened(
     chat_id: i64,
     message_id: i64,
     thread_id: i64,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     edit_interactive_message_with_retry(
         bot,
         EditInteractiveMessageRequest {

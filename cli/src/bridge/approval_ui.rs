@@ -5,7 +5,7 @@ use super::*;
 pub(super) fn approval_dispatch_chat_id(
     event: &ClientEvent,
     store: &BridgeStore,
-) -> Result<Option<i64>, Box<dyn std::error::Error>> {
+) -> Result<Option<i64>, Box<dyn std::error::Error + Send + Sync>> {
     let ClientEvent::MessageActionInvoked { chat_id, data, .. } = event else {
         return Ok(None);
     };
@@ -31,7 +31,7 @@ pub(super) async fn send_approval(
     provider_name: &str,
     host_label: &str,
     workspace_label: &str,
-) -> Result<InlineId, Box<dyn std::error::Error>> {
+) -> Result<InlineId, Box<dyn std::error::Error + Send + Sync>> {
     let token = approval_token(request);
     let actions = approval_actions(request, &token)?;
     if actions.rows.is_empty() {
@@ -196,7 +196,7 @@ pub(super) async fn clear_approval(
     chat_id: i64,
     message_id: InlineId,
     text: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     edit_interactive_message_with_retry(
         bot,
         EditInteractiveMessageRequest {
@@ -219,7 +219,7 @@ pub(super) async fn clear_shared_approval_status(
     bot: &InlineClient,
     approval: &ApprovalRecord,
     text: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let Some(message_id) = approval.origin_status_message_id else {
         return Ok(());
     };

@@ -183,14 +183,17 @@ fn agent_bridge_config_version() -> u32 {
     AGENT_BRIDGE_CONFIG_VERSION
 }
 
-pub(super) fn inline_user_config_path() -> Result<PathBuf, Box<dyn std::error::Error>> {
+pub(super) fn inline_user_config_path() -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>>
+{
     let home = env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is not configured"))?;
     Ok(PathBuf::from(home).join(".inline").join("config.toml"))
 }
 
-fn load_user_config(path: &Path) -> Result<Option<InlineUserConfig>, Box<dyn std::error::Error>> {
+fn load_user_config(
+    path: &Path,
+) -> Result<Option<InlineUserConfig>, Box<dyn std::error::Error + Send + Sync>> {
     let config = match fs::read_to_string(path) {
         Ok(contents) => Some(toml::from_str::<InlineUserConfig>(&contents)?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -216,7 +219,7 @@ fn legacy_user_config_path(path: &Path) -> PathBuf {
 fn load_legacy_user_config(
     path: &Path,
     owner_user_id: i64,
-) -> Result<Option<InlineUserConfig>, Box<dyn std::error::Error>> {
+) -> Result<Option<InlineUserConfig>, Box<dyn std::error::Error + Send + Sync>> {
     let legacy = read_optional_json::<LegacyInlineUserConfig>(path)?;
     if let Some(agent_bridge) = legacy
         .as_ref()
@@ -244,7 +247,7 @@ fn load_legacy_user_config(
 fn load_user_config_for_write(
     path: &Path,
     owner_user_id: i64,
-) -> Result<Option<InlineUserConfig>, Box<dyn std::error::Error>> {
+) -> Result<Option<InlineUserConfig>, Box<dyn std::error::Error + Send + Sync>> {
     if let Some(config) = load_user_config(path)? {
         return Ok(Some(config));
     }
@@ -254,7 +257,7 @@ fn load_user_config_for_write(
 fn write_private_toml<T: Serialize>(
     path: &Path,
     value: &T,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "Inline config has no parent")
     })?;
@@ -306,7 +309,7 @@ fn acquire_user_config_lock(path: &Path) -> io::Result<fs::File> {
 
 fn validate_agent_bridge_config(
     config: &AgentBridgeUserConfig,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if let Some(version) = config.legacy_version
         && version != AGENT_BRIDGE_CONFIG_VERSION
     {
@@ -333,7 +336,7 @@ fn validate_agent_bridge_config(
     Ok(())
 }
 
-fn validate_allowlist(user_ids: &[i64]) -> Result<(), Box<dyn std::error::Error>> {
+fn validate_allowlist(user_ids: &[i64]) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut unique = BTreeSet::new();
     if user_ids
         .iter()
@@ -350,7 +353,7 @@ fn validate_allowlist(user_ids: &[i64]) -> Result<(), Box<dyn std::error::Error>
 
 fn validate_agent_setup_config(
     config: &AgentSetupUserConfig,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut keys = BTreeSet::new();
     for installation in &config.installations {
         let valid_target = matches!(installation.target.as_str(), "openclaw" | "hermes");
@@ -397,7 +400,7 @@ fn is_safe_agent_profile(profile: &str) -> bool {
 pub(crate) fn agent_setup_installation(
     target: &str,
     instance: &str,
-) -> Result<Option<AgentSetupInstallation>, Box<dyn std::error::Error>> {
+) -> Result<Option<AgentSetupInstallation>, Box<dyn std::error::Error + Send + Sync>> {
     let path = inline_user_config_path()?;
     let config = load_user_config(&path)?;
     Ok(config
@@ -412,7 +415,7 @@ pub(crate) fn agent_setup_installation(
 pub(crate) fn upsert_agent_setup_installation(
     owner_user_id: i64,
     installation: AgentSetupInstallation,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let path = inline_user_config_path()?;
     let config_lock = acquire_user_config_lock(&path)?;
     let mut config = load_user_config_for_write(&path, owner_user_id)?.unwrap_or_default();
@@ -437,7 +440,7 @@ pub(crate) fn set_provider_operator_ids(
     account: &AccountBridgeConfig,
     provider_id: &str,
     allowed_user_ids: &[i64],
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     configured_provider(account, provider_id)?;
     let mut allowed_user_ids = allowed_user_ids
         .iter()
@@ -472,7 +475,7 @@ pub(crate) fn set_provider_operator_ids(
 fn configured_provider<'a>(
     account: &'a AccountBridgeConfig,
     provider_id: &str,
-) -> Result<&'a ProviderInstallationConfig, Box<dyn std::error::Error>> {
+) -> Result<&'a ProviderInstallationConfig, Box<dyn std::error::Error + Send + Sync>> {
     account
         .providers
         .iter()
@@ -518,7 +521,7 @@ fn initial_agent_bridge_config(account: &AccountBridgeConfig) -> AgentBridgeUser
 
 pub(super) fn ensure_operator_user_config(
     account: &AccountBridgeConfig,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let path = inline_user_config_path()?;
     ensure_operator_user_config_at(&path, account)
 }
@@ -526,7 +529,7 @@ pub(super) fn ensure_operator_user_config(
 fn ensure_operator_user_config_at(
     path: &Path,
     account: &AccountBridgeConfig,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let config_lock = acquire_user_config_lock(path)?;
     let mut user_config =
         load_user_config_for_write(path, account.owner_user_id)?.unwrap_or_default();
@@ -542,7 +545,7 @@ fn ensure_operator_user_config_at(
 pub(super) fn operator_policy_for_provider(
     account: &AccountBridgeConfig,
     provider_id: &str,
-) -> Result<OperatorPolicy, Box<dyn std::error::Error>> {
+) -> Result<OperatorPolicy, Box<dyn std::error::Error + Send + Sync>> {
     configured_provider(account, provider_id)?;
     let path = inline_user_config_path()?;
     let config = load_user_config(&path)?;
@@ -588,7 +591,7 @@ fn effective_reply_thread_default(
 pub(super) fn reply_thread_default_for_provider(
     account: &AccountBridgeConfig,
     provider_id: &str,
-) -> Result<ReplyThreadDefault, Box<dyn std::error::Error>> {
+) -> Result<ReplyThreadDefault, Box<dyn std::error::Error + Send + Sync>> {
     configured_provider(account, provider_id)?;
     let path = inline_user_config_path()?;
     let config = load_user_config(&path)?;
@@ -599,7 +602,7 @@ pub(super) fn add_operator_for_provider(
     owner_user_id: i64,
     provider_id: &str,
     user_id: i64,
-) -> Result<OperatorPolicy, Box<dyn std::error::Error>> {
+) -> Result<OperatorPolicy, Box<dyn std::error::Error + Send + Sync>> {
     if owner_user_id <= 0 || user_id <= 0 || !is_safe_identifier(provider_id) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -642,7 +645,7 @@ pub fn operators_list(
     provider_id: Option<&str>,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let loaded = load_installation(config)?;
     let path = inline_user_config_path()?;
     let user_config = load_user_config(&path)?;
@@ -691,7 +694,7 @@ pub async fn operators_mutate(
     mutation: OperatorMutation,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if user_id <= 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -808,7 +811,7 @@ fn print_operator_output(
     output: &OperatorPolicyOutput,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if json {
         output::print_json(output, json_format)?;
     } else {

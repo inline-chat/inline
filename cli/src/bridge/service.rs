@@ -133,7 +133,7 @@ impl ControlServer {
         socket_path: &Path,
         token: String,
         health: RuntimeHealth,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         #[cfg(not(unix))]
         {
             let _ = (socket_path, token);
@@ -342,7 +342,7 @@ pub(super) fn service_label(owner_user_id: i64, data_dir: &Path) -> String {
 pub(super) fn install_service(
     paths: &BridgePaths,
     account: &AccountBridgeConfig,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+) -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
     validate_service_paths(paths, account)?;
     let runtime = super::update_supervisor::enroll(paths)?;
     super::update_supervisor::request_restart(paths, &runtime)?;
@@ -406,7 +406,7 @@ pub(super) async fn start_service(
     paths: &BridgePaths,
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     validate_service_paths(paths, account)?;
     super::update_supervisor::request_start(paths)?;
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -458,7 +458,7 @@ pub(super) async fn stop_service(
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
     installation: &ProviderInstallationConfig,
-) -> Result<BridgeStatus, Box<dyn std::error::Error>> {
+) -> Result<BridgeStatus, Box<dyn std::error::Error + Send + Sync>> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     ensure_definition_is_ours(&service_definition_path(&account.service_label)?, paths)?;
     record_stop_intent(paths);
@@ -515,7 +515,7 @@ pub(super) async fn restart_service(
     paths: &BridgePaths,
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     validate_service_paths(paths, account)?;
     let legacy = !super::update_supervisor::enabled(paths);
     let runtime = super::update_supervisor::enroll(paths)?;
@@ -541,7 +541,7 @@ pub(super) async fn refresh_supervisor(
     paths: &BridgePaths,
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
-) -> Result<&'static str, Box<dyn std::error::Error>> {
+) -> Result<&'static str, Box<dyn std::error::Error + Send + Sync>> {
     validate_service_paths(paths, account)?;
     let store = crate::update::Store::new(&super::update_supervisor::data_root(paths)?);
     // Prevent another updater from staging a new selection during maintenance.
@@ -575,7 +575,7 @@ pub(super) async fn refresh_supervisor(
             return Err(io::Error::other("bridge selection changed; retry maintenance").into());
         }
         crate::update::copy_binary_atomically(&current.executable, &paths.installed_binary)?;
-        Ok::<_, Box<dyn std::error::Error>>(())
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
     }
     .await;
     if let Err(error) = before_stop {
@@ -622,7 +622,7 @@ pub(super) async fn refresh_supervisor(
 async fn prepare_idle_refresh(
     paths: &BridgePaths,
     secrets: &AccountBridgeSecrets,
-) -> Result<Option<ControlResponse>, Box<dyn std::error::Error>> {
+) -> Result<Option<ControlResponse>, Box<dyn std::error::Error + Send + Sync>> {
     let ready = match control_request(paths, secrets, ControlCommand::PrepareUpdate).await {
         Ok(ready) => ready,
         Err(error) => {
@@ -644,7 +644,7 @@ pub(super) async fn kick_service(
     paths: &BridgePaths,
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     validate_service_paths(paths, account)?;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
@@ -665,7 +665,7 @@ async fn restart_installed_service(
     paths: &BridgePaths,
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     clear_account_failure_ledgers(paths, account);
     #[cfg(target_os = "macos")]
     {
@@ -712,7 +712,7 @@ pub(super) async fn uninstall_service(
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
     installation: &ProviderInstallationConfig,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+) -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
     validate_service_paths(paths, account)?;
     let definition = service_definition_path(&account.service_label)?;
     let _ = stop_service(paths, account, secrets, installation).await?;
@@ -1279,7 +1279,7 @@ pub(super) async fn wait_for_provider_ready(
     account: &AccountBridgeConfig,
     installation: &ProviderInstallationConfig,
     secrets: &AccountBridgeSecrets,
-) -> Result<BridgeStatus, Box<dyn std::error::Error>> {
+) -> Result<BridgeStatus, Box<dyn std::error::Error + Send + Sync>> {
     wait_for_provider_ready_with_timeout(paths, account, installation, secrets, READY_TIMEOUT).await
 }
 
@@ -1287,7 +1287,7 @@ pub(super) async fn wait_for_all_providers_ready(
     paths: &BridgePaths,
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // The control socket starts before providers. A lifecycle command succeeds
     // only when every configured provider is ready, within one startup budget.
     let deadline = Instant::now() + READY_TIMEOUT;
@@ -1310,7 +1310,7 @@ pub(super) async fn wait_for_provider_ready_with_timeout(
     installation: &ProviderInstallationConfig,
     secrets: &AccountBridgeSecrets,
     timeout: Duration,
-) -> Result<BridgeStatus, Box<dyn std::error::Error>> {
+) -> Result<BridgeStatus, Box<dyn std::error::Error + Send + Sync>> {
     let deadline = Instant::now() + timeout;
     let mut last_error = None;
     while Instant::now() < deadline {
@@ -1398,7 +1398,7 @@ async fn wait_for_account_running(
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
     timeout: Duration,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let deadline = Instant::now() + timeout;
     let mut last_error = None;
     while Instant::now() < deadline {
@@ -1514,7 +1514,7 @@ pub(super) async fn control_request(
     paths: &BridgePaths,
     secrets: &AccountBridgeSecrets,
     command: ControlCommand,
-) -> Result<ControlResponse, Box<dyn std::error::Error>> {
+) -> Result<ControlResponse, Box<dyn std::error::Error + Send + Sync>> {
     let mut stream =
         tokio::time::timeout(CONTROL_TIMEOUT, UnixStream::connect(&paths.control_socket))
             .await
@@ -1568,7 +1568,7 @@ pub(super) async fn control_request(
     _paths: &BridgePaths,
     _secrets: &AccountBridgeSecrets,
     _command: ControlCommand,
-) -> Result<ControlResponse, Box<dyn std::error::Error>> {
+) -> Result<ControlResponse, Box<dyn std::error::Error + Send + Sync>> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "Unix control sockets are unavailable",

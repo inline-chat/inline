@@ -4,7 +4,7 @@ pub async fn run_codex_dev(
     config: &Config,
     owner_auth: AuthCredential,
     folder: PathBuf,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let workspace = canonical_workspace(&folder)?;
     let provider = probe_provider(PROVIDER_ID).map_err(io::Error::other)?;
     let mut owner = crate::owner_session::OwnerSession::connect(config, owner_auth).await?;
@@ -49,7 +49,7 @@ pub async fn debug_request_settings(
     owner_auth: AuthCredential,
     request: DebugSettingsRequest,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut owner = crate::owner_session::OwnerSession::connect(config, owner_auth).await?;
     let peer_id = Some(proto::InputPeer {
         r#type: Some(proto::input_peer::Type::Chat(proto::InputPeerChat {
@@ -128,7 +128,7 @@ pub async fn debug_probe_workspace_picker(
     bot_user_id: i64,
     chat_id: i64,
     folder: Option<PathBuf>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (config, owner_auth, bot_user_id, chat_id, folder);
@@ -228,7 +228,7 @@ pub async fn debug_observe_typing(
     owner_auth: AuthCredential,
     bot_user_id: i64,
     timeout: Duration,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if bot_user_id <= 0 {
         return Err(
             io::Error::new(io::ErrorKind::InvalidInput, "bot user id must be positive").into(),

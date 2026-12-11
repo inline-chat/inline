@@ -1078,7 +1078,10 @@ impl FaultingStreamTransport {
 }
 
 impl StreamMessageTransport for FaultingStreamTransport {
-    async fn edit(&self, request: EditMessageRequest) -> Result<(), Box<dyn std::error::Error>> {
+    async fn edit(
+        &self,
+        request: EditMessageRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.edits.fetch_add(1, Ordering::Relaxed);
         self.edit_requests
             .lock()
@@ -1094,7 +1097,7 @@ impl StreamMessageTransport for FaultingStreamTransport {
     async fn send(
         &self,
         request: SendTextRequest,
-    ) -> Result<MessageMutation, Box<dyn std::error::Error>> {
+    ) -> Result<MessageMutation, Box<dyn std::error::Error + Send + Sync>> {
         self.sends.fetch_add(1, Ordering::Relaxed);
         let message_id = if request.notification_mode == SendNotificationMode::Silent {
             self.silent_sends.fetch_add(1, Ordering::Relaxed);
@@ -1128,7 +1131,7 @@ impl StreamMessageTransport for FaultingStreamTransport {
         &self,
         request: UploadRequest,
         _bytes: Vec<u8>,
-    ) -> Result<MessageMutation, Box<dyn std::error::Error>> {
+    ) -> Result<MessageMutation, Box<dyn std::error::Error + Send + Sync>> {
         self.sends.fetch_add(1, Ordering::Relaxed);
         self.media_sends.fetch_add(1, Ordering::Relaxed);
         if Self::fail_once(&self.remaining_send_failures) {
@@ -1326,7 +1329,7 @@ impl TypingTransport for RecordingTypingTransport {
         &self,
         chat_id: InlineId,
         is_typing: bool,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.calls
             .lock()
             .expect("typing calls")

@@ -26,7 +26,7 @@ pub(super) async fn probe_session(config: &Config, credential: &AuthCredential) 
         let mut session =
             crate::owner_session::OwnerSession::connect(config, credential.clone()).await?;
         session.call(proto::GetMeInput {}).await?;
-        Ok::<(), Box<dyn std::error::Error>>(())
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     };
     let outcome = match tokio::time::timeout(SESSION_PROBE_TIMEOUT, probe).await {
         Ok(Ok(())) => SessionProbe::Valid,

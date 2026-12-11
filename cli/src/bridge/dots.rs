@@ -1011,20 +1011,20 @@ pub(crate) struct RelayHost<'a> {
     pub(crate) inline_events: &'a mut LosslessEventReceiver,
     pub(crate) dm_chat_id: InlineId,
     pub(crate) connection_lease: Option<&'a ProviderConnectionLease>,
-    pub(crate) report: &'a dyn Fn(&RelayHealth),
+    pub(crate) report: &'a (dyn Fn(&RelayHealth) + Sync),
 }
 
 /// Serves `host` until `stop` completes or the Inline event stream ends.
 /// `map` turns a lossless Inline event into a relay event (`None` skips it);
 /// an event the relay can't apply stays unacknowledged and comes back.
-pub(crate) async fn serve_relay<M>(
+/// Serves one relay until `stop`. Inline events in the DM go to the relay;
+/// a guest's message elsewhere is admitted through `guest_store` first.
+pub(crate) async fn serve_relay(
     host: RelayHost<'_>,
     stop: impl std::future::Future<Output = ()>,
-    map: M,
-) -> Result<(), String>
-where
-    M: AsyncFn(&ClientEvent) -> Option<InlineEvent>,
-{
+    guest_store: &SqliteStore,
+    owner_user_id: i64,
+) -> Result<(), String> {
     let RelayHost {
         label,
         log_target: target,
@@ -1103,7 +1103,11 @@ where
                 if let Some(lease) = connection_lease {
                     lease.observe(delivery.event(), bot);
                 }
-                if let Some(event) = map(delivery.event()).await
+                let mapped = match guest_candidate(delivery.event(), dm_chat_id, owner_user_id) {
+                    Some(candidate) => admit_guest(bot, guest_store, dm_chat_id, candidate).await,
+                    None => relay_event(delivery.event(), dm_chat_id),
+                };
+                if let Some(event) = mapped
                     && let Err(error) = relay.handle_inline(event).await
                 {
                     // Unacknowledged deliveries come back; a store or Inline
@@ -1294,7 +1298,7 @@ pub(crate) struct DotsLaunch<'a> {
 /// Serves the Dots relay until shutdown.
 pub(crate) async fn run_dots_relay(
     launch: DotsLaunch<'_>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let DotsLaunch {
         installation,
         owner_user_id,
@@ -1367,10 +1371,8 @@ pub(crate) async fn run_dots_relay(
             report: &report,
         },
         stop,
-        async |event: &ClientEvent| match guest_candidate(event, dm_chat_id, owner_user_id) {
-            Some(candidate) => admit_guest(&bot, &bot_store, dm_chat_id, candidate).await,
-            None => relay_event(event, dm_chat_id),
-        },
+        &bot_store,
+        owner_user_id,
     )
     .await
     .map_err(io::Error::other);

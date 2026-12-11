@@ -18,7 +18,7 @@ pub(super) async fn send_inbound_response(
     text: &str,
     external_id: &str,
     notification_class: BridgeNotificationClass,
-) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error>> {
+) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error + Send + Sync>> {
     let source_message = route
         .bot_store
         .message(
@@ -474,7 +474,7 @@ async fn reject_agent_context_settings_command(
     bot: &InlineClient,
     record: &InboundRecord,
     route: &InboundRoute,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let Ok(Some(command)) = parse_command(&record.direction.text, &route.bot_username) else {
         return Ok(false);
     };
@@ -510,7 +510,7 @@ pub(super) async fn accept_idle_delivery<D: AgentDriver + SessionCatalogSource +
     delivery: &LosslessEventDelivery,
     route: &InboundRoute,
     settings: &SettingsRuntime<'_, D>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if is_agent_session_projection_event(delivery.event()) {
         delivery.ack().await?;
         return Ok(());
@@ -639,7 +639,7 @@ pub(super) async fn inbound_from_delivery(
     bot: &InlineClient,
     delivery: &LosslessEventDelivery,
     route: &InboundRoute,
-) -> Result<Option<InboundRecord>, Box<dyn std::error::Error>> {
+) -> Result<Option<InboundRecord>, Box<dyn std::error::Error + Send + Sync>> {
     let ClientEvent::MessageStored { message } = delivery.event() else {
         return Ok(None);
     };
@@ -651,7 +651,7 @@ async fn inbound_from_message(
     message: &MessageRecord,
     route: &InboundRoute,
     retry: bool,
-) -> Result<Option<InboundRecord>, Box<dyn std::error::Error>> {
+) -> Result<Option<InboundRecord>, Box<dyn std::error::Error + Send + Sync>> {
     if is_agent_session_projection(message) {
         return Ok(None);
     }
@@ -1023,7 +1023,7 @@ async fn inbound_from_message(
 async fn unresolved_session_thread_anchor(
     route: &InboundRoute,
     message: &MessageRecord,
-) -> Result<Option<i64>, Box<dyn std::error::Error>> {
+) -> Result<Option<i64>, Box<dyn std::error::Error + Send + Sync>> {
     if route
         .store
         .session_thread_binding_for_chat(&route.installation_id, message.chat_id.get())?
@@ -1133,7 +1133,7 @@ async fn steer_active_source_edit<D: AgentDriver + 'static>(
     turn_id: &inline_agent_bridge::TurnId,
     store: &BridgeStore,
     route: &InboundRoute,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let Some(edit_version) = message
         .metadata
         .revision
@@ -1223,7 +1223,7 @@ pub(super) async fn dispatch_source_edit_once<F, Fut>(
     store: &BridgeStore,
     event_id: &str,
     dispatch: F,
-) -> Result<bool, Box<dyn std::error::Error>>
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<(), DriverError>>,
@@ -1248,7 +1248,7 @@ async fn handle_terminal_question_reply(
     event: &ClientEvent,
     record: &InboundRecord,
     route: &InboundRoute,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let ClientEvent::MessageStored { message } = event else {
         return Ok(false);
     };
@@ -1301,7 +1301,7 @@ pub(super) async fn run_inbound_turn<D: AgentDriver + SessionCatalogSource + 'st
     _provider_work_lease: Option<inline_agent_bridge::ProviderWorkLease>,
     lane_sender: tokio::sync::mpsc::Sender<LosslessEventDelivery>,
     lane_promotions: tokio::sync::mpsc::Sender<TurnLanePromotion>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     log::trace!(
         target: "inline::bridge::turn",
         "phase=inbound_started event_id={:?} provider_id={:?} chat_id={} message_id={} sender_user_id={}",
@@ -1675,7 +1675,7 @@ pub(super) async fn run_inbound_turn<D: AgentDriver + SessionCatalogSource + 'st
                 safe_diagnostic(&cancel_error.to_string())
             );
         }
-        let error: Box<dyn std::error::Error> = match tracked {
+        let error: Box<dyn std::error::Error + Send + Sync> = match tracked {
             Err(error) => error.into(),
             _ => {
                 io::Error::other("started turn disappeared before provider acceptance was recorded")
@@ -1736,7 +1736,7 @@ pub(super) async fn run_inbound_turn<D: AgentDriver + SessionCatalogSource + 'st
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_lease_renewal = now_seconds();
     let mut turn_timing = TurnTiming::default();
-    let terminal_result: Result<_, Box<dyn std::error::Error>> = async {
+    let terminal_result: Result<_, Box<dyn std::error::Error + Send + Sync>> = async {
         if let Some(notice) = session_open_notice(&session_open) {
             send_text_reply(
                 bot,
@@ -2525,7 +2525,7 @@ async fn expire_active_interactions<D: AgentDriver + 'static>(
     pending_approvals: &mut HashSet<String>,
     pending_questions: &mut HashMap<i64, PendingQuestionUi>,
     now: i64,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     for approval in store.expire_turn_approvals(turn_id, now)? {
         pending_approvals.remove(&approval.callback_token);
         let decision = if approval.decisions.contains(&ApprovalDecision::Reject) {
@@ -2628,7 +2628,7 @@ pub(super) async fn handle_active_delivery<D: AgentDriver + SessionCatalogSource
     typing: &mut TypingIndicator<'_, InlineClient>,
     stop_confirmed: &mut bool,
     steering: SteeringSupport,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if is_agent_session_projection_event(delivery.event()) {
         delivery.ack().await?;
         return Ok(());

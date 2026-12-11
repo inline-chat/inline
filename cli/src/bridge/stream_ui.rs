@@ -13,18 +13,21 @@ const TYPING_SEND_TIMEOUT: Duration = Duration::from_secs(2);
 const TYPING_SEND_TIMEOUT: Duration = Duration::from_millis(10);
 
 pub(super) trait StreamMessageTransport {
-    async fn edit(&self, request: EditMessageRequest) -> Result<(), Box<dyn std::error::Error>>;
+    async fn edit(
+        &self,
+        request: EditMessageRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
     async fn send(
         &self,
         request: SendTextRequest,
-    ) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error>>;
+    ) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error + Send + Sync>>;
 
     async fn send_media(
         &self,
         request: UploadRequest,
         bytes: Vec<u8>,
-    ) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error>>;
+    ) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error + Send + Sync>>;
 }
 
 pub(super) struct InlineStreamMessageTransport<'a>(pub(super) &'a InlineClient);
@@ -51,14 +54,17 @@ impl BridgeNotificationClass {
 }
 
 impl StreamMessageTransport for InlineStreamMessageTransport<'_> {
-    async fn edit(&self, request: EditMessageRequest) -> Result<(), Box<dyn std::error::Error>> {
+    async fn edit(
+        &self,
+        request: EditMessageRequest,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.0.edit_message(request).await.map_err(Into::into)
     }
 
     async fn send(
         &self,
         request: SendTextRequest,
-    ) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error>> {
+    ) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error + Send + Sync>> {
         self.0.send_text(request).await.map_err(Into::into)
     }
 
@@ -66,7 +72,7 @@ impl StreamMessageTransport for InlineStreamMessageTransport<'_> {
         &self,
         request: UploadRequest,
         bytes: Vec<u8>,
-    ) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error>> {
+    ) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error + Send + Sync>> {
         self.0.send_media(request, bytes).await.map_err(Into::into)
     }
 }
@@ -78,7 +84,7 @@ pub(super) async fn send_text_reply(
     text: &str,
     external_id: &str,
     notification_class: BridgeNotificationClass,
-) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error>> {
+) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error + Send + Sync>> {
     send_text_reply_with_mode(
         bot,
         chat_id,
@@ -95,7 +101,7 @@ pub(super) async fn send_silent_text(
     chat_id: i64,
     text: &str,
     external_id: &str,
-) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error>> {
+) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error + Send + Sync>> {
     send_text_with_mode(
         bot,
         chat_id,
@@ -113,7 +119,7 @@ pub(super) async fn send_text_message(
     text: &str,
     external_id: &str,
     notification_class: BridgeNotificationClass,
-) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error>> {
+) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error + Send + Sync>> {
     send_text_with_mode(
         bot,
         chat_id,
@@ -132,7 +138,7 @@ async fn send_text_reply_with_mode(
     text: &str,
     external_id: &str,
     notification_mode: SendNotificationMode,
-) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error>> {
+) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error + Send + Sync>> {
     send_text_with_mode(
         bot,
         chat_id,
@@ -151,7 +157,7 @@ async fn send_text_with_mode(
     text: &str,
     external_id: &str,
     notification_mode: SendNotificationMode,
-) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error>> {
+) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error + Send + Sync>> {
     let request = build_text_request(
         chat_id,
         reply_to_message_id,
@@ -168,7 +174,7 @@ fn build_text_request(
     text: &str,
     external_id: &str,
     notification_mode: SendNotificationMode,
-) -> Result<SendTextRequest, Box<dyn std::error::Error>> {
+) -> Result<SendTextRequest, Box<dyn std::error::Error + Send + Sync>> {
     let mut request = SendTextRequest::new(
         PeerRef::Chat {
             chat_id: InlineId::new(chat_id),
@@ -185,7 +191,7 @@ fn build_text_request(
 pub(super) async fn send_text_with_retry(
     bot: &InlineClient,
     request: SendTextRequest,
-) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error>> {
+) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error + Send + Sync>> {
     let mut last_error = None;
     for attempt in 0..3 {
         match bot.send_text(request.clone()).await {
@@ -197,14 +203,14 @@ pub(super) async fn send_text_with_retry(
         }
     }
     Err(last_error
-        .map(|error| Box::new(error) as Box<dyn std::error::Error>)
+        .map(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
         .unwrap_or_else(|| Box::new(io::Error::other("Inline message could not be delivered"))))
 }
 
 pub(super) async fn send_interactive_text_with_retry(
     bot: &InlineClient,
     request: SendInteractiveTextRequest,
-) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error>> {
+) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error + Send + Sync>> {
     let mut last_error = None;
     for attempt in 0..3 {
         match bot.send_interactive_text(request.clone()).await {
@@ -216,7 +222,7 @@ pub(super) async fn send_interactive_text_with_retry(
         }
     }
     Err(last_error
-        .map(|error| Box::new(error) as Box<dyn std::error::Error>)
+        .map(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
         .unwrap_or_else(|| {
             Box::new(io::Error::other(
                 "Inline interactive message could not be delivered",
@@ -227,7 +233,7 @@ pub(super) async fn send_interactive_text_with_retry(
 pub(super) async fn edit_message_with_retry(
     bot: &InlineClient,
     request: EditMessageRequest,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut last_error = None;
     for attempt in 0..3 {
         match bot.edit_message(request.clone()).await {
@@ -239,14 +245,14 @@ pub(super) async fn edit_message_with_retry(
         }
     }
     Err(last_error
-        .map(|error| Box::new(error) as Box<dyn std::error::Error>)
+        .map(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
         .unwrap_or_else(|| Box::new(io::Error::other("Inline message could not be edited"))))
 }
 
 pub(super) async fn edit_interactive_message_with_retry(
     bot: &InlineClient,
     request: EditInteractiveMessageRequest,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut last_error = None;
     for attempt in 0..3 {
         match bot.edit_interactive_message(request.clone()).await {
@@ -258,7 +264,7 @@ pub(super) async fn edit_interactive_message_with_retry(
         }
     }
     Err(last_error
-        .map(|error| Box::new(error) as Box<dyn std::error::Error>)
+        .map(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
         .unwrap_or_else(|| {
             Box::new(io::Error::other(
                 "Inline interactive message could not be edited",
@@ -281,7 +287,7 @@ async fn update_progress_with_transport<T: StreamMessageTransport>(
     message_id: Option<InlineId>,
     text: &str,
     retry_delay: impl Fn(u32) -> Duration,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let message_id = message_id
         .ok_or_else(|| io::Error::other("Inline progress message identity is unavailable"))?;
     let request = EditMessageRequest {
@@ -319,7 +325,7 @@ pub(super) async fn sync_turn_progress(
     message_ids: &mut Vec<InlineId>,
     chunks: &[String],
     hidden_continuation_text: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if message_ids.is_empty() {
         message_ids.extend(
             store
@@ -362,7 +368,7 @@ pub(super) fn persist_progress_ledger(
     store: &BridgeStore,
     event_id: &str,
     tracker: &ActivityTracker,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let ledger = tracker.durable_json()?;
     if !store.put_inbound_progress_ledger(event_id, &ledger)? {
         return Err(io::Error::new(
@@ -384,7 +390,7 @@ pub(super) async fn sync_progress_with_transport<T: StreamMessageTransport>(
     chunks: &[String],
     hidden_continuation_text: &str,
     retry_delay: impl Fn(u32) -> Duration + Copy,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     for (index, text) in chunks.iter().enumerate() {
         let message_id = if let Some(message_id) = message_ids.get(index).copied() {
             message_id
@@ -493,7 +499,7 @@ pub(super) async fn publish_inbound_final_send(
     final_text: &str,
     state: InboundState,
     failure: Option<&str>,
-) -> Result<Option<InlineId>, Box<dyn std::error::Error>> {
+) -> Result<Option<InlineId>, Box<dyn std::error::Error + Send + Sync>> {
     publish_inbound_final_send_with_attachments(
         bot,
         store,
@@ -525,7 +531,7 @@ pub(super) async fn publish_inbound_final_send_with_attachments(
     agent_output_session_id: Option<i64>,
     state: InboundState,
     failure: Option<&str>,
-) -> Result<Option<InlineId>, Box<dyn std::error::Error>> {
+) -> Result<Option<InlineId>, Box<dyn std::error::Error + Send + Sync>> {
     if !store.stage_inbound_final_send_with_attachments_and_link(
         event_id,
         state,
@@ -588,7 +594,7 @@ pub(super) async fn deliver_pending_final_send_with_attachments(
     random_id: RandomId,
     final_text: &str,
     output_attachments: &[OutputAttachment],
-) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error>> {
+) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error + Send + Sync>> {
     deliver_pending_final_with_attachments_transport(
         &InlineStreamMessageTransport(bot),
         event_id,
@@ -614,7 +620,7 @@ pub(super) async fn deliver_pending_final_with_transport<T: StreamMessageTranspo
     random_id: RandomId,
     final_text: &str,
     retry_delay: impl Fn(u32) -> Duration,
-) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error>> {
+) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error + Send + Sync>> {
     deliver_pending_final_with_attachments_transport(
         transport,
         event_id,
@@ -640,7 +646,7 @@ pub(super) async fn deliver_pending_final_with_attachments_transport<T: StreamMe
     final_text: &str,
     output_attachments: &[OutputAttachment],
     retry_delay: impl Fn(u32) -> Duration,
-) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error>> {
+) -> Result<inline_client::MessageMutation, Box<dyn std::error::Error + Send + Sync>> {
     if let Some(message_id) = progress_message_id {
         let request = EditMessageRequest {
             entities: Vec::new(),
@@ -704,7 +710,8 @@ pub(super) async fn deliver_pending_final_with_attachments_transport<T: StreamMe
                 Ok(_) => {
                     last_error = Some(Box::new(io::Error::other(
                         "Inline attachment send was acknowledged without a message identity",
-                    )) as Box<dyn std::error::Error>);
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
                 }
                 Err(error) => last_error = Some(error),
             }
@@ -733,7 +740,8 @@ pub(super) async fn deliver_pending_final_with_attachments_transport<T: StreamMe
             Ok(_) => {
                 last_error = Some(Box::new(io::Error::other(
                     "Inline final send was acknowledged without a message identity",
-                )) as Box<dyn std::error::Error>);
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
             }
             Err(error) => last_error = Some(error),
         }
@@ -750,7 +758,7 @@ pub(super) async fn deliver_pending_final_with_attachments_transport<T: StreamMe
 
 fn verified_output_attachment_bytes(
     attachment: &OutputAttachment,
-) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
     const MAX_OUTPUT_BYTES: u64 = 20 * 1024 * 1024;
     if !attachment.path.is_absolute()
         || attachment.size_bytes == 0
@@ -795,7 +803,7 @@ pub(super) trait TypingTransport {
         &self,
         chat_id: InlineId,
         is_typing: bool,
-    ) -> Result<(), Box<dyn std::error::Error>>;
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
 }
 
 impl TypingTransport for InlineClient {
@@ -803,7 +811,7 @@ impl TypingTransport for InlineClient {
         &self,
         chat_id: InlineId,
         is_typing: bool,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.typing(TypingRequest { chat_id, is_typing })
             .await
             .map_err(Into::into)

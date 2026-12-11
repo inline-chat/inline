@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn resolve_setup_workspace(
     explicit: Option<PathBuf>,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+) -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
     if let Some(path) = explicit {
         return validate_workspace_choice(canonical_workspace(&path)?);
     }
@@ -24,7 +24,7 @@ pub(super) fn resolve_setup_workspace(
 
 pub(super) fn validate_workspace_choice(
     path: PathBuf,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+) -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
     if path.parent().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -214,7 +214,7 @@ pub(super) fn persist_setup_account_files(
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
     account_preexisted: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     for file in setup_account_write_order(account_preexisted) {
         match file {
             SetupAccountFile::Config => write_private_json(&paths.config, account)?,
@@ -247,7 +247,7 @@ fn select_bridge_bot(
 pub(super) fn canonical_owner_dm_chat_id(
     result: &proto::GetChatResult,
     bot_user_id: i64,
-) -> Result<i64, Box<dyn std::error::Error>> {
+) -> Result<i64, Box<dyn std::error::Error + Send + Sync>> {
     let chat = result.chat.as_ref().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -282,7 +282,7 @@ pub(super) async fn provision_dev_bot(
     provider: &ProviderProbe,
     workspace: &Path,
     requested_name: Option<&str>,
-) -> Result<ProvisionedBridge, Box<dyn std::error::Error>> {
+) -> Result<ProvisionedBridge, Box<dyn std::error::Error + Send + Sync>> {
     if me.id <= 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "owner id is invalid").into());
     }
@@ -825,7 +825,7 @@ async fn sync_agent_command_catalog(
     owner: &mut crate::owner_session::OwnerSession,
     bot_user_id: i64,
     provider_id: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let commands = agent_command_catalog(provider_id);
     let result = owner
         .call(proto::SetBotCommandsInput {

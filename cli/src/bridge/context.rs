@@ -44,7 +44,7 @@ pub(super) async fn resolve_turn_context(
 async fn build_turn_context(
     route: &InboundRoute,
     record: &InboundRecord,
-) -> Result<TurnContext, Box<dyn std::error::Error>> {
+) -> Result<TurnContext, Box<dyn std::error::Error + Send + Sync>> {
     let trigger_id = InlineId::new(record.message_id);
     let trigger = route
         .bot_store

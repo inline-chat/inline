@@ -177,7 +177,7 @@ pub(super) async fn handle_filesystem_event<D: AgentDriver + 'static>(
     bot: &InlineClient,
     event: &ClientEvent,
     runtime: &SettingsRuntime<'_, D>,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let ClientEvent::BotInteraction(BotInteractionEvent::FilesystemRequested {
         request_id,
         chat_id,

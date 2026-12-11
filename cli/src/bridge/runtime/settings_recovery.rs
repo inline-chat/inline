@@ -9,7 +9,7 @@ pub(super) async fn send_workspace_recovery(
     source: &MessageRecord,
     event_id: &str,
     error: &ConversationResolutionError,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (text, external_suffix) = match error {
         ConversationResolutionError::UnapprovedChat => (
             "This chat has no project yet. The bot owner can choose one in Agent settings, then you can retry your request.",
@@ -57,7 +57,7 @@ pub(super) async fn handle_settings_retry(
     bot: &InlineClient,
     event: &ClientEvent,
     route: &InboundRoute,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let ClientEvent::MessageActionInvoked {
         interaction_id,
         chat_id,

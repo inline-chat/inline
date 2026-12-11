@@ -37,7 +37,7 @@ pub(super) async fn send_question(
     reply_to_message_id: i64,
     provider_name: &str,
     request: &QuestionRequest,
-) -> Result<Option<InlineId>, Box<dyn std::error::Error>> {
+) -> Result<Option<InlineId>, Box<dyn std::error::Error + Send + Sync>> {
     let token = question_token(request);
     let mut message = SendTextRequest::new(
         PeerRef::Chat {
@@ -142,7 +142,7 @@ pub(super) async fn try_update_question_message(
     chat_id: i64,
     message_id: InlineId,
     text: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     edit_interactive_message_with_retry(
         bot,
         EditInteractiveMessageRequest {
@@ -169,7 +169,7 @@ pub(super) async fn handle_question_action<D: AgentDriver + 'static>(
     binding: &BindingKey,
     pending_questions: &mut HashMap<i64, PendingQuestionUi>,
     owner_user_id: i64,
-) -> Result<QuestionActionOutcome, Box<dyn std::error::Error>> {
+) -> Result<QuestionActionOutcome, Box<dyn std::error::Error + Send + Sync>> {
     let ClientEvent::MessageActionInvoked {
         interaction_id,
         chat_id,

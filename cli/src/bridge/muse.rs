@@ -12,16 +12,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use inline_client::{ClientEvent, InlineClient, InlineId, LosslessEventReceiver, SqliteStore};
+use inline_client::{InlineClient, InlineId, LosslessEventReceiver, SqliteStore};
 use inline_muse::browser::{self, BrowserConfig, BrowserCredentials};
 use inline_muse::connector::CredentialSource;
 use inline_muse::{LinkOptions, MuseClient, MuseConnector, MuseSettings};
 use inline_relay::{Relay, RelayConfig, RelayHealth, RelayStore};
 
 use super::account::ProviderInstallationConfig;
-use super::dots::{
-    BotDm, RelayHost, admit_guest, guest_candidate, relay_event, report_readiness, serve_relay,
-};
+use super::dots::{BotDm, RelayHost, report_readiness, serve_relay};
 use super::supervisor::{ProviderConnectionLease, ProviderReadiness};
 
 /// Provider id of the Muse bridge.
@@ -200,7 +198,7 @@ pub(crate) struct MuseLaunch<'a> {
 /// Serves the Muse relay until shutdown.
 pub(crate) async fn run_muse_relay(
     launch: MuseLaunch<'_>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let MuseLaunch {
         installation,
         owner_user_id,
@@ -283,10 +281,8 @@ pub(crate) async fn run_muse_relay(
             report: &report,
         },
         stop,
-        async |event: &ClientEvent| match guest_candidate(event, dm_chat_id, owner_user_id) {
-            Some(candidate) => admit_guest(&bot, &bot_store, dm_chat_id, candidate).await,
-            None => relay_event(event, dm_chat_id),
-        },
+        &bot_store,
+        owner_user_id,
     )
     .await
     .map_err(io::Error::other);

@@ -38,7 +38,7 @@ pub(super) async fn recover_provider_inbox(
     store: &BridgeStore,
     installation_id: &InstallationId,
     interruption: InterruptionKind,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     store.recover_session_pickers(installation_id, now_seconds())?;
     recover_session_picker_commands(
         bot,
@@ -172,7 +172,7 @@ async fn recover_pending_agent_output_links(
     bot: &InlineClient,
     store: &BridgeStore,
     installation_id: &InstallationId,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     for pending in store.pending_agent_output_links(installation_id)? {
         match link_agent_session_assistant_output(
             bot,
@@ -200,7 +200,7 @@ pub(super) async fn resolve_interaction_message(
     kind: &str,
     token: &str,
     terminal_text: &str,
-) -> Result<InlineId, Box<dyn std::error::Error>> {
+) -> Result<InlineId, Box<dyn std::error::Error + Send + Sync>> {
     let mut request = SendTextRequest::new(
         PeerRef::Chat {
             chat_id: InlineId::new(chat_id),
@@ -226,7 +226,7 @@ pub(super) async fn recover_pending_final_sends_with_transport<T: StreamMessageT
     store: &BridgeStore,
     installation_id: &InstallationId,
     retry_delay: impl Fn(u32) -> Duration + Copy,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     for pending in store.pending_inbound_final_sends(installation_id)? {
         let terminal_random_id = match pending.terminal_random_id {
             Some(random_id) => Some(random_id),

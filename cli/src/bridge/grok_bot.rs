@@ -31,7 +31,7 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use inline_client::{
-    AuthCredential, AuthToken, ClientEvent, ClientIdentity, ConnectRequest, InlineClient, InlineId,
+    AuthCredential, AuthToken, ClientIdentity, ConnectRequest, InlineClient, InlineId,
     LosslessEventReceiver, SdkBackend, SqliteStore,
 };
 use inline_grok_bot::avatar::Avatars;
@@ -44,10 +44,7 @@ use tokio::sync::{broadcast, watch};
 use tokio::time::Instant;
 
 use super::account::ProviderInstallationConfig;
-use super::dots::{
-    BotDm, ProfileSync, RelayHost, admit_guest, guest_candidate, relay_event, report_readiness,
-    serve_relay,
-};
+use super::dots::{BotDm, ProfileSync, RelayHost, report_readiness, serve_relay};
 use super::supervisor::{ProviderConnectionLease, ProviderReadiness};
 
 /// Provider id of the Grok Bot bridge.
@@ -325,7 +322,7 @@ pub(crate) struct GrokBotLaunch<'a> {
 /// Serves every mirrored Grok bot until shutdown, following the roster.
 pub(crate) async fn run_grokbot_relay(
     launch: GrokBotLaunch<'_>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let GrokBotLaunch {
         config,
         owner_auth,
@@ -458,16 +455,13 @@ pub(crate) async fn run_grokbot_relay(
                     report: &report,
                 },
                 until_stopped(this_stopped),
-                async |event: &ClientEvent| match guest_candidate(event, dm_chat_id, owner_user_id)
-                {
-                    Some(candidate) => admit_guest(&bot, &bot_store, dm_chat_id, candidate).await,
-                    None => relay_event(event, dm_chat_id),
-                },
+                &bot_store,
+                owner_user_id,
             );
             tokio::pin!(serve);
             tokio::select! {
                 result = &mut serve => break result,
-                _ = stopped.wait_for(|stop| *stop) => {
+                _ = async { let _ = stopped.wait_for(|stop| *stop).await; } => {
                     stop_this.send_replace(true);
                     break serve.await;
                 }
@@ -514,7 +508,7 @@ pub(crate) async fn run_grokbot_relay(
         tokio::select! {
             _ = super::wait_for_standalone_termination(standalone_runtime) => {}
             _ = super::setup::wait_for_control_shutdown(&mut external_shutdown) => {}
-            _ = ended.wait_for(|stop| *stop) => {}
+            _ = async { let _ = ended.wait_for(|stop| *stop).await; } => {}
         }
         stop.send_replace(true);
     };
@@ -574,7 +568,7 @@ enum Leaving {
     DeletedInInline,
 }
 
-type SatelliteTask<'a> = Pin<Box<dyn Future<Output = String> + 'a>>;
+type SatelliteTask<'a> = Pin<Box<dyn Future<Output = String> + Send + 'a>>;
 
 /// Keeps the extra Inline bots in step with the owner's Grok bots.
 struct Roster<'a> {
@@ -632,7 +626,7 @@ async fn run_roster<'a>(
         let soon_at = soon.unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
         // Roster work runs while the extra bots keep being served.
         tokio::select! {
-            _ = stopped.wait_for(|stop| *stop) => break,
+            _ = async { let _ = stopped.wait_for(|stop| *stop).await; } => break,
             _ = poll.tick() => {
                 serving(&mut tasks, &mut ended, roster.refresh(&mut hub_events)).await;
             }
@@ -1489,7 +1483,7 @@ async fn run_satellite(
                 connected = bot.connect(request) => {
                     connected.map_err(|e| e.to_string())?;
                 }
-                _ = stopping.wait_for(|stop| *stop) => return Ok(()),
+                _ = async { let _ = stopping.wait_for(|stop| *stop).await; } => return Ok(()),
             }
             if !satellite.cursor_seeded {
                 satellite.cursor_seeded = true;
@@ -1547,11 +1541,8 @@ async fn run_satellite(
                     report: &report,
                 },
                 until_stopped(stopped.clone()),
-                async |event: &ClientEvent| match guest_candidate(event, dm_chat_id, owner_user_id)
-                {
-                    Some(candidate) => admit_guest(&bot, &guest_store, dm_chat_id, candidate).await,
-                    None => relay_event(event, dm_chat_id),
-                },
+                &guest_store,
+                owner_user_id,
             )
             .await;
             let _ = bot.shutdown().await;
@@ -1567,7 +1558,7 @@ async fn run_satellite(
         }
         tokio::select! {
             _ = tokio::time::sleep(delay) => {}
-            _ = stopped.wait_for(|stop| *stop) => {}
+            _ = async { let _ = stopped.wait_for(|stop| *stop).await; } => {}
         }
         delay = (delay * 2).min(Duration::from_secs(120));
     }

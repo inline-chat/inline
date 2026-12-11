@@ -41,7 +41,7 @@ pub(super) async fn send_queue_confirmation(
     bot: &InlineClient,
     record: &InboundRecord,
     message_text: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let data = serde_json::to_vec(&QueueUndoCallback {
         version: 1,
         event_id: record.event_id.clone(),

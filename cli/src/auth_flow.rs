@@ -330,7 +330,7 @@ async fn handle_browser_login(
     json_format: JsonFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let v3_url = format!("{}/v3", realtime_url.trim_end_matches('/'));
-    let keys = client_info::resolve_inline_protocol_public_ring()?;
+    let keys = client_info::resolve_inline_protocol_public_ring().map_err(crate::errors::widen)?;
     let mut permanent = client_info::connect_inline_protocol_fresh(&v3_url, keys, false).await?;
     let permanent_authorization = permanent.authorization();
     let login = permanent
@@ -382,7 +382,8 @@ async fn handle_browser_login(
                 );
             }
             Some(proto::auth_browser_status_result::State::Authorized(authorized)) => {
-                let keys = client_info::resolve_inline_protocol_public_ring()?;
+                let keys = client_info::resolve_inline_protocol_public_ring()
+                    .map_err(crate::errors::widen)?;
                 let mut temporary =
                     client_info::connect_inline_protocol_fresh(&v3_url, keys, true).await?;
                 temporary.bind_temporary(&permanent_authorization).await?;
@@ -479,7 +480,8 @@ async fn handle_inline_protocol_login(
     let contact = require_contact(contact_from_args(args.clone())?, "Inline Protocol login")?;
     let v3_url = format!("{}/v3", realtime_url.trim_end_matches('/'));
     if args.send_code {
-        let keys = client_info::resolve_inline_protocol_public_ring()?;
+        let keys =
+            client_info::resolve_inline_protocol_public_ring().map_err(crate::errors::widen)?;
         let mut connection =
             client_info::connect_inline_protocol_fresh(&v3_url, keys, false).await?;
         let identifier = match contact {
@@ -547,7 +549,7 @@ async fn handle_inline_protocol_login(
             return Err(CliError::invalid_args("authentication returned no account state").into());
         }
     };
-    let keys = client_info::resolve_inline_protocol_public_ring()?;
+    let keys = client_info::resolve_inline_protocol_public_ring().map_err(crate::errors::widen)?;
     let mut temporary = client_info::connect_inline_protocol_fresh(&v3_url, keys, true).await?;
     temporary.bind_temporary(&permanent_authorization).await?;
     auth_store.store_inline_protocol_authorizations(

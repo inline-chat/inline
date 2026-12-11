@@ -135,7 +135,7 @@ pub(in crate::bridge) async fn materialize_inbound_attachments(
 async fn materialize_inbound_attachment(
     attachment: &InputAttachment,
     cache_dir: &Path,
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     if attachment
         .size_bytes
         .is_some_and(|size| size == 0 || size > MAX_LOCAL_ATTACHMENT_BYTES as u64)

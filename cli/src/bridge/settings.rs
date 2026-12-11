@@ -159,7 +159,7 @@ pub(super) struct SettingsIdentity {
 pub(super) async fn advertise_settings_with_catalog(
     bot: &InlineClient,
     catalog: AgentConfigurationCatalog,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let capabilities = vec![
         BotCapability {
             kind: BotCapabilityKind::ChatSettings,
@@ -191,7 +191,7 @@ fn same_capabilities(left: &[BotCapability], right: &[BotCapability]) -> bool {
 
 pub(super) async fn published_agent_configuration_catalog(
     bot: &InlineClient,
-) -> Result<Option<AgentConfigurationCatalog>, Box<dyn std::error::Error>> {
+) -> Result<Option<AgentConfigurationCatalog>, Box<dyn std::error::Error + Send + Sync>> {
     Ok(bot
         .get_bot_capabilities()
         .await?
@@ -343,7 +343,7 @@ pub(super) async fn send_settings_command_choices(
     record: &InboundRecord,
     message_text: &str,
     choices: &SettingsCommandChoices,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let token = generate_control_token();
     let page_count = command_choice_page_count(choices.options.len());
     let now = now_seconds();
@@ -405,7 +405,7 @@ pub(super) async fn handle_settings_command_action<D: AgentDriver + 'static>(
     runtime: &SettingsRuntime<'_, D>,
     operator_policy: &OperatorPolicy,
     agent_context_owned: bool,
-) -> Result<SettingsCommandActionOutcome, Box<dyn std::error::Error>> {
+) -> Result<SettingsCommandActionOutcome, Box<dyn std::error::Error + Send + Sync>> {
     let ClientEvent::MessageActionInvoked {
         interaction_id,
         chat_id,
@@ -837,7 +837,7 @@ async fn handle_provider_command_choice_action<D: AgentDriver + 'static>(
     action_chat_id: i64,
     action_message_id: InlineId,
     now: i64,
-) -> Result<SettingsCommandActionOutcome, Box<dyn std::error::Error>> {
+) -> Result<SettingsCommandActionOutcome, Box<dyn std::error::Error + Send + Sync>> {
     // Old cards dispatched native command choices as new prompts. Their
     // selection no longer has a sound provider-native meaning.
     if !actor_still_authorized || actor_user_id != request.actor_user_id {
@@ -870,7 +870,7 @@ async fn terminalize_inactive_command_choice(
     chat_id: i64,
     message_id: InlineId,
     terminal: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     bot.answer_message_action(inline_client::AnswerMessageActionRequest {
         interaction_id,
         toast: Some("This request is no longer active.".to_string()),
@@ -1017,7 +1017,7 @@ async fn edit_command_choice_page(
     bot: &InlineClient,
     request: &CommandChoiceRequest,
     options: &[SettingsCommandChoice],
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let message_id = request.card_message_id.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1122,7 +1122,7 @@ pub(super) async fn handle_settings_event<D: AgentDriver + 'static>(
     runtime: &SettingsRuntime<'_, D>,
     agent_context_owned: bool,
     resolver: &BotAgentResolver,
-) -> Result<SettingsEventOutcome, Box<dyn std::error::Error>> {
+) -> Result<SettingsEventOutcome, Box<dyn std::error::Error + Send + Sync>> {
     if super::filesystem::handle_filesystem_event(bot, event, runtime).await? {
         return Ok(SettingsEventOutcome::Handled {
             provider_epoch_ended: false,
@@ -1300,7 +1300,7 @@ pub(super) async fn handle_unavailable_settings_event(
     bot: &InlineClient,
     event: &ClientEvent,
     owner_user_id: i64,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     handle_unavailable_settings_event_with_message(
         bot,
         event,
@@ -1317,7 +1317,7 @@ pub(super) async fn handle_provider_unavailable_settings_event(
     bot: &InlineClient,
     event: &ClientEvent,
     route: &InboundRoute,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let ClientEvent::BotInteraction(interaction) = event else {
         return Ok(false);
     };
@@ -1499,7 +1499,7 @@ fn resolve_provider_unavailable_project_settings(
 fn provider_unavailable_project_document(
     route: &InboundRoute,
     chat_id: i64,
-) -> Result<BotChatSettingsDocument, Box<dyn std::error::Error>> {
+) -> Result<BotChatSettingsDocument, Box<dyn std::error::Error + Send + Sync>> {
     let current = route
         .store
         .bound_chat_workspace(&route.installation_id, chat_id)?
@@ -1570,7 +1570,7 @@ pub(super) async fn handle_unavailable_settings_event_with_message(
     event: &ClientEvent,
     owner_user_id: i64,
     owner_message: &str,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let ClientEvent::BotInteraction(interaction) = event else {
         return Ok(false);
     };
@@ -2624,7 +2624,7 @@ async fn resolve_loaded_settings_interaction<D: AgentDriver + 'static>(
         let result = page
             .filter(|_| value.is_none())
             .ok_or_else(|| io::Error::other("invalid project page"))
-            .map_err(|error| -> Box<dyn std::error::Error> { error.into() })
+            .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> { error.into() })
             .and_then(|page| {
                 project_settings_document(runtime, &snapshot, &current_document, page)
             });
@@ -3076,7 +3076,7 @@ fn reserve_provider_mutation<D: AgentDriver + 'static>(
 fn full_project_choices<D: AgentDriver + 'static>(
     runtime: &SettingsRuntime<'_, D>,
     snapshot: &ConversationSnapshot,
-) -> Result<Vec<WorkspaceChoice>, Box<dyn std::error::Error>> {
+) -> Result<Vec<WorkspaceChoice>, Box<dyn std::error::Error + Send + Sync>> {
     projects::project_choices(
         runtime.store,
         &snapshot.binding.installation_id,
@@ -3097,7 +3097,7 @@ fn project_settings_document<D: AgentDriver + 'static>(
     snapshot: &ConversationSnapshot,
     settings_document: &BotChatSettingsDocument,
     page: usize,
-) -> Result<BotChatSettingsDocument, Box<dyn std::error::Error>> {
+) -> Result<BotChatSettingsDocument, Box<dyn std::error::Error + Send + Sync>> {
     let choices = full_project_choices(runtime, snapshot)?;
     let page_count = choices.len().max(1).div_ceil(PROJECT_PAGE_SIZE);
     if page >= page_count {
@@ -3194,7 +3194,7 @@ async fn build_settings_document<D: AgentDriver + 'static>(
     snapshot: &ConversationSnapshot,
     settings: &ChatSettingsRecord,
     catalog: Option<&DriverSettingsCatalog>,
-) -> Result<BotChatSettingsDocument, Box<dyn std::error::Error>> {
+) -> Result<BotChatSettingsDocument, Box<dyn std::error::Error + Send + Sync>> {
     let reply_threads = resolve_reply_thread_policy(
         runtime.store,
         &snapshot.binding.installation_id,

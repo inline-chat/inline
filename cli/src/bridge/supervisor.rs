@@ -28,7 +28,7 @@ pub(super) async fn launch_provider_responsively<T>(
     inline_events: &mut inline_client::LosslessEventReceiver,
     external_shutdown: &mut Option<tokio::sync::watch::Receiver<bool>>,
     termination: &mut Pin<Box<T>>,
-) -> Result<Option<SpawnedProvider>, Box<dyn std::error::Error>>
+) -> Result<Option<SpawnedProvider>, Box<dyn std::error::Error + Send + Sync>>
 where
     T: Future<Output = ()>,
 {

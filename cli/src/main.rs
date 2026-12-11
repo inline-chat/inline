@@ -343,7 +343,7 @@ async fn regenerate_inline_protocol_temporary(
     permanent: &inline_sdk::InlineProtocolAuthorization,
     auth_store: &AuthStore,
 ) -> Result<InlineProtocolV3Connection, Box<dyn std::error::Error>> {
-    let keys = identity::resolve_inline_protocol_public_ring()?;
+    let keys = identity::resolve_inline_protocol_public_ring().map_err(crate::errors::widen)?;
     let mut regenerated = identity::connect_inline_protocol_fresh(url, keys, true).await?;
     if let Err(error) = regenerated.bind_temporary(permanent).await {
         if error.is_authorization_invalidated() {
@@ -3703,7 +3703,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                     cli.json,
                     json_format,
                 ))
-                .await?;
+                .await.map_err(crate::errors::widen)?;
             }
             Command::Setup {
                 command: Some(command),
@@ -3844,7 +3844,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             cli.json,
                             json_format,
                         )
-                        .await?;
+                        .await.map_err(crate::errors::widen)?;
                     }
                 }
             }
@@ -3867,36 +3867,36 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
             },
             Command::Bridge { command } => match command {
                 BridgeCommand::Status => {
-                    bridge::status(&config, cli.json, json_format).await?;
+                    bridge::status(&config, cli.json, json_format).await.map_err(crate::errors::widen)?;
                 }
                 BridgeCommand::Start => {
-                    bridge::start(&config, &auth_store, cli.json, json_format).await?;
+                    bridge::start(&config, &auth_store, cli.json, json_format).await.map_err(crate::errors::widen)?;
                 }
                 BridgeCommand::Stop => {
-                    bridge::stop(&config, cli.json, json_format).await?;
+                    bridge::stop(&config, cli.json, json_format).await.map_err(crate::errors::widen)?;
                 }
                 BridgeCommand::Restart => {
-                    bridge::restart(&config, &auth_store, cli.json, json_format).await?;
+                    bridge::restart(&config, &auth_store, cli.json, json_format).await.map_err(crate::errors::widen)?;
                 }
                 BridgeCommand::Refresh => {
-                    bridge::refresh(&config, cli.json, json_format).await?;
+                    bridge::refresh(&config, cli.json, json_format).await.map_err(crate::errors::widen)?;
                 }
-                BridgeCommand::Rollback => bridge::rollback(&config, cli.json, json_format)?,
+                BridgeCommand::Rollback => bridge::rollback(&config, cli.json, json_format).map_err(crate::errors::widen)?,
                 BridgeCommand::Doctor => {
-                    bridge::doctor(&config, cli.json, json_format).await?;
+                    bridge::doctor(&config, cli.json, json_format).await.map_err(crate::errors::widen)?;
                 }
                 BridgeCommand::Logs { lines } => {
-                    bridge::logs(&config, lines as usize, cli.json, json_format)?;
+                    bridge::logs(&config, lines as usize, cli.json, json_format).map_err(crate::errors::widen)?;
                 }
                 BridgeCommand::Uninstall => {
-                    bridge::uninstall(&config, cli.json, json_format).await?;
+                    bridge::uninstall(&config, cli.json, json_format).await.map_err(crate::errors::widen)?;
                 }
                 BridgeCommand::Workspace { command } => match command {
                     BridgeWorkspaceCommand::Add { path, provider } => {
-                        bridge::workspace_add(&config, provider.as_deref(), path, cli.json, json_format)?;
+                        bridge::workspace_add(&config, provider.as_deref(), path, cli.json, json_format).map_err(crate::errors::widen)?;
                     }
                     BridgeWorkspaceCommand::List { provider } => {
-                        bridge::workspace_list(&config, provider.as_deref(), cli.json, json_format)?;
+                        bridge::workspace_list(&config, provider.as_deref(), cli.json, json_format).map_err(crate::errors::widen)?;
                     }
                 },
                 BridgeCommand::Operators { command } => match command {
@@ -3906,7 +3906,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             provider.as_deref(),
                             cli.json,
                             json_format,
-                        )?;
+                        ).map_err(crate::errors::widen)?;
                     }
                     BridgeOperatorsCommand::Add { user_id, provider } => {
                         bridge::operators_mutate(
@@ -3917,7 +3917,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             cli.json,
                             json_format,
                         )
-                        .await?;
+                        .await.map_err(crate::errors::widen)?;
                     }
                     BridgeOperatorsCommand::Remove { user_id, provider } => {
                         bridge::operators_mutate(
@@ -3928,14 +3928,14 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             cli.json,
                             json_format,
                         )
-                        .await?;
+                        .await.map_err(crate::errors::widen)?;
                     }
                 },
                 BridgeCommand::Supervise(args) => {
-                    bridge::supervise_service(args.config).await?;
+                    bridge::supervise_service(args.config).await.map_err(crate::errors::widen)?;
                 }
                 BridgeCommand::Run(args) => {
-                    bridge::run_service(args.config, args.trace || cfg!(debug_assertions)).await?;
+                    bridge::run_service(args.config, args.trace || cfg!(debug_assertions)).await.map_err(crate::errors::widen)?;
                 }
                 BridgeCommand::ProviderHost(args) => {
                     inline_agent_bridge::run_process_host(&args.lock_file, &args.command)?;
@@ -3946,7 +3946,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                 BridgeCommand::Dev { command } => match command {
                     BridgeDevCommand::Codex(args) => {
                         let owner_auth = require_owner_credential(&auth_store)?;
-                        bridge::run_codex_dev(&config, owner_auth, args.folder).await?;
+                        bridge::run_codex_dev(&config, owner_auth, args.folder).await.map_err(crate::errors::widen)?;
                     }
                     BridgeDevCommand::Settings(args) => {
                         let owner_auth = require_owner_credential(&auth_store)?;
@@ -3963,7 +3963,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             },
                             json_format,
                         )
-                        .await?;
+                        .await.map_err(crate::errors::widen)?;
                     }
                     BridgeDevCommand::WorkspacePicker(args) => {
                         let owner_auth = require_owner_credential(&auth_store)?;
@@ -3974,7 +3974,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             args.chat_id,
                             args.folder,
                         )
-                        .await?;
+                        .await.map_err(crate::errors::widen)?;
                     }
                     BridgeDevCommand::ObserveTyping(args) => {
                         let owner_auth = require_owner_credential(&auth_store)?;
@@ -3984,7 +3984,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             args.bot_user_id,
                             Duration::from_secs(args.timeout_seconds),
                         )
-                        .await?;
+                        .await.map_err(crate::errors::widen)?;
                     }
                 },
             },
@@ -6753,7 +6753,9 @@ async fn owner_credential_or_login(
     json: bool,
     json_format: output::JsonFormat,
 ) -> Result<inline_client::AuthCredential, Box<dyn std::error::Error>> {
-    if let Some(credential) = owner_session::resolve_owner_credential(auth_store)? {
+    if let Some(credential) =
+        owner_session::resolve_owner_credential(auth_store).map_err(crate::errors::widen)?
+    {
         return Ok(credential);
     }
     // Boxed: two setup paths await this, and an inline login future in each
@@ -6779,7 +6781,8 @@ async fn owner_credential_or_login(
         json_format,
     ))
     .await?;
-    Ok(owner_session::resolve_owner_credential(auth_store)?
+    Ok(owner_session::resolve_owner_credential(auth_store)
+        .map_err(crate::errors::widen)?
         .ok_or_else(CliError::not_authenticated)?)
 }
 
@@ -6805,7 +6808,7 @@ async fn run_agents_setup_command(
         return agents::setup(config, None, resolved, json, json_format).await;
     }
     let owner_auth: Result<_, Box<dyn std::error::Error>> = async {
-        match owner_session::resolve_owner_credential(auth_store)? {
+        match owner_session::resolve_owner_credential(auth_store).map_err(crate::errors::widen)? {
             Some(credential) => Ok(credential),
             None if resolved.non_interactive => Err(CliError::not_authenticated().into()),
             None => {
@@ -6830,7 +6833,8 @@ async fn run_agents_setup_command(
                     json_format,
                 )
                 .await?;
-                owner_session::resolve_owner_credential(auth_store)?
+                owner_session::resolve_owner_credential(auth_store)
+                    .map_err(crate::errors::widen)?
                     .ok_or_else(|| CliError::not_authenticated().into())
             }
         }
@@ -6875,7 +6879,8 @@ async fn perform_auth_logout(
                 let now_seconds = inline_sdk::inline_protocol_estimated_server_unix_seconds();
                 let mut connection =
                     if auth::temporary_authorization_needs_regeneration(&temporary, now_seconds) {
-                        let keys = identity::resolve_inline_protocol_public_ring()?;
+                        let keys = identity::resolve_inline_protocol_public_ring()
+                            .map_err(crate::errors::widen)?;
                         let mut fresh =
                             identity::connect_inline_protocol_fresh(&url, keys, true).await?;
                         fresh.bind_temporary(&permanent).await?;
@@ -6923,7 +6928,8 @@ async fn heal_bridge_after_login(config: &Config, auth_store: &AuthStore, json: 
 fn require_owner_credential(
     auth_store: &AuthStore,
 ) -> Result<inline_client::AuthCredential, Box<dyn std::error::Error>> {
-    owner_session::resolve_owner_credential(auth_store)?
+    owner_session::resolve_owner_credential(auth_store)
+        .map_err(crate::errors::widen)?
         .ok_or_else(|| CliError::not_authenticated().into())
 }
 

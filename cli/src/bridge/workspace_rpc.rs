@@ -156,7 +156,7 @@ impl WorkspaceRegistrar {
     pub(super) async fn bind(
         paths: &BridgePaths,
         account: AccountBridgeConfig,
-    ) -> Result<Option<Self>, Box<dyn std::error::Error>> {
+    ) -> Result<Option<Self>, Box<dyn std::error::Error + Send + Sync>> {
         #[cfg(not(target_os = "macos"))]
         {
             let _ = (paths, account);
@@ -240,7 +240,7 @@ pub(super) async fn call_workspace_picker(
     host_installation_id: &str,
     bot_user_id: i64,
     path: Option<PathBuf>,
-) -> Result<Option<String>, Box<dyn std::error::Error>> {
+) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
     if endpoint.port < 1024
         || endpoint.capability.len() < CAPABILITY_BYTES
         || endpoint.capability.len() > 128
@@ -336,7 +336,7 @@ pub(super) fn register_workspace(
     host_installation_id: &str,
     bot_user_id: i64,
     path: PathBuf,
-) -> Result<inline_agent_bridge::WorkspaceRecord, Box<dyn std::error::Error>> {
+) -> Result<inline_agent_bridge::WorkspaceRecord, Box<dyn std::error::Error + Send + Sync>> {
     if account.host_installation_id != host_installation_id {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,

@@ -271,7 +271,7 @@ pub async fn setup_provider(
     manage_service: bool,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let outcome = setup_provider_core(
         config,
         owner_auth,
@@ -334,7 +334,7 @@ pub(crate) async fn setup_provider_core(
     folder: Option<PathBuf>,
     name: Option<String>,
     options: ProviderSetupOptions,
-) -> Result<ProviderSetupOutcome, Box<dyn std::error::Error>> {
+) -> Result<ProviderSetupOutcome, Box<dyn std::error::Error + Send + Sync>> {
     setup_provider_core_with_progress(
         config,
         owner_auth,
@@ -349,7 +349,7 @@ pub(crate) async fn setup_provider_core(
 
 pub(crate) fn preflight_claude_setup(
     allow_adapter_install: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     provider::preflight_claude_setup(allow_adapter_install)
         .map_err(|error| CliError::provider_integration_failed(error).into())
 }
@@ -362,7 +362,7 @@ pub(crate) async fn setup_provider_core_with_progress<F>(
     name: Option<String>,
     options: ProviderSetupOptions,
     mut progress: F,
-) -> Result<ProviderSetupOutcome, Box<dyn std::error::Error>>
+) -> Result<ProviderSetupOutcome, Box<dyn std::error::Error + Send + Sync>>
 where
     F: FnMut(ProviderSetupProgress),
 {
@@ -554,7 +554,7 @@ const POLICY_RELOAD_INTERVAL: Duration = Duration::from_secs(30);
 pub async fn run_service(
     config_path: PathBuf,
     trace: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let config_path = match fs::canonicalize(&config_path) {
         Ok(config_path) => config_path,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -638,7 +638,9 @@ pub async fn run_service(
     }
 }
 
-pub async fn supervise_service(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn supervise_service(
+    config_path: PathBuf,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     update_supervisor::run(config_path).await
 }
 
@@ -715,8 +717,8 @@ fn stop_service_for_setup(paths: Option<&BridgePaths>, setup: &BridgeSetupRequir
 fn service_setup_required(
     reason: &'static str,
     message: &str,
-    error: Box<dyn std::error::Error>,
-) -> Box<dyn std::error::Error> {
+    error: Box<dyn std::error::Error + Send + Sync>,
+) -> Box<dyn std::error::Error + Send + Sync> {
     BridgeSetupRequired::new(
         reason,
         format!("{message}: {}", safe_diagnostic(&error.to_string())),
@@ -786,8 +788,9 @@ fn owner_end_after_probe(probe: SessionProbe) -> OwnerConnectionEnd {
 /// does not count it toward crash-loop rollback.
 pub(crate) const SERVICE_RETRY_EXIT: i32 = 75;
 
-type OwnerReconnect =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Box<dyn std::error::Error>>>>>;
+type OwnerReconnect = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>>,
+>;
 
 /// Rebuilds the owner connection in place, as a service restart would, while
 /// the agents keep running. Retries with the service backoff, starting after
@@ -800,7 +803,7 @@ async fn reconnect_owner_control(
     owner_user_id: i64,
     owner_auth: AuthCredential,
     unstable_ends: u32,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if unstable_ends > 0 {
         tokio::time::sleep(SERVICE_BACKOFF.jittered(unstable_ends)).await;
     }
@@ -844,7 +847,7 @@ async fn reconnect_owner_control(
 
 async fn finish_owner_reconnect(
     reconnect: &mut Option<OwnerReconnect>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match reconnect {
         Some(reconnect) => reconnect.await,
         None => std::future::pending().await,
@@ -854,7 +857,7 @@ async fn finish_owner_reconnect(
 async fn run_owned_service(
     paths: &BridgePaths,
     trace: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let paths = paths.clone();
     let (mut account, secrets) = load_account_files(&paths).map_err(|error| {
         service_setup_required(
@@ -1034,9 +1037,13 @@ async fn run_owned_service(
         let provider_workspace_picker = workspace_picker.clone();
         let installation_id = installation.installation_id.clone();
         let provider_name = installation.display_name.clone();
-        providers.push(Box::pin(async move {
+        // Each provider runs as its own task, so a provider that blocks or
+        // stalls cannot hold up its siblings or the owner connection.
+        let task_installation = installation.clone();
+        let provider_task = tokio::spawn(async move {
+            let installation = task_installation;
             let mut failures = 0_u32;
-            let result: Result<(), Box<dyn std::error::Error>> = loop {
+            let result: Result<(), Box<dyn std::error::Error + Send + Sync>> = loop {
                 if *provider_shutdown.borrow() {
                     break Ok(());
                 }
@@ -1136,14 +1143,23 @@ async fn run_owned_service(
                     }
                 }
             };
-            (installation_id, provider_name, result)
-        }));
+            (
+                installation_id,
+                provider_name,
+                result.map_err(|error| error.to_string()),
+            )
+        });
+        providers.push(join_provider_task(
+            installation.installation_id.clone(),
+            installation.display_name.clone(),
+            provider_task,
+        ));
     }
 
     let mut owner_reconnect: Option<OwnerReconnect> = None;
     let mut owner_restored_at: Option<tokio::time::Instant> = None;
     let mut owner_unstable_ends = 0_u32;
-    let run_result: Result<(), Box<dyn std::error::Error>> = loop {
+    let run_result: Result<(), Box<dyn std::error::Error + Send + Sync>> = loop {
         tokio::select! {
             completed = providers.next(), if !providers.is_empty() => {
                 let Some((installation_id, provider_name, result)) = completed else {
@@ -1288,7 +1304,7 @@ fn replace_owner_dm_chat_id(
     installation_id: &str,
     bot_user_id: i64,
     dm_chat_id: i64,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     if dm_chat_id <= 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1326,7 +1342,7 @@ async fn reconcile_owner_dm_chat_ids(
     account: &mut AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
     owner_control: &OwnerControl,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let _account_mutation_lock = acquire_account_mutation_lock(paths)?;
     let mut latest: AccountBridgeConfig = read_required_json(&paths.config)?;
     let mut repaired_providers = Vec::new();
@@ -1386,11 +1402,39 @@ async fn reconcile_owner_dm_chat_ids(
     Ok(())
 }
 
+type ProviderTaskEnd = (String, String, Result<(), String>);
+
+/// Awaits a provider task, aborting it if the service drops it unfinished,
+/// and reports a panic as that provider's failure.
+fn join_provider_task(
+    installation_id: String,
+    provider_name: String,
+    task: tokio::task::JoinHandle<ProviderTaskEnd>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ProviderTaskEnd> + Send>> {
+    struct AbortOnDrop(tokio::task::JoinHandle<ProviderTaskEnd>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let mut task = AbortOnDrop(task);
+    Box::pin(async move {
+        match (&mut task.0).await {
+            Ok(end) => end,
+            Err(error) => (
+                installation_id,
+                provider_name,
+                Err(format!("the provider task ended unexpectedly: {error}")),
+            ),
+        }
+    })
+}
+
 /// Clears the revoked owner sign-in and parks the service for setup.
 fn owner_sign_in_revoked(
     paths: &BridgePaths,
     owner_auth: &AuthCredential,
-) -> Box<dyn std::error::Error> {
+) -> Box<dyn std::error::Error + Send + Sync> {
     match clear_bridge_owner_authority(paths, owner_auth) {
         Ok(_) => BridgeSetupRequired::new("owner_credential_expired", OWNER_SIGN_IN_EXPIRED).into(),
         Err(error) => error,
@@ -1518,7 +1562,7 @@ pub async fn status(
     config: &Config,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let Some(loaded) = load_installed_account(config)? else {
         let result = service::not_installed_status();
         print_status(&result, json, json_format)?;
@@ -1545,7 +1589,7 @@ pub fn workspace_add(
     path: PathBuf,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let loaded = load_installation(config)?;
     let provider = select_workspace_provider(&loaded.account, provider_id)?;
     let record = register_workspace(
@@ -1578,7 +1622,7 @@ pub fn workspace_list(
     provider_id: Option<&str>,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let loaded = load_installation(config)?;
     let provider = select_workspace_provider(&loaded.account, provider_id)?;
     let installation_id = InstallationId::new(provider.installation_id.clone())?;
@@ -1629,7 +1673,7 @@ pub fn workspace_list(
 fn select_workspace_provider<'a>(
     account: &'a AccountBridgeConfig,
     requested_provider_id: Option<&str>,
-) -> Result<&'a ProviderInstallationConfig, Box<dyn std::error::Error>> {
+) -> Result<&'a ProviderInstallationConfig, Box<dyn std::error::Error + Send + Sync>> {
     match requested_provider_id {
         Some(provider_id) => account
             .providers
@@ -1656,7 +1700,7 @@ pub async fn start(
     auth_store: &AuthStore,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut loaded = load_installation(config)?;
     restore_owner_sign_in(config, auth_store, &mut loaded).await?;
     service::start_service(&loaded.paths, &loaded.account, &loaded.secrets).await?;
@@ -1670,7 +1714,7 @@ pub async fn stop(
     config: &Config,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let loaded = load_installation(config)?;
     let installation = primary_installation(&loaded.account)?;
     service::stop_service(
@@ -1688,7 +1732,7 @@ pub fn rollback(
     config: &Config,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let loaded = load_installation(config)?;
     let version = update_supervisor::request_rollback(
         &loaded.paths,
@@ -1710,7 +1754,7 @@ pub async fn restart(
     auth_store: &AuthStore,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut loaded = load_installation(config)?;
     restore_owner_sign_in(config, auth_store, &mut loaded).await?;
     // A manual archive install may have updated only the invoking CLI. An
@@ -1726,7 +1770,7 @@ pub async fn refresh(
     config: &Config,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let loaded = load_installation(config)?;
     let status =
         service::refresh_supervisor(&loaded.paths, &loaded.account, &loaded.secrets).await?;
@@ -1746,7 +1790,7 @@ async fn adopt_owner_sign_in(
     config: &Config,
     owner_auth: AuthCredential,
     loaded: &LoadedAccount,
-) -> Result<Option<AccountBridgeSecrets>, Box<dyn std::error::Error>> {
+) -> Result<Option<AccountBridgeSecrets>, Box<dyn std::error::Error + Send + Sync>> {
     let mut owner = crate::owner_session::OwnerSession::connect(config, owner_auth).await?;
     let me = owner
         .call(proto::GetMeInput {})
@@ -1773,7 +1817,7 @@ async fn restore_owner_sign_in(
     config: &Config,
     auth_store: &AuthStore,
     loaded: &mut LoadedAccount,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if !owner_signed_out(&loaded.secrets) {
         return Ok(());
     }
@@ -1825,7 +1869,7 @@ fn login_heal_plan(
 pub(crate) async fn heal_after_login(
     config: &Config,
     owner_auth: AuthCredential,
-) -> Result<Option<&'static str>, Box<dyn std::error::Error>> {
+) -> Result<Option<&'static str>, Box<dyn std::error::Error + Send + Sync>> {
     let Some(loaded) = load_installed_account(config)? else {
         return Ok(None);
     };
@@ -1856,7 +1900,7 @@ pub async fn doctor(
     config: &Config,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let loaded = load_installation(config)?;
     let mut results = Vec::with_capacity(loaded.account.providers.len());
     for installation in &loaded.account.providers {
@@ -1918,7 +1962,7 @@ pub async fn uninstall(
     config: &Config,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let loaded = load_installation(config)?;
     let installation = primary_installation(&loaded.account)?;
     let definition = service::uninstall_service(
@@ -1964,7 +2008,7 @@ fn print_provider_statuses(
     results: &[service::BridgeStatus],
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if json {
         output::print_json(results, json_format)?;
         return Ok(());
@@ -1981,7 +2025,7 @@ fn print_provider_statuses(
 
 fn ensure_provider_statuses_healthy(
     results: &[service::BridgeStatus],
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if results.iter().all(|result| result.healthy) {
         Ok(())
     } else {
@@ -1994,7 +2038,7 @@ pub fn logs(
     maximum_lines: usize,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let loaded = load_installed_account(config)?;
     let (paths, account) = match loaded {
         Some(loaded) => (loaded.paths, Some(loaded.account)),
@@ -2022,7 +2066,7 @@ async fn persist_provider_update(
     paths: &BridgePaths,
     installation: &ProviderInstallationConfig,
     manifest_write: &tokio::sync::Mutex<()>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let _guard = manifest_write.lock().await;
     let _account_mutation_lock = acquire_account_mutation_lock(paths)?;
     let mut latest: AccountBridgeConfig = read_required_json(&paths.config)?;
@@ -2059,7 +2103,7 @@ async fn settle_nonfatal_turn_error(
     installation_id: &InstallationId,
     provider_id: &ProviderId,
     event_id: &str,
-    error: &(dyn std::error::Error + 'static),
+    error: &(dyn std::error::Error + Send + Sync + 'static),
 ) {
     let record = match store.get_inbound(event_id) {
         Ok(Some(record)) if record.state == InboundState::Started => record,
@@ -2191,7 +2235,7 @@ async fn run_provider_installation(
     config: &Config,
     mut installation: ProviderInstallationConfig,
     context: ProviderRuntimeContext,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let startup_activity = update_activity::global()
         .enter()
         .ok_or_else(|| io::Error::other("update handoff in progress"))?;
@@ -2734,7 +2778,7 @@ async fn run_provider_installation(
             .is_empty(),
     );
     drop(startup_activity);
-    let run_result: Result<(), Box<dyn std::error::Error>> = async {
+    let run_result: Result<(), Box<dyn std::error::Error + Send + Sync>> = async {
         const TURN_EVENT_QUEUE_CAPACITY: usize = 32;
         const TURN_EVENT_DISPATCH_DEADLINE: Duration = Duration::from_secs(2);
 
@@ -2748,7 +2792,7 @@ async fn run_provider_installation(
         let mut catalog_refresh: Option<tokio::task::JoinHandle<()>> = None;
         let mut scan_cursor = None;
 
-        let loop_result: Result<(), Box<dyn std::error::Error>> = 'runtime: loop {
+        let loop_result: Result<(), Box<dyn std::error::Error + Send + Sync>> = 'runtime: loop {
             durable_update_work.set(!bridge_store.pending_inbound_bindings(&binding.installation_id, 1)?.is_empty());
             let candidates = bridge_store.pending_inbound_bindings_after(
                 &binding.installation_id,
@@ -3135,7 +3179,7 @@ async fn run_provider_installation(
                         .await;
                         match resolution {
                             Ok(SettingsConversationResolution::Unauthorized) => {
-                                let handled: Result<(), Box<dyn std::error::Error>> = async {
+                                let handled: Result<(), Box<dyn std::error::Error + Send + Sync>> = async {
                                     handle_unavailable_settings_event(
                                         &bot,
                                         delivery.event(),
@@ -3163,7 +3207,7 @@ async fn run_provider_installation(
                                 conversation
                             }
                             Err(ConversationResolutionError::MissingWorkspace) => {
-                                let handled: Result<(), Box<dyn std::error::Error>> = async {
+                                let handled: Result<(), Box<dyn std::error::Error + Send + Sync>> = async {
                                     handle_unavailable_settings_event_with_message(
                                         &bot,
                                         delivery.event(),
@@ -3606,7 +3650,7 @@ fn opencode_uses_v2(setting: Option<&str>, version: &str) -> Result<bool, String
 
 async fn installation_uses_v2(
     installation: &ProviderInstallationConfig,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     if installation.provider_id == "amp" {
         // Existing adapters lack durable ACP IDs. Keep their legacy path until
         // explicit setup installs and verifies the updated embedded artifact.
@@ -3686,7 +3730,9 @@ struct V2Launch<'a> {
 }
 
 /// Serves one provider on the v2 session contract instead of the v1 driver.
-async fn run_v2_provider(launch: V2Launch<'_>) -> Result<(), Box<dyn std::error::Error>> {
+async fn run_v2_provider(
+    launch: V2Launch<'_>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use inline_agent_bridge::harness::{ExecutableSource, HarnessDriver};
     let V2Launch {
         installation,
@@ -3999,7 +4045,7 @@ fn computer_use_servers() -> Vec<inline_agent_bridge::StdioMcpServer> {
 /// open approval and question cards expire, and staged answers go out. Once
 /// done, later starts find nothing left. A failure here never stops v2.
 async fn settle_v1_leftovers(bot: &InlineClient, store: &BridgeStore, installation_id: &str) {
-    let result: Result<(), Box<dyn std::error::Error>> = async {
+    let result: Result<(), Box<dyn std::error::Error + Send + Sync>> = async {
         let installation_id = InstallationId::new(installation_id.to_owned())?;
         store.expire_session_pickers_for_installation(&installation_id, now_seconds())?;
         store.stage_unfinished_inbound_for_installation(
@@ -4124,7 +4170,7 @@ async fn refresh_provider_configuration_catalog(
 async fn shutdown_provider_driver(
     driver: &ProviderDriver,
     installation: &ProviderInstallationConfig,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match tokio::time::timeout(Duration::from_secs(5), driver.shutdown()).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(shutdown_error)) => {

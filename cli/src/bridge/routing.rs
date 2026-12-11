@@ -27,7 +27,7 @@ pub(super) fn with_agent_session_thread_addressing(
 pub(super) async fn message_sender_is_bot(
     bot_store: &SqliteStore,
     message: &MessageRecord,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     if let Some(sender_is_bot) = message.metadata.sender_is_bot {
         return Ok(sender_is_bot);
     }
@@ -47,7 +47,7 @@ pub(super) async fn resolve_message_route(
     bot_user_id: i64,
     bot_store: &SqliteStore,
     owner_control: Option<&OwnerControl>,
-) -> Result<MessageRoute, Box<dyn std::error::Error>> {
+) -> Result<MessageRoute, Box<dyn std::error::Error + Send + Sync>> {
     let self_authored = message.is_outgoing || message.sender_id.get() == bot_user_id;
     if self_authored {
         let bound_context = bot_store
@@ -139,7 +139,7 @@ async fn is_owner_dm_conversation(
     bot_store: &SqliteStore,
     chat_id: i64,
     owner_dm_chat_id: i64,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let mut current_chat_id = chat_id;
     let mut visited = HashSet::new();
     for _ in 0..16 {

@@ -1212,7 +1212,7 @@ pub(super) fn inline_tool_configuration(host: Arc<InlineToolHost>) -> HostToolCo
 pub(super) fn configure_provider_inline_tools(
     driver: &ProviderDriver,
     configuration: HostToolConfiguration,
-) -> Result<Option<String>, Box<dyn std::error::Error>> {
+) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
     match driver.capabilities().host_tools {
         HostToolTransport::Native | HostToolTransport::Mcp => {
             let fingerprint = provider_session_configuration_fingerprint(

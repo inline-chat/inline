@@ -63,6 +63,11 @@ impl std::fmt::Display for ReportedExit {
 
 impl std::error::Error for ReportedExit {}
 
+/// Widens a thread-safe error into the CLI's general error type.
+pub(crate) fn widen(error: Box<dyn std::error::Error + Send + Sync>) -> Box<dyn std::error::Error> {
+    error
+}
+
 pub(crate) fn reported_exit_code(error: &(dyn std::error::Error + 'static)) -> Option<i32> {
     find_error_in_chain::<ReportedExit>(error).map(|exit| exit.0)
 }

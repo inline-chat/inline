@@ -1383,7 +1383,7 @@ impl ProviderLaunch {
     pub(super) async fn spawn(
         &self,
         bridge_version: &str,
-    ) -> Result<SpawnedProvider, Box<dyn std::error::Error>> {
+    ) -> Result<SpawnedProvider, Box<dyn std::error::Error + Send + Sync>> {
         match self {
             Self::Codex(config) => {
                 let spawned = spawn_codex_driver(config.clone(), bridge_version).await?;
@@ -1402,7 +1402,7 @@ impl ProviderLaunch {
             Self::Acp(descriptor) => {
                 let spawned = spawn_acp_driver(descriptor.clone(), bridge_version)
                     .await
-                    .map_err(|error| -> Box<dyn std::error::Error> {
+                    .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
                         match error {
                             inline_agent_driver_acp::AcpLaunchError::UnsupportedOpenCodeVersion(
                                 message,

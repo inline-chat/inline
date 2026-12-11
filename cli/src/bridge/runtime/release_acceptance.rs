@@ -377,7 +377,7 @@ async fn run_message(
     chat_id: i64,
     number: i64,
     text: &str,
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     run_message_expect(
         bot,
         route,
@@ -401,7 +401,7 @@ async fn run_message_expect(
     number: i64,
     text: &str,
     expected: InboundState,
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     let active = conversation_for_chat(route, chat_id)?;
     let snapshot = active.snapshot();
     let event_id = format!("acceptance-{number}");
@@ -471,7 +471,7 @@ async fn run_message_expect(
 #[tokio::test]
 #[ignore = "real authenticated Codex: disposable handoff turns; Inline transport is local and no production messages are sent"]
 async fn real_codex_default_chat_projects_open_link_and_resume_deliver_final_answers()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let workspace = match std::env::var_os("INLINE_CODEX_SMOKE_WORKSPACE") {
         Some(path) => PathBuf::from(path).canonicalize()?,
         None => tempfile::tempdir()?.keep().canonicalize()?,
@@ -617,7 +617,7 @@ async fn real_codex_default_chat_projects_open_link_and_resume_deliver_final_ans
         assert!(backend.syncs.lock().expect("syncs").iter().any(|batch| batch.mode == proto::AgentSessionSyncMode::History as i32
             && batch.messages.iter().any(|message| matches!(&message.operation, Some(proto::agent_session_message_sync::Operation::Upsert(item)) if item.text.contains(&marker)))),
             "Open must import the real provider history before becoming ready");
-        Ok::<_, Box<dyn std::error::Error>>((target, provider_session))
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>((target, provider_session))
     }).await;
     let release = if let Ok(Ok((target, _))) = &result {
         run_message(&bot, &route, &manager, &identity, *target, 110, "/stop")
@@ -658,7 +658,7 @@ async fn real_codex_default_chat_projects_open_link_and_resume_deliver_final_ans
         for role in [proto::AgentSessionMessageRole::User, proto::AgentSessionMessageRole::Assistant] {
             assert!(syncs.iter().any(|batch| batch.mode == proto::AgentSessionSyncMode::Live as i32 && batch.messages.iter().any(|message| message.role == role as i32 && matches!(message.operation, Some(proto::agent_session_message_sync::Operation::Link(_))))), "user and delivered assistant must link to their existing Inline rows");
         }
-        Ok::<_, Box<dyn std::error::Error>>(())
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
     }).await;
     let release = if matches!(&result, Ok(Ok(()))) {
         run_message(&bot, &route, &manager, &identity, target, 112, "/stop")
@@ -760,7 +760,7 @@ async fn real_codex_default_chat_projects_open_link_and_resume_deliver_final_ans
             &route, &active, &identity, stop, None, sender, promotions).await;
         assert!(released.as_ref().is_err_and(|error| error.downcast_ref::<io::Error>().is_some_and(|error| error.kind() == io::ErrorKind::ConnectionAborted)), "idle stop must end the private epoch");
         assert_eq!(route.store.get_inbound(&stop_event)?.unwrap().state, InboundState::Completed);
-        Ok::<_, Box<dyn std::error::Error>>(())
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
     }).await;
     let stopped = third.driver.shutdown().await;
     bot.shutdown().await?;

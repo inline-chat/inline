@@ -250,7 +250,7 @@ pub(super) struct LoadedAccount {
 
 pub(super) fn load_installation(
     config: &Config,
-) -> Result<LoadedAccount, Box<dyn std::error::Error>> {
+) -> Result<LoadedAccount, Box<dyn std::error::Error + Send + Sync>> {
     load_installed_account(config)?.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
@@ -262,7 +262,7 @@ pub(super) fn load_installation(
 
 pub(super) fn load_installed_account(
     config: &Config,
-) -> Result<Option<LoadedAccount>, Box<dyn std::error::Error>> {
+) -> Result<Option<LoadedAccount>, Box<dyn std::error::Error + Send + Sync>> {
     if let Some(owner_user_id) = current_owner_user_id(config) {
         let paths = BridgePaths::for_owner(config, owner_user_id);
         if paths.config.is_file() {
@@ -292,7 +292,7 @@ pub(super) fn load_installed_account(
 
 pub(super) fn load_all_installed_accounts(
     config: &Config,
-) -> Result<Vec<LoadedAccount>, Box<dyn std::error::Error>> {
+) -> Result<Vec<LoadedAccount>, Box<dyn std::error::Error + Send + Sync>> {
     let accounts_root = config.data_dir.join("bridge").join("accounts");
     let mut candidates = Vec::new();
     if accounts_root.is_dir() {
@@ -320,7 +320,7 @@ pub(super) fn load_all_installed_accounts(
 
 pub(super) fn load_account_at(
     paths: BridgePaths,
-) -> Result<LoadedAccount, Box<dyn std::error::Error>> {
+) -> Result<LoadedAccount, Box<dyn std::error::Error + Send + Sync>> {
     let (account, secrets) = load_account_files(&paths)?;
     validate_account_allowing_signed_out(&account, &secrets)?;
     Ok(LoadedAccount {
@@ -330,7 +330,9 @@ pub(super) fn load_account_at(
     })
 }
 
-pub(super) fn configured_owner_user_id(path: &Path) -> Result<i64, Box<dyn std::error::Error>> {
+pub(super) fn configured_owner_user_id(
+    path: &Path,
+) -> Result<i64, Box<dyn std::error::Error + Send + Sync>> {
     let value: serde_json::Value = read_required_json(path)?;
     value
         .get("ownerUserId")
@@ -356,7 +358,7 @@ pub(super) fn current_owner_user_id(config: &Config) -> Option<i64> {
 
 pub(super) fn load_account_files(
     paths: &BridgePaths,
-) -> Result<(AccountBridgeConfig, AccountBridgeSecrets), Box<dyn std::error::Error>> {
+) -> Result<(AccountBridgeConfig, AccountBridgeSecrets), Box<dyn std::error::Error + Send + Sync>> {
     let value: serde_json::Value = read_required_json(&paths.config)?;
     let version = value
         .get("version")
@@ -407,7 +409,7 @@ fn follow_moved_codex_executables(account: &mut AccountBridgeConfig) {
 pub(super) fn validate_account_location(
     paths: &BridgePaths,
     account: &AccountBridgeConfig,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let account_scoped = paths
         .root
         .parent()
@@ -453,7 +455,7 @@ pub(super) fn account_from_legacy(
     legacy: DevBridgeConfig,
     legacy_secrets: DevBridgeSecrets,
     legacy_root: &Path,
-) -> Result<(AccountBridgeConfig, AccountBridgeSecrets), Box<dyn std::error::Error>> {
+) -> Result<(AccountBridgeConfig, AccountBridgeSecrets), Box<dyn std::error::Error + Send + Sync>> {
     if legacy.version != LEGACY_CONFIG_VERSION || legacy.installation_id != INSTALLATION_ID {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -513,7 +515,7 @@ pub(super) fn account_from_legacy(
 pub(super) fn validate_account_for_setup(
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut repairable = secrets.clone();
     if repairable.control_token.trim().is_empty() {
         repairable.control_token = "pending-setup-repair".to_string();
@@ -550,7 +552,7 @@ pub(super) fn validate_account_for_setup(
 pub(super) fn validate_account(
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     validate_account_allowing_signed_out(account, secrets)?;
     owner_credential(secrets)?;
     Ok(())
@@ -561,7 +563,7 @@ pub(super) fn validate_account(
 pub(super) fn validate_account_allowing_signed_out(
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if account.version != ACCOUNT_CONFIG_VERSION
         || account.owner_user_id <= 0
         || account.api_base_url.trim().is_empty()
@@ -690,7 +692,7 @@ pub(super) fn owner_signed_out(secrets: &AccountBridgeSecrets) -> bool {
 
 pub(super) fn owner_credential(
     secrets: &AccountBridgeSecrets,
-) -> Result<AuthCredential, Box<dyn std::error::Error>> {
+) -> Result<AuthCredential, Box<dyn std::error::Error + Send + Sync>> {
     let credential = match secrets.version {
         1 | ACCOUNT_SECRETS_VERSION
             if secrets.owner_auth.is_none() && !secrets.owner_token.trim().is_empty() =>
@@ -731,7 +733,7 @@ pub(super) fn owner_credential(
 pub(super) fn clear_bridge_owner_authority(
     paths: &BridgePaths,
     expected: &AuthCredential,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let _account_mutation_lock = acquire_account_mutation_lock(paths)?;
     let mut secrets: AccountBridgeSecrets = read_required_json(&paths.secrets)?;
     if owner_credential(&secrets).ok().as_ref() != Some(expected) {
@@ -758,7 +760,7 @@ pub(super) fn has_unsafe_path_components(path: &Path) -> bool {
 
 pub(super) fn primary_installation(
     account: &AccountBridgeConfig,
-) -> Result<&ProviderInstallationConfig, Box<dyn std::error::Error>> {
+) -> Result<&ProviderInstallationConfig, Box<dyn std::error::Error + Send + Sync>> {
     account.providers.first().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
@@ -771,7 +773,7 @@ pub(super) fn primary_installation(
 pub(super) fn provider_credentials<'a>(
     secrets: &'a AccountBridgeSecrets,
     installation: &ProviderInstallationConfig,
-) -> Result<&'a ProviderCredentials, Box<dyn std::error::Error>> {
+) -> Result<&'a ProviderCredentials, Box<dyn std::error::Error + Send + Sync>> {
     secrets
         .providers
         .iter()
@@ -788,7 +790,7 @@ pub(super) fn provider_credentials<'a>(
 pub(super) fn replace_provider(
     account: &mut AccountBridgeConfig,
     replacement: ProviderInstallationConfig,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let provider = account
         .providers
         .iter_mut()
@@ -803,7 +805,7 @@ pub(super) fn upsert_provider_identity(
     secrets: &mut AccountBridgeSecrets,
     installation: ProviderInstallationConfig,
     credentials: ProviderCredentials,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if installation.installation_id != credentials.installation_id
         || installation.bot_user_id != credentials.bot_user_id
     {
@@ -857,7 +859,7 @@ pub(super) fn print_status(
     result: &service::BridgeStatus,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if json {
         output::print_json(result, json_format)?;
     } else if result.installed {

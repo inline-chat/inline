@@ -775,7 +775,9 @@ fn recover_failed_launch(
     None
 }
 
-pub(super) async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) async fn run(
+    config_path: PathBuf,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let paths = BridgePaths::for_config_path(&fs::canonicalize(config_path)?)?;
     super::ensure_private_dir(&paths.root)?;
     let _lock = crate::update::store::lock(&paths.root.join("supervisor.lock"))?;

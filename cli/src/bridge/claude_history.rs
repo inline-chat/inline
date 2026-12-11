@@ -906,7 +906,7 @@ pub(super) async fn handle_claude_history_command(
     bot: &InlineClient,
     record: &InboundRecord,
     route: &InboundRoute,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     if claude_history_command_for_provider(
         &route.provider_id,
         &record.direction.text,
@@ -941,7 +941,7 @@ pub(super) async fn handle_active_claude_history_command(
     bot: &InlineClient,
     record: &InboundRecord,
     route: &InboundRoute,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     if claude_history_command_for_provider(
         &route.provider_id,
         &record.direction.text,
@@ -965,7 +965,7 @@ pub(super) async fn handle_claude_history_import_thread_message(
     bot: &InlineClient,
     event: &ClientEvent,
     route: &InboundRoute,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let ClientEvent::MessageStored { message } = event else {
         return Ok(false);
     };
@@ -1037,7 +1037,7 @@ async fn handle_claude_history_command_inner(
     record: &InboundRecord,
     route: &InboundRoute,
     command: &CommandInvocation,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if !command.arguments.trim().is_empty() {
         return send_history_reply(
             bot,
@@ -1212,7 +1212,7 @@ pub(super) async fn handle_claude_history_action(
     bot: &InlineClient,
     event: &ClientEvent,
     route: &InboundRoute,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     if route.provider_id.as_str() != "claude" {
         return Ok(false);
     }
@@ -1374,7 +1374,7 @@ pub(super) async fn handle_active_claude_history_action(
     bot: &InlineClient,
     event: &ClientEvent,
     route: &InboundRoute,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     if route.provider_id.as_str() != "claude" {
         return Ok(false);
     }
@@ -1404,7 +1404,7 @@ async fn import_claude_history(
     history: &ClaudeHistoryRuntime,
     store: &BridgeStore,
     import: &ClaudeHistoryImport,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let transcript = match import.transcript.as_ref() {
         Some(transcript) => transcript.clone(),
         None => {
@@ -1558,7 +1558,7 @@ async fn send_import_text(
     text: &str,
     token: &str,
     suffix: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut request = SendTextRequest::new(
         PeerRef::Chat {
             chat_id: InlineId::new(chat_id),
@@ -1585,7 +1585,7 @@ async fn edit_history_opened(
     message_id: i64,
     thread_id: i64,
     truncated: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let note = if truncated {
         " The safe import limit was reached."
     } else {
@@ -1614,7 +1614,7 @@ async fn edit_history_failure(
     bot: &InlineClient,
     import: &ClaudeHistoryImport,
     thread_id: Option<i64>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (text, link) = match thread_id {
         Some(thread_id) => (
             "The import stopped before the transcript was complete. Retry continues publishing into the same thread; it will not create another one.",
@@ -1662,7 +1662,7 @@ async fn answer_history_action(
     bot: &InlineClient,
     interaction_id: InlineId,
     toast: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     bot.answer_message_action(inline_client::AnswerMessageActionRequest {
         interaction_id,
         toast: Some(toast.to_string()),
@@ -1676,7 +1676,7 @@ async fn send_history_reply(
     record: &InboundRecord,
     text: &str,
     suffix: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut request = SendTextRequest::new(
         PeerRef::Chat {
             chat_id: InlineId::new(record.binding.chat_id),
@@ -1697,7 +1697,7 @@ fn picker_card(
     token: &str,
     picker: &ClaudeHistoryPicker,
     page_index: usize,
-) -> Result<(String, MessageActions), Box<dyn std::error::Error>> {
+) -> Result<(String, MessageActions), Box<dyn std::error::Error + Send + Sync>> {
     let page = claude_session_page(&picker.sessions, page_index)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid history page"))?;
     let page_count = picker.sessions.len().div_ceil(PAGE_SIZE);
@@ -1825,7 +1825,7 @@ fn text_chunks(text: &str, maximum_utf16: usize, maximum_bytes: usize) -> Vec<St
 fn ensure_history_command_started(
     store: &BridgeStore,
     record: &InboundRecord,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     match store.get_inbound(&record.event_id)? {
         Some(existing) if existing.state == InboundState::Started => Ok(true),
         Some(existing) if existing.state == InboundState::Accepted => {
