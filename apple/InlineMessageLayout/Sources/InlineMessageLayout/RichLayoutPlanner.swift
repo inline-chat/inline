@@ -389,10 +389,13 @@ struct RichBuilder {
     for row in table.rows {
       for (column, cell) in row.enumerated() {
         let measured = unbounded(cell)
-        let natural = measured.size.width
-        let word = widestWord(measured)
+        // A column can't be narrower than its widest word without breaking it. Unrounded
+        // widths: the grid's rounding forgives float noise and can come out a
+        // hair under the text (59.0003 to 59), and the cell would then break its only word.
+        let natural = measured.lines.map { $0.frame.maxX + $0.trailingIndent }.max() ?? 0
+        let word = measured.widestUnbreakableRunWidth()
         let low = ceil(word + padding * 2)
-        let high = max(low, min(max(1, width), ceil(natural) + padding * 2))
+        let high = max(low, min(max(1, width), ceil(natural + padding * 2)))
         minimum[column] = max(minimum[column], low)
         maximum[column] = max(maximum[column], high)
       }
@@ -446,12 +449,6 @@ struct RichBuilder {
     claimsMaximumWidth = true
     y = frame.maxY
     return true
-  }
-
-  /// The widest run between whitespace: a column can't be narrower without breaking a word.
-  /// Read from the cell's own unbounded layout instead of typesetting each word.
-  func widestWord(_ cell: TextLayout) -> CGFloat {
-    grid.ceil(cell.widestUnbreakableRunWidth())
   }
 
   /// Column widths between each column's minimum and maximum, sharing spare width by how much
