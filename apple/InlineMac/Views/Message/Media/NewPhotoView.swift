@@ -130,8 +130,24 @@ final class NewPhotoView: NSView {
     }
   }
 
+  /// Set for a message's single photo, whose frame a caption or link preview can widen past the photo's aspect: the
+  /// image is then fitted and centered over its blurred thumbnail (`MessageSizeCalculator.mediaContentRect`). Album
+  /// tiles keep filling (cropping to) their frames.
+  var fitsImageToFrame = false {
+    didSet {
+      guard fitsImageToFrame != oldValue else { return }
+      layoutParts()
+      updateImageLayerFrame()
+    }
+  }
+
+  private var naturalImageSize: CGSize? {
+    MessageSizeCalculator.naturalPhotoSize(fullMessage)
+  }
+
   /// The image, its placeholder and the tiny thumbnail: full height, and past the leading and trailing edges by the
-  /// bubble bleed (mirrored in right-to-left, as their leading and trailing constraints were).
+  /// bubble bleed (mirrored in right-to-left, as their leading and trailing constraints were). A fitted image
+  /// (`fitsImageToFrame`) sits centered in the view.
   private func layoutParts() {
     let leadingBleed = bubbleBleed?.leadingBleed ?? 0
     let trailingBleed = bubbleBleed?.trailingBleed ?? 0
@@ -139,9 +155,18 @@ final class NewPhotoView: NSView {
     let left = rightToLeft ? trailingBleed : leadingBleed
     let right = rightToLeft ? leadingBleed : trailingBleed
     let frame = NSRect(x: -left, y: 0, width: bounds.width + left + right, height: bounds.height)
-    for view in [tinyThumbnailBackgroundView, backgroundView, imageView] where view.frame != frame {
+    let imageFrame = fittedImageRect() ?? frame
+    for view in [tinyThumbnailBackgroundView, backgroundView] where view.frame != frame {
       view.frame = frame
     }
+    if imageView.frame != imageFrame { imageView.frame = imageFrame }
+  }
+
+  /// The image's rect when it is fitted inside a wider frame, else nil (it fills the frame and its bleed).
+  private func fittedImageRect() -> NSRect? {
+    guard fitsImageToFrame else { return nil }
+    let rect = MessageSizeCalculator.mediaContentRect(naturalSize: naturalImageSize, in: bounds)
+    return rect == bounds ? nil : rect
   }
 
   // Call for updating image when the message is updated
@@ -287,7 +312,7 @@ final class NewPhotoView: NSView {
 
   private func preferredImageTargetSize(for message: FullMessage) -> CGSize {
     if bounds.width > 0, bounds.height > 0 {
-      return bounds.size
+      return fittedImageRect()?.size ?? bounds.size
     }
 
     guard let photoSize = message.photoInfo?.bestPhotoSize(),

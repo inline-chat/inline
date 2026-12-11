@@ -935,12 +935,22 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       guard case .message = id, let (_, message, _, plan) = messagePlan(id, column: column) else { continue }
       let hasCaption = message.message.text?.isEmpty == false
       if let photoInfo = message.photoInfo {
-        prewarmPhotoDisplay(photoInfo, cacheKey: nil, targetSize: plan.photo?.size, hasCaption: hasCaption, scale: scale)
+        // As NewPhotoView loads it: fitted when a caption widened its frame.
+        let targetSize = MessageSizeCalculator.mediaContentSize(
+          naturalSize: MessageSizeCalculator.naturalPhotoSize(message), frameSize: plan.photo?.size
+        )
+        prewarmPhotoDisplay(photoInfo, cacheKey: nil, targetSize: targetSize, hasCaption: hasCaption, scale: scale)
       }
       if let videoInfo = message.videoInfo, let thumbnail = videoInfo.thumbnail {
         let videoId = videoInfo.video.id ?? thumbnail.id
         prewarmPhotoDisplay(
-          thumbnail, cacheKey: "video-thumb-\(videoId)", targetSize: plan.video?.size, hasCaption: hasCaption, scale: scale
+          thumbnail,
+          cacheKey: "video-thumb-\(videoId)",
+          targetSize: MessageSizeCalculator.mediaContentSize(
+            naturalSize: MessageSizeCalculator.naturalVideoSize(message), frameSize: plan.video?.size
+          ),
+          hasCaption: hasCaption,
+          scale: scale
         )
       }
     }

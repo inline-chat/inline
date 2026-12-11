@@ -83,6 +83,57 @@ class MessageSizeCalculator {
   static let replyThreadSummaryHeight: CGFloat = ReplyThreadSummaryView.height(hasTitle: false)
   /// The band of the bubble's color around photos, videos and albums in bubbles.
   static let mediaFrameInset: CGFloat = 1
+  /// A single photo or video with a caption is never narrower than this, so its caption has room.
+  static let captionedMediaMinWidth: CGFloat = 170
+  /// How far a picture may fall short of its frame and still fill it (cropping that much) rather than sit fitted
+  /// over its blurred thumbnail.
+  static let mediaFillLeeway: CGFloat = 4
+
+  /// A message's photo's own size in pixels, for `mediaContentRect`.
+  static func naturalPhotoSize(_ message: FullMessage) -> CGSize? {
+    guard let size = message.photoInfo?.bestPhotoSize(), let width = size.width, let height = size.height,
+          width > 0, height > 0
+    else { return nil }
+    return CGSize(width: width, height: height)
+  }
+
+  /// A message's video's own size in pixels (else its thumbnail's), for `mediaContentRect`.
+  static func naturalVideoSize(_ message: FullMessage) -> CGSize? {
+    if let video = message.videoInfo?.video, let width = video.width, let height = video.height, width > 0,
+       height > 0
+    {
+      return CGSize(width: width, height: height)
+    }
+    guard let size = message.videoInfo?.thumbnail?.bestPhotoSize(), let width = size.width,
+          let height = size.height, width > 0, height > 0
+    else { return nil }
+    return CGSize(width: width, height: height)
+  }
+
+  /// The size a single photo or video's picture is drawn (and so loaded) at in a frame of `frameSize`.
+  static func mediaContentSize(naturalSize: CGSize?, frameSize: CGSize?) -> CGSize? {
+    frameSize.map { mediaContentRect(naturalSize: naturalSize, in: NSRect(origin: .zero, size: $0)).size }
+  }
+
+  /// Where a picture of `naturalSize` draws in a media frame `rect`. A caption or link preview can widen a single
+  /// photo or video's frame past its aspect; the picture is then fitted and centered over its blurred thumbnail.
+  /// Otherwise (and with no size known) it fills the frame.
+  static func mediaContentRect(naturalSize: CGSize?, in rect: NSRect) -> NSRect {
+    guard let naturalSize, naturalSize.width > 0, naturalSize.height > 0, rect.width > 0, rect.height > 0 else {
+      return rect
+    }
+    let scale = min(rect.width / naturalSize.width, rect.height / naturalSize.height)
+    let fitted = CGSize(width: ceil(naturalSize.width * scale), height: ceil(naturalSize.height * scale))
+    if fitted.width >= rect.width - mediaFillLeeway, fitted.height >= rect.height - mediaFillLeeway {
+      return rect
+    }
+    return NSRect(
+      x: rect.minX + floor((rect.width - fitted.width) / 2),
+      y: rect.minY + floor((rect.height - fitted.height) / 2),
+      width: fitted.width,
+      height: fitted.height
+    )
+  }
 
   private func hasBubbleColor(
     style: RenderStyle,
@@ -928,6 +979,22 @@ class MessageSizeCalculator {
       }
     }
 
+    // A single photo or video in a bubble follows Telegram: its caption and link preview wrap at the media's max
+    // width rather than its fitted width, and its frame then widens to the bubble they make (`widenedMediaPlan`),
+    // the picture fitted over its blurred thumbnail. A captioned one is at least `captionedMediaMinWidth` wide.
+    let singleMediaMaxWidth: CGFloat? = hasBubbleColor && props.album == nil && !isSticker
+      && (photoSize != nil || videoSize != nil)
+      ? max(1, min(maxMediaSide, parentAvailableWidth - 2 * mediaInset))
+      : nil
+    let singleMediaAspect: CGFloat? = (photoSize ?? videoSize).flatMap { size in
+      size.width > 0 && size.height > 0 ? size.width / size.height : nil
+    }
+    if let singleMediaMaxWidth, hasText {
+      let minWidth = min(Self.captionedMediaMinWidth, singleMediaMaxWidth)
+      if let size = photoSize, size.width < minWidth { photoSize = CGSize(width: minWidth, height: size.height) }
+      if let size = videoSize, size.width < minWidth { videoSize = CGSize(width: minWidth, height: size.height) }
+    }
+
     // Calculate document width first if we have a document
     var documentWidth: CGFloat?
     if hasDocument {
@@ -955,9 +1022,16 @@ class MessageSizeCalculator {
     // Calculate attachments width first if we have attachments
     var attachmentsWidth: CGFloat?
     if hasAttachments {
-      let attachmentAvailableWidth = hasURLPreviewAttachment
+      var attachmentAvailableWidth = hasURLPreviewAttachment
         ? max(1, parentAvailableWidth - (bubbleContentHorizontalInset * 2))
         : parentAvailableWidth
+      // Under a single photo or video they stay within the media's max width.
+      if let singleMediaMaxWidth {
+        attachmentAvailableWidth = min(
+          attachmentAvailableWidth,
+          max(1, singleMediaMaxWidth + 2 * mediaInset - bubbleContentHorizontalInset * 2)
+        )
+      }
       attachmentsWidth = attachmentGroupWidth(
         parentAvailableWidth: attachmentAvailableWidth,
         style: .bubble
@@ -977,10 +1051,12 @@ class MessageSizeCalculator {
     // When we have media that constrains the width, we need to account for bubble padding
     // to ensure text doesn't overflow the bubble bounds
     if hasMedia, let photoSize {
-      // Photos strictly constrain text width
-      availableWidth = photoSize.width + 2 * mediaInset - (bubbleContentHorizontalInset * 2)
+      // Media constrain the caption: to their max width when single, else to their own width.
+      availableWidth = max(photoSize.width, singleMediaMaxWidth ?? 0) + 2 * mediaInset
+        - (bubbleContentHorizontalInset * 2)
     } else if hasMedia, let videoSize {
-      availableWidth = videoSize.width + 2 * mediaInset - (bubbleContentHorizontalInset * 2)
+      availableWidth = max(videoSize.width, singleMediaMaxWidth ?? 0) + 2 * mediaInset
+        - (bubbleContentHorizontalInset * 2)
     } else if hasDocument {
       // Documents don't restrict text width like photos - text can use full parent width
       availableWidth = parentAvailableWidth - (bubbleContentHorizontalInset * 2)
@@ -1467,7 +1543,8 @@ class MessageSizeCalculator {
       let timeWidth = timePlan!.size.width + timePlan!.spacing.horizontalTotal
       let totalWidth = textWidth + timeWidth
 
-      let mediaWidth = (photoPlan?.size.width ?? videoPlan?.size.width ?? 0) + 2 * mediaInset
+      let mediaWidth = max(photoPlan?.size.width ?? videoPlan?.size.width ?? 0, singleMediaMaxWidth ?? 0)
+        + 2 * mediaInset
       if totalWidth > mediaWidth {
         isSingleLine = false
       }
@@ -1539,6 +1616,13 @@ class MessageSizeCalculator {
     if let videoPlan {
       bubbleHeight += videoPlan.spacing.top + videoPlan.size.height + videoPlan.spacing.bottom
       bubbleWidth = videoPlan.size.width + videoPlan.spacing.left + videoPlan.spacing.right
+    }
+    // A single photo or video's caption may be wider than the media (`singleMediaMaxWidth`).
+    if singleMediaMaxWidth != nil, let textPlan {
+      bubbleWidth = max(bubbleWidth, textPlan.size.width + textPlan.spacing.horizontalTotal)
+      if isSingleLine, let timePlan {
+        bubbleWidth = max(bubbleWidth, textPlan.size.width + textPlan.spacing.horizontalTotal + timePlan.size.width)
+      }
     }
     if let documentPlan {
       bubbleHeight += documentPlan.size.height
@@ -1634,6 +1718,24 @@ class MessageSizeCalculator {
         bubbleWidth,
         resolvedAttachmentsPlan.size.width + resolvedAttachmentsPlan.spacing.horizontalTotal
       )
+    }
+
+    // The single photo or video spans the bubble its caption, link preview, reactions or thread summary made.
+    if let singleMediaMaxWidth, let singleMediaAspect {
+      func widenedMediaPlan(_ plan: LayoutPlan) -> LayoutPlan {
+        let width = bubbleWidth - plan.spacing.left - plan.spacing.right
+        guard width > plan.size.width else { return plan }
+        let height = max(plan.size.height, min(singleMediaMaxWidth, ceil(width / singleMediaAspect)))
+        bubbleHeight += height - plan.size.height
+        var widened = plan
+        widened.size = CGSize(width: width, height: height)
+        return widened
+      }
+      if let plan = photoPlan {
+        photoPlan = widenedMediaPlan(plan)
+      } else if let plan = videoPlan {
+        videoPlan = widenedMediaPlan(plan)
+      }
     }
 
     if hasActionRows {

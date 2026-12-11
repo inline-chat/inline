@@ -507,6 +507,8 @@ class MessageViewAppKit: NSView {
     let view = NewPhotoView(fullMessage, scrollState: scrollState)
     // Placed by frame (`layoutParts`); the view opts itself into constraints.
     view.translatesAutoresizingMaskIntoConstraints = true
+    // A caption or link preview can widen the bubble past the photo (`MessageSizeCalculator`).
+    view.fitsImageToFrame = true
     photoViewIfLoaded = view
     return view
   }()
@@ -591,6 +593,8 @@ class MessageViewAppKit: NSView {
     let view = NewVideoView(fullMessage, scrollState: scrollState)
     // Placed by frame (`layoutParts`); the view opts itself into constraints.
     view.translatesAutoresizingMaskIntoConstraints = true
+    // A caption or link preview can widen the bubble past the video (`MessageSizeCalculator`).
+    view.fitsPictureToFrame = true
     videoViewIfLoaded = view
     return view
   }()

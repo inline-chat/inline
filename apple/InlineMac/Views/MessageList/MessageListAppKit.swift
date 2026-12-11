@@ -4134,7 +4134,11 @@ class MessageListAppKit: NSViewController {
       prewarmPhotoDisplay(
         photoInfo,
         cacheKey: nil,
-        targetSize: layout.photo?.size,
+        // As NewPhotoView loads it: fitted when a caption widened its frame.
+        targetSize: MessageSizeCalculator.mediaContentSize(
+          naturalSize: MessageSizeCalculator.naturalPhotoSize(fullMessage),
+          frameSize: layout.photo?.size
+        ),
         hasCaption: hasCaption,
         scale: scale
       )
@@ -4146,7 +4150,10 @@ class MessageListAppKit: NSViewController {
         prewarmPhotoDisplay(
           thumbnail,
           cacheKey: "video-thumb-\(videoId)",
-          targetSize: layout.video?.size,
+          targetSize: MessageSizeCalculator.mediaContentSize(
+            naturalSize: MessageSizeCalculator.naturalVideoSize(fullMessage),
+            frameSize: layout.video?.size
+          ),
           hasCaption: hasCaption,
           scale: scale
         )

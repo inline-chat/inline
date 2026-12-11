@@ -600,6 +600,28 @@ final class NewVideoView: NSView {
     layoutParts()
   }
 
+  /// Set for a message's single video, whose frame a caption or link preview can widen past the video's aspect: the
+  /// picture is then fitted and centered over its blurred thumbnail (`MessageSizeCalculator.mediaContentRect`).
+  /// Album tiles keep filling (cropping to) their frames.
+  var fitsPictureToFrame = false {
+    didSet {
+      guard fitsPictureToFrame != oldValue else { return }
+      layoutParts()
+      updateImageLayerFrame()
+    }
+  }
+
+  private var naturalPictureSize: CGSize? {
+    MessageSizeCalculator.naturalVideoSize(fullMessage)
+  }
+
+  /// The picture's rect when it is fitted inside a wider frame, else nil (it fills the frame and its bleed).
+  private func fittedPictureRect() -> NSRect? {
+    guard fitsPictureToFrame else { return nil }
+    let rect = MessageSizeCalculator.mediaContentRect(naturalSize: naturalPictureSize, in: bounds)
+    return rect == bounds ? nil : rect
+  }
+
   /// Set when this video reaches the bubble's bottom edge: the picture continues past the view's
   /// bounds into the tail, and the badge and controls stay on the bubble's body.
   var bubbleBleed: MessageBubbleTailGeometry.MediaBleed? {
@@ -623,8 +645,12 @@ final class NewVideoView: NSView {
     let left = rightToLeft ? trailingBleed : leadingBleed
     let right = rightToLeft ? leadingBleed : trailingBleed
     let bleedFrame = NSRect(x: -left, y: 0, width: size.width + left + right, height: size.height)
-    for view in [tinyThumbnailBackgroundView, backgroundView, animatedPlayerView, imageView] where view.frame != bleedFrame {
+    let pictureFrame = fittedPictureRect() ?? bleedFrame
+    for view in [tinyThumbnailBackgroundView, backgroundView] where view.frame != bleedFrame {
       view.frame = bleedFrame
+    }
+    for view in [animatedPlayerView, imageView] where view.frame != pictureFrame {
+      view.frame = pictureFrame
     }
     let overlayFrame = NSRect(origin: .zero, size: size)
     if overlayView.frame != overlayFrame { overlayView.frame = overlayFrame }
@@ -742,7 +768,7 @@ final class NewVideoView: NSView {
 
   private func preferredThumbnailTargetSize(from size: PhotoSize) -> CGSize {
     if bounds.width > 0, bounds.height > 0 {
-      return bounds.size
+      return fittedPictureRect()?.size ?? bounds.size
     }
 
     guard let width = size.width,
