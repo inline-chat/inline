@@ -35,6 +35,7 @@ import {
   GetSpacesResult,
   GetUserResult,
   LeaveSpaceResult,
+  SearchContactsResult,
   UpdateProfilePhotoResult,
   UpdateProfileResult,
 } from "./v1IdentitySpacesSchemas.effect"
@@ -81,6 +82,9 @@ const fixtures = {
   }),
   getMe: decode(GetMeResult, { user }),
   getUser: decode(GetUserResult, { user: minUser }),
+  searchContacts: decode(SearchContactsResult, {
+    users: [minUser],
+  }),
   updateProfile: decode(UpdateProfileResult, { user }),
   updateProfilePhoto: decode(UpdateProfilePhotoResult, {
     user,
@@ -145,6 +149,10 @@ const makeOperations = (
   getUser: () => {
     calls.push("getUser")
     return Effect.succeed(fixtures.getUser)
+  },
+  searchContacts: () => {
+    calls.push("searchContacts")
+    return Effect.succeed(fixtures.searchContacts)
   },
   updateProfile: () => {
     calls.push("updateProfile")
@@ -278,6 +286,11 @@ const routeCases: ReadonlyArray<{
     input: { id: 43 },
   },
   {
+    operation: "searchContacts",
+    method: "searchContacts",
+    input: { q: "in", limit: 20 },
+  },
+  {
     operation: "updateProfile",
     method: "updateProfile",
     input: { firstName: "Mo" },
@@ -399,6 +412,58 @@ describe("Effect /v1 identity and spaces routes", () => {
     }
   })
 
+  it("preserves legacy integer coercion for searchContacts", async () => {
+    // The retired Elysia `t.Integer()` route decoded these GET, JSON and form
+    // requests to `{ q: "in", limit: 20 }`; pre-2026-08-17 Apple builds send the GET.
+    const searchInputs: Array<unknown> = []
+    const kernel = makeKernel({
+      operations: makeOperations({
+        searchContacts: (input) => {
+          searchInputs.push(input)
+          return Effect.succeed(fixtures.searchContacts)
+        },
+      }),
+    })
+
+    try {
+      await expectSuccess(
+        await kernel.handler(
+          new Request("http://inline.test/v1/searchContacts?q=in&limit=20", {
+            headers: { authorization: "Bearer 42:token" },
+          }),
+        ),
+      )
+      await expectSuccess(
+        await kernel.handler(
+          new Request("http://inline.test/v1/searchContacts", {
+            method: "POST",
+            headers: { authorization: "Bearer 42:token", "content-type": "application/json" },
+            body: JSON.stringify({ q: "in", limit: "20" }),
+          }),
+        ),
+      )
+      await expectSuccess(
+        await kernel.handler(
+          new Request("http://inline.test/v1/searchContacts", {
+            method: "POST",
+            headers: {
+              authorization: "Bearer 42:token",
+              "content-type": "application/x-www-form-urlencoded",
+            },
+            body: "q=in&limit=20",
+          }),
+        ),
+      )
+      expect(searchInputs).toEqual([
+        { q: "in", limit: 20 },
+        { q: "in", limit: 20 },
+        { q: "in", limit: 20 },
+      ])
+    } finally {
+      await kernel.dispose()
+    }
+  })
+
   it("no longer routes removed legacy methods", async () => {
     const calls: Array<V1IdentitySpacesOperation> = []
     const tokens: Array<string> = []
@@ -413,7 +478,7 @@ describe("Effect /v1 identity and spaces routes", () => {
     })
 
     try {
-      for (const method of ["getInviteCodes", "searchContacts", "updateStatus"]) {
+      for (const method of ["getInviteCodes", "updateStatus"]) {
         const get = await kernel.handler(
           new Request(`http://inline.test/v1/${method}?q=in&online=true`, {
             headers: {
@@ -886,6 +951,7 @@ const makeLegacyOperations = (
   checkUsername: async () => unused("checkUsername"),
   getMe: async () => unused("getMe"),
   getUser: async () => unused("getUser"),
+  searchContacts: async () => unused("searchContacts"),
   updateProfile: async () => unused("updateProfile"),
   updateProfilePhoto: async () => unused("updateProfilePhoto"),
   createSpace: async () => unused("createSpace"),

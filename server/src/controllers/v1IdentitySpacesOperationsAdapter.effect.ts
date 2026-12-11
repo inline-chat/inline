@@ -11,6 +11,7 @@ import {
   GetSpacesResult,
   GetUserResult,
   LeaveSpaceResult,
+  SearchContactsResult,
   UpdateProfilePhotoResult,
   UpdateProfileResult,
   type AddMemberInput,
@@ -24,6 +25,7 @@ import {
   type GetUserInput,
   type LeaveSpaceInput,
   type SavePushNotificationInput,
+  type SearchContactsInput,
   type UpdateProfileInput,
   type UpdateProfilePhotoInput,
 } from "./v1IdentitySpacesSchemas.effect"
@@ -40,6 +42,7 @@ export interface LegacyV1IdentitySpacesOperations {
   readonly checkUsername: (input: CheckUsernameInput, context: V1IdentitySpacesContext) => Promise<unknown>
   readonly getMe: (input: GetMeInput, context: V1IdentitySpacesContext) => Promise<unknown>
   readonly getUser: (input: GetUserInput, context: V1IdentitySpacesContext) => Promise<unknown>
+  readonly searchContacts: (input: SearchContactsInput, context: V1IdentitySpacesContext) => Promise<unknown>
   readonly updateProfile: (input: UpdateProfileInput, context: V1IdentitySpacesContext) => Promise<unknown>
   readonly updateProfilePhoto: (input: UpdateProfilePhotoInput, context: V1IdentitySpacesContext) => Promise<unknown>
   readonly createSpace: (input: CreateSpaceInput, context: V1IdentitySpacesContext) => Promise<unknown>
@@ -118,6 +121,8 @@ export const makeV1IdentitySpacesOperations = (
     invokeAndDecode("v1.checkUsername", CheckUsernameResult, () => legacy.checkUsername(input, context)),
   getMe: (input, context) => invokeAndDecode("v1.getMe", GetMeResult, () => legacy.getMe(input, context)),
   getUser: (input, context) => invokeAndDecode("v1.getUser", GetUserResult, () => legacy.getUser(input, context)),
+  searchContacts: (input, context) =>
+    invokeAndDecode("v1.searchContacts", SearchContactsResult, () => legacy.searchContacts(input, context)),
   updateProfile: (input, context) =>
     invokeAndDecode("v1.updateProfile", UpdateProfileResult, () => legacy.updateProfile(input, context)),
   updateProfilePhoto: (input, context) =>

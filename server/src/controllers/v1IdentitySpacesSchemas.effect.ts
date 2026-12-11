@@ -136,6 +136,21 @@ export const GetUserResult = Schema.Struct({
 })
 export type GetUserResult = typeof GetUserResult.Type
 
+export const SearchContactsInput = Schema.Struct({
+  q: Schema.String,
+  limit: Schema.optionalKey(WireSafeInteger),
+}).annotate({
+  identifier: "SearchContactsInput",
+})
+export type SearchContactsInput = typeof SearchContactsInput.Type
+
+export const SearchContactsResult = Schema.Struct({
+  users: Schema.Array(MinUserInfo),
+}).annotate({
+  identifier: "SearchContactsResult",
+})
+export type SearchContactsResult = typeof SearchContactsResult.Type
+
 export const UpdateProfileInput = Schema.Struct({
   firstName: OptionalString,
   lastName: OptionalString,

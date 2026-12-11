@@ -10,6 +10,7 @@ import { handler as getSpacesHandler } from "@in/server/methods/getSpaces"
 import { handler as getUserHandler } from "@in/server/methods/getUser"
 import { handler as leaveSpaceHandler } from "@in/server/methods/leaveSpace"
 import { handler as savePushNotificationHandler } from "@in/server/methods/savePushNotification"
+import { handler as searchContactsHandler } from "@in/server/methods/searchContacts"
 import { handler as updateProfileHandler } from "@in/server/methods/updateProfile"
 import { handler as updateProfilePhotoHandler } from "@in/server/methods/updateProfilePhoto"
 import { V1IdentitySpacesOperations } from "./v1IdentitySpacesOperations.effect"
@@ -21,6 +22,7 @@ export const V1IdentitySpacesOperationsLive = Layer.succeed(
     checkUsername: (input, context) => checkUsernameHandler({ ...input }, context),
     getMe: (input, context) => getMeHandler({ ...input }, context),
     getUser: (input, context) => getUserHandler({ ...input }, context),
+    searchContacts: (input, context) => searchContactsHandler({ ...input }, context),
     updateProfile: (input, context) => updateProfileHandler({ ...input }, context),
     updateProfilePhoto: (input, context) => updateProfilePhotoHandler({ ...input }, context),
     createSpace: (input, context) => createSpaceHandler({ ...input }, context),
