@@ -373,7 +373,7 @@ final class BillingSettingsModel {
     stopWatching()
     let userID = Auth.shared.getCurrentUserId()
     pushWatch = ValueObservation
-      .tracking { db -> Bool in
+      .trackingConstantRegion { db -> Bool in
         if let spaceID {
           return try Space.fetchOne(db, id: spaceID)?.isPro ?? false
         }
