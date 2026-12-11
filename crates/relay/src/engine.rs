@@ -1640,8 +1640,19 @@ impl Relay {
             self.notice(pending.inline_id, format!("queued_edit_delivered:{}", pending.inline_id),
                 format!("{} received the earlier version before your edit. Send a new message with the correction.", self.config.network_name)).await?;
         }
+        let [.., notice_key] = crate::store::send_scratch_keys(pending.inline_id);
+        let delayed_notice = self
+            .store
+            .kv_get(&notice_key)?
+            .and_then(|id| id.parse::<i64>().ok())
+            .filter(|id| *id > 0);
         self.store
             .settle_send(&pending.request_id, Some(remote_id))?;
+        // The owner was told it was late; now the notice says it arrived.
+        if let Some(id) = delayed_notice {
+            let text = format!("Delivered to {} after a delay.", self.config.agent_name);
+            self.inline_soft(self.inline.edit(id, &text, None).await);
+        }
         Ok(())
     }
 
@@ -1674,20 +1685,31 @@ impl Relay {
         let delay = 15i64 << attempts.min(6);
         self.store
             .defer_send(&pending.request_id, attempts, now() + delay.min(900))?;
+        // A single blip (a link the network rotates, a quick reconnect) is
+        // retried as soon as the connector is ready again, so the owner
+        // hears of it only when a retry fails too, or right away when they
+        // must act (sign-in) or the network isn't served here.
         let [.., notice_key] = crate::store::send_scratch_keys(pending.inline_id);
-        if self.store.kv_get(&notice_key)?.is_none() {
+        if (waits || attempts >= 2) && self.store.kv_get(&notice_key)?.is_none() {
             let reason = if error.kind == FailureKind::NeedsLogin {
                 format!("{} sign-in is needed", self.config.network_name)
             } else {
                 error.message.clone()
             };
-            self.notice(
-                pending.inline_id,
-                format!("delayed:{}", pending.inline_id),
-                format!("Not delivered yet ({reason}). The bridge will keep trying."),
-            )
-            .await?;
-            self.store.kv_set(&notice_key, "1")?;
+            let id = self
+                .inline
+                .post(&InlinePost {
+                    text: format!("Not delivered yet ({reason}). The bridge will keep trying."),
+                    reply_to: Some(pending.inline_id),
+                    key: format!("delayed:{}", pending.inline_id),
+                    file: None,
+                    buttons: Vec::new(),
+                    silent: true,
+                    as_owner: false,
+                })
+                .await?;
+            // Kept so the notice can say so once the message lands.
+            self.store.kv_set(&notice_key, &id.to_string())?;
         }
         Ok(())
     }
