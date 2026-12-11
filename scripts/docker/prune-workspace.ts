@@ -10,6 +10,7 @@ type PackageJson = {
   devDependencies?: Record<string, string>
   optionalDependencies?: Record<string, string>
   peerDependencies?: Record<string, string>
+  patchedDependencies?: Record<string, string>
 }
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
@@ -49,9 +50,15 @@ const installPackageJson = {
 }
 await writeJson(resolve(jsonDir, "package.json"), installPackageJson)
 await writeJson(resolve(fullDir, "package.json"), installPackageJson)
-for (const name of ["bun.lock", "bunfig.toml"]) {
-  await copyFile(resolve(repoRoot, name), resolve(jsonDir, name))
-  await copyFile(resolve(repoRoot, name), resolve(fullDir, name))
+// The frozen install applies (and hashes) every patched dependency, so the
+// patch files travel with the lockfile into both install contexts.
+const patchFiles = Object.values(rootPackageJson.patchedDependencies ?? {})
+for (const name of ["bun.lock", "bunfig.toml", ...patchFiles]) {
+  if (relative(repoRoot, resolve(repoRoot, name)).startsWith("..")) throw new Error(`Patch outside the repository: ${name}`)
+  for (const dir of [jsonDir, fullDir]) {
+    await mkdir(dirname(resolve(dir, name)), { recursive: true })
+    await copyFile(resolve(repoRoot, name), resolve(dir, name))
+  }
 }
 
 for (const { relPath } of allWorkspaces.byName.values()) {
