@@ -305,6 +305,9 @@ struct FakeConnector {
     /// Reported as `Capabilities::turns`.
     turns: Mutex<bool>,
     reply_threads: Mutex<bool>,
+    /// `Some`: `/stop` is supported and answers this.
+    interrupt_result: Mutex<Option<ConnectorResult<bool>>>,
+    interrupts: Mutex<usize>,
     /// Opens lanes itself (like Muse side chats): titles asked for.
     side_lanes: Mutex<Option<Vec<Option<String>>>>,
 }
@@ -330,6 +333,7 @@ impl Connector for FakeConnector {
             edits: false,
             turns: *self.turns.lock().unwrap(),
             reply_threads: *self.reply_threads.lock().unwrap(),
+            interrupt: self.interrupt_result.lock().unwrap().is_some(),
         }
     }
     fn run<'a>(
@@ -438,6 +442,16 @@ impl Connector for FakeConnector {
         Box::pin(async move {
             *self.typing.lock().unwrap() += 1;
             Ok(())
+        })
+    }
+    fn interrupt(&self) -> BoxFuture<'_, ConnectorResult<bool>> {
+        Box::pin(async move {
+            *self.interrupts.lock().unwrap() += 1;
+            self.interrupt_result
+                .lock()
+                .unwrap()
+                .clone()
+                .expect("only called when supported")
         })
     }
     fn mark_read<'a>(&'a self, message_id: &'a str) -> BoxFuture<'a, ConnectorResult<()>> {
@@ -1231,6 +1245,37 @@ async fn help_and_status_stay_local() {
         1,
         "unknown slash text goes through"
     );
+}
+
+#[tokio::test]
+async fn stop_asks_the_agent_to_stop_when_the_network_can() {
+    // Without support, /stop goes to the agent as text and help leaves it out.
+    let h = harness();
+    h.relay.handle_inline(owner_text(1, "/help")).await.unwrap();
+    assert!(!h.inline.texts()[0].contains("/stop"));
+    h.relay.handle_inline(owner_text(2, "/stop")).await.unwrap();
+    assert_eq!(h.connector.sends.lock().unwrap().len(), 1);
+    assert_eq!(*h.connector.interrupts.lock().unwrap(), 0);
+
+    let h = harness();
+    *h.connector.interrupt_result.lock().unwrap() = Some(Ok(true));
+    h.relay.handle_inline(owner_text(1, "/help")).await.unwrap();
+    assert!(h.inline.texts()[0].contains("`/stop` — stop Dot's current answer"));
+    h.relay.handle_inline(owner_text(2, "/stop")).await.unwrap();
+    *h.connector.interrupt_result.lock().unwrap() = Some(Ok(false));
+    h.relay.handle_inline(owner_text(3, "/Stop")).await.unwrap();
+    *h.connector.interrupt_result.lock().unwrap() =
+        Some(Err(ConnectorError::new(FailureKind::Transient, "offline")));
+    h.relay.handle_inline(owner_text(4, "/stop")).await.unwrap();
+    let texts = h.inline.texts();
+    assert_eq!(texts[1], "Stopping Dot's answer.");
+    assert_eq!(texts[2], "Dot isn't answering anything right now.");
+    assert_eq!(texts[3], "Couldn't stop Dot: offline");
+    assert!(
+        h.connector.sends.lock().unwrap().is_empty(),
+        "nothing sent as text"
+    );
+    assert_eq!(*h.connector.interrupts.lock().unwrap(), 3);
 }
 
 #[tokio::test]
