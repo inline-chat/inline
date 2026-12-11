@@ -36,6 +36,11 @@ const RECONNECT_MAX: Duration = Duration::from_secs(10);
 const MAX_ARGUMENT_BYTES: usize = 32 * 1024;
 const MAX_RESULT_CHARS: usize = 16_000;
 const CALL_TIMEOUT: Duration = Duration::from_secs(25);
+/// Liveness for the tools socket: a ping after this long without a frame...
+const PING_INTERVAL: Duration = Duration::from_secs(30);
+/// ...and a reconnect when nothing answers it in time (half-open after sleep).
+const PONG_TIMEOUT: Duration = Duration::from_secs(15);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Resolves a calling session to the Inline session it is bound to (itself,
 /// or the held session a sub-agent runs under) and that session's running
@@ -134,18 +139,37 @@ impl ToolHost {
             request.headers_mut().insert("authorization", value);
         }
         crate::ensure_crypto_provider();
-        let (socket, _) = match tokio_tungstenite::connect_async(request).await {
-            Ok(connected) => connected,
-            Err(error) => return Connection::Failed(error.to_string()),
-        };
+        let (socket, _) =
+            match tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request))
+                .await
+            {
+                Ok(Ok(connected)) => connected,
+                Ok(Err(error)) => return Connection::Failed(error.to_string()),
+                Err(_) => return Connection::Failed("connect timed out".to_owned()),
+            };
         let (mut sink, mut stream) = socket.split();
         let (replies, mut outgoing) = tokio::sync::mpsc::unbounded_channel::<String>();
         let mut initialized = false;
+        let mut ping =
+            tokio::time::interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
+        let mut awaiting_pong: Option<tokio::time::Instant> = None;
         loop {
+            let pong_deadline = awaiting_pong.map(|sent| sent + PONG_TIMEOUT);
             tokio::select! {
                 _ = async { let _ = stopped.wait_for(|stop| *stop).await; } => {
                     let _ = sink.send(Message::Close(None)).await;
                     return Connection::Stopped;
+                }
+                _ = ping.tick() => {
+                    if awaiting_pong.is_none() {
+                        if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
+                            return Connection::Failed("send failed".to_owned());
+                        }
+                        awaiting_pong = Some(tokio::time::Instant::now());
+                    }
+                }
+                _ = async { tokio::time::sleep_until(pong_deadline.unwrap()).await }, if pong_deadline.is_some() => {
+                    return Connection::Failed("the tools socket stopped answering".to_owned());
                 }
                 Some(reply) = outgoing.recv() => {
                     if sink.send(Message::Text(reply.into())).await.is_err() {
@@ -153,6 +177,8 @@ impl ToolHost {
                     }
                 }
                 frame = stream.next() => {
+                    // Any frame proves the socket is alive.
+                    awaiting_pong = None;
                     let text = match frame {
                         Some(Ok(Message::Text(text))) => text.to_string(),
                         Some(Ok(Message::Ping(payload))) => {
