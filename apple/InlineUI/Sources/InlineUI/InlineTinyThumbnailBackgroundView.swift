@@ -577,6 +577,11 @@ private enum TinyThumbnailRenderer {
     await renderCoordinator.value(for: strippedBytes, priority: .visible)
   }
 
+  /// Renders on the calling thread, for a view that must show the thumbnail in its first frame.
+  static func renderNow(strippedBytes: Data) -> TinyThumbnailRenderedImage? {
+    backgroundImage(for: strippedBytes, priority: .visible, queueWaitNanoseconds: 0)
+  }
+
   static func renderOnQueue(
     _ strippedBytes: Data,
     priority: TinyThumbnailRenderPriority,
@@ -787,8 +792,10 @@ public final class InlineTinyThumbnailBackgroundView: PlatformView {
     fatalError("init(coder:) has not been implemented")
   }
 
-  public func setPhoto(_ photoInfo: PhotoInfo?) {
-    setStrippedBytes(InlineTinyThumbnailDecoder.strippedBytes(from: photoInfo))
+  /// `renderNow` renders an uncached thumbnail on the main thread while `FirstFrameRenderBudget` has time, so a view
+  /// appearing (not one scrolling in) shows its blur in its first frame instead of a flat placeholder.
+  public func setPhoto(_ photoInfo: PhotoInfo?, renderNow: Bool = false) {
+    setStrippedBytes(InlineTinyThumbnailDecoder.strippedBytes(from: photoInfo), renderNow: renderNow)
   }
 
   public static func prewarm(photoInfo: PhotoInfo?) {
@@ -799,7 +806,7 @@ public final class InlineTinyThumbnailBackgroundView: PlatformView {
     InlineTinyThumbnailPrewarmer.prewarm(strippedBytes: strippedBytes)
   }
 
-  public func setStrippedBytes(_ strippedBytes: Data?) {
+  public func setStrippedBytes(_ strippedBytes: Data?, renderNow: Bool = false) {
     let normalizedBytes = strippedBytes.flatMap { $0.isEmpty ? nil : $0 }
     guard currentBytes != normalizedBytes else { return }
     currentBytes = normalizedBytes
@@ -820,6 +827,13 @@ public final class InlineTinyThumbnailBackgroundView: PlatformView {
     }
 
     TinyThumbnailRenderer.recordBind(cacheHit: false)
+    if renderNow,
+       let rendered = FirstFrameRenderBudget.run({ TinyThumbnailRenderer.renderNow(strippedBytes: normalizedBytes) })
+    {
+      imageView.setImage(rendered.image)
+      setThumbnailVisible(true)
+      return
+    }
     imageView.setImage(nil)
     setThumbnailVisible(false)
 
