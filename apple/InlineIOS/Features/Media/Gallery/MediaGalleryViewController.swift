@@ -1120,7 +1120,8 @@ final class MediaGalleryViewController: UIViewController {
   private func fullImage(for item: MediaGalleryItem) async -> UIImage? {
     beginWaiting(for: item)
     var image: UIImage?
-    for url in [item.mediaURL, item.fallbackURL].compactMap({ $0 }) {
+    let native = await item.downloadFullPhoto()
+    for url in [native, item.mediaURL, item.fallbackURL].compactMap({ $0 }) {
       // A one-off full decode; keep it out of the memory cache.
       image = await loadImage(ImageRequest(url: url, options: [.disableMemoryCacheWrites]), for: item)
       if image != nil { break }

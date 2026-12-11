@@ -19,6 +19,9 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
 
   private(set) var item: MediaGalleryItem?
   private var imageTask: ImageTask?
+  /// The native download of a photo that isn't on disk, before its link is tried.
+  private var nativeTask: Task<Void, Never>?
+  private var triedNative = false
   private var fullResolutionTask: ImageTask?
   /// The page shows its final image for zoom 1: a photo decoded at page size, or a video's poster.
   private(set) var hasFullImage = false
@@ -157,6 +160,9 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
     super.prepareForReuse()
     imageTask?.cancel()
     imageTask = nil
+    nativeTask?.cancel()
+    nativeTask = nil
+    triedNative = false
     fullResolutionTask?.cancel()
     fullResolutionTask = nil
     isFullResolution = false
@@ -278,7 +284,7 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
     self.pageGap = pageGap
     self.displayScale = displayScale
     updateAccessibility(item)
-    if self.item == item, hasFullImage || imageTask != nil {
+    if self.item == item, hasFullImage || imageTask != nil || nativeTask != nil {
       return
     }
     // The same media with new details (its download landed, a fresh link, an edited caption)
@@ -289,6 +295,9 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
     }
     imageTask?.cancel()
     imageTask = nil
+    nativeTask?.cancel()
+    nativeTask = nil
+    triedNative = false
     fullResolutionTask?.cancel()
     fullResolutionTask = nil
     cancelPendingSpinner()
@@ -370,6 +379,21 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
     if let cached = Self.cachedImage(request) {
       loadedURL = url
       show(cached, animated: false)
+      return
+    }
+
+    // A full photo that isn't on disk downloads natively into the media cache first (resumable,
+    // kept for the next open); its link is only the fallback.
+    if !triedNative, item.kind == .photo, url == item.mediaURL, !url.isFileURL, item.photo != nil {
+      triedNative = true
+      scheduleSpinner()
+      let itemID = item.id
+      nativeTask = Task { [weak self] in
+        let local = await item.downloadFullPhoto()
+        guard let self, !Task.isCancelled, self.item?.id == itemID else { return }
+        self.nativeTask = nil
+        self.load(url: local ?? url)
+      }
       return
     }
 
@@ -555,6 +579,7 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
       return
     }
     triedFallback = false
+    triedNative = false
     retryButton.isHidden = true
     load(url: item.kind == .photo ? item.mediaURL : item.thumbnailURL)
   }
