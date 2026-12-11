@@ -14,31 +14,42 @@ import AppKit
 #endif
 
 public actor FileCache: Sendable {
-  public static let shared = FileCache(nativePhotoLoader: FileCache.nativePhotoDownload)
+  public static let shared = FileCache(
+    nativePhotoLoader: FileCache.nativePhotoDownload, nativePhotoRaiser: FileCache.nativePhotoRaise
+  )
 
   typealias PhotoDataLoader = @Sendable (URL) async throws -> (Data, URLResponse)
   /// Downloads one stored photo size natively into `destination`, authorized by its message.
   /// Returns nil without trying when no account is signed in.
   typealias NativePhotoLoader = @Sendable (
-    _ fileID: String, _ location: FileMessageLocation, _ destination: URL
+    _ fileID: String, _ location: FileMessageLocation, _ destination: URL, _ priority: NativeDownloadPriority
   ) async throws -> URL?
+  /// Moves a running native photo transfer up, for a caller that joins it at a higher priority.
+  typealias NativePhotoRaiser = @Sendable (_ location: FileMessageLocation, _ priority: NativeDownloadPriority) async
+    -> Void
 
   /// A photo falls back to its CDN link, which cannot resume a native partial, so native gets
   /// less time to stall than documents and videos do.
   static let nativePhotoStallBudget: Duration = .seconds(10)
 
-  static let nativePhotoDownload: NativePhotoLoader = { fileID, location, destination in
+  static let nativePhotoDownload: NativePhotoLoader = { fileID, location, destination, priority in
     let auth = Auth.shared.handle
     // Signed out there is no account to authorize the ranges; the CDN link is all there is.
     guard (try? auth.beginAccountMutation()) != nil else { return nil }
     return try await NativeMessageFileDownload(auth: auth).download(
-      fileID: fileID, location: location, to: destination, stallBudget: nativePhotoStallBudget
+      fileID: fileID, location: location, to: destination, priority: priority, stallBudget: nativePhotoStallBudget
     )
+  }
+
+  static let nativePhotoRaise: NativePhotoRaiser = { location, priority in
+    guard let token = try? Auth.shared.handle.beginAccountMutation() else { return }
+    await NativeDownloadManager.shared.raisePriority(accountID: token.userID, message: location, to: priority)
   }
 
   private let database: AppDatabase
   private let photoDataLoader: PhotoDataLoader
   private let nativePhotoLoader: NativePhotoLoader?
+  private let nativePhotoRaiser: NativePhotoRaiser?
   private let log = Log.scoped("FileCache")
 
   /// Transfers run per photo and size: a bubble's small size and the viewer's full size are two
@@ -52,6 +63,9 @@ public actor FileCache: Sendable {
   private var downloadingPhotos: [PhotoDownloadKey: Task<URL?, Never>] = [:]
   private var downloadGenerations: [PhotoDownloadKey: UUID] = [:]
   private var downloadSources: [PhotoDownloadKey: PhotoDownloadSourceKey] = [:]
+  /// The highest priority any caller of a running transfer asked for. A prefetch nobody else
+  /// joined stops when its waiter is cancelled (`withdraw`).
+  private var downloadPriorities: [PhotoDownloadKey: NativeDownloadPriority] = [:]
   private var recentFailures: [PhotoDownloadKey: (source: PhotoDownloadSourceKey, until: Date)] = [:]
   private let linkRefresher: MediaLinkRefresher
   private var resetTask: Task<Void, Never>?
@@ -64,12 +78,14 @@ public actor FileCache: Sendable {
     photoDataLoader: @escaping PhotoDataLoader = {
       try await URLSession.shared.data(from: $0)
     },
-    nativePhotoLoader: NativePhotoLoader? = nil
+    nativePhotoLoader: NativePhotoLoader? = nil,
+    nativePhotoRaiser: NativePhotoRaiser? = nil
   ) {
     self.database = database
     self.linkRefresher = linkRefresher
     self.photoDataLoader = photoDataLoader
     self.nativePhotoLoader = nativePhotoLoader
+    self.nativePhotoRaiser = nativePhotoRaiser
   }
 
   /// A different variant of the photo always replaces the running transfer. For the same
@@ -98,6 +114,7 @@ public actor FileCache: Sendable {
     downloadingPhotos[id] = nil
     downloadGenerations[id] = nil
     downloadSources[id] = nil
+    downloadPriorities[id] = nil
     messagesToReload[id] = nil
     log.debug("Released terminal photo download state for \(id)")
   }
@@ -113,6 +130,7 @@ public actor FileCache: Sendable {
         downloadGenerations[key] = nil
       }
       downloadSources[key] = nil
+      downloadPriorities[key] = nil
       messagesToReload[key] = nil
     }
     log.debug("Cancelled download for photo \(photoId)")
@@ -133,6 +151,7 @@ public actor FileCache: Sendable {
     downloadingPhotos.removeAll()
     downloadGenerations.removeAll()
     downloadSources.removeAll()
+    downloadPriorities.removeAll()
     recentFailures.removeAll()
     messagesToReload.removeAll()
 
@@ -260,18 +279,55 @@ public actor FileCache: Sendable {
 
   // MARK: -  Remote downloads
 
-  public func download(photo: PhotoInfo, reloadMessageOnFinish: Message? = nil) async {
-    _ = startDownload(photo: photo, reloadMessageOnFinish: reloadMessageOnFinish)
+  /// `priority` orders native transfers: what is on screen goes before prefetches.
+  public func download(
+    photo: PhotoInfo, reloadMessageOnFinish: Message? = nil, priority: NativeDownloadPriority = .visible
+  ) async {
+    _ = startDownload(photo: photo, reloadMessageOnFinish: reloadMessageOnFinish, priority: priority)
   }
 
   /// Returns only the file successfully persisted by this exact transfer.
   /// Looking up a task by photo ID after awaiting can join a newer source.
-  public func downloadAndWait(photo: PhotoInfo, reloadMessageOnFinish: Message? = nil) async -> URL? {
-    guard let task = startDownload(photo: photo, reloadMessageOnFinish: reloadMessageOnFinish) else { return nil }
-    return await task.value
+  public func downloadAndWait(
+    photo: PhotoInfo, reloadMessageOnFinish: Message? = nil, priority: NativeDownloadPriority = .visible
+  ) async -> URL? {
+    guard let task = startDownload(photo: photo, reloadMessageOnFinish: reloadMessageOnFinish, priority: priority)
+    else { return nil }
+    let key = Self.downloadKey(photo)
+    let generation = downloadGenerations[key]
+    return await withTaskCancellationHandler {
+      await task.value
+    } onCancel: {
+      Task { await self.withdraw(key, generation: generation) }
+    }
   }
 
-  private func startDownload(photo: PhotoInfo, reloadMessageOnFinish: Message?) -> Task<URL?, Never>? {
+  /// A cancelled waiter (a prefetch whose row scrolled away) stops a transfer only prefetching
+  /// asked for. One a bubble or the viewer joined keeps going.
+  private func withdraw(_ key: PhotoDownloadKey, generation: UUID?) {
+    guard let generation, downloadGenerations[key] == generation, let task = downloadingPhotos[key],
+          let priority = downloadPriorities[key], priority <= .prefetch
+    else { return }
+    task.cancel()
+    downloadSources[key] = nil
+    downloadPriorities[key] = nil
+    messagesToReload[key] = nil
+    log.debug("Cancelled prefetch for photo \(key)")
+  }
+
+  /// The message a native transfer of this photo is authorized by: the one that owns it. A reply
+  /// preview passes its parent message, which does not.
+  private static func nativeLocation(of message: Message?, photoID: Int64) -> FileMessageLocation? {
+    guard let message, message.photoId == photoID, message.messageId > 0, message.chatId > 0 else { return nil }
+    var location = FileMessageLocation()
+    location.chatID = message.chatId
+    location.messageID = message.messageId
+    return location
+  }
+
+  private func startDownload(
+    photo: PhotoInfo, reloadMessageOnFinish: Message?, priority: NativeDownloadPriority
+  ) -> Task<URL?, Never>? {
     guard resetTask == nil else { return nil }
     let photoID = Self.photoCacheID(photo)
     let key = Self.downloadKey(photo)
@@ -306,6 +362,12 @@ public actor FileCache: Sendable {
       // Same file with an older or equal link: views holding a stale snapshot join the
       // running transfer instead of cancelling it.
       log.debug("Photo \(photoID) is already being downloaded")
+      if let running = downloadPriorities[key], priority > running {
+        downloadPriorities[key] = priority
+        if let nativePhotoRaiser, let location = Self.nativeLocation(of: reloadMessageOnFinish, photoID: photoID) {
+          Task { await nativePhotoRaiser(location, priority) }
+        }
+      }
       return previousTask
     }
     previousTask?.cancel()
@@ -315,6 +377,8 @@ public actor FileCache: Sendable {
     let generation = UUID()
     downloadGenerations[key] = generation
     downloadSources[key] = source
+    // A fresher link replacing a running transfer keeps whatever priority its callers asked for.
+    downloadPriorities[key] = max(priority, downloadPriorities[key] ?? priority)
     let task = Task<URL?, Never> {
       // A superseded transfer may be awaiting persistence with file cleanup
       // still pending. Drain it before replacing the same canonical file.
@@ -472,15 +536,13 @@ public actor FileCache: Sendable {
     // link, so expiry and re-signing do not apply. Any failure falls back to the CDN below: the
     // signed link is its own authority, so a native refusal never blocks the photo.
     if let nativePhotoLoader, let size = current.displayPhotoSize(), let fileID = size.fileUniqueId,
-       let reloadMessage, reloadMessage.photoId == photoID, reloadMessage.messageId > 0, reloadMessage.chatId > 0
+       let location = Self.nativeLocation(of: reloadMessage, photoID: photoID)
     {
-      var location = FileMessageLocation()
-      location.chatID = reloadMessage.chatId
-      location.messageID = reloadMessage.messageId
       let staging = FileCache.getUrl(for: .photos, localPath: ".native-\(UUID().uuidString)")
       try? FileManager.default.createDirectory(at: staging.deletingLastPathComponent(), withIntermediateDirectories: true)
       do {
-        if let file = try await nativePhotoLoader(fileID, location, staging) {
+        let priority = downloadPriorities[key] ?? .visible
+        if let file = try await nativePhotoLoader(fileID, location, staging, priority) {
           defer { try? FileManager.default.removeItem(at: file) }
           let data = try Data(contentsOf: file)
           guard !data.isEmpty else { throw AttemptFailure.empty }

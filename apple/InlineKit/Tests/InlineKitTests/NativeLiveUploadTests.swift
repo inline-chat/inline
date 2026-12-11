@@ -29,6 +29,11 @@ private actor LiveServerMock: NativeUploadRPCTransport {
   /// The bytes a completed upload assembled to.
   private(set) var completed: [Data] = []
   private var createCount: UInt8 = 0
+  /// The next save of this part fails as a dropped connection would, and so does the state probe
+  /// that follows it.
+  private var dropNextSave: UInt32?
+  private var dropNextState = false
+  func dropConnection(onPart part: UInt32) { dropNextSave = part }
 
   init(sizeAtFinish: Bool = true) {
     self.sizeAtFinish = sizeAtFinish
@@ -53,6 +58,11 @@ private actor LiveServerMock: NativeUploadRPCTransport {
       if create.byteCount > 0 { knownSize[result.uploadID] = create.byteCount }
       return .createUpload(result)
     case let (.saveUploadPart, .saveUploadPart(save)):
+      if dropNextSave == save.partIndex {
+        dropNextSave = nil
+        dropNextState = true
+        throw URLError(.networkConnectionLost)
+      }
       saves.append((save.partIndex, save.hasOffset ? save.offset : nil, save.data.count, .now))
       if knownSize[save.uploadID] == nil {
         // Size unknown: whole parts only.
@@ -74,6 +84,10 @@ private actor LiveServerMock: NativeUploadRPCTransport {
       result.canceled = true
       return .cancelUpload(result)
     case let (.getUploadState, .getUploadState(input)):
+      if dropNextState {
+        dropNextState = false
+        throw URLError(.networkConnectionLost)
+      }
       var state = GetUploadStateResult()
       state.status = .uploading
       state.acceptedParts = (parts[input.uploadID] ?? [:]).keys.sorted()
@@ -219,6 +233,36 @@ struct NativeLiveUploadTests {
     #expect(saves.allSatisfy { $0.offset == nil })
     // Progress ends at the real size.
     #expect(progress.last?.total == Int64(body.count))
+  }
+
+  @Test("a part lost to a dropped connection while the video encodes goes again at the end, on the same upload")
+  func droppedPartResumes() async throws {
+    let server = LiveServerMock()
+    let coordinator = try await warmed(server)
+    await server.dropConnection(onPart: 2)
+    let body = pattern(524_288 * 6 + 777, seed: 5)
+    let url = temporaryURL()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let source = NativeLiveUploadSource()
+    let writer = Task {
+      do {
+        try await writeLikeEncoder(body, to: url)
+        source.finish()
+      } catch {
+        source.fail(error)
+      }
+    }
+    let createsBefore = await server.creates.count
+    let complete = try await coordinator.upload(NativeMediaUploadRequest(
+      logicalID: "video:dropped", fileURL: url, fileName: "d.mp4", mimeType: "video/mp4", kind: .video,
+      metadata: videoMetadata(), liveSource: source
+    ), progress: { _, _ in })
+    _ = await writer.value
+    #expect(complete.fileUniqueID == "INV_live")
+    #expect(await server.completed.last == body)
+    // One upload, never cancelled: the bytes sent before the drop were kept.
+    #expect(await server.creates.count == createsBefore + 1)
+    #expect(await server.cancels == 0)
   }
 
   @Test("a sent part the writer changed fails the live upload, which cancels it")

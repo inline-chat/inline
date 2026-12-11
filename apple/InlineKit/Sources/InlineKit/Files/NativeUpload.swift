@@ -1386,6 +1386,8 @@ public actor DurableUploadCoordinator: MediaUploading {
 
   private enum StreamEvent: Sendable {
     case sent(UInt32, Data)
+    /// A part that didn't go after its retries; it goes again with the rest once the file is done.
+    case failed(any Error)
     case tick
   }
 
@@ -1396,6 +1398,10 @@ public actor DurableUploadCoordinator: MediaUploading {
   /// (the writer rewrites the MP4 header's size there at the end). Returns when the file is final,
   /// with its size and the parts sent. A sent part that changed afterwards fails the upload with
   /// `sourceChanged` (the caller uploads the finished file instead).
+  ///
+  /// A part that fails for a reason a retry could get past (a dropped connection) doesn't end the
+  /// upload: no more parts go while the file is written, and once it's final the caller sends the
+  /// missing ones like any upload's. The bytes already sent stay on the server.
   private func streamWhileWritten(
     _ live: NativeLiveUploadSource,
     uploadID: Data,
@@ -1410,6 +1416,7 @@ public actor DurableUploadCoordinator: MediaUploading {
       var nextPart: UInt32 = 1
       var inFlight = 0
       var tickPending = false
+      var holdingParts = false
       while true {
         try Task.checkCancellation()
         let outcome = live.result
@@ -1419,23 +1426,27 @@ public actor DurableUploadCoordinator: MediaUploading {
         if outcome == nil {
           // Parts wholly written are final, except the first.
           let ready = UInt32(written / partSize)
-          while nextPart < ready, inFlight < Self.partWindowLimits.upperBound {
+          while !holdingParts, nextPart < ready, inFlight < Self.partWindowLimits.upperBound {
             let partIndex = nextPart
             nextPart += 1
             inFlight += 1
             group.addTask { [self] in
-              let data = try await Self.readPart(
-                at: fileURL, offset: UInt64(Int64(partIndex) * partSize), length: Int(partSize)
-              )
-              _ = try await transferPart(
-                partIndex,
-                uploadID: uploadID,
-                stagedURL: fileURL,
-                partSize: partSize,
-                byteCount: Int64(partIndex + 1) * partSize,
-                accountToken: accountToken
-              )
-              return .sent(partIndex, Data(SHA256.hash(data: data)))
+              do {
+                let data = try await Self.readPart(
+                  at: fileURL, offset: UInt64(Int64(partIndex) * partSize), length: Int(partSize)
+                )
+                _ = try await transferPart(
+                  partIndex,
+                  uploadID: uploadID,
+                  stagedURL: fileURL,
+                  partSize: partSize,
+                  byteCount: Int64(partIndex + 1) * partSize,
+                  accountToken: accountToken
+                )
+                return .sent(partIndex, Data(SHA256.hash(data: data)))
+              } catch {
+                return .failed(error)
+              }
             }
           }
           if !tickPending {
@@ -1458,6 +1469,17 @@ public actor DurableUploadCoordinator: MediaUploading {
           sentHashes[partIndex] = hash
           let sentBytes = Int64(sentHashes.count) * partSize
           progress(sentBytes, max(sentBytes, Self.fileSize(fileURL)))
+        case let .failed(error):
+          inFlight -= 1
+          if error is CancellationError || Task.isCancelled || Self.isTerminalFailure(error) ||
+            !isAccountCurrent(accountToken)
+          {
+            throw error
+          }
+          if !holdingParts {
+            holdingParts = true
+            Log.shared.warning("[NativeUpload] Live part failed; the rest go once the file is final: \(error)")
+          }
         }
       }
     }
