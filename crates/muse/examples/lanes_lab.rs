@@ -121,7 +121,7 @@ impl InlineSide for Recorder {
         _: &'a InlineMedia,
         _: usize,
     ) -> BoxFuture<'a, InlineResult<FileData>> {
-        Box::pin(async move { Err(inline_relay::InlineError("no media in the lab".into())) })
+        Box::pin(async move { Err(inline_relay::InlineError::new("no media in the lab")) })
     }
     fn post_in<'a>(
         &'a self,
