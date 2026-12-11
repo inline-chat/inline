@@ -3861,16 +3861,13 @@ final class TimelineDatePill: NSView {
       background.wantsLayer = true
       background.layer?.cornerRadius = Self.height / 2
       background.layer?.cornerCurve = .continuous
-      background.layer?.borderWidth = 0.5
-      background.layer?.shadowOffset = CGSize(width: 0, height: -0.5)
-      background.layer?.shadowRadius = 1.5
     }
     super.init(frame: .zero)
     wantsLayer = true
     // Laid out all the same: its frame is where a click on the title lands.
     background.isHidden = !floating
     label.font = .systemFont(ofSize: Self.fontSize, weight: .medium)
-    label.textColor = .secondaryLabelColor
+    label.textColor = Self.titleColor
     label.alignment = .center
     label.lineBreakMode = .byTruncatingTail
     addSubview(background)
@@ -3907,15 +3904,19 @@ final class TimelineDatePill: NSView {
     updateColors()
   }
 
-  /// Plain: a soft gray capsule, nearly opaque so text under a floating one doesn't show through, a hairline edge and
-  /// the faintest shadow: it reads on a white chat and over bubbles without the glass's weight.
+  /// Telegram's day theme on a plain chat: #8D8E93 in light, the secondary label in dark.
+  private static let titleColor = NSColor(name: nil) { appearance in
+    appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+      ? .secondaryLabelColor : NSColor(srgbRed: 0x8D / 255, green: 0x8E / 255, blue: 0x93 / 255, alpha: 1)
+  }
+
+  /// Plain: Telegram's on a plain chat, the chat's own color at 80% with no edge or shadow (Mo, 2026-12-11: "the least
+  /// attention grabbing"). On the chat it can't be seen; floating, it veils the messages under the title.
   private func updateColors() {
     guard style == .plain, let layer = background.layer else { return }
-    let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-    layer.backgroundColor = (dark ? NSColor(white: 0.2, alpha: 0.97) : NSColor(white: 0.945, alpha: 0.98)).cgColor
-    layer.borderColor = (dark ? NSColor(white: 1, alpha: 0.07) : NSColor(white: 0, alpha: 0.05)).cgColor
-    layer.shadowColor = NSColor.black.cgColor
-    layer.shadowOpacity = dark ? 0 : 0.05
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      layer.backgroundColor = Theme.windowContentBackgroundColor.withAlphaComponent(0.8).cgColor
+    }
   }
 
   override func layout() {
@@ -3925,12 +3926,7 @@ final class TimelineDatePill: NSView {
     let text = ceil((label.stringValue as NSString).size(withAttributes: [.font: font]).width)
     let width = min(bounds.width, text + 2 * Self.horizontalInset)
     let frame = NSRect(x: floor((bounds.width - width) / 2), y: 0, width: width, height: Self.height)
-    if background.frame != frame {
-      background.frame = frame
-      background.layer?.shadowPath = CGPath(
-        roundedRect: background.bounds, cornerWidth: Self.height / 2, cornerHeight: Self.height / 2, transform: nil
-      )
-    }
+    if background.frame != frame { background.frame = frame }
     // The label's cell draws its text 4 pt inside its frame on each side (cellSize 82.6 pt for a 74.6 pt title): sized
     // by its cell and centred on the capsule.
     let cell = label.cell?.cellSize ?? label.intrinsicContentSize
