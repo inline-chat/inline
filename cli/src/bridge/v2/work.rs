@@ -24,10 +24,10 @@ use inline_agent_bridge::group::{
 use inline_agent_bridge::harness::ChatId;
 use inline_agent_bridge::harness::{
     Acceptance, Delivery, DeliveryKind, Event, EventStream, FieldAnswer, FieldId, FieldInput,
-    HarnessDriver, HeldBy, Input, InputDisposition, InputFact, InputId, InteractionId,
+    HarnessDriver, HeldBy, HeldSurface, Input, InputDisposition, InputFact, InputId, InteractionId,
     InteractionResponse, Op, OpError, OpKind, OpenError, OpenMode, OpenSpec, Origin, OutputMode,
-    QuestionForm, QueueOp, RunState, SendError, Session, SettingsChange, SteerPriority, TurnPhase,
-    UsageUpdate, UserId, WaitingOn,
+    QuestionForm, QueueOp, RunState, SendError, Session, SettingsChange, SteerPriority,
+    TakeOverError, TurnPhase, UsageUpdate, UserId, WaitingOn,
 };
 use inline_agent_bridge::{HostToolResult, MAX_SESSION_TITLE_CHARS, ProviderSessionId, TurnId};
 use inline_client::{CreateReplyThreadRequest, FormFieldValue, FormValue, InlineClient, InlineId};
@@ -247,6 +247,9 @@ pub(crate) enum ActionData {
     ReleaseRetry,
     #[serde(rename = "f")]
     ForkHere,
+    /// Continue here: take the session over from Claude's desktop app.
+    #[serde(rename = "to")]
+    TakeOver,
     /// Run or discard an input kept pending.
     #[serde(rename = "p")]
     Pending { i: String, run: bool },
@@ -543,6 +546,8 @@ pub(crate) fn spawn(
         card_by_interaction: HashMap::new(),
         release_card: None,
         release_notice: None,
+        held_by: None,
+        take_over_refusal: None,
         offers: HashMap::new(),
         slots: HashMap::new(),
         edits: HashMap::new(),
@@ -721,6 +726,10 @@ struct Actor {
     /// The "Releasing…" reply an explicit release posts at once; the
     /// confirmation and how to continue replace it.
     release_notice: Option<i64>,
+    /// The other client last shown holding the session.
+    held_by: Option<HeldBy>,
+    /// Why "Continue here" did not work; leads the next held notice.
+    take_over_refusal: Option<String>,
     offers: HashMap<InputId, i64>,
     slots: HashMap<u32, i64>,
     edits: HashMap<u32, PendingEdit>,
@@ -1440,6 +1449,14 @@ impl Actor {
                 self.event(HoldEvent::ForkHere).await;
                 None
             }
+            // Ending the app's copy is the owner's call: it is their app.
+            ActionData::TakeOver => {
+                if actor != self.agent.owner_user_id {
+                    return Some(NO_ACCESS.to_owned());
+                }
+                self.event(HoldEvent::TakeOver).await;
+                None
+            }
             ActionData::Pending { i, run } => {
                 let Ok(id) = InputId::new(i) else {
                     return Some(NOT_PENDING.to_owned());
@@ -1673,19 +1690,26 @@ impl Actor {
                 None
             }
             HoldEffect::ShowHeldElsewhere { by } => {
-                let actions =
-                    button_rows(&[("Fork here", ActionData::ForkHere, ActionStyle::Default)]);
-                self.notice_with(
-                    &format!(
-                        "{} is open in {}. Continue there, or fork the session here.",
-                        self.agent.agent_name,
-                        held_label(&by)
-                    ),
-                    actions,
-                )
-                .await;
+                let refusal = self.take_over_refusal.take();
+                let text = held_notice(
+                    &self.agent.agent_name,
+                    self.renderer.vocabulary().product(),
+                    &by,
+                    refusal.as_deref(),
+                );
+                let actions = if by.surface == HeldSurface::DesktopApp {
+                    button_rows(&[
+                        ("Continue here", ActionData::TakeOver, ActionStyle::Primary),
+                        ("Fork here", ActionData::ForkHere, ActionStyle::Default),
+                    ])
+                } else {
+                    button_rows(&[("Fork here", ActionData::ForkHere, ActionStyle::Default)])
+                };
+                self.held_by = Some(by);
+                self.notice_with(&text, actions).await;
                 None
             }
+            HoldEffect::TakeOver => self.take_over().await,
             HoldEffect::ProbeHolder => self.probe().await,
             HoldEffect::ReleaseStarted { .. } => {
                 let agent = &self.agent.agent_name;
@@ -1905,6 +1929,44 @@ impl Actor {
             self.remember(id);
         }
         Ok(())
+    }
+
+    /// Continue here: Claude's desktop app lets go of its waiting copy (it
+    /// starts it again from the transcript when the person goes back), then
+    /// this thread resumes the same session.
+    async fn take_over(&mut self) -> Option<HoldEvent> {
+        let product = self.renderer.vocabulary().product();
+        let Some(native) = self.native.clone() else {
+            self.take_over_refusal = Some("this thread has no session to continue".to_owned());
+            return self
+                .held_by
+                .clone()
+                .map(|by| HoldEvent::AcquireConflict { by });
+        };
+        let refusal = match self.agent.harness.take_over(&native).await {
+            Ok(()) => return self.acquire().await,
+            Err(TakeOverError::Busy(by)) => {
+                self.held_by = Some(by);
+                format!(
+                    "{product} is working on a turn in the app right now. Try again once it finishes"
+                )
+            }
+            Err(TakeOverError::NotStoppable(by)) => {
+                let label = held_label(&by);
+                self.held_by = Some(by);
+                format!("only {label} can let go of it")
+            }
+            Err(TakeOverError::Unsupported) => {
+                format!("{} can't take sessions over", self.agent.agent_name)
+            }
+            Err(TakeOverError::Failed(message)) => message,
+        };
+        self.take_over_refusal = Some(refusal);
+        let by = self.held_by.clone().unwrap_or(HeldBy {
+            surface: HeldSurface::DesktopApp,
+            detail: None,
+        });
+        Some(HoldEvent::AcquireConflict { by })
     }
 
     async fn acquire(&mut self) -> Option<HoldEvent> {
@@ -4913,6 +4975,29 @@ pub(crate) fn paragraph(text: &str) -> Doc {
     builder.finish()
 }
 
+/// "Claude is open in the Claude app (…)": how to continue, after why
+/// "Continue here" did not work, if it did not.
+fn held_notice(agent: &str, product: &str, by: &HeldBy, refusal: Option<&str>) -> String {
+    let lead = refusal
+        .map(|refusal| format!("Couldn't continue here: {refusal}. "))
+        .unwrap_or_default();
+    if by.surface == HeldSurface::DesktopApp {
+        let name = by
+            .detail
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+            .map(|name| format!(" (“{name}”)"))
+            .unwrap_or_default();
+        return format!(
+            "{lead}{agent} is open in the {product} app{name}. Continue here to pick it up from the app, which catches up when you go back to it, or fork the session here."
+        );
+    }
+    format!(
+        "{lead}{agent} is open in {}. Continue there, or fork the session here.",
+        held_label(by)
+    )
+}
+
 fn held_label(by: &HeldBy) -> String {
     use inline_agent_bridge::harness::HeldSurface;
     let surface = match by.surface {
@@ -5200,6 +5285,40 @@ pub(crate) fn form_answers(form: &QuestionForm, values: &[FormValue]) -> Vec<Fie
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_claude_app_holder_offers_continue_here() {
+        let app = HeldBy {
+            surface: HeldSurface::DesktopApp,
+            detail: Some("Session export".into()),
+        };
+        assert_eq!(
+            held_notice("Claude", "Claude", &app, None),
+            "Claude is open in the Claude app (“Session export”). Continue here to pick it up from the app, which catches up when you go back to it, or fork the session here."
+        );
+        assert!(
+            held_notice("Claude", "Claude", &app, Some("Claude is working on a turn in the app right now. Try again once it finishes"))
+                .starts_with("Couldn't continue here: Claude is working on a turn in the app right now. Try again once it finishes. Claude is open in the Claude app")
+        );
+        let terminal = HeldBy {
+            surface: HeldSurface::Terminal,
+            detail: Some("pid 7".into()),
+        };
+        assert_eq!(
+            held_notice("Claude", "Claude", &terminal, None),
+            "Claude is open in a terminal (pid 7). Continue there, or fork the session here."
+        );
+    }
+
+    #[test]
+    fn continue_here_buttons_round_trip() {
+        let data = serde_json::to_vec(&ActionData::TakeOver).unwrap();
+        assert_eq!(data, br#"{"t":"to"}"#);
+        assert_eq!(
+            serde_json::from_slice::<ActionData>(&data).unwrap(),
+            ActionData::TakeOver
+        );
+    }
 
     #[test]
     fn acp_followups_keep_the_process_warm_until_thirty_idle_minutes() {
@@ -5617,6 +5736,8 @@ pub(crate) mod recovery_tests {
             card_by_interaction: HashMap::new(),
             release_card: None,
             release_notice: None,
+            held_by: None,
+            take_over_refusal: None,
             offers: HashMap::new(),
             slots: HashMap::new(),
             edits: HashMap::new(),
