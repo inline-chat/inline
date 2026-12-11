@@ -280,6 +280,40 @@ impl NativeUploadTransport for Transport<'_> {
     }
 }
 
+impl NativeUploadTransport for RealtimeSession {
+    fn fork(&self) -> Option<Self> {
+        Some(self.clone())
+    }
+
+    async fn create(
+        &mut self,
+        input: proto::CreateUploadInput,
+    ) -> Result<proto::CreateUploadResult, NativeUploadError> {
+        Transport::V2Session(self).create(input).await
+    }
+
+    async fn save(
+        &mut self,
+        input: proto::SaveUploadPartInput,
+    ) -> Result<proto::SaveUploadPartResult, NativeUploadError> {
+        Transport::V2Session(self).save(input).await
+    }
+
+    async fn state(
+        &mut self,
+        upload_id: Vec<u8>,
+    ) -> Result<proto::GetUploadStateResult, NativeUploadError> {
+        Transport::V2Session(self).state(upload_id).await
+    }
+
+    async fn finish(
+        &mut self,
+        upload_id: Vec<u8>,
+    ) -> Result<proto::FinishUploadResult, NativeUploadError> {
+        Transport::V2Session(self).finish(upload_id).await
+    }
+}
+
 /// Uploads a file through the typed Realtime V2 RPC carrier.
 pub async fn upload_file_v2(
     client: &mut RealtimeClient,
@@ -354,8 +388,10 @@ pub async fn upload_file_v3(
 }
 
 /// Uploads through a separate V3 transfer session with several parts in
-/// flight, then, if that carrier fails, resumes on `client` with the same
-/// upload identity (accepted parts are reconciled, not resent).
+/// flight. When that carrier drops, a new transfer session is opened and the
+/// upload resumes on it with the same identity (accepted parts are reconciled,
+/// not resent). Only when reopening fails, or keeps failing to move bytes,
+/// does the rest go one part at a time on `client`.
 pub async fn upload_file_v3_parallel(
     client: &mut InlineProtocolV3Connection,
     mut input: NativeUploadInput,
@@ -370,19 +406,129 @@ pub async fn upload_file_v3_parallel(
         .is_ok_and(|metadata| {
             metadata.len() > u64::from(NEGOTIATED_PART_SIZE) * PARALLEL_PARTS as u64
         });
-    if worth_parallel
-        && let Ok(Ok(session)) =
-            tokio::time::timeout(RECONNECT_TIMEOUT, client.open_transfer_session()).await
-    {
-        match upload(Transport::V2Session(&session), input.clone(), &mut progress).await {
-            Ok(complete) => return Ok(complete),
+    if worth_parallel {
+        let main: &InlineProtocolV3Connection = client;
+        let completed = upload_over_transfer_sessions(
+            move || async move {
+                match tokio::time::timeout(RECONNECT_TIMEOUT, main.open_transfer_session()).await {
+                Ok(Ok(session)) => Some(session),
+                Ok(Err(error)) => {
+                    log::debug!(target: "inline::upload", "transfer session open failed: {error}");
+                    None
+                }
+                Err(_) => {
+                    log::debug!(target: "inline::upload", "transfer session open timed out");
+                    None
+                }
+                }
+            },
+            &input,
+            &mut progress,
+            TransferReopenLimits::DEFAULT,
+        )
+        .await?;
+        if let Some(complete) = completed {
+            return Ok(complete);
+        }
+        log::debug!(target: "inline::upload", "resuming on the main connection");
+    }
+    upload_file_v3(client, input, progress).await
+}
+
+/// Bounds on reopening transfer sessions for one upload.
+#[derive(Clone, Copy, Debug)]
+struct TransferReopenLimits {
+    /// Transfer sessions opened for one upload, however productive.
+    max_sessions: u32,
+    /// Consecutive reopens that either fail to open or end without a newly
+    /// accepted part before the upload gives up on transfer sessions. A dead
+    /// link therefore costs this many attempts, not a reopen loop.
+    max_unproductive: u32,
+    /// First backoff before a reopen; doubles per unproductive attempt.
+    base_delay: Duration,
+}
+
+impl TransferReopenLimits {
+    const DEFAULT: Self = Self {
+        max_sessions: 16,
+        max_unproductive: 2,
+        base_delay: Duration::from_millis(250),
+    };
+
+    fn delay(&self, unproductive: u32) -> Duration {
+        self.base_delay * (1_u32 << unproductive.min(3))
+    }
+}
+
+/// Runs the upload over transfer sessions from `open`, reopening after a
+/// transient carrier failure. Returns `None` when the caller should finish on
+/// its main connection: the first open failed, reopening failed or stopped
+/// moving bytes, the session cap was reached, or the carrier failed for a
+/// reason a new session would not fix.
+async fn upload_over_transfer_sessions<T: NativeUploadTransport, F>(
+    // A plain closure returning a future (not an async closure) keeps the
+    // upload future `Send` for callers that spawn it.
+    mut open: impl FnMut() -> F,
+    input: &NativeUploadInput,
+    progress: &mut impl FnMut(NativeUploadProgress),
+    limits: TransferReopenLimits,
+) -> Result<Option<proto::UploadComplete>, NativeUploadError>
+where
+    F: std::future::Future<Output = Option<T>>,
+{
+    let mut opened = 0_u32;
+    let mut unproductive = 0_u32;
+    let mut high_water = 0_u64;
+    loop {
+        if opened > 0 {
+            if opened >= limits.max_sessions || unproductive >= limits.max_unproductive {
+                log::debug!(target: "inline::upload", "not reopening a transfer session: {opened} opened, {unproductive} in a row without progress");
+                return Ok(None);
+            }
+            tokio::time::sleep(limits.delay(unproductive)).await;
+        }
+        let Some(session) = open().await else {
+            if opened == 0 {
+                return Ok(None);
+            }
+            unproductive += 1;
+            continue;
+        };
+        opened += 1;
+        let before = high_water;
+        let result = upload_with_transport(session, input.clone(), &mut |accepted| {
+            high_water = high_water.max(accepted.accepted_bytes);
+            progress(accepted);
+        })
+        .await;
+        match result {
+            Ok(complete) => return Ok(Some(complete)),
+            Err(NativeUploadError::V2(error)) if reopenable_transfer_error(&error) => {
+                if high_water > before {
+                    unproductive = 0;
+                } else {
+                    unproductive += 1;
+                }
+                log::debug!(target: "inline::upload", "transfer session {opened} failed after {high_water} accepted bytes, reopening: {error}");
+            }
             Err(NativeUploadError::V2(error)) => {
-                log::debug!(target: "inline::upload", "transfer session failed, resuming on the main connection: {error}");
+                log::debug!(target: "inline::upload", "transfer session failed: {error}");
+                return Ok(None);
             }
             Err(error) => return Err(error),
         }
     }
-    upload_file_v3(client, input, progress).await
+}
+
+/// Carrier failures a fresh transfer session can cure.
+fn reopenable_transfer_error(error: &RealtimeError) -> bool {
+    matches!(
+        error,
+        RealtimeError::CommitOutcomeUnknown
+            | RealtimeError::ConnectionClosed
+            | RealtimeError::Timeout { .. }
+            | RealtimeError::WebSocket(_)
+    )
 }
 
 fn resumable_v3_upload_error(error: &NativeUploadError) -> bool {
@@ -1267,6 +1413,278 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(error, NativeUploadError::Expired));
+    }
+
+    /// Server side shared by every fake transfer session of one upload.
+    #[derive(Default)]
+    struct FlakyServer {
+        stored: std::collections::BTreeMap<u32, Vec<u8>>,
+        part_count: u32,
+        /// Saves for a part the server had already stored.
+        duplicate_saves: u32,
+    }
+
+    /// A transfer session that accepts `budget` saves, then dies on the next
+    /// one after storing it (its response is lost), like a reset mid-flight.
+    #[derive(Clone)]
+    struct FlakyCarrier {
+        server: std::sync::Arc<std::sync::Mutex<FlakyServer>>,
+        budget: std::sync::Arc<std::sync::atomic::AtomicI64>,
+        alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl FlakyCarrier {
+        fn new(server: &std::sync::Arc<std::sync::Mutex<FlakyServer>>, budget: i64) -> Self {
+            Self {
+                server: server.clone(),
+                budget: std::sync::Arc::new(budget.into()),
+                alive: std::sync::Arc::new(true.into()),
+            }
+        }
+
+        fn check(&self) -> Result<(), NativeUploadError> {
+            if self.alive.load(std::sync::atomic::Ordering::SeqCst) {
+                Ok(())
+            } else {
+                Err(NativeUploadError::V2(RealtimeError::ConnectionClosed))
+            }
+        }
+    }
+
+    impl NativeUploadTransport for FlakyCarrier {
+        async fn create(
+            &mut self,
+            input: proto::CreateUploadInput,
+        ) -> Result<proto::CreateUploadResult, NativeUploadError> {
+            self.check()?;
+            let mut server = self.server.lock().unwrap();
+            server.part_count = input.byte_count.div_ceil(u64::from(NEGOTIATED_PART_SIZE)) as u32;
+            Ok(proto::CreateUploadResult {
+                upload_id: vec![4; 16],
+                part_size: NEGOTIATED_PART_SIZE,
+                part_count: server.part_count,
+                expires_at: 1_900_000_000,
+                accepted_parts: server.stored.keys().copied().collect(),
+                complete: None,
+                piece_granularity: None,
+                size_at_finish: None,
+            })
+        }
+
+        async fn save(
+            &mut self,
+            input: proto::SaveUploadPartInput,
+        ) -> Result<proto::SaveUploadPartResult, NativeUploadError> {
+            self.check()?;
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            self.check()?;
+            let dies = self
+                .budget
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst)
+                <= 0;
+            let mut server = self.server.lock().unwrap();
+            if server.stored.contains_key(&input.part_index) {
+                server.duplicate_saves += 1;
+            }
+            server.stored.insert(input.part_index, input.data);
+            if dies {
+                self.alive.store(false, std::sync::atomic::Ordering::SeqCst);
+                return Err(NativeUploadError::V2(RealtimeError::CommitOutcomeUnknown));
+            }
+            Ok(proto::SaveUploadPartResult {
+                already_present: false,
+            })
+        }
+
+        async fn state(
+            &mut self,
+            _upload_id: Vec<u8>,
+        ) -> Result<proto::GetUploadStateResult, NativeUploadError> {
+            self.check()?;
+            Ok(proto::GetUploadStateResult {
+                status: proto::UploadStatus::Uploading as i32,
+                accepted_parts: self.server.lock().unwrap().stored.keys().copied().collect(),
+                complete: None,
+                failure: None,
+            })
+        }
+
+        async fn finish(
+            &mut self,
+            _upload_id: Vec<u8>,
+        ) -> Result<proto::FinishUploadResult, NativeUploadError> {
+            self.check()?;
+            let server = self.server.lock().unwrap();
+            let missing: Vec<u32> = (0..server.part_count)
+                .filter(|index| !server.stored.contains_key(index))
+                .collect();
+            Ok(proto::FinishUploadResult {
+                state: Some(if missing.is_empty() {
+                    proto::finish_upload_result::State::Complete(proto::UploadComplete {
+                        file_unique_id: "INDreopened".into(),
+                        media: None,
+                    })
+                } else {
+                    proto::finish_upload_result::State::Missing(proto::UploadMissingParts {
+                        part_indices: missing,
+                    })
+                }),
+            })
+        }
+
+        fn fork(&self) -> Option<Self> {
+            Some(self.clone())
+        }
+    }
+
+    const FAST_REOPEN: TransferReopenLimits = TransferReopenLimits {
+        max_sessions: 16,
+        max_unproductive: 2,
+        base_delay: Duration::from_millis(1),
+    };
+
+    async fn flaky_file(parts: usize) -> (PathBuf, Vec<u8>) {
+        let path = std::env::temp_dir().join(format!("inline-reopen-{}", uuid::Uuid::new_v4()));
+        let bytes: Vec<u8> = (0..NEGOTIATED_PART_SIZE as usize * parts + 7)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        tokio::fs::write(&path, &bytes).await.unwrap();
+        (path, bytes)
+    }
+
+    fn flaky_input(path: &std::path::Path) -> NativeUploadInput {
+        NativeUploadInput::new(
+            path,
+            "reopen.bin",
+            "application/octet-stream",
+            proto::UploadKind::Document,
+        )
+    }
+
+    #[tokio::test]
+    async fn reopened_transfer_sessions_finish_the_upload_without_resending_accepted_parts() {
+        let (path, bytes) = flaky_file(20).await;
+        let server = std::sync::Arc::new(std::sync::Mutex::new(FlakyServer::default()));
+        let mut opened = 0;
+        let mut progress = vec![];
+        let result = upload_over_transfer_sessions(
+            || {
+                opened += 1;
+                std::future::ready(Some(FlakyCarrier::new(&server, 5)))
+            },
+            &flaky_input(&path),
+            &mut |value| progress.push(value.accepted_bytes),
+            FAST_REOPEN,
+        )
+        .await
+        .unwrap()
+        .expect("finished on transfer sessions");
+        tokio::fs::remove_file(&path).await.unwrap();
+
+        assert_eq!(result.file_unique_id, "INDreopened");
+        // 21 parts, 6 stored per session (the last one's response lost).
+        assert_eq!(opened, 4);
+        let server = server.lock().unwrap();
+        assert_eq!(server.duplicate_saves, 0, "an accepted part was sent again");
+        let stored: Vec<u8> = server.stored.values().flatten().copied().collect();
+        assert_eq!(stored, bytes);
+        assert!(progress.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!(*progress.last().unwrap(), bytes.len() as u64);
+    }
+
+    #[tokio::test]
+    async fn a_dead_link_gets_bounded_reopens_then_the_main_connection() {
+        let (path, _) = flaky_file(20).await;
+        let input = flaky_input(&path);
+
+        // The first open fails: straight to the main connection, as before.
+        let mut opened = 0;
+        let result = upload_over_transfer_sessions(
+            || {
+                opened += 1;
+                std::future::ready(None::<FlakyCarrier>)
+            },
+            &input,
+            &mut |_| {},
+            FAST_REOPEN,
+        )
+        .await
+        .unwrap();
+        assert!(result.is_none());
+        assert_eq!(opened, 1);
+
+        // A session drops, then the link is gone: two failed reopens, no more.
+        let server = std::sync::Arc::new(std::sync::Mutex::new(FlakyServer::default()));
+        let mut opened = 0;
+        let result = upload_over_transfer_sessions(
+            || {
+                opened += 1;
+                std::future::ready((opened == 1).then(|| FlakyCarrier::new(&server, 3)))
+            },
+            &input,
+            &mut |_| {},
+            FAST_REOPEN,
+        )
+        .await
+        .unwrap();
+        assert!(result.is_none());
+        assert_eq!(opened, 1 + FAST_REOPEN.max_unproductive);
+
+        // Sessions open but die before accepting anything: no reopen loop.
+        let server = std::sync::Arc::new(std::sync::Mutex::new(FlakyServer::default()));
+        let mut opened = 0;
+        let result = upload_over_transfer_sessions(
+            || {
+                opened += 1;
+                let carrier = FlakyCarrier::new(&server, 5);
+                carrier
+                    .alive
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                std::future::ready(Some(carrier))
+            },
+            &input,
+            &mut |_| {},
+            FAST_REOPEN,
+        )
+        .await
+        .unwrap();
+        assert!(result.is_none());
+        assert_eq!(opened, FAST_REOPEN.max_unproductive);
+
+        // Every session moves one part, then drops: the session cap holds.
+        let server = std::sync::Arc::new(std::sync::Mutex::new(FlakyServer::default()));
+        let mut opened = 0;
+        let limits = TransferReopenLimits {
+            max_sessions: 4,
+            ..FAST_REOPEN
+        };
+        let result = upload_over_transfer_sessions(
+            || {
+                opened += 1;
+                std::future::ready(Some(FlakyCarrier::new(&server, 0)))
+            },
+            &input,
+            &mut |_| {},
+            limits,
+        )
+        .await
+        .unwrap();
+        assert!(result.is_none());
+        assert_eq!(opened, 4);
+        assert_eq!(server.lock().unwrap().duplicate_saves, 0);
+        tokio::fs::remove_file(&path).await.unwrap();
+    }
+
+    #[test]
+    fn reopen_backoff_doubles_and_is_capped() {
+        let limits = TransferReopenLimits::DEFAULT;
+        assert_eq!(limits.delay(0), Duration::from_millis(250));
+        assert_eq!(limits.delay(1), Duration::from_millis(500));
+        assert_eq!(limits.delay(9), Duration::from_secs(2));
+        assert!(reopenable_transfer_error(&RealtimeError::ConnectionClosed));
+        assert!(!reopenable_transfer_error(
+            &RealtimeError::AuthenticationInvalidated
+        ));
     }
 
     async fn run_lost_finish(
