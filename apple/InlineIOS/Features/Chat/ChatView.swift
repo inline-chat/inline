@@ -328,7 +328,7 @@ struct ChatView: View {
       await botChatSettingsCoordinator.warmUp()
     }
     // A chat mostly in a language the user doesn't read shows the button; that is the suggestion.
-    // Dismissing translation in the chat moves it back to the menu.
+    // Dismissing translation in the chat moves it back to the menu the next time the chat opens.
     .trackingTranslationRelevance(for: peerId, isRelevant: translationInToolbar)
     .sheet(isPresented: $isBotChatSettingsPresented) {
       BotChatSettingsSheet(coordinator: botChatSettingsCoordinator)
@@ -347,7 +347,6 @@ struct ChatView: View {
       isBotChatSettingsPresented = false
       botChatSettingsCoordinator.cancel()
       botChatSettingsCoordinator = BotChatSettingsCoordinator(peer: newPeer)
-      translationPlacement = TranslationState.shared.isTranslationEnabled(for: newPeer) ? .toolbar : .moreMenu
       updateMessageUpdateActivation()
     }
     .onChange(of: router.presentationResetRevision) { _, _ in
