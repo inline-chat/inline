@@ -1,0 +1,22 @@
+# One static library for CTinyASR.xcframework: tinyasr and tinylid (both vendored, GPL-3) with a single copy of
+# Rust std, so the two C APIs link side by side. Built by scripts/apple/build-tinyasr-xcframework.sh.
+[package]
+name = "inline_speech_ffi"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+tinyasr = { path = "../../../vendor/tinyasr", features = ["c-api"] }
+tinylid = { path = "../../../vendor/tinylid", features = ["c-api"] }
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+panic = "abort"
+
+# Not a member of the repo's Cargo workspace.
+[workspace]
