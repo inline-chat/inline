@@ -26,8 +26,8 @@ struct INUserSettingsRefreshTests {
     let relaunched = INUserSettings(
       userDefaults: harness.userDefaults,
       currentUserID: { 1 },
-      fetchNotificationSettings: { nil },
-      saveNotificationSettings: { _ in Issue.record("Local Return preference unexpectedly synced") }
+      fetchUserSettings: { InlineProtocol.UserSettings() },
+      saveUserSettings: { _ in Issue.record("Local Return preference unexpectedly synced") }
     )
     #expect(relaunched.compose.sendWithReturnOnIPad == expected)
     let encoded = try JSONEncoder().encode(relaunched.compose)
@@ -46,21 +46,23 @@ struct INUserSettingsRefreshTests {
     gestures.holdAction = .toggleHeart
     gestures.swipeToReplyDirection = .leftToRight
     await harness.saver.waitForCalls(1)
-    let saved = await harness.saver.savedValues.last?.messageGestures
-    #expect(saved?.doubleTapAction == .reply)
-    #expect(saved?.holdAction == .toggleHeart)
-    #expect(saved?.swipeToReplyDirection == .leftToRight)
+    let saved = try #require(await harness.saver.savedValues.last)
+    #expect(saved.hasMessageGestureSettings)
+    let savedGestures = MessageGestureValues(saved.messageGestureSettings)
+    #expect(savedGestures.doubleTapAction == .reply)
+    #expect(savedGestures.holdAction == .toggleHeart)
+    #expect(savedGestures.swipeToReplyDirection == .leftToRight)
     await harness.saver.succeed()
-    for _ in 0..<20 { await Task.yield() }
+    await settle()
 
     gestures.syncEnabled = false
     gestures.doubleTapAction = .none
     harness.settings.compose.replacePastedLinksWithTitles = true
     await harness.saver.waitForCalls(2)
-    let localSave = await harness.saver.savedValues.last
-    #expect(localSave?.messageGestures == nil)
+    let localSave = try #require(await harness.saver.savedValues.last)
+    #expect(!localSave.hasMessageGestureSettings)
     await harness.saver.succeed()
-    for _ in 0..<20 { await Task.yield() }
+    await settle()
 
     var remote = MessageGestureValues()
     remote.doubleTapAction = .toggleThumbsUp
@@ -87,14 +89,15 @@ struct INUserSettingsRefreshTests {
     #expect(gestures.doubleTapAction == (syncEnabled ? .reply : .none))
     gestures.syncEnabled = true
     #expect(gestures.doubleTapAction == .reply)
-    #expect(await harness.saver.savedValues.last?.messageGestures == nil)
+    #expect(await harness.saver.savedValues.last?.hasMessageGestureSettings == false)
     await harness.saver.succeed()
+    await settle()
 
     let relaunched = INUserSettings(
       userDefaults: harness.userDefaults,
       currentUserID: { 1 },
-      fetchNotificationSettings: { nil },
-      saveNotificationSettings: { _ in }
+      fetchUserSettings: { InlineProtocol.UserSettings() },
+      saveUserSettings: { _ in }
     )
     #expect(relaunched.messageGestures.doubleTapAction == .reply)
   }
@@ -108,7 +111,8 @@ struct INUserSettingsRefreshTests {
     gestures.syncEnabled = false
     gestures.doubleTapAction = .toggleHeart
     await harness.saver.waitForCalls(1)
-    #expect(await harness.saver.savedValues.last?.messageGestures?.doubleTapAction == .reply)
+    let saved = try #require(await harness.saver.savedValues.last)
+    #expect(MessageGestureValues(saved.messageGestureSettings).doubleTapAction == .reply)
     #expect(gestures.doubleTapAction == .toggleHeart)
     await harness.saver.succeed()
     gestures.syncEnabled = true
@@ -122,27 +126,23 @@ struct INUserSettingsRefreshTests {
     harness.settings.messageGestures.doubleTapAction = .reply
     await harness.saver.waitForCalls(1)
     await harness.saver.fail()
-    for _ in 0..<20 { await Task.yield() }
+    await settle()
 
-    let fetcher = ControlledNotificationSettingsFetcher()
-    let saver = ControlledNotificationSettingsSaver(isControlled: true)
-    let relaunched = INUserSettings(
-      userDefaults: harness.userDefaults,
-      currentUserID: { 1 },
-      fetchNotificationSettings: { try await fetcher.fetch() },
-      saveNotificationSettings: { try await saver.save($0) }
-    )
+    let fetcher = ControlledUserSettingsFetcher()
+    let saver = ControlledUserSettingsSaver(isControlled: true)
+    let relaunched = makeSettings(harness.userDefaults, account: harness.account, fetcher: fetcher, saver: saver)
     #expect(relaunched.messageGestures.doubleTapAction == .reply)
     let refresh = Task { await relaunched.refresh(reason: .authenticatedScene) }
     await saver.waitForCalls(1)
     let saved = try #require(await saver.savedValues.last)
-    #expect(saved.messageGestures?.doubleTapAction == .reply)
+    #expect(MessageGestureValues(saved.messageGestureSettings).doubleTapAction == .reply)
     #expect(await fetcher.callCount == 0)
     await saver.succeed()
     await fetcher.waitForCalls(1)
     await fetcher.succeed(saved)
     await refresh.value
     #expect(relaunched.messageGestures.doubleTapAction == .reply)
+    #expect(await saver.callCount == 1)
   }
 
   @Test("link shortening stays opt-in for new and older settings, preserving saved choices")
@@ -161,42 +161,39 @@ struct INUserSettingsRefreshTests {
 
   @Test("global settings mutations share a durable account-local execution lane")
   func globalSettingsMutationsAreDurableAndOrdered() throws {
-    let all = NotificationSettingsManager()
-    all.mode = .all
-    let none = NotificationSettingsManager()
-    none.mode = .none
-
-    let first = UpdateUserSettingsTransaction(notificationSettings: all)
-    let second = UpdateUserSettingsTransaction(notificationSettings: none)
+    let first = UpdateUserSettingsTransaction(userSettings: .with { $0.notificationSettings.mode = .all })
+    let second = UpdateUserSettingsTransaction(userSettings: .with { $0.notificationSettings.mode = .none })
 
     #expect(first.executionKey == second.executionKey)
-    let type = first.type
-    guard case .mutation = type else {
+    guard case .mutation = first.type else {
       Issue.record("Expected a mutation transaction")
       return
     }
     #expect(first.reconnectReplayPolicy == nil)
+
+    let restored = try JSONDecoder().decode(
+      UpdateUserSettingsTransaction.Context.self,
+      from: JSONEncoder().encode(second.context)
+    )
+    #expect(restored.userSettings == second.context.userSettings)
   }
 
-  @Test("legacy notification transactions do not overwrite privacy")
+  @Test("transactions queued by earlier versions keep privacy absent and reactions unchanged")
   func legacyNotificationTransactionKeepsPrivacyAbsent() throws {
-    let notification = NotificationSettingsManager()
     let legacyContext = try JSONDecoder().decode(
       UpdateUserSettingsTransaction.Context.self,
-      from: JSONEncoder().encode(
-        UpdateUserSettingsTransaction.Context(notificationSettings: notification)
-      )
+      from: Data(#"{"notificationSettings":{"mode":"none","silent":true,"disableDmNotifications":false}}"#.utf8)
     )
-    let transaction = UpdateUserSettingsTransaction(
-      notificationSettings: legacyContext.notificationSettings,
-      privacySettings: legacyContext.privacySettings
-    )
+    let transaction = UpdateUserSettingsTransaction(userSettings: legacyContext.userSettings)
 
     guard case let .updateUserSettings(input) = transaction.input(from: transaction.context) else {
       Issue.record("Expected an updateUserSettings input")
       return
     }
     #expect(input.userSettings.hasNotificationSettings)
+    #expect(input.userSettings.notificationSettings.mode == .none)
+    #expect(input.userSettings.notificationSettings.silent)
+    #expect(!input.userSettings.notificationSettings.hasReactions)
     #expect(!input.userSettings.hasPrivacySettings)
     #expect(!input.userSettings.hasComposeSettings)
   }
@@ -209,9 +206,121 @@ struct INUserSettingsRefreshTests {
     harness.settings.compose.replacePastedLinksWithTitles = true
 
     await harness.saver.waitForCalls(1)
-    let savedValues = await harness.saver.savedValues
-    #expect(savedValues.last?.replacePastedLinksWithTitles == true)
+    let saved = try #require(await harness.saver.savedValues.last)
+    #expect(saved.composeSettings.replacePastedLinksWithTitles)
     await harness.saver.succeed()
+  }
+
+  @Test("saves only the edited fields")
+  func savesOnlyEditedFields() async throws {
+    let harness = try makeHarness(controlledSaves: true)
+    defer { harness.removeUserDefaults() }
+
+    harness.settings.compose.replacePastedLinksWithTitles = true
+    await harness.saver.waitForCalls(1)
+    let compose = try #require(await harness.saver.savedValues.last)
+    #expect(compose.hasComposeSettings)
+    #expect(!compose.hasNotificationSettings)
+    #expect(!compose.hasPrivacySettings)
+    #expect(!compose.hasMessageGestureSettings)
+    await harness.saver.succeed()
+    await settle()
+
+    harness.settings.privacy.appearInGlobalSearch = false
+    await harness.saver.waitForCalls(2)
+    let privacy = try #require(await harness.saver.savedValues.last)
+    #expect(privacy.hasPrivacySettings)
+    #expect(privacy.privacySettings.hasAppearInGlobalSearch)
+    #expect(!privacy.privacySettings.hasShareTimeZone)
+    #expect(!privacy.hasComposeSettings)
+    #expect(!privacy.hasNotificationSettings)
+    await harness.saver.succeed()
+  }
+
+  @Test("reaction notifications are off by default and sync only when changed")
+  func reactionNotificationSetting() async throws {
+    let harness = try makeHarness(controlledSaves: true)
+    defer { harness.removeUserDefaults() }
+    #expect(!harness.settings.notification.reactions)
+
+    harness.settings.notification.silent = true
+    await harness.saver.waitForCalls(1)
+    let soundOnly = try #require(await harness.saver.savedValues.last)
+    #expect(soundOnly.notificationSettings.silent)
+    #expect(!soundOnly.notificationSettings.hasReactions)
+    await harness.saver.succeed()
+    await settle()
+
+    harness.settings.notification.reactions = true
+    await harness.saver.waitForCalls(2)
+    let reactions = try #require(await harness.saver.savedValues.last)
+    #expect(reactions.notificationSettings.hasReactions)
+    #expect(reactions.notificationSettings.reactions)
+    // Older servers reset mode and sound when a notification section omits them.
+    #expect(reactions.notificationSettings.mode == .all)
+    #expect(reactions.notificationSettings.silent)
+    await harness.saver.succeed()
+    await settle()
+
+    harness.settings.updateFromServer(.with { $0.notificationSettings = .with { $0.mode = .all } })
+    #expect(!harness.settings.notification.reactions)
+  }
+
+  @Test("a remote change applies while a local save is pending")
+  func remoteChangeAppliesDuringPendingSave() async throws {
+    let harness = try makeHarness(controlledSaves: true)
+    defer { harness.removeUserDefaults() }
+
+    harness.settings.compose.replacePastedLinksWithTitles = true
+    await harness.saver.waitForCalls(1)
+    harness.settings.updateFromServer(.with {
+      $0.privacySettings = .with { $0.appearInGlobalSearch = false }
+      $0.composeSettings = .with { $0.replacePastedLinksWithTitles = false }
+    })
+    #expect(!harness.settings.privacy.appearInGlobalSearch)
+    #expect(harness.settings.compose.replacePastedLinksWithTitles)
+
+    await harness.saver.succeed()
+    await settle()
+    #expect(!harness.settings.privacy.appearInGlobalSearch)
+    #expect(harness.settings.compose.replacePastedLinksWithTitles)
+    #expect(await harness.saver.callCount == 1)
+  }
+
+  @Test("an edit made during a save is sent after it")
+  func editDuringSaveIsSentNext() async throws {
+    let harness = try makeHarness(controlledSaves: true)
+    defer { harness.removeUserDefaults() }
+
+    harness.settings.notification.mode = .none
+    await harness.saver.waitForCalls(1)
+    harness.settings.notification.mode = .mentions
+    await settle()
+    await harness.saver.succeed()
+
+    await harness.saver.waitForCalls(2)
+    let second = try #require(await harness.saver.savedValues.last)
+    #expect(second.notificationSettings.mode == .mentions)
+    await harness.saver.succeed()
+    await settle()
+    #expect(harness.settings.notification.mode == .mentions)
+  }
+
+  @Test("a failed save retries without waiting for a refresh")
+  func failedSaveRetriesOnItsOwn() async throws {
+    let harness = try makeHarness(controlledSaves: true, retryDelays: [.milliseconds(20)])
+    defer { harness.removeUserDefaults() }
+
+    harness.settings.notification.mode = .none
+    await harness.saver.waitForCalls(1)
+    await harness.saver.fail()
+
+    await harness.saver.waitForCalls(2)
+    let retry = try #require(await harness.saver.savedValues.last)
+    #expect(retry.notificationSettings.mode == .none)
+    await harness.saver.succeed()
+    await settle()
+    #expect(await harness.fetcher.callCount == 0)
   }
 
   @Test("coalesces concurrent refreshes for the same account")
@@ -230,37 +339,27 @@ struct INUserSettingsRefreshTests {
     let callCount = await harness.fetcher.callCount
     #expect(callCount == 1)
 
-    await harness.fetcher.succeed(NotificationSettingsValues(
-      mode: .none,
-      silent: true,
-      disableDmNotifications: true
-    ))
+    await harness.fetcher.succeed(serverSettings(mode: .onlyMentions, silent: true))
     await first.value
     await second.value
 
-    #expect(harness.settings.notification.mode == .none)
+    #expect(harness.settings.notification.mode == .onlyMentions)
     #expect(harness.settings.notification.silent)
     #expect(harness.settings.notification.disableDmNotifications)
   }
 
   @Test("notification presentation replaces a stale cached value with the server value")
   func notificationPresentationRefreshesCachedValue() async throws {
-    let harness = try makeHarness(cachedMode: .all)
+    let harness = try makeHarness(cachedMode: .mentions)
     defer { harness.removeUserDefaults() }
 
-    #expect(harness.settings.notification.mode == .all)
+    #expect(harness.settings.notification.mode == .mentions)
 
     let refresh = Task {
       await harness.settings.refresh(reason: .notificationPresentation)
     }
     await harness.fetcher.waitForCalls(1)
-    await harness.fetcher.succeed(
-      NotificationSettingsValues(
-        mode: .onlyMentions,
-        silent: false,
-        disableDmNotifications: true
-      )
-    )
+    await harness.fetcher.succeed(serverSettings(mode: .onlyMentions))
     await refresh.value
 
     #expect(harness.settings.notification.mode == .onlyMentions)
@@ -278,17 +377,14 @@ struct INUserSettingsRefreshTests {
     await harness.fetcher.waitForCalls(1)
 
     harness.settings.notification.mode = .onlyMentions
-    await harness.fetcher.succeed(NotificationSettingsValues(
-      mode: .none,
-      silent: false,
-      disableDmNotifications: false
-    ))
+    await harness.fetcher.succeed(serverSettings(mode: .none))
     await refresh.value
 
     #expect(harness.settings.notification.mode == .onlyMentions)
 
     // Let the injected no-op debounce complete before releasing the harness.
     try await Task.sleep(for: .milliseconds(350))
+    #expect(harness.settings.notification.mode == .onlyMentions)
   }
 
   @Test("saves privacy edits through the shared user-settings lane")
@@ -300,9 +396,9 @@ struct INUserSettingsRefreshTests {
     harness.settings.privacy.appearInGlobalSearch = false
 
     await harness.saver.waitForCalls(1)
-    let savedValues = await harness.saver.savedValues
-    #expect(savedValues.last?.shareTimeZone == false)
-    #expect(savedValues.last?.appearInGlobalSearch == false)
+    let saved = try #require(await harness.saver.savedValues.last)
+    #expect(saved.privacySettings.hasShareTimeZone && !saved.privacySettings.shareTimeZone)
+    #expect(saved.privacySettings.hasAppearInGlobalSearch && !saved.privacySettings.appearInGlobalSearch)
     await harness.saver.succeed()
   }
 
@@ -317,11 +413,7 @@ struct INUserSettingsRefreshTests {
     await harness.fetcher.waitForCalls(1)
 
     harness.account.userID = 2
-    await harness.fetcher.succeed(NotificationSettingsValues(
-      mode: .none,
-      silent: false,
-      disableDmNotifications: false
-    ))
+    await harness.fetcher.succeed(serverSettings(mode: .none))
     await refresh.value
 
     #expect(harness.settings.notification.mode == .all)
@@ -365,11 +457,7 @@ struct INUserSettingsRefreshTests {
       await harness.settings.refresh(reason: .authenticatedScene)
     }
     await harness.fetcher.waitForCalls(1)
-    await harness.fetcher.succeed(NotificationSettingsValues(
-      mode: .none,
-      silent: true,
-      disableDmNotifications: false
-    ))
+    await harness.fetcher.succeed(serverSettings(mode: .none, silent: true))
     await firstRefresh.value
     #expect(harness.settings.notification.mode == .none)
 
@@ -412,11 +500,7 @@ struct INUserSettingsRefreshTests {
     await harness.saver.succeed()
 
     await harness.fetcher.waitForCalls(1)
-    await harness.fetcher.succeed(NotificationSettingsValues(
-      mode: .onlyMentions,
-      silent: false,
-      disableDmNotifications: true
-    ))
+    await harness.fetcher.succeed(serverSettings(mode: .onlyMentions))
     await refresh.value
 
     #expect(harness.settings.notification.mode == .onlyMentions)
@@ -433,18 +517,15 @@ struct INUserSettingsRefreshTests {
     }
 
     await harness.saver.waitForCalls(1)
-    let savedValues = await harness.saver.savedValues
-    #expect(savedValues.first?.mode == NotificationMode.none)
+    let saved = try #require(await harness.saver.savedValues.first)
+    #expect(saved.notificationSettings.mode == .none)
     await harness.saver.succeed()
     await harness.fetcher.waitForCalls(1)
-    await harness.fetcher.succeed(NotificationSettingsValues(
-      mode: .none,
-      silent: false,
-      disableDmNotifications: false
-    ))
+    await harness.fetcher.succeed(serverSettings(mode: .none))
     await refresh.value
 
     #expect(harness.settings.notification.mode == .none)
+    #expect(await harness.saver.callCount == 1)
   }
 
   @Test("keeps a pending local edit ahead of a live server update")
@@ -465,11 +546,7 @@ struct INUserSettingsRefreshTests {
     }
     await harness.saver.succeed()
     await harness.fetcher.waitForCalls(1)
-    await harness.fetcher.succeed(NotificationSettingsValues(
-      mode: .none,
-      silent: false,
-      disableDmNotifications: false
-    ))
+    await harness.fetcher.succeed(serverSettings(mode: .none))
     await refresh.value
 
     #expect(harness.settings.notification.mode == .none)
@@ -482,28 +559,18 @@ struct INUserSettingsRefreshTests {
     defer { userDefaults.removePersistentDomain(forName: suiteName) }
 
     let account = UserSettingsTestAccount(userID: 1)
-    let firstFetcher = ControlledNotificationSettingsFetcher()
-    let firstSaver = ControlledNotificationSettingsSaver(isControlled: true)
-    let first = INUserSettings(
-      userDefaults: userDefaults,
-      currentUserID: { account.userID },
-      fetchNotificationSettings: { try await firstFetcher.fetch() },
-      saveNotificationSettings: { try await firstSaver.save($0) }
-    )
+    let firstFetcher = ControlledUserSettingsFetcher()
+    let firstSaver = ControlledUserSettingsSaver(isControlled: true)
+    let first = makeSettings(userDefaults, account: account, fetcher: firstFetcher, saver: firstSaver)
 
     first.notification.mode = .none
     await firstSaver.waitForCalls(1)
     await firstSaver.fail()
     #expect(first.notification.mode == .none)
 
-    let secondFetcher = ControlledNotificationSettingsFetcher()
-    let secondSaver = ControlledNotificationSettingsSaver(isControlled: true)
-    let second = INUserSettings(
-      userDefaults: userDefaults,
-      currentUserID: { account.userID },
-      fetchNotificationSettings: { try await secondFetcher.fetch() },
-      saveNotificationSettings: { try await secondSaver.save($0) }
-    )
+    let secondFetcher = ControlledUserSettingsFetcher()
+    let secondSaver = ControlledUserSettingsSaver(isControlled: true)
+    let second = makeSettings(userDefaults, account: account, fetcher: secondFetcher, saver: secondSaver)
     #expect(second.notification.mode == .none)
 
     let secondRefresh = Task {
@@ -514,21 +581,12 @@ struct INUserSettingsRefreshTests {
     #expect(secondFetchCountWhilePending == 0)
     await secondSaver.succeed()
     await secondFetcher.waitForCalls(1)
-    await secondFetcher.succeed(NotificationSettingsValues(
-      mode: .none,
-      silent: false,
-      disableDmNotifications: false
-    ))
+    await secondFetcher.succeed(serverSettings(mode: .none))
     await secondRefresh.value
 
-    let thirdFetcher = ControlledNotificationSettingsFetcher()
-    let thirdSaver = ControlledNotificationSettingsSaver(isControlled: true)
-    let third = INUserSettings(
-      userDefaults: userDefaults,
-      currentUserID: { account.userID },
-      fetchNotificationSettings: { try await thirdFetcher.fetch() },
-      saveNotificationSettings: { try await thirdSaver.save($0) }
-    )
+    let thirdFetcher = ControlledUserSettingsFetcher()
+    let thirdSaver = ControlledUserSettingsSaver(isControlled: true)
+    let third = makeSettings(userDefaults, account: account, fetcher: thirdFetcher, saver: thirdSaver)
     #expect(third.notification.mode == .none)
 
     let thirdRefresh = Task {
@@ -537,24 +595,93 @@ struct INUserSettingsRefreshTests {
     await thirdFetcher.waitForCalls(1)
     let thirdSaveCount = await thirdSaver.callCount
     #expect(thirdSaveCount == 0)
-    await thirdFetcher.succeed(NotificationSettingsValues(
-      mode: .all,
-      silent: false,
-      disableDmNotifications: false
-    ))
+    await thirdFetcher.succeed(serverSettings(mode: .all))
     await thirdRefresh.value
 
     #expect(third.notification.mode == .all)
   }
 
+  @Test("migrates the per-section cache and its unsaved edit from earlier versions")
+  func migratesLegacyCache() async throws {
+    let suiteName = "INUserSettingsRefreshTests.\(UUID().uuidString)"
+    let userDefaults = try #require(UserDefaults(suiteName: suiteName))
+    defer { userDefaults.removePersistentDomain(forName: suiteName) }
+
+    let synced = NotificationSettingsManager()
+    synced.mode = .mentions
+    userDefaults.set(try JSONEncoder().encode(synced), forKey: "notificationSettings.account.1")
+    userDefaults.set(
+      try JSONEncoder().encode(PrivacySettingsManager(appearInGlobalSearch: false)),
+      forKey: "privacySettings.account.1"
+    )
+    let edited = NotificationSettingsManager()
+    edited.mode = .mentions
+    edited.silent = true
+    userDefaults.set(try JSONEncoder().encode(edited), forKey: "notificationSettings.pending.account.1")
+
+    let account = UserSettingsTestAccount(userID: 1)
+    let saver = ControlledUserSettingsSaver(isControlled: true)
+    let settings = makeSettings(userDefaults, account: account, fetcher: ControlledUserSettingsFetcher(), saver: saver)
+    #expect(settings.notification.mode == .mentions)
+    #expect(settings.notification.silent)
+    #expect(!settings.privacy.appearInGlobalSearch)
+    #expect(userDefaults.data(forKey: "notificationSettings.pending.account.1") == nil)
+    #expect(userDefaults.data(forKey: "privacySettings.account.1") == nil)
+
+    await saver.waitForCalls(1)
+    let saved = try #require(await saver.savedValues.last)
+    #expect(saved.notificationSettings.silent)
+    #expect(!saved.hasPrivacySettings)
+    await saver.succeed()
+  }
+
+  // MARK: - Helpers
+
+  private func serverSettings(
+    mode: InlineProtocol.NotificationSettings.Mode,
+    silent: Bool = false
+  ) -> InlineProtocol.UserSettings {
+    .with {
+      $0.notificationSettings = .with {
+        $0.mode = mode
+        $0.silent = silent
+        $0.disableDmNotifications = mode == .onlyMentions
+      }
+    }
+  }
+
+  private func settle() async {
+    for _ in 0 ..< 20 {
+      await Task.yield()
+    }
+  }
+
+  private func makeSettings(
+    _ userDefaults: UserDefaults,
+    account: UserSettingsTestAccount,
+    fetcher: ControlledUserSettingsFetcher,
+    saver: ControlledUserSettingsSaver,
+    retryDelays: [Duration] = [.seconds(60)]
+  ) -> INUserSettings {
+    INUserSettings(
+      userDefaults: userDefaults,
+      currentUserID: { account.userID },
+      fetchUserSettings: { try await fetcher.fetch() },
+      saveUserSettings: { try await saver.save($0) },
+      retryDelays: retryDelays
+    )
+  }
+
   private func makeHarness(
     cachedMode: NotificationMode? = nil,
-    controlledSaves: Bool = false
+    controlledSaves: Bool = false,
+    retryDelays: [Duration] = [.seconds(60)]
   ) throws -> UserSettingsRefreshHarness {
     let suiteName = "INUserSettingsRefreshTests.\(UUID().uuidString)"
     let userDefaults = try #require(UserDefaults(suiteName: suiteName))
 
     if let cachedMode {
+      // The device-wide cache from before per-account settings.
       let cachedSettings = NotificationSettingsManager()
       cachedSettings.mode = cachedMode
       let data = try JSONEncoder().encode(cachedSettings)
@@ -562,14 +689,9 @@ struct INUserSettingsRefreshTests {
     }
 
     let account = UserSettingsTestAccount(userID: 1)
-    let fetcher = ControlledNotificationSettingsFetcher()
-    let saver = ControlledNotificationSettingsSaver(isControlled: controlledSaves)
-    let settings = INUserSettings(
-      userDefaults: userDefaults,
-      currentUserID: { account.userID },
-      fetchNotificationSettings: { try await fetcher.fetch() },
-      saveNotificationSettings: { try await saver.save($0) }
-    )
+    let fetcher = ControlledUserSettingsFetcher()
+    let saver = ControlledUserSettingsSaver(isControlled: controlledSaves)
+    let settings = makeSettings(userDefaults, account: account, fetcher: fetcher, saver: saver, retryDelays: retryDelays)
 
     return UserSettingsRefreshHarness(
       settings: settings,
@@ -586,8 +708,8 @@ struct INUserSettingsRefreshTests {
 private struct UserSettingsRefreshHarness {
   let settings: INUserSettings
   let account: UserSettingsTestAccount
-  let fetcher: ControlledNotificationSettingsFetcher
-  let saver: ControlledNotificationSettingsSaver
+  let fetcher: ControlledUserSettingsFetcher
+  let saver: ControlledUserSettingsSaver
   let userDefaults: UserDefaults
   let suiteName: String
 
@@ -605,15 +727,15 @@ private final class UserSettingsTestAccount {
   }
 }
 
-private actor ControlledNotificationSettingsFetcher {
-  private typealias FetchContinuation = CheckedContinuation<NotificationSettingsValues?, any Error>
+private actor ControlledUserSettingsFetcher {
+  private typealias FetchContinuation = CheckedContinuation<InlineProtocol.UserSettings, any Error>
   private typealias CallWaiter = (count: Int, continuation: CheckedContinuation<Void, Never>)
 
   private var continuations: [FetchContinuation] = []
   private var callWaiters: [CallWaiter] = []
   private(set) var callCount = 0
 
-  func fetch() async throws -> NotificationSettingsValues? {
+  func fetch() async throws -> InlineProtocol.UserSettings {
     callCount += 1
     resumeReadyCallWaiters()
     return try await withCheckedThrowingContinuation { continuation in
@@ -628,8 +750,8 @@ private actor ControlledNotificationSettingsFetcher {
     }
   }
 
-  func succeed(_ values: NotificationSettingsValues?) {
-    continuations.removeFirst().resume(returning: values)
+  func succeed(_ settings: InlineProtocol.UserSettings) {
+    continuations.removeFirst().resume(returning: settings)
   }
 
   func fail() {
@@ -645,7 +767,7 @@ private actor ControlledNotificationSettingsFetcher {
   }
 }
 
-private actor ControlledNotificationSettingsSaver {
+private actor ControlledUserSettingsSaver {
   private typealias SaveContinuation = CheckedContinuation<Void, any Error>
   private typealias CallWaiter = (count: Int, continuation: CheckedContinuation<Void, Never>)
 
@@ -653,14 +775,14 @@ private actor ControlledNotificationSettingsSaver {
   private var continuations: [SaveContinuation] = []
   private var callWaiters: [CallWaiter] = []
   private(set) var callCount = 0
-  private(set) var savedValues: [NotificationSettingsValues] = []
+  private(set) var savedValues: [InlineProtocol.UserSettings] = []
 
   init(isControlled: Bool) {
     self.isControlled = isControlled
   }
 
-  func save(_ values: NotificationSettingsValues) async throws {
-    savedValues.append(values)
+  func save(_ settings: InlineProtocol.UserSettings) async throws {
+    savedValues.append(settings)
     callCount += 1
     resumeReadyCallWaiters()
     guard isControlled else { return }

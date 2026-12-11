@@ -2997,7 +2997,7 @@ extension InlineProtocol.UpdateMessageAttachment {
 
 extension InlineProtocol.UpdateReaction {
   func apply(_ db: Database) throws {
-    _ = try Reaction.save(db, protocolMessage: reaction)
+    let inserted = try Reaction.save(db, protocolMessage: reaction)
     let message = try Message
       .filter(Column("messageId") == reaction.messageID)
       .filter(Column("chatId") == reaction.chatID)
@@ -3011,6 +3011,11 @@ extension InlineProtocol.UpdateReaction {
           MessagesPublisher.shared.messageUpdatedSync(message: message, peer: message.peerId, animated: true)
         }
       }
+      #if os(macOS)
+      if inserted {
+        MacNotifications.scheduleReactionNotification(db, reaction: reaction, message: message)
+      }
+      #endif
     }
   }
 }

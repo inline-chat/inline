@@ -11,44 +11,48 @@ public struct UpdateUserSettingsTransaction: Transaction2 {
   public var type: TransactionKindType = .mutation()
 
   public struct Context: Sendable, Codable {
-    public var notificationSettings: NotificationSettingsManager
-    public var privacySettings: PrivacySettingsManager?
-    public var composeSettings: ComposeSettingsManager?
-    public var messageGestureSettings: MessageGestureValues?
+    /// Only the sections and fields to change; the server keeps everything else.
+    public var userSettings: InlineProtocol.UserSettings
 
     enum CodingKeys: String, CodingKey {
+      case userSettings
+      // Written by earlier versions, which sent whole sections.
       case notificationSettings
       case privacySettings
       case composeSettings
       case messageGestureSettings
     }
 
-    public init(
-      notificationSettings: NotificationSettingsManager,
-      privacySettings: PrivacySettingsManager? = nil,
-      composeSettings: ComposeSettingsManager? = nil,
-      messageGestureSettings: MessageGestureValues? = nil
-    ) {
-      self.notificationSettings = notificationSettings
-      self.privacySettings = privacySettings
-      self.composeSettings = composeSettings
-      self.messageGestureSettings = messageGestureSettings
+    public init(userSettings: InlineProtocol.UserSettings) {
+      self.userSettings = userSettings
     }
 
     public init(from decoder: Decoder) throws {
       let container = try decoder.container(keyedBy: CodingKeys.self)
-      notificationSettings = try container.decode(NotificationSettingsManager.self, forKey: .notificationSettings)
-      privacySettings = try container.decodeIfPresent(PrivacySettingsManager.self, forKey: .privacySettings)
-      composeSettings = try container.decodeIfPresent(ComposeSettingsManager.self, forKey: .composeSettings)
-      messageGestureSettings = try container.decodeIfPresent(MessageGestureValues.self, forKey: .messageGestureSettings)
+      if let data = try container.decodeIfPresent(Data.self, forKey: .userSettings) {
+        userSettings = try InlineProtocol.UserSettings(serializedBytes: data)
+        return
+      }
+
+      let notification = try container.decode(NotificationSettingsManager.self, forKey: .notificationSettings)
+      let privacy = try container.decodeIfPresent(PrivacySettingsManager.self, forKey: .privacySettings)
+      let compose = try container.decodeIfPresent(ComposeSettingsManager.self, forKey: .composeSettings)
+      let gestures = try container.decodeIfPresent(MessageGestureValues.self, forKey: .messageGestureSettings)
+      userSettings = .with {
+        $0.notificationSettings = .with {
+          $0.mode = NotificationSettingsCompat.protocolMode(from: notification.mode)
+          $0.silent = notification.silent
+          $0.disableDmNotifications = notification.mode == .onlyMentions
+        }
+        if let privacy { $0.privacySettings = privacy.toProtocol() }
+        if let compose { $0.composeSettings = compose.toProtocol() }
+        if let gestures { $0.messageGestureSettings = gestures.toProtocol() }
+      }
     }
 
     public func encode(to encoder: Encoder) throws {
       var container = encoder.container(keyedBy: CodingKeys.self)
-      try container.encode(notificationSettings, forKey: .notificationSettings)
-      try container.encodeIfPresent(privacySettings, forKey: .privacySettings)
-      try container.encodeIfPresent(composeSettings, forKey: .composeSettings)
-      try container.encodeIfPresent(messageGestureSettings, forKey: .messageGestureSettings)
+      try container.encode(try userSettings.serializedData(), forKey: .userSettings)
     }
   }
 
@@ -59,34 +63,13 @@ public struct UpdateUserSettingsTransaction: Transaction2 {
   // Private
   private var log = Log.scoped("Transactions/UpdateUserSettings")
 
-  public init(
-    notificationSettings: NotificationSettingsManager,
-    privacySettings: PrivacySettingsManager? = nil,
-    composeSettings: ComposeSettingsManager? = nil,
-    messageGestureSettings: MessageGestureValues? = nil
-  ) {
-    context = Context(
-      notificationSettings: notificationSettings,
-      privacySettings: privacySettings,
-      composeSettings: composeSettings,
-      messageGestureSettings: messageGestureSettings
-    )
+  public init(userSettings: InlineProtocol.UserSettings) {
+    context = Context(userSettings: userSettings)
   }
 
   public func input(from context: Context) -> InlineProtocol.RpcCall.OneOf_Input? {
     .updateUserSettings(.with {
-      $0.userSettings = .with {
-        $0.notificationSettings = context.notificationSettings.toProtocol()
-        if let privacySettings = context.privacySettings {
-          $0.privacySettings = privacySettings.toProtocol()
-        }
-        if let gestures = context.messageGestureSettings {
-          $0.messageGestureSettings = gestures.toProtocol()
-        }
-        if let composeSettings = context.composeSettings {
-          $0.composeSettings = composeSettings.toProtocol()
-        }
-      }
+      $0.userSettings = context.userSettings
     })
   }
 
@@ -112,17 +95,7 @@ public struct UpdateUserSettingsTransaction: Transaction2 {
 // Helper
 
 public extension Transaction2 where Self == UpdateUserSettingsTransaction {
-  static func updateUserSettings(
-    notificationSettings: NotificationSettingsManager,
-    privacySettings: PrivacySettingsManager? = nil,
-    composeSettings: ComposeSettingsManager? = nil,
-    messageGestureSettings: MessageGestureValues? = nil
-  ) -> UpdateUserSettingsTransaction {
-    UpdateUserSettingsTransaction(
-      notificationSettings: notificationSettings,
-      privacySettings: privacySettings,
-      composeSettings: composeSettings,
-      messageGestureSettings: messageGestureSettings
-    )
+  static func updateUserSettings(_ userSettings: InlineProtocol.UserSettings) -> UpdateUserSettingsTransaction {
+    UpdateUserSettingsTransaction(userSettings: userSettings)
   }
 }

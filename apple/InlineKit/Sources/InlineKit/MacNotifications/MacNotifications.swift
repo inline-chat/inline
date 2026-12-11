@@ -575,6 +575,131 @@ extension MacNotifications {
   }
 }
 
+// MARK: - Reactions
+
+extension MacNotifications {
+  /// Words the alert like the server's iPhone push: DMs title it with the reactor, threads with the thread.
+  nonisolated static func reactionNotificationText(
+    reactorName: String,
+    emoji: String,
+    chatTitle: String?,
+    messagePreview: String?
+  ) -> (title: String, body: String) {
+    let name = reactorName.isEmpty ? "Someone" : reactorName
+    let target = messagePreview.map { $0.isEmpty ? "to your message" : "to \"\($0)\"" } ?? "to your message"
+    if let chatTitle {
+      return (chatTitle, "\(name) reacted \(emoji) \(target)")
+    }
+    return (name, "Reacted \(emoji) \(target)")
+  }
+
+  nonisolated static func isFreshReaction(_ reaction: InlineProtocol.Reaction, now: Date) -> Bool {
+    guard reaction.date > 0 else { return false }
+    let seconds = reaction.date > 1_000_000_000_000 ? TimeInterval(reaction.date) / 1_000 : TimeInterval(reaction.date)
+    return now.timeIntervalSince(Date(timeIntervalSince1970: seconds)) <= maximumMessageAge
+  }
+
+  /// Called for a newly stored reaction. Catch-up replays are old and never notify.
+  nonisolated static func scheduleReactionNotification(
+    _ db: Database,
+    reaction: InlineProtocol.Reaction,
+    message: Message
+  ) {
+    guard let currentUserID = Auth.shared.getCurrentUserId(),
+          message.fromId == currentUserID,
+          reaction.userID != currentUserID,
+          isFreshReaction(reaction, now: Date())
+    else { return }
+
+    db.afterNextTransaction { committedDB in
+      do {
+        guard let context = try MacIncomingNotificationContext.fetch(
+          committedDB,
+          peerID: message.peerId,
+          chatID: message.chatId,
+          replyToMessageID: nil
+        ) else { return }
+        let selection = context.notificationSelection
+
+        Task { @MainActor in
+          let settings = INUserSettings.current.notification
+          guard settings.reactions else { return }
+          // A muted chat or the global None mode stays quiet, as the iPhone push does.
+          guard selection.resolveEffectiveMode(globalMode: settings.mode) != .none else { return }
+          Task.detached {
+            await MacNotifications.shared.handleReaction(reaction, message: message)
+          }
+        }
+      } catch {
+        Log.shared.error("Failed to resolve macOS reaction notification context", error: error)
+      }
+    }
+  }
+
+  func handleReaction(_ reaction: InlineProtocol.Reaction, message: Message) async {
+    guard let account = try? Auth.shared.handle.beginAccountMutation() else { return }
+
+    let cached = await ObjectCache.shared.load([.user(reaction.userID), .chat(message.chatId)])
+    let user = cached.user(reaction.userID)
+    let chat = cached.chat(message.chatId)
+    let isThread = message.peerId.isThread
+    let space: Space? = if isThread, let spaceId = chat?.spaceId {
+      await ObjectCache.shared.loadSpace(id: spaceId)
+    } else {
+      nil
+    }
+
+    let reactorName = MessageNotificationPreview.singleLine(user?.user.displayName ?? "")
+    let chatTitle: String? = if isThread {
+      MessageNotificationPreview.singleLine(
+        space.map { "\(chat?.title ?? "Thread") (\($0.name))" } ?? (chat?.title ?? "Thread")
+      )
+    } else {
+      nil
+    }
+    let preview = message.text.map { MessageNotificationPreview.singleLine($0, maxBytes: 240) }
+    let text = Self.reactionNotificationText(
+      reactorName: reactorName,
+      emoji: reaction.emoji,
+      chatTitle: chatTitle,
+      messagePreview: preview
+    )
+
+    let imageURL = if isThread {
+      ThreadIconNotificationAttachmentRenderer.attachmentURL(for: chat)
+    } else {
+      await Self.bestEffortAttachment {
+        await self.avatarBuilder.attachmentURL(for: user, fallbackUserID: reaction.userID)
+      }
+    }
+
+    var userInfo: [AnyHashable: Any] = [
+      "userId": reaction.userID,
+      "isThread": isThread,
+      "messageId": String(message.messageId),
+      "chatId": String(message.chatId),
+      "recipientUserId": String(account.userID),
+    ]
+    if isThread {
+      userInfo["threadId"] = message.chatId
+      userInfo["isReplyThread"] = chat?.isReplyThread == true
+      if let emoji = chat?.emoji {
+        userInfo["threadEmoji"] = emoji
+      }
+    }
+
+    await showMessageNotification(
+      title: text.title,
+      body: text.body,
+      userInfo: userInfo,
+      imageURL: imageURL,
+      requestIdentifier: "chat_\(message.chatId)_reaction_\(message.messageId)_\(reaction.userID)_\(reaction.emoji)",
+      threadIdentifier: Self.notificationThreadIdentifier(chatID: message.chatId),
+      expectedAccount: account
+    )
+  }
+}
+
 // MARK: - Thread icon attachments
 
 private enum ThreadIconNotificationAttachmentRenderer {
