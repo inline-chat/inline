@@ -14,39 +14,38 @@ public enum TranslationRelevance {
   }
 }
 
+/// The button can arrive while a chat is open (it turned foreign, or translation was turned on)
+/// but only leaves when the chat is opened again. It never vanishes under the pointer after
+/// "Show Original", and never flickers as a bilingual conversation goes back and forth.
 private struct TranslationRelevanceTracker: ViewModifier {
   let peer: Peer
   @Binding var isRelevant: Bool
 
   func body(content: Content) -> some View {
     content
-      .onAppear(perform: refresh)
-      .onChange(of: peer) { _, _ in refresh() }
+      .onAppear(perform: reset)
+      .onChange(of: peer) { _, _ in reset() }
       .onReceive(TranslationDetector.shared.needsTranslation) { event in
-        if event.peer == peer { refresh() }
+        if event.peer == peer { promote() }
       }
       .onReceive(TranslationState.shared.subject) { event in
-        if event.0 == peer { refresh() }
-      }
-      .onReceive(NotificationCenter.default.publisher(for: ReadingLanguagesStore.didChangeNotification).receive(on: DispatchQueue.main)) { _ in
-        refresh()
-      }
-      .onReceive(NotificationCenter.default.publisher(for: TranslationPreferencesStore.didChangeNotification).receive(on: DispatchQueue.main)) { _ in
-        refresh()
-      }
-      .onReceive(NotificationCenter.default.publisher(for: TranslationAlertDismiss.didChangeNotification)) { _ in
-        refresh()
+        if event.0 == peer { promote() }
       }
   }
 
-  private func refresh() {
+  private func reset() {
     let relevant = TranslationRelevance.isRelevant(peer)
     if relevant != isRelevant { isRelevant = relevant }
+  }
+
+  private func promote() {
+    if !isRelevant, TranslationRelevance.isRelevant(peer) { isRelevant = true }
   }
 }
 
 public extension View {
-  /// Keeps `isRelevant` in step with `TranslationRelevance.isRelevant(peer)`.
+  /// Keeps `isRelevant` in step with `TranslationRelevance.isRelevant(peer)`: set on open,
+  /// only turned on while the chat stays open.
   func trackingTranslationRelevance(for peer: Peer, isRelevant: Binding<Bool>) -> some View {
     modifier(TranslationRelevanceTracker(peer: peer, isRelevant: isRelevant))
   }
