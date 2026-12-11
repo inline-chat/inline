@@ -103,10 +103,14 @@ pub fn is_desktop_app(pid: u32) -> bool {
     }
 }
 
+// Only macOS looks processes up; the tests run everywhere.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn is_app_cli_path(path: &str) -> bool {
     path.contains("/Library/Application Support/Claude/claude-code")
 }
 
+// Only macOS looks processes up; the tests run everywhere.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn is_app_helper_path(path: &str) -> bool {
     path.contains("/Claude.app/Contents/")
 }
@@ -124,6 +128,8 @@ fn parent_and_path(pid: u32) -> Option<(u32, String)> {
     parse_parent_and_path(&String::from_utf8_lossy(&output.stdout))
 }
 
+// Only macOS looks processes up; the tests run everywhere.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn parse_parent_and_path(line: &str) -> Option<(u32, String)> {
     let line = line.trim();
     let (parent, path) = line.split_once(char::is_whitespace)?;
