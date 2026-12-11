@@ -37,6 +37,13 @@ public final class TranslationSettingsModel {
     reading.systemReadingLanguages.first ?? .english
   }
 
+  /// The languages the user reads in one line: "English, Persian and 2 more".
+  public var readableSummary: String {
+    let names = entries.map { $0.language.localizedName() }
+    guard names.count > 2 else { return names.formatted(.list(type: .and)) }
+    return String(localized: "\(names[0]), \(names[1]) and \(names.count - 2) more")
+  }
+
   /// Common languages the user doesn't read yet, by name.
   public var addableLanguages: [LanguageTag] {
     let readable = Set(entries.map(\.language))
@@ -147,6 +154,10 @@ public struct TranslationTargetPicker: View {
 /// One row per readable language, with a way to remove the ones the user added or the app
 /// learned, and a menu to add more.
 public struct ReadableLanguagesRows: View {
+  /// What languages you read do, and don't do.
+  public static let footer: LocalizedStringResource =
+    "Chats in these languages aren't suggested for translation. You can still turn it on in any chat."
+
   let model: TranslationSettingsModel
 
   public init(model: TranslationSettingsModel) {
@@ -182,6 +193,53 @@ public struct ReadableLanguagesRows: View {
   }
 }
 
+#if os(macOS)
+/// The languages the user reads, edited in a sheet from the Translation group in settings.
+public struct ReadableLanguagesSheet: View {
+  let model: TranslationSettingsModel
+  @Environment(\.dismiss) private var dismiss
+  @State private var didResetPrompts = false
+
+  public init(model: TranslationSettingsModel) {
+    self.model = model
+  }
+
+  public var body: some View {
+    VStack(spacing: 0) {
+      Form {
+        Section {
+          ReadableLanguagesRows(model: model)
+        } header: {
+          Text("Languages You Read")
+        } footer: {
+          Text(ReadableLanguagesRows.footer)
+        }
+
+        Section {
+          Button("Ask Again About All Languages") {
+            model.resetPrompts()
+            didResetPrompts = true
+          }
+          .disabled(didResetPrompts)
+        } footer: {
+          Text("Brings back the translate prompt and the button in chats where you dismissed it.")
+        }
+      }
+      .formStyle(.grouped)
+
+      Divider()
+      HStack {
+        Spacer()
+        Button("Done") { dismiss() }
+          .keyboardShortcut(.defaultAction)
+      }
+      .padding(16)
+    }
+    .frame(width: 440, height: 460)
+  }
+}
+#endif
+
 /// The full translation settings page (iOS). macOS lays out the same parts in its settings form.
 public struct TranslationSettingsView: View {
   @State private var model = TranslationSettingsModel()
@@ -203,7 +261,7 @@ public struct TranslationSettingsView: View {
       } header: {
         Text("Languages You Read")
       } footer: {
-        Text("Messages in these languages are never translated or suggested for translation.")
+        Text(ReadableLanguagesRows.footer)
       }
 
       Section {
