@@ -1517,7 +1517,7 @@ fn bridge_roots(config: &Config) -> Vec<PathBuf> {
 pub(crate) fn provider_bot_user_id(
     config: &Config,
     provider_id: &str,
-) -> Result<Option<i64>, Box<dyn std::error::Error>> {
+) -> Result<Option<i64>, Box<dyn std::error::Error + Send + Sync>> {
     let Some(loaded) = load_installed_account(config)? else {
         return Ok(None);
     };
