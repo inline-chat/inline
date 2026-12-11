@@ -26,7 +26,8 @@ describe("oauthConfig", () => {
     const config = oauthConfig()
 
     expect(config.accessTokenTtlMs).toBe(2 * 60 * 60_000)
-    expect(config.refreshTokenTtlMs).toBe(180 * 24 * 60 * 60_000)
+    expect(config.refreshTokenTtlMs).toBe(365 * 24 * 60 * 60_000)
+    expect(config.endpointRateLimits.tokenRefreshPerGrant).toEqual({ max: 30, windowMs: 60_000 })
     expect(config.resource).toBe("https://mcp.inline.chat")
     expect(config.endpointRateLimits.providerStart).toEqual({ max: 20, windowMs: 10 * 60_000 })
   })

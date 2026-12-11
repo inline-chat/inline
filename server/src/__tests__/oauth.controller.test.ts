@@ -265,7 +265,7 @@ describe("OAuth controller", () => {
     expect(cliHtml).toContain('name="invite_code"')
   })
 
-  it("issues two-hour access and 180-day refresh tokens without requiring offline_access", async () => {
+  it("issues two-hour access and one-year refresh tokens without requiring offline_access", async () => {
     const nowMs = Date.now()
     const user = await testUtils.createUser("oauth-token-user@example.com")
     const client = await OauthModel.createClient({
@@ -329,7 +329,7 @@ describe("OAuth controller", () => {
     expect(persistedAccess?.grantId).toBe(grant.id)
     expect(persistedRefresh?.grantId).toBe(grant.id)
     expect(persistedAccess && persistedAccess.expiresAtMs - persistedAccess.createdAtMs).toBe(2 * 60 * 60_000)
-    expect(persistedRefresh && persistedRefresh.expiresAtMs - persistedRefresh.createdAtMs).toBe(180 * 24 * 60 * 60_000)
+    expect(persistedRefresh && persistedRefresh.expiresAtMs - persistedRefresh.createdAtMs).toBe(365 * 24 * 60 * 60_000)
   })
 
   it("requires matching client_id for refresh_token grants", async () => {
@@ -396,16 +396,124 @@ describe("OAuth controller", () => {
       form.set("resource", "https://mcp.inline.chat/mcp/v2")
       return app.handle(new Request("http://localhost/oauth/token", { method: "POST", body: form }))
     }
+    // Two processes sharing one credential refresh at once: both succeed, and
+    // whichever result the client keeps can still refresh.
     const refreshResponses = await Promise.all([refreshRequest(), refreshRequest()])
-    expect(refreshResponses.map((response) => response.status).sort()).toEqual([200, 400])
+    expect(refreshResponses.map((response) => response.status)).toEqual([200, 200])
+    const bodies = await Promise.all(refreshResponses.map((response) => response.json()))
+    for (const body of bodies) {
+      expect(typeof body.access_token).toBe("string")
+      expect(typeof body.refresh_token).toBe("string")
+      expect(body.token_type).toBe("bearer")
+    }
+    const live = await Promise.all(
+      bodies.map(async (body) => OauthModel.getRefreshToken(await sha256Hex(String(body.refresh_token)), Date.now())),
+    )
+    expect(live.filter((token) => token != null)).toHaveLength(1)
+    const superseded = bodies[live.findIndex((token) => token == null)]!
+    expect((await refreshWith(client.clientId, String(superseded.refresh_token))).status).toBe(200)
+  })
 
-    const validRes = refreshResponses.find((response) => response.status === 200)!
-    const rejectedRes = refreshResponses.find((response) => response.status === 400)!
-    expect((await rejectedRes.json()).error).toBe("invalid_grant")
-    const validBody = await validRes.json()
-    expect(typeof validBody.access_token).toBe("string")
-    expect(typeof validBody.refresh_token).toBe("string")
-    expect(validBody.token_type).toBe("bearer")
+  async function refreshGrantFixture(label: string) {
+    const nowMs = Date.now()
+    const user = await testUtils.createUser(`oauth-${label}-${crypto.randomUUID()}@example.com`)
+    const client = await OauthModel.createClient({
+      clientId: crypto.randomUUID(),
+      redirectUris: ["https://example.com/callback"],
+      clientName: label,
+      nowMs,
+    })
+    const grant = await OauthModel.createGrant({
+      id: crypto.randomUUID(),
+      clientId: client.clientId,
+      inlineUserId: user.id,
+      scope: "messages:read",
+      resource: "https://mcp.inline.chat",
+      spaceIds: [1n],
+      allowDms: false,
+      allowHomeThreads: false,
+      inlineTokenEncrypted: Encryption2.encrypt(Buffer.from("1004:inline-session-token", "utf8")),
+      nowMs,
+    })
+    const refreshToken = `mcp_rt_${label}_${crypto.randomUUID()}`
+    await OauthModel.createRefreshToken({
+      tokenHash: await sha256Hex(refreshToken),
+      grantId: grant.id,
+      nowMs,
+      expiresAtMs: nowMs + 60 * 60_000,
+    })
+    return { client, grant, refreshToken }
+  }
+
+  function refreshWith(clientId: string, refreshToken: string): Promise<Response> {
+    const form = new FormData()
+    form.set("grant_type", "refresh_token")
+    form.set("refresh_token", refreshToken)
+    form.set("client_id", clientId)
+    form.set("resource", "https://mcp.inline.chat/mcp/v2")
+    return app.handle(new Request("http://localhost/oauth/token", { method: "POST", body: form }))
+  }
+
+  async function refreshedToken(response: Response): Promise<string> {
+    expect(response.status).toBe(200)
+    return String((await response.json()).refresh_token)
+  }
+
+  it("keeps a rotated refresh token usable until its replacement is used", async () => {
+    const { client, grant, refreshToken: rt0 } = await refreshGrantFixture("grace")
+
+    const rt1 = await refreshedToken(await refreshWith(client.clientId, rt0))
+    // The client lost that response and retries with the token it still has.
+    const rt2 = await refreshedToken(await refreshWith(client.clientId, rt0))
+    expect(await OauthModel.getRefreshToken(await sha256Hex(rt1), Date.now())).toBeNull()
+
+    // Using rt2 ends the grace of every token before it.
+    const rt3 = await refreshedToken(await refreshWith(client.clientId, rt2))
+    for (const stale of [rt0, rt1]) {
+      const res = await refreshWith(client.clientId, stale)
+      expect(res.status).toBe(400)
+      expect((await res.json()).error).toBe("invalid_grant")
+    }
+
+    // rt2 itself stays usable until rt3 is used; then it is dead too.
+    const rt4 = await refreshedToken(await refreshWith(client.clientId, rt3))
+    const late = await refreshWith(client.clientId, rt2)
+    expect(late.status).toBe(400)
+    expect((await late.json()).error).toBe("invalid_grant")
+    expect((await OauthModel.getGrant(grant.id))?.revokedAtMs).toBeNull()
+    expect(await OauthModel.getRefreshToken(await sha256Hex(rt4), Date.now())).not.toBeNull()
+  })
+
+  it("does not apply refresh grace to a revoked grant", async () => {
+    const { client, refreshToken: rt0 } = await refreshGrantFixture("grace-revoked")
+    const rt1 = await refreshedToken(await refreshWith(client.clientId, rt0))
+
+    const form = new FormData()
+    form.set("token", rt1)
+    expect((await app.handle(new Request("http://localhost/oauth/revoke", { method: "POST", body: form }))).status).toBe(200)
+
+    for (const token of [rt0, rt1]) {
+      const res = await refreshWith(client.clientId, token)
+      expect(res.status).toBe(400)
+      expect((await res.json()).error).toBe("invalid_grant")
+    }
+  })
+
+  it("rate limits refreshes per grant rather than per client IP", async () => {
+    const limit = oauthConfig().endpointRateLimits.tokenRefreshPerGrant.max
+    const busy = await refreshGrantFixture("limit-busy")
+    const other = await refreshGrantFixture("limit-other")
+
+    let token = busy.refreshToken
+    for (let i = 0; i < limit; i++) {
+      token = await refreshedToken(await refreshWith(busy.client.clientId, token))
+    }
+    const limited = await refreshWith(busy.client.clientId, token)
+    expect(limited.status).toBe(429)
+    expect(limited.headers.get("retry-after")).not.toBeNull()
+
+    // Another grant behind the same IP is unaffected.
+    expect((await refreshWith(other.client.clientId, other.refreshToken)).status).toBe(200)
   })
 
   it("rejects introspection without shared secret header", async () => {
