@@ -2371,7 +2371,7 @@ describe("getUpdates", () => {
     const user = await testUtils.createUser("settings-sync@sync.com")
     const settings = Encoders.userSettings({
       general: {
-        notifications: { mode: UserSettingsNotificationsMode.All, silent: false, disableDmNotifications: false },
+        notifications: { mode: UserSettingsNotificationsMode.All, silent: false, disableDmNotifications: false, reactions: false },
         privacy: { shareTimeZone: false, appearInGlobalSearch: true, transcribeVoiceMessages: true },
         compose: { replacePastedLinksWithTitles: true },
       },
