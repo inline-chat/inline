@@ -38,6 +38,7 @@ let package = Package(
     .package(name: "InlineUI", path: "../InlineUI"),
     .package(name: "InlineContextMenu", path: "../InlineContextMenu"),
     .package(name: "InlineTimeline", path: "../InlineTimeline"),
+    .package(name: "InlineSpeech", path: "../InlineSpeech"),
     // .package(url: "https://github.com/kean/Nuke", from: "12.8.0"),
   ],
 
@@ -67,6 +68,7 @@ let package = Package(
         "InlineMacTabStrip",
         "MacTheme",
         .product(name: "InlineContextMenu", package: "InlineContextMenu"),
+        .product(name: "InlineSpeech", package: "InlineSpeech"),
       ],
       swiftSettings: swiftSettings
     ),
