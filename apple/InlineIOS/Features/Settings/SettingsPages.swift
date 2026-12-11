@@ -234,6 +234,15 @@ struct NotificationsSettingsView: View {
         .labelsHidden()
       }
 
+      Section {
+        SettingsItem(icon: "face.smiling.inverse", iconColor: .orange, title: "Reactions") {
+          Toggle("Reactions", isOn: $notificationSettings.reactions)
+            .labelsHidden()
+        }
+      } footer: {
+        Text("Notify when someone reacts to your message.")
+      }
+
       Section("Sound") {
         SettingsItem(icon: "speaker.slash.fill", iconColor: .red, title: "Disable Sounds") {
           Toggle("Disable Sounds", isOn: $notificationSettings.silent)
@@ -244,6 +253,9 @@ struct NotificationsSettingsView: View {
     .listStyle(.insetGrouped)
     .navigationTitle("Notifications")
     .navigationBarTitleDisplayMode(.inline)
+    .task {
+      await INUserSettings.current.refresh(reason: .settingsPresentation)
+    }
   }
 
   private var notificationMode: Binding<NotificationMode> {
