@@ -1687,16 +1687,33 @@ impl Relay {
             FailureKind::NeedsLogin | FailureKind::Unavailable
         );
         if attempts >= MAX_SEND_ATTEMPTS && !waits {
+            let [.., notice_key] = crate::store::send_scratch_keys(pending.inline_id);
+            let delayed_notice = self
+                .store
+                .kv_get(&notice_key)?
+                .and_then(|id| id.parse::<i64>().ok())
+                .filter(|id| *id > 0);
             self.store.settle_send(&pending.request_id, None)?;
             self.publish_pending_count()?;
+            let text = format!(
+                "Couldn't deliver this to {} after several tries ({}). Send it again if it isn't there.",
+                self.config.agent_name, error.message
+            );
+            // The "not delivered yet" notice becomes the failure, so the
+            // chat doesn't keep a stale promise next to it.
+            if let Some(id) = delayed_notice {
+                match self.inline.edit(id, &text, None).await {
+                    Ok(()) => return Ok(()),
+                    Err(error) => {
+                        log::debug!(target: "inline::bridge::relay", "delayed notice edit failed, posting instead: {error}")
+                    }
+                }
+            }
             return self
                 .notice(
                     pending.inline_id,
                     format!("failed:{}", pending.inline_id),
-                    format!(
-                        "Couldn't deliver this to {} after several tries ({}). Send it again if it isn't there.",
-                        self.config.agent_name, error.message
-                    ),
+                    text,
                 )
                 .await;
         }
