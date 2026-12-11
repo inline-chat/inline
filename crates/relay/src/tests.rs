@@ -658,8 +658,8 @@ async fn uncertain_send_is_reconciled_before_resending() {
         .unwrap();
     assert_eq!(h.store.pending_sends().unwrap().len(), 1);
     assert!(
-        h.inline.texts()[0].starts_with("Not delivered yet"),
-        "owner is told once"
+        h.inline.texts().is_empty(),
+        "one blip is retried before the owner hears of it"
     );
     // The earlier attempt landed after all.
     h.connector
@@ -674,6 +674,70 @@ async fn uncertain_send_is_reconciled_before_resending() {
     assert_eq!(h.connector.sends.lock().unwrap().len(), 1, "no second send");
     assert!(h.store.pending_sends().unwrap().is_empty());
     assert_eq!(h.store.inline_for_remote("m-late").unwrap(), Some(9));
+}
+
+#[tokio::test]
+async fn a_late_message_is_noticed_after_a_failed_retry_and_marked_delivered() {
+    let h = harness();
+    let request = correlation_id("bot-1", 9);
+    // The link drops as the owner sends: no notice for one blip.
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(
+            FailureKind::Transient,
+            "Grok Bot connection closed",
+        )));
+    h.relay.handle_inline(owner_text(9, "hi")).await.unwrap();
+    assert!(h.inline.texts().is_empty());
+    // The retry fails too: now the owner is told, once.
+    h.connector.find_results.lock().unwrap().push_back(Ok(None));
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(FailureKind::Transient, "offline")));
+    h.store.defer_send(&request, 1, 0).unwrap();
+    h.relay.retry_pending().await.unwrap();
+    let posts = h.inline.posts();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(
+        posts[0].1.text,
+        "Not delivered yet (offline). The bridge will keep trying."
+    );
+    let notice_id = posts[0].0;
+    // It lands on the next try: the notice says so instead of going stale.
+    h.connector.find_results.lock().unwrap().push_back(Ok(None));
+    h.store.defer_send(&request, 2, 0).unwrap();
+    h.relay.retry_pending().await.unwrap();
+    assert!(h.store.pending_sends().unwrap().is_empty());
+    assert_eq!(h.inline.texts().len(), 1, "no new message");
+    let edits = h.inline.edits.lock().unwrap().clone();
+    assert_eq!(
+        edits,
+        vec![(
+            notice_id,
+            "Delivered to Dot after a delay.".to_string(),
+            usize::MAX
+        )]
+    );
+}
+
+#[tokio::test]
+async fn sign_in_needed_is_noticed_on_the_first_failure() {
+    let h = harness();
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(
+            FailureKind::NeedsLogin,
+            "signed out",
+        )));
+    h.relay.handle_inline(owner_text(9, "hi")).await.unwrap();
+    assert_eq!(h.inline.texts().len(), 1);
+    assert!(h.inline.texts()[0].contains("sign-in is needed"));
 }
 
 #[tokio::test]
