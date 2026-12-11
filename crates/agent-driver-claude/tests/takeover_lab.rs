@@ -296,6 +296,33 @@ async fn lab_continue_here_takes_over_from_the_desktop_app() {
     );
     here.release().await.ok();
 
+    // A plain resume (nothing taken over) leaves a copy the app opens later
+    // alone, as it would a terminal's.
+    let plain = harness
+        .open(spec(
+            OpenMode::Resume {
+                session: session.clone(),
+            },
+            &folder_path,
+        ))
+        .await
+        .unwrap_or_else(|error| panic!("plain resume failed: {error:?}"));
+    let plain_events = record(&plain);
+    let later = copy(&app_bin, &env, &folder_path, session.as_str());
+    assert_eq!(held(&harness, &session).await, HeldSurface::DesktopApp);
+    plain
+        .send(input("@text PLAIN-REPLY\nPLAIN-PROMPT"))
+        .await
+        .expect("plain turn");
+    completed(&plain_events, 1).await;
+    assert_eq!(
+        exits(&later, Duration::from_secs(3)).await,
+        None,
+        "a session that was not taken over stopped the app's copy"
+    );
+    later.kill();
+    plain.release().await.ok();
+
     // The transcript the app starts again from has both turns.
     let history = harness
         .history(&session, Some(&folder_path))
