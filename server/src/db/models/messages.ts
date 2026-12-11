@@ -838,12 +838,12 @@ async function insertMessage(
 
   const insert = async (tx: Transaction): Promise<InsertMessageOutput> => {
     // First lock the specific chat row
-    const [chat] = await tx
+    const [chat] = await preparedShape("chats.lockById", tx
       .select()
       .from(chats)
       .where(eq(chats.id, message.chatId))
       .for("update") // This locks the row
-      .limit(1)
+      .limit(1))
 
     if (!chat) {
       throw ModelError.ChatInvalid
@@ -1104,12 +1104,12 @@ async function editMessage(input: EditMessageInput): Promise<{
 
   let { message, update } = await db.transaction(async (tx) => {
     // First lock the specific chat row
-    const [chat] = await tx
+    const [chat] = await preparedShape("chats.lockById", tx
       .select()
       .from(chats)
       .where(eq(chats.id, chatId))
       .for("update") // This locks the row
-      .limit(1)
+      .limit(1))
 
     if (!chat) {
       throw ModelError.ChatInvalid

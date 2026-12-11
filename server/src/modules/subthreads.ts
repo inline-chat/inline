@@ -1,3 +1,4 @@
+import { preparedShape } from "@in/server/db/preparedQueries"
 import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
 import { db } from "@in/server/db"
 import { getEffectiveChatAccessUserIds } from "@in/server/modules/authorization/chatAccessProjection"
@@ -384,7 +385,7 @@ async function getMessageThreadProjectionsByParentForUsers(input: {
     ),
   )
 
-  const replyThreads = await query
+  const replyThreadsQuery = query
     .select({
       chatId: chats.id,
       parentChatId: chats.parentChatId,
@@ -401,7 +402,7 @@ async function getMessageThreadProjectionsByParentForUsers(input: {
     .leftJoin(messages, and(eq(messages.chatId, chats.parentChatId), eq(messages.messageId, chats.parentMessageId)))
     .where(replyParentFilter)
 
-  const placedSubthreads = await query
+  const placedSubthreadsQuery = query
     .select({
       chatId: chats.id,
       parentChatId: messages.chatId,
@@ -414,6 +415,12 @@ async function getMessageThreadProjectionsByParentForUsers(input: {
     .innerJoin(messages, eq(messages.globalId, subthreadParentMessages.parentMessageGlobalId))
     .innerJoin(chats, eq(chats.id, subthreadParentMessages.childChatId))
     .where(placedParentFilter)
+
+  // One parent message (every reply send and card refresh) is the hot shape: two
+  // unique-key lookups. Multi-parent filters vary in length and stay unnamed.
+  const singleParent = parentMessages.length === 1
+  const replyThreads = await (singleParent ? preparedShape("subthreads.replyThreadByParent", replyThreadsQuery) : replyThreadsQuery)
+  const placedSubthreads = await (singleParent ? preparedShape("subthreads.placedByParent", placedSubthreadsQuery) : placedSubthreadsQuery)
 
   const childThreads: ChildThreadProjection[] = [
     ...replyThreads.flatMap((thread): ChildThreadProjection[] =>
