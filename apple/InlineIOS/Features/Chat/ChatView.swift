@@ -330,6 +330,7 @@ struct ChatView: View {
     }
     .sheet(isPresented: $isBotChatSettingsPresented) {
       BotChatSettingsSheet(coordinator: botChatSettingsCoordinator)
+        .toastView()
         .onAppear { Self.presentBotSettingsAnswers(from: botChatSettingsCoordinator) }
     }
     .sheet(item: $presentedChatInfo, onDismiss: { renameRequested = false }) { chatItem in

@@ -244,7 +244,13 @@ struct ExperimentalSheetView: View {
   let onSelectSpace: (Int64) -> Void
   @Environment(Router.self) private var router
 
+  /// The root's toasts sit under the sheet; the sheet's own (settings, chat info's auto-delete undo) show here.
   var body: some View {
+    content.toastView()
+  }
+
+  @ViewBuilder
+  private var content: some View {
     switch sheet {
     case .settings:
       NavigationStack {

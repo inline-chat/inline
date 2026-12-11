@@ -72,10 +72,22 @@ class ToastManager: ObservableObject {
   static let shared = ToastManager()
 
   @Published private(set) var currentToast: ToastData?
+  /// Toast overlays on screen (`toastView()`), oldest first. Only the newest draws: a sheet's overlay
+  /// replaces the root's, which would draw a second copy under the sheet (seen around iPad sheets).
+  @Published private(set) var hosts: [UUID] = []
   private var timer: Timer?
   private var progressToastId: UUID?
 
   private init() {}
+
+  func addHost(_ id: UUID) {
+    hosts.removeAll { $0 == id }
+    hosts.append(id)
+  }
+
+  func removeHost(_ id: UUID) {
+    hosts.removeAll { $0 == id }
+  }
 
   func showToast(
     _ message: String,

@@ -232,6 +232,7 @@ private struct ExperimentalAuthedRootView: View {
           .environmentObject(compactSpaceList)
           .environment(\.auth, auth)
           .environment(\.realtimeV2, realtimeV2)
+          .toastView()
         }
       }
       .onReceive(NewThreadLinkRouter.shared.$pending.compactMap(\.self)) { link in
@@ -307,8 +308,6 @@ private struct ExperimentalAuthedRootView: View {
       switch sheet {
       case .chatInfo:
         ExperimentalSheetView(sheet: sheet, onSelectSpace: selectSpaceInHome)
-          // The root's toasts sit under the sheet; chat info's own (auto-delete's undo countdown) show here.
-          .toastView()
           .presentationDetents([.medium, .large])
       case .createSpace:
         ExperimentalSheetView(sheet: sheet, onSelectSpace: selectSpaceInHome)
