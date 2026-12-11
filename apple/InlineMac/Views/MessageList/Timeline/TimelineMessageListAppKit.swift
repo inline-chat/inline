@@ -3837,7 +3837,10 @@ final class TimelineDatePill: NSView {
   private var dayStart: Date?
   nonisolated override var isFlipped: Bool { true }
 
-  override init(frame frameRect: NSRect) {
+  /// In the list only the title shows, as Telegram's on a plain chat (its capsule is the chat's own white): a capsule
+  /// on every day read as noise (Mo, 2026-12-11). The floating one keeps its capsule to read over messages, and the
+  /// list shows it only while it moves.
+  init(floating: Bool) {
     style = Self.style
     if style == .glass, #available(macOS 26.0, *) {
       let glass = NSGlassEffectView()
@@ -3862,8 +3865,10 @@ final class TimelineDatePill: NSView {
       background.layer?.shadowOffset = CGSize(width: 0, height: -0.5)
       background.layer?.shadowRadius = 1.5
     }
-    super.init(frame: frameRect)
+    super.init(frame: .zero)
     wantsLayer = true
+    // Laid out all the same: its frame is where a click on the title lands.
+    background.isHidden = !floating
     label.font = .systemFont(ofSize: Self.fontSize, weight: .medium)
     label.textColor = .secondaryLabelColor
     label.alignment = .center
@@ -3942,7 +3947,7 @@ final class TimelineDatePill: NSView {
 final class TimelineDayRowView: NSView {
   static let height: CGFloat = 34
   static let pillTop: CGFloat = 7
-  private let pill = TimelineDatePill()
+  private let pill = TimelineDatePill(floating: false)
   private var dayStart: Date?
   /// A click on the pill: the list scrolls to the day's start.
   var onClick: ((Date) -> Void)?
@@ -3990,7 +3995,7 @@ final class TimelineDayRowView: NSView {
 
 /// The floating day title: the day row's pill, carried on under the toolbar. A click on it scrolls to the day's start.
 final class TimelineFloatingDateView: NSView {
-  private let pill = TimelineDatePill()
+  private let pill = TimelineDatePill(floating: true)
   private var dayStart: Date?
   var onClick: ((Date) -> Void)?
   nonisolated override var isFlipped: Bool { true }
