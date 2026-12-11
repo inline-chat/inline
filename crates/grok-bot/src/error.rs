@@ -13,6 +13,12 @@ pub enum GrokError {
     /// grok.com refused the WebSocket upgrade with this HTTP status.
     #[error("Grok Bot refused the connection (HTTP {0})")]
     Upgrade(u16),
+    /// grok.com refused this network rather than the session (a Cloudflare
+    /// challenge or block, or a captive portal), with this HTTP status.
+    #[error(
+        "grok.com blocked the connection from this network (HTTP {0}); a VPN or proxy location may be flagged"
+    )]
+    Blocked(u16),
     /// The connection closed.
     #[error("Grok Bot connection closed")]
     Closed,
@@ -56,8 +62,9 @@ impl GrokError {
             GrokError::Connect(_)
             | GrokError::Closed
             | GrokError::Timeout(_)
-            | GrokError::Busy(_) => true,
-            GrokError::Upgrade(status) => *status >= 500,
+            | GrokError::Busy(_)
+            | GrokError::Blocked(_) => true,
+            GrokError::Upgrade(status) => *status >= 500 || matches!(status, 408 | 429),
             GrokError::Shape(_) | GrokError::NeedsLogin(_) => false,
         }
     }
