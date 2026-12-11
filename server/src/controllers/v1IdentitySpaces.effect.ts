@@ -41,6 +41,8 @@ import {
   LeaveSpaceInput,
   LeaveSpaceResult,
   SavePushNotificationInput,
+  SearchContactsInput,
+  SearchContactsResult,
   UpdateProfileInput,
   UpdateProfilePhotoInput,
   UpdateProfilePhotoResult,
@@ -63,6 +65,9 @@ const CheckUsernameSuccess = v1IdentitySpacesSuccess(CheckUsernameResult).annota
 })
 const GetMeSuccess = v1IdentitySpacesSuccess(GetMeResult).annotate({ identifier: "GetMeSuccess" })
 const GetUserSuccess = v1IdentitySpacesSuccess(GetUserResult).annotate({ identifier: "GetUserSuccess" })
+const SearchContactsSuccess = v1IdentitySpacesSuccess(SearchContactsResult).annotate({
+  identifier: "SearchContactsSuccess",
+})
 const UpdateProfileSuccess = v1IdentitySpacesSuccess(UpdateProfileResult).annotate({
   identifier: "UpdateProfileSuccess",
 })
@@ -125,6 +130,12 @@ const CheckUsernameEndpoints = authenticatedEndpoints(
 )
 const GetMeEndpoints = authenticatedEndpoints("GetMe", "getMe", GetMeInput, GetMeSuccess)
 const GetUserEndpoints = authenticatedEndpoints("GetUser", "getUser", GetUserInput, GetUserSuccess)
+const SearchContactsEndpoints = authenticatedEndpoints(
+  "SearchContacts",
+  "searchContacts",
+  SearchContactsInput,
+  SearchContactsSuccess,
+)
 const UpdateProfileEndpoints = authenticatedEndpoints(
   "UpdateProfile",
   "updateProfile",
@@ -165,6 +176,7 @@ export const V1IdentitySpacesApiGroup = HttpApiGroup.make("v1IdentitySpaces").ad
   ...CheckUsernameEndpoints,
   ...GetMeEndpoints,
   ...GetUserEndpoints,
+  ...SearchContactsEndpoints,
   ...UpdateProfileEndpoints,
   ...UpdateProfilePhotoEndpoints,
   ...CreateSpaceEndpoints,
@@ -181,6 +193,7 @@ export type V1IdentitySpacesOperation =
   | "checkUsername"
   | "getMe"
   | "getUser"
+  | "searchContacts"
   | "updateProfile"
   | "updateProfilePhoto"
   | "createSpace"
@@ -297,6 +310,10 @@ const runOperation = (
       return decodeAndRun("v1.getMe", GetMeInput, input, (decoded) => operations.getMe(decoded, context))
     case "getUser":
       return decodeAndRun("v1.getUser", GetUserInput, input, (decoded) => operations.getUser(decoded, context))
+    case "searchContacts":
+      return decodeAndRun("v1.searchContacts", SearchContactsInput, input, (decoded) =>
+        operations.searchContacts(decoded, context),
+      )
     case "updateProfile":
       return decodeAndRun("v1.updateProfile", UpdateProfileInput, input, (decoded) =>
         operations.updateProfile(decoded, context),
@@ -342,9 +359,19 @@ const runOperation = (
 
 const InvalidV1Payload = Symbol("InvalidV1Payload")
 
+// GET query strings and form bodies carry `limit` as a string.
+const normalizeIntegerInput = (operation: V1IdentitySpacesOperation, input: unknown): unknown => {
+  if (operation !== "searchContacts" || input === null || typeof input !== "object" || Array.isArray(input)) {
+    return input
+  }
+
+  const record = input as Record<string, unknown>
+  return typeof record["limit"] === "string" ? { ...record, limit: Number(record["limit"]) } : input
+}
+
 const bodyToInput = async (request: Request, operation: V1IdentitySpacesOperation): Promise<unknown> => {
   if (request.method === "GET") {
-    return Object.fromEntries(new URL(request.url).searchParams)
+    return normalizeIntegerInput(operation, Object.fromEntries(new URL(request.url).searchParams))
   }
 
   const input =
@@ -352,7 +379,7 @@ const bodyToInput = async (request: Request, operation: V1IdentitySpacesOperatio
   const acceptsAbsentObject =
     operation === "getMe" ||
     operation === "getSpaces"
-  return input === undefined && acceptsAbsentObject ? {} : input
+  return normalizeIntegerInput(operation, input === undefined && acceptsAbsentObject ? {} : input)
 }
 
 const prepareRequest = (request: HttpServerRequest.HttpServerRequest, operation: V1IdentitySpacesOperation) =>
@@ -389,6 +416,8 @@ const decodeInput = (
       return Schema.decodeUnknownEffect(GetMeInput)(input)
     case "getUser":
       return Schema.decodeUnknownEffect(GetUserInput)(input)
+    case "searchContacts":
+      return Schema.decodeUnknownEffect(SearchContactsInput)(input)
     case "updateProfile":
       return Schema.decodeUnknownEffect(UpdateProfileInput)(input)
     case "updateProfilePhoto":
@@ -476,6 +505,8 @@ export const makeV1IdentitySpacesRouteGroup = () => {
         .handleRaw("postGetMe", ({ request }) => execute("getMe", request))
         .handleRaw("getGetUser", ({ request }) => execute("getUser", request))
         .handleRaw("postGetUser", ({ request }) => execute("getUser", request))
+        .handleRaw("getSearchContacts", ({ request }) => execute("searchContacts", request))
+        .handleRaw("postSearchContacts", ({ request }) => execute("searchContacts", request))
         .handleRaw("getUpdateProfile", ({ request }) => execute("updateProfile", request))
         .handleRaw("postUpdateProfile", ({ request }) => execute("updateProfile", request))
         .handleRaw("getUpdateProfilePhoto", ({ request }) => execute("updateProfilePhoto", request))

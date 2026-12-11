@@ -1,14 +1,14 @@
 {
   "version": 1,
-  "count": 285,
+  "count": 287,
   "methodCounts": {
     "DELETE": 1,
-    "GET": 112,
-    "POST": 170,
+    "GET": 113,
+    "POST": 171,
     "PUT": 1,
     "WS": 1
   },
-  "sha256": "fdbacec0c7850395b3da3abed56a98e5b469a2f081256ee43e249eef99856bf5",
+  "sha256": "207ee740c8c9f0c08621439c9d7f6f9109198874b17bbd3f7120bcfeb2e8057b",
   "routes": [
     {
       "method": "DELETE",
@@ -417,6 +417,10 @@
     {
       "method": "GET",
       "path": "/v1/savePushNotification"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/searchContacts"
     },
     {
       "method": "GET",
@@ -1085,6 +1089,10 @@
     {
       "method": "POST",
       "path": "/v1/savePushNotification"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/searchContacts"
     },
     {
       "method": "POST",

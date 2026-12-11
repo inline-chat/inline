@@ -20,6 +20,8 @@ import type {
   LeaveSpaceInput,
   LeaveSpaceResult,
   SavePushNotificationInput,
+  SearchContactsInput,
+  SearchContactsResult,
   UpdateProfileInput,
   UpdateProfilePhotoInput,
   UpdateProfilePhotoResult,
@@ -73,6 +75,10 @@ export interface V1IdentitySpacesOperationsShape {
     input: GetUserInput,
     context: V1IdentitySpacesContext,
   ) => Effect.Effect<GetUserResult, V1IdentitySpacesOperationError>
+  readonly searchContacts: (
+    input: SearchContactsInput,
+    context: V1IdentitySpacesContext,
+  ) => Effect.Effect<SearchContactsResult, V1IdentitySpacesOperationError>
   readonly updateProfile: (
     input: UpdateProfileInput,
     context: V1IdentitySpacesContext,
