@@ -951,6 +951,16 @@ impl Session {
             return Err(wire::Malformed);
         }
         self.clock.sample((fields.message_id >> 32) * 1_000, now);
+        // Any authenticated record proves the link is alive. On a slow uplink the ping waits
+        // behind every byte already written (four 512 KiB parts are ~17 s at 1 Mbit/s), so its
+        // pong can be late while results keep arriving; only silence should close the session.
+        if let Some(heartbeat) = &mut self.heartbeat
+            && let Some(ping) = &mut heartbeat.ping
+        {
+            ping.deadline = ping
+                .deadline
+                .max(now.mono.saturating_add(heartbeat.config.timeout));
+        }
         if fields.sequence_number % 2 == 1 {
             self.queue_ack(fields.message_id, now);
         }
