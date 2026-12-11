@@ -291,6 +291,7 @@ impl DotsConnector {
             match self.poll(&room, &events, &mut tasks).await {
                 Ok(()) => {
                     if failures > 0 {
+                        log::info!(target: "inline::bridge::dots", "poll works again after {failures} failed");
                         emit(&events, ConnectorEvent::Health(ConnectorHealth::Ready)).await?;
                     }
                     failures = 0;
@@ -304,7 +305,12 @@ impl DotsConnector {
                     {
                         retry_after = Some(*wait);
                     }
-                    log::warn!(target: "inline::bridge::dots", "poll failed: {error}");
+                    // One warning per outage; the repeats only at debug.
+                    if failures == 1 {
+                        log::warn!(target: "inline::bridge::dots", "poll failed: {error}");
+                    } else {
+                        log::debug!(target: "inline::bridge::dots", "poll failed again ({failures}): {error}");
+                    }
                     emit(
                         &events,
                         ConnectorEvent::Health(ConnectorHealth::Degraded(error.to_string())),
