@@ -110,12 +110,18 @@ impl Hub {
         {
             Ok(ok) => ok,
             Err(tungstenite::Error::Http(response)) => {
-                let status = response.status().as_u16();
-                return Err(if matches!(status, 401 | 403) {
-                    GrokError::NeedsLogin(format!("grok.com refused the session (HTTP {status})"))
-                } else {
-                    GrokError::Upgrade(status)
-                });
+                let header = |name: &str| {
+                    response
+                        .headers()
+                        .get(name)
+                        .and_then(|value| value.to_str().ok())
+                };
+                return Err(refusal(
+                    response.status().as_u16(),
+                    header("cf-mitigated").is_some(),
+                    header("content-type"),
+                    response.body().as_deref().unwrap_or_default(),
+                ));
             }
             Err(error) => return Err(GrokError::Connect(short(&error.to_string()))),
         };
@@ -152,7 +158,23 @@ impl Hub {
                     }
                     let text = match frame {
                         Ok(Message::Text(text)) => text,
-                        Ok(Message::Close(_)) | Err(_) => break,
+                        Ok(Message::Close(close)) => {
+                            // Says why grok.com ends the socket (code and
+                            // its own reason, never message content).
+                            match close {
+                                Some(close) => {
+                                    log::info!(target: "inline::bridge::grokbot", "Grok Bot closed the socket: {} {}", u16::from(close.code), crate::error::short(close.reason.as_str()))
+                                }
+                                None => {
+                                    log::info!(target: "inline::bridge::grokbot", "Grok Bot closed the socket without a reason")
+                                }
+                            }
+                            break;
+                        }
+                        Err(error) => {
+                            log::info!(target: "inline::bridge::grokbot", "Grok Bot socket failed: {}", crate::error::short(&error.to_string()));
+                            break;
+                        }
                         Ok(_) => continue,
                     };
                     let Ok(message) = serde_json::from_str::<Value>(&text) else {
@@ -270,6 +292,12 @@ impl Hub {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
+        // The reader clears `pending` after it marks the socket closed, so a
+        // request added after that would wait out its whole timeout.
+        if self.is_closed() {
+            self.pending.lock().await.remove(&id);
+            return Err(GrokError::Closed);
+        }
         let request = json!({
             "jsonrpc": "2.0",
             "id": id.to_string(),
@@ -617,6 +645,42 @@ fn rpc_error(method: &str, error: &Value) -> GrokError {
     }
 }
 
+/// What a refused WebSocket upgrade means. grok.com answers a missing or
+/// ended session with 401 and a short text like
+/// `[WKE=unauthenticated:no-credentials]`. An HTML page (a Cloudflare
+/// challenge or block, a captive portal) or Cloudflare's `cf-mitigated`
+/// header refuses this network, not the session: signing in again can't
+/// fix it.
+fn refusal(status: u16, cf_mitigated: bool, content_type: Option<&str>, body: &[u8]) -> GrokError {
+    let head = String::from_utf8_lossy(&body[..body.len().min(4096)]);
+    let html = content_type.is_some_and(|kind| kind.to_ascii_lowercase().contains("html"))
+        || head.trim_start().starts_with('<');
+    if cf_mitigated || html {
+        return GrokError::Blocked(status);
+    }
+    if matches!(status, 401 | 403) {
+        let detail = wke_code(&head)
+            .map(|code| format!(", {code}"))
+            .unwrap_or_default();
+        return GrokError::NeedsLogin(format!(
+            "grok.com refused the session (HTTP {status}{detail})"
+        ));
+    }
+    GrokError::Upgrade(status)
+}
+
+/// The reason code in a grok.com error text (`[WKE=code:detail]`).
+fn wke_code(text: &str) -> Option<String> {
+    let start = text.find("[WKE=")? + 5;
+    let rest = &text[start..];
+    let code: String = rest[..rest.find(']')?]
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'))
+        .take(80)
+        .collect();
+    (!code.is_empty()).then_some(code)
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -686,6 +750,65 @@ mod tests {
         }
         let auth = json!({"code": 401, "message": "unauthenticated"});
         assert!(rpc_error("bot.roster", &auth).is_auth());
+    }
+
+    #[test]
+    fn a_refused_upgrade_is_sign_in_only_when_grok_says_so() {
+        // What grok.com sends for a missing or ended session (probed 2026-12-11).
+        let signed_out = refusal(
+            401,
+            false,
+            Some("text/plain; charset=utf-8"),
+            b"No credentials presented. [WKE=unauthenticated:no-credentials]",
+        );
+        assert!(signed_out.is_auth());
+        assert!(
+            signed_out
+                .to_string()
+                .contains("HTTP 401, unauthenticated:no-credentials")
+        );
+        assert!(refusal(403, false, None, b"").is_auth());
+        // A Cloudflare challenge or block, or a captive portal, refuses the
+        // network: no "sign in again" for those.
+        let challenge = refusal(
+            403,
+            true,
+            Some("text/html"),
+            b"<!DOCTYPE html><title>Just a moment...</title>",
+        );
+        assert!(matches!(challenge, GrokError::Blocked(403)));
+        assert!(!challenge.is_auth());
+        assert!(challenge.is_retryable());
+        assert!(matches!(
+            refusal(
+                403,
+                false,
+                None,
+                b"  <html><body>Sorry, you have been blocked</body></html>"
+            ),
+            GrokError::Blocked(403)
+        ));
+        assert!(matches!(
+            refusal(401, false, Some("text/html; charset=UTF-8"), b"login"),
+            GrokError::Blocked(401)
+        ));
+        assert!(matches!(
+            refusal(502, false, None, b""),
+            GrokError::Upgrade(502)
+        ));
+        assert!(refusal(429, false, None, b"").is_retryable());
+    }
+
+    #[test]
+    fn wke_codes_are_read_and_kept_safe() {
+        assert_eq!(
+            wke_code("x [WKE=permission_denied:no-access] y").as_deref(),
+            Some("permission_denied:no-access")
+        );
+        assert_eq!(wke_code("[WKE=a b<script>]").as_deref(), Some("abscript"));
+        assert_eq!(wke_code("[WKE=]"), None);
+        assert_eq!(wke_code("[WKE=open"), None);
+        assert_eq!(wke_code("nothing"), None);
     }
 
     #[test]
