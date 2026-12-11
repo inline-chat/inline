@@ -16,8 +16,14 @@ import {
 import { INLINE_MEDIA_UPLOAD_MAX_BYTES, INLINE_TRANSFER_PART_SIZE, INLINE_UPLOAD_MAX_PARTS } from "./transfers.js"
 
 const HASH_READ_SIZE = 1024 * 1024
-const DEFAULT_GLOBAL_CONCURRENCY = 3
-const DEFAULT_UPLOAD_CONCURRENCY = 2
+/** Parts in flight across every upload of a client, and per upload (Apple and the Rust SDK run 4). */
+const DEFAULT_GLOBAL_CONCURRENCY = 4
+const DEFAULT_UPLOAD_CONCURRENCY = 4
+/**
+ * A file that fits in one part goes whole inside its create, which stores and finishes it in one
+ * round trip. Servers that predate `inlineData` ignore it and the part uploads as usual.
+ */
+const INLINE_MAX_BYTES = INLINE_TRANSFER_PART_SIZE
 const MAX_PART_ATTEMPTS = 2
 const MAX_FINISH_RECONCILIATION_ATTEMPTS = 3
 const FINISH_RECONCILIATION_DELAY_SECONDS = 1
@@ -83,6 +89,37 @@ type UploadJob = {
   removeAbortListener?: () => void
 }
 
+/** What earlier creates showed about the server, as Apple's DurableUploadCoordinator remembers it. */
+type ServerTraits = {
+  /** The last create used the proposed upload ID: the server holds a part sent ahead of a create's reply. */
+  takesClientUploadIds: boolean
+  /** Takes creates without a digest (CreateUploadResult.sizeAtFinish). */
+  takesSizeAtFinish: boolean
+}
+
+const derivedId = (label: string, id: Uint8Array): Uint8Array => {
+  const prefix = new TextEncoder().encode(label)
+  const bytes = new Uint8Array(prefix.length + id.length)
+  bytes.set(prefix)
+  bytes.set(id, prefix.length)
+  return sha256(bytes).slice(0, 16)
+}
+
+/** The upload ID proposed for a client identity (Apple derives it the same way), so a replayed create proposes the same one. */
+const proposedUploadId = (clientUploadId: Uint8Array): Uint8Array =>
+  derivedId("inline-native-upload-id-v1:", clientUploadId)
+
+/**
+ * The identity of a create without a digest. The server rejects a replayed create whose digest
+ * differs from the stored one, so creates with and without a digest never share an identity:
+ * switching between them (a trait learned or forgotten between attempts) starts a new upload.
+ */
+const digestlessClientUploadId = (clientUploadId: Uint8Array): Uint8Array =>
+  derivedId("inline-native-upload-digestless-v1:", clientUploadId)
+
+const sameBytes = (left: Uint8Array, right: Uint8Array): boolean =>
+  left.length === right.length && left.every((value, index) => value === right[index])
+
 const randomUploadId = (): Uint8Array => {
   const bytes = new Uint8Array(16)
   globalThis.crypto.getRandomValues(bytes)
@@ -108,6 +145,10 @@ const sourceHash = async (source: UploadByteSource, signal?: AbortSignal): Promi
   }
   return hash.digest()
 }
+
+/** A file read whole already (it goes inline) is hashed from memory. */
+const digestOf = async (source: UploadByteSource, whole: Uint8Array | undefined, signal?: AbortSignal): Promise<Uint8Array> =>
+  whole ? sha256(whole) : await sourceHash(source, signal)
 
 const acceptedBytes = (job: UploadJob): number => {
   let total = 0
@@ -154,6 +195,7 @@ export class NativeUploadClient {
   #active = 0
   #finishing = 0
   #cursor = 0
+  readonly #traits: ServerTraits = { takesClientUploadIds: false, takesSizeAtFinish: false }
 
   constructor(
     private readonly rpc: NativeUploadRpcTransport,
@@ -177,13 +219,18 @@ export class NativeUploadClient {
     if (input.signal?.aborted) throw new NativeUploadError("canceled", "Upload was canceled")
     const clientUploadId = input.clientUploadId?.slice() ?? randomUploadId()
     if (clientUploadId.length !== 16) throw new NativeUploadError("invalid_source", "Client upload ID must be 16 bytes")
-    const digest = await sourceHash(input.source, input.signal)
-    const createInput: CreateUploadInput = {
-      clientUploadId,
+    const byteCount = input.source.byteCount
+    // A file that fits in one part is read once, for its digest and to go inline.
+    const whole = byteCount <= INLINE_MAX_BYTES ? await exactRead(input.source, 0, byteCount, input.signal) : undefined
+    // A server that takes creates without a digest needs no read of the whole file first.
+    const digestless = this.#traits.takesSizeAtFinish
+    const identity = digestless ? digestlessClientUploadId(clientUploadId) : clientUploadId
+    let createInput: CreateUploadInput = {
+      clientUploadId: identity,
       fileName: input.fileName,
       mimeType: input.mimeType,
-      byteCount: BigInt(input.source.byteCount),
-      sha256: digest,
+      byteCount: BigInt(byteCount),
+      sha256: digestless ? new Uint8Array() : await digestOf(input.source, whole, input.signal),
       kind: input.kind,
       thumbnailFileUniqueId: input.thumbnailFileUniqueId,
       metadata: input.metadata?.kind === "video"
@@ -191,27 +238,46 @@ export class NativeUploadClient {
         : input.metadata?.kind === "voice"
           ? { oneofKind: "voice", voice: input.metadata.value }
           : { oneofKind: undefined },
+      inlineData: whole,
+      // Picked here, so part 0 can go right behind the create.
+      uploadId: proposedUploadId(identity),
     }
+    const creating = this.#create(createInput, input.signal)
+    let ahead = whole === undefined ? this.#sendAhead(input, createInput.uploadId!) : undefined
     let created: CreateUploadResult
     try {
-      created = await this.rpc.create(createInput, input.signal)
+      created = await creating
     } catch (error) {
-      if (input.signal?.aborted) throw new NativeUploadError("canceled", "Upload was canceled")
-      if (this.rpc.shouldReplayCreate?.(error) === false) throw error
-      // create is idempotent by the stable clientUploadId. One replay recovers
-      // a committed request whose response was lost without a resume registry.
-      try {
-        created = await this.rpc.create(createInput, input.signal)
-      } catch (replayError) {
-        if (input.signal?.aborted) throw new NativeUploadError("canceled", "Upload was canceled")
-        throw replayError
+      if (!digestless) throw error
+      // A server that no longer takes digestless creates (a rollback, a machine mid-deploy): forget
+      // the trait, and unless the transport calls the failure transient, create again with the
+      // digest under the caller's identity.
+      this.#traits.takesSizeAtFinish = false
+      if (input.signal?.aborted || this.rpc.shouldReplayCreate?.(error) === true) throw error
+      ahead = undefined
+      createInput = {
+        ...createInput,
+        clientUploadId,
+        sha256: await digestOf(input.source, whole, input.signal),
+        uploadId: proposedUploadId(clientUploadId),
       }
+      created = await this.#create(createInput, input.signal)
     }
     if (created.uploadId.length !== 16 || created.partSize !== INLINE_TRANSFER_PART_SIZE ||
         !Number.isSafeInteger(created.partCount) || created.partCount < 1 || created.partCount > INLINE_UPLOAD_MAX_PARTS ||
         created.partCount !== Math.ceil(input.source.byteCount / created.partSize) ||
         created.acceptedParts.some((index) => !Number.isInteger(index) || index < 0 || index >= created.partCount)) {
       throw new NativeUploadError("protocol", "Server returned invalid upload geometry")
+    }
+    const tookProposedId = sameBytes(created.uploadId, createInput.uploadId!)
+    this.#traits.takesClientUploadIds = tookProposedId
+    this.#traits.takesSizeAtFinish = created.sizeAtFinish === true
+    if (created.complete) {
+      // The inline data finished the upload in the create.
+      try {
+        input.onProgress?.({ acceptedBytes: byteCount, totalBytes: byteCount })
+      } catch { /* A failed observer does not change transfer ownership. */ }
+      return created.complete
     }
 
     return await new Promise<UploadComplete>((resolve, reject) => {
@@ -236,8 +302,67 @@ export class NativeUploadClient {
         this.#abort(job)
         return
       }
+      // Under another ID the early part reached no upload of ours; part 0 is then sent as usual.
+      if (ahead && tookProposedId && !job.accepted.has(0)) this.#adoptAhead(job, ahead)
       reportProgress(job)
       if (!job.settled) this.#pump()
+    })
+  }
+
+  /** Creates once, replaying once to recover a committed create whose response was lost. */
+  async #create(createInput: CreateUploadInput, signal?: AbortSignal): Promise<CreateUploadResult> {
+    try {
+      return await this.rpc.create(createInput, signal)
+    } catch (error) {
+      if (signal?.aborted) throw new NativeUploadError("canceled", "Upload was canceled")
+      if (this.rpc.shouldReplayCreate?.(error) === false) throw error
+      // create is idempotent by the stable clientUploadId. One replay recovers
+      // a committed request whose response was lost without a resume registry.
+      // The replay goes without the inline bytes: if the first attempt stored
+      // them, the result reports part 0 accepted or the upload complete.
+      try {
+        return await this.rpc.create({ ...createInput, inlineData: undefined }, signal)
+      } catch (replayError) {
+        if (signal?.aborted) throw new NativeUploadError("canceled", "Upload was canceled")
+        throw replayError
+      }
+    }
+  }
+
+  /**
+   * Sends part 0 under the proposed upload ID while its create is in flight, to a server that took
+   * this client's upload IDs before (it holds the part until the create lands). Resolves whether
+   * the part was accepted; it holds a global transfer slot until then.
+   */
+  #sendAhead(input: NativeUploadInput, uploadId: Uint8Array): Promise<boolean> | undefined {
+    if (!this.#traits.takesClientUploadIds || this.#active + this.#finishing >= this.globalConcurrency) return undefined
+    this.#active += 1
+    return (async () => {
+      const length = Math.min(INLINE_TRANSFER_PART_SIZE, input.source.byteCount)
+      const data = await exactRead(input.source, 0, length, input.signal)
+      await this.rpc.savePart({ uploadId, partIndex: 0, data }, input.signal)
+      return true
+    })().catch(() => false).finally(() => {
+      this.#active -= 1
+      this.#pump()
+    })
+  }
+
+  /** Counts a part 0 sent ahead of the create as the job's own transfer. */
+  #adoptAhead(job: UploadJob, ahead: Promise<boolean>): void {
+    job.queued.add(0)
+    job.active += 1
+    void ahead.then((accepted) => {
+      job.queued.delete(0)
+      job.active -= 1
+      if (job.settled) return
+      // A part that missed its create (another machine, or the server's wait ran out) goes again.
+      if (accepted) {
+        job.accepted.add(0)
+        reportProgress(job)
+      }
+      this.#pump()
+      if (!job.settled && job.active === 0 && this.#nextPart(job) === undefined) void this.#finish(job)
     })
   }
 

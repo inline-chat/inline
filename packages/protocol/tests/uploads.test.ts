@@ -1,5 +1,8 @@
 import { describe, expect, spyOn, test } from "bun:test"
+import { sha256 } from "@noble/hashes/sha2.js"
 import {
+  type CreateUploadInput,
+  type CreateUploadResult,
   FinishUploadResult,
   GetUploadStateResult,
   SaveUploadPartInput,
@@ -539,7 +542,7 @@ describe("native upload coordinator", () => {
     const results = await Promise.all(Array.from({ length: 10 }, (_, index) => uploads.upload(input(index + 1))))
 
     expect(results).toHaveLength(10)
-    expect(transport.maxActive).toBeLessThanOrEqual(3)
+    expect(transport.maxActive).toBeLessThanOrEqual(4)
     expect(transport.partCalls).toHaveLength(30)
     for (const accepted of transport.accepted.values()) expect([...accepted].sort()).toEqual([0, 1, 2])
   })
@@ -659,9 +662,151 @@ describe("native upload coordinator", () => {
       uploads.upload(virtualInput(index + 31, 10 * mebibyte))))
 
     expect(transport.maxPartBytes).toBe(512 * 1_024)
-    expect(transport.maxActive).toBeLessThanOrEqual(3)
+    expect(transport.maxActive).toBeLessThanOrEqual(4)
     expect(transport.partCalls).toHaveLength(400)
   }, 30_000)
+})
+
+/** Answers like a current server (proposed IDs, digestless creates, inline finishes) or an old one. */
+class FastPathTransport implements NativeUploadRpcTransport {
+  readonly events: string[] = []
+  readonly creates: CreateUploadInput[] = []
+  readonly saves: string[] = []
+  current = true
+  rejectsDigestless = false
+
+  shouldReplayCreate = (error: unknown) => !(error instanceof Error && error.message === "bad request")
+
+  async create(input: CreateUploadInput): Promise<CreateUploadResult> {
+    this.events.push("create")
+    this.creates.push(input)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    this.events.push("created")
+    if (this.rejectsDigestless && input.sha256.length === 0) throw new Error("bad request")
+    return {
+      uploadId: this.current ? input.uploadId! : new Uint8Array(16).fill(9),
+      partSize: INLINE_TRANSFER_PART_SIZE,
+      partCount: Math.ceil(Number(input.byteCount) / INLINE_TRANSFER_PART_SIZE),
+      expiresAt: 1_900_000_000n,
+      acceptedParts: [],
+      complete: this.current && input.inlineData
+        ? { fileUniqueId: "file-inline", media: { oneofKind: undefined } }
+        : undefined,
+      sizeAtFinish: this.current ? true : undefined,
+    }
+  }
+
+  async savePart(input: { uploadId: Uint8Array; partIndex: number }) {
+    this.events.push(`save${input.partIndex}`)
+    this.saves.push(`${hex(input.uploadId)}:${input.partIndex}`)
+    return { alreadyPresent: false }
+  }
+
+  async state(): Promise<GetUploadStateResult> {
+    throw new Error("unexpected state")
+  }
+
+  async finish(): Promise<FinishUploadResult> {
+    this.events.push("finish")
+    return { state: { oneofKind: "complete", complete: { fileUniqueId: "file-fast", media: { oneofKind: undefined } } } }
+  }
+
+  async cancel() {
+    return { canceled: true, alreadyTerminal: false }
+  }
+}
+
+const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex")
+const derived = (label: string, id: Uint8Array) =>
+  sha256(new Uint8Array([...new TextEncoder().encode(label), ...id])).slice(0, 16)
+
+describe("native upload fast path", () => {
+  test("learned traits skip the digest and send part 0 ahead of the create reply", async () => {
+    const transport = new FastPathTransport()
+    const client = new NativeUploadClient(transport)
+
+    // Nothing learned yet: digest, caller's identity, part 0 after the reply.
+    expect((await client.upload(input(1))).fileUniqueId).toBe("file-fast")
+    const first = transport.creates[0]!
+    expect(first.sha256).toHaveLength(32)
+    expect(first.clientUploadId).toEqual(new Uint8Array(16).fill(1))
+    expect(first.uploadId).toEqual(derived("inline-native-upload-id-v1:", first.clientUploadId))
+    expect(first.inlineData).toBeUndefined()
+    expect(transport.events.slice(0, 2)).toEqual(["create", "created"])
+
+    // Learned: no digest, and part 0 goes before the create's reply.
+    transport.events.length = 0
+    transport.saves.length = 0
+    let reads = 0
+    const progress: number[] = []
+    const result = await client.upload({
+      ...input(2),
+      source: { byteCount: INLINE_TRANSFER_PART_SIZE * 3, read: async (_offset, length) => { reads += 1; return new Uint8Array(length) } },
+      onProgress: ({ acceptedBytes }) => progress.push(acceptedBytes),
+    })
+    expect(result.fileUniqueId).toBe("file-fast")
+    const second = transport.creates[1]!
+    expect(second.sha256).toHaveLength(0)
+    expect(second.clientUploadId).toEqual(derived("inline-native-upload-digestless-v1:", new Uint8Array(16).fill(2)))
+    expect(transport.events.indexOf("save0")).toBeLessThan(transport.events.indexOf("created"))
+    const proposed = hex(derived("inline-native-upload-id-v1:", second.clientUploadId))
+    expect(transport.saves.sort()).toEqual([0, 1, 2].map((index) => `${proposed}:${index}`))
+    expect(reads).toBe(3) // one read per part, none for a digest
+    expect(progress.at(-1)).toBe(INLINE_TRANSFER_PART_SIZE * 3)
+  })
+
+  test("a rejected digestless create falls back to the digest and forgets the trait", async () => {
+    const transport = new FastPathTransport()
+    const client = new NativeUploadClient(transport)
+    await client.upload(input(3))
+    // The server rolls back to one without digestless creates or proposed IDs.
+    transport.current = false
+    transport.rejectsDigestless = true
+    transport.saves.length = 0
+
+    expect((await client.upload(input(4))).fileUniqueId).toBe("file-fast")
+    const [digestless, hashed] = transport.creates.slice(1)
+    expect(digestless!.sha256).toHaveLength(0)
+    expect(hashed!.sha256).toHaveLength(32)
+    expect(hashed!.clientUploadId).toEqual(new Uint8Array(16).fill(4))
+    const serverId = hex(new Uint8Array(16).fill(9))
+    expect(transport.saves.filter((save) => save.startsWith(serverId)).sort())
+      .toEqual([0, 1, 2].map((index) => `${serverId}:${index}`))
+
+    await client.upload(input(5))
+    expect(transport.creates).toHaveLength(4)
+    expect(transport.creates[3]!.sha256).toHaveLength(32)
+  })
+
+  test("a file within one part goes inline and finishes in the create", async () => {
+    const transport = new FastPathTransport()
+    const bytes = new Uint8Array(1_000).fill(8)
+    const progress: number[] = []
+    const result = await new NativeUploadClient(transport).upload({
+      ...input(6),
+      source: uploadByteSource(bytes),
+      onProgress: ({ acceptedBytes }) => progress.push(acceptedBytes),
+    })
+    expect(result.fileUniqueId).toBe("file-inline")
+    expect(transport.creates[0]!.inlineData).toEqual(bytes)
+    expect(transport.creates[0]!.sha256).toEqual(sha256(bytes))
+    expect(transport.events).toEqual(["create", "created"])
+    expect(progress).toEqual([1_000])
+  })
+
+  test("an inline create replays without its bytes", async () => {
+    const transport = new FastPathTransport()
+    const create = transport.create.bind(transport)
+    let creates = 0
+    transport.create = async (value) => {
+      const result = await create(value)
+      if (++creates === 1) throw new Error("create response lost")
+      return result
+    }
+    await new NativeUploadClient(transport).upload({ ...input(7), source: uploadByteSource(new Uint8Array(10)) })
+    expect(transport.creates[0]!.inlineData).toHaveLength(10)
+    expect(transport.creates[1]!.inlineData).toBeUndefined()
+  })
 })
 
 describe("native upload wire semantics", () => {
