@@ -269,6 +269,10 @@ pub struct Relay {
     /// When the connector first stopped since it was last ready, and why: a
     /// reconnect logs how long the agent was unreachable.
     down_since: std::sync::Mutex<Option<(std::time::Instant, String)>>,
+    /// When each soft Inline failure was last warned about, so an Inline
+    /// outage during a long turn (typing re-sent every few seconds) warns
+    /// once a minute per failure.
+    soft_warned: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     /// Since when the agent shows as typing, and in which lane chats.
     typing: std::sync::Mutex<TypingShown>,
 }
@@ -308,6 +312,7 @@ impl Relay {
             owner_typing_at: Default::default(),
             sign_out_notice: None,
             down_since: Default::default(),
+            soft_warned: Default::default(),
             typing: Default::default(),
         }
     }
@@ -561,9 +566,22 @@ impl Relay {
     }
 
     fn inline_soft(&self, result: InlineResult<()>) {
-        if let Err(error) = result {
-            log::warn!(target: "inline::bridge::relay", "inline update failed: {error}");
+        let Err(error) = result else { return };
+        let text = error.to_string();
+        let now = std::time::Instant::now();
+        let mut warned = self.soft_warned.lock().expect("soft_warned lock");
+        if warned
+            .get(&text)
+            .is_some_and(|at| now.duration_since(*at) < Duration::from_secs(60))
+        {
+            log::debug!(target: "inline::bridge::relay", "inline update failed again: {text}");
+            return;
         }
+        log::warn!(target: "inline::bridge::relay", "inline update failed: {text}");
+        if warned.len() >= 32 {
+            warned.clear();
+        }
+        warned.insert(text, now);
     }
 
     fn mirror_owner(&self) -> RelayResult<bool> {
@@ -2740,7 +2758,19 @@ impl Relay {
             .unwrap_or("")
             .to_ascii_lowercase();
         Ok(Some(match name.as_str() {
-            "help" => render::help(&self.config.agent_name, &self.config.network_name),
+            "help" => render::help(
+                &self.config.agent_name,
+                &self.config.network_name,
+                self.connector.capabilities().interrupt,
+            ),
+            "stop" if self.connector.capabilities().interrupt => {
+                let agent = &self.config.agent_name;
+                match self.connector.interrupt().await {
+                    Ok(true) => format!("Stopping {agent}'s answer."),
+                    Ok(false) => format!("{agent} isn't answering anything right now."),
+                    Err(error) => format!("Couldn't stop {agent}: {}", error.message),
+                }
+            }
             "status" => {
                 let health = self.health.borrow().clone();
                 let detail = self.connector.describe().await;
