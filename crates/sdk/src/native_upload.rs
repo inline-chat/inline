@@ -49,6 +49,24 @@ impl ServerTraits {
 
 static SERVER_TRAITS: ServerTraits = ServerTraits::new();
 
+/// How one upload creates, chosen at its first create and kept for every resume and reopen. The
+/// process-wide traits change as creates land, but a retried create must carry the identity its
+/// first attempt did, or the server starts a new upload and every accepted part goes again.
+#[derive(Clone, Copy, Debug, Default)]
+struct UploadChoice {
+    /// Creates without a digest, under `digestless_client_upload_id`. Unset until the first create.
+    digestless: Option<bool>,
+}
+
+impl UploadChoice {
+    /// The upload's choice, taken from what the server last showed when this is its first create.
+    fn digestless(&mut self, traits: &ServerTraits) -> bool {
+        *self
+            .digestless
+            .get_or_insert_with(|| traits.takes_size_at_finish.load(Ordering::Relaxed))
+    }
+}
+
 /// The upload ID proposed for a client identity (Apple derives it the same way), so a replayed
 /// create proposes the ID its first attempt did.
 fn proposed_upload_id(client_upload_id: &[u8; 16]) -> Vec<u8> {
@@ -320,7 +338,13 @@ pub async fn upload_file_v2(
     input: NativeUploadInput,
     mut progress: impl FnMut(NativeUploadProgress),
 ) -> Result<proto::UploadComplete, NativeUploadError> {
-    upload(Transport::V2(client), input, &mut progress).await
+    upload(
+        Transport::V2(client),
+        input,
+        &mut progress,
+        &mut UploadChoice::default(),
+    )
+    .await
 }
 
 /// Uploads a file through a multiplexed typed Realtime V2 session.
@@ -329,17 +353,33 @@ pub async fn upload_file_session(
     input: NativeUploadInput,
     mut progress: impl FnMut(NativeUploadProgress),
 ) -> Result<proto::UploadComplete, NativeUploadError> {
-    upload(Transport::V2Session(client), input, &mut progress).await
+    upload(
+        Transport::V2Session(client),
+        input,
+        &mut progress,
+        &mut UploadChoice::default(),
+    )
+    .await
 }
 
 /// Uploads a file through the secure Realtime V3 RPC carrier.
 pub async fn upload_file_v3(
     client: &mut InlineProtocolV3Connection,
+    input: NativeUploadInput,
+    progress: impl FnMut(NativeUploadProgress),
+) -> Result<proto::UploadComplete, NativeUploadError> {
+    upload_file_v3_resuming(client, input, progress, &mut UploadChoice::default()).await
+}
+
+async fn upload_file_v3_resuming(
+    client: &mut InlineProtocolV3Connection,
     mut input: NativeUploadInput,
     mut progress: impl FnMut(NativeUploadProgress),
+    choice: &mut UploadChoice,
 ) -> Result<proto::UploadComplete, NativeUploadError> {
-    // The retry identity must outlive the carrier. Reusing it makes create,
-    // part saves, and finish reconciliation safe after an abrupt disconnect.
+    // The retry identity must outlive the carrier. Reusing it (and the upload's
+    // create choice) makes create, part saves, and finish reconciliation safe
+    // after an abrupt disconnect.
     input
         .client_upload_id
         .get_or_insert_with(|| *uuid::Uuid::new_v4().as_bytes());
@@ -356,6 +396,7 @@ pub async fn upload_file_v3(
                 }
                 progress(accepted);
             },
+            choice,
         )
         .await;
         match result {
@@ -400,6 +441,8 @@ pub async fn upload_file_v3_parallel(
     input
         .client_upload_id
         .get_or_insert_with(|| *uuid::Uuid::new_v4().as_bytes());
+    // Shared by every transfer session and the main-connection fallback.
+    let mut choice = UploadChoice::default();
     // A second carrier pays for itself only beyond a few parts.
     let worth_parallel = tokio::fs::metadata(&input.path)
         .await
@@ -425,6 +468,7 @@ pub async fn upload_file_v3_parallel(
             &input,
             &mut progress,
             TransferReopenLimits::DEFAULT,
+            &mut choice,
         )
         .await?;
         if let Some(complete) = completed {
@@ -432,7 +476,7 @@ pub async fn upload_file_v3_parallel(
         }
         log::debug!(target: "inline::upload", "resuming on the main connection");
     }
-    upload_file_v3(client, input, progress).await
+    upload_file_v3_resuming(client, input, progress, &mut choice).await
 }
 
 /// Bounds on reopening transfer sessions for one upload.
@@ -472,6 +516,7 @@ async fn upload_over_transfer_sessions<T: NativeUploadTransport, F>(
     input: &NativeUploadInput,
     progress: &mut impl FnMut(NativeUploadProgress),
     limits: TransferReopenLimits,
+    choice: &mut UploadChoice,
 ) -> Result<Option<proto::UploadComplete>, NativeUploadError>
 where
     F: std::future::Future<Output = Option<T>>,
@@ -496,10 +541,15 @@ where
         };
         opened += 1;
         let before = high_water;
-        let result = upload_with_transport(session, input.clone(), &mut |accepted| {
-            high_water = high_water.max(accepted.accepted_bytes);
-            progress(accepted);
-        })
+        let result = upload_with_transport(
+            session,
+            input.clone(),
+            &mut |accepted| {
+                high_water = high_water.max(accepted.accepted_bytes);
+                progress(accepted);
+            },
+            choice,
+        )
         .await;
         match result {
             Ok(complete) => return Ok(Some(complete)),
@@ -553,14 +603,16 @@ async fn upload(
     transport: Transport<'_>,
     input: NativeUploadInput,
     progress: &mut impl FnMut(NativeUploadProgress),
+    choice: &mut UploadChoice,
 ) -> Result<proto::UploadComplete, NativeUploadError> {
-    upload_with_transport(transport, input, progress).await
+    upload_with_transport(transport, input, progress, choice).await
 }
 
 async fn upload_with_transport(
     transport: impl NativeUploadTransport,
     input: NativeUploadInput,
     progress: &mut impl FnMut(NativeUploadProgress),
+    choice: &mut UploadChoice,
 ) -> Result<proto::UploadComplete, NativeUploadError> {
     upload_with_processing_timeout(
         transport,
@@ -568,6 +620,7 @@ async fn upload_with_transport(
         progress,
         PROCESSING_TIMEOUT,
         &SERVER_TRAITS,
+        choice,
     )
     .await
 }
@@ -578,6 +631,7 @@ async fn upload_with_processing_timeout(
     progress: &mut impl FnMut(NativeUploadProgress),
     processing_timeout: Duration,
     traits: &ServerTraits,
+    choice: &mut UploadChoice,
 ) -> Result<proto::UploadComplete, NativeUploadError> {
     let mut file = tokio::fs::File::open(&input.path).await?;
     let byte_count = file.metadata().await?.len();
@@ -598,8 +652,9 @@ async fn upload_with_processing_timeout(
     } else {
         None
     };
-    // A server that takes creates without a digest needs no read of the whole file first.
-    let digestless = traits.takes_size_at_finish.load(Ordering::Relaxed);
+    // A server that takes creates without a digest needs no read of the whole file first. Decided
+    // once per upload: a resume keeps the first create's identity even after the traits changed.
+    let digestless = choice.digestless(traits);
     let identity = if digestless {
         digestless_client_upload_id(&client_upload_id)
     } else {
@@ -659,9 +714,12 @@ async fn upload_with_processing_timeout(
     let mut created = match created {
         Err(error) if digestless && is_rejected_create(&error) => {
             // A server that no longer takes digestless creates (a rollback, a machine mid-deploy):
-            // forget the trait and create again with the digest, under the caller's identity.
+            // forget the trait and create again with the digest, under the caller's identity. The
+            // refused create made no upload, so the upload switches for good: its resumes create
+            // with the digest too.
             log::debug!(target: "inline::upload", "digestless create rejected, retrying with the digest: {error}");
             traits.takes_size_at_finish.store(false, Ordering::Relaxed);
+            choice.digestless = Some(false);
             (ahead, ahead_saved) = (None, None);
             create.sha256 = file_sha256(&mut file, create.inline_data.as_deref()).await?;
             create.client_upload_id = client_upload_id.to_vec();
@@ -1295,6 +1353,7 @@ mod tests {
             &mut |value| progress.push(value.accepted_bytes),
             Duration::from_secs(5),
             &ServerTraits::new(),
+            &mut UploadChoice::default(),
         )
         .await
         .unwrap();
@@ -1334,6 +1393,7 @@ mod tests {
             &mut |value| progress.push(value.accepted_bytes),
             Duration::from_millis(10),
             &ServerTraits::new(),
+            &mut UploadChoice::default(),
         )
         .await;
         assert!(matches!(result, Err(NativeUploadError::ProcessingTimedOut)));
@@ -1366,6 +1426,7 @@ mod tests {
                 proto::UploadKind::Document,
             ),
             &mut |value| progress.push(value.accepted_bytes),
+            &mut UploadChoice::default(),
         )
         .await
         .unwrap();
@@ -1575,6 +1636,7 @@ mod tests {
             &flaky_input(&path),
             &mut |value| progress.push(value.accepted_bytes),
             FAST_REOPEN,
+            &mut UploadChoice::default(),
         )
         .await
         .unwrap()
@@ -1607,6 +1669,7 @@ mod tests {
             &input,
             &mut |_| {},
             FAST_REOPEN,
+            &mut UploadChoice::default(),
         )
         .await
         .unwrap();
@@ -1624,6 +1687,7 @@ mod tests {
             &input,
             &mut |_| {},
             FAST_REOPEN,
+            &mut UploadChoice::default(),
         )
         .await
         .unwrap();
@@ -1645,6 +1709,7 @@ mod tests {
             &input,
             &mut |_| {},
             FAST_REOPEN,
+            &mut UploadChoice::default(),
         )
         .await
         .unwrap();
@@ -1666,6 +1731,7 @@ mod tests {
             &input,
             &mut |_| {},
             limits,
+            &mut UploadChoice::default(),
         )
         .await
         .unwrap();
@@ -1711,6 +1777,7 @@ mod tests {
                 proto::UploadKind::Document,
             ),
             &mut |_| {},
+            &mut UploadChoice::default(),
         )
         .await;
         tokio::fs::remove_file(&path).await.unwrap();
@@ -1834,6 +1901,7 @@ mod tests {
             &mut |value| progress.push(value.accepted_bytes),
             Duration::from_secs(5),
             traits,
+            &mut UploadChoice::default(),
         )
         .await;
         tokio::fs::remove_file(path).await.unwrap();
@@ -1924,6 +1992,203 @@ mod tests {
             .collect();
         to_server_id.sort();
         assert_eq!(to_server_id, vec![0, 1]);
+    }
+
+    /// A current server that keys uploads by create identity, as the real one does.
+    #[derive(Default)]
+    struct IdentityServer {
+        creates: Vec<proto::CreateUploadInput>,
+        /// Stored parts per create identity.
+        uploads: std::collections::HashMap<Vec<u8>, std::collections::BTreeSet<u32>>,
+        /// Upload ID to the identity that created it.
+        identities: std::collections::HashMap<Vec<u8>, Vec<u8>>,
+        /// Every save, per carrier: (carrier, part index).
+        saves: Vec<(u32, u32)>,
+        part_count: u32,
+    }
+
+    /// One carrier to an `IdentityServer` that stores `budget` saves, then stores one more and
+    /// drops with its response lost.
+    struct IdentityCarrier {
+        server: std::sync::Arc<std::sync::Mutex<IdentityServer>>,
+        carrier: u32,
+        budget: i64,
+        alive: bool,
+    }
+
+    impl IdentityCarrier {
+        fn check(&self) -> Result<(), NativeUploadError> {
+            if self.alive {
+                Ok(())
+            } else {
+                Err(NativeUploadError::V2(RealtimeError::ConnectionClosed))
+            }
+        }
+
+        fn stored(&self, upload_id: &[u8]) -> Vec<u32> {
+            let server = self.server.lock().unwrap();
+            let identity = &server.identities[upload_id];
+            server.uploads[identity].iter().copied().collect()
+        }
+    }
+
+    impl NativeUploadTransport for IdentityCarrier {
+        async fn create(
+            &mut self,
+            input: proto::CreateUploadInput,
+        ) -> Result<proto::CreateUploadResult, NativeUploadError> {
+            self.check()?;
+            let mut server = self.server.lock().unwrap();
+            server.creates.push(input.clone());
+            server.part_count = input.byte_count.div_ceil(u64::from(NEGOTIATED_PART_SIZE)) as u32;
+            let upload_id = input.upload_id.clone().unwrap();
+            server
+                .identities
+                .insert(upload_id.clone(), input.client_upload_id.clone());
+            let stored = server
+                .uploads
+                .entry(input.client_upload_id)
+                .or_default()
+                .clone();
+            Ok(proto::CreateUploadResult {
+                upload_id,
+                part_size: NEGOTIATED_PART_SIZE,
+                part_count: server.part_count,
+                expires_at: 1_900_000_000,
+                accepted_parts: stored.into_iter().collect(),
+                complete: None,
+                piece_granularity: None,
+                size_at_finish: Some(true),
+            })
+        }
+
+        async fn save(
+            &mut self,
+            input: proto::SaveUploadPartInput,
+        ) -> Result<proto::SaveUploadPartResult, NativeUploadError> {
+            self.check()?;
+            let mut server = self.server.lock().unwrap();
+            server.saves.push((self.carrier, input.part_index));
+            let identity = server.identities[&input.upload_id].clone();
+            server
+                .uploads
+                .get_mut(&identity)
+                .unwrap()
+                .insert(input.part_index);
+            self.budget -= 1;
+            if self.budget < 0 {
+                self.alive = false;
+                return Err(NativeUploadError::V2(RealtimeError::CommitOutcomeUnknown));
+            }
+            Ok(proto::SaveUploadPartResult {
+                already_present: false,
+            })
+        }
+
+        async fn state(
+            &mut self,
+            upload_id: Vec<u8>,
+        ) -> Result<proto::GetUploadStateResult, NativeUploadError> {
+            self.check()?;
+            Ok(proto::GetUploadStateResult {
+                status: proto::UploadStatus::Uploading as i32,
+                accepted_parts: self.stored(&upload_id),
+                complete: None,
+                failure: None,
+            })
+        }
+
+        async fn finish(
+            &mut self,
+            upload_id: Vec<u8>,
+        ) -> Result<proto::FinishUploadResult, NativeUploadError> {
+            self.check()?;
+            let stored = self.stored(&upload_id);
+            let part_count = self.server.lock().unwrap().part_count;
+            let missing: Vec<u32> = (0..part_count)
+                .filter(|index| !stored.contains(index))
+                .collect();
+            Ok(proto::FinishUploadResult {
+                state: Some(if missing.is_empty() {
+                    proto::finish_upload_result::State::Complete(proto::UploadComplete {
+                        file_unique_id: "INDresumed".into(),
+                        media: None,
+                    })
+                } else {
+                    proto::finish_upload_result::State::Missing(proto::UploadMissingParts {
+                        part_indices: missing,
+                    })
+                }),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resumed_upload_keeps_its_first_create_identity_after_learning_size_at_finish() {
+        let (path, _) = flaky_file(2).await;
+        let mut input = flaky_input(&path);
+        input.client_upload_id = Some([5; 16]);
+        let server = std::sync::Arc::new(std::sync::Mutex::new(IdentityServer::default()));
+        // A fresh process: nothing learned, so the first create sends the digest.
+        let traits = ServerTraits::new();
+        let mut choice = UploadChoice::default();
+        let carrier = |carrier, budget| IdentityCarrier {
+            server: server.clone(),
+            carrier,
+            budget,
+            alive: true,
+        };
+
+        // Parts 0 and 1 land, then the carrier drops with part 1's response lost.
+        let first = upload_with_processing_timeout(
+            carrier(1, 1),
+            input.clone(),
+            &mut |_| {},
+            Duration::from_secs(5),
+            &traits,
+            &mut choice,
+        )
+        .await;
+        assert!(matches!(first, Err(NativeUploadError::V2(_))), "{first:?}");
+        // The create's reply taught the process digestless creates, for the next upload.
+        assert!(traits.takes_size_at_finish.load(Ordering::Relaxed));
+
+        let mut progress = vec![];
+        let resumed = upload_with_processing_timeout(
+            carrier(2, 10),
+            input,
+            &mut |value| progress.push(value.accepted_bytes),
+            Duration::from_secs(5),
+            &traits,
+            &mut choice,
+        )
+        .await;
+        tokio::fs::remove_file(&path).await.unwrap();
+
+        assert_eq!(resumed.unwrap().file_unique_id, "INDresumed");
+        let server = server.lock().unwrap();
+        assert_eq!(server.creates.len(), 2);
+        let (first, retried) = (&server.creates[0], &server.creates[1]);
+        assert_eq!(first.client_upload_id, vec![5; 16]);
+        assert_eq!(retried.client_upload_id, first.client_upload_id);
+        assert_eq!(retried.upload_id, first.upload_id);
+        assert_eq!(retried.sha256, first.sha256);
+        assert!(!retried.sha256.is_empty());
+        // Only the part the first carrier never stored goes on the second.
+        let resent: Vec<u32> = server
+            .saves
+            .iter()
+            .filter(|(carrier, _)| *carrier == 2)
+            .map(|(_, index)| *index)
+            .collect();
+        assert_eq!(resent, vec![2]);
+        assert_eq!(
+            server.uploads.len(),
+            1,
+            "the resume started a second upload"
+        );
+        // Progress picks up from the accepted parts instead of starting over.
+        assert_eq!(progress[0], u64::from(NEGOTIATED_PART_SIZE) * 2);
     }
 
     #[tokio::test]
