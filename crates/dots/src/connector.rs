@@ -1126,6 +1126,7 @@ impl Connector for DotsConnector {
             edits: false,
             turns: false,
             reply_threads: true,
+            interrupt: false,
         }
     }
 
