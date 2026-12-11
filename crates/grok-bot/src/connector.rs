@@ -144,7 +144,9 @@ impl GrokAgentConnector {
         checkpoint: Option<String>,
         events: &mpsc::Sender<ConnectorEvent>,
     ) -> GrokResult<()> {
+        let began = Instant::now();
         let hub = self.hub.get().await?;
+        let connected_in = began.elapsed();
         // Subscribe before the first read so nothing lands in between.
         let mut pushed = hub.events();
         hub.subscribe(std::slice::from_ref(&self.agent_id)).await?;
@@ -176,6 +178,17 @@ impl GrokAgentConnector {
                     .send(ConnectorEvent::Checkpoint(Checkpoint::at(cursor)))
                     .await;
             }
+        }
+        // Reconnects usually take a second or two; say where a slow one went.
+        let took = began.elapsed();
+        if took > SLOW_START {
+            log::info!(
+                target: "inline::bridge::grokbot",
+                "Grok Bot took {}s to come back ({}s to connect, {}s to catch up)",
+                took.as_secs(),
+                connected_in.as_secs(),
+                took.saturating_sub(connected_in).as_secs()
+            );
         }
         let _ = events
             .send(ConnectorEvent::Health(ConnectorHealth::Ready))
@@ -430,6 +443,9 @@ impl GrokAgentConnector {
         self.hub.get().await.map_err(|e| map_error(e, false))
     }
 }
+
+/// A start slower than this is logged with where the time went.
+const SLOW_START: Duration = Duration::from_secs(10);
 
 /// Keeps the loop alive through a sync failure Grok marks retryable (for
 /// example the bot's computer waking up): tries again shortly.
