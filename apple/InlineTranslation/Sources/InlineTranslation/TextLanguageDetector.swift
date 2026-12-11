@@ -37,7 +37,7 @@ public struct LanguageDetection: Sendable, Hashable {
 /// no language restrictions, a minimum length, a confidence bar, and script rules where the
 /// recognizer is weak (Persian vs Arabic and Urdu, Japanese kana, Korean Hangul, Chinese).
 ///
-/// Stateless and safe to call from any thread; each call takes tens of microseconds.
+/// Stateless and safe to call from any thread; each call takes a fraction of a millisecond.
 public struct TextLanguageDetector: Sendable {
   public struct Configuration: Sendable, Hashable {
     /// Non-CJK text needs this many words...
