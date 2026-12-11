@@ -10538,7 +10538,14 @@ mod cli_parsing_tests {
     #[test]
     fn plain_text_sends_and_edits_without_markdown_parsing() {
         let cli = Cli::try_parse_from([
-            "inline", "messages", "send", "-c", "1", "--plain-text", "--text", "> Accept: */*",
+            "inline",
+            "messages",
+            "send",
+            "-c",
+            "1",
+            "--plain-text",
+            "--text",
+            "> Accept: */*",
         ])
         .unwrap();
         let Command::Messages {

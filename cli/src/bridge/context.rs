@@ -407,9 +407,9 @@ mod tests {
         assert!(!context.instructions.contains("Agent bridge planning"));
         assert!(context.instructions.contains("[title](inline://chat/123)"));
         assert!(
-            context.instructions.contains(
-                "pasted logs and terminal output in fenced code"
-            )
+            context
+                .instructions
+                .contains("pasted logs and terminal output in fenced code")
         );
         assert!(
             context

@@ -450,7 +450,10 @@ mod tests {
             .backend(inline_client::InMemoryBackend::new())
             .build()
             .spawn();
-        stopped.connect(ConnectRequest::new(auth.clone())).await.unwrap();
+        stopped
+            .connect(ConnectRequest::new(auth.clone()))
+            .await
+            .unwrap();
         let control =
             OwnerControl::for_test(stopped.clone(), SqliteStore::open_in_memory().unwrap());
         let mut ends = control.take_connection_end_receiver().unwrap();
