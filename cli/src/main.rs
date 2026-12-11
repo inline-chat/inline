@@ -3397,10 +3397,10 @@ fn main() {
     run_on_large_stack(move || run_cli(cli, flags, started_at));
 }
 
-/// Stack for the thread that runs a command. Every command's future is
-/// polled from one function, and in debug builds its frame grows with each
-/// bridge compiled in; 8 MiB on the process's main thread is not enough.
-/// Only the pages touched are committed.
+/// Stack for the thread that runs a command, and for the runtime's worker
+/// threads. Every command's future is polled from one function, and in
+/// debug builds its frame grows with each bridge compiled in; 8 MiB on the
+/// process's main thread is not enough. Only the pages touched are committed.
 const CLI_STACK_BYTES: usize = 64 * 1024 * 1024;
 
 fn run_on_large_stack(run: impl FnOnce() + Send + 'static) {
@@ -3465,8 +3465,24 @@ fn finish_offline_command(
     std::process::exit(1);
 }
 
-#[tokio::main]
-async fn run_cli(cli: Cli, flags: DetectedGlobalFlags, started_at: Instant) {
+/// The command's runtime. Worker threads get the same large stack as the
+/// command thread: each bridge provider runs as its own task on them, and a
+/// debug build's Grok Bot or Muse relay overflows tokio's 2 MiB default.
+fn run_cli(cli: Cli, flags: DetectedGlobalFlags, started_at: Instant) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(CLI_STACK_BYTES)
+        .build();
+    match runtime {
+        Ok(runtime) => runtime.block_on(run_cli_async(cli, flags, started_at)),
+        Err(error) => {
+            eprintln!("Error: could not start: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+async fn run_cli_async(cli: Cli, flags: DetectedGlobalFlags, started_at: Instant) {
     // clap's global Count action keeps the innermost count when flags occur
     // at multiple command levels; preserve all explicit verbosity requests.
     diagnostics::init(flags.verbose.max(cli.verbose));
