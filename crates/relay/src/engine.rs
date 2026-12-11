@@ -383,7 +383,7 @@ impl Relay {
             }
             let checkpoint = self.store.kv_get(CHECKPOINT_KEY)?;
             let (sender, mut receiver) = mpsc::channel(256);
-            let started = std::time::Instant::now();
+            let started = tokio::time::Instant::now();
             let outcome = {
                 let run = self.connector.run(checkpoint, sender);
                 tokio::pin!(run);
@@ -434,6 +434,11 @@ impl Relay {
                 parked_delay = PARKED_RETRY_MIN;
                 last_stop = None;
             }
+            // A run that stayed up a while starts over at the shortest wait,
+            // not at whatever earlier quick failures had grown it to.
+            if started.elapsed() > Duration::from_secs(120) {
+                backoff = Duration::from_secs(3);
+            }
             let delay = match outcome {
                 Ok(()) => Duration::from_secs(3),
                 Err(error) => {
@@ -473,9 +478,7 @@ impl Relay {
                     }
                 }
             };
-            if started.elapsed() > Duration::from_secs(120) {
-                backoff = Duration::from_secs(3);
-            } else {
+            if started.elapsed() <= Duration::from_secs(120) {
                 backoff = (backoff * 2).min(Duration::from_secs(60));
             }
             tokio::select! {

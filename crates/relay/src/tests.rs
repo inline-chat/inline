@@ -302,6 +302,9 @@ struct FakeConnector {
     read_marks: Mutex<Vec<String>>,
     /// Runs that fail right away, in order, before runs succeed.
     run_errors: Mutex<VecDeque<ConnectorError>>,
+    /// How long each failing run stays up first (zero when missing).
+    run_error_after: Mutex<VecDeque<std::time::Duration>>,
+    runs: Mutex<usize>,
     /// Reported as `Capabilities::turns`.
     turns: Mutex<bool>,
     reply_threads: Mutex<bool>,
@@ -342,7 +345,13 @@ impl Connector for FakeConnector {
         _events: tokio::sync::mpsc::Sender<ConnectorEvent>,
     ) -> BoxFuture<'a, ConnectorResult<()>> {
         Box::pin(async move {
-            if let Some(error) = self.run_errors.lock().unwrap().pop_front() {
+            *self.runs.lock().unwrap() += 1;
+            let failure = self.run_errors.lock().unwrap().pop_front();
+            if let Some(error) = failure {
+                let after = self.run_error_after.lock().unwrap().pop_front();
+                if let Some(after) = after.filter(|after| !after.is_zero()) {
+                    tokio::time::sleep(after).await;
+                }
                 return Err(error);
             }
             let messages = self.run_messages.lock().unwrap().clone();
@@ -1871,6 +1880,41 @@ async fn poison_message_does_not_block_following_events() {
     }
     assert_eq!(h.inline.texts(), vec!["good"]);
     assert_eq!(h.store.kv_prefix("apply_skipped:").unwrap().len(), 1);
+    stop.send(true).unwrap();
+    worker.await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_healthy_run_restarts_quickly_after_earlier_quick_failures() {
+    let h = harness();
+    let dropped = || ConnectorError::new(FailureKind::Transient, "connection closed");
+    {
+        // Four quick failures grow the wait to 48s; then a run stays up
+        // for minutes before the socket drops.
+        let mut errors = h.connector.run_errors.lock().unwrap();
+        let mut after = h.connector.run_error_after.lock().unwrap();
+        for _ in 0..4 {
+            errors.push_back(dropped());
+            after.push_back(std::time::Duration::ZERO);
+        }
+        errors.push_back(dropped());
+        after.push_back(std::time::Duration::from_secs(200));
+    }
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let relay = Arc::new(h.relay);
+    let worker = tokio::spawn(async move { relay.run_remote(stopped).await });
+    // Runs start at 0, 3, 9, 21 and 45s; the long one drops at 245s.
+    for _ in 0..252 {
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    }
+    assert_eq!(
+        *h.connector.runs.lock().unwrap(),
+        6,
+        "restarted 3s after the drop"
+    );
     stop.send(true).unwrap();
     worker.await.unwrap().unwrap();
 }
