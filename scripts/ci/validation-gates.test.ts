@@ -4,6 +4,8 @@ import path from "node:path"
 import { parse } from "yaml"
 import { existsSync } from "node:fs"
 import {
+  pullRequestFiles,
+  serverInputsChanged,
   appleBuildMode,
   appleLaneHashes,
   applePackageDirs,
@@ -110,7 +112,7 @@ describe("Apple selection", () => {
 
 describe("required validation results", () => {
   for (const [kind, jobs] of Object.entries(validationJobs)) {
-    const needs = Object.fromEntries([...(kind === "apple" ? ["changes"] : []), ...jobs].map((job) => [job, { result: "success" }]))
+    const needs = Object.fromEntries([...(["apple", "server"].includes(kind) ? ["changes"] : []), ...jobs].map((job) => [job, { result: "success" }]))
     it(`${kind}: matches the entire workflow dependency inventory`, () => {
       const filename = { apple: "apple-validation", integrations: "integrations", server: "server-test" }[kind]
       const workflow = parse(readFileSync(path.resolve(import.meta.dir, `../../.github/workflows/${filename}.yml`), "utf8"))
@@ -139,5 +141,34 @@ describe("required validation results", () => {
     expect(() => checkResults("apple", needs, ["unknown"])).toThrow()
     expect(() => checkResults("apple", { ...needs, changes: { result: "failure" } }, [])).toThrow()
     expect(() => checkResults("apple", { ...needs, contracts: { result: "cancelled" } }, [])).toThrow()
+  })
+})
+
+describe("server selection", () => {
+  it("skips only pull requests whose every path is outside the server inputs", () => {
+    for (const files of [["apple/InlineKit/Sources/InlineKit/Database.swift"], ["cli/src/main.rs", "crates/sdk/src/lib.rs", "Cargo.lock"],
+      ["web/src/app.tsx", "landing/docs/a.mdx", "plugins/hermes-agent/src/x.ts", "skills/inline/SKILL.md"], ["README.md"], [".github/workflows/apple-validation.yml"]]) {
+      expect(serverInputsChanged(files), files.join(",")).toBe(false)
+    }
+    for (const files of [["server/src/index.ts"], ["packages/sdk/src/index.ts"], ["proto/core.proto"], ["bun.lock"], ["package.json"],
+      ["web/package.json"], ["cli/package.json"], ["scripts/ci/audit-server-tests.ts"], ["server/README.md"], [".github/workflows/server-test.yml"],
+      ["scripts/ci/validation-gates.mjs"], ["apple/InlineKit/x.swift", "server/src/a.ts"], ["tsconfig.json"]]) {
+      expect(serverInputsChanged(files), files.join(",")).toBe(true)
+    }
+  })
+
+  it("reads old and new paths and refuses a truncated changed-file list", async () => {
+    const respond = (files: unknown, status = 200) => (async () => new Response(JSON.stringify({ files }), { status })) as unknown as typeof fetch
+    expect(await pullRequestFiles("o/r", "a", "b", "t", respond([{ filename: "web/x.ts", previous_filename: "server/x.ts" }]))).toEqual(["web/x.ts", "server/x.ts"])
+    await expect(pullRequestFiles("o/r", "a", "b", "t", respond(Array.from({ length: 300 }, (_, i) => ({ filename: `web/${i}.ts` }))))).rejects.toThrow()
+    await expect(pullRequestFiles("o/r", "a", "b", "t", respond(undefined))).rejects.toThrow()
+    await expect(pullRequestFiles("o/r", "a", "b", "t", respond([], 404))).rejects.toThrow()
+  })
+
+  it("accepts server skips only when the selector chose to skip", () => {
+    const skipped = Object.fromEntries(validationJobs.server.map((job) => [job, { result: "skipped" }]))
+    expect(() => checkResults("server", { changes: { result: "success" }, ...skipped }, [])).not.toThrow()
+    expect(() => checkResults("server", { changes: { result: "success" }, ...skipped })).toThrow()
+    expect(() => checkResults("server", { changes: { result: "failure" }, ...skipped }, [])).toThrow()
   })
 })

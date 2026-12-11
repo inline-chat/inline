@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url"
 export const validationJobs = {
   apple: ["contracts", "swift-main", "swift-utilities", "macos-app", "ios-app"],
   integrations: ["landing", "codex-plugin", "mcp", "openclaw", "openclaw-source", "hermes", "chat-sdk", "shared-packages", "rust-workspace", "rust-lint", "workflow-and-release-contracts", "candidate-packages", "packed-consumers", "openclaw-admission", "hermes-admission", "local-integration", "web"],
-  server: ["container", "container-arm", "test"],
+  server: ["checks", "shard", "test", "container", "container-arm"],
 }
 
 export const appleSwiftPackages = {
@@ -115,17 +115,44 @@ export function selectAppleLanes(eventName, markers, pullRequest = {}) {
   })
 }
 
+// Paths no server job reads. Any package.json still counts: workspace manifests
+// shape bun.lock and the server image's pruned workspace.
+export const serverIgnoredPrefixes = ["apple/", "cli/", "crates/", "vendor/", "landing/", "web/", "plugins/", "skills/", ".agents/", ".codex/", ".github/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml"]
+const serverAlwaysInputs = [".github/workflows/server-test.yml", "scripts/ci/validation-gates.mjs"]
+const serverDocOnly = (file) => file.endsWith(".md") && !["server/", "packages/", "scripts/"].some((prefix) => file.startsWith(prefix))
+
+/** Whether a pull request's changed files (old and new paths) touch any server input. */
+export function serverInputsChanged(files) {
+  return files.some((file) => serverAlwaysInputs.includes(file) || path.posix.basename(file) === "package.json" ||
+    !(serverDocOnly(file) || serverIgnoredPrefixes.some((prefix) => file === prefix || (prefix.endsWith("/") && file.startsWith(prefix)))))
+}
+
+/** Changed paths of a pull request (merge base to head); throws when GitHub truncates the list. */
+export async function pullRequestFiles(repository, base, head, token, fetcher = fetch) {
+  const response = await fetcher(`https://api.github.com/repos/${repository}/compare/${base}...${head}`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
+    signal: AbortSignal.timeout(20_000),
+  })
+  if (!response.ok) throw new Error(`compare returned HTTP ${response.status}`)
+  const body = await response.json()
+  // The compare API lists at most 300 files; a longer list may be incomplete.
+  if (!Array.isArray(body.files) || body.files.length >= 300) throw new Error("changed file list missing or truncated")
+  return body.files.flatMap((file) => [file.filename, file.previous_filename]).filter((file) => typeof file === "string")
+}
+
+const selectorKinds = ["apple", "server"]
+
 export function checkResults(kind, needs, selected = validationJobs[kind]) {
   const jobs = validationJobs[kind]
   if (!jobs) throw new Error(`unknown validation workflow: ${kind}`)
   if (!Array.isArray(selected) || new Set(selected).size !== selected.length || selected.some((job) => !jobs.includes(job))) {
     throw new Error("invalid selected job inventory")
   }
-  const expected = kind === "apple" ? ["changes", ...jobs] : jobs
+  const expected = selectorKinds.includes(kind) ? ["changes", ...jobs] : jobs
   if (JSON.stringify(Object.keys(needs).sort()) !== JSON.stringify([...expected].sort())) throw new Error("validation dependency inventory differs from policy")
   for (const job of expected) {
     const result = needs[job]?.result
-    const intentionalSkip = kind === "apple" && job !== "changes" && !selected.includes(job)
+    const intentionalSkip = selectorKinds.includes(kind) && job !== "changes" && !selected.includes(job)
     if (result !== "success" && !(intentionalSkip && result === "skipped")) throw new Error(`${job}: ${result ?? "missing result"}`)
   }
 }
@@ -177,6 +204,24 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     const rows = validationJobs.apple.map((lane) => `| ${lane} | ${selected.includes(lane) ? `runs (${appleBuildMode(eventName, lane)})` : "already validated"} | ${markers[lane] || "—"} |`)
     summarize([`Apple validation (${eventName}): ${selected.length} of ${validationJobs.apple.length} lanes run.`, "", "| Lane | Plan | Reused marker |", "|---|---|---|", ...rows, ""].join("\n"))
+  } else if (command === "select-server") {
+    // Pull requests that touch no server input skip every server job. Anything
+    // else, or any doubt about the changed files, validates everything.
+    const eventName = process.env.GITHUB_EVENT_NAME ?? "push"
+    let run = true
+    let reason = `${eventName} runs validate everything`
+    if (eventName === "pull_request") {
+      try {
+        const pr = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH ?? "", "utf8")).pull_request
+        const files = await pullRequestFiles(process.env.GITHUB_REPOSITORY ?? "", pr.base.sha, pr.head.sha, process.env.GH_TOKEN ?? "")
+        run = serverInputsChanged(files)
+        reason = run ? "the pull request changes server inputs" : `none of the ${files.length} changed paths is a server input`
+      } catch (error) {
+        reason = `changed files unavailable (${error instanceof Error ? error.message : error}); validating everything`
+      }
+    }
+    writeOutputs([`run=${run}`])
+    summarize(`Server validation (${eventName}): ${run ? "runs" : "skipped"}; ${reason}.\n`)
   } else if (command === "apple-lane-files") {
     // Local debugging: which tracked files feed a lane.
     const lane = process.argv[3]
@@ -186,7 +231,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(laneFiles(rules, files).join("\n"))
   } else {
     const kind = command
-    const selected = process.env.SELECTED_JOBS === undefined ? validationJobs[kind] : JSON.parse(process.env.SELECTED_JOBS)
+    const selected = kind === "server" && process.env.SERVER_RUN !== undefined
+      ? process.env.SERVER_RUN === "true" ? validationJobs.server : []
+      : process.env.SELECTED_JOBS === undefined ? validationJobs[kind] : JSON.parse(process.env.SELECTED_JOBS)
     checkResults(kind, JSON.parse(process.env.RESULTS_JSON ?? "{}"), selected)
     console.log(`${kind}: every selected validation job passed`)
   }
