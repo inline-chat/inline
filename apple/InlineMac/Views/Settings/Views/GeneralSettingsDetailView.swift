@@ -9,6 +9,7 @@ struct GeneralSettingsDetailView: View {
   @ObservedObject private var composeSettings = INUserSettings.current.compose
   @AppStorage(DeveloperMode.key) private var developerMode = false
   @State private var translation = TranslationSettingsModel()
+  @State private var isEditingReadableLanguages = false
 
   var body: some View {
     Form {
@@ -160,17 +161,18 @@ struct GeneralSettingsDetailView: View {
           SettingsRowLabel(.translationLanguage)
         }
         .settingsSearchAnchor(.translationLanguage)
+
+        LabeledContent {
+          Button("Edit…") { isEditingReadableLanguages = true }
+        } label: {
+          SettingsRowLabel(.readableLanguages, dynamicDescription: translation.readableSummary)
+        }
+        .settingsSearchAnchor(.readableLanguages)
       } header: {
         SettingsSectionHeader("Translation")
       }
-
-      Section {
-        ReadableLanguagesRows(model: translation)
-      } header: {
-        SettingsSectionHeader("Languages You Read")
-          .settingsSearchHeaderAnchor(.readableLanguages)
-      } footer: {
-        Text("Messages in these languages are never translated or suggested for translation.")
+      .sheet(isPresented: $isEditingReadableLanguages) {
+        ReadableLanguagesSheet(model: translation)
       }
 
       Section {

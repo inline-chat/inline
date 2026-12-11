@@ -294,8 +294,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .syncMessageGestures, .doubleClick, .hold, .swipeToReply, .translationControls,
          .openReplyThreadsInSidePane:
       "Messages"
-    case .translationMode, .translationLanguage: "Translation"
-    case .readableLanguages: "Languages You Read"
+    case .translationMode, .translationLanguage, .readableLanguages: "Translation"
     case .openChatsCleanup: "Sidebar"
     case .appearance, .theme: "Appearance"
     case .sidebarItemSize, .sidebarActiveItemStyle, .chatIcon, .sidebarTint: "Sidebar"
