@@ -84,8 +84,13 @@ impl std::fmt::Debug for Hub {
 impl Hub {
     /// Connects and completes the hello.
     pub async fn connect(session: &Session) -> GrokResult<Arc<Hub>> {
+        Self::connect_to(URL, session).await
+    }
+
+    /// [`Hub::connect`] to another address (tests use a local fake).
+    async fn connect_to(url: &str, session: &Session) -> GrokResult<Arc<Hub>> {
         crate::ensure_crypto_provider();
-        let mut request = URL
+        let mut request = url
             .into_client_request()
             .map_err(|_| GrokError::Connect("bad request".into()))?;
         let headers = request.headers_mut();
@@ -846,6 +851,160 @@ mod tests {
             GrokError::Upgrade(502)
         ));
         assert!(refusal(429, false, None, b"").is_retryable());
+    }
+
+    type ServerSocket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+    /// A one-connection fake of grok.com's bot socket running `script`.
+    async fn fake_grok<F, Fut>(script: F) -> String
+    where
+        F: FnOnce(ServerSocket) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send,
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws/bot/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            script(ws).await;
+        });
+        url
+    }
+
+    /// Reads the client's hello and acknowledges it.
+    async fn hello(ws: &mut ServerSocket) {
+        let first = ws.next().await.unwrap().unwrap();
+        assert!(first.to_text().unwrap().contains("bot_client"));
+        let ack = json!({"connection_id": "c1", "capabilities": ["agents", "files"]});
+        ws.send(Message::Text(ack.to_string().into()))
+            .await
+            .unwrap();
+    }
+
+    async fn next_json(ws: &mut ServerSocket) -> Value {
+        loop {
+            match ws.next().await.unwrap().unwrap() {
+                Message::Text(text) => return serde_json::from_str(&text).unwrap(),
+                _ => continue,
+            }
+        }
+    }
+
+    fn session() -> Session {
+        Session::new("test-session").unwrap()
+    }
+
+    #[tokio::test]
+    async fn requests_get_their_answers_and_server_pings_get_pongs() {
+        let url = fake_grok(|mut ws| async move {
+            hello(&mut ws).await;
+            ws.send(Message::Text(
+                json!({"method": "ping", "ts_ms": 5}).to_string().into(),
+            ))
+            .await
+            .unwrap();
+            // The pong and the request can come in either order.
+            let (mut pong, mut request) = (None, None);
+            while pong.is_none() || request.is_none() {
+                let frame = next_json(&mut ws).await;
+                if frame["method"] == "pong" {
+                    pong = Some(frame);
+                } else {
+                    request = Some(frame);
+                }
+            }
+            assert_eq!(pong.unwrap()["ts_ms"], 5);
+            let request = request.unwrap();
+            assert_eq!(request["method"], "bot.roster");
+            let answer = json!({"jsonrpc": "2.0", "id": request["id"], "result": {"agents": []}});
+            ws.send(Message::Text(answer.to_string().into()))
+                .await
+                .unwrap();
+            // Hold the socket open until the client is done.
+            let _ = ws.next().await;
+        })
+        .await;
+        let hub = Hub::connect_to(&url, &session()).await.unwrap();
+        assert_eq!(hub.capabilities(), ["agents", "files"]);
+        let result = hub
+            .rpc("bot.roster", json!({}), Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(result, json!({"agents": []}));
+    }
+
+    #[tokio::test]
+    async fn a_server_close_fails_waiting_and_later_requests_at_once() {
+        let url = fake_grok(|mut ws| async move {
+            hello(&mut ws).await;
+            let _request = next_json(&mut ws).await;
+            // grok.com asks clients to reconnect with 4409 while open.
+            let close = tungstenite::protocol::CloseFrame {
+                code: 4409.into(),
+                reason: "drain".into(),
+            };
+            let _ = ws.close(Some(close)).await;
+        })
+        .await;
+        let hub = Hub::connect_to(&url, &session()).await.unwrap();
+        let waiting = tokio::time::timeout(
+            Duration::from_secs(5),
+            hub.rpc("bot.roster", json!({}), Duration::from_secs(30)),
+        )
+        .await
+        .expect("the close ends the wait");
+        assert!(matches!(waiting, Err(GrokError::Closed)));
+        tokio::time::timeout(Duration::from_secs(5), hub.closed())
+            .await
+            .unwrap();
+        let later = tokio::time::timeout(
+            Duration::from_secs(1),
+            hub.rpc("bot.roster", json!({}), Duration::from_secs(30)),
+        )
+        .await
+        .expect("no wait on a closed socket");
+        assert!(matches!(later, Err(GrokError::Closed)));
+    }
+
+    /// A plain HTTP server answering the upgrade with `response`.
+    async fn refusing_server(response: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws/bot/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = tcp.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    return;
+                }
+                request.extend_from_slice(&buf[..n]);
+            }
+            tcp.write_all(response.as_bytes()).await.unwrap();
+            let _ = tcp.shutdown().await;
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn refused_upgrades_tell_sign_in_from_a_blocked_network() {
+        let signed_out = refusing_server(
+            "HTTP/1.1 401 Unauthorized\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 62\r\n\r\nNo credentials presented. [WKE=unauthenticated:no-credentials]",
+        )
+        .await;
+        let error = Hub::connect_to(&signed_out, &session()).await.unwrap_err();
+        assert!(error.is_auth(), "{error}");
+        assert!(error.to_string().contains("unauthenticated:no-credentials"));
+
+        let challenge = refusing_server(
+            "HTTP/1.1 403 Forbidden\r\ncf-mitigated: challenge\r\ncontent-type: text/html\r\ncontent-length: 31\r\n\r\n<html>Just a moment...</html>\r\n",
+        )
+        .await;
+        let error = Hub::connect_to(&challenge, &session()).await.unwrap_err();
+        assert!(matches!(error, GrokError::Blocked(403)), "{error}");
+        assert!(!error.is_auth());
     }
 
     #[test]
