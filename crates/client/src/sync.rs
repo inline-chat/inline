@@ -11,7 +11,7 @@
 //! updates and moving the cursor replays the batch on the next start.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -158,6 +158,9 @@ struct Engine {
     connected: bool,
     /// The account epoch it was built for.
     epoch: u64,
+    /// When each sync problem was last logged as a warning, so an outage
+    /// that repeats the same problems every few seconds warns once a minute.
+    warned: HashMap<String, tokio::time::Instant>,
 }
 
 impl Engine {
@@ -425,6 +428,7 @@ impl SyncManager {
             origin: tokio::time::Instant::now(),
             connected: false,
             epoch,
+            warned: HashMap::new(),
         })
     }
 
@@ -461,7 +465,7 @@ impl SyncManager {
                         ) {
                             discovery_failed = true;
                         }
-                        log_event(&event);
+                        log_event(&event, &mut engine.warned);
                     }
                     Output::Timeout(deadline) => {
                         self.set_deadline(
@@ -772,10 +776,26 @@ fn is_permanent(error: &BackendError) -> bool {
     )
 }
 
-fn log_event(event: &core::Event) {
+/// A problem that repeats within this long is logged at debug level.
+const PROBLEM_WARN_EVERY: Duration = Duration::from_secs(60);
+
+fn log_event(event: &core::Event, warned: &mut HashMap<String, tokio::time::Instant>) {
     match event {
         core::Event::Problem { bucket, problem } => {
-            log::warn!("Inline sync problem bucket={bucket:?}: {problem:?}");
+            let text = format!("Inline sync problem bucket={bucket:?}: {problem:?}");
+            let now = tokio::time::Instant::now();
+            if warned
+                .get(&text)
+                .is_some_and(|at| now.duration_since(*at) < PROBLEM_WARN_EVERY)
+            {
+                log::debug!("{text}");
+            } else {
+                log::warn!("{text}");
+                if warned.len() >= 32 {
+                    warned.clear();
+                }
+                warned.insert(text, now);
+            }
         }
         core::Event::Status { catching_up } => {
             log::debug!("Inline sync catching_up={catching_up}");
