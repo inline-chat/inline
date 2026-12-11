@@ -1272,9 +1272,28 @@ fn cap_log_file(path: &Path) -> io::Result<()> {
         .metadata()
         .is_ok_and(|metadata| metadata.len() > MAX_LOG_FILE_BYTES)
     {
-        OpenOptions::new().write(true).truncate(true).open(path)?;
+        rotate_log_file(path)?;
     }
     Ok(())
+}
+
+/// The previous generation of a bridge log, kept beside it on rotation.
+#[cfg(any(target_os = "macos", test))]
+fn rotated_log_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".1");
+    path.with_file_name(name)
+}
+
+/// Moves a full log aside as `<name>.1` (replacing the older one), so the
+/// most recent output before the rollover survives.
+#[cfg(any(target_os = "macos", test))]
+fn rotate_log_file(path: &Path) -> io::Result<()> {
+    match fs::rename(path, rotated_log_path(path)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 pub(super) async fn wait_for_provider_ready(

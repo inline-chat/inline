@@ -425,7 +425,10 @@ fn oversized_launchd_log_is_capped_before_runtime_start() {
     let file = fs::File::create(&path).unwrap();
     file.set_len(MAX_LOG_FILE_BYTES + 1).unwrap();
     cap_log_file(&path).unwrap();
-    assert_eq!(path.metadata().unwrap().len(), 0);
+    assert!(!path.exists());
+    let rotated = rotated_log_path(&path);
+    assert_eq!(rotated.metadata().unwrap().len(), MAX_LOG_FILE_BYTES + 1);
+    let _ = fs::remove_file(rotated);
 }
 
 #[test]
