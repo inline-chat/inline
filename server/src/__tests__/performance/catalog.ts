@@ -1,6 +1,6 @@
 export type ScenarioSpec = {
   id: string
-  kind: "sendDm" | "sendThread" | "getChats" | "history" | "replay" | "userReplay" | "checkpoint" | "enqueue" | "dialog" | "read"
+  kind: "sendDm" | "sendThread" | "getChats" | "history" | "replay" | "userReplay" | "checkpoint" | "enqueue" | "chatOpen" | "dialog" | "read"
   size: number
   variant?: "closed" | "retry" | "reply" | "empty" | "noop" | "revoked"
   maxCommands: number
@@ -42,6 +42,8 @@ export const scenarios: readonly ScenarioSpec[] = [
   { id: "updates.user-replay.revoked.100", kind: "userReplay", size: 100, variant: "revoked", maxCommands: 17 },
   { id: "updates.checkpoint", kind: "checkpoint", size: 1, maxCommands: 6 },
   ...[1, 10, 100].map((size): ScenarioSpec => ({ id: `updates.enqueue.${size}`, kind: "enqueue", size, maxCommands: 4 * size + 2 })),
+  // Locks and unread counts per member, then four journal statements per member.
+  ...[1, 50, 500].map((size): ScenarioSpec => ({ id: `chatList.open.${size}`, kind: "chatOpen", size, maxCommands: 6 * size + 7 })),
   ...[1, 10, 100].map((size): ScenarioSpec => ({ id: `dialogs.noop.${size}`, kind: "dialog", size, maxCommands: 5 })),
   { id: "read.advance", kind: "read", size: 1, maxCommands: 12 },
   { id: "read.noop", kind: "read", size: 1, variant: "noop", maxCommands: 5 },
