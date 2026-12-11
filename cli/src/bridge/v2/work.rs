@@ -59,7 +59,9 @@ const PUBLISH_RETRIES: [Duration; 3] = [
     Duration::from_millis(500),
     Duration::from_secs(2),
 ];
-/// The longest a rate-limited answer waits within one publish attempt.
+/// The longest a rate limit holds the outbox before its next attempt. The
+/// wait runs on the outbox timer between attempts, never inside one, so
+/// `PUBLISH_TIMEOUT` does not cut it short.
 const MAX_PUBLISH_WAIT: Duration = Duration::from_secs(30);
 /// One attempt to post an answer or card gives up after this, instead of
 /// the SDK's 60 s RPC timeout on a half-open link. A retry carries the same
