@@ -11,18 +11,53 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 /// Store failure.
 #[derive(Debug, thiserror::Error)]
-#[error("relay store: {0}")]
-pub struct StoreError(String);
+#[error("relay store: {message}")]
+pub struct StoreError {
+    message: String,
+    transient: bool,
+}
+
+impl StoreError {
+    fn new(message: String) -> Self {
+        Self {
+            message,
+            transient: false,
+        }
+    }
+
+    /// Whether the disk or database was only temporarily unusable (full,
+    /// busy, or not openable), so the same write can succeed later.
+    pub fn is_transient(&self) -> bool {
+        self.transient
+    }
+}
 
 impl From<rusqlite::Error> for StoreError {
     fn from(error: rusqlite::Error) -> Self {
-        Self(error.to_string())
+        use rusqlite::ErrorCode;
+        let transient = error.sqlite_error_code().is_some_and(|code| {
+            matches!(
+                code,
+                ErrorCode::DiskFull
+                    | ErrorCode::CannotOpen
+                    | ErrorCode::DatabaseBusy
+                    | ErrorCode::DatabaseLocked
+                    | ErrorCode::SystemIoFailure
+            )
+        });
+        Self {
+            message: error.to_string(),
+            transient,
+        }
     }
 }
 
 impl From<std::io::Error> for StoreError {
     fn from(error: std::io::Error) -> Self {
-        Self(error.to_string())
+        Self {
+            transient: error.kind() == std::io::ErrorKind::StorageFull,
+            message: error.to_string(),
+        }
     }
 }
 
@@ -186,7 +221,7 @@ impl RelayStore {
         connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")?;
         let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version > SCHEMA_VERSION {
-            return Err(StoreError(format!(
+            return Err(StoreError::new(format!(
                 "relay store schema {version} is newer than this Inline CLI supports ({SCHEMA_VERSION}); update Inline"
             )));
         }

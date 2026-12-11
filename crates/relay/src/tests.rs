@@ -19,6 +19,7 @@ struct FakeInline {
     fail_post_count: Mutex<u32>,
     /// Posts with exactly this text always fail (a message Inline rejects).
     fail_text: Mutex<Option<String>>,
+    outage_post_count: Mutex<u32>,
     next_id: Mutex<i64>,
     posts: Mutex<Vec<(i64, InlinePost)>>,
     edits: Mutex<Vec<(i64, String, usize)>>,
@@ -56,11 +57,18 @@ impl InlineSide for FakeInline {
                 let mut failures = self.fail_post_count.lock().unwrap();
                 if *failures > 0 {
                     *failures -= 1;
-                    return Err(InlineError("bad message".into()));
+                    return Err(InlineError::new("bad message"));
+                }
+            }
+            {
+                let mut outages = self.outage_post_count.lock().unwrap();
+                if *outages > 0 {
+                    *outages -= 1;
+                    return Err(InlineError::transient("Inline is unreachable"));
                 }
             }
             if self.fail_text.lock().unwrap().as_deref() == Some(post.text.as_str()) {
-                return Err(InlineError("bad message".into()));
+                return Err(InlineError::new("bad message"));
             }
             if (!post.buttons.is_empty()
                 && std::mem::take(&mut *self.fail_next_button_post.lock().unwrap()))
@@ -68,7 +76,7 @@ impl InlineSide for FakeInline {
                 || (post.file.is_some()
                     && std::mem::take(&mut *self.fail_next_file_post.lock().unwrap()))
             {
-                return Err(InlineError("temporary Inline outage".into()));
+                return Err(InlineError::new("temporary Inline outage"));
             }
             // Inline dedupes by the random id derived from the key: a repost
             // returns the message already sent, whatever its content.
@@ -96,12 +104,10 @@ impl InlineSide for FakeInline {
     ) -> BoxFuture<'a, InlineResult<()>> {
         Box::pin(async move {
             if std::mem::take(&mut *self.fail_next_edit.lock().unwrap()) {
-                return Err(InlineError("temporary Inline outage".into()));
+                return Err(InlineError::new("temporary Inline outage"));
             }
             if *self.edits_gone.lock().unwrap() {
-                return Err(InlineError(
-                    "Invalid message id (MESSAGE_ID_INVALID)".into(),
-                ));
+                return Err(InlineError::new("Invalid message id (MESSAGE_ID_INVALID)"));
             }
             self.edits.lock().unwrap().push((
                 message_id,
@@ -119,7 +125,7 @@ impl InlineSide for FakeInline {
     ) -> BoxFuture<'a, InlineResult<()>> {
         Box::pin(async move {
             if std::mem::take(&mut *self.fail_next_reaction.lock().unwrap()) {
-                return Err(InlineError("temporary Inline outage".into()));
+                return Err(InlineError::new("temporary Inline outage"));
             }
             self.reactions
                 .lock()
@@ -1770,6 +1776,32 @@ async fn a_short_inline_outage_delays_messages_without_losing_them() {
         tokio::time::advance(std::time::Duration::from_secs(3)).await;
     }
     assert_eq!(h.inline.texts(), vec!["first", "second"]);
+    assert!(h.store.kv_prefix("apply_skipped:").unwrap().is_empty());
+    stop.send(true).unwrap();
+    worker.await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_inline_outage_never_skips_a_reply() {
+    let h = harness();
+    // Well past the five attempts and five minutes that skip a message
+    // Inline rejects.
+    *h.inline.outage_post_count.lock().unwrap() = 12;
+    h.connector
+        .run_messages
+        .lock()
+        .unwrap()
+        .extend([agent("reply", "reply", "r1")]);
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let relay = Arc::new(h.relay);
+    let worker = tokio::spawn(async move { relay.run_remote(stopped).await });
+    for _ in 0..30 {
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(std::time::Duration::from_secs(60)).await;
+    }
+    assert_eq!(h.inline.texts(), vec!["reply"]);
     assert!(h.store.kv_prefix("apply_skipped:").unwrap().is_empty());
     stop.send(true).unwrap();
     worker.await.unwrap().unwrap();

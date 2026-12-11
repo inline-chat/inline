@@ -151,6 +151,16 @@ pub enum RelayError {
     Inline(#[from] InlineError),
 }
 
+impl RelayError {
+    /// Whether an outage (Inline unreachable, disk full or busy) caused it.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Store(error) => error.is_transient(),
+            Self::Inline(error) => error.is_transient(),
+        }
+    }
+}
+
 /// Result alias.
 pub type RelayResult<T> = Result<T, RelayError>;
 
@@ -492,15 +502,22 @@ impl Relay {
                 Ok(true)
             }
             Err(error) => {
+                self.set_connector_health(ConnectorHealth::Degraded(
+                    "couldn't update Inline; retrying".into(),
+                ));
+                // An outage or a full disk says nothing about the event:
+                // keep it and retry, however long that takes. Only failures
+                // Inline or the store gave for this event count toward a skip.
+                if error.is_transient() {
+                    log::warn!(target: "inline::bridge::relay", "remote event apply waiting for Inline or the disk: {error}");
+                    return Ok(false);
+                }
                 let (attempts, since) = failures
                     .entry(key.clone())
                     .or_insert((0, tokio::time::Instant::now()));
                 *attempts += 1;
                 let attempts = *attempts;
                 let failing_for = since.elapsed();
-                self.set_connector_health(ConnectorHealth::Degraded(
-                    "couldn't update Inline; retrying".into(),
-                ));
                 if attempts < MAX_APPLY_ATTEMPTS || failing_for < MIN_APPLY_FAILING_FOR {
                     log::warn!(target: "inline::bridge::relay", "remote event apply failed (attempt {attempts}): {error}");
                     return Ok(false);
@@ -2835,7 +2852,7 @@ fn now() -> i64 {
 
 /// Inline refused an edit because the message is gone (deleted).
 fn message_gone(error: &InlineError) -> bool {
-    let text = error.0.to_ascii_lowercase();
+    let text = error.to_string().to_ascii_lowercase();
     [
         "message_id_invalid",
         "invalid message id",

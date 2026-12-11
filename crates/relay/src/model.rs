@@ -428,11 +428,37 @@ pub struct InlineMedia {
 
 /// Inline failure. The text is safe to log.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InlineError(pub String);
+pub struct InlineError {
+    message: String,
+    transient: bool,
+}
+
+impl InlineError {
+    /// A failure retrying may not fix: Inline rejected the call.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            transient: false,
+        }
+    }
+
+    /// Inline was unreachable or timed out; the same call can succeed later.
+    pub fn transient(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            transient: true,
+        }
+    }
+
+    /// Whether only an outage stopped the call.
+    pub fn is_transient(&self) -> bool {
+        self.transient
+    }
+}
 
 impl fmt::Display for InlineError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
+        formatter.write_str(&self.message)
     }
 }
 

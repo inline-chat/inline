@@ -218,7 +218,8 @@ impl BotDm {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        ExternalId::try_new(EXTERNAL_SOURCE, id).map_err(|error| InlineError(error.to_string()))
+        ExternalId::try_new(EXTERNAL_SOURCE, id)
+            .map_err(|error| InlineError::new(error.to_string()))
     }
 
     fn actions(rows: &[Vec<Button>]) -> MessageActions {
@@ -242,8 +243,23 @@ impl BotDm {
     }
 }
 
-fn inline_error(error: impl std::fmt::Display) -> InlineError {
-    InlineError(super::safe_diagnostic(&error.to_string()))
+fn inline_error<E: std::error::Error + 'static>(error: E) -> InlineError {
+    let message = super::safe_diagnostic(&error.to_string());
+    if super::is_typed_transient(&error) {
+        InlineError::transient(message)
+    } else {
+        InlineError::new(message)
+    }
+}
+
+fn download_error(error: reqwest::Error) -> InlineError {
+    let transient = error.is_connect() || error.is_timeout();
+    let message = super::safe_diagnostic(&error.without_url().to_string());
+    if transient {
+        InlineError::transient(message)
+    } else {
+        InlineError::new(message)
+    }
 }
 
 /// Inline's uploads take photos as JPEG or PNG only; other images (GIF,
@@ -396,7 +412,7 @@ impl BotDm {
             mutation
                 .message_id
                 .map(InlineId::get)
-                .ok_or_else(|| InlineError("Inline accepted the message without an id".into()))
+                .ok_or_else(|| InlineError::new("Inline accepted the message without an id"))
         }
     }
 
@@ -720,7 +736,10 @@ impl InlineSide for BotDm {
             let Some(profile) = &self.profile else {
                 return Ok(());
             };
-            profile.apply(name, avatar).await.map_err(inline_error)
+            profile
+                .apply(name, avatar)
+                .await
+                .map_err(|error| InlineError::new(super::safe_diagnostic(&error)))
         })
     }
 
@@ -731,7 +750,7 @@ impl InlineSide for BotDm {
     ) -> BoxFuture<'a, InlineResult<FileData>> {
         Box::pin(async move {
             if media.size.is_some_and(|size| size as usize > limit) {
-                return Err(InlineError(format!(
+                return Err(InlineError::new(format!(
                     "the file is larger than {} MiB",
                     limit / 1024 / 1024
                 )));
@@ -741,12 +760,10 @@ impl InlineSide for BotDm {
                 .as_deref()
                 .and_then(|url| reqwest::Url::parse(url).ok())
                 .filter(|url| url.scheme() == "https")
-                .ok_or_else(|| InlineError("the file has no download link yet".into()))?;
-            let response = self.http.get(url).send().await.map_err(|error| {
-                InlineError(super::safe_diagnostic(&error.without_url().to_string()))
-            })?;
+                .ok_or_else(|| InlineError::new("the file has no download link yet"))?;
+            let response = self.http.get(url).send().await.map_err(download_error)?;
             if !response.status().is_success() {
-                return Err(InlineError(format!(
+                return Err(InlineError::new(format!(
                     "download failed with HTTP {}",
                     response.status().as_u16()
                 )));
@@ -760,11 +777,9 @@ impl InlineSide for BotDm {
             let mut stream = response.bytes_stream();
             use futures_util::StreamExt;
             while let Some(chunk) = stream.next().await {
-                let chunk = chunk.map_err(|error| {
-                    InlineError(super::safe_diagnostic(&error.without_url().to_string()))
-                })?;
+                let chunk = chunk.map_err(download_error)?;
                 if bytes.len() + chunk.len() > limit {
-                    return Err(InlineError(format!(
+                    return Err(InlineError::new(format!(
                         "the file is larger than {} MiB",
                         limit / 1024 / 1024
                     )));
