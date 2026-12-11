@@ -5,6 +5,7 @@ import { parseArgs } from "node:util"
 import { discoverTests } from "./test-discovery"
 import { createTestEnvironment } from "./test-environment"
 import { prepareTestDatabaseTemplate } from "./test-database-template"
+import { assignShards, loadTimings, longestFirst, parseShard, weigh } from "./test-shards"
 
 const serverRoot = resolve(import.meta.dir, "..")
 const separator = process.argv.indexOf("--", 2)
@@ -15,7 +16,7 @@ const { values, positionals } = parseArgs({
   options: {
     "effect-bun": { type: "boolean" }, unit: { type: "boolean" }, postgres: { type: "boolean" },
     preview: { type: "boolean" }, list: { type: "boolean" }, check: { type: "boolean" },
-    jobs: { type: "string" }, "report-dir": { type: "string" },
+    jobs: { type: "string" }, shard: { type: "string" }, "report-dir": { type: "string" },
     "no-template": { type: "boolean" }, help: { type: "boolean", short: "h" },
   },
 })
@@ -27,6 +28,8 @@ if (values.help) {
   --preview      URL preview workspace tests
   --list         Print the complete test inventory (or filtered selection)
   --check        Verify every test has exactly one runner
+  --shard I/N    Run shard I of N, balanced by test-timings.json (every shard
+                 of a run agrees on the split; each file runs in exactly one)
   --report-dir   Write JUnit and timing reports per batch to this directory
   --no-template  Run migrations independently in each disposable database
 
@@ -49,7 +52,7 @@ for (const flag of forwarded) {
   }
 }
 const inventory = discoverTests(serverRoot)
-const selected = inventory.filter((file) => {
+const laneSelection = inventory.filter((file) => {
   const laneMatches = values["effect-bun"] ? file.lane === "effect-bun"
     : values.preview ? file.lane === "preview"
     : values.unit ? file.lane === "bun" && !file.usesDatabase
@@ -57,15 +60,21 @@ const selected = inventory.filter((file) => {
     : values.list || values.check ? true : file.lane === "bun"
   return laneMatches && (positionals.length === 0 || positionals.some((filter) => file.path.includes(filter.replace(/^\.\//, ""))))
 })
-if (selected.length === 0) throw new Error("No test files matched; refusing a green run with no tests.")
+if (laneSelection.length === 0) throw new Error("No test files matched; refusing a green run with no tests.")
 if (values.list || values.check) {
-  if (values.list) for (const file of selected) console.info(`${file.lane.padEnd(10)} ${file.usesDatabase ? "postgres" : "isolated"} ${file.path}`)
+  if (values.list) for (const file of laneSelection) console.info(`${file.lane.padEnd(10)} ${file.usesDatabase ? "postgres" : "isolated"} ${file.path}`)
   for (const lane of ["bun", "effect", "effect-bun", "preview"] as const) {
-    const files = selected.filter((file) => file.lane === lane)
+    const files = laneSelection.filter((file) => file.lane === lane)
     console.info(`${lane}: ${files.length} files (${files.filter((file) => file.usesDatabase).length} use PostgreSQL)`)
   }
   process.exit(0)
 }
+const shard = values.shard === undefined ? undefined : parseShard(values.shard)
+// Longest files first: each bounded batch then holds files of similar length,
+// so fewer workers sit idle waiting for one slow file at a batch boundary.
+const weights = weigh(laneSelection.map((file) => file.path), loadTimings())
+const selected = shard ? assignShards(laneSelection, weights, shard.total)[shard.index - 1]! : longestFirst(laneSelection, weights)
+if (shard) console.info(`Shard ${shard.index}/${shard.total}: ${selected.length} of ${laneSelection.length} files.`)
 const needsDatabase = selected.some((file) => file.usesDatabase)
 const databaseUrl = needsDatabase ? process.env["TEST_DATABASE_URL"] ?? process.env["DATABASE_URL"] : undefined
 if (needsDatabase && !databaseUrl) throw new Error("Database tests require a local TEST_DATABASE_URL (role needs CREATEDB).")
@@ -74,7 +83,7 @@ const reportLane = values["effect-bun"] ? "effect-bun" : values.preview ? "previ
 const reportRoot = values["report-dir"] ?? (process.env["CI"] ? ".test-results" : undefined)
 // Native timing updates merge existing entries. A unique invocation directory
 // prevents stale files from another selection from contaminating this report.
-const reportDir = reportRoot ? resolve(serverRoot, reportRoot, `${reportLane}-${Date.now()}-${process.pid}`) : undefined
+const reportDir = reportRoot ? resolve(serverRoot, reportRoot, `${reportLane}${shard ? `-shard${shard.index}of${shard.total}` : ""}-${Date.now()}-${process.pid}`) : undefined
 if (reportDir) {
   mkdirSync(reportDir, { recursive: true })
   console.info(`Test reports: ${reportDir}`)
@@ -100,6 +109,7 @@ const writeManifest = (status: "running" | "complete") => {
   if (!runManifest) return
   writeFileSync(runManifest, JSON.stringify({
     lane: reportLane, status, selected: selected.map((file) => file.path), batches: batchResults,
+    ...(shard ? { shard, inventory: laneSelection.map((file) => file.path) } : {}),
   }, null, 2) + "\n")
 }
 writeManifest("running")
