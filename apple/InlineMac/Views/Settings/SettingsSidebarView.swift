@@ -1,11 +1,13 @@
 import Foundation
 import InlineKit
 import InlineUI
+import RealtimeV2
 import SwiftUI
 
 struct SettingsSidebarView: View {
   @Bindable var navigation: SettingsNavigationModel
   @Environment(\.auth) private var auth
+  @Environment(\.realtimeV2) private var realtimeV2
   @EnvironmentObject private var root: RootData
   @ObservedObject private var settings = AppSettings.shared
   @AppStorage(DeveloperMode.key) private var developerMode = false
@@ -38,6 +40,8 @@ struct SettingsSidebarView: View {
       .safeAreaInset(edge: .bottom, spacing: 0) {
         SettingsSidebarFooterView()
       }
+      // The server decides whether Plan shows; ask once per run, keep the last answer.
+      .task { await BillingAvailability.shared.refresh(realtimeV2) }
   }
 
   @ViewBuilder

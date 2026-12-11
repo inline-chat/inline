@@ -59,7 +59,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     case .account:
       return "Account"
     case .billing:
-      return "Plan & Billing"
+      return "Plan"
     case .activeSessions:
       return "Active Sessions"
     case .bots:
