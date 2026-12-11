@@ -1384,6 +1384,7 @@ impl Connector for MuseConnector {
             edits: false,
             turns: false,
             reply_threads: true,
+            interrupt: false,
         }
     }
 
