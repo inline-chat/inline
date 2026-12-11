@@ -9,9 +9,10 @@ import Foundation
 public enum TimelineFeature {
   public static let preferenceKey = "experimental.iosTimeline"
 
-  /// On, unless the build shows developer tools and its switch was turned off.
+  /// On, unless the build shows developer tools and its switch was turned off. `bool(forKey:)` also reads
+  /// launch arguments (`-experimental.iosTimeline NO`), which arrive as strings, not booleans.
   public static func isEnabled(defaults: UserDefaults = .standard, allowsOverride: Bool) -> Bool {
-    guard allowsOverride else { return true }
-    return defaults.object(forKey: preferenceKey) as? Bool ?? true
+    guard allowsOverride, defaults.object(forKey: preferenceKey) != nil else { return true }
+    return defaults.bool(forKey: preferenceKey)
   }
 }
