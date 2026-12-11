@@ -22,6 +22,8 @@ use super::{
 mod definition;
 use definition::*;
 mod health;
+#[cfg(target_os = "macos")]
+pub(super) mod stale_jobs;
 use health::ProviderRuntimeStatus;
 pub(super) use health::{ProviderRuntimeState, RuntimeHealth};
 mod logging;
@@ -379,6 +381,7 @@ pub(super) fn install_service(
         unload_launch_agent(&domain, &account.service_label)?;
         enable_launch_agent(&domain, &account.service_label)?;
         bootstrap_launch_agent(&domain, &plist_path)?;
+        stale_jobs::retire(paths, &account.service_label);
         Ok(plist_path)
     }
 

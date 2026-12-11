@@ -781,7 +781,20 @@ pub(super) async fn run(
     let paths = BridgePaths::for_config_path(&fs::canonicalize(config_path)?)?;
     super::ensure_private_dir(&paths.root)?;
     let _lock = crate::update::store::lock(&paths.root.join("supervisor.lock"))?;
-    let (_, secrets) = super::load_account_files(&paths)?;
+    let (account, secrets) = super::load_account_files(&paths)?;
+    // Installs from before this supervisor existed cannot update themselves;
+    // retire the ones that can only crash-loop beside this account.
+    #[cfg(target_os = "macos")]
+    {
+        let retire_paths = paths.clone();
+        let own_label = account.service_label.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            super::service::stale_jobs::retire(&retire_paths, &own_label)
+        })
+        .await;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = &account;
     let store = Store::new(&data_root(&paths)?);
     let mut config = Config::load();
     config.data_dir = data_root(&paths)?;
