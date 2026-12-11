@@ -17,6 +17,11 @@ pub(crate) struct MuseLocalSettings {
     pub(crate) chrome: Option<PathBuf>,
 }
 
+// Nothing is saved without Muse, so re-running setup starts from the flags alone.
+pub(crate) fn load_settings() -> MuseLocalSettings {
+    MuseLocalSettings::default()
+}
+
 pub(crate) fn runtime_executable() -> Result<PathBuf, String> {
     Err(UNAVAILABLE.to_owned())
 }
