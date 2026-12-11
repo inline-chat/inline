@@ -41,7 +41,7 @@ run_logged() {
 failures=0
 for package in "$@"; do
   case "$package" in
-    InlineKit|InlineUI|InlineIOSUI|InlineMacUI|InlineRealtimeCore|InlineMacSidebarModel|InlineThumbnailing|InlineSyntaxHighlighting|InlineMacScripting|InlineMath|MemojiKit|InlineDevCompanion|InlineMessageLayout|InlineTimeline|InlineWebWidget|InlineContextMenu|InlineTranslation)
+    InlineKit|InlineUI|InlineIOSUI|InlineMacUI|InlineRealtimeCore|InlineMacSidebarModel|InlineThumbnailing|InlineSyntaxHighlighting|InlineMacScripting|InlineMath|MemojiKit|InlineDevCompanion|InlineMessageLayout|InlineTimeline|InlineWebWidget|InlineContextMenu|InlineTranslation|InlineSpeech)
       ;;
     *)
       echo "error: unsupported Swift package '$package'" >&2

@@ -12,7 +12,7 @@ export const validationJobs = {
 
 export const appleSwiftPackages = {
   "swift-main": ["InlineKit", "InlineUI", "InlineIOSUI", "InlineMacUI"],
-  "swift-utilities": ["InlineRealtimeCore", "InlineMacSidebarModel", "InlineThumbnailing", "InlineSyntaxHighlighting", "InlineMacScripting", "InlineMath", "MemojiKit", "InlineDevCompanion", "InlineMessageLayout", "InlineTimeline", "InlineWebWidget", "InlineContextMenu", "InlineTranslation"],
+  "swift-utilities": ["InlineRealtimeCore", "InlineMacSidebarModel", "InlineThumbnailing", "InlineSyntaxHighlighting", "InlineMacScripting", "InlineMath", "MemojiKit", "InlineDevCompanion", "InlineMessageLayout", "InlineTimeline", "InlineWebWidget", "InlineContextMenu", "InlineTranslation", "InlineSpeech"],
 }
 
 // Every lane re-runs when the workflow, the gate or the Apple CI scripts change.
@@ -22,7 +22,7 @@ const appleCommonInputs = [".github/workflows/apple-validation.yml", "scripts/ci
 // including new top-level apple/ directories, counts as an input to both apps.
 const appleNonAppDirs = ["InlineMessageTests", "InlineRealtimeCore", "InlineDevCompanion", "InlineOnboardingGallery", "TimelineLab", "TimelineMacLab", "TimelineScrollLab", "ContextMenuLab", "ci_scripts", "Icons"]
 const appleIOSOnlyDirs = ["InlineIOS", "InlineIOSUI", "InlineShareExtension", "InlineNotificationExtension", "InlineWidgetExtension", "InlineFocusExtension", "Vendor"]
-const appleMacOnlyDirs = ["InlineMac", "InlineMacUI", "InlineMacSidebarModel", "InlineMacScripting", "MemojiKit", "InlineWebWidget", "InlineContextMenu"]
+const appleMacOnlyDirs = ["InlineMac", "InlineMacUI", "InlineMacSidebarModel", "InlineMacScripting", "MemojiKit", "InlineWebWidget", "InlineContextMenu", "InlineSpeech"]
 // Local packages each app target links (Xcode package products). Their closure is
 // never excluded from that app's inputs, even when a directory above says otherwise.
 export const appleAppPackages = {
