@@ -40,3 +40,34 @@ test("audit requires a completed report for every selected file and rejects skip
   await writeFile(manifestPath, JSON.stringify(selected))
   expect(run().exitCode).toBe(1)
 })
+
+test("audit accepts bun shards only when they cover the inventory exactly once", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "inline-server-audit-shards-"))
+  const inventory = expectations.requiredFiles
+  const write = async (dir: string, lane: string, manifest: string, files: readonly string[], extra: Record<string, unknown> = {}) => {
+    await mkdir(path.join(root, dir), { recursive: true })
+    const report = `${lane}.xml`
+    await writeFile(path.join(root, dir, manifest), JSON.stringify({ lane, status: "complete", selected: files, batches: [{ report, files, exitCode: 0 }], ...extra }))
+    await writeFile(path.join(root, dir, report), `<testsuites><testsuite>${files.map((file) =>
+      `<testcase file="${file}" name="runs" />`).join("")}</testsuite></testsuites>`)
+  }
+  await write(".", "effect", "effect-run.json", ["src/effect.test.ts"])
+  await write("effect-bun-test", "effect-bun", "run.json", ["src/effect.bun.test.ts"])
+  await write("preview-test", "preview", "run.json", ["packages/url-preview/src/preview.test.ts"])
+  const half = Math.ceil(inventory.length / 2)
+  const shards = [inventory.slice(0, half), inventory.slice(half)]
+  const writeShards = async (parts: string[][], total = parts.length) => {
+    for (const [i, files] of parts.entries()) await write(`bun-shard${i + 1}`, "bun", "run.json", files, { shard: { index: i + 1, total }, inventory })
+  }
+  const run = () => Bun.spawnSync([process.execPath, "--no-env-file", path.join(import.meta.dir, "audit-server-tests.ts"), root])
+  await writeShards(shards)
+  expect(run().exitCode).toBe(0)
+  // A file dropped from one shard and one run twice are both caught.
+  await writeShards([shards[0]!.slice(1), shards[1]!])
+  expect(run().exitCode).toBe(1)
+  await writeShards([shards[0]!, [...shards[1]!, shards[0]![0]!]])
+  expect(run().exitCode).toBe(1)
+  // A missing shard (2 of 3 reported) is caught.
+  await writeShards(shards, 3)
+  expect(run().exitCode).toBe(1)
+})

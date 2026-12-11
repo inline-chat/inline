@@ -3,7 +3,7 @@ import path from "node:path"
 import { XMLParser } from "fast-xml-parser"
 
 type Batch = { report: string; files: string[]; exitCode: number | null }
-type Run = { lane: string; status: string; selected: string[]; batches: Batch[] }
+type Run = { lane: string; status: string; selected: string[]; batches: Batch[]; shard?: { index: number; total: number }; inventory?: string[] }
 type Testcase = { "@_name"?: string; "@_file"?: string; "@_classname"?: string; skipped?: unknown; failure?: unknown; error?: unknown }
 
 const reportRoot = path.resolve(process.argv[2] ?? "server/.test-results")
@@ -26,11 +26,12 @@ const runs = runPaths.map((entry) => ({ directory: path.dirname(path.join(report
   run: JSON.parse(readFileSync(path.join(reportRoot, entry), "utf8")) as Run }))
 for (const lane of ["bun", "preview", "effect", "effect-bun"]) {
   const found = runs.filter(({ run }) => run.lane === lane)
-  if (found.length !== 1) failures.push(`${lane}: expected one run manifest, found ${found.length}`)
+  if (found.some(({ run }) => run.shard)) checkShards(lane, found.map(({ run }) => run))
+  else if (found.length !== 1) failures.push(`${lane}: expected one run manifest, found ${found.length}`)
 }
 for (const { directory, run } of runs) {
   if (run.status !== "complete") failures.push(`${run.lane}: run did not complete`)
-  if (run.selected.length === 0) failures.push(`${run.lane}: empty selection`)
+  if (run.selected.length === 0 && !run.shard) failures.push(`${run.lane}: empty selection`)
   const batchSelection = run.batches.flatMap((batch) => batch.files)
   if (JSON.stringify(batchSelection.slice().sort()) !== JSON.stringify(run.selected.slice().sort())) {
     failures.push(`${run.lane}: selected files and batch inventory differ`)
@@ -87,6 +88,25 @@ for (const [file, counts] of [...seen].sort(([a], [b]) => a.localeCompare(b))) c
 if (failures.length) {
   for (const failure of failures) console.error(`error: ${failure}`)
   process.exitCode = 1
+}
+
+// Shards of one lane must be 1..N of the same N, built from one inventory, and
+// together run every inventory file exactly once.
+function checkShards(lane: string, shards: Run[]) {
+  const total = shards[0]?.shard?.total
+  const indices = shards.map((run) => run.shard?.index).sort((a, b) => (a ?? 0) - (b ?? 0))
+  if (!total || shards.some((run) => run.shard?.total !== total) || JSON.stringify(indices) !== JSON.stringify(Array.from({ length: total }, (_, i) => i + 1))) {
+    failures.push(`${lane}: expected shards 1..${total ?? "?"} exactly once, found ${JSON.stringify(shards.map((run) => run.shard ?? null))}`)
+    return
+  }
+  const inventory = JSON.stringify((shards[0]!.inventory ?? []).slice().sort())
+  if (inventory === "[]" || shards.some((run) => JSON.stringify((run.inventory ?? []).slice().sort()) !== inventory)) {
+    failures.push(`${lane}: shards disagree on the file inventory`)
+    return
+  }
+  if (JSON.stringify(shards.flatMap((run) => run.selected).sort()) !== inventory) {
+    failures.push(`${lane}: shards do not cover the inventory exactly once`)
+  }
 }
 
 function collectCases(value: unknown, result: Testcase[]) {
