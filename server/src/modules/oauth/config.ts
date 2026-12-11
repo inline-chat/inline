@@ -9,6 +9,7 @@ export type OauthServerConfig = {
   authCodeTtlMs: number
   accessTokenTtlMs: number
   refreshTokenTtlMs: number
+  refreshTokenGraceMs: number
   endpointRateLimits: {
     register: RateLimitRule
     providerStart: RateLimitRule
@@ -82,6 +83,13 @@ export function oauthConfig(): OauthServerConfig {
     refreshTokenTtlMs: parsePositiveIntEnv("MCP_OAUTH_REFRESH_TOKEN_TTL_MS", 365 * 24 * 60 * 60_000, {
       min: 60_000,
       max: 10 * 365 * 24 * 60 * 60_000,
+    }),
+    // How long a rotated refresh token still works while its replacement is
+    // unused: enough for a lost response or a double refresh, short enough
+    // that an old token from a log or backup is worthless.
+    refreshTokenGraceMs: parsePositiveIntEnv("MCP_OAUTH_REFRESH_TOKEN_GRACE_MS", 5 * 60_000, {
+      min: 1_000,
+      max: 60 * 60_000,
     }),
     endpointRateLimits: {
       register: parseRateLimitRuleEnv("MCP_OAUTH_RATE_LIMIT_REGISTER", { max: 30, windowMs: 60_000 }),

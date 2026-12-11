@@ -1389,7 +1389,7 @@ export async function handleToken(
     }
 
     const refreshHash = await sha256Hex(refreshToken)
-    const result = await OauthModel.getGrantForRefreshTokenHash(refreshHash, nowMs)
+    const result = await OauthModel.getGrantForRefreshTokenHash(refreshHash, nowMs, config.refreshTokenGraceMs)
     if (!result) {
       return json(400, { error: "invalid_grant" })
     }
@@ -1419,6 +1419,7 @@ export async function handleToken(
       replacementTokenHash: newRefreshHash,
       grantId: result.grant.id,
       nowMs,
+      graceMs: config.refreshTokenGraceMs,
       accessTokenHash: accessHash,
       accessTokenExpiresAtMs: nowMs + config.accessTokenTtlMs,
       refreshTokenExpiresAtMs: nowMs + config.refreshTokenTtlMs,
