@@ -311,6 +311,7 @@ struct FakeConnector {
     /// `Some`: `/stop` is supported and answers this.
     interrupt_result: Mutex<Option<ConnectorResult<bool>>>,
     interrupts: Mutex<usize>,
+    hang_interrupt: Mutex<bool>,
     /// Opens lanes itself (like Muse side chats): titles asked for.
     side_lanes: Mutex<Option<Vec<Option<String>>>>,
 }
@@ -456,6 +457,9 @@ impl Connector for FakeConnector {
     fn interrupt(&self) -> BoxFuture<'_, ConnectorResult<bool>> {
         Box::pin(async move {
             *self.interrupts.lock().unwrap() += 1;
+            if *self.hang_interrupt.lock().unwrap() {
+                std::future::pending::<()>().await;
+            }
             self.interrupt_result
                 .lock()
                 .unwrap()
@@ -491,9 +495,13 @@ struct Harness {
 }
 
 fn harness() -> Harness {
+    harness_with_store(RelayStore::open_in_memory().unwrap())
+}
+
+fn harness_with_store(store: RelayStore) -> Harness {
     let inline = Arc::new(FakeInline::default());
     let connector = Arc::new(FakeConnector::default());
-    let store = Arc::new(RelayStore::open_in_memory().unwrap());
+    let store = Arc::new(store);
     let relay = Relay::new(
         connector.clone(),
         inline.clone(),
@@ -1325,6 +1333,63 @@ async fn stop_asks_the_agent_to_stop_when_the_network_can() {
         "nothing sent as text"
     );
     assert_eq!(*h.connector.interrupts.lock().unwrap(), 3);
+}
+
+#[tokio::test]
+async fn replay_of_a_stop_retries_only_the_notice() {
+    let h = harness();
+    *h.connector.interrupt_result.lock().unwrap() = Some(Ok(true));
+    *h.inline.outage_post_count.lock().unwrap() = 1;
+    let stop = || owner_text(42, "/Stop@dot");
+    assert!(h.relay.handle_inline(stop()).await.is_err());
+    assert_eq!(*h.connector.interrupts.lock().unwrap(), 1);
+    assert!(h.inline.posts().is_empty());
+
+    // A new answer could be running by the time Inline redelivers the stop.
+    *h.connector.interrupt_result.lock().unwrap() = Some(Ok(false));
+    h.relay.handle_inline(stop()).await.unwrap();
+    h.relay.handle_inline(stop()).await.unwrap();
+    assert_eq!(*h.connector.interrupts.lock().unwrap(), 1);
+    assert_eq!(h.inline.texts(), vec!["Stopping Dot's answer."]);
+    assert_eq!(h.inline.posts()[0].1.reply_to, Some(42));
+
+    h.relay
+        .handle_inline(owner_text(43, "/stop"))
+        .await
+        .unwrap();
+    assert_eq!(*h.connector.interrupts.lock().unwrap(), 2);
+    assert_eq!(
+        h.inline.texts()[1],
+        "Dot isn't answering anything right now."
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn restart_during_a_stop_does_not_interrupt_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("relay.sqlite");
+    let stop = || owner_text(42, "/stop");
+    {
+        let h = harness_with_store(RelayStore::open(&path).unwrap());
+        *h.connector.interrupt_result.lock().unwrap() = Some(Ok(true));
+        *h.connector.hang_interrupt.lock().unwrap() = true;
+        let reply = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            h.relay.handle_inline(stop()),
+        )
+        .await;
+        assert!(reply.is_err());
+        assert_eq!(*h.connector.interrupts.lock().unwrap(), 1);
+    }
+
+    let h = harness_with_store(RelayStore::open(&path).unwrap());
+    *h.connector.interrupt_result.lock().unwrap() = Some(Ok(true));
+    h.relay.recover().await.unwrap();
+    h.relay.handle_inline(stop()).await.unwrap();
+    assert_eq!(*h.connector.interrupts.lock().unwrap(), 0);
+    assert!(h.inline.texts()[0].contains("Couldn't confirm"));
+    assert!(h.store.kv_get("command:42").unwrap().is_none());
+    assert!(h.store.inbound_handled(42).unwrap());
 }
 
 #[tokio::test]
