@@ -33,6 +33,8 @@ struct Fake {
     events: broadcast::Sender<Value>,
     seq: Arc<Mutex<u64>>,
     requests: Arc<Mutex<Vec<(String, Value)>>>,
+    empty_model_responses: Arc<Mutex<usize>>,
+    empty_default: Arc<Mutex<bool>>,
     tool_results: mpsc::UnboundedSender<Value>,
     folder: String,
     /// Lets a scripted run continue once the test has looked at its state.
@@ -151,6 +153,12 @@ async fn empty_object() -> axum::Json<Value> {
 }
 
 async fn models(State(fake): State<Fake>) -> axum::Json<Value> {
+    fake.record("model", Value::Null);
+    let mut remaining = fake.empty_model_responses.lock().unwrap();
+    if *remaining > 0 {
+        *remaining -= 1;
+        return axum::Json(json!({"location": {"directory": fake.folder}, "data": []}));
+    }
     axum::Json(json!({"location": {"directory": fake.folder}, "data": [
         {"id": "sonnet", "modelID": "claude-sonnet", "providerID": "anthropic", "name": "Sonnet", "enabled": true, "status": "active",
          "capabilities": {"tools": true, "input": [], "output": []}, "variants": [{"id": "high"}], "time": {"released": 1}, "cost": [],
@@ -158,7 +166,10 @@ async fn models(State(fake): State<Fake>) -> axum::Json<Value> {
     ]}))
 }
 
-async fn default_model() -> axum::Json<Value> {
+async fn default_model(State(fake): State<Fake>) -> axum::Json<Value> {
+    if std::mem::take(&mut *fake.empty_default.lock().unwrap()) {
+        return axum::Json(json!({"location": {"directory": fake.folder}, "data": null}));
+    }
     axum::Json(
         json!({"location": {"directory": "/"}, "data": {"id": "sonnet", "providerID": "anthropic"}}),
     )
@@ -421,6 +432,8 @@ async fn serve(folder: &std::path::Path) -> (Fake, url::Url, mpsc::UnboundedRece
         events,
         seq: Arc::new(Mutex::new(0)),
         requests: Arc::new(Mutex::new(Vec::new())),
+        empty_model_responses: Arc::default(),
+        empty_default: Arc::default(),
         tool_results,
         folder: folder.display().to_string(),
         resume: Arc::new(tokio::sync::Notify::new()),
@@ -485,6 +498,9 @@ async fn next_matching(
 async fn a_turn_runs_end_to_end_with_approval_tools_and_catalog() {
     let folder = tempfile::tempdir().unwrap();
     let (fake, url, mut tool_results) = serve(folder.path()).await;
+    // OpenCode 2.5 can list no models on the first request for a cold folder.
+    *fake.empty_model_responses.lock().unwrap() = 1;
+    *fake.empty_default.lock().unwrap() = true;
     let api = Api::new(Endpoint::open(url)).unwrap();
     let link = Link::fixed(
         api,
@@ -833,10 +849,7 @@ async fn a_turn_runs_end_to_end_with_approval_tools_and_catalog() {
     harness.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_background_sub_agent_reports_back_as_a_continuation_turn() {
-    let folder = tempfile::tempdir().unwrap();
-    let (fake, url, _tool_results) = serve(folder.path()).await;
+async fn test_harness(url: url::Url) -> OpenCodeHarness {
     let link = Link::fixed(
         Api::new(Endpoint::open(url)).unwrap(),
         ServerInfo {
@@ -845,12 +858,54 @@ async fn a_background_sub_agent_reports_back_as_a_continuation_turn() {
         },
         ServiceConfig::new("/nonexistent/opencode"),
     );
-    let harness = OpenCodeHarness::with_link(
+    OpenCodeHarness::with_link(
         OpenCodeHarnessConfig::new("/nonexistent/opencode", "test"),
         link,
     )
     .await
-    .unwrap();
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_folder_still_loading_after_retries_does_not_poison_the_catalog_cache() {
+    let folder = tempfile::tempdir().unwrap();
+    let (fake, url, _tools) = serve(folder.path()).await;
+    let harness = test_harness(url).await;
+    let scope = CatalogScope {
+        folder: Some(folder.path().to_path_buf()),
+        session: None,
+    };
+    let model_requests = || {
+        fake.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(route, _)| route == "model")
+            .count()
+    };
+    *fake.empty_model_responses.lock().unwrap() = 4;
+    // Commands are already available, but this listing would wipe an
+    // existing model picker if the bridge treated it as a success.
+    assert!(matches!(
+        harness.catalog(scope.clone()).await,
+        Err(inline_agent_bridge::DriverError::Unavailable(_))
+    ));
+    assert_eq!(model_requests(), 4);
+
+    let ready = harness.catalog(scope.clone()).await.unwrap();
+    assert_eq!(model_requests(), 5);
+    assert_eq!(ready.models[0].value, "anthropic/sonnet");
+    let cached = harness.catalog(scope).await.unwrap();
+    assert_eq!(cached.models, ready.models);
+    assert_eq!(model_requests(), 5);
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_background_sub_agent_reports_back_as_a_continuation_turn() {
+    let folder = tempfile::tempdir().unwrap();
+    let (fake, url, _tool_results) = serve(folder.path()).await;
+    let harness = test_harness(url).await;
     let session = harness
         .open(OpenSpec {
             mode: OpenMode::Start,

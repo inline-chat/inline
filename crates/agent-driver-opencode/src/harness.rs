@@ -386,6 +386,10 @@ impl Shared {
             .await
             .ok()
             .map(data)?;
+        // A folder OpenCode is still loading lists no models; don't keep that.
+        if models.as_array().is_none_or(Vec::is_empty) {
+            return Some(models);
+        }
         self.state()
             .models
             .insert(folder.to_path_buf(), (Instant::now(), models.clone()));
@@ -534,6 +538,13 @@ impl HarnessDriver for OpenCodeHarness {
             let catalog = crate::catalog::read(&api, Some(&folder))
                 .await
                 .map_err(|error| DriverError::Unavailable(error.to_string()))?;
+            // The bridge also caches successful catalogs and publishes them to
+            // the apps. Keep its last good pickers while this folder starts up.
+            if catalog.models.is_empty() {
+                return Err(DriverError::Unavailable(
+                    "OpenCode has no selectable models for this folder yet".into(),
+                ));
+            }
             // A folder still loading lists no commands; read it again next time.
             if !catalog.commands.is_empty() {
                 let mut cached = catalog.clone();
