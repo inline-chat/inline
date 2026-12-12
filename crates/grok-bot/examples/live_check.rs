@@ -8,6 +8,10 @@
 //! `GROK_KIT=kit.json` keeps the avatar kit; with `GROK_PROFILE=DIR` (a
 //! Chrome profile) a missing kit is read from Grok's picker, headless.
 //! `live_check --avatars OUT` writes every bot's avatar to OUT.
+//! `live_check --ping` checks grok.com answers the JSON-RPC ping the
+//! socket watchdog sends.
+//! `live_check --interrupt NAME` asks NAME to stop its run (harmless when
+//! idle) and clears its unread mark.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,6 +40,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let avatars = Arc::new(Avatars::new(kit.into(), capture));
     let hub = shared.get().await?;
     println!("connected; {} capabilities", hub.capabilities().len());
+    if args.first().map(String::as_str) == Some("--ping") {
+        let started = std::time::Instant::now();
+        let answer = hub
+            .rpc("ping", serde_json::json!({}), Duration::from_secs(10))
+            .await?;
+        println!(
+            "ping answered in {} ms: {answer}",
+            started.elapsed().as_millis()
+        );
+        return Ok(());
+    }
     let main = hub.main_agent_id().await?;
     let agents = hub.list_agents().await?;
     for agent in &agents {
@@ -46,6 +61,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             main.as_deref() == Some(agent.id.as_str()),
             avatars.locator(agent)
         );
+    }
+    if args.first().map(String::as_str) == Some("--interrupt") {
+        let name = args.get(1).ok_or("--interrupt NAME")?;
+        let agent = agents
+            .iter()
+            .find(|a| &a.name == name)
+            .ok_or("no such bot")?;
+        if agent.is_running_turn || agent.is_composing_message {
+            return Err("that bot is working; not interrupting it from a check".into());
+        }
+        let had_run = hub.interrupt_run(&agent.id).await?;
+        println!("interruptAgentRun: hadActiveRun={had_run}");
+        hub.mark_agent_read(&agent.id).await?;
+        println!("setAgentUnread: ok");
+        return Ok(());
     }
     if args.first().map(String::as_str) == Some("--avatars") {
         let out = std::path::PathBuf::from(args.get(1).ok_or("--avatars OUT")?);

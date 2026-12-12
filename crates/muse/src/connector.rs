@@ -23,7 +23,7 @@ use inline_relay::{
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc};
 
-use crate::client::{ChatEvent, MuseClient, SendChat};
+use crate::client::{ChatEvent, ChatImage, MAX_IMAGE_BYTES, MuseClient, SendChat};
 use crate::error::{MuseError, MuseResult};
 use crate::link::{Credentials, LinkOptions};
 
@@ -950,6 +950,101 @@ async fn inline_photo(file: FileData) -> FileData {
     }
 }
 
+/// Largest file fetched from Inline to send as a picture; anything bigger
+/// than [`MAX_IMAGE_BYTES`] is re-encoded smaller first.
+const MAX_PICTURE_SOURCE_BYTES: usize = 25 * 1024 * 1024;
+/// Longest side tried when shrinking a picture, largest first.
+const PICTURE_SIDES: [u32; 5] = [2560, 2048, 1600, 1280, 1024];
+
+/// The picture format Muse accepts, read from the bytes (Inline's own MIME
+/// type can be missing or generic).
+fn sniff_picture(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// An Inline file as a picture Muse takes: JPEG, PNG, GIF or WebP up to
+/// 2 MiB, larger photos re-encoded as JPEG (upright, per their EXIF) until
+/// they fit. The error is a reason safe to show the owner.
+fn picture_for_muse(file: &FileData) -> Result<ChatImage, &'static str> {
+    let Some(mime) = sniff_picture(&file.bytes) else {
+        return Err("it takes pictures only (JPEG, PNG, GIF or WebP), not other files");
+    };
+    let name = Some(file.name.clone()).filter(|name| !name.trim().is_empty());
+    if file.bytes.len() <= MAX_IMAGE_BYTES {
+        return Ok(ChatImage {
+            bytes: file.bytes.clone(),
+            mime: mime.into(),
+            name,
+        });
+    }
+    if mime == "image/gif" {
+        return Err("the GIF is larger than the 2 MB it takes");
+    }
+    let mut image = decode_upright(&file.bytes).ok_or("the picture couldn't be read")?;
+    if image.color().has_alpha() {
+        // JPEG has no transparency: lay it on white like a viewer would.
+        let mut flat = image::RgbaImage::from_pixel(
+            image.width(),
+            image.height(),
+            image::Rgba([255, 255, 255, 255]),
+        );
+        image::imageops::overlay(&mut flat, &image.to_rgba8(), 0, 0);
+        image = image::DynamicImage::ImageRgba8(flat);
+    }
+    for side in PICTURE_SIDES {
+        let scaled = if image.width().max(image.height()) > side {
+            image.resize(side, side, image::imageops::FilterType::Triangle)
+        } else {
+            image.clone()
+        };
+        let mut out = std::io::Cursor::new(Vec::new());
+        if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
+            .encode_image(&scaled.to_rgb8())
+            .is_err()
+        {
+            return Err("the picture couldn't be read");
+        }
+        let bytes = out.into_inner();
+        if bytes.len() <= MAX_IMAGE_BYTES {
+            return Ok(ChatImage {
+                bytes,
+                mime: "image/jpeg".into(),
+                name: name.map(|name| match name.rsplit_once('.') {
+                    Some((stem, _)) => format!("{stem}.jpg"),
+                    None => format!("{name}.jpg"),
+                }),
+            });
+        }
+    }
+    Err("the picture is too large even when shrunk")
+}
+
+/// Decodes a picture and turns it upright per its EXIF orientation.
+fn decode_upright(bytes: &[u8]) -> Option<image::DynamicImage> {
+    use image::ImageDecoder as _;
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
+    let orientation = decoder.orientation().ok();
+    let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
+    if let Some(orientation) = orientation {
+        image.apply_orientation(orientation);
+    }
+    Some(image)
+}
+
 fn webp_to_photo(bytes: &[u8]) -> Option<(Vec<u8>, &'static str, &'static str)> {
     let image = image::load_from_memory_with_format(bytes, image::ImageFormat::WebP).ok()?;
     let mut out = std::io::Cursor::new(Vec::new());
@@ -1283,11 +1378,13 @@ impl Connector for MuseConnector {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             reactions: true,
-            send_files: false,
-            max_file_bytes: 2 * 1024 * 1024,
+            // Pictures only; bigger photos are shrunk to Muse's 2 MiB.
+            send_files: true,
+            max_file_bytes: MAX_PICTURE_SOURCE_BYTES,
             edits: false,
             turns: false,
             reply_threads: true,
+            interrupt: false,
         }
     }
 
@@ -1332,12 +1429,22 @@ impl Connector for MuseConnector {
 
     fn send<'a>(&'a self, message: &'a OutboundMessage) -> BoxFuture<'a, ConnectorResult<String>> {
         Box::pin(async move {
-            if message.file.is_some() && message.text.trim().is_empty() {
-                return Err(ConnectorError::new(
-                    FailureKind::Rejected,
-                    "files can't be sent to Muse from Inline yet",
-                ));
-            }
+            let image = match &message.file {
+                None => None,
+                Some(file) => {
+                    let file = file.clone();
+                    let image = tokio::task::spawn_blocking(move || picture_for_muse(&file))
+                        .await
+                        .map_err(|_| {
+                            ConnectorError::new(
+                                FailureKind::Rejected,
+                                "the picture couldn't be read",
+                            )
+                        })?
+                        .map_err(|reason| ConnectorError::new(FailureKind::Rejected, reason))?;
+                    Some(image)
+                }
+            };
             let client = self.current().await?;
             let lane = message.reply_to.as_deref().and_then(lane_session);
             let ack = client
@@ -1350,6 +1457,7 @@ impl Connector for MuseConnector {
                         .context
                         .as_ref()
                         .map(|context| format!("{context}\n\n{SETUP_HINT}")),
+                    image,
                 })
                 .await
                 .map_err(|e| map_error(e, true))?;
@@ -1733,6 +1841,51 @@ mod tests {
         assert_eq!(messages[0].speaker, Speaker::Owner);
         assert_eq!(messages[0].reply_to, None);
         assert_eq!(messages[0].client_request_id.as_deref(), Some("r1"));
+    }
+
+    #[test]
+    fn pictures_go_to_muse_and_other_files_are_refused() {
+        let file = |name: &str, bytes: Vec<u8>| FileData {
+            name: name.into(),
+            mime: "application/octet-stream".into(),
+            bytes,
+        };
+        // Small pictures go as they are, typed by their bytes.
+        let gif = picture_for_muse(&file("a.gif", b"GIF89a....".to_vec())).unwrap();
+        assert_eq!(gif.mime, "image/gif");
+        assert_eq!(gif.name.as_deref(), Some("a.gif"));
+        let mut webp = b"RIFF\0\0\0\0WEBPVP8 ".to_vec();
+        webp.extend([0; 8]);
+        assert_eq!(
+            picture_for_muse(&file("x", webp)).unwrap().mime,
+            "image/webp"
+        );
+        assert!(picture_for_muse(&file("a.pdf", b"%PDF-1.7".to_vec())).is_err());
+        assert!(
+            picture_for_muse(&file("big.gif", {
+                let mut big = b"GIF89a".to_vec();
+                big.resize(MAX_IMAGE_BYTES + 1, 0);
+                big
+            }))
+            .is_err()
+        );
+        // A photo over 2 MiB is shrunk to a JPEG that fits.
+        let noisy = image::RgbImage::from_fn(3000, 2000, |x, y| {
+            let v = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) as u8;
+            image::Rgb([v, v.rotate_left(3), v.rotate_left(5)])
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(noisy)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        assert!(png.len() > MAX_IMAGE_BYTES);
+        let shrunk = picture_for_muse(&file("photo.png", png)).unwrap();
+        assert_eq!(shrunk.mime, "image/jpeg");
+        assert_eq!(shrunk.name.as_deref(), Some("photo.jpg"));
+        assert!(shrunk.bytes.len() <= MAX_IMAGE_BYTES);
+        let decoded = image::load_from_memory(&shrunk.bytes).unwrap();
+        assert!(decoded.width() <= 2560 && decoded.width() > decoded.height());
     }
 
     #[test]

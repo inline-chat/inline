@@ -302,9 +302,16 @@ struct FakeConnector {
     read_marks: Mutex<Vec<String>>,
     /// Runs that fail right away, in order, before runs succeed.
     run_errors: Mutex<VecDeque<ConnectorError>>,
+    /// How long each failing run stays up first (zero when missing).
+    run_error_after: Mutex<VecDeque<std::time::Duration>>,
+    runs: Mutex<usize>,
     /// Reported as `Capabilities::turns`.
     turns: Mutex<bool>,
     reply_threads: Mutex<bool>,
+    /// `Some`: `/stop` is supported and answers this.
+    interrupt_result: Mutex<Option<ConnectorResult<bool>>>,
+    interrupts: Mutex<usize>,
+    hang_interrupt: Mutex<bool>,
     /// Opens lanes itself (like Muse side chats): titles asked for.
     side_lanes: Mutex<Option<Vec<Option<String>>>>,
 }
@@ -330,6 +337,7 @@ impl Connector for FakeConnector {
             edits: false,
             turns: *self.turns.lock().unwrap(),
             reply_threads: *self.reply_threads.lock().unwrap(),
+            interrupt: self.interrupt_result.lock().unwrap().is_some(),
         }
     }
     fn run<'a>(
@@ -338,7 +346,13 @@ impl Connector for FakeConnector {
         _events: tokio::sync::mpsc::Sender<ConnectorEvent>,
     ) -> BoxFuture<'a, ConnectorResult<()>> {
         Box::pin(async move {
-            if let Some(error) = self.run_errors.lock().unwrap().pop_front() {
+            *self.runs.lock().unwrap() += 1;
+            let failure = self.run_errors.lock().unwrap().pop_front();
+            if let Some(error) = failure {
+                let after = self.run_error_after.lock().unwrap().pop_front();
+                if let Some(after) = after.filter(|after| !after.is_zero()) {
+                    tokio::time::sleep(after).await;
+                }
                 return Err(error);
             }
             let messages = self.run_messages.lock().unwrap().clone();
@@ -440,6 +454,19 @@ impl Connector for FakeConnector {
             Ok(())
         })
     }
+    fn interrupt(&self) -> BoxFuture<'_, ConnectorResult<bool>> {
+        Box::pin(async move {
+            *self.interrupts.lock().unwrap() += 1;
+            if *self.hang_interrupt.lock().unwrap() {
+                std::future::pending::<()>().await;
+            }
+            self.interrupt_result
+                .lock()
+                .unwrap()
+                .clone()
+                .expect("only called when supported")
+        })
+    }
     fn mark_read<'a>(&'a self, message_id: &'a str) -> BoxFuture<'a, ConnectorResult<()>> {
         Box::pin(async move {
             self.read_marks.lock().unwrap().push(message_id.to_owned());
@@ -468,9 +495,13 @@ struct Harness {
 }
 
 fn harness() -> Harness {
+    harness_with_store(RelayStore::open_in_memory().unwrap())
+}
+
+fn harness_with_store(store: RelayStore) -> Harness {
     let inline = Arc::new(FakeInline::default());
     let connector = Arc::new(FakeConnector::default());
-    let store = Arc::new(RelayStore::open_in_memory().unwrap());
+    let store = Arc::new(store);
     let relay = Relay::new(
         connector.clone(),
         inline.clone(),
@@ -658,8 +689,8 @@ async fn uncertain_send_is_reconciled_before_resending() {
         .unwrap();
     assert_eq!(h.store.pending_sends().unwrap().len(), 1);
     assert!(
-        h.inline.texts()[0].starts_with("Not delivered yet"),
-        "owner is told once"
+        h.inline.texts().is_empty(),
+        "one blip is retried before the owner hears of it"
     );
     // The earlier attempt landed after all.
     h.connector
@@ -674,6 +705,110 @@ async fn uncertain_send_is_reconciled_before_resending() {
     assert_eq!(h.connector.sends.lock().unwrap().len(), 1, "no second send");
     assert!(h.store.pending_sends().unwrap().is_empty());
     assert_eq!(h.store.inline_for_remote("m-late").unwrap(), Some(9));
+}
+
+#[tokio::test]
+async fn a_late_message_is_noticed_after_a_failed_retry_and_marked_delivered() {
+    let h = harness();
+    let request = correlation_id("bot-1", 9);
+    // The link drops as the owner sends: no notice for one blip.
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(
+            FailureKind::Transient,
+            "Grok Bot connection closed",
+        )));
+    h.relay.handle_inline(owner_text(9, "hi")).await.unwrap();
+    assert!(h.inline.texts().is_empty());
+    // The retry fails too: now the owner is told, once.
+    h.connector.find_results.lock().unwrap().push_back(Ok(None));
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(FailureKind::Transient, "offline")));
+    h.store.defer_send(&request, 1, 0).unwrap();
+    h.relay.retry_pending().await.unwrap();
+    let posts = h.inline.posts();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(
+        posts[0].1.text,
+        "Not delivered yet (offline). The bridge will keep trying."
+    );
+    let notice_id = posts[0].0;
+    // It lands on the next try: the notice says so instead of going stale.
+    h.connector.find_results.lock().unwrap().push_back(Ok(None));
+    h.store.defer_send(&request, 2, 0).unwrap();
+    h.relay.retry_pending().await.unwrap();
+    assert!(h.store.pending_sends().unwrap().is_empty());
+    assert_eq!(h.inline.texts().len(), 1, "no new message");
+    let edits = h.inline.edits.lock().unwrap().clone();
+    assert_eq!(
+        edits,
+        vec![(
+            notice_id,
+            "Delivered to Dot after a delay.".to_string(),
+            usize::MAX
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_message_that_finally_fails_turns_its_notice_into_the_failure() {
+    let h = harness();
+    let request = correlation_id("bot-1", 9);
+    let offline = || Err(ConnectorError::new(FailureKind::Transient, "offline"));
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(offline());
+    h.relay.handle_inline(owner_text(9, "hi")).await.unwrap();
+    h.connector.find_results.lock().unwrap().push_back(Ok(None));
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(offline());
+    h.store.defer_send(&request, 1, 0).unwrap();
+    h.relay.retry_pending().await.unwrap();
+    let notice_id = h.inline.posts()[0].0;
+    // The last allowed try fails too: the bridge gives up.
+    h.connector.find_results.lock().unwrap().push_back(Ok(None));
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(offline());
+    h.store.defer_send(&request, 7, 0).unwrap();
+    h.relay.retry_pending().await.unwrap();
+    assert!(h.store.pending_sends().unwrap().is_empty());
+    assert_eq!(h.inline.posts().len(), 1, "no second notice");
+    let edits = h.inline.edits.lock().unwrap().clone();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].0, notice_id);
+    assert_eq!(
+        edits[0].1,
+        "Couldn't deliver this to Dot after several tries (offline). Send it again if it isn't there."
+    );
+}
+
+#[tokio::test]
+async fn sign_in_needed_is_noticed_on_the_first_failure() {
+    let h = harness();
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(
+            FailureKind::NeedsLogin,
+            "signed out",
+        )));
+    h.relay.handle_inline(owner_text(9, "hi")).await.unwrap();
+    assert_eq!(h.inline.texts().len(), 1);
+    assert!(h.inline.texts()[0].contains("sign-in is needed"));
 }
 
 #[tokio::test]
@@ -1167,6 +1302,94 @@ async fn help_and_status_stay_local() {
         1,
         "unknown slash text goes through"
     );
+}
+
+#[tokio::test]
+async fn stop_asks_the_agent_to_stop_when_the_network_can() {
+    // Without support, /stop goes to the agent as text and help leaves it out.
+    let h = harness();
+    h.relay.handle_inline(owner_text(1, "/help")).await.unwrap();
+    assert!(!h.inline.texts()[0].contains("/stop"));
+    h.relay.handle_inline(owner_text(2, "/stop")).await.unwrap();
+    assert_eq!(h.connector.sends.lock().unwrap().len(), 1);
+    assert_eq!(*h.connector.interrupts.lock().unwrap(), 0);
+
+    let h = harness();
+    *h.connector.interrupt_result.lock().unwrap() = Some(Ok(true));
+    h.relay.handle_inline(owner_text(1, "/help")).await.unwrap();
+    assert!(h.inline.texts()[0].contains("`/stop` — stop Dot's current answer"));
+    h.relay.handle_inline(owner_text(2, "/stop")).await.unwrap();
+    *h.connector.interrupt_result.lock().unwrap() = Some(Ok(false));
+    h.relay.handle_inline(owner_text(3, "/Stop")).await.unwrap();
+    *h.connector.interrupt_result.lock().unwrap() =
+        Some(Err(ConnectorError::new(FailureKind::Transient, "offline")));
+    h.relay.handle_inline(owner_text(4, "/stop")).await.unwrap();
+    let texts = h.inline.texts();
+    assert_eq!(texts[1], "Stopping Dot's answer.");
+    assert_eq!(texts[2], "Dot isn't answering anything right now.");
+    assert_eq!(texts[3], "Couldn't stop Dot: offline");
+    assert!(
+        h.connector.sends.lock().unwrap().is_empty(),
+        "nothing sent as text"
+    );
+    assert_eq!(*h.connector.interrupts.lock().unwrap(), 3);
+}
+
+#[tokio::test]
+async fn replay_of_a_stop_retries_only_the_notice() {
+    let h = harness();
+    *h.connector.interrupt_result.lock().unwrap() = Some(Ok(true));
+    *h.inline.outage_post_count.lock().unwrap() = 1;
+    let stop = || owner_text(42, "/Stop@dot");
+    assert!(h.relay.handle_inline(stop()).await.is_err());
+    assert_eq!(*h.connector.interrupts.lock().unwrap(), 1);
+    assert!(h.inline.posts().is_empty());
+
+    // A new answer could be running by the time Inline redelivers the stop.
+    *h.connector.interrupt_result.lock().unwrap() = Some(Ok(false));
+    h.relay.handle_inline(stop()).await.unwrap();
+    h.relay.handle_inline(stop()).await.unwrap();
+    assert_eq!(*h.connector.interrupts.lock().unwrap(), 1);
+    assert_eq!(h.inline.texts(), vec!["Stopping Dot's answer."]);
+    assert_eq!(h.inline.posts()[0].1.reply_to, Some(42));
+
+    h.relay
+        .handle_inline(owner_text(43, "/stop"))
+        .await
+        .unwrap();
+    assert_eq!(*h.connector.interrupts.lock().unwrap(), 2);
+    assert_eq!(
+        h.inline.texts()[1],
+        "Dot isn't answering anything right now."
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn restart_during_a_stop_does_not_interrupt_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("relay.sqlite");
+    let stop = || owner_text(42, "/stop");
+    {
+        let h = harness_with_store(RelayStore::open(&path).unwrap());
+        *h.connector.interrupt_result.lock().unwrap() = Some(Ok(true));
+        *h.connector.hang_interrupt.lock().unwrap() = true;
+        let reply = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            h.relay.handle_inline(stop()),
+        )
+        .await;
+        assert!(reply.is_err());
+        assert_eq!(*h.connector.interrupts.lock().unwrap(), 1);
+    }
+
+    let h = harness_with_store(RelayStore::open(&path).unwrap());
+    *h.connector.interrupt_result.lock().unwrap() = Some(Ok(true));
+    h.relay.recover().await.unwrap();
+    h.relay.handle_inline(stop()).await.unwrap();
+    assert_eq!(*h.connector.interrupts.lock().unwrap(), 0);
+    assert!(h.inline.texts()[0].contains("Couldn't confirm"));
+    assert!(h.store.kv_get("command:42").unwrap().is_none());
+    assert!(h.store.inbound_handled(42).unwrap());
 }
 
 #[tokio::test]
@@ -1722,6 +1945,41 @@ async fn poison_message_does_not_block_following_events() {
     }
     assert_eq!(h.inline.texts(), vec!["good"]);
     assert_eq!(h.store.kv_prefix("apply_skipped:").unwrap().len(), 1);
+    stop.send(true).unwrap();
+    worker.await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_healthy_run_restarts_quickly_after_earlier_quick_failures() {
+    let h = harness();
+    let dropped = || ConnectorError::new(FailureKind::Transient, "connection closed");
+    {
+        // Four quick failures grow the wait to 48s; then a run stays up
+        // for minutes before the socket drops.
+        let mut errors = h.connector.run_errors.lock().unwrap();
+        let mut after = h.connector.run_error_after.lock().unwrap();
+        for _ in 0..4 {
+            errors.push_back(dropped());
+            after.push_back(std::time::Duration::ZERO);
+        }
+        errors.push_back(dropped());
+        after.push_back(std::time::Duration::from_secs(200));
+    }
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let relay = Arc::new(h.relay);
+    let worker = tokio::spawn(async move { relay.run_remote(stopped).await });
+    // Runs start at 0, 3, 9, 21 and 45s; the long one drops at 245s.
+    for _ in 0..252 {
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    }
+    assert_eq!(
+        *h.connector.runs.lock().unwrap(),
+        6,
+        "restarted 3s after the drop"
+    );
     stop.send(true).unwrap();
     worker.await.unwrap().unwrap();
 }

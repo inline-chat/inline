@@ -269,6 +269,10 @@ pub struct Relay {
     /// When the connector first stopped since it was last ready, and why: a
     /// reconnect logs how long the agent was unreachable.
     down_since: std::sync::Mutex<Option<(std::time::Instant, String)>>,
+    /// When each soft Inline failure was last warned about, so an Inline
+    /// outage during a long turn (typing re-sent every few seconds) warns
+    /// once a minute per failure.
+    soft_warned: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     /// Since when the agent shows as typing, and in which lane chats.
     typing: std::sync::Mutex<TypingShown>,
 }
@@ -308,6 +312,7 @@ impl Relay {
             owner_typing_at: Default::default(),
             sign_out_notice: None,
             down_since: Default::default(),
+            soft_warned: Default::default(),
             typing: Default::default(),
         }
     }
@@ -378,7 +383,7 @@ impl Relay {
             }
             let checkpoint = self.store.kv_get(CHECKPOINT_KEY)?;
             let (sender, mut receiver) = mpsc::channel(256);
-            let started = std::time::Instant::now();
+            let started = tokio::time::Instant::now();
             let outcome = {
                 let run = self.connector.run(checkpoint, sender);
                 tokio::pin!(run);
@@ -429,6 +434,11 @@ impl Relay {
                 parked_delay = PARKED_RETRY_MIN;
                 last_stop = None;
             }
+            // A run that stayed up a while starts over at the shortest wait,
+            // not at whatever earlier quick failures had grown it to.
+            if started.elapsed() > Duration::from_secs(120) {
+                backoff = Duration::from_secs(3);
+            }
             let delay = match outcome {
                 Ok(()) => Duration::from_secs(3),
                 Err(error) => {
@@ -468,9 +478,7 @@ impl Relay {
                     }
                 }
             };
-            if started.elapsed() > Duration::from_secs(120) {
-                backoff = Duration::from_secs(3);
-            } else {
+            if started.elapsed() <= Duration::from_secs(120) {
                 backoff = (backoff * 2).min(Duration::from_secs(60));
             }
             tokio::select! {
@@ -561,9 +569,22 @@ impl Relay {
     }
 
     fn inline_soft(&self, result: InlineResult<()>) {
-        if let Err(error) = result {
-            log::warn!(target: "inline::bridge::relay", "inline update failed: {error}");
+        let Err(error) = result else { return };
+        let text = error.to_string();
+        let now = std::time::Instant::now();
+        let mut warned = self.soft_warned.lock().expect("soft_warned lock");
+        if warned
+            .get(&text)
+            .is_some_and(|at| now.duration_since(*at) < Duration::from_secs(60))
+        {
+            log::debug!(target: "inline::bridge::relay", "inline update failed again: {text}");
+            return;
         }
+        log::warn!(target: "inline::bridge::relay", "inline update failed: {text}");
+        if warned.len() >= 32 {
+            warned.clear();
+        }
+        warned.insert(text, now);
     }
 
     fn mirror_owner(&self) -> RelayResult<bool> {
@@ -1461,10 +1482,7 @@ impl Relay {
             self.store.mark_inbound(message_id, "mirrored", now())?;
             return Ok(());
         }
-        if let Some(reply) = self.command(&text).await? {
-            self.notice(message_id, format!("command:{message_id}"), reply)
-                .await?;
-            self.store.mark_inbound(message_id, "command", now())?;
+        if self.handle_command(message_id, &text).await? {
             return Ok(());
         }
         let capabilities = self.connector.capabilities();
@@ -1640,8 +1658,19 @@ impl Relay {
             self.notice(pending.inline_id, format!("queued_edit_delivered:{}", pending.inline_id),
                 format!("{} received the earlier version before your edit. Send a new message with the correction.", self.config.network_name)).await?;
         }
+        let [.., notice_key] = crate::store::send_scratch_keys(pending.inline_id);
+        let delayed_notice = self
+            .store
+            .kv_get(&notice_key)?
+            .and_then(|id| id.parse::<i64>().ok())
+            .filter(|id| *id > 0);
         self.store
             .settle_send(&pending.request_id, Some(remote_id))?;
+        // The owner was told it was late; now the notice says it arrived.
+        if let Some(id) = delayed_notice {
+            let text = format!("Delivered to {} after a delay.", self.config.agent_name);
+            self.inline_soft(self.inline.edit(id, &text, None).await);
+        }
         Ok(())
     }
 
@@ -1658,36 +1687,64 @@ impl Relay {
             FailureKind::NeedsLogin | FailureKind::Unavailable
         );
         if attempts >= MAX_SEND_ATTEMPTS && !waits {
+            let [.., notice_key] = crate::store::send_scratch_keys(pending.inline_id);
+            let delayed_notice = self
+                .store
+                .kv_get(&notice_key)?
+                .and_then(|id| id.parse::<i64>().ok())
+                .filter(|id| *id > 0);
             self.store.settle_send(&pending.request_id, None)?;
             self.publish_pending_count()?;
+            let text = format!(
+                "Couldn't deliver this to {} after several tries ({}). Send it again if it isn't there.",
+                self.config.agent_name, error.message
+            );
+            // The "not delivered yet" notice becomes the failure, so the
+            // chat doesn't keep a stale promise next to it.
+            if let Some(id) = delayed_notice {
+                match self.inline.edit(id, &text, None).await {
+                    Ok(()) => return Ok(()),
+                    Err(error) => {
+                        log::debug!(target: "inline::bridge::relay", "delayed notice edit failed, posting instead: {error}")
+                    }
+                }
+            }
             return self
                 .notice(
                     pending.inline_id,
                     format!("failed:{}", pending.inline_id),
-                    format!(
-                        "Couldn't deliver this to {} after several tries ({}). Send it again if it isn't there.",
-                        self.config.agent_name, error.message
-                    ),
+                    text,
                 )
                 .await;
         }
         let delay = 15i64 << attempts.min(6);
         self.store
             .defer_send(&pending.request_id, attempts, now() + delay.min(900))?;
+        // A single blip (a link the network rotates, a quick reconnect) is
+        // retried as soon as the connector is ready again, so the owner
+        // hears of it only when a retry fails too, or right away when they
+        // must act (sign-in) or the network isn't served here.
         let [.., notice_key] = crate::store::send_scratch_keys(pending.inline_id);
-        if self.store.kv_get(&notice_key)?.is_none() {
+        if (waits || attempts >= 2) && self.store.kv_get(&notice_key)?.is_none() {
             let reason = if error.kind == FailureKind::NeedsLogin {
                 format!("{} sign-in is needed", self.config.network_name)
             } else {
                 error.message.clone()
             };
-            self.notice(
-                pending.inline_id,
-                format!("delayed:{}", pending.inline_id),
-                format!("Not delivered yet ({reason}). The bridge will keep trying."),
-            )
-            .await?;
-            self.store.kv_set(&notice_key, "1")?;
+            let id = self
+                .inline
+                .post(&InlinePost {
+                    text: format!("Not delivered yet ({reason}). The bridge will keep trying."),
+                    reply_to: Some(pending.inline_id),
+                    key: format!("delayed:{}", pending.inline_id),
+                    file: None,
+                    buttons: Vec::new(),
+                    silent: true,
+                    as_owner: false,
+                })
+                .await?;
+            // Kept so the notice can say so once the message lands.
+            self.store.kv_set(&notice_key, &id.to_string())?;
         }
         Ok(())
     }
@@ -2704,10 +2761,9 @@ impl Relay {
         }
     }
 
-    async fn command(&self, text: &str) -> RelayResult<Option<String>> {
-        let trimmed = text.trim();
-        let Some(command) = trimmed.strip_prefix('/') else {
-            return Ok(None);
+    async fn handle_command(&self, message_id: i64, text: &str) -> RelayResult<bool> {
+        let Some(command) = text.trim().strip_prefix('/') else {
+            return Ok(false);
         };
         let mut words = command.split_whitespace();
         let name = words
@@ -2717,9 +2773,33 @@ impl Relay {
             .next()
             .unwrap_or("")
             .to_ascii_lowercase();
-        Ok(Some(match name.as_str() {
-            "help" => render::help(&self.config.agent_name, &self.config.network_name),
-            "status" => {
+        let key = format!("command:{message_id}");
+        let pending = self.store.kv_get(&key)?;
+        let clear_pending = pending.is_some() || name == "stop";
+        let reply = match (pending, name.as_str()) {
+            (Some(reply), _) => reply,
+            (_, "help") => render::help(
+                &self.config.agent_name,
+                &self.config.network_name,
+                self.connector.capabilities().interrupt,
+            ),
+            (_, "stop") if self.connector.capabilities().interrupt => {
+                // Interrupt targets whichever answer is running now. Reserve before
+                // sending it: even a crash during the call must not stop a later turn.
+                let agent = &self.config.agent_name;
+                let uncertain = format!(
+                    "Couldn't confirm whether {agent} stopped. Send /stop again if needed."
+                );
+                self.store.kv_set(&key, &uncertain)?;
+                let reply = match self.connector.interrupt().await {
+                    Ok(true) => format!("Stopping {agent}'s answer."),
+                    Ok(false) => format!("{agent} isn't answering anything right now."),
+                    Err(error) => format!("Couldn't stop {agent}: {}", error.message),
+                };
+                self.store.kv_set(&key, &reply)?;
+                reply
+            }
+            (_, "status") => {
                 let health = self.health.borrow().clone();
                 let detail = self.connector.describe().await;
                 render::status(
@@ -2729,7 +2809,7 @@ impl Relay {
                     self.mirror_owner()?,
                 )
             }
-            "mirror" => match words.next() {
+            (_, "mirror") => match words.next() {
                 Some("on") => {
                     self.store.kv_set(MIRROR_OWNER_KEY, "on")?;
                     format!(
@@ -2751,10 +2831,16 @@ impl Relay {
                 match self.inline.command(&name, &arguments).await? {
                     Some(reply) => reply,
                     // Unknown slash text goes to the agent as typed.
-                    None => return Ok(None),
+                    None => return Ok(false),
                 }
             }
-        }))
+        };
+        self.notice(message_id, key.clone(), reply).await?;
+        self.store.mark_inbound(message_id, "command", now())?;
+        if clear_pending {
+            self.store.kv_delete(&key)?;
+        }
+        Ok(true)
     }
 }
 

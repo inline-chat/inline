@@ -279,10 +279,16 @@ pub fn task_card(task: &TaskUpdate) -> String {
 }
 
 /// `/help`.
-pub fn help(agent: &str, network: &str) -> String {
+pub fn help(agent: &str, network: &str, stop: bool) -> String {
+    let stop = if stop {
+        format!("`/stop` — stop {agent}'s current answer\n")
+    } else {
+        String::new()
+    };
     format!(
         "This chat is a bridge to your {network} {agent}. Messages, replies, reactions, and files go both ways.\n\n\
          `/status` — bridge and {network} connection\n\
+         {stop}\
          `/mirror on|off` — show messages you type in {network} here\n\
          `/share @name` · `/unshare @name` — let someone else use your {agent} in their DM with this bot or by mentioning it\n\
          `/help` — this message\n\n\

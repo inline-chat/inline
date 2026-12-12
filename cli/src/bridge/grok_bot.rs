@@ -38,7 +38,9 @@ use inline_grok_bot::avatar::Avatars;
 use inline_grok_bot::browser::{self, CaptureConfig};
 use inline_grok_bot::{Agent, GrokAgentConnector, GrokSettings, HubEvent, SharedHub};
 use inline_protocol::proto;
-use inline_relay::{InlinePost, InlineSide, Relay, RelayConfig, RelayHealth, RelayStore};
+use inline_relay::{
+    ConnectorHealth, InlinePost, InlineSide, Relay, RelayConfig, RelayHealth, RelayStore,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
 use tokio::time::Instant;
@@ -1525,8 +1527,15 @@ async fn run_satellite(
             )
             .await?;
             let guest_store = store;
+            // Health also changes with the pending count; log the connector
+            // only when it changes, in words.
+            let last_logged = std::sync::Mutex::new(None::<Option<ConnectorHealth>>);
             let report = |health: &RelayHealth| {
-                log::info!(target: LOG, "{label}: {:?}", health.connector);
+                let mut last = last_logged.lock().unwrap_or_else(|e| e.into_inner());
+                if last.as_ref() != Some(&health.connector) {
+                    log::info!(target: LOG, "{label}: {}", describe_health(health.connector.as_ref()));
+                    *last = Some(health.connector.clone());
+                }
             };
             let result = serve_relay(
                 RelayHost {
@@ -1567,6 +1576,16 @@ async fn run_satellite(
 /// Completes once `stopped` turns true (or its sender is gone).
 async fn until_stopped(mut stopped: watch::Receiver<bool>) {
     let _ = stopped.wait_for(|stop| *stop).await;
+}
+
+/// A connector's health in words, for the log.
+fn describe_health(health: Option<&ConnectorHealth>) -> String {
+    match health {
+        None => "starting".into(),
+        Some(ConnectorHealth::Ready) => "ready".into(),
+        Some(ConnectorHealth::Degraded(reason)) => format!("not ready: {reason}"),
+        Some(ConnectorHealth::NeedsLogin(reason)) => format!("sign-in needed: {reason}"),
+    }
 }
 
 #[cfg(test)]

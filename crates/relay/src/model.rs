@@ -251,6 +251,9 @@ pub struct Capabilities {
     /// thread, each answer replying to the message it answers. Guest chats
     /// then each get their own remote thread, so answers route exactly.
     pub reply_threads: bool,
+    /// The agent's current answer can be stopped from Inline (`/stop`,
+    /// [`Connector::interrupt`]).
+    pub interrupt: bool,
 }
 
 /// How certain a failure is about delivery.
@@ -365,6 +368,18 @@ pub trait Connector: Send + Sync + 'static {
     /// Tells the remote the owner is typing. Default: unsupported, no-op.
     fn owner_typing(&self) -> BoxFuture<'_, ConnectorResult<()>> {
         Box::pin(async { Ok(()) })
+    }
+
+    /// Stops the agent's current answer, like the remote's own stop button.
+    /// `Ok(true)`: an answer was running and stops; `Ok(false)`: nothing was
+    /// running. Only called when [`Capabilities::interrupt`] is set.
+    fn interrupt(&self) -> BoxFuture<'_, ConnectorResult<bool>> {
+        Box::pin(async {
+            Err(ConnectorError::new(
+                FailureKind::Rejected,
+                "stopping isn't supported here",
+            ))
+        })
     }
 
     /// Marks the remote conversation read up to a message. Default: no-op.
