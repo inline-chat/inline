@@ -154,8 +154,8 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
   private var warmups: [InlineTinyThumbnailWarmup] = []
 
   // Translation
-  private let translation: TranslationViewModel
-  private var hasDetectedLanguages = false
+  /// Newest message assessed for the chat's language; only newer ones trigger another assessment.
+  private var newestDetectedMessageID: Int64?
 
   // Uncached unread line
   /// The unread line was not cached when the chat opened: the list stays empty and hidden while
@@ -261,7 +261,6 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     )
     list = TimelineListView(rows: TimelineRows(height: { _, _ in 0 }, make: { _, _ in UIView() }))
     menuActions = MessageMenuActions(peerId: peer, spaceId: spaceId, theme: theme)
-    translation = TranslationViewModel(peerId: peer)
     super.init(frame: .zero)
     setUpMenu()
     backgroundColor = .clear
@@ -994,9 +993,11 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     // item of an album is offered.
     let messages = ids.flatMap { Self.chatMessages(snapshot.row(for: $0)) }.filter { !$0.message.isServiceMessage }
     guard !messages.isEmpty else { return }
-    translation.messagesDisplayed(messages: messages)
-    if !hasDetectedLanguages {
-      hasDetectedLanguages = true
+    TranslationCoordinator.shared.messagesDisplayed(peer: peer, messages: messages)
+    // The first rows shown, then only newly arrived messages (not ones scrolled back to).
+    let newest = messages.map(\.message.messageId).max()
+    if let newest, newest > (newestDetectedMessageID ?? .min) {
+      newestDetectedMessageID = newest
       let peer = peer
       Task { await TranslationDetector.shared.analyzeMessages(peer: peer, messages: messages) }
     }

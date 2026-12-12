@@ -9,6 +9,7 @@ import InlineUI
 import MacTheme
 import SwiftUI
 import TextProcessing
+import Translation
 
 enum AppAppearance: String, CaseIterable, Identifiable {
   case system
@@ -215,15 +216,6 @@ final class AppSettings: ObservableObject {
   @Published var launchAtLogin: Bool {
     didSet {
       UserDefaults.standard.set(launchAtLogin, forKey: "launchAtLogin")
-    }
-  }
-
-  // MARK: - Translation
-
-  /// Global kill-switch for translation UI and related background work on macOS.
-  @Published var translationUIEnabled: Bool {
-    didSet {
-      UserDefaults.standard.set(translationUIEnabled, forKey: "translationUIEnabled")
     }
   }
 
@@ -594,7 +586,11 @@ final class AppSettings: ObservableObject {
     automaticSpellCorrection = UserDefaults.standard.object(forKey: "automaticSpellCorrection") as? Bool ?? true
     checkSpellingWhileTyping = UserDefaults.standard.object(forKey: "checkSpellingWhileTyping") as? Bool ?? true
     launchAtLogin = UserDefaults.standard.bool(forKey: "launchAtLogin")
-    translationUIEnabled = UserDefaults.standard.object(forKey: "translationUIEnabled") as? Bool ?? true
+    // The old "Translation Controls" switch is now translation mode Off; a saved off carries over.
+    if UserDefaults.standard.object(forKey: "translationUIEnabled") as? Bool == false {
+      TranslationPreferencesStore.shared.setMode(.off)
+    }
+    UserDefaults.standard.removeObject(forKey: "translationUIEnabled")
 
     if let storedAppearance = UserDefaults.standard.string(forKey: "appAppearance"),
        let appearanceValue = AppAppearance(rawValue: storedAppearance) {

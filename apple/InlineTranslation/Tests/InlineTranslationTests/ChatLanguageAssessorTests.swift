@@ -36,6 +36,14 @@ struct ChatLanguageAssessorTests {
     #expect(assessor.assess(samples, reading: englishReader).suggestsTranslation)
   }
 
+  @Test("English chats are offered to a Persian reader; an English keyboard doesn't make English readable")
+  func englishForPersianReader() {
+    let persianReader = ReadingLanguages(target: .persian)
+    let assessment = assessor.assess(Array(repeating: incoming(.english), count: 4), reading: persianReader)
+    #expect(assessment.suggestsTranslation)
+    #expect(assessment.foreignLanguage == .english)
+  }
+
   @Test("a bilingual reader is never offered their other language")
   func bilingual() {
     let samples = Array(repeating: incoming(.persian), count: 10)

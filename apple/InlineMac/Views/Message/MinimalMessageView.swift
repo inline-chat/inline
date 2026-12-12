@@ -1482,19 +1482,12 @@ class MinimalMessageViewAppKit: NSView {
   private var configuredNameSenderId: Int64?
 
   private func setupTranslationStateObservation() {
-    guard AppSettings.shared.translationUIEnabled else {
-      translationStateCancellable?.cancel()
-      translationStateCancellable = nil
-      updateShineEffect(isTranslating: false)
-      return
-    }
-
     translationStateCancellable = TranslatingStatePublisher.shared.publisher
       .receive(on: DispatchQueue.main)
       .sink { [weak self] translatingSet in
         guard let self else { return }
         let isTranslating = translatingSet.contains(
-          TranslatingStatePublisher.TranslatingStateHolder.Translating(
+          TranslatingStatePublisher.Item(
             messageId: message.messageId,
             peerId: message.peerId
           )

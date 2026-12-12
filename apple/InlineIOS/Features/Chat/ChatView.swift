@@ -108,6 +108,16 @@ struct ChatView: View {
     case moreMenu
   }
 
+  private var translationInToolbar: Binding<Bool> {
+    Binding(
+      get: { translationPlacement == .toolbar },
+      set: { inToolbar in
+        guard !preview else { return }
+        translationPlacement = inToolbar ? .toolbar : .moreMenu
+      }
+    )
+  }
+
   private enum TransitionID: Hashable {
     case chatInfo
   }
@@ -147,9 +157,7 @@ struct ChatView: View {
     self.focusMessageExactly = focusMessageExactly
     self.autoCleanupUntitledEmptyThreadOnBack = autoCleanupUntitledEmptyThreadOnBack
     _botChatSettingsCoordinator = State(initialValue: BotChatSettingsCoordinator(peer: peer))
-    _translationPlacement = State(
-      initialValue: TranslationState.shared.isTranslationEnabled(for: peer) ? .toolbar : .moreMenu
-    )
+    _translationPlacement = State(initialValue: TranslationRelevance.isRelevant(peer) ? .toolbar : .moreMenu)
     _initialMessages = State(initialValue: .firstFrame(for: peer))
     _fullChatViewModel = EnvironmentStateObject { env in
       FullChatViewModel(db: env.appDatabase, peer: peer)
@@ -319,15 +327,9 @@ struct ChatView: View {
       botChatSettingsCoordinator.startObservingDiscoveryScope(in: appDatabase)
       await botChatSettingsCoordinator.warmUp()
     }
-    .onReceive(TranslationState.shared.subject) { event in
-      let (eventPeer, enabled) = event
-      guard !preview,
-            eventPeer == peerId,
-            enabled,
-            translationPlacement == .moreMenu
-      else { return }
-      translationPlacement = .toolbar
-    }
+    // A chat mostly in a language the user doesn't read shows the button; that is the suggestion.
+    // Dismissing translation in the chat moves it back to the menu the next time the chat opens.
+    .trackingTranslationRelevance(for: peerId, isRelevant: translationInToolbar)
     .sheet(isPresented: $isBotChatSettingsPresented) {
       BotChatSettingsSheet(coordinator: botChatSettingsCoordinator)
         .onAppear { Self.presentBotSettingsAnswers(from: botChatSettingsCoordinator) }
@@ -345,7 +347,6 @@ struct ChatView: View {
       isBotChatSettingsPresented = false
       botChatSettingsCoordinator.cancel()
       botChatSettingsCoordinator = BotChatSettingsCoordinator(peer: newPeer)
-      translationPlacement = TranslationState.shared.isTranslationEnabled(for: newPeer) ? .toolbar : .moreMenu
       updateMessageUpdateActivation()
     }
     .onChange(of: router.presentationResetRevision) { _, _ in

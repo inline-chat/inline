@@ -667,7 +667,6 @@ struct ChatInfo: View {
           chatInfo: ChatInfoMenuExtras(
             managesBot: managesBot,
             isTranslationEnabled: isTranslationEnabled,
-            translationUIEnabled: appSettings.translationUIEnabled,
             onToggleTranslation: { TranslationState.shared.setTranslationEnabled(!isTranslationEnabled, for: peerId) },
             onTranslationOptions: { showTranslationOptions = true },
             onBotSettings: {

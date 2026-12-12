@@ -978,29 +978,12 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
 
   // MARK: - Translation
 
-  private lazy var translationViewModel = TranslationViewModel(peerId: peerId)
-  private var hasAnalyzedInitialMessages = false
   private var deferredTranslationTask: Task<Void, Never>?
   private var hasDeferredInitialTranslation = false
-  private var translationSettingCancellable: AnyCancellable?
-
-  private func observeTranslationSetting() {
-    translationSettingCancellable = AppSettings.shared.$translationUIEnabled
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] enabled in
-        guard let self, !enabled else { return }
-        // Stop pending work and forget what was analysed, so turning it back on works.
-        deferredTranslationTask?.cancel()
-        deferredTranslationTask = nil
-        hasAnalyzedInitialMessages = false
-        hasDeferredInitialTranslation = false
-      }
-  }
 
   /// Messages shown or changed are offered for translation, as the table list does; new ones are also analysed for
-  /// the chat's language once.
+  /// the chat's language.
   private func handleTranslationForUpdate(_ update: MessagesProgressiveViewModel.MessagesChangeSet) {
-    guard AppSettings.shared.translationUIEnabled else { return }
     switch update {
       case .reload: scheduleTranslationWork(messages: messages, analyzeForDetection: true)
       case let .added(added, _): scheduleTranslationWork(messages: added, analyzeForDetection: true)
@@ -1010,27 +993,30 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
   }
 
   private func scheduleTranslationWork(messages: [FullMessage], analyzeForDetection: Bool) {
-    guard AppSettings.shared.translationUIEnabled else { return }
     let messages = messages.filter { !$0.message.isServiceMessage }
     guard !messages.isEmpty else { return }
-    deferredTranslationTask?.cancel()
+    // Queued after the previous batch, never instead of it: a message arriving during the
+    // opening delay must not drop the messages the chat opened with.
+    let previous = deferredTranslationTask
     deferredTranslationTask = Task(priority: .userInitiated) { [weak self] in
+      await previous?.value
+      guard !Task.isCancelled else { return }
       await self?.performTranslationWork(messages: messages, analyzeForDetection: analyzeForDetection)
     }
   }
 
   private func performTranslationWork(messages: [FullMessage], analyzeForDetection: Bool) async {
-    guard AppSettings.shared.translationUIEnabled else { return }
     // The first batch waits out the opening frames; translation is safe to delay.
     if !hasDeferredInitialTranslation {
       hasDeferredInitialTranslation = true
       try? await Task.sleep(nanoseconds: 250_000_000)
       if Task.isCancelled { return }
     }
-    translationViewModel.messagesDisplayed(messages: messages)
-    guard analyzeForDetection, !hasAnalyzedInitialMessages else { return }
+    TranslationCoordinator.shared.messagesDisplayed(peer: peerId, messages: messages)
+    // New messages are assessed with the ones before them, so a chat that turns foreign while
+    // open gets its button without reopening.
+    guard analyzeForDetection else { return }
     await TranslationDetector.shared.analyzeMessages(peer: peerId, messages: messages)
-    hasAnalyzedInitialMessages = true
   }
 
   // MARK: - Status notice
@@ -1199,7 +1185,6 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       self?.apply(update)
       self?.handleTranslationForUpdate(update)
     }
-    observeTranslationSetting()
     observeChatEvents()
     // Whether the space's Notion integration can see this chat (the message menu's "Create Notion task").
     integrationCheckTask = Task { [weak self, peerId = self.peerId, spaceId = chat.spaceId] in
@@ -3552,7 +3537,6 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     unreadFetchTask = nil
     unreadFetchConnection = nil
     statusNoticeCancellable = nil
-    translationSettingCancellable = nil
     integrationCheckTask?.cancel()
     integrationCheckTask = nil
     activityNavigator?.stop()

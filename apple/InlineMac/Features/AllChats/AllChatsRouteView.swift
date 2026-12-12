@@ -686,8 +686,7 @@ final class AllChatsViewModel: ObservableObject {
       apply(Self.makeItems(snapshots))
       observeChats()
     }
-    translationLanguageCancellable = NotificationCenter.default
-      .publisher(for: .translationLanguageChanged)
+    translationLanguageCancellable = UserLocale.translationLanguageChanges
       .sink { [weak self] _ in
         self?.observeChats()
       }

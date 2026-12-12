@@ -37,6 +37,8 @@ public final class TranslationState: @unchecked Sendable {
       Log.shared.error("Cannot change translation preference during account transition", error: error)
       return
     }
+    // Turning it off is the user saying "not in this chat": the button moves back to the menu.
+    if !enabled { TranslationAlertDismiss.shared.dismissForPeer(peerId) }
     let preferences = AppDatabase.shared.translationPreferences
     let intent = UUID()
     preferences.begin(enabled, for: peerId, intent: intent)

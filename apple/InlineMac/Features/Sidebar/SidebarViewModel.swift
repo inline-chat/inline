@@ -187,8 +187,7 @@ final class SidebarViewModel {
         observeChats(for: source)
       }
     }
-    translationLanguageCancellable = NotificationCenter.default
-      .publisher(for: .translationLanguageChanged)
+    translationLanguageCancellable = UserLocale.translationLanguageChanges
       .sink { [weak self] _ in
         guard let self, let source else { return }
         observeChats(for: source)

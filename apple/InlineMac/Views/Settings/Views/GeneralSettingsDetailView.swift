@@ -1,12 +1,15 @@
 import InlineKit
 import InlineUI
 import SwiftUI
+import Translation
 
 struct GeneralSettingsDetailView: View {
   @StateObject private var appSettings = AppSettings.shared
   @ObservedObject private var gestureSettings = INUserSettings.current.messageGestures
   @ObservedObject private var composeSettings = INUserSettings.current.compose
   @AppStorage(DeveloperMode.key) private var developerMode = false
+  @State private var translation = TranslationSettingsModel()
+  @State private var isEditingReadableLanguages = false
 
   var body: some View {
     Form {
@@ -121,14 +124,6 @@ struct GeneralSettingsDetailView: View {
         }
         .settingsSearchAnchor(.swipeToReply)
 
-        Toggle(isOn: $appSettings.translationUIEnabled) {
-          SettingsRowLabel(
-            .translationControls,
-            description: "Show translation actions for supported messages."
-          )
-        }
-        .settingsSearchAnchor(.translationControls)
-
         Toggle(isOn: $appSettings.openReplyThreadsInSidePane) {
           SettingsRowLabel(
             .openReplyThreadsInSidePane,
@@ -138,6 +133,38 @@ struct GeneralSettingsDetailView: View {
         .settingsSearchAnchor(.openReplyThreadsInSidePane)
       } header: {
         SettingsSectionHeader("Messages")
+      }
+
+      Section {
+        LabeledContent {
+          TranslationModePicker(model: translation)
+            .labelsHidden()
+            .pickerStyle(.menu)
+        } label: {
+          SettingsRowLabel(.translationMode, dynamicDescription: String(localized: translation.mode.detail))
+        }
+        .settingsSearchAnchor(.translationMode)
+
+        LabeledContent {
+          TranslationTargetPicker(model: translation)
+            .labelsHidden()
+            .pickerStyle(.menu)
+        } label: {
+          SettingsRowLabel(.translationLanguage)
+        }
+        .settingsSearchAnchor(.translationLanguage)
+
+        LabeledContent {
+          Button("Edit…") { isEditingReadableLanguages = true }
+        } label: {
+          SettingsRowLabel(.readableLanguages, dynamicDescription: translation.readableSummary)
+        }
+        .settingsSearchAnchor(.readableLanguages)
+      } header: {
+        SettingsSectionHeader("Translation")
+      }
+      .sheet(isPresented: $isEditingReadableLanguages) {
+        ReadableLanguagesSheet(model: translation)
       }
 
       Section {

@@ -195,8 +195,8 @@ final class ChatListTranslationCoordinator: ObservableObject {
       for item in itemsToProcess {
         if Task.isCancelled { return }
         guard let lastMessage = item.lastMessage else { continue }
-        TranslationViewModel.translateMessages(
-          for: item.peerId,
+        TranslationCoordinator.shared.messagesDisplayed(
+          peer: item.peerId,
           messages: [FullMessage(from: lastMessage)]
         )
       }

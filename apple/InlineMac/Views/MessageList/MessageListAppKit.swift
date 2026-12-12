@@ -149,8 +149,6 @@ class MessageListAppKit: NSViewController {
   private var toolbarDisplayModeObservation: NSKeyValueObservation?
 
   // Translation system
-  private let translationViewModel: TranslationViewModel
-  private var hasAnalyzedInitialMessages = false
   private var deferredTranslationTask: Task<Void, Never>?
   private var hasDeferredInitialTranslation = false
   private var lastVisibleReadCandidateID: Int64?
@@ -202,7 +200,6 @@ class MessageListAppKit: NSViewController {
         for: peerId,
         chatId: chat.id
       )
-    translationViewModel = TranslationViewModel(peerId: peerId)
 
     super.init(nibName: nil, bundle: nil)
 
@@ -286,20 +283,6 @@ class MessageListAppKit: NSViewController {
       // applyUpdate(.reload(animated: true))
       applyUpdate(.reload(animated: false))
     }.store(in: &cancellables)
-
-    AppSettings.shared.$translationUIEnabled
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] enabled in
-        guard let self else { return }
-        if !enabled {
-          // Stop any pending work and clear "already analyzed" flags so re-enabling works.
-          deferredTranslationTask?.cancel()
-          deferredTranslationTask = nil
-          hasAnalyzedInitialMessages = false
-          hasDeferredInitialTranslation = false
-        }
-      }
-      .store(in: &cancellables)
 
     AppSettings.shared.$toolbarStyle
       .receive(on: DispatchQueue.main)
@@ -4329,7 +4312,6 @@ class MessageListAppKit: NSViewController {
   // MARK: - Translation
 
   private func handleTranslationForUpdate(_ update: MessagesProgressiveViewModel.MessagesChangeSet) {
-    guard AppSettings.shared.translationUIEnabled else { return }
     switch update {
       case .reload:
         // Trigger translation on all current messages
@@ -4354,19 +4336,21 @@ class MessageListAppKit: NSViewController {
   }
 
   private func scheduleTranslationWork(messages: [FullMessage], analyzeForDetection: Bool) {
-    guard AppSettings.shared.translationUIEnabled else { return }
     let messages = messages.filter { !$0.message.isServiceMessage }
     guard !messages.isEmpty else { return }
 
-    deferredTranslationTask?.cancel()
+    // Queued after the previous batch, never instead of it: a message arriving during the
+    // opening delay must not drop the messages the chat opened with.
+    let previous = deferredTranslationTask
     deferredTranslationTask = Task(priority: .userInitiated) { [weak self] in
+      await previous?.value
+      guard !Task.isCancelled else { return }
       guard let self else { return }
       await performTranslationWork(messages: messages, analyzeForDetection: analyzeForDetection)
     }
   }
 
   private func performTranslationWork(messages: [FullMessage], analyzeForDetection: Bool) async {
-    guard AppSettings.shared.translationUIEnabled else { return }
     // Avoid competing with initial layout/scroll. Translation work is safe to delay.
     if needsInitialScroll, !hasDeferredInitialTranslation {
       await MainActor.run {
@@ -4378,14 +4362,12 @@ class MessageListAppKit: NSViewController {
       }
     }
 
-    translationViewModel.messagesDisplayed(messages: messages)
+    TranslationCoordinator.shared.messagesDisplayed(peer: peerId, messages: messages)
 
-    guard analyzeForDetection, !hasAnalyzedInitialMessages else { return }
-
+    // New messages are assessed with the ones before them, so a chat that turns foreign while
+    // open gets its button without reopening.
+    guard analyzeForDetection else { return }
     await TranslationDetector.shared.analyzeMessages(peer: peerId, messages: messages)
-    await MainActor.run {
-      self.hasAnalyzedInitialMessages = true
-    }
   }
 
   private func delayForInitialScroll() async {

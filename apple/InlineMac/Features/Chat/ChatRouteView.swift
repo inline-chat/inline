@@ -270,7 +270,7 @@ struct ChatRouteView: View {
             }
           }
 
-          if settings.translationUIEnabled, showsTranslationButton, peer.isThread {
+          if showsTranslationButton, peer.isThread {
             ToolbarItem {
               ChatToolbarTranslationButton(peer: peer, toolbarState: chatToolbarState)
             }
@@ -345,7 +345,7 @@ struct ChatRouteView: View {
             }
           }
 
-          if settings.translationUIEnabled, showsTranslationButton, !peer.isThread {
+          if showsTranslationButton, !peer.isThread {
             ToolbarItem {
               ChatToolbarTranslationButton(peer: peer, toolbarState: chatToolbarState)
             }
