@@ -1482,10 +1482,7 @@ impl Relay {
             self.store.mark_inbound(message_id, "mirrored", now())?;
             return Ok(());
         }
-        if let Some(reply) = self.command(&text).await? {
-            self.notice(message_id, format!("command:{message_id}"), reply)
-                .await?;
-            self.store.mark_inbound(message_id, "command", now())?;
+        if self.handle_command(message_id, &text).await? {
             return Ok(());
         }
         let capabilities = self.connector.capabilities();
@@ -2764,10 +2761,9 @@ impl Relay {
         }
     }
 
-    async fn command(&self, text: &str) -> RelayResult<Option<String>> {
-        let trimmed = text.trim();
-        let Some(command) = trimmed.strip_prefix('/') else {
-            return Ok(None);
+    async fn handle_command(&self, message_id: i64, text: &str) -> RelayResult<bool> {
+        let Some(command) = text.trim().strip_prefix('/') else {
+            return Ok(false);
         };
         let mut words = command.split_whitespace();
         let name = words
@@ -2777,21 +2773,33 @@ impl Relay {
             .next()
             .unwrap_or("")
             .to_ascii_lowercase();
-        Ok(Some(match name.as_str() {
-            "help" => render::help(
+        let key = format!("command:{message_id}");
+        let pending = self.store.kv_get(&key)?;
+        let clear_pending = pending.is_some() || name == "stop";
+        let reply = match (pending, name.as_str()) {
+            (Some(reply), _) => reply,
+            (_, "help") => render::help(
                 &self.config.agent_name,
                 &self.config.network_name,
                 self.connector.capabilities().interrupt,
             ),
-            "stop" if self.connector.capabilities().interrupt => {
+            (_, "stop") if self.connector.capabilities().interrupt => {
+                // Interrupt targets whichever answer is running now. Reserve before
+                // sending it: even a crash during the call must not stop a later turn.
                 let agent = &self.config.agent_name;
-                match self.connector.interrupt().await {
+                let uncertain = format!(
+                    "Couldn't confirm whether {agent} stopped. Send /stop again if needed."
+                );
+                self.store.kv_set(&key, &uncertain)?;
+                let reply = match self.connector.interrupt().await {
                     Ok(true) => format!("Stopping {agent}'s answer."),
                     Ok(false) => format!("{agent} isn't answering anything right now."),
                     Err(error) => format!("Couldn't stop {agent}: {}", error.message),
-                }
+                };
+                self.store.kv_set(&key, &reply)?;
+                reply
             }
-            "status" => {
+            (_, "status") => {
                 let health = self.health.borrow().clone();
                 let detail = self.connector.describe().await;
                 render::status(
@@ -2801,7 +2809,7 @@ impl Relay {
                     self.mirror_owner()?,
                 )
             }
-            "mirror" => match words.next() {
+            (_, "mirror") => match words.next() {
                 Some("on") => {
                     self.store.kv_set(MIRROR_OWNER_KEY, "on")?;
                     format!(
@@ -2823,10 +2831,16 @@ impl Relay {
                 match self.inline.command(&name, &arguments).await? {
                     Some(reply) => reply,
                     // Unknown slash text goes to the agent as typed.
-                    None => return Ok(None),
+                    None => return Ok(false),
                 }
             }
-        }))
+        };
+        self.notice(message_id, key.clone(), reply).await?;
+        self.store.mark_inbound(message_id, "command", now())?;
+        if clear_pending {
+            self.store.kv_delete(&key)?;
+        }
+        Ok(true)
     }
 }
 
