@@ -63,9 +63,9 @@ const escapeHtml = (value: string) =>
  */
 export const billingPage = (kind: "return" | "cancel" | "managed"): Response => {
   const copy = {
-    return: { title: "Payment received", body: "You can close this tab. Inline shows your plan in a moment." },
-    cancel: { title: "Checkout canceled", body: "Nothing was charged. You can close this tab." },
-    managed: { title: "Billing updated", body: "You can close this tab. Inline shows your changes in a moment." },
+    return: { title: "Return to Inline", body: "Your plan updates when payment is confirmed. You can close this tab." },
+    cancel: { title: "Checkout canceled", body: "You can close this tab and the payment window in Inline." },
+    managed: { title: "Return to Inline", body: "You can close this tab. Check your plan in Settings." },
   }[kind]
   const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(copy.title)} · Inline</title>
 <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:480px;margin:96px auto;padding:0 24px;color:#171717;text-align:center">
