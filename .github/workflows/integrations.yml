@@ -310,10 +310,15 @@ jobs:
       - run: bash scripts/ci/ensure-public-workspaces.sh
       - uses: dtolnay/rust-toolchain@1.96.0
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9
       - name: Install native test dependencies
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler systemd
+      # cargo test runs the test binaries one after another (~95 s, mostly idle cores); nextest
+      # runs them side by side under the same thread cap.
       - name: Test all workspace targets
-        run: cargo test --workspace --all-targets --locked --profile ci-test
+        run: cargo nextest run --workspace --all-targets --locked --cargo-profile ci-test --no-fail-fast
 
   rust-lint:
     name: Rust workspace format and lint
