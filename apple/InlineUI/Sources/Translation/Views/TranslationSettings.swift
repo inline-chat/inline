@@ -107,17 +107,6 @@ public extension TranslationMode {
   }
 }
 
-public extension ReadingLanguageSource {
-  var title: LocalizedStringResource {
-    switch self {
-      case .target: "Translation language"
-      case .system: "System"
-      case .chosen: "Added"
-      case .learned: "From your messages"
-    }
-  }
-}
-
 public struct TranslationModePicker: View {
   let model: TranslationSettingsModel
 
@@ -168,9 +157,7 @@ public struct ReadableLanguagesRows: View {
       HStack {
         Text(entry.language.localizedName())
         Spacer()
-        Text(entry.source.title)
-          .foregroundStyle(.secondary)
-        if entry.source.isRemovable {
+        if entry.isRemovable {
           Button {
             model.remove(entry)
           } label: {

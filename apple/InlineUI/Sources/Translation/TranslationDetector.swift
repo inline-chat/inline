@@ -81,9 +81,6 @@ public final class TranslationDetector: @unchecked Sendable {
     var added: [Int64: ChatLanguageSample] = [:]
     for (result, candidate) in zip(results, candidates) {
       let key = candidate.request.key
-      if candidate.isOutgoing, let language = result.detection.language {
-        readingLanguages.recordWrittenMessage("\(key.chatID):\(key.messageID)", in: language)
-      }
       added[key.messageID] = ChatLanguageSample(detection: result.detection, isOutgoing: candidate.isOutgoing)
     }
     let samples = recent.withLock { recent -> [ChatLanguageSample] in

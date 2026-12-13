@@ -1,63 +1,42 @@
 import Foundation
 
-/// Why a language counts as readable. A language with several sources shows its first.
-public enum ReadingLanguageSource: Int, Sendable, Hashable, Comparable {
-  /// The language messages are translated into.
-  case target
-  /// Listed in the system's preferred languages.
-  case system
-  /// The user added it ("I read this").
-  case chosen
-  /// The user writes in it.
-  case learned
-
-  /// Everything but the target can be removed; change the target to stop reading it.
-  public var isRemovable: Bool {
-    self != .target
-  }
-
-  public static func < (lhs: Self, rhs: Self) -> Bool {
-    lhs.rawValue < rhs.rawValue
-  }
-}
-
+/// One readable language. Every language but the translation target can be removed;
+/// change the target to stop reading it.
 public struct ReadingLanguageEntry: Sendable, Hashable, Identifiable {
   public let language: LanguageTag
-  public let source: ReadingLanguageSource
+  public let isRemovable: Bool
 
   public var id: String { language.identifier }
 
-  public init(language: LanguageTag, source: ReadingLanguageSource) {
+  public init(language: LanguageTag, isRemovable: Bool) {
     self.language = language
-    self.source = source
+    self.isRemovable = isRemovable
   }
 }
 
 public extension ReadingLanguagesStore {
-  /// Every readable language once, by source: target, system order, then added
-  /// and learned languages by name.
+  /// Every readable language once: the target, system languages in order, then added languages by name.
   var entries: [ReadingLanguageEntry] {
     let current = current
     var seen = Set<LanguageTag>()
     var entries: [ReadingLanguageEntry] = []
-    func add(_ languages: [LanguageTag], _ source: ReadingLanguageSource) {
+    func add(_ languages: [LanguageTag], removable: Bool) {
       for language in languages where seen.insert(language).inserted {
-        entries.append(ReadingLanguageEntry(language: language, source: source))
+        entries.append(ReadingLanguageEntry(language: language, isRemovable: removable))
       }
     }
     let byName = { (languages: Set<LanguageTag>) in
       languages.sorted { $0.localizedName().localizedStandardCompare($1.localizedName()) == .orderedAscending }
     }
-    add([current.target], .target)
-    add(systemReadingLanguages.filter(current.canRead), .system)
-    add(byName(chosenLanguages), .chosen)
-    add(byName(learnedLanguages), .learned)
+    add([current.target], removable: false)
+    add(systemReadingLanguages.filter(current.canRead), removable: true)
+    add(byName(chosenLanguages), removable: true)
     return entries
   }
 
   /// Removes any language but the target.
   func remove(_ entry: ReadingLanguageEntry) {
-    guard entry.source.isRemovable else { return }
+    guard entry.isRemovable else { return }
     removeLanguage(entry.language)
   }
 }
