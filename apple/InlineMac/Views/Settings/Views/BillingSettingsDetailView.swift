@@ -4,6 +4,7 @@ import Combine
 import GRDB
 import InlineKit
 import InlineProtocol
+import InlineUI
 import Logger
 import RealtimeV2
 import SwiftUI
@@ -15,14 +16,25 @@ struct BillingSettingsDetailView: View {
   @Environment(\.realtimeV2) private var realtimeV2
   @State private var model = BillingSettingsModel()
 
+  // The direct distribution uses Sparkle. Store builds only show status.
+  private static var allowsCheckout: Bool {
+    #if SPARKLE || DEBUG || DEBUG_BUILD
+    true
+    #else
+    false
+    #endif
+  }
+
   var body: some View {
     Form {
       if let billing = model.billing {
         personalSection(billing)
-        if !billing.spaces.isEmpty {
+        if !billing.visibleSpaceAccounts.isEmpty {
           spacesSection(billing)
         }
-        footerSection
+        if Self.allowsCheckout, !billing.plans.isEmpty {
+          footerSection
+        }
       } else if model.failed {
         Section {
           SettingsEmptyRow(
@@ -47,12 +59,15 @@ struct BillingSettingsDetailView: View {
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
       Task { await model.load(realtimeV2) }
     }
-    .sheet(item: $model.checkout) { checkout in
-      BillingCheckoutSheet(
-        checkout: checkout,
-        reopen: { model.reopenCheckout() },
-        close: { model.endCheckout() }
-      )
+    .sheet(item: $model.checkout) { _ in
+      // Read the observed value here so the same sheet follows phase changes.
+      if let checkout = model.checkout {
+        BillingCheckoutSheet(
+          checkout: checkout,
+          reopen: { model.reopenCheckout() },
+          close: { model.endCheckout() }
+        )
+      }
     }
     .alert(
       model.error?.title ?? "",
@@ -70,13 +85,13 @@ struct BillingSettingsDetailView: View {
   @ViewBuilder
   private func personalSection(_ billing: GetBillingResult) -> some View {
     let me = billing.me
-    let offers = billing.plans.filter { !$0.forSpace }
+    let offers = Self.allowsCheckout ? billing.plans.filter { !$0.forSpace } : []
     Section {
       if me.isPro, me.hasSubscription {
         planRow(me.subscription, spaceID: nil)
           .settingsSearchAnchor(.plan)
       } else {
-        SettingsRowLabel("Free", dynamicDescription: BillingFormat.personalPitch)
+        SettingsRowLabel("Free", dynamicDescription: offers.isEmpty ? "" : BillingFormat.personalPitch)
           .settingsSearchAnchor(.plan)
         ForEach(offers, id: \.code) { offer in
           offerRow(offer)
@@ -86,7 +101,7 @@ struct BillingSettingsDetailView: View {
         SettingsRowLabel("Credit", dynamicDescription: BillingFormat.wallet(me.wallet))
       }
     } header: {
-      Text("Your Plan")
+      Text("Personal Plan")
     }
   }
 
@@ -94,9 +109,9 @@ struct BillingSettingsDetailView: View {
 
   @ViewBuilder
   private func spacesSection(_ billing: GetBillingResult) -> some View {
-    let offers = billing.plans.filter(\.forSpace)
+    let offers = Self.allowsCheckout ? billing.plans.filter(\.forSpace) : []
     Section {
-      ForEach(billing.spaces, id: \.spaceID) { account in
+      ForEach(billing.visibleSpaceAccounts, id: \.spaceID) { account in
         VStack(alignment: .leading, spacing: 4) {
           HStack(alignment: .firstTextBaseline) {
             Text(model.spaceName(account.spaceID))
@@ -119,13 +134,16 @@ struct BillingSettingsDetailView: View {
       Text("Space Plans")
     } footer: {
       Text(BillingFormat.spacePitch)
+      if !offers.isEmpty {
+        Text("Each person counts as one seat. Seat changes are prorated daily on your next invoice.")
+      }
     }
   }
 
   @ViewBuilder
   private func spaceAction(_ account: BillingAccount, offers: [BillingPlanOffer]) -> some View {
     if account.isPro, account.hasSubscription {
-      if account.subscription.canManage {
+      if Self.allowsCheckout, account.subscription.canManage {
         manageButton(spaceID: account.spaceID)
       }
     } else if !offers.isEmpty {
@@ -151,6 +169,9 @@ struct BillingSettingsDetailView: View {
 
   private func planRow(_ sub: BillingSubscription, spaceID: Int64?) -> some View {
     HStack(alignment: .center) {
+      if let badge = UserBadgeKind(rawValue: sub.plan) {
+        UserBadgeView(badge, size: 22)
+      }
       VStack(alignment: .leading, spacing: 2) {
         Text(BillingFormat.planName(sub.plan))
         Text(BillingFormat.status(sub))
@@ -158,7 +179,7 @@ struct BillingSettingsDetailView: View {
           .foregroundStyle(BillingFormat.isPastDue(sub) ? Color.red : Color.secondary)
       }
       Spacer()
-      if sub.canManage {
+      if Self.allowsCheckout, sub.canManage {
         manageButton(spaceID: spaceID)
       }
     }
@@ -166,14 +187,18 @@ struct BillingSettingsDetailView: View {
 
   private func offerRow(_ offer: BillingPlanOffer) -> some View {
     HStack(alignment: .center) {
+      if let badge = UserBadgeKind(rawValue: offer.plan) {
+        UserBadgeView(badge, size: 22)
+      }
       SettingsRowLabel(
         LocalizedStringResource(stringLiteral: BillingFormat.planName(offer.plan)),
-        dynamicDescription: BillingFormat.offerDescription(offer)
+        dynamicDescription: BillingFormat.price(offer)
       )
       Spacer()
-      Button("Upgrade") {
+      Button("Continue…") {
         Task { await model.startCheckout(offer, spaceID: nil, realtimeV2) }
       }
+      .accessibilityLabel("Continue with \(BillingFormat.planName(offer.plan))")
       .disabled(model.busy)
     }
   }
@@ -209,23 +234,41 @@ private struct BillingCheckoutSheet: View {
         ProgressView()
           .controlSize(.regular)
           .frame(height: 40)
-        Text("Finish Paying in Your Browser")
+        Text("Finish Checkout in Your Browser")
           .font(.title3.weight(.semibold))
-        Text("This updates as soon as your payment goes through.")
+        Text("\(checkout.planName) · \(BillingFormat.price(checkout.offer))")
+          .font(.body.weight(.medium))
+        Text("Your plan updates when payment is confirmed. You can close this window.")
           .foregroundStyle(.secondary)
           .multilineTextAlignment(.center)
         HStack {
-          Button("Cancel", role: .cancel, action: close)
+          Button("Close", role: .cancel, action: close)
             .keyboardShortcut(.cancelAction)
           Button("Reopen Payment Page", action: reopen)
         }
         .padding(.top, 6)
 
+      case .delayed:
+        Image(systemName: "clock")
+          .font(.largeTitle)
+          .foregroundStyle(.secondary)
+        Text("Still Waiting for Confirmation")
+          .font(.title3.weight(.semibold))
+        Text("If you’ve paid, don’t pay again. Check Plan later or contact Inline for help.")
+          .multilineTextAlignment(.center)
+          .foregroundStyle(.secondary)
+        Button("Close", action: close)
+          .keyboardShortcut(.defaultAction)
+
       case let .done(status):
-        Image(systemName: "checkmark.seal.fill")
-          .font(.system(size: 36))
-          .foregroundStyle(.green)
-          .frame(height: 40)
+        if let badge = UserBadgeKind(rawValue: checkout.offer.plan) {
+          UserBadgeView(badge, size: 40)
+        } else {
+          Image(systemName: "checkmark.seal.fill")
+            .font(.system(size: 36))
+            .foregroundStyle(.green)
+            .frame(height: 40)
+        }
         Text(checkout.successTitle)
           .font(.title3.weight(.semibold))
         Text(status)
@@ -250,11 +293,13 @@ final class BillingSettingsModel {
   struct Checkout: Identifiable, Equatable {
     enum Phase: Equatable {
       case waiting
+      case delayed
       case done(status: String)
     }
 
     let id = UUID()
-    let planName: String
+    let offer: BillingPlanOffer
+    var planName: String { BillingFormat.planName(offer.plan) }
     let spaceID: Int64?
     let spaceName: String?
     let url: URL
@@ -288,7 +333,8 @@ final class BillingSettingsModel {
     didSet { if checkout?.id != oldValue?.id || checkout?.phase != .waiting { stopWatching() } }
   }
 
-  @ObservationIgnored private var realtime: RealtimeV2?
+  @ObservationIgnored private var loadSequence = 0
+  private let ownerID = Auth.shared.getCurrentUserId()
   @ObservationIgnored private var pushWatch: AnyCancellable?
   @ObservationIgnored private var pollTask: Task<Void, Never>?
 
@@ -297,7 +343,9 @@ final class BillingSettingsModel {
   }
 
   func load(_ realtime: RealtimeV2) async {
-    self.realtime = realtime
+    guard let userID = ownerID, userID == Auth.shared.getCurrentUserId() else { return }
+    loadSequence += 1
+    let sequence = loadSequence
     do {
       let result = try await realtime.send(.getBilling())
       guard case let .getBilling(response) = result else { throw BillingSettingsError.invalidResponse }
@@ -305,18 +353,21 @@ final class BillingSettingsModel {
       let names = (try? await AppDatabase.shared.reader.read { db in
         try Space.fetchAll(db, ids: ids)
       }) ?? []
+      guard sequence == loadSequence, userID == Auth.shared.getCurrentUserId() else { return }
       spaceNames = Dictionary(uniqueKeysWithValues: names.map { ($0.id, $0.name) })
       billing = response
       failed = false
-      BillingAvailability.shared.record(open: true)
-      if let userID = Auth.shared.getCurrentUserId() {
-        Self.cached = (userID, response, spaceNames)
-      }
+      BillingAvailability.shared.record(open: true, userID: userID)
+      Self.cached = (userID, response, spaceNames)
       confirmCheckoutIfLanded(response)
     } catch {
+      guard sequence == loadSequence, userID == Auth.shared.getCurrentUserId() else { return }
       log.error("Failed to load billing", error: error)
       if BillingError.reason(of: error) == "billing_unavailable" {
-        BillingAvailability.shared.record(open: false)
+        billing = nil
+        Self.cached = nil
+        endCheckout()
+        BillingAvailability.shared.record(open: false, userID: userID)
       }
       if billing == nil { failed = true }
     }
@@ -325,30 +376,35 @@ final class BillingSettingsModel {
   // MARK: Checkout
 
   func startCheckout(_ offer: BillingPlanOffer, spaceID: Int64?, _ realtime: RealtimeV2) async {
-    guard !busy else { return }
+    guard !busy, let ownerID, ownerID == Auth.shared.getCurrentUserId() else { return }
     busy = true
     defer { busy = false }
     do {
       let result = try await realtime.send(.createBillingCheckout(plan: offer.code, spaceID: spaceID))
       guard case let .createBillingCheckout(response) = result else { throw BillingSettingsError.invalidResponse }
+      guard ownerID == Auth.shared.getCurrentUserId() else { return }
       let url = try Self.paymentURL(response.url)
+      guard NSWorkspace.shared.open(url) else { throw BillingSettingsError.invalidResponse }
       checkout = Checkout(
-        planName: BillingFormat.planName(offer.plan),
+        offer: offer,
         spaceID: spaceID,
         spaceName: spaceID.map(spaceName),
         url: url
       )
-      NSWorkspace.shared.open(url)
       watchForPlan(spaceID: spaceID, realtime)
     } catch {
       log.error("Failed to start checkout", error: error)
       self.error = BillingError.message(for: error, forSpace: spaceID != nil)
+      await load(realtime)
     }
   }
 
   func reopenCheckout() {
-    guard let checkout else { return }
-    NSWorkspace.shared.open(checkout.url)
+    guard let checkout, ownerID == Auth.shared.getCurrentUserId() else { return }
+    if !NSWorkspace.shared.open(checkout.url) {
+      endCheckout()
+      error = BillingError.message(for: BillingSettingsError.invalidResponse, forSpace: checkout.spaceID != nil)
+    }
   }
 
   /// Closes the sheet. A payment finished later still applies; the pane picks it up on return.
@@ -357,14 +413,10 @@ final class BillingSettingsModel {
   }
 
   private func confirmCheckoutIfLanded(_ response: GetBillingResult) {
-    guard let current = checkout, current.phase == .waiting else { return }
-    let account: BillingAccount? = if let spaceID = current.spaceID {
-      response.spaces.first { $0.spaceID == spaceID }
-    } else {
-      response.me
-    }
-    guard let account, account.isPro, account.hasSubscription else { return }
-    checkout?.phase = .done(status: BillingFormat.status(account.subscription))
+    guard let current = checkout,
+          let subscription = response.confirmedSubscription(for: current.offer, spaceID: current.spaceID)
+    else { return }
+    checkout?.phase = .done(status: BillingFormat.status(subscription))
   }
 
   /// Reloads when the server's push flips the plan locally (the user's badge or the space's
@@ -395,6 +447,8 @@ final class BillingSettingsModel {
         guard !Task.isCancelled, let self, self.checkout?.phase == .waiting else { return }
         await self.load(realtime)
       }
+      guard !Task.isCancelled, let self, self.checkout?.phase == .waiting else { return }
+      self.checkout?.phase = .delayed
     }
   }
 
@@ -408,13 +462,14 @@ final class BillingSettingsModel {
   // MARK: Manage
 
   func manage(spaceID: Int64?, _ realtime: RealtimeV2) async {
-    guard !busy else { return }
+    guard !busy, let ownerID, ownerID == Auth.shared.getCurrentUserId() else { return }
     busy = true
     defer { busy = false }
     do {
       let result = try await realtime.send(.createBillingPortal(spaceID: spaceID))
       guard case let .createBillingPortal(response) = result else { throw BillingSettingsError.invalidResponse }
-      NSWorkspace.shared.open(try Self.paymentURL(response.url))
+      guard ownerID == Auth.shared.getCurrentUserId() else { return }
+      guard NSWorkspace.shared.open(try Self.paymentURL(response.url)) else { throw BillingSettingsError.invalidResponse }
     } catch {
       log.error("Failed to open billing portal", error: error)
       self.error = BillingError.message(for: error, forSpace: spaceID != nil)

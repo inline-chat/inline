@@ -40,8 +40,8 @@ struct SettingsSidebarView: View {
       .safeAreaInset(edge: .bottom, spacing: 0) {
         SettingsSidebarFooterView()
       }
-      // The server decides whether Plan shows; ask once per run, keep the last answer.
-      .task { await BillingAvailability.shared.refresh(realtimeV2) }
+      // Refresh the availability cached for this account.
+      .task(id: root.currentUser?.id) { await BillingAvailability.shared.refresh(realtimeV2) }
   }
 
   @ViewBuilder
