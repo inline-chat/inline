@@ -45,7 +45,7 @@ describe("bridge v2 end to end", () => {
     const origin = `127.0.0.1:${host.server.port}`
     const repo = path.resolve(import.meta.dir, "../../../..")
     const cargo = Bun.spawn(
-      ["cargo", "test", "-j", "2", "-p", "inline-cli", `bridge::v2::e2e::${testName}`,
+      ["cargo", "test", "-j", "2", "-p", "inline-cli", "--bin", "inline", `bridge::v2::e2e::${testName}`,
         "--", "--ignored", "--exact", "--nocapture"],
       {
         cwd: repo,
