@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: September 23, 2026.
+Last updated: December 12, 2026.
 
 Inline is a work chat app for teams and communities. This Privacy Policy explains how Inline ("Inline", "we", "us", or "our") collects, uses, shares, and protects personal information when you use our websites, apps, APIs, SDKs, bot surfaces, MCP server, and related services (the "Services").
 
@@ -11,6 +11,12 @@ This policy covers personal information we process for our own purposes. When an
 ### Account and profile information
 
 We collect information needed to create, secure, and operate your account, such as your name, username, email address, phone number, verification status, profile photo, time zone, and account settings.
+
+### Plans and payments
+
+When you start checkout, we send Stripe an order identifier, your chosen plan, the number of seats, and your account email if available. Stripe hosts checkout and processes the payment through Link. You enter card details on the payment page. Inline does not receive your full card number.
+
+We keep order and subscription identifiers, payment status, plan dates, and any account credits to provide access, manage renewals, and help with billing questions. Other users can see your personal plan badge on your profile. Space admins can see the space’s plan, seat count, and remaining credit.
 
 ### Space and communication content
 
@@ -47,6 +53,7 @@ We use personal information to:
 
 - provide, sync, and improve chat, file sharing, search, notifications, APIs, bots, MCP, and integrations
 - authenticate users, maintain sessions, and protect accounts
+- manage subscriptions and credits, activate plan features, and resolve billing issues
 - send service emails, login codes, security alerts, support replies, and product updates
 - process user-requested actions through integrations such as Notion, Linear, Loom link previews, and AI-assisted features
 - detect, prevent, and investigate spam, abuse, security incidents, and service misuse
@@ -75,6 +82,10 @@ We limit these transfers to the information needed for the requested feature. Yo
 ### Other users and space participants
 
 Inline is a communication service. Your profile, messages, reactions, files, and activity may be visible to the people in the chats, spaces, bots, or integrations you use, depending on product behavior and space settings.
+
+### Payments
+
+Stripe and Link handle checkout, receipts, and payment support. See the [Stripe Privacy Policy](https://stripe.com/privacy) and the [Link Privacy Policy](https://link.com/privacy) for how they use information.
 
 ### Service providers and subprocessors
 
