@@ -23,17 +23,30 @@ struct ChatLanguageAssessorTests {
 
   @Test("a mostly foreign chat suggests translation and names the language")
   func foreignChat() {
-    let samples = [incoming(.english), incoming(.persian), incoming(.persian), incoming(.english), incoming(.persian), incoming(.english)]
+    let samples = [incoming(.english), incoming(.persian), incoming(.persian), incoming(.english), incoming(.persian), incoming(.persian)]
     let assessment = assessor.assess(samples, reading: englishReader)
     #expect(assessment.suggestsTranslation)
     #expect(assessment.foreignLanguage == .persian)
-    #expect(assessment.foreignCount == 3)
+    #expect(assessment.foreignCount == 4)
   }
 
-  @Test("the latest two messages from others being foreign is enough")
-  func latestRun() {
-    let samples = Array(repeating: incoming(.english), count: 10) + [incoming(.traditionalChinese), incoming(.traditionalChinese)]
-    #expect(assessor.assess(samples, reading: englishReader).suggestsTranslation)
+  @Test("half is not most")
+  func half() {
+    let samples = [incoming(.english), incoming(.persian), incoming(.persian), incoming(.english), incoming(.persian), incoming(.english)]
+    #expect(!assessor.assess(samples, reading: englishReader).suggestsTranslation)
+  }
+
+  @Test("two foreign messages never decide, even in a new chat")
+  func minimum() {
+    #expect(!assessor.assess([incoming(.japanese), incoming(.japanese)], reading: englishReader).suggestsTranslation)
+    #expect(assessor.assess(Array(repeating: incoming(.japanese), count: 3), reading: englishReader).suggestsTranslation)
+  }
+
+  @Test("a chat that turns foreign is offered once foreign messages are most of the recent ones")
+  func turnsForeign() {
+    let english = Array(repeating: incoming(.english), count: 10)
+    #expect(!assessor.assess(english + Array(repeating: incoming(.traditionalChinese), count: 2), reading: englishReader).suggestsTranslation)
+    #expect(assessor.assess(english + Array(repeating: incoming(.traditionalChinese), count: 11), reading: englishReader).suggestsTranslation)
   }
 
   @Test("English chats are offered to a Persian reader; an English keyboard doesn't make English readable")
