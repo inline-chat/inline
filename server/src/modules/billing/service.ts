@@ -197,8 +197,14 @@ export const applyNotification = async (config: CheckoutConfig, event: CheckoutN
           .where(and(eq(billingOrders.id, order.id), eq(billingOrders.status, "pending")))
         break
       case "charge.refunded":
-        // Checkout forwards charge refunds for one-time payments. Subscriptions end on cancellation.
-        if (plan.mode !== "payment" || event.fullyRefunded === false) break
+        // A partial refund (a prorated credit, a goodwill amount) keeps the plan.
+        if (event.fullyRefunded === false) break
+        if (plan.mode === "subscription") {
+          // A fully refunded subscription payment ends the plan now, whether or not the
+          // subscription was also canceled. Only a later paid period brings it back.
+          await revokeStripeSubscription(tx, order, subscriptionId, now)
+          break
+        }
         await tx.update(billingOrders).set({ status: "refunded", updatedAt: now }).where(eq(billingOrders.id, order.id))
         await revokePrepaid(tx, order, now)
         break
@@ -265,6 +271,16 @@ const revokePrepaid = async (tx: Transaction, order: DbBillingOrder, now: Date) 
     ))
 }
 
+const revokeStripeSubscription = async (tx: Transaction, order: DbBillingOrder, subscriptionId: string | null, now: Date) => {
+  const stripeId = subscriptionId ?? order.stripeSubscriptionId
+  const match = order.subscriptionId
+    ? eq(billingSubscriptions.id, order.subscriptionId)
+    : stripeId ? eq(billingSubscriptions.stripeSubscriptionId, stripeId) : null
+  if (!match) return
+  await tx.update(billingSubscriptions).set({ endedAt: now, status: "refunded", updatedAt: now })
+    .where(and(match, eq(billingSubscriptions.funding, "stripe")))
+}
+
 const reconcileStripeSubscription = async (
   tx: Transaction,
   order: DbBillingOrder,
@@ -288,6 +304,12 @@ const reconcileStripeSubscription = async (
   if (existing) {
     // A slow earlier fetch must never revive a canceled or replaced subscription.
     if (existing.status === "replaced" || existing.status === "canceled" || existing.status === "incomplete_expired") return
+    // A refunded period stays refunded; only a newly paid period past it restores the plan.
+    if (existing.status === "refunded"
+      && (!values.paidThrough || !existing.paidThrough || values.paidThrough <= existing.paidThrough)) {
+      await linkOrder(tx, order, existing.id, remote.id)
+      return
+    }
     const revive = !ended && existing.endedAt !== null
       && grantsAccess({ ...existing, ...values, endedAt: null })
     if (revive) await endOtherLive(tx, subject, existing.id, now)
