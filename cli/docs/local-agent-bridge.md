@@ -61,8 +61,8 @@ inline setup grok --folder /path/to/project
 |---|---|---|
 | Codex | `codex app-server` over private stdio | Minimum Codex 0.146.0. Discovery: configured executable, `PATH`, then the ChatGPT app bundle. |
 | Claude | host `claude` CLI, stream-json control protocol | No Node or adapter on bridge v2. |
-| OpenCode | 2.2+: the shared OpenCode service (`opencode service start`), reused and never stopped. 2.0–2.1, or `INLINE_OPENCODE_DRIVER=acp`: `opencode acp`, one private process per session | Requires OpenCode v2; 0.x/v1 installs get migration guidance. |
-| Amp | Inline-pinned ACP adapter, one private process per session, exact host `amp` path | Older installed adapters stay on the legacy bridge until `inline setup amp` reinstalls the pin. |
+| OpenCode | 2.2+: the shared OpenCode service (`opencode service start`), reused and never stopped. 2.0–2.1, or `INLINE_OPENCODE_DRIVER=acp`: `opencode acp`, one private process per session | Requires OpenCode v2; 0.x/v1 installs park with migration guidance. |
+| Amp | Inline-pinned ACP adapter, one private process per session, exact host `amp` path | An update that bumps the pin installs the new adapter at provider start; Amp parks only if that fails. |
 | Antigravity | host `agy acp` (built-in ACP server), one private process per session | Requires Antigravity CLI 1.5+ (ACP and `session/resume`). No auth-status command: a signed-out CLI surfaces as a login notice on the first turn; sign in with `agy acp --login`. |
 | Pi | host `pi --mode rpc`, one private process per session, native driver (`crates/agent-driver-pi`) | Requires Pi 1.8+. Pi has no permission system, so its tools always run with full access. Inline's tools reach it through a per-session extension that registers the bridge's MCP server; extension dialogs become Inline questions. Setup needs a model Pi can use (`pi --list-models`): sign in with `/login` or configure `~/.pi/agent/auth.json` or `models.json`, since API keys exported in a shell do not reach the background service. |
 | Grok Build | host `grok agent stdio` (built-in ACP server), one private process per session | Requires Grok Build 2.0+ (`session/resume`). Setup reads `grok whoami` (it exits 0 when signed out) unless `XAI_API_KEY` is set; sign in with `grok login`. |
@@ -77,15 +77,18 @@ inline setup grok --folder /path/to/project
 - A provider whose own login expired shows `needs_attention` in doctor; sign in
   on the host and rerun setup.
 
-### Bridge v2 and the legacy bridge
+### One bridge
 
-Codex, Claude, OpenCode v2, the current Amp pin, Antigravity and Grok Build run on bridge v2 by default, and Pi runs only there
-(`V2_PROVIDERS`, `v2_enabled_for` in `cli/src/bridge.rs`).
-`INLINE_BRIDGE_V2=off` restores the legacy (v1) bridge;
-`INLINE_BRIDGE_V2=codex,claude` (or `all`) selects providers. Rolling Claude
-back to v1 needs Node.js 22+ and rerunning setup with `INLINE_BRIDGE_V2=off`.
-Features that exist only on the legacy bridge are listed under
-[Legacy bridge](#legacy-bridge).
+Every provider runs on bridge v2; the legacy (v1) bridge and its
+`INLINE_BRIDGE_V2` switch were removed. A provider the bridge cannot run parks
+with a setup notice while the others keep running, for example OpenCode before
+v2. Upgrading OpenCode in place (the same command path setup saved) heals on the
+next re-probe; an OpenCode v2 installed elsewhere needs `inline setup opencode`.
+Amp always runs the adapter this CLI pins: when an update bumps the pin, the
+bridge installs the new pin with setup's verified `npm ci` as the provider
+starts, and parks Amp only if that fails. Turns v1 had queued or was running are
+closed on the first start after the upgrade: with a "send it again" reply, or,
+for a parked provider, with the reason it needs setup.
 
 ## Access
 
@@ -103,8 +106,8 @@ Features that exist only on the legacy bridge are listed under
   six hours; their messages never start work or reach provider context as
   direct input.
 - `allowed_user_ids` in `~/.inline/config.toml` (global `[agent_bridge]` or
-  `[agent_bridge.providers.<id>]`) is enforced by the legacy bridge. Bridge v2
-  imports it once as invoke+steer grants into a bot that has none.
+  `[agent_bridge.providers.<id>]`) is imported once by bridge v2 as
+  invoke+steer grants into a bot that has none.
   `inline bridge operators list|add|remove <user_id> [--provider <id>]` edits it
   and restarts the service.
 
@@ -348,25 +351,8 @@ See also [diagnostics](diagnostics.md).
   never passed to provider processes; provider auth stays in provider stores.
 - Provider executables are resolved and stored as exact paths; doctor probes
   Amp through the stored host CLI path.
-- The service has no public listener. The macOS folder registrar for the
-  legacy bridge binds `127.0.0.1` on an ephemeral port and requires a
-  per-epoch capability.
+- The service has no public listener; it is reached only through its owner-only
+  control socket.
 - Shared chats are treated as potentially public. Admission is by grant, never
   by chat membership; a mention addresses a bot but never authorizes one.
 
-## Legacy bridge
-
-Runs with `INLINE_BRIDGE_V2=off`, for OpenCode 0.x/v1 installs, and for Amp
-adapters older than the current pin. Its command handling is `cli/src/bridge/commands.rs`.
-Differences from v2:
-
-- Access is the config.toml allowlist; the owner's `/allowlist <user_id>` shows
-  a confirmation card. Rejections in shared chats are silent.
-- `/projects` (alias `/folder`) and the Mac **Pick a Folder…** panel choose
-  folders; `/sessions`, `/open` and `/resume` handle Codex sessions;
-  `/history` imports Claude history read-only.
-- `/threads auto|on|off|reset` and `reply_threads` in config.toml control reply
-  threads (`auto` threads a non-DM chat after message 15).
-- `/verbose` adds raw provider detail to progress.
-- A voice message without a caption waits up to 10 s for its transcription.
-- Widget calls are refused with a toast naming bridge v2.

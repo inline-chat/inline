@@ -1,14 +1,6 @@
 use super::*;
 
 #[test]
-fn codex_and_claude_publish_initial_provider_catalogs() {
-    assert!(publishes_initial_provider_catalog("codex"));
-    assert!(publishes_initial_provider_catalog("claude"));
-    assert!(!publishes_initial_provider_catalog("opencode"));
-    assert!(!publishes_initial_provider_catalog("amp"));
-}
-
-#[test]
 fn canonical_owner_dm_repair_replaces_only_the_matching_provider_identity() {
     let (mut account, _) = account_fixture();
 
@@ -18,18 +10,6 @@ fn canonical_owner_dm_repair_replaces_only_the_matching_provider_identity() {
     assert!(!replace_owner_dm_chat_id(&mut account, "codex", 84, 706).unwrap());
     assert!(replace_owner_dm_chat_id(&mut account, "codex", 999, 800).is_err());
     assert!(replace_owner_dm_chat_id(&mut account, "missing", 84, 800).is_err());
-}
-
-#[tokio::test]
-async fn advancing_control_epoch_cancels_detached_generation_watchers() {
-    let epoch = ControlTaskEpoch::new();
-    let mut watcher = epoch.subscribe();
-    assert_eq!(*watcher.borrow(), 0);
-
-    epoch.advance();
-    watcher.changed().await.expect("control epoch stays open");
-
-    assert_eq!(*watcher.borrow(), 1);
 }
 
 #[test]
@@ -107,105 +87,6 @@ async fn a_standby_service_takes_over_when_the_owner_exits() {
         .expect("standby task")
         .expect("lock file");
     assert!(lock.is_some());
-}
-
-#[test]
-fn scheduler_admits_more_than_four_independent_sessions_and_blocks_aliases() {
-    let store = BridgeStore::open_in_memory().expect("store");
-    let installation_id = InstallationId::new("install").expect("installation");
-    let workspace_id = WorkspaceId::new("workspace").expect("workspace");
-    let provider_id = ProviderId::new("codex").expect("provider");
-    let binding = |chat_id| BindingKey {
-        installation_id: installation_id.clone(),
-        chat_id,
-        workspace_id: workspace_id.clone(),
-    };
-    let mut active_turns = HashMap::new();
-    let mut active_bindings = HashMap::new();
-    for chat_id in 1..=5 {
-        store
-            .put_binding(
-                &binding(chat_id),
-                &provider_id,
-                &inline_agent_bridge::ProviderSessionId::new(format!("session-{chat_id}"))
-                    .expect("session"),
-                1,
-            )
-            .expect("binding");
-        let (sender, _) = tokio::sync::mpsc::channel::<LosslessEventDelivery>(1);
-        active_turns.insert(chat_id, sender);
-        active_bindings.insert(chat_id, binding(chat_id));
-    }
-    let active_sessions = active_bound_sessions(&store, &active_bindings).expect("active sessions");
-    assert_eq!(active_sessions.len(), 5);
-    assert!(
-        pending_binding_has_free_lane(&store, &binding(6), &active_turns, &active_sessions)
-            .expect("independent sixth session")
-    );
-
-    store
-        .put_binding(
-            &binding(7),
-            &provider_id,
-            &inline_agent_bridge::ProviderSessionId::new("session-1").expect("session"),
-            1,
-        )
-        .expect("alias binding");
-    assert!(
-        !pending_binding_has_free_lane(&store, &binding(7), &active_turns, &active_sessions)
-            .expect("native-session alias")
-    );
-}
-
-#[test]
-fn promotion_moves_active_binding_and_old_completion_preserves_reused_source_lane() {
-    let store = BridgeStore::open_in_memory().expect("store");
-    let installation_id = InstallationId::new("install").expect("installation");
-    let workspace_id = WorkspaceId::new("workspace").expect("workspace");
-    let provider_id = ProviderId::new("codex").expect("provider");
-    let session_id =
-        inline_agent_bridge::ProviderSessionId::new("promoted-session").expect("session");
-    let binding = |chat_id| BindingKey {
-        installation_id: installation_id.clone(),
-        chat_id,
-        workspace_id: workspace_id.clone(),
-    };
-    let (old_sender, _) = tokio::sync::mpsc::channel::<LosslessEventDelivery>(1);
-    let (new_sender, _) = tokio::sync::mpsc::channel::<LosslessEventDelivery>(1);
-    let mut active_turns = HashMap::from([(10, old_sender.clone())]);
-    let mut active_bindings = HashMap::from([(10, binding(10))]);
-
-    assert!(promote_turn_lane(
-        &mut active_turns,
-        &mut active_bindings,
-        10,
-        binding(20),
-        old_sender.clone(),
-    ));
-    assert_eq!(active_bindings.get(&20), Some(&binding(20)));
-    assert!(!active_bindings.contains_key(&10));
-    for chat_id in [20, 30] {
-        store
-            .put_binding(&binding(chat_id), &provider_id, &session_id, 1)
-            .expect("binding");
-    }
-    let active_sessions = active_bound_sessions(&store, &active_bindings).expect("active sessions");
-    assert!(
-        !pending_binding_has_free_lane(&store, &binding(30), &active_turns, &active_sessions)
-            .expect("alias after promotion")
-    );
-
-    active_turns.insert(10, new_sender.clone());
-    active_bindings.insert(10, binding(10));
-    release_turn_lane(&mut active_turns, &mut active_bindings, 10, &old_sender);
-    release_turn_lane(&mut active_turns, &mut active_bindings, 20, &old_sender);
-    assert!(
-        active_turns
-            .get(&10)
-            .is_some_and(|sender| sender.same_channel(&new_sender))
-    );
-    assert_eq!(active_bindings.get(&10), Some(&binding(10)));
-    assert!(!active_turns.contains_key(&20));
 }
 
 #[test]
@@ -775,141 +656,6 @@ fn private_chat_id_accepts_server_string_ids() {
 }
 
 #[test]
-fn callback_payload_round_trips_provider_choices() {
-    let callback = ApprovalCallback {
-        version: 1,
-        token: "opaque-token".to_string(),
-        decision: CallbackDecision::Option { index: 4 },
-    };
-    let decoded: ApprovalCallback =
-        serde_json::from_slice(&serde_json::to_vec(&callback).unwrap()).unwrap();
-    assert_eq!(decoded.token, "opaque-token");
-    assert!(matches!(
-        decoded.decision,
-        CallbackDecision::Option { index: 4 }
-    ));
-}
-
-#[test]
-fn shared_approval_callback_stays_in_origin_thread() {
-    let store = BridgeStore::open_in_memory().expect("store");
-    let callback = ApprovalCallback {
-        version: 1,
-        token: "opaque-token".to_string(),
-        decision: CallbackDecision::Option { index: 0 },
-    };
-    store
-        .insert_approval(&PendingApproval {
-            callback_token: callback.token.clone(),
-            installation_id: InstallationId::new("codex").expect("installation"),
-            provider_id: ProviderId::new("codex").expect("provider"),
-            provider_approval_id: "provider-approval".to_string(),
-            turn_id: inline_agent_bridge::TurnId::new("turn-1").expect("turn"),
-            origin_chat_id: 708,
-            action_chat_id: 708,
-            message_id: Some(9),
-            origin_status_message_id: None,
-            decisions: vec![ApprovalDecision::ApproveOnce],
-            created_at: 100,
-            expires_at: 200,
-        })
-        .expect("insert approval");
-    let mut event = ClientEvent::MessageActionInvoked {
-        interaction_id: InlineId::new(1),
-        chat_id: InlineId::new(708),
-        message_id: InlineId::new(9),
-        actor_user_id: InlineId::new(42),
-        action_id: "bridge_approval_0".to_string(),
-        data: serde_json::to_vec(&callback).expect("callback"),
-    };
-
-    assert_eq!(
-        approval_dispatch_chat_id(&event, &store).expect("dispatch"),
-        Some(708)
-    );
-    if let ClientEvent::MessageActionInvoked { chat_id, .. } = &mut event {
-        *chat_id = InlineId::new(999);
-    }
-    assert_eq!(
-        approval_dispatch_chat_id(&event, &store).expect("wrong chat"),
-        None
-    );
-}
-
-#[test]
-fn outsider_approval_callback_stays_pending_before_provider_dispatch() {
-    let store = BridgeStore::open_in_memory().expect("store");
-    let installation_id = InstallationId::new("codex").expect("installation");
-    let turn_id = inline_agent_bridge::TurnId::new("turn-1").expect("turn");
-    let callback = ApprovalCallback {
-        version: 1,
-        token: "outsider-proof".to_string(),
-        decision: CallbackDecision::Option { index: 0 },
-    };
-    store
-        .insert_approval(&PendingApproval {
-            callback_token: callback.token.clone(),
-            installation_id: installation_id.clone(),
-            provider_id: ProviderId::new("codex").expect("provider"),
-            provider_approval_id: "provider-approval".to_string(),
-            turn_id: turn_id.clone(),
-            origin_chat_id: 708,
-            action_chat_id: 708,
-            message_id: Some(9),
-            origin_status_message_id: None,
-            decisions: vec![ApprovalDecision::ApproveOnce],
-            created_at: 100,
-            expires_at: 200,
-        })
-        .expect("insert approval");
-    let event = ClientEvent::MessageActionInvoked {
-        interaction_id: InlineId::new(1),
-        chat_id: InlineId::new(708),
-        message_id: InlineId::new(9),
-        actor_user_id: InlineId::new(8),
-        action_id: "bridge_approval_0".to_string(),
-        data: serde_json::to_vec(&callback).expect("callback"),
-    };
-
-    let dispatch_chat_id = approval_dispatch_chat_id(&event, &store)
-        .expect("dispatch lookup")
-        .expect("known approval callback");
-    let ClientEvent::MessageActionInvoked {
-        chat_id,
-        actor_user_id,
-        ..
-    } = event
-    else {
-        unreachable!("approval event")
-    };
-    let outcome = store
-        .claim_approval(
-            &callback.token,
-            0,
-            &ApprovalClaimContext {
-                installation_id,
-                turn_id,
-                origin_chat_id: dispatch_chat_id,
-                action_chat_id: chat_id.get(),
-                actor_user_id: actor_user_id.get(),
-                allowed_actor_user_id: 7,
-                now: 150,
-            },
-        )
-        .expect("claim outcome");
-
-    assert_eq!(outcome, ApprovalClaimOutcome::Unauthorized);
-    assert_eq!(
-        store
-            .get_approval(&callback.token)
-            .expect("approval lookup")
-            .expect("approval record")
-            .state,
-        inline_agent_bridge::ApprovalState::Pending
-    );
-}
-
-#[test]
 fn agent_command_catalog_is_stable_and_within_server_limits() {
     let catalog = agent_command_catalog("claude");
     let names = catalog
@@ -959,49 +705,6 @@ fn agent_command_catalog_is_stable_and_within_server_limits() {
     for required in ["projects", "sessions", "open", "resume", "stop", "release"] {
         assert!(codex_names.iter().any(|name| name == required));
     }
-}
-
-#[test]
-fn final_output_keeps_file_list_concise_and_relative() {
-    let workspace = Path::new("/tmp/project");
-    let mut files = (0..10)
-        .map(|index| FileChange {
-            path: workspace.join(format!("src/file-{index}.rs")),
-            summary: (index == 0).then(|| "updated parser".to_string()),
-        })
-        .collect::<Vec<_>>();
-    files.push(FileChange {
-        path: PathBuf::from("/private/secret/outside.rs"),
-        summary: None,
-    });
-    let output = final_turn_text(
-        "Done.",
-        TurnOutcome::Completed,
-        &files,
-        workspace,
-        true,
-        None,
-        None,
-    );
-    assert!(
-        output.contains("- [`src/file-0.rs`](file:///tmp/project/src/file-0.rs) — updated parser")
-    );
-    assert!(output.contains("- and 2 more"));
-    assert!(!output.contains("file-8.rs"));
-    assert!(!output.contains("/private/secret"));
-    assert!(output.contains("Checks: not reported separately."));
-
-    let shared_output = final_turn_text(
-        "Done.",
-        TurnOutcome::Completed,
-        &files,
-        workspace,
-        false,
-        None,
-        None,
-    );
-    assert!(shared_output.contains("- `src/file-0.rs` — updated parser"));
-    assert!(!shared_output.contains("file://"));
 }
 
 #[test]
@@ -1079,85 +782,6 @@ fn changed_file_paths_reject_replaced_workspace_roots() {
 }
 
 #[test]
-fn failed_and_interrupted_partial_output_stays_honest_without_raw_errors() {
-    let workspace = Path::new("/tmp/project");
-    let failed = final_turn_text(
-        "Partial output",
-        TurnOutcome::Failed,
-        &[],
-        workspace,
-        false,
-        None,
-        None,
-    );
-    assert!(failed.contains("Partial output"));
-
-    let authentication = final_turn_text(
-        "Partial output",
-        TurnOutcome::AuthenticationRequired,
-        &[],
-        workspace,
-        false,
-        None,
-        None,
-    );
-    assert!(authentication.contains("Partial output"));
-    assert!(authentication.contains(BridgeNotice::AuthenticationRequired.message()));
-    assert!(failed.contains("couldn’t finish"));
-    assert!(!failed.contains("secret diagnostic"));
-
-    let disconnected = final_turn_text(
-        "Partial output",
-        TurnOutcome::ConnectionLost,
-        &[],
-        workspace,
-        false,
-        None,
-        None,
-    );
-    assert!(disconnected.contains(BridgeNotice::AgentConnectionLost.message()));
-
-    let interrupted = final_turn_text(
-        "Partial output",
-        TurnOutcome::Interrupted,
-        &[],
-        workspace,
-        false,
-        None,
-        None,
-    );
-    assert_eq!(interrupted, "Stopped.");
-}
-
-#[test]
-fn failed_turn_reply_includes_provider_explanation_with_or_without_partial_output() {
-    let diagnostic = r#"{"error":{"message":"The 'gpt-6-astra' model requires a newer version of Codex. Please upgrade."}}"#;
-    for partial in ["", "Partial work"] {
-        let output = final_turn_text(
-            partial,
-            TurnOutcome::Failed,
-            &[],
-            Path::new("/tmp/project"),
-            false,
-            None,
-            Some(diagnostic),
-        );
-        assert!(output.contains("gpt-6-astra"));
-        assert!(output.contains("Please upgrade."));
-        assert!(output.contains(partial));
-        assert!(!output.contains("/status"));
-        assert!(!output.contains("{\"error\""));
-    }
-}
-
-#[test]
-fn utf16_truncation_respects_action_label_limit() {
-    let truncated = truncate_utf16(&"🦀".repeat(40), 64);
-    assert!(truncated.encode_utf16().count() <= 64);
-    assert!(truncated.ends_with('…'));
-}
-
-#[test]
 fn diagnostics_are_bounded_and_redact_secret_markers() {
     assert_eq!(
         safe_diagnostic("request used Authorization: Bearer private"),
@@ -1219,6 +843,10 @@ fn login_heals_only_a_bridge_that_lost_its_sign_in_or_recorded_failures() {
 #[tokio::test]
 async fn a_parked_agent_resumes_when_its_runtime_is_installed() {
     let directory = tempfile::tempdir().expect("tempdir");
+    let park_paths = BridgePaths::from_root(
+        directory.path().join("account"),
+        directory.path().join("unused"),
+    );
     let (account, _) = account_fixture();
     let mut installation = account.providers[0].clone();
     installation.executable = directory.path().join("codex");
@@ -1227,6 +855,7 @@ async fn a_parked_agent_resumes_when_its_runtime_is_installed() {
     let parked_installation = installation.clone();
     let parked = tokio::spawn(async move {
         park_until_runtime_recovers(
+            &park_paths,
             &parked_installation,
             PROVIDER_RUNTIME_SETUP,
             Duration::from_millis(20),
@@ -1246,8 +875,51 @@ async fn a_parked_agent_resumes_when_its_runtime_is_installed() {
 }
 
 #[tokio::test]
+async fn opencode_before_v2_stays_parked_until_it_is_upgraded() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let park_paths = BridgePaths::from_root(
+        directory.path().join("account"),
+        directory.path().join("unused"),
+    );
+    let (account, _) = account_fixture();
+    let mut installation = account.providers[0].clone();
+    installation.provider_id = "opencode".to_string();
+    installation.executable = directory.path().join("opencode");
+    fs::write(&installation.executable, b"#!/bin/sh\necho 1.19.4\n").expect("install 1.x");
+    set_file_mode(&installation.executable, 0o755).expect("make executable");
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let mut shutdown = Some(shutdown_rx);
+    let parked_installation = installation.clone();
+    let parked = tokio::spawn(async move {
+        park_until_runtime_recovers(
+            &park_paths,
+            &parked_installation,
+            PROVIDER_RUNTIME_SETUP,
+            Duration::from_millis(20),
+            &mut shutdown,
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        !parked.is_finished(),
+        "an executable OpenCode 1.x must not count as recovered"
+    );
+    fs::write(&installation.executable, b"#!/bin/sh\necho 2.2.0\n").expect("upgrade");
+    let resumed = tokio::time::timeout(Duration::from_secs(5), parked)
+        .await
+        .expect("re-probe finds OpenCode 2")
+        .expect("parked task");
+    assert!(resumed);
+}
+
+#[tokio::test]
 async fn a_revoked_bot_stays_parked_until_shutdown() {
     let directory = tempfile::tempdir().expect("tempdir");
+    let park_paths = BridgePaths::from_root(
+        directory.path().join("account"),
+        directory.path().join("unused"),
+    );
     let (account, _) = account_fixture();
     let mut installation = account.providers[0].clone();
     installation.executable = directory.path().join("codex");
@@ -1257,6 +929,7 @@ async fn a_revoked_bot_stays_parked_until_shutdown() {
     let mut shutdown = Some(shutdown_rx);
     let parked = tokio::spawn(async move {
         park_until_runtime_recovers(
+            &park_paths,
             &installation,
             PROVIDER_CREDENTIAL_SETUP,
             Duration::from_millis(20),
@@ -1311,43 +984,6 @@ fn a_suspect_owner_end_with_a_valid_probe_rebuilds_the_owner_connection() {
         owner_end_after_probe(SessionProbe::Revoked),
         OwnerConnectionEnd::Revoked
     );
-}
-
-#[test]
-fn bridge_v2_flag_leaves_providers_without_a_v2_driver_on_v1() {
-    assert!(v2_enabled_in(Some("all"), "codex"));
-    assert!(v2_enabled_in(Some("codex, claude"), "claude"));
-    assert!(!v2_enabled_in(Some("codex"), "claude"));
-    // OpenCode has a v2 adapter; application-major gating happens separately.
-    assert!(v2_enabled_in(Some("all"), "opencode"));
-    assert!(v2_enabled_in(Some("opencode"), "opencode"));
-}
-
-#[test]
-fn bridge_v2_is_the_default_for_qualified_providers_with_an_explicit_rollback() {
-    for provider in ["codex", "claude", "opencode", "amp"] {
-        assert!(v2_enabled_in(None, provider));
-        for setting in ["off", "false", "0", ""] {
-            assert!(!v2_enabled_in(Some(setting), provider));
-        }
-    }
-    assert!(!v2_enabled_in(Some("codex"), "claude"));
-    assert!(!v2_enabled_in(None, "unknown"));
-    assert!(!v2_enabled_in(Some("all"), "unknown"));
-}
-
-#[test]
-fn opencode_routing_preserves_legacy_versions_and_respects_v2_rollback() {
-    for setting in [None, Some("all"), Some("opencode"), Some("off")] {
-        assert!(!opencode_uses_v2(setting, "0.15.0").unwrap());
-        assert!(!opencode_uses_v2(setting, "1.19.4").unwrap());
-    }
-    assert!(opencode_uses_v2(None, "opencode v2.0.32").unwrap());
-    assert!(opencode_uses_v2(Some("all"), "2.0.32").unwrap());
-    assert!(!opencode_uses_v2(Some("off"), "2.0.32").unwrap());
-    assert!(!opencode_uses_v2(Some("codex"), "2.0.32").unwrap());
-    assert!(opencode_uses_v2(None, "unknown").is_err());
-    assert!(opencode_uses_v2(None, "3.0.0").is_err());
 }
 
 #[tokio::test]

@@ -616,8 +616,7 @@ pub(crate) async fn setup(
             AgentTarget::Hermes => hermes::preflight(&resolved.installed, &resolved.args)
                 .await
                 .map(|_| ()),
-            AgentTarget::Claude => bridge::preflight_claude_setup(!resolved.args.no_install)
-                .map_err(crate::errors::widen),
+            AgentTarget::Claude => bridge::preflight_claude_setup().map_err(crate::errors::widen),
             AgentTarget::Opencode => {
                 opencode::select_for_setup(&resolved.installed.opencode_installations)
                     .map(|_| ())

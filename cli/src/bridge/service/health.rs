@@ -93,6 +93,7 @@ impl RuntimeHealth {
         }
     }
 
+    #[cfg(test)]
     pub(in crate::bridge) fn ready() -> Self {
         Self {
             inline_connected: Arc::new(AtomicBool::new(true)),
@@ -104,10 +105,6 @@ impl RuntimeHealth {
 
     pub(in crate::bridge) fn mark_provider_unavailable(&self) {
         self.provider_ready.store(false, Ordering::Release);
-    }
-
-    pub(in crate::bridge) fn mark_provider_ready(&self) {
-        self.provider_ready.store(true, Ordering::Release);
     }
 
     pub(in crate::bridge) fn mark_stopped(&self) {

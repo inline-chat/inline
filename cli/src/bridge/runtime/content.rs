@@ -37,7 +37,6 @@ fn attachment_http_client() -> io::Result<&'static reqwest::Client> {
 
 pub(in crate::bridge) struct InboundContent {
     pub text: String,
-    pub unsupported_notice: Option<String>,
     pub attachments: Vec<InputAttachment>,
 }
 
@@ -51,7 +50,6 @@ pub(in crate::bridge) fn normalize_inbound_content(
             text: render_inline_text(text, entities, Some(addressed_bot))
                 .trim()
                 .to_string(),
-            unsupported_notice: None,
             attachments: Vec::new(),
         },
         MessageContent::Media {
@@ -66,10 +64,6 @@ pub(in crate::bridge) fn normalize_inbound_content(
             duration_ms,
             ..
         } => {
-            let label = file_name
-                .as_deref()
-                .filter(|name| !name.trim().is_empty())
-                .map_or_else(|| format!("{kind:?}").to_lowercase(), str::to_string);
             let text = caption
                 .as_deref()
                 .map(|caption| render_inline_text(caption, entities, Some(addressed_bot)))
@@ -94,11 +88,6 @@ pub(in crate::bridge) fn normalize_inbound_content(
                 });
             InboundContent {
                 text,
-                unsupported_notice: attachment.is_none().then(|| {
-                    format!(
-                        "I can’t access the attached {label} because Inline did not provide a download URL."
-                    )
-                }),
                 attachments: attachment.into_iter().collect(),
             }
         }
@@ -373,7 +362,6 @@ mod tests {
         })
         .expect("text content");
         assert_eq!(normalized.text, "inspect this");
-        assert_eq!(normalized.unsupported_notice, None);
         assert!(normalized.attachments.is_empty());
 
         assert!(
@@ -401,12 +389,6 @@ mod tests {
         .expect("media content");
 
         assert_eq!(normalized.text, "/help");
-        assert_eq!(
-            normalized.unsupported_notice.as_deref(),
-            Some(
-                "I can’t access the attached notes.txt because Inline did not provide a download URL."
-            )
-        );
         assert!(normalized.attachments.is_empty());
     }
 
@@ -427,12 +409,6 @@ mod tests {
         .expect("media content");
 
         assert_eq!(normalized.text, "Review the attached image.");
-        assert!(
-            normalized
-                .unsupported_notice
-                .as_deref()
-                .is_some_and(|notice| notice.contains("attached photo"))
-        );
     }
 
     #[test]
@@ -462,7 +438,6 @@ mod tests {
         .expect("media content");
 
         assert_eq!(normalized.text, "inspect this");
-        assert_eq!(normalized.unsupported_notice, None);
         assert_eq!(normalized.attachments.len(), 1);
         assert_eq!(normalized.attachments[0].kind, InputAttachmentKind::Image);
         assert_eq!(

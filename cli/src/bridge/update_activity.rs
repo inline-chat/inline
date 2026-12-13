@@ -81,9 +81,6 @@ impl Activity {
             id,
         })
     }
-    pub fn key(&self) -> BusyKey {
-        self.key_with(None)
-    }
     /// A key that status names, like "chat 13416", when it holds an update.
     pub fn labeled_key(&self, label: String) -> BusyKey {
         self.key_with(Some(label))
@@ -276,22 +273,6 @@ mod tests {
         }
         assert!(activity.prepare());
         assert!(activity.enter().is_none());
-    }
-
-    #[test]
-    fn queued_work_and_questions_close_the_admission_race() {
-        let activity = Activity::new();
-        let queued = activity.enter().unwrap();
-        assert!(!activity.prepare());
-        let question = activity.key();
-        question.set(true);
-        drop(queued);
-        assert!(!activity.prepare());
-        question.set(false);
-        assert!(activity.prepare());
-        assert!(activity.enter().is_none());
-        activity.cancel();
-        assert!(activity.enter().is_some());
     }
 
     /// A waiting update names the thread that has held it longest, and for

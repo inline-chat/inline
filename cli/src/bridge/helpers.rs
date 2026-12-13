@@ -49,54 +49,6 @@ pub(super) fn safe_diagnostic(error: &str) -> String {
     truncate(&normalized, 512)
 }
 
-/// Chat can be shared with people who do not have access to the provider host.
-/// Keep host paths in local diagnostics, not in the provider explanation we post.
-pub(super) fn safe_chat_diagnostic(error: &str) -> Option<String> {
-    // Scrub complete URLs before truncating, while preserving useful slash
-    // commands that the general transcript scrubber treats as filesystem paths.
-    let redacted_urls = error
-        .split_whitespace()
-        .map(|word| {
-            if word.contains("://") {
-                inline_agent_bridge::sanitize_diagnostic_text(word).unwrap_or_default()
-            } else {
-                word.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    let message = safe_diagnostic(&redacted_urls);
-    let has_host_path = error
-        .split(|character: char| {
-            character.is_whitespace()
-                || matches!(
-                    character,
-                    '"' | '\'' | '`' | '=' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';'
-                )
-        })
-        .any(|word| {
-            // An ordinary help URL is useful; file URLs and absolute paths are not.
-            let lowered = word.to_ascii_lowercase();
-            if lowered.starts_with("https://") || lowered.starts_with("http://") {
-                return false;
-            }
-            word.split(':').any(|part| {
-                if matches!(
-                    part.trim_end_matches(['.', '!', '?']),
-                    "/status" | "/compact" | "/resume" | "/new" | "/stop" | "/help"
-                ) {
-                    return false;
-                }
-                part.starts_with('/')
-                    || part.starts_with('\\')
-                    || part.starts_with("~/")
-                    || part.starts_with("~\\")
-            })
-        });
-    (!message.is_empty() && message != "[redacted provider diagnostic]" && !has_host_path)
-        .then_some(message)
-}
-
 pub(super) fn safe_relative_path(path: &Path, workspace: &Path) -> Option<PathBuf> {
     let has_unsafe_component = |path: &Path| {
         path.components().any(|component| {
@@ -431,13 +383,6 @@ pub(super) fn now_seconds() -> i64 {
         .as_secs() as i64
 }
 
-pub(super) fn now_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
 pub(super) fn interaction_random_id(kind: &str, token: &str) -> RandomId {
     let mut digest = Sha256::new();
     digest.update(b"inline-agent-bridge-interaction-v1");
@@ -564,23 +509,4 @@ pub(super) fn truncate(value: &str, maximum: usize) -> String {
         boundary -= 1;
     }
     format!("{}…", &value[..boundary])
-}
-
-pub(super) fn truncate_utf16(value: &str, maximum: usize) -> String {
-    if value.encode_utf16().count() <= maximum {
-        return value.to_string();
-    }
-    let content_limit = maximum.saturating_sub(1);
-    let mut output = String::new();
-    let mut units = 0;
-    for character in value.chars() {
-        let character_units = character.len_utf16();
-        if units + character_units > content_limit {
-            break;
-        }
-        output.push(character);
-        units += character_units;
-    }
-    output.push('…');
-    output
 }

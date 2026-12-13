@@ -5,7 +5,7 @@
 //! authors bot messages.
 
 use super::*;
-use inline_client::{ClientStatus, ClientStore, DialogFollowMode, UpdateDialogFollowModeRequest};
+use inline_client::{ClientStatus, ClientStore, DialogFollowMode};
 
 /// A change in the owner connection that the service must act on.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -237,13 +237,6 @@ impl OwnerControl {
             .and_then(|dialog| dialog.follow_mode))
     }
 
-    pub(super) async fn user(
-        &self,
-        user_id: i64,
-    ) -> Result<Option<inline_client::UserRecord>, Box<dyn std::error::Error + Send + Sync>> {
-        Ok(self.store().user(InlineId::new(user_id)).await?)
-    }
-
     pub(super) async fn resolve_owner_dm_chat_id(
         &self,
         bot_user_id: i64,
@@ -262,20 +255,6 @@ impl OwnerControl {
             .into());
         }
         Ok(direct_message.chat_id.get())
-    }
-
-    pub(super) async fn set_follow_mode(
-        &self,
-        chat_id: i64,
-        mode: DialogFollowMode,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        self.client()
-            .update_dialog_follow_mode(UpdateDialogFollowModeRequest {
-                chat_id: InlineId::new(chat_id),
-                mode,
-            })
-            .await?;
-        Ok(())
     }
 
     pub(super) async fn connect_agent_session(

@@ -1144,8 +1144,6 @@ enum BridgeDevCommand {
     #[command(hide = true)]
     Settings(BridgeDevSettingsArgs),
     #[command(hide = true)]
-    WorkspacePicker(BridgeDevWorkspacePickerArgs),
-    #[command(hide = true)]
     ObserveTyping(BridgeDevObserveTypingArgs),
 }
 
@@ -1169,16 +1167,6 @@ struct BridgeDevSettingsArgs {
     string_value: Option<String>,
     #[arg(long, conflicts_with = "string_value", requires = "item")]
     bool_value: Option<bool>,
-}
-
-#[derive(Args)]
-struct BridgeDevWorkspacePickerArgs {
-    #[arg(long)]
-    bot_user_id: i64,
-    #[arg(long)]
-    chat_id: i64,
-    #[arg(long, value_name = "PATH")]
-    folder: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -4052,17 +4040,6 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                                 bool_value: args.bool_value,
                             },
                             json_format,
-                        )
-                        .await.map_err(crate::errors::widen)?;
-                    }
-                    BridgeDevCommand::WorkspacePicker(args) => {
-                        let owner_auth = require_owner_credential(&auth_store)?;
-                        bridge::debug_probe_workspace_picker(
-                            &config,
-                            owner_auth,
-                            args.bot_user_id,
-                            args.chat_id,
-                            args.folder,
                         )
                         .await.map_err(crate::errors::widen)?;
                     }
@@ -10242,36 +10219,6 @@ mod cli_parsing_tests {
                     },
             } => assert_eq!(args.folder, PathBuf::from("/tmp/project")),
             _ => panic!("expected hidden Codex bridge development command"),
-        }
-    }
-
-    #[test]
-    fn parses_hidden_workspace_picker_probe_without_exposing_endpoint_fields() {
-        let cli = Cli::try_parse_from([
-            "inline",
-            "bridge",
-            "dev",
-            "workspace-picker",
-            "--bot-user-id",
-            "17",
-            "--chat-id",
-            "42",
-            "--folder",
-            "/tmp/project",
-        ])
-        .unwrap();
-        match cli.command {
-            Command::Bridge {
-                command:
-                    BridgeCommand::Dev {
-                        command: BridgeDevCommand::WorkspacePicker(args),
-                    },
-            } => {
-                assert_eq!(args.bot_user_id, 17);
-                assert_eq!(args.chat_id, 42);
-                assert_eq!(args.folder, Some(PathBuf::from("/tmp/project")));
-            }
-            _ => panic!("expected hidden workspace picker development command"),
         }
     }
 

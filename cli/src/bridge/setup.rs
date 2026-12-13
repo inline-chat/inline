@@ -43,24 +43,6 @@ pub(super) fn workspace_label(path: &Path) -> String {
         .to_string()
 }
 
-pub(super) fn working_directory_message(path: &Path) -> String {
-    let home = env::var_os("HOME").map(PathBuf::from);
-    let canonical_home = home.as_deref().and_then(|home| fs::canonicalize(home).ok());
-    let relative = canonical_home
-        .as_deref()
-        .and_then(|home| path.strip_prefix(home).ok())
-        .or_else(|| {
-            home.as_deref()
-                .and_then(|home| path.strip_prefix(home).ok())
-        });
-    let display = match relative {
-        Some(relative) if relative.as_os_str().is_empty() => "~".to_string(),
-        Some(relative) => format!("~/{}", relative.display()),
-        None => format!("…/{}", workspace_label(path)),
-    };
-    format!("Working directory: {}", markdown_code_span(&display))
-}
-
 /// "Mo's Codex · MacBook Pro" from the owner, the provider and the machine
 /// ("Mo's MacBook Pro" names the owner once). An owner without a first name,
 /// as after signing up in the terminal, gets "My Codex".
@@ -87,22 +69,7 @@ fn default_bot_name(first_name: Option<&str>, provider: &str, machine: &str) -> 
 }
 
 #[cfg(test)]
-mod working_directory_tests {
-    use super::*;
-
-    #[test]
-    fn working_directory_is_home_relative_and_markdown_safe() {
-        let home = env::var_os("HOME").map(PathBuf::from).expect("test home");
-        assert_eq!(
-            working_directory_message(&home.join("dev/inline")),
-            "Working directory: `~/dev/inline`"
-        );
-        assert_eq!(
-            working_directory_message(Path::new("/outside/example")),
-            "Working directory: `…/example`"
-        );
-    }
-}
+mod working_directory_tests {}
 
 pub(super) async fn wait_for_control_shutdown(
     shutdown_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
@@ -172,15 +139,6 @@ async fn supervisor_gone() {
         },
         _ => std::future::pending().await,
     }
-}
-
-pub(super) async fn wait_for_provider_exit(
-    process_status: ProviderProcessStatus,
-    health: service::RuntimeHealth,
-) -> String {
-    let description = process_status.wait_for_exit().await;
-    health.mark_provider_unavailable();
-    description
 }
 
 pub(super) struct ProvisionedBridge {

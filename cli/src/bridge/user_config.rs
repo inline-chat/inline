@@ -151,19 +151,6 @@ pub enum OperatorMutation {
     Remove,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ReplyThreadDefaultSource {
-    Provider,
-    Global,
-    BuiltIn,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ReplyThreadDefault {
-    pub mode: ReplyThreadMode,
-    pub source: ReplyThreadDefaultSource,
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct OperatorPolicyOutput {
@@ -556,90 +543,6 @@ pub(super) fn operator_policy_for_provider(
     )?)
 }
 
-fn effective_reply_thread_default(
-    provider_id: &str,
-    config: Option<&InlineUserConfig>,
-) -> ReplyThreadDefault {
-    let Some(agent_bridge) = config.and_then(|config| config.agent_bridge.as_ref()) else {
-        return ReplyThreadDefault {
-            mode: ReplyThreadMode::Auto,
-            source: ReplyThreadDefaultSource::BuiltIn,
-        };
-    };
-    if let Some(mode) = agent_bridge
-        .providers
-        .get(provider_id)
-        .and_then(|provider| provider.reply_threads)
-    {
-        ReplyThreadDefault {
-            mode,
-            source: ReplyThreadDefaultSource::Provider,
-        }
-    } else if let Some(mode) = agent_bridge.reply_threads {
-        ReplyThreadDefault {
-            mode,
-            source: ReplyThreadDefaultSource::Global,
-        }
-    } else {
-        ReplyThreadDefault {
-            mode: ReplyThreadMode::Auto,
-            source: ReplyThreadDefaultSource::BuiltIn,
-        }
-    }
-}
-
-pub(super) fn reply_thread_default_for_provider(
-    account: &AccountBridgeConfig,
-    provider_id: &str,
-) -> Result<ReplyThreadDefault, Box<dyn std::error::Error + Send + Sync>> {
-    configured_provider(account, provider_id)?;
-    let path = inline_user_config_path()?;
-    let config = load_user_config(&path)?;
-    Ok(effective_reply_thread_default(provider_id, config.as_ref()))
-}
-
-pub(super) fn add_operator_for_provider(
-    owner_user_id: i64,
-    provider_id: &str,
-    user_id: i64,
-) -> Result<OperatorPolicy, Box<dyn std::error::Error + Send + Sync>> {
-    if owner_user_id <= 0 || user_id <= 0 || !is_safe_identifier(provider_id) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "operator policy requires positive user IDs and a valid provider ID",
-        )
-        .into());
-    }
-    let path = inline_user_config_path()?;
-    let config_lock = acquire_user_config_lock(&path)?;
-    let mut user_config = load_user_config_for_write(&path, owner_user_id)?.unwrap_or_default();
-    let agent_bridge = user_config
-        .agent_bridge
-        .get_or_insert_with(AgentBridgeUserConfig::default);
-    let global_allowed_user_ids = agent_bridge.allowed_user_ids.clone();
-    let allowed_user_ids = &mut agent_bridge
-        .providers
-        .entry(provider_id.to_string())
-        .or_insert_with(|| ProviderPolicyConfig {
-            allowed_user_ids: global_allowed_user_ids,
-            reply_threads: None,
-        })
-        .allowed_user_ids;
-    if user_id != owner_user_id && !allowed_user_ids.contains(&user_id) {
-        allowed_user_ids.push(user_id);
-    }
-    allowed_user_ids.sort_unstable();
-    allowed_user_ids.dedup();
-    let updated_allowed_user_ids = allowed_user_ids.clone();
-    validate_agent_bridge_config(agent_bridge)?;
-    write_private_toml(&path, &user_config)?;
-    drop(config_lock);
-    Ok(OperatorPolicy::from_allowed(
-        owner_user_id,
-        updated_allowed_user_ids,
-    )?)
-}
-
 pub fn operators_list(
     config: &Config,
     provider_id: Option<&str>,
@@ -872,43 +775,6 @@ mod tests {
         assert_eq!(codex_source, "global_default");
         assert_eq!(claude, [60]);
         assert_eq!(claude_source, "provider_override");
-    }
-
-    #[test]
-    fn reply_thread_defaults_resolve_provider_then_global_then_builtin() {
-        let configured: InlineUserConfig = toml::from_str(
-            r#"
-                [agent_bridge]
-                reply_threads = "on"
-
-                [agent_bridge.providers.claude]
-                reply_threads = "off"
-            "#,
-        )
-        .expect("config");
-
-        assert_eq!(
-            effective_reply_thread_default("claude", Some(&configured)),
-            ReplyThreadDefault {
-                mode: ReplyThreadMode::Off,
-                source: ReplyThreadDefaultSource::Provider,
-            }
-        );
-        assert_eq!(
-            effective_reply_thread_default("codex", Some(&configured)),
-            ReplyThreadDefault {
-                mode: ReplyThreadMode::On,
-                source: ReplyThreadDefaultSource::Global,
-            }
-        );
-        let built_in = effective_reply_thread_default("codex", None);
-        assert_eq!(
-            built_in,
-            ReplyThreadDefault {
-                mode: ReplyThreadMode::Auto,
-                source: ReplyThreadDefaultSource::BuiltIn,
-            }
-        );
     }
 
     #[test]

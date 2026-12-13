@@ -1,52 +1,20 @@
-//! Durable turn recovery shared by process startup and in-process provider restart.
+//! Closes the open work a v1 bridge left behind (see `settle_v1_leftovers`).
 
 use super::*;
 
-#[derive(Clone, Copy, Debug)]
-pub(super) enum InterruptionKind {
-    BridgeRestart,
-    BridgeUpdate,
-    ProviderRestart,
-}
-
-impl InterruptionKind {
-    fn failure(self) -> &'static str {
-        match self {
-            Self::BridgeRestart => "bridge process restarted during the turn",
-            Self::BridgeUpdate => "bridge moved to v2 before the turn finished",
-            Self::ProviderRestart => "local agent disconnected during the turn",
-        }
-    }
-
-    fn message(self) -> &'static str {
-        match self {
-            Self::BridgeRestart => {
-                "This turn was interrupted when the bridge restarted. Send it again if you still want me to continue."
-            }
-            Self::BridgeUpdate => {
-                "This didn't finish before the bridge was updated. Send it again if you still want it."
-            }
-            Self::ProviderRestart => {
-                "This turn was interrupted when the local agent disconnected. Send it again after the agent reconnects."
-            }
-        }
-    }
-}
+/// Turns v1 accepted but never finished get this failure and reply.
+pub(super) const V1_LEFTOVER_FAILURE: &str = "bridge moved to v2 before the turn finished";
+pub(super) const V1_LEFTOVER_MESSAGE: &str =
+    "This didn't finish before the bridge was updated. Send it again if you still want it.";
 
 pub(super) async fn recover_provider_inbox(
     bot: &InlineClient,
     store: &BridgeStore,
     installation_id: &InstallationId,
-    interruption: InterruptionKind,
+    notice: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     store.recover_session_pickers(installation_id, now_seconds())?;
-    recover_session_picker_commands(
-        bot,
-        store,
-        installation_id,
-        matches!(interruption, InterruptionKind::BridgeUpdate),
-    )
-    .await?;
+    recover_session_picker_commands(bot, store, installation_id, true).await?;
     for request in store
         .expire_open_command_choice_requests_for_installation(installation_id, now_seconds())?
     {
@@ -153,8 +121,8 @@ pub(super) async fn recover_provider_inbox(
     }
     store.stage_interrupted_inbound_for_installation(
         installation_id,
-        interruption.failure(),
-        interruption.message(),
+        V1_LEFTOVER_FAILURE,
+        notice,
     )?;
 
     recover_pending_final_sends_with_transport(

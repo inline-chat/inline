@@ -260,21 +260,6 @@ pub(crate) fn report_bridge_runtime_error(
     );
 }
 
-pub(crate) fn report_bridge_provider_exit(target: &str) {
-    capture_bridge_runtime_event(
-        target,
-        "provider_process",
-        "provider_process_exited",
-        None,
-        None,
-        None,
-    );
-}
-
-pub(crate) fn report_bridge_configuration_fallback(target: &str, failure: &'static str) {
-    capture_bridge_runtime_event(target, "agent_configuration", failure, None, None, None);
-}
-
 /// A terminal needs-setup stop of the account service or of one agent.
 pub(crate) fn report_bridge_setup_required(target: &str, failure: &'static str) {
     // A missing or unsupported runtime on the user's machine (or a Dot that
@@ -405,15 +390,6 @@ pub(crate) fn report_bridge_owner_dm_event(
     failure: &'static str,
 ) {
     capture_bridge_runtime_event(target, phase, failure, None, None, None);
-}
-
-pub(crate) fn bridge_error_requires_provider_restart(
-    error: &(dyn std::error::Error + 'static),
-) -> bool {
-    matches!(
-        classify_bridge_runtime_failure(error),
-        "ambiguous_provider_timeout" | "provider_epoch_ended" | "provider_process_exited"
-    )
 }
 
 fn capture_bridge_runtime_event(
@@ -1695,29 +1671,6 @@ mod tests {
         assert!(should_report_bridge_attempt(3));
         assert!(should_report_bridge_attempt(8));
         assert!(!should_report_bridge_attempt(5));
-    }
-
-    #[test]
-    fn only_provider_epoch_failures_request_a_restart() {
-        let local_delivery = std::io::Error::other("database write failed");
-        let provider_epoch = std::io::Error::other("local agent connection epoch ended");
-        let typed_provider_epoch = std::io::Error::new(
-            std::io::ErrorKind::ConnectionAborted,
-            "private turn cleanup diagnostic",
-        );
-        let ambiguous_start =
-            std::io::Error::other("thread/start timed out with an unknown provider outcome");
-
-        assert!(!bridge_error_requires_provider_restart(&local_delivery));
-        assert!(bridge_error_requires_provider_restart(&provider_epoch));
-        assert!(bridge_error_requires_provider_restart(
-            &typed_provider_epoch
-        ));
-        assert_eq!(
-            classify_bridge_runtime_failure(&typed_provider_epoch),
-            "provider_epoch_ended"
-        );
-        assert!(bridge_error_requires_provider_restart(&ambiguous_start));
     }
 
     #[test]

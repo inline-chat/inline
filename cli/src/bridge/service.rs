@@ -1117,25 +1117,27 @@ pub(super) async fn doctor(
             detail: "service definition path is unavailable".to_string(),
         });
     let runtime = status(paths, account, secrets, installation).await;
-    let provider = match super::probe_configured_provider_async_with_runtime(
-        &installation.provider_id,
-        &installation.executable,
-        installation.provider_runtime.clone(),
-    )
-    .await
-    {
+    // Amp runs the adapter this CLI pins, as the bridge resolves it.
+    let executable = if installation.provider_id == "amp" {
+        super::current_amp_adapter(paths, installation, false).await
+    } else {
+        Ok(installation.executable.clone())
+    };
+    let probe = match executable {
+        Ok(executable) => {
+            super::probe_configured_provider_async_with_runtime(
+                &installation.provider_id,
+                &executable,
+                installation.provider_runtime.clone(),
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
+    let provider = match probe {
         Ok(probe) => Check {
             ok: true,
-            detail: if probe.provider_id == "opencode"
-                && inline_agent_driver_acp::parse_opencode_version(&probe.version)
-                    .is_some_and(|v| v.major < 2)
-            {
-                format!(
-                    "{} — {}",
-                    probe.version,
-                    inline_agent_driver_acp::OPENCODE_V1_GUIDANCE
-                )
-            } else if let Some(runtime) = probe.provider_runtime {
+            detail: if let Some(runtime) = probe.provider_runtime {
                 format!(
                     "{} via {} ({}) — {}",
                     probe.executable.display(),
