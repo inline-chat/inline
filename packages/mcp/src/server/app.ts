@@ -4,6 +4,7 @@ import { Mcp } from "./mcp/handler"
 import { modernRequestHeaderHint } from "./mcp/modern"
 import { defaultAllowedHosts, defaultAllowedOriginHosts, defaultConfig, type McpConfig } from "./config"
 import { mcpProcessIdentity } from "./process-diagnostics"
+import { RequestLog, traceMcpRequest } from "./observability/request-log"
 
 export type InlineMcpApp = {
   fetch(req: Request): Promise<Response>
@@ -178,35 +179,40 @@ export function createApp(options?: CreateAppOptions): InlineMcpApp {
       }
 
       const isMcp = url.pathname === "/mcp" || url.pathname === "/mcp/v2"
-      // Defer any body-based compatibility detection until authentication.
-      // Correct modern requests supply version/method headers and never consume
-      // the session-initialization budget, even if a stale session ID is sent.
-      const modern = isMcp ? modernRequestHeaderHint(req) : false
-      if (isMcp && req.method === "POST" && (modern || !req.headers.get("mcp-session-id"))) {
-        const nowMs = Date.now()
-        const ip = resolveClientIp(req)
-        const rateLimit = consumeRateLimit(`endpoint:mcp-${modern ? "request" : "init"}:${ip}`, nowMs, modern === true)
+      if (isMcp) {
+        return await traceMcpRequest(req, url.pathname, async () => {
+          // Defer any body-based compatibility detection until authentication.
+          // Correct modern requests supply version/method headers and never consume
+          // the session-initialization budget, even if a stale session ID is sent.
+          const modern = modernRequestHeaderHint(req)
+          if (req.method === "POST" && (modern || !req.headers.get("mcp-session-id"))) {
+            const nowMs = Date.now()
+            const ip = resolveClientIp(req)
+            const rateLimit = consumeRateLimit(`endpoint:mcp-${modern ? "request" : "init"}:${ip}`, nowMs, modern === true)
 
-        if (!rateLimit.allowed) {
-          return finish(
-            withJson(
-              { error: "rate_limited", error_description: modern ? "Too many MCP requests." : "Too many MCP initialization attempts." },
-              {
-                status: 429,
-                headers: { "retry-after": String(rateLimit.retryAfterSeconds) },
-              },
-            ),
-          )
-        }
+            if (!rateLimit.allowed) {
+              RequestLog.noteError("rate_limited")
+              return finish(
+                withJson(
+                  { error: "rate_limited", error_description: modern ? "Too many MCP requests." : "Too many MCP initialization attempts." },
+                  {
+                    status: 429,
+                    headers: { "retry-after": String(rateLimit.retryAfterSeconds) },
+                  },
+                ),
+              )
+            }
+          }
+
+          const mcpRes = (await legacyMcp.handle(req, url, modern)) ?? (await submissionMcp.handle(req, url, modern))
+          return finish(mcpRes ?? notFound())
+        })
       }
 
       if (url.pathname === "/health") {
         const revision = mcpProcessIdentity().revision
         return finish(withJson({ ok: true, ...(revision ? { revision } : {}) }))
       }
-
-      const mcpRes = (await legacyMcp.handle(req, url, modern)) ?? (await submissionMcp.handle(req, url, modern))
-      if (mcpRes) return finish(mcpRes)
 
       const oauthRes = await OAuth.handle(req, url, config)
       if (oauthRes) return finish(oauthRes)
