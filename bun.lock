@@ -95,6 +95,7 @@
         "@inline-chat/protocol": "workspace:*",
         "@inline-chat/realtime-sdk": "workspace:*",
         "@modelcontextprotocol/sdk": "^1.32.0",
+        "@sentry/bun": "10",
         "zod": "^4.6.7",
       },
       "devDependencies": {

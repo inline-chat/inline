@@ -1,4 +1,6 @@
 import { withRpcAccounting } from "../inline/rpc-accounting"
+import { classifyMcpFailure, RequestLog } from "../observability/request-log"
+import { reportUnexpected } from "../observability/sentry"
 import { Buffer } from "node:buffer"
 import { lookup } from "node:dns/promises"
 import { request as httpsRequest } from "node:https"
@@ -161,6 +163,8 @@ export function logToolCall(line: {
   /** The name the MCP client reports for itself (clientInfo), clipped; self-reported, so logs only. */
   mcpClient: string | null
   outcome: "ok" | "error"
+  /** Closed classification of a failure (see toolFailureKind); null on success. */
+  errorKind: string | null
   rpcs: Record<string, number>
   durationMs: number
 }): void {
@@ -178,17 +182,26 @@ function registerInlineTool(
   ;(server.registerTool as any)(name, config, async (args: any, extra: any) => {
     const grant = toolCallGrants.get(server)
     const startedAt = performance.now()
+    const mcpClient = reportedClientName(server, extra)
+    RequestLog.noteTool(name, mcpClient)
     // Exactly this call's RPCs, even when calls on one session overlap.
     const rpcs: Record<string, number> = {}
     let outcome: "ok" | "error" = "ok"
+    let errorKind: string | null = null
     try {
       const result = await withRpcAccounting(rpcs, () => cb(args, extra as { authInfo?: AuthInfo }))
-      if (result.isError) outcome = "error"
+      if (result.isError) {
+        outcome = "error"
+        errorKind = "tool_error"
+      }
       return result
     } catch (error) {
       outcome = "error"
+      errorKind = toolFailureKind(error)
+      if (errorKind === "unexpected") reportUnexpected(error, "mcp.tool")
       return toolExecutionError(error, resourceMetadataUrl)
     } finally {
+      if (errorKind) RequestLog.noteError(errorKind)
       if (grant) {
         logToolCall({
           tool: name,
@@ -196,14 +209,23 @@ function registerInlineTool(
           grantId: grant.id,
           clientId: grant.clientId,
           app: grant.viaApp ?? null,
-          mcpClient: reportedClientName(server, extra),
+          mcpClient,
           outcome,
+          errorKind,
           rpcs,
           durationMs: Math.round(performance.now() - startedAt),
         })
       }
     }
   })
+}
+
+/** Why a tool call threw, as a closed code: never the error's message. */
+export function toolFailureKind(error: unknown): string {
+  if (error instanceof InsufficientScopeError) return "insufficient_scope"
+  if (error instanceof ProfileAuthenticationError) return "profile_unauthenticated"
+  if (error instanceof InlineAccessDeniedError) return "access_denied"
+  return classifyMcpFailure(error)
 }
 
 /**
