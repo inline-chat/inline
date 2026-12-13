@@ -154,6 +154,8 @@ describe("billing notifications", () => {
 
     remote = { ...remote, status: "active" }
     await applyNotification(config, event({ type: "customer.subscription.updated", orderId, plan: "team-monthly", subscriptionId: "sub_3ds" }))
+    expect((await db.select().from(billingSubscriptions).where(isNull(billingSubscriptions.endedAt))).map((sub) => sub.funding)).toEqual(["comp"])
+    await applyNotification(config, event({ type: "invoice.paid", orderId, plan: "team-monthly", subscriptionId: "sub_3ds" }))
     live = await db.select().from(billingSubscriptions).where(and(eq(billingSubscriptions.spaceId, space.id), isNull(billingSubscriptions.endedAt)))
     expect(live.map((sub) => sub.funding)).toEqual(["stripe"])
     ;[row] = await db.select().from(spaces).where(eq(spaces.id, space.id))

@@ -8,6 +8,7 @@ import {
   billingPage,
   handleBillingWebhook,
 } from "../../modules/billing/http"
+import { recoverReturnedCheckout } from "../../modules/billing/recovery"
 import { webResponseToHttpServerResponse } from "./webResponse"
 
 class BillingTransportError extends Data.TaggedError("BillingTransportError") {}
@@ -29,7 +30,17 @@ const webhook = Effect.gen(function* () {
 }).pipe(Effect.catchTag("BillingTransportError", () => Effect.succeed(failed)))
 
 const page = (kind: "return" | "cancel" | "managed") =>
-  Effect.promise(() => Promise.resolve(webResponseToHttpServerResponse(billingPage(kind))))
+  Effect.gen(function* () {
+    if (kind === "return") {
+      const request = yield* HttpServerRequest.HttpServerRequest
+      // A slow checkout service must not strand the browser. Webhooks and the sweeper keep working.
+      yield* Effect.tryPromise(() => {
+        const url = new URL(request.url, "https://api.inline.chat")
+        return recoverReturnedCheckout(url.searchParams.get("session_id"))
+      }).pipe(Effect.timeout("2 seconds"), Effect.ignore)
+    }
+    return webResponseToHttpServerResponse(billingPage(kind))
+  })
 
 /** Checkout service webhook and the browser pages Stripe sends buyers back to. */
 export const BillingRoutesLive = Layer.effectDiscard(

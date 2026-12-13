@@ -3,8 +3,10 @@ import {
   availablePlans,
   BillingError,
   billingOpenFor,
+  checkoutConfig,
   createCheckout,
   createPortal,
+  hasManagedSubscription,
   manageableSpaceIds,
   subjectBilling,
 } from "@in/server/modules/billing/service"
@@ -56,7 +58,8 @@ const encodeSubscription = (subscription: DbBillingSubscription, viewerUserId: n
   seats: subscription.seats,
   paidThrough: subscription.paidThrough ? BigInt(Math.floor(subscription.paidThrough.getTime() / 1000)) : undefined,
   cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
-  canManage: subscription.funding === "stripe" && subscription.payerUserId === viewerUserId,
+  canManage: subscription.funding === "stripe" && !!subscription.stripeSubscriptionId
+    && subscription.livemode === checkoutConfig()?.live && subscription.payerUserId === viewerUserId,
 })
 
 const encodeAccount = async (subject: { userId: number } | { spaceId: number }, viewerUserId: number): Promise<BillingAccount> => {
@@ -79,12 +82,14 @@ const encodeAccount = async (subject: { userId: number } | { spaceId: number }, 
 
 export async function getBillingHandler(_input: GetBillingInput, context: HandlerContext): Promise<GetBillingResult> {
   limit(context, "get", 60)
-  if (context.isBot || !(await billingOpenFor(context.userId))) throw RealtimeRpcError.BadRequestWithReason("billing_unavailable")
+  if (context.isBot) throw RealtimeRpcError.BadRequestWithReason("billing_unavailable")
+  const open = await billingOpenFor(context.userId)
+  if (!open && !(await hasManagedSubscription(context.userId))) throw RealtimeRpcError.BadRequestWithReason("billing_unavailable")
   const spaceIds = await manageableSpaceIds(context.userId)
   return {
     me: await encodeAccount({ userId: context.userId }, context.userId),
     spaces: await Promise.all(spaceIds.map((spaceId) => encodeAccount({ spaceId }, context.userId))),
-    plans: availablePlans().map((plan) => ({
+    plans: (open ? availablePlans() : []).map((plan) => ({
       code: plan.code,
       plan: plan.plan,
       interval: plan.interval,

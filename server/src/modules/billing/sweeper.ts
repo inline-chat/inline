@@ -1,4 +1,5 @@
 import { Log } from "@in/server/utils/log"
+import { recoverPendingCheckouts } from "./recovery"
 import { checkoutConfig, sweepBilling, syncSeats } from "./service"
 
 const log = new Log("billing.sweeper")
@@ -18,6 +19,7 @@ const tick = async () => {
     const updated = await syncSeats()
     if (updated) log.info("billing seats synced", { count: updated })
   }
+  await recoverPendingCheckouts()
 }
 
 /** Expires lapsed plans and keeps per-seat quantities current. Idempotent across servers. */
