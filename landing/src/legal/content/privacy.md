@@ -14,7 +14,7 @@ We collect information needed to create, secure, and operate your account, such 
 
 ### Plans and payments
 
-When you start checkout, we send Stripe an order identifier, your chosen plan, the number of seats, and your account email if available. Stripe hosts checkout and processes the payment through Link. You enter card details on the payment page. Inline does not receive your full card number.
+When you start checkout, we send our checkout service an order identifier, your chosen plan, the number of seats, and your account email if available. It passes these to Stripe, which hosts checkout and processes the payment through Link. You enter card details on the payment page. Inline does not receive your full card number.
 
 We keep order and subscription identifiers, payment status, plan dates, and any account credits to provide access, manage renewals, and help with billing questions. Other users can see your personal plan badge on your profile. Space admins can see the space’s plan, seat count, and remaining credit.
 
