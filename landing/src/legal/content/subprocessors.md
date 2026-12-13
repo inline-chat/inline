@@ -1,6 +1,6 @@
 # Subprocessors
 
-Last updated: November 19, 2026.
+Last updated: December 13, 2026.
 
 Inline uses the following third-party providers to operate the Services. Which providers process customer data may vary by deployment and by the features a customer uses.
 
@@ -29,6 +29,12 @@ Inline uses the following third-party providers to operate the Services. Which p
 | --- | --- |
 | Sentry | Error tracking, crash reporting, performance diagnostics, and release diagnostics. |
 | IPinfo | Approximate IP-based location lookup for waitlist and abuse-prevention workflows. |
+
+## Payments
+
+| Provider | Purpose |
+| --- | --- |
+| Stripe | Checkout, payment processing, subscriptions, receipts and refunds for paid plans, including payments through Link. |
 
 ## AI Providers
 
