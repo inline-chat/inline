@@ -116,11 +116,11 @@ Codex and Claude Code run on the native bridge (v2). Each thread has one native
 session per agent, with work state, settings, approval and question
 interactions, and controls.
 
-OpenCode 2 and the current verified Amp adapter also use bridge v2 through ACP,
-with a separate process and session for each chat. Existing OpenCode 0.x/1.x
-installations and older Amp adapters keep their previous bridge. New OpenCode
-setups require OpenCode 2. After upgrading the CLI, existing Amp users can
-install the new adapter with `inline agents setup --target amp`.
+OpenCode 2 and Amp also use bridge v2 through ACP, with a separate process and
+session for each chat. OpenCode 0.x/1.x is paused with a setup notice until you
+upgrade to OpenCode 2. Amp always runs the adapter Inline verifies; after an
+update the bridge installs the new one itself, and pauses Amp with a setup
+notice only if that fails (`inline agents setup --target amp` reinstalls it).
 
 Antigravity uses bridge v2 through the CLI's built-in ACP server (`agy acp`), with
 a separate process and session for each chat. It needs Antigravity CLI 1.5 or
@@ -174,10 +174,6 @@ stay managed by Homebrew; the enrolled background bridge can update independentl
 Check the installed binary and provider paths with `inline bridge doctor --json`.
 If another CLI installation shadows it on PATH, use the updated executable’s
 full path for these commands.
-
-To roll back, set `INLINE_BRIDGE_V2=off` in the **bridge service's environment**
-and restart it; a variable set only in your terminal does not reach an existing
-background service.
 
 ## Verify
 

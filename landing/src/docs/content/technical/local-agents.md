@@ -46,7 +46,7 @@ Approval details and local paths belong in the owner-only control context. Share
 ## Security
 
 - Keep provider credentials in provider-owned stores. Inline bot credentials and local control capabilities belong to the bridge.
-- Keep local control listeners restricted to their authenticated local transport. The Mac folder registrar uses a loopback endpoint and a service-epoch capability; do not expose it publicly.
+- Keep local control listeners restricted to their authenticated local transport; the bridge has no public listener.
 - Do not log bot tokens, provider credentials, local control capabilities, or private approval payloads.
 - Treat workspace selection and command approval as separate authority. A shared chat does not expand either one.
 
