@@ -271,6 +271,6 @@ struct TranslationSettingsModelTests {
 
     model.setTarget(.japanese)
     #expect(model.customTarget == .japanese)
-    #expect(model.entries.first == ReadingLanguageEntry(language: .japanese, source: .target))
+    #expect(model.entries.first == ReadingLanguageEntry(language: .japanese, isRemovable: false))
   }
 }

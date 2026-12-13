@@ -20,9 +20,9 @@ public struct ReadingLanguages: Sendable, Hashable {
 
 /// Where the user's languages come from, persisted per device.
 ///
-/// Readable languages are the union of: the translation target, every language in the
-/// system's preferred languages, languages the user marked with "I read this", and languages
-/// the user writes in (learned after a few confident messages), minus any the user removed.
+/// Readable languages are the translation target, every language in the system's preferred
+/// languages and languages the user added, minus any the user removed. Nothing is inferred
+/// from what the user writes, so the list only changes when the user or the system changes it.
 /// Removing a system language is how someone with an English system who wants English chats
 /// translated says so.
 ///
@@ -34,9 +34,6 @@ public final class ReadingLanguagesStore: @unchecked Sendable {
   /// Posted after any change, on the thread that made it. Observe with `queue: .main` for UI.
   public static let didChangeNotification = Notification.Name("InlineTranslation.ReadingLanguagesDidChange")
 
-  /// Messages the user must write in a language before it counts as readable.
-  public let learnThreshold: Int
-
   private let defaults: UserDefaults
   private let systemLanguages: @Sendable () -> [String]
   private let state: Mutex<State>
@@ -46,9 +43,7 @@ public final class ReadingLanguagesStore: @unchecked Sendable {
   private struct State {
     var customTarget: LanguageTag?
     var chosen: Set<LanguageTag>
-    /// Distinct messages the user wrote per language, kept only up to the threshold.
-    var written: [LanguageTag: Set<String>]
-    /// Languages the user removed: not taken from the system or learned again until chosen.
+    /// Languages the user removed: not taken from the system again until chosen.
     var ignored: Set<LanguageTag>
     var cached: ReadingLanguages?
   }
@@ -57,26 +52,22 @@ public final class ReadingLanguagesStore: @unchecked Sendable {
   enum Keys {
     static let customTarget = "preferred_translation_language"
     static let chosen = "translation.readable_languages"
-    static let written = "translation.written_language_messages"
+    /// Counts from the removed learn-from-messages version, cleared on launch.
+    static let legacyWritten = "translation.written_language_messages"
     static let ignored = "translation.ignored_learned_languages"
   }
 
   public init(
     defaults: UserDefaults = .standard,
-    learnThreshold: Int = 5,
     systemLanguages: @escaping @Sendable () -> [String] = { Locale.preferredLanguages }
   ) {
     self.defaults = defaults
-    self.learnThreshold = learnThreshold
     self.systemLanguages = systemLanguages
     let customTarget = defaults.string(forKey: Keys.customTarget).flatMap(LanguageTag.init)
     let chosen = Set((defaults.stringArray(forKey: Keys.chosen) ?? []).compactMap(LanguageTag.init))
-    var written: [LanguageTag: Set<String>] = [:]
-    for (code, ids) in (defaults.dictionary(forKey: Keys.written) as? [String: [String]]) ?? [:] {
-      if let tag = LanguageTag(code) { written[tag, default: []].formUnion(ids) }
-    }
+    defaults.removeObject(forKey: Keys.legacyWritten)
     let ignored = Set((defaults.stringArray(forKey: Keys.ignored) ?? []).compactMap(LanguageTag.init))
-    state = Mutex(State(customTarget: customTarget, chosen: chosen, written: written, ignored: ignored))
+    state = Mutex(State(customTarget: customTarget, chosen: chosen, ignored: ignored))
     // System languages can change while the app runs.
     let locale = NotificationCenter.default.addObserver(
       forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: nil
@@ -113,11 +104,6 @@ public final class ReadingLanguagesStore: @unchecked Sendable {
     state.withLock(\.chosen)
   }
 
-  /// Languages learned from what the user writes.
-  public var learnedLanguages: Set<LanguageTag> {
-    state.withLock { learned(in: $0) }
-  }
-
   /// Languages from the system settings, normalized, in order.
   public var systemReadingLanguages: [LanguageTag] {
     var seen = Set<LanguageTag>()
@@ -141,37 +127,16 @@ public final class ReadingLanguagesStore: @unchecked Sendable {
     }
   }
 
-  /// "I don't read this language": whether it came from the system, the user or their messages.
+  /// "I don't read this language": whether it came from the system or the user.
   /// It stays unreadable until the user adds it again. The target is always readable.
   public func removeLanguage(_ language: LanguageTag) {
     update {
       $0.chosen.remove(language)
-      $0.written[language] = nil
       $0.ignored.insert(language)
-    } persist: { [self] defaults, state in
+    } persist: { defaults, state in
       defaults.set(state.chosen.map(\.identifier).sorted(), forKey: Keys.chosen)
       defaults.set(state.ignored.map(\.identifier).sorted(), forKey: Keys.ignored)
-      persistWritten()
     }
-  }
-
-  /// Counts a confident message the user wrote. Repeats of the same `messageID` count once,
-  /// across launches, so reopening a chat never inflates the count.
-  public func recordWrittenMessage(_ messageID: String, in language: LanguageTag) {
-    enum Change { case none, counted, learned }
-    let change = state.withLock { state -> Change in
-      guard !state.ignored.contains(language) else { return .none }
-      var ids = state.written[language, default: []]
-      guard ids.count < learnThreshold, ids.insert(messageID).inserted else { return .none }
-      state.written[language] = ids
-      guard ids.count == learnThreshold else { return .counted }
-      state.cached = nil
-      return .learned
-    }
-    guard change != .none else { return }
-    persistWritten()
-    // Only a newly learned language changes what the user reads.
-    if change == .learned { notify() }
   }
 
   // MARK: - Private
@@ -179,13 +144,8 @@ public final class ReadingLanguagesStore: @unchecked Sendable {
   private func compute(_ state: State) -> ReadingLanguages {
     let system = systemReadingLanguages
     let target = state.customTarget ?? system.first ?? .english
-    let learned = learned(in: state)
     let fromSystem = Set(system).subtracting(state.ignored)
-    return ReadingLanguages(target: target, readable: fromSystem.union(state.chosen).union(learned))
-  }
-
-  private func learned(in state: State) -> Set<LanguageTag> {
-    Set(state.written.filter { $0.value.count >= learnThreshold }.keys).subtracting(state.ignored)
+    return ReadingLanguages(target: target, readable: fromSystem.union(state.chosen))
   }
 
   private func update(_ change: (inout State) -> Void, persist: (UserDefaults, State) -> Void) {
@@ -196,11 +156,6 @@ public final class ReadingLanguagesStore: @unchecked Sendable {
     }
     persist(defaults, snapshot)
     notify()
-  }
-
-  private func persistWritten() {
-    let written = state.withLock { $0.written }
-    defaults.set(Dictionary(uniqueKeysWithValues: written.map { ($0.key.identifier, $0.value.sorted()) }), forKey: Keys.written)
   }
 
   private func notify() {
