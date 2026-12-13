@@ -127,8 +127,8 @@ struct SettingsView: View {
     .navigationTitle("Settings")
     .navigationBarTitleDisplayMode(.inline)
     .navigationBarBackButtonHidden(true)
-    // The server decides whether Plan shows; ask once per run, keep the last answer.
-    .task { await BillingAvailability.shared.refresh(realtimeV2) }
+    // Refresh the availability cached for this account.
+    .task(id: currentUser?.user.id) { await BillingAvailability.shared.refresh(realtimeV2) }
     .hideTabBarIfNeeded()
     .toolbar {
       ToolbarItem(placement: .topBarLeading) {
