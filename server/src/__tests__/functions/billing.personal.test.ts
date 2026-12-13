@@ -9,7 +9,7 @@ import { UpdatesModel } from "../../db/models/updates"
 import { billingOrders, billingSubscriptions, updates, UpdateBucket, users } from "../../db/schema"
 import { checkoutService, type CheckoutConfig } from "../../modules/billing/checkoutClient"
 import { handleBillingWebhook } from "../../modules/billing/http"
-import { recoverPendingCheckouts } from "../../modules/billing/recovery"
+import { recoverPendingCheckouts, resetReturnChecks } from "../../modules/billing/recovery"
 import { applyNotification, createCheckout, setBillingOpenForTests, setCheckoutConfigForTests } from "../../modules/billing/service"
 import { encodeUser } from "../../realtime/encoders/encodeUser"
 import { createBillingCheckoutHandler, createBillingPortalHandler, getBillingHandler } from "../../realtime/handlers/billing"
@@ -84,6 +84,8 @@ describe("personal checkout", () => {
       })
       const web = HttpRouter.toWebHandler(BillingRoutesLive, { disableLogger: true })
       const visit = async (value: string) => {
+        // Each visit here stands for a later return; the per-session throttle has its own test.
+        resetReturnChecks()
         const response = await web.handler(new Request(`https://api.example/billing/return?session_id=${value}`))
         expect(response.status).toBe(200)
         expect(response.headers.get("cache-control")).toBe("no-store")
@@ -123,6 +125,77 @@ describe("personal checkout", () => {
       }
     })
   }
+
+  test("the return page checks one session at most once per throttle window", async () => {
+    const orderId = "ord_throttle"
+    const id = "cs_live_throttle"
+    await db.insert(billingOrders).values({
+      id: orderId, buyerUserId: userId, userId, planCode: "pro-yearly", checkoutSessionId: id,
+      status: "pending", livemode: true,
+    })
+    const get = spyOn(checkoutService, "getSession").mockImplementation(async () => ({ ...session(orderId, "pro-yearly"), id }))
+    const web = HttpRouter.toWebHandler(BillingRoutesLive, { disableLogger: true })
+    try {
+      resetReturnChecks()
+      for (let i = 0; i < 5; i++) {
+        const response = await web.handler(new Request(`https://api.example/billing/return?session_id=${id}`))
+        expect(response.status).toBe(200)
+      }
+      expect(get).toHaveBeenCalledTimes(1)
+    } finally {
+      resetReturnChecks()
+      await web.dispose()
+      get.mockRestore()
+    }
+  })
+
+  test("an abandoned 3-D Secure step reopens the same checkout instead of locking the buyer out", async () => {
+    const create = spyOn(checkoutService, "createSession").mockImplementation(async (_, input) => session(input.orderId, input.plan))
+    const first = await createCheckout({ userId, planCode: "pro-yearly" })
+    const remote = {
+      id: "sub_3ds_personal", orderId: first.orderId, plan: "pro-yearly", status: "incomplete", cancelAtPeriodEnd: false,
+      currentPeriodEnd: Math.floor(Date.now() / 1000) + 365 * 86400, quantity: 1,
+    }
+    const sub = spyOn(checkoutService, "getSubscription").mockImplementation(async () => ({ ...remote }))
+    try {
+      // Stripe creates the subscription before the card's 3-D Secure step, which the buyer then abandons.
+      await applyNotification(config, {
+        id: "evt_3ds_created", type: "customer.subscription.created", livemode: true, appId: config.appId,
+        orderId: first.orderId, plan: "pro-yearly", subscriptionId: remote.id, objectId: remote.id, created: 1,
+      })
+      const [order] = await db.select().from(billingOrders).where(eq(billingOrders.id, first.orderId))
+      expect(order?.stripeSubscriptionId).toBe(remote.id)
+      const again = await createCheckout({ userId, planCode: "pro-yearly" })
+      expect(again).toMatchObject({ orderId: first.orderId, url: first.url })
+      expect(create).toHaveBeenCalledTimes(1)
+      // Another plan still waits, so a second subscription can't start beside one that may be paid.
+      await expect(createCheckout({ userId, planCode: "believer" })).rejects.toThrow("checkout_in_progress")
+    } finally {
+      sub.mockRestore()
+      create.mockRestore()
+    }
+  })
+
+  test("a checkout that needs no payment settles like a paid one", async () => {
+    const create = spyOn(checkoutService, "createSession").mockImplementation(async (_, input) => session(input.orderId, input.plan))
+    const { orderId } = await createCheckout({ userId, planCode: "believer" })
+    const remote = {
+      id: "sub_free", orderId, plan: "believer", status: "active", cancelAtPeriodEnd: false,
+      currentPeriodEnd: Math.floor(Date.now() / 1000) + 365 * 86400, quantity: 1,
+    }
+    const sub = spyOn(checkoutService, "getSubscription").mockImplementation(async () => ({ ...remote }))
+    try {
+      await applyNotification(config, {
+        id: "evt_free", type: "checkout.session.completed", livemode: true, appId: config.appId,
+        orderId, plan: "believer", checkoutSessionId: `cs_${orderId}`, subscriptionId: remote.id,
+        paymentStatus: "no_payment_required", objectId: `cs_${orderId}`, created: 1,
+      })
+      expect((await getBillingHandler({}, context(userId))).me?.isPro).toBe(true)
+    } finally {
+      sub.mockRestore()
+      create.mockRestore()
+    }
+  })
 
   test("a failed provider request releases its reservation for a retry", async () => {
     const create = spyOn(checkoutService, "createSession").mockRejectedValueOnce(new Error("offline"))
