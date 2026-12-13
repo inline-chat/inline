@@ -3,7 +3,7 @@
 //! The native route talks to the shared OpenCode v2 service over its HTTP API.
 //! The core it needs (prompt delivery, the durable session log, instruction
 //! entries and client-hosted MCP) is present from [`CORE_FLOOR`]. Older v2
-//! releases keep the ACP route; v1 and 0.x stay on bridge v1.
+//! releases keep the ACP route; v1 and 0.x are not served.
 
 use semver::Version;
 

@@ -2,7 +2,7 @@
 
 pub const OPENCODE_MIGRATION_URL: &str = "https://opencode.ai/v2/docs/migrate-v1/";
 
-pub const OPENCODE_V1_GUIDANCE: &str = "OpenCode 0.x and v1 continue on the legacy Inline bridge. Upgrade to OpenCode v2 using https://opencode.ai/v2/docs/migrate-v1/, then rerun `inline setup opencode` to use bridge v2. Your OpenCode configuration is not changed by Inline.";
+pub const OPENCODE_V1_GUIDANCE: &str = "Inline no longer runs OpenCode 0.x and v1. Upgrade to OpenCode v2 using https://opencode.ai/v2/docs/migrate-v1/; the bridge picks it up within a few minutes, or rerun `inline setup opencode`. Your OpenCode configuration is not changed by Inline.";
 
 /// Existing installations keep 0.x/v1 compatibility during migration. New setup
 /// and the bridge v2 route use the stricter `require_opencode_v2` check.

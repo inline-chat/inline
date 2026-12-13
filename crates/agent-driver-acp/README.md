@@ -11,10 +11,9 @@ this one driver (`src/support.rs`), not separate crates.
 - Bridge v2: Amp, Antigravity, Grok Build, and OpenCode 2.0–2.1 (or any v2 with `INLINE_OPENCODE_DRIVER=acp`),
   run through `IsolatedAcpHarness`. OpenCode 2.2+ uses `inline-agent-driver-opencode`;
   Claude uses `inline-agent-driver-claude`.
-- The legacy v1 bridge spawns this driver via `spawn_acp_driver`.
 - OpenCode needs major version 2 (`opencode acp`; the `opencode2` alias is also
-  discovered). v1 installs get migration guidance; unknown majors fail clearly.
-- Amp installs that predate the current pinned adapter stay on bridge v1 until
+  discovered). v1 installs park with migration guidance; unknown majors fail clearly.
+- Amp installs that predate the current pinned adapter park until
   `inline setup amp` updates them.
 - Antigravity needs `agy` 1.5.0+ (ACP and `session/resume` arrived together;
   `src/antigravity.rs`). Its ACP server is native, so there is no adapter pin.

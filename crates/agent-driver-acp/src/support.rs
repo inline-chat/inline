@@ -340,7 +340,7 @@ const GROK: AcpProviderSupport = AcpProviderSupport {
 
 const PROVIDERS: &[AcpProviderSupport] = &[OPENCODE, CLAUDE, AMP, ANTIGRAVITY, GROK];
 
-/// Returns all ACP providers supported by the v1 bridge.
+/// Returns all ACP providers Inline knows how to set up.
 pub const fn provider_support_catalog() -> &'static [AcpProviderSupport] {
     PROVIDERS
 }
