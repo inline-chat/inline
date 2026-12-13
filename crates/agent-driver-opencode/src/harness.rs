@@ -535,15 +535,19 @@ impl HarnessDriver for OpenCodeHarness {
             }
             let connection = shared.connection().await.map_err(driver_error)?;
             let api = connection.link.api();
-            let catalog = crate::catalog::read(&api, Some(&folder))
+            let mut catalog = crate::catalog::read(&api, Some(&folder))
                 .await
                 .map_err(|error| DriverError::Unavailable(error.to_string()))?;
-            // The bridge also caches successful catalogs and publishes them to
-            // the apps. Keep its last good pickers while this folder starts up.
+            // A folder OpenCode is still loading can list no models yet. Its
+            // commands, agents and skills are still good to publish, so keep
+            // them and fill the models from this folder's last listing, if it
+            // had one, rather than wiping the apps' model picker. Not cached,
+            // so the next read asks OpenCode again.
             if catalog.models.is_empty() {
-                return Err(DriverError::Unavailable(
-                    "OpenCode has no selectable models for this folder yet".into(),
-                ));
+                if let Some((_, previous)) = shared.state().catalogs.get(&folder) {
+                    catalog.models = previous.models.clone();
+                }
+                return Ok(catalog);
             }
             // A folder still loading lists no commands; read it again next time.
             if !catalog.commands.is_empty() {

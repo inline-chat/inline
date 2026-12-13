@@ -867,7 +867,7 @@ async fn test_harness(url: url::Url) -> OpenCodeHarness {
 }
 
 #[tokio::test]
-async fn a_folder_still_loading_after_retries_does_not_poison_the_catalog_cache() {
+async fn a_folder_still_loading_after_retries_keeps_its_commands_and_is_not_cached() {
     let folder = tempfile::tempdir().unwrap();
     let (fake, url, _tools) = serve(folder.path()).await;
     let harness = test_harness(url).await;
@@ -884,12 +884,11 @@ async fn a_folder_still_loading_after_retries_does_not_poison_the_catalog_cache(
             .count()
     };
     *fake.empty_model_responses.lock().unwrap() = 4;
-    // Commands are already available, but this listing would wipe an
-    // existing model picker if the bridge treated it as a success.
-    assert!(matches!(
-        harness.catalog(scope.clone()).await,
-        Err(inline_agent_bridge::DriverError::Unavailable(_))
-    ));
+    // No models after the retries: the rest of the catalog still comes back,
+    // so commands and agents reach the apps, and nothing is cached.
+    let loading = harness.catalog(scope.clone()).await.unwrap();
+    assert!(loading.models.is_empty());
+    assert!(!loading.commands.is_empty());
     assert_eq!(model_requests(), 4);
 
     let ready = harness.catalog(scope.clone()).await.unwrap();
