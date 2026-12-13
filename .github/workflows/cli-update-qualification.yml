@@ -111,11 +111,17 @@ jobs:
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           INLINE_CLI_SENTRY_DSN: ${{ secrets.CLI_UPDATE_QUALIFICATION_SENTRY_DSN }}
+        # telemetry::init reads the DSN at run time. Handing it to cargo would also bake it in
+        # through option_env!, and cargo would rebuild the CLI test binary (~80 s on macOS), so
+        # this runs the binary the test step above already built.
         run: |
           test -n "$INLINE_CLI_SENTRY_DSN"
+          test_bin="$(env -u INLINE_CLI_SENTRY_DSN cargo test --locked -p inline-cli --bin inline --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "inline" and .profile.test) | .executable')"
+          test -x "$test_bin"
           export INLINE_DATA_DIR="$RUNNER_TEMP/inline-updater-telemetry"
           mkdir -p "$INLINE_DATA_DIR"
-          cargo test --locked -p inline-cli --bin inline telemetry::tests::live_update_outcomes -- --ignored --exact --nocapture
+          "$test_bin" telemetry::tests::live_update_outcomes --ignored --exact --nocapture
       - name: Build operator maintenance CLI
         if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch' && inputs.maintenance_artifact
         env:

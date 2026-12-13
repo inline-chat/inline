@@ -69,7 +69,7 @@ describe("public CI contracts", () => {
     expect(cli).toContain(". -> target")
     expect(cli).toContain("if: matrix.target == 'aarch64-unknown-linux-musl'")
     expect(cli).toContain("cargo test --locked --profile ci-test")
-    expect(read(".github/workflows/integrations.yml")).toContain("cargo test --workspace --all-targets --locked --profile ci-test")
+    expect(read(".github/workflows/integrations.yml")).toContain("cargo nextest run --workspace --all-targets --locked --cargo-profile ci-test")
     expect(workflow("integrations.yml").jobs.cli).toBeUndefined()
   })
 

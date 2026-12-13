@@ -218,8 +218,10 @@ jobs:
           codex --version
           claude --version
       - run: bun install --frozen-lockfile
+      # The bridge v2 end-to-end tests live in the CLI's unit tests. --bin skips the plain CLI
+      # binary and the integration test targets, which this job never runs.
       - name: Build the CLI tests
-        run: cargo test --locked -p inline-cli --no-run
+        run: cargo test --locked -p inline-cli --bin inline --no-run
       - name: DM, tools, approval, subthread and release through the real runtime
         working-directory: server
         env:
