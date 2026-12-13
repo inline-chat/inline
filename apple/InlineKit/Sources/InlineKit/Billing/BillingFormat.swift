@@ -28,23 +28,21 @@ public final class BillingAvailability {
   public static let shared = BillingAvailability()
 
   /// The last answer for the signed-in account.
-  public private(set) var isOpen: Bool
-
-  @ObservationIgnored private var checkedUserID: Int64?
-  @ObservationIgnored private var checking = false
-  @ObservationIgnored private let defaults = UserDefaults.standard
-
-  private init() {
-    isOpen = Auth.shared.getCurrentUserId().map { UserDefaults.standard.bool(forKey: Self.key($0)) } ?? false
+  public var isOpen: Bool {
+    guard let userID = Auth.shared.getCurrentUserId() else { return false }
+    return answers[userID] ?? defaults.bool(forKey: Self.key(userID))
   }
 
-  /// Asks the server once per run and account. Settings calls this when it appears.
+  private var answers: [Int64: Bool] = [:]
+  @ObservationIgnored private var checking: Set<Int64> = []
+  @ObservationIgnored private let defaults = UserDefaults.standard
+
+  private init() {}
+
+  /// Ask again on the next Settings visit so a running app picks up a rollout or pause.
   public func refresh(_ realtime: RealtimeV2) async {
-    guard let userID = Auth.shared.getCurrentUserId(), checkedUserID != userID, !checking else { return }
-    // After an account switch, show that account's last answer while asking again.
-    isOpen = defaults.bool(forKey: Self.key(userID))
-    checking = true
-    defer { checking = false }
+    guard let userID = Auth.shared.getCurrentUserId(), checking.insert(userID).inserted else { return }
+    defer { checking.remove(userID) }
     do {
       _ = try await realtime.send(.getBilling())
       record(open: true, userID: userID)
@@ -59,9 +57,8 @@ public final class BillingAvailability {
   /// Billing screens report each successful or refused `getBilling` here.
   public func record(open: Bool, userID: Int64? = Auth.shared.getCurrentUserId()) {
     guard let userID else { return }
-    checkedUserID = userID
+    if answers[userID] != open { answers[userID] = open }
     defaults.set(open, forKey: Self.key(userID))
-    if Auth.shared.getCurrentUserId() == userID, isOpen != open { isOpen = open }
   }
 
   private static func key(_ userID: Int64) -> String { "billing.open.\(userID)" }
@@ -97,12 +94,14 @@ public enum BillingError {
     case "already_subscribed":
       return Message(
         title: forSpace ? "Space Already on a Plan" : "You're Already on Pro",
-        body: "Use Manage Billing to change or cancel the plan."
+        body: "Use Manage Billing to update your card or cancel."
       )
     case "checkout_in_progress":
       return Message(
         title: "Checkout in Progress",
-        body: "Another admin is checking out for this space right now. Try again in a few minutes."
+        body: forSpace
+          ? "A payment is already in progress for this space. Check the plan before trying again."
+          : "A payment is already in progress. Check your plan before trying again."
       )
     case "not_payer":
       return Message(
@@ -140,35 +139,27 @@ public enum BillingFormat {
     }
   }
 
-  /// "$100 a year", "$200 for 3 years", "$200 a year per member".
+  /// "$100 a year", "$200 every 3 years", "$200 a year per member".
   public static func price(_ offer: BillingPlanOffer) -> String {
     let amount = dollars(offer.usdCents)
     let period = switch offer.interval {
     case "month": " a month"
     case "year": " a year"
-    case "three_years": " for 3 years"
+    case "three_years": " every 3 years"
     default: ""
     }
     return "\(amount)\(period)\(offer.perSeat ? " per member" : "")"
   }
 
-  /// The price plus, where there is one, the reason to pick it.
-  public static func offerDescription(_ offer: BillingPlanOffer) -> String {
-    switch offer.plan {
-    case "believer": "\(price(offer)) · our best price, with a gold badge"
-    default: price(offer)
-    }
-  }
-
   /// What Pro adds for a person. Only what the server enforces today.
-  public static let personalPitch = "Pro adds a Pro badge to your profile and raises your bot limit from 50 to 500."
+  public static let personalPitch = "Get a profile badge and create up to 500 bots instead of 50."
 
   /// What a space plan adds. Only what the server enforces today.
   public static let spacePitch =
-    "A space plan turns on Grid transcription for everyone in the space. It's billed per member and follows your member count."
+    "Space plans include Grid transcription for everyone in the space."
 
   public static let paymentFooter =
-    "Payments are processed by Stripe; your card statement shows LINK.COM*. Enterprise plans start at $30 per member a month: message the Inline team to set one up."
+    "Plans renew automatically until canceled. Stripe shows the final total before you pay. Your statement shows LINK.COM*."
 
   /// The one line under an active plan: renewal, end, or why it needs attention.
   public static func status(_ sub: BillingSubscription) -> String {
@@ -176,7 +167,7 @@ public enum BillingFormat {
     var text: String = switch sub.funding {
     case "stripe":
       if sub.status == "past_due" {
-        "Payment failed. Update your card to keep your plan."
+        sub.canManage ? "Payment failed. Update your card to keep your plan." : "Payment failed. The payer needs to update their card."
       } else if sub.cancelAtPeriodEnd, let end {
         "Ends \(end)"
       } else if let end {
@@ -190,6 +181,9 @@ public enum BillingFormat {
       end.map { "Prepaid through \($0)" } ?? "Active"
     }
     if sub.seats > 1 { text += " · \(sub.seats) members" }
+    if sub.funding == "stripe", !sub.canManage, sub.status != "past_due" {
+      text += " · Managed by the payer"
+    }
     return text
   }
 
@@ -228,5 +222,25 @@ public enum BillingFormat {
 
   private static func date(_ seconds: Int64) -> String {
     Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(date: .abbreviated, time: .omitted)
+  }
+}
+
+public extension GetBillingResult {
+  /// Don't advertise free spaces when only personal checkout is offered.
+  var visibleSpaceAccounts: [BillingAccount] {
+    let hasSpaceOffers = plans.contains(where: \.forSpace)
+    return spaces.filter { hasSpaceOffers || $0.hasSubscription || $0.hasWallet }
+  }
+
+  /// A badge is a reason to refresh. Only the selected account, plan, period and payer confirm a purchase.
+  func confirmedSubscription(for offer: BillingPlanOffer, spaceID: Int64?) -> BillingSubscription? {
+    guard offer.forSpace == (spaceID != nil) else { return nil }
+    let account: BillingAccount? = if let spaceID { spaces.first { $0.spaceID == spaceID } } else { me }
+    guard let account, account.isPro, account.hasSubscription else { return nil }
+    let sub = account.subscription
+    guard sub.plan == offer.plan, sub.interval == offer.interval, sub.status == "active",
+          sub.funding == "stripe" ? sub.canManage : (sub.funding == "prepaid" && offer.interval == "none")
+    else { return nil }
+    return sub
   }
 }
