@@ -125,6 +125,9 @@ export const parseNotification = (body: string): CheckoutNotification | null => 
 
 export type NotificationOutcome = "applied" | "duplicate" | "ignored"
 
+/** A checkout that needs no payment (a full discount, or a trial) is as settled as a paid one. */
+export const paidStatuses = new Set(["paid", "no_payment_required"])
+
 /**
  * Applies one checkout notification exactly once. Subscription events reconcile against
  * the service's current subscription state, so order of arrival doesn't matter.
@@ -161,13 +164,20 @@ export const applyNotification = async (config: CheckoutConfig, event: CheckoutN
     // Keep the order pending until either the session or its first invoice confirms payment.
     const paid = (event.type === "invoice.paid" && !!remote)
       || (["checkout.session.completed", "checkout.session.async_payment_succeeded"].includes(event.type)
-        && event.paymentStatus === "paid" && (plan.mode === "payment" || !!remote))
+        && paidStatuses.has(event.paymentStatus ?? "") && (plan.mode === "payment" || !!remote))
     if (order.status === "refunded" && plan.mode === "payment") return "ignored" as const
     switch (event.type) {
       case "invoice.paid":
       case "checkout.session.completed":
       case "checkout.session.async_payment_succeeded": {
-        if (!paid) break
+        if (!paid) {
+          // A completed checkout whose payment is still processing can't be reopened, so it's no
+          // longer offered again; an open one (an abandoned 3-D Secure step) still is.
+          if (event.type === "checkout.session.completed" && order.status === "pending" && order.checkoutUrl) {
+            await tx.update(billingOrders).set({ checkoutUrl: null, updatedAt: now }).where(eq(billingOrders.id, order.id))
+          }
+          break
+        }
         await tx.update(billingOrders).set({
           status: "paid",
           checkoutSessionId: event.checkoutSessionId ?? order.checkoutSessionId,
@@ -371,12 +381,22 @@ export const createCheckout = async (input: { userId: number; planCode: string; 
     )).orderBy(desc(billingOrders.createdAt)).for("update")
     const live = await liveSubscription(tx, subject)
     if (live?.funding === "stripe" && grantsAccess(live)) throw new BillingError("already_subscribed")
-    if (live?.funding === "stripe" && live.status === "incomplete") throw new BillingError("checkout_in_progress")
+    const firstPaymentUnderway = live?.funding === "stripe" && live.status === "incomplete"
 
     let reusable: DbBillingOrder | undefined
     for (const order of pending) {
-      if (order.stripeSubscriptionId) throw new BillingError("checkout_in_progress")
       const identical = order.planCode === plan.code && order.quantity === quantity
+      if (order.stripeSubscriptionId) {
+        // The first payment is underway: an abandoned 3-D Secure step or a declined card. The same
+        // buyer finishes it in the same checkout, which stays open; anything else waits for it to end
+        // so a second subscription can't start beside one that may still be paid.
+        if (!reusable && identical && order.buyerUserId === input.userId && order.checkoutUrl
+          && order.createdAt.getTime() > Date.now() - reusableOrderMs) {
+          reusable = order
+          continue
+        }
+        throw new BillingError("checkout_in_progress")
+      }
       if (!order.checkoutSessionId) {
         // A worker may have died between reservation and getting a URL. A new attempt
         // can take over after the provider timeout; the stale worker cannot return a URL.
@@ -391,6 +411,7 @@ export const createCheckout = async (input: { userId: number; planCode: string; 
       }
     }
     if (reusable?.checkoutUrl) return { kind: "reuse", id: reusable.id, url: reusable.checkoutUrl } as const
+    if (firstPaymentUnderway) throw new BillingError("checkout_in_progress")
 
     const id = newOrderId()
     await tx.insert(billingOrders).values({
