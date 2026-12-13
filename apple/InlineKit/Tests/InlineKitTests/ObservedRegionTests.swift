@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import struct InlineProtocol.AgentThreadContext
 import Testing
 
 @testable import InlineKit
@@ -154,9 +155,23 @@ struct ObservedRegionTests {
     #expect(own == 1)
   }
 
-  @Test("Agent thread toolbar covers its chat, and ignores presence and other chats")
+  @Test("Agent thread toolbar covers its chat and bot, and ignores presence and other chats")
   func agentThreadToolbar() throws {
     let db = try makeFixture()
+    var context = InlineProtocol.AgentThreadContext()
+    context.botUserID = F.bot
+    try db.write { db in
+      try db.execute(
+        sql: "UPDATE chat SET agentContext = ? WHERE id = ?",
+        arguments: [Chat.serializedAgentContext(context), F.subthread]
+      )
+      try db.execute(sql: "UPDATE user SET profilePhotoId = 77, badge = 'pro' WHERE id = ?", arguments: [F.bot])
+    }
+    // The bot comes with its avatar and badge columns, so the toolbar's first frame has the photo identity.
+    let bot = try db.read { try AgentThreadToolbarModel.fetchSnapshot($0, chatID: F.subthread).bot }
+    #expect(bot?.id == F.bot)
+    #expect(bot?.profilePhotoId == 77)
+    #expect(bot?.badge == .pro)
     for chatId in [F.subthread, F.dmChat] {
       let recorded = try recordedRegion(db) { try AgentThreadToolbarModel.fetchSnapshot($0, chatID: chatId).chat?.id }
       try expectDeclared(AgentThreadToolbarModel.observedRegion(chatID: chatId), covers: recorded, in: db, "\(chatId)")
@@ -171,6 +186,10 @@ struct ObservedRegionTests {
       try db.execute(sql: "UPDATE chat SET title = 'Agent' WHERE id = ?", arguments: [F.subthread])
     }
     #expect(own == 1)
+    let photo = try changes(in: db, region: region) { db in
+      try db.execute(sql: "UPDATE user SET profilePhotoId = 78 WHERE id = ?", arguments: [F.bot])
+    }
+    #expect(photo == 1)
   }
 
   /// Commits `write` and counts how many times a region observation of `region` fires.
