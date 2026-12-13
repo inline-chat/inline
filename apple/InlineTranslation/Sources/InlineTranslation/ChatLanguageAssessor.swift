@@ -30,20 +30,17 @@ public struct ChatLanguageAssessment: Sendable, Hashable {
   }
 }
 
-/// Decides when a chat warrants offering translation.
+/// Decides when a chat warrants offering translation, with one rule: most of the recent messages
+/// from others (and at least three) are in languages the user doesn't read.
 ///
-/// One stray message never does. It takes either several foreign messages making up a real
-/// share of the recent conversation, or the latest messages from others all being foreign.
-/// Only confident detections count; short replies, links and emoji are ignored.
+/// Only confident detections count; short replies, links and emoji are ignored, as are the
+/// user's own messages.
 public struct ChatLanguageAssessor: Sendable {
   public struct Configuration: Sendable, Hashable {
     /// Recent confident messages from others to look at.
     public var window = 20
-    /// Foreign messages needed, together with `minimumForeignShare`.
+    /// Foreign messages needed besides being the majority, so one message never decides.
     public var minimumForeignMessages = 3
-    public var minimumForeignShare = 0.3
-    /// Or: this many latest confident messages from others are all foreign.
-    public var latestForeignRun = 2
 
     public init() {}
   }
@@ -76,16 +73,13 @@ public struct ChatLanguageAssessor: Sendable {
     }
     let language = counts.max { ($0.value, lastSeen[$0.key]!) < ($1.value, lastSeen[$1.key]!) }!.key
 
-    let share = Double(foreign.count) / Double(considered.count)
-    let byShare = foreign.count >= configuration.minimumForeignMessages && share >= configuration.minimumForeignShare
-    let run = configuration.latestForeignRun
-    let byLatest = run > 0 && considered.count >= run && considered.suffix(run).allSatisfy { !reading.canRead($0) }
+    let isMajority = foreign.count * 2 > considered.count
 
     return ChatLanguageAssessment(
       foreignLanguage: language,
       foreignCount: foreign.count,
       consideredCount: considered.count,
-      suggestsTranslation: byShare || byLatest
+      suggestsTranslation: isMajority && foreign.count >= configuration.minimumForeignMessages
     )
   }
 }

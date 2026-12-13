@@ -33,10 +33,13 @@ struct TranslationDetectorTests {
     #expect(detector.assessment(for: peer)?.suggestsTranslation == false)
 
     await detector.analyzeMessages(peer: peer, messages: [message(3, persian[1])])
+    #expect(detector.assessment(for: peer)?.suggestsTranslation == false)
+
+    await detector.analyzeMessages(peer: peer, messages: [message(4, persian[2])])
     let assessment = detector.assessment(for: peer)
     #expect(assessment?.suggestsTranslation == true)
     #expect(assessment?.foreignLanguage == .persian)
-    #expect(assessment?.consideredCount == 3)
+    #expect(assessment?.consideredCount == 4)
   }
 
   private func message(_ id: Int64, _ text: String) -> FullMessage {
