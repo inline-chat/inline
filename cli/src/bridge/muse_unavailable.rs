@@ -26,10 +26,21 @@ pub(crate) fn runtime_executable() -> Result<PathBuf, String> {
     Err(UNAVAILABLE.to_owned())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MuseSignIn {
+    None,
+}
+
+impl MuseSignIn {
+    pub(crate) fn choose(_interactive: bool, _force_terminal: bool, _remote: bool) -> Self {
+        MuseSignIn::None
+    }
+}
+
 pub(crate) async fn prepare(
     _settings: &MuseLocalSettings,
     _import_cookies: Option<&Path>,
-    _allow_window: bool,
+    _sign_in: MuseSignIn,
 ) -> Result<String, String> {
     Err(UNAVAILABLE.to_owned())
 }

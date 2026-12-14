@@ -101,7 +101,7 @@ pub(crate) use grok_bot::{GROKBOT_PROVIDER_ID, GrokBotLocalSettings, prepare as 
 use inline_tools::*;
 pub(crate) use machine_setup::{MachineSetupCandidate, setup_machine};
 pub(crate) use muse::{
-    MUSE_PROVIDER_ID, MuseLocalSettings, load_settings as muse_load_settings,
+    MUSE_PROVIDER_ID, MuseLocalSettings, MuseSignIn, load_settings as muse_load_settings,
     prepare as muse_prepare,
 };
 pub(crate) use provider::bridge_provider_setup_descriptors;
