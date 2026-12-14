@@ -990,7 +990,15 @@ fn picture_for_muse(file: &FileData) -> Result<ChatImage, &'static str> {
     if mime == "image/gif" {
         return Err("the GIF is larger than the 2 MB it takes");
     }
-    let mut image = decode_upright(&file.bytes).ok_or("the picture couldn't be read")?;
+    let image = decode_upright(&file.bytes)?;
+    // Shrink once first, so the steps below and the flattening work on a
+    // picture no larger than the biggest size sent.
+    let first = PICTURE_SIDES[0];
+    let mut image = if image.width().max(image.height()) > first {
+        image.resize(first, first, image::imageops::FilterType::Triangle)
+    } else {
+        image
+    };
     if image.color().has_alpha() {
         // JPEG has no transparency: lay it on white like a viewer would.
         let mut flat = image::RgbaImage::from_pixel(
@@ -1030,20 +1038,34 @@ fn picture_for_muse(file: &FileData) -> Result<ChatImage, &'static str> {
 }
 
 /// Decodes a picture and turns it upright per its EXIF orientation.
-fn decode_upright(bytes: &[u8]) -> Option<image::DynamicImage> {
+fn decode_upright(bytes: &[u8]) -> Result<image::DynamicImage, &'static str> {
     use image::ImageDecoder as _;
-    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+    const UNREADABLE: &str = "the picture couldn't be read";
+    let too_large = |error: image::ImageError| match error {
+        image::ImageError::Limits(_) => "the picture is too large to shrink",
+        _ => UNREADABLE,
+    };
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
-        .ok()?
-        .into_decoder()
-        .ok()?;
+        .map_err(|_| UNREADABLE)?;
+    // Enough for a 48 MP photo; a bigger one would cost the bridge gigabytes.
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().map_err(too_large)?;
+    if decoder.total_bytes() > MAX_DECODE_BYTES {
+        return Err("the picture is too large to shrink");
+    }
     let orientation = decoder.orientation().ok();
-    let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
+    let mut image = image::DynamicImage::from_decoder(decoder).map_err(too_large)?;
     if let Some(orientation) = orientation {
         image.apply_orientation(orientation);
     }
-    Some(image)
+    Ok(image)
 }
+
+/// Decoded size a picture may take before it is refused.
+const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
 
 fn webp_to_photo(bytes: &[u8]) -> Option<(Vec<u8>, &'static str, &'static str)> {
     let image = image::load_from_memory_with_format(bytes, image::ImageFormat::WebP).ok()?;
@@ -1841,6 +1863,44 @@ mod tests {
         assert_eq!(messages[0].speaker, Speaker::Owner);
         assert_eq!(messages[0].reply_to, None);
         assert_eq!(messages[0].client_request_id.as_deref(), Some("r1"));
+    }
+
+    #[test]
+    fn a_picture_too_big_to_decode_is_refused_before_decoding() {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for byte in data {
+                crc ^= u32::from(*byte);
+                for _ in 0..8 {
+                    crc = if crc & 1 == 1 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        }
+        // Only a PNG header claiming 20000x20000 RGBA: 1.6 GB decoded.
+        let mut ihdr = b"IHDR".to_vec();
+        ihdr.extend(20_000u32.to_be_bytes());
+        ihdr.extend(20_000u32.to_be_bytes());
+        ihdr.extend([8, 6, 0, 0, 0]);
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend(13u32.to_be_bytes());
+        png.extend(&ihdr);
+        png.extend(crc32(&ihdr).to_be_bytes());
+        for (kind, data) in [(&b"IDAT"[..], &[0x78u8, 0x9c][..]), (&b"IEND"[..], &[][..])] {
+            let mut chunk = kind.to_vec();
+            chunk.extend(data);
+            png.extend((data.len() as u32).to_be_bytes());
+            png.extend(&chunk);
+            png.extend(crc32(&chunk).to_be_bytes());
+        }
+        assert_eq!(
+            decode_upright(&png).err(),
+            Some("the picture is too large to shrink")
+        );
     }
 
     #[test]
