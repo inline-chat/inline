@@ -395,6 +395,10 @@ impl Relay {
                 let mut typing_tick = tokio::time::interval(TYPING_REFRESH);
                 typing_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 let mut run_result = None;
+                // Waiting sends are retried only once this run's connector
+                // says it is ready: before that every try fails and uses up
+                // one of the message's attempts.
+                let mut ready = false;
                 loop {
                     tokio::select! {
                         biased;
@@ -403,6 +407,9 @@ impl Relay {
                         }
                         event = receiver.recv() => match event {
                             Some(event) => {
+                                if let ConnectorEvent::Health(health) = &event {
+                                    ready = *health == ConnectorHealth::Ready;
+                                }
                                 if !self.apply_or_defer(&event, &mut apply_failures).await? {
                                     retry_event = Some(event);
                                     break Err(ConnectorError::new(FailureKind::Transient, "couldn't update Inline; retrying"));
@@ -423,7 +430,7 @@ impl Relay {
                                 log::debug!(target: "inline::bridge::relay", "typing refresh failed: {error}");
                             }
                         },
-                        _ = tick.tick() => {
+                        _ = tick.tick(), if ready => {
                             if let Err(error) = self.retry_pending().await {
                                 log::warn!(target: "inline::bridge::relay", "pending retry failed: {error}");
                                 self.set_connector_health(ConnectorHealth::Degraded("couldn't update Inline; retrying".into()));
@@ -2619,6 +2626,9 @@ impl Relay {
             (None, Some(turn)) => turn,
             // The agent's own messages (routines, reminders) are the owner's.
             (None, None) if self.connector.capabilities().turns => None,
+            // With a thread per chat, a guest's answer always comes under its
+            // thread; one outside any is from the owner's main chat.
+            (None, None) if self.connector.capabilities().reply_threads => None,
             // The owner spoke since: the answer is likely theirs.
             (None, None) if self.store.kv_get(OWNER_WAITING_KEY)?.is_some() => None,
             // No turns: the one waiting guest request, for a while.
