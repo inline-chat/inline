@@ -52,6 +52,9 @@ use crate::error::{MuseError, MuseResult};
 use crate::link::{Credentials, is_muse_gateway};
 
 const MUSE_URL: &str = "https://muse.ai/";
+/// What a Muse error page most likely means, and the way around it.
+const UNAVAILABLE_HINT: &str = "muse.ai did not load (Muse may not be available in this region; \
+     `inline setup muse --socks5 HOST:PORT` routes it through a proxy)";
 /// The bridge service only writes `inline::bridge*` targets to its log.
 const LOG: &str = "inline::bridge::muse";
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -114,23 +117,89 @@ pub struct BrowserConfig {
 }
 
 impl BrowserConfig {
-    /// Default Chrome location for this OS, when one is installed.
+    /// The most likely Chrome for this OS, when one is installed.
     pub fn find_chrome() -> Option<PathBuf> {
-        let candidates: &[&str] = if cfg!(target_os = "macos") {
-            &[
-                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-                "/Applications/Chromium.app/Contents/MacOS/Chromium",
-            ]
+        Self::chrome_candidates().into_iter().next()
+    }
+
+    /// Every installed Chromium-family browser the bridge can drive, Google
+    /// Chrome and Chromium first. Each runs on the bridge's own profile, so
+    /// the person's everyday profile is never touched.
+    pub fn chrome_candidates() -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = Vec::new();
+        let mut add = |path: PathBuf| {
+            if path.is_file() && !found.contains(&path) {
+                found.push(path);
+            }
+        };
+        if cfg!(target_os = "macos") {
+            let mut roots = vec![PathBuf::from("/Applications")];
+            if let Some(home) = std::env::var_os("HOME") {
+                roots.push(PathBuf::from(home).join("Applications"));
+            }
+            for app in [
+                "Google Chrome",
+                "Chromium",
+                "Google Chrome Beta",
+                "Google Chrome Dev",
+                "Google Chrome Canary",
+                "Brave Browser",
+                "Microsoft Edge",
+            ] {
+                for root in &roots {
+                    add(root.join(format!("{app}.app/Contents/MacOS/{app}")));
+                }
+            }
         } else {
-            &[
+            for path in [
                 "/usr/bin/google-chrome",
                 "/usr/bin/google-chrome-stable",
+                "/opt/google/chrome/chrome",
                 "/usr/bin/chromium",
                 "/usr/bin/chromium-browser",
-            ]
-        };
-        candidates.iter().map(PathBuf::from).find(|p| p.exists())
+            ] {
+                add(PathBuf::from(path));
+            }
+            // Anything else on PATH (NixOS, /usr/local, Brave, Edge).
+            let names = [
+                "google-chrome",
+                "google-chrome-stable",
+                "chromium",
+                "chromium-browser",
+                "brave-browser",
+                "microsoft-edge",
+                "microsoft-edge-stable",
+            ];
+            if let Some(path) = std::env::var_os("PATH") {
+                for name in names {
+                    for dir in std::env::split_paths(&path) {
+                        add(dir.join(name));
+                    }
+                }
+            }
+        }
+        found
     }
+}
+
+/// Whether this process runs as root (Linux: /proc/self belongs to the
+/// effective user).
+pub fn running_as_root() -> bool {
+    std::fs::metadata("/proc/self").is_ok_and(|m| {
+        use std::os::unix::fs::MetadataExt;
+        m.uid() == 0
+    })
+}
+
+/// Whether this runs in a Docker or Podman container, where the default
+/// seccomp profile keeps Chrome's sandbox from starting.
+fn in_container() -> bool {
+    Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists()
+}
+
+/// Where Chrome's own output from its latest start goes, beside the profile.
+pub fn chrome_log(profile: &Path) -> PathBuf {
+    profile.with_file_name("chrome.log")
 }
 
 /// [`CredentialSource`] backed by a short-lived headless Chrome on the bridge
@@ -302,13 +371,27 @@ pub async fn import_cookies(config: &BrowserConfig, cookies_json: &Path) -> Muse
                     p.insert(key.into(), v.clone());
                 }
             }
+            // Cookie-export extensions write `expirationDate` and their own
+            // sameSite words; DevTools wants `expires` and Strict/Lax/None.
             if let Some(expires) = c
                 .get("expires")
+                .or_else(|| c.get("expirationDate"))
                 .and_then(Value::as_f64)
                 .filter(|e| *e > 0.0)
             {
                 p.insert("expires".into(), json!(expires));
             }
+            match c
+                .get("sameSite")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("strict") => p.insert("sameSite".into(), json!("Strict")),
+                Some("lax") => p.insert("sameSite".into(), json!("Lax")),
+                Some("none" | "no_restriction") => p.insert("sameSite".into(), json!("None")),
+                _ => p.remove("sameSite"),
+            };
             Value::Object(p)
         })
         .collect();
@@ -479,14 +562,12 @@ async fn capture(
     }
     match PageState::from_value(&last) {
         PageState::OneTap | PageState::SignedOut if tapped => Err(MuseError::NeedsLogin(
-            "the Muse session has ended and the remembered sign-in needs a code; run `inline setup muse` again".into(),
+            "the Muse session has ended and signing back in needs a code".into(),
         )),
         PageState::OneTap | PageState::SignedOut => Err(MuseError::NeedsLogin(
-            "the Muse session is signed out; run `inline setup muse` again".into(),
+            "the Muse session is signed out".into(),
         )),
-        PageState::Unavailable => Err(MuseError::Unavailable(
-            "muse.ai did not load (Muse may not be available in this region; `inline setup muse --socks5 HOST:PORT` routes it through a proxy)".into(),
-        )),
+        PageState::Unavailable => Err(MuseError::Unavailable(UNAVAILABLE_HINT.into())),
         PageState::Loading => Err(MuseError::Timeout("muse.ai credentials")),
     }
 }
@@ -562,6 +643,7 @@ pub fn credentials_from_socket_url(url: &str) -> Option<Credentials> {
 /// A Chrome process driven over its DevTools pipe, attached to one page.
 struct Chrome {
     child: Child,
+    log: PathBuf,
     tx: pipe::Sender,
     rx: pipe::Receiver,
     buf: Vec<u8>,
@@ -600,18 +682,36 @@ impl Chrome {
         if headless {
             cmd.arg("--headless=new");
         }
-        // Chrome on Linux refuses to start as root with its sandbox on, and
-        // root is how many servers are run.
-        if cfg!(target_os = "linux") && running_as_root() {
-            cmd.arg("--no-sandbox");
+        if cfg!(target_os = "linux") {
+            // Containers give Chrome a 64 MB /dev/shm, too small for a page.
+            cmd.arg("--disable-dev-shm-usage");
+            // Chrome refuses to start as root with its sandbox on (root is
+            // how many servers run), and a container's default seccomp
+            // profile keeps the sandbox from starting for anyone.
+            if running_as_root() || in_container() {
+                cmd.arg("--no-sandbox");
+            }
         }
         if let Some(proxy) = &config.socks5 {
             cmd.arg(format!("--proxy-server=socks5://{proxy}"));
         }
+        // Chrome's own output from this start, for when it fails to.
+        let log = chrome_log(profile);
+        let stderr = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&log)
+                .map(Stdio::from)
+                .unwrap_or_else(|_| Stdio::null())
+        };
         cmd.arg(url)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(stderr)
             .kill_on_drop(true);
         let (read_fd, write_fd) = (to_chrome_rx.as_raw_fd(), from_chrome_tx.as_raw_fd());
         // SAFETY: only async-signal-safe calls (fcntl, dup2, close) run
@@ -646,6 +746,7 @@ impl Chrome {
             pipe::Receiver::from_owned_fd(OwnedFd::from(from_chrome_rx)).map_err(pipe_error)?;
         Ok(Chrome {
             child,
+            log,
             tx,
             rx,
             buf: Vec::new(),
@@ -658,6 +759,20 @@ impl Chrome {
 
     fn exited(&mut self) -> bool {
         self.child.try_wait().ok().flatten().is_some()
+    }
+
+    /// The pipe to Chrome closed: say whether Chrome stopped, and where its
+    /// output is.
+    fn closed(&mut self) -> MuseError {
+        let log = self.log.display();
+        match self.child.try_wait().ok().flatten() {
+            Some(status) => {
+                MuseError::Connect(format!("Chrome stopped ({status}); its output is in {log}"))
+            }
+            None => MuseError::Connect(format!(
+                "Chrome DevTools closed; Chrome's output is in {log}"
+            )),
+        }
     }
 
     /// Ids of the open pages (tabs).
@@ -744,10 +859,9 @@ impl Chrome {
         }
         let mut bytes = message.to_string().into_bytes();
         bytes.push(0);
-        self.tx
-            .write_all(&bytes)
-            .await
-            .map_err(|_| MuseError::Connect("Chrome DevTools closed".into()))?;
+        if self.tx.write_all(&bytes).await.is_err() {
+            return Err(self.closed());
+        }
         Ok(id)
     }
 
@@ -812,7 +926,9 @@ impl Chrome {
             match tokio::time::timeout(remaining, self.rx.read(&mut chunk)).await {
                 Err(_) => return Ok(None),
                 Ok(Ok(0)) | Ok(Err(_)) => {
-                    return Err(MuseError::Connect("Chrome DevTools closed".into()));
+                    // Give an exiting Chrome a moment so its status shows.
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    return Err(self.closed());
                 }
                 Ok(Ok(n)) => self.buf.extend_from_slice(&chunk[..n]),
             }
@@ -883,15 +999,6 @@ impl ProfileLock {
             }
         }
     }
-}
-
-/// Whether this process runs as root (Linux: /proc/self belongs to the
-/// effective user).
-fn running_as_root() -> bool {
-    std::fs::metadata("/proc/self").is_ok_and(|m| {
-        use std::os::unix::fs::MetadataExt;
-        m.uid() == 0
-    })
 }
 
 /// Stops a Chrome that outlived an earlier bridge run (for example after a
