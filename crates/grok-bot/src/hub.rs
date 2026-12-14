@@ -700,7 +700,9 @@ fn refusal(status: u16, cf_mitigated: bool, content_type: Option<&str>, body: &[
     let head = String::from_utf8_lossy(&body[..body.len().min(4096)]);
     let html = content_type.is_some_and(|kind| kind.to_ascii_lowercase().contains("html"))
         || head.trim_start().starts_with('<');
-    if cf_mitigated || html {
+    // A challenge or block page; a 5xx page is Cloudflare or grok.com being
+    // down, not this network being refused.
+    if cf_mitigated || (html && status < 500) {
         return GrokError::Blocked(status);
     }
     if matches!(status, 401 | 403) {
@@ -850,6 +852,10 @@ mod tests {
             refusal(502, false, None, b""),
             GrokError::Upgrade(502)
         ));
+        // Cloudflare's outage page is HTML too, but the network isn't blocked.
+        let outage = refusal(522, false, Some("text/html"), b"<!DOCTYPE html>");
+        assert!(matches!(outage, GrokError::Upgrade(522)));
+        assert!(outage.is_retryable());
         assert!(refusal(429, false, None, b"").is_retryable());
     }
 
