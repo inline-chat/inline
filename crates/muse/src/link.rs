@@ -32,6 +32,33 @@ const PING_INTERVAL: Duration = Duration::from_secs(20);
 /// past it the socket is taken as dead (sleep, network change, dropped NAT)
 /// and closed so the connector reconnects instead of waiting on the OS.
 const QUIET_DEAD: Duration = Duration::from_secs(90);
+
+/// When the link last heard from Muse, on both clocks: macOS stops the
+/// monotonic clock while the machine sleeps, so after a wake only the wall
+/// clock shows how long the socket really went quiet.
+#[derive(Clone, Copy, Debug)]
+struct Heard {
+    at: std::time::Instant,
+    wall: std::time::SystemTime,
+}
+
+impl Heard {
+    fn now() -> Self {
+        Heard {
+            at: std::time::Instant::now(),
+            wall: std::time::SystemTime::now(),
+        }
+    }
+
+    /// How long Muse has been quiet: the longer of the two clocks, so a
+    /// sleep counts. A wall clock set backwards counts as no time.
+    fn quiet(&self) -> Duration {
+        let wall = std::time::SystemTime::now()
+            .duration_since(self.wall)
+            .unwrap_or_default();
+        self.at.elapsed().max(wall)
+    }
+}
 const MAX_NOISE_MESSAGE: usize = 65_535;
 /// Frames buffered per stream before the link gives up on a slow reader.
 const STREAM_BUFFER: usize = 1024;
@@ -239,7 +266,7 @@ impl Link {
             app_id,
         });
         let closed_tx = Arc::new(closed_tx);
-        let last_heard = Arc::new(Mutex::new(std::time::Instant::now()));
+        let last_heard = Arc::new(Mutex::new(Heard::now()));
 
         tokio::spawn(writer(
             sink,
@@ -267,7 +294,7 @@ impl Link {
                     }
                 };
                 if next.as_ref().is_some_and(Result::is_ok) {
-                    *last_heard.lock().expect("last heard lock") = std::time::Instant::now();
+                    *last_heard.lock().expect("last heard lock") = Heard::now();
                 }
                 let message = match next {
                     Some(Ok(message)) => message,
@@ -546,7 +573,7 @@ async fn writer(
     mut out_rx: mpsc::UnboundedReceiver<Vec<u8>>,
     noise: Arc<Mutex<snow::TransportState>>,
     closed_tx: Arc<watch::Sender<Option<String>>>,
-    last_heard: Arc<Mutex<std::time::Instant>>,
+    last_heard: Arc<Mutex<Heard>>,
 ) {
     let mut closed = closed_tx.subscribe();
     let mut ping = tokio::time::interval(PING_INTERVAL);
@@ -580,7 +607,7 @@ async fn writer(
                 }
             }
             _ = ping.tick() => {
-                let quiet = last_heard.lock().expect("last heard lock").elapsed();
+                let quiet = last_heard.lock().expect("last heard lock").quiet();
                 if quiet >= QUIET_DEAD {
                     let _ = closed_tx.send(Some(format!(
                         "no answer from Muse for {}s",
@@ -766,6 +793,25 @@ fn _assert_send() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_sleep_counts_as_quiet_time() {
+        use super::{Heard, QUIET_DEAD};
+        use std::time::{Duration, Instant, SystemTime};
+        // Heard just now on the monotonic clock, ten minutes ago on the wall
+        // clock: what a Mac sees right after waking from a ten-minute sleep.
+        let slept = Heard {
+            at: Instant::now(),
+            wall: SystemTime::now() - Duration::from_secs(600),
+        };
+        assert!(slept.quiet() >= QUIET_DEAD);
+        // A wall clock set backwards doesn't make a live link look dead.
+        let set_back = Heard {
+            at: Instant::now(),
+            wall: SystemTime::now() + Duration::from_secs(600),
+        };
+        assert!(set_back.quiet() < QUIET_DEAD);
+    }
+
     use super::*;
 
     #[test]
