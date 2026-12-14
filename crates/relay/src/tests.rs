@@ -2040,6 +2040,57 @@ async fn poison_message_does_not_block_following_events() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_waiting_send_is_not_retried_until_the_connector_is_ready() {
+    let h = harness();
+    let request = correlation_id("bot-1", 9);
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(FailureKind::Transient, "offline")));
+    h.relay.handle_inline(owner_text(9, "hi")).await.unwrap();
+    assert_eq!(h.connector.sends.lock().unwrap().len(), 1);
+    h.store.defer_send(&request, 1, 0).unwrap();
+    {
+        // Two runs that come up but never get ready, then a good one.
+        let mut errors = h.connector.run_errors.lock().unwrap();
+        let mut after = h.connector.run_error_after.lock().unwrap();
+        for _ in 0..2 {
+            errors.push_back(ConnectorError::new(FailureKind::Transient, "reconnecting"));
+            after.push_back(std::time::Duration::from_secs(5));
+        }
+    }
+    for _ in 0..4 {
+        h.connector.find_results.lock().unwrap().push_back(Ok(None));
+    }
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let relay = Arc::new(h.relay);
+    let worker = tokio::spawn(async move { relay.run_remote(stopped).await });
+    let step = |seconds| async move {
+        for _ in 0..seconds {
+            for _ in 0..4 {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        }
+    };
+    // Runs at 0s (down at 5s) and 8s (down at 13s): no attempt spent.
+    step(12).await;
+    assert_eq!(*h.connector.runs.lock().unwrap(), 2);
+    assert_eq!(
+        h.connector.sends.lock().unwrap().len(),
+        1,
+        "not retried while not ready"
+    );
+    // The third run gets ready and delivers it.
+    step(30).await;
+    assert_eq!(h.connector.sends.lock().unwrap().len(), 2);
+    assert!(h.store.pending_sends().unwrap().is_empty());
+    stop.send(true).unwrap();
+    worker.await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_long_healthy_run_restarts_quickly_after_earlier_quick_failures() {
     let h = harness();
     let dropped = || ConnectorError::new(FailureKind::Transient, "connection closed");
@@ -3372,6 +3423,21 @@ fn guest_posts(h: &Harness) -> Vec<(i64, Option<i64>, String)> {
         .iter()
         .map(|(chat, _, post)| (*chat, post.reply_to, post.text.clone()))
         .collect()
+}
+
+#[tokio::test]
+async fn with_lanes_a_main_chat_message_stays_with_the_owner_while_a_guest_waits() {
+    let h = harness();
+    *h.connector.reply_threads.lock().unwrap() = true;
+    // Alice's request is waiting in her thread; the owner's flag is clear.
+    let _ = guest_with_echoes(&h, guest(77, 5, "what's our refund policy?")).await;
+    // The agent says something in the owner's main chat (a reminder, a
+    // follow-up): no parent, no turn.
+    remote(&h, agent("m1", "reminder: dentist at 4", "r")).await;
+    assert!(guest_posts(&h).is_empty(), "nothing goes to Alice");
+    let texts = h.inline.texts();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].contains("dentist"), "{texts:?}");
 }
 
 #[tokio::test]
