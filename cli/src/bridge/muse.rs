@@ -1,4 +1,4 @@
-//! Meta Muse bridge (personal alpha, hidden): an Inline bot that stands in
+//! Meta Muse bridge (experimental, unofficial): an Inline bot that stands in
 //! for the owner's Muse main chat.
 //!
 //! Like the Dots bridge it runs as one provider installation of the owner's
@@ -61,7 +61,8 @@ pub(crate) fn load_settings() -> MuseLocalSettings {
         .unwrap_or_default()
 }
 
-pub(crate) fn save_settings(settings: &MuseLocalSettings) -> io::Result<()> {
+/// Creates the Muse folder (settings, Chrome profile and its log), owner-only.
+fn ensure_muse_home() -> io::Result<PathBuf> {
     let home = muse_home()?;
     std::fs::create_dir_all(&home)?;
     #[cfg(unix)]
@@ -69,18 +70,64 @@ pub(crate) fn save_settings(settings: &MuseLocalSettings) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700))?;
     }
+    Ok(home)
+}
+
+pub(crate) fn save_settings(settings: &MuseLocalSettings) -> io::Result<()> {
+    ensure_muse_home()?;
     std::fs::write(settings_path()?, serde_json::to_vec_pretty(settings)?)
 }
 
-pub(crate) fn browser_config(settings: &MuseLocalSettings) -> Result<BrowserConfig, String> {
-    let chrome = settings
-        .chrome
-        .clone()
-        .or_else(BrowserConfig::find_chrome)
-        .ok_or_else(missing_chrome_hint)?;
-    if let Some(reason) = unusable_chrome(&chrome) {
-        return Err(reason);
+/// Checks a `--socks5` value and returns it as `host:port`. A `socks5://`
+/// or `socks5h://` prefix is dropped; anything else is refused, because the
+/// bridge speaks only plain SOCKS5 without a password.
+pub(crate) fn normalize_socks5(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    let bare = value
+        .strip_prefix("socks5h://")
+        .or_else(|| value.strip_prefix("socks5://"))
+        .unwrap_or(value)
+        .trim_end_matches('/');
+    let refuse = || {
+        format!(
+            "--socks5 takes a SOCKS5 proxy as HOST:PORT without a password (for example \
+             127.0.0.1:1080 from `ssh -D 1080 HOST`); got `{value}`"
+        )
+    };
+    if bare.contains("://") || bare.contains('@') {
+        return Err(refuse());
     }
+    let (host, port) = bare.rsplit_once(':').ok_or_else(refuse)?;
+    let host_ok = !host.is_empty() && !host.contains(char::is_whitespace);
+    match port.parse::<u16>() {
+        Ok(port) if host_ok && port > 0 => Ok(format!("{host}:{port}")),
+        _ => Err(refuse()),
+    }
+}
+
+pub(crate) fn browser_config(settings: &MuseLocalSettings) -> Result<BrowserConfig, String> {
+    let chrome = match &settings.chrome {
+        Some(chrome) => {
+            if let Some(reason) = unusable_chrome(chrome) {
+                return Err(reason);
+            }
+            chrome.clone()
+        }
+        // The first installed browser that can run the bridge's profile; a
+        // snap Chromium is only reported when it is all there is.
+        None => {
+            let candidates = BrowserConfig::chrome_candidates();
+            match candidates.iter().find(|c| unusable_chrome(c).is_none()) {
+                Some(chrome) => chrome.clone(),
+                None => {
+                    return Err(candidates
+                        .first()
+                        .and_then(|c| unusable_chrome(c))
+                        .unwrap_or_else(missing_chrome_hint));
+                }
+            }
+        }
+    };
     Ok(BrowserConfig {
         chrome,
         profile_dir: muse_home()
@@ -92,16 +139,34 @@ pub(crate) fn browser_config(settings: &MuseLocalSettings) -> Result<BrowserConf
 }
 
 fn missing_chrome_hint() -> String {
-    if cfg!(target_os = "linux") {
-        "Google Chrome is required for the Muse bridge. On Debian or Ubuntu: \
-         `curl -fsSLO https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb \
-         && sudo apt install ./google-chrome-stable_current_amd64.deb`, then run this again \
-         (or pass --chrome with its path)"
+    chrome_hint(
+        cfg!(target_os = "linux"),
+        std::env::consts::ARCH,
+        browser::running_as_root(),
+    )
+}
+
+fn chrome_hint(linux: bool, arch: &str, root: bool) -> String {
+    let sudo = if root { "" } else { "sudo " };
+    if !linux {
+        "The Muse bridge needs Google Chrome or another Chromium browser; install Chrome \
+         from google.com/chrome, or pass --chrome with the path of Chromium, Brave or Edge"
             .into()
+    } else if arch == "x86_64" {
+        format!(
+            "The Muse bridge needs Google Chrome or a Chromium that isn't a snap. On Debian \
+             or Ubuntu: `curl -fsSLO \
+             https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb && \
+             {sudo}apt install ./google-chrome-stable_current_amd64.deb`, then run this again \
+             (or pass --chrome with its path)"
+        )
     } else {
-        "Google Chrome is required for the Muse bridge; install it from google.com/chrome \
-         or pass --chrome"
-            .into()
+        format!(
+            "The Muse bridge needs a Chromium that isn't a snap (Google Chrome has no {arch} \
+             Linux build). On Debian or Raspberry Pi OS: `{sudo}apt install chromium`. On \
+             Ubuntu, Chromium is a snap; install another Chromium build and pass --chrome \
+             with its path"
+        )
     }
 }
 
@@ -179,7 +244,7 @@ pub(crate) async fn prepare(
     import_cookies: Option<&Path>,
     sign_in: MuseSignIn,
 ) -> Result<String, String> {
-    save_settings(settings).map_err(|e| format!("could not save Muse settings: {e}"))?;
+    ensure_muse_home().map_err(|e| format!("could not create the Muse folder: {e}"))?;
     let config = browser_config(settings)?;
     if let Some(path) = import_cookies {
         let count = browser::import_cookies(&config, path)
@@ -222,8 +287,7 @@ pub(crate) async fn prepare(
     {
         source.shutdown().await;
         return Err(format!(
-            "{error}. Run `inline setup muse` in a terminal to sign in, or pass \
-             --import-cookies"
+            "{error}. Run `inline setup muse` in a terminal to sign in"
         ));
     }
     let result = async {
@@ -246,6 +310,10 @@ pub(crate) async fn prepare(
     }
     .await;
     source.shutdown().await;
+    // Kept only once they work, so a mistyped proxy isn't reused next time.
+    if result.is_ok() {
+        save_settings(settings).map_err(|e| format!("could not save Muse settings: {e}"))?;
+    }
     result
 }
 
@@ -281,10 +349,15 @@ fn prompt_sign_in(ask: &browser::SignInAsk) -> dialoguer::Result<String> {
             .allow_empty(true)
             .interact_text(),
         SignInField::Code => {
-            if !ask.retry && ask.page_says.is_none() {
-                eprintln!("Muse sent you a code by email or text.");
+            if !ask.retry {
+                if ask.page_says.is_none() {
+                    eprintln!("Muse sent you a code by email or text.");
+                }
+                eprintln!(
+                    "If more than one arrived, use the newest. \"Remember this device\" stays \
+                     on, so the bridge can renew its session by itself."
+                );
             }
-            eprintln!("Keeping \"Remember this device\" on, so the bridge can renew its session.");
             dialoguer::Input::<String>::new()
                 .with_prompt("Code from Muse")
                 .allow_empty(true)
@@ -385,12 +458,12 @@ pub(crate) async fn run_muse_relay(
             RelayConfig {
                 owner_user_id,
                 agent_name: "Muse".into(),
-                network_name: "Muse".into(),
+                network_name: "muse.ai".into(),
                 request_salt: format!("bot-{}", installation.bot_user_id),
                 mirror_owner_default: true,
             },
         )
-        .with_sign_out_notice("Run `inline setup muse` on this machine to sign in."),
+        .with_sign_out_notice(sign_out_hint(crate::identity::device_name().as_deref())),
     );
     relay.recover().await?;
     let installation_id = installation.installation_id.clone();
@@ -431,9 +504,63 @@ pub(crate) async fn run_muse_relay(
     Ok(result?)
 }
 
+/// What the owner reads in the bot's DM when the bridge can't sign back in
+/// by itself. They may be on their phone, so the machine is named.
+fn sign_out_hint(device: Option<&str>) -> String {
+    let place = device
+        .map(|name| format!("on {name}"))
+        .unwrap_or_else(|| "on the machine running the bridge".into());
+    format!(
+        "Run `inline setup muse` {place} to sign in. A code Muse just emailed you came from \
+         the bridge trying to sign back in; you can ignore it."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn takes_a_socks5_proxy_as_host_and_port() {
+        assert_eq!(
+            normalize_socks5("127.0.0.1:1080").unwrap(),
+            "127.0.0.1:1080"
+        );
+        assert_eq!(
+            normalize_socks5(" socks5://proxy.lan:1080/ ").unwrap(),
+            "proxy.lan:1080"
+        );
+        assert_eq!(
+            normalize_socks5("socks5h://[::1]:1080").unwrap(),
+            "[::1]:1080"
+        );
+        for bad in [
+            "1080",
+            "host:",
+            "host:99999",
+            "user:pass@host:1080",
+            "http://h:3128",
+            "h :1",
+        ] {
+            assert!(normalize_socks5(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn names_a_chrome_the_machine_can_install() {
+        assert!(chrome_hint(false, "aarch64", false).contains("google.com/chrome"));
+        let amd64 = chrome_hint(true, "x86_64", false);
+        assert!(amd64.contains("sudo apt install ./google-chrome"));
+        assert!(chrome_hint(true, "x86_64", true).contains("&& apt install"));
+        let arm = chrome_hint(true, "aarch64", false);
+        assert!(arm.contains("sudo apt install chromium") && !arm.contains(".deb"));
+    }
+
+    #[test]
+    fn the_sign_out_notice_names_the_machine() {
+        assert!(sign_out_hint(Some("studio")).starts_with("Run `inline setup muse` on studio"));
+        assert!(sign_out_hint(None).contains("on the machine running the bridge"));
+    }
 
     #[test]
     fn signs_in_from_the_terminal_where_no_window_can_be_seen() {
