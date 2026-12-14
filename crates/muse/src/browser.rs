@@ -344,17 +344,34 @@ pub async fn login(config: &BrowserConfig, timeout: Duration) -> MuseResult<()> 
     result
 }
 
+/// The cookies in an export: a JSON list (cookie-export extensions, DevTools
+/// protocol) or an object holding one under `cookies` (Playwright's storage
+/// state).
+fn cookie_list(text: &str) -> Option<Vec<Value>> {
+    match serde_json::from_str::<Value>(text).ok()? {
+        Value::Array(cookies) => Some(cookies),
+        Value::Object(mut object) => match object.remove("cookies")? {
+            Value::Array(cookies) => Some(cookies),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Loads cookies exported as CDP `Network.Cookie` JSON into the bridge
 /// profile (used to move an existing sign-in to another machine). Keeps
 /// muse.ai and meta.com cookies: the Meta account cookies let muse.ai sign
 /// back in through Meta when its own session ends.
 pub async fn import_cookies(config: &BrowserConfig, cookies_json: &Path) -> MuseResult<usize> {
-    let raw: Vec<Value> = serde_json::from_str(
-        &tokio::fs::read_to_string(cookies_json)
-            .await
-            .map_err(|_| MuseError::NeedsLogin("cookie file unreadable".into()))?,
-    )
-    .map_err(|_| MuseError::NeedsLogin("cookie file is not CDP cookie JSON".into()))?;
+    let text = tokio::fs::read_to_string(cookies_json)
+        .await
+        .map_err(|_| MuseError::NeedsLogin("the cookie file can't be read".into()))?;
+    let raw = cookie_list(&text).ok_or_else(|| {
+        MuseError::NeedsLogin(
+            "the cookie file isn't a JSON list of cookies (or an object with a \"cookies\" list)"
+                .into(),
+        )
+    })?;
     let cookies: Vec<Value> = raw
         .into_iter()
         .filter(|c| {
@@ -1065,6 +1082,16 @@ async fn process_uses_profile(pid: i32, profile: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_cookie_lists_and_storage_state() {
+        let list = r#"[{"name":"a","value":"1","domain":".muse.ai"}]"#;
+        assert_eq!(cookie_list(list).map(|c| c.len()), Some(1));
+        let state = r#"{"cookies":[{"name":"a"},{"name":"b"}],"origins":[]}"#;
+        assert_eq!(cookie_list(state).map(|c| c.len()), Some(2));
+        assert!(cookie_list(r#"{"name":"a"}"#).is_none());
+        assert!(cookie_list("name=a; b=c").is_none());
+    }
 
     #[test]
     fn parses_socket_url() {
