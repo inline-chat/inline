@@ -905,7 +905,7 @@ struct SetupMuseArgs {
     #[arg(
         long,
         value_name = "PATH",
-        help = "Import a muse.ai session exported as DevTools cookie JSON instead of signing in"
+        help = "Import muse.ai and meta.com cookies (a JSON list, or Playwright storage state) instead of signing in"
     )]
     import_cookies: Option<PathBuf>,
     #[arg(
