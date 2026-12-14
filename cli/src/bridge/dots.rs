@@ -35,6 +35,8 @@ pub(crate) const DOTS_PROVIDER_ID: &str = "dots";
 /// Default bot name when the Dot has none.
 pub(crate) const DOTS_DISPLAY_NAME: &str = "ChatGPT Dot";
 const EXTERNAL_SOURCE: &str = "dots-bridge";
+/// Tries an Inline event gets when it fails for a reason other than an outage.
+const EVENT_TRIES: u32 = 5;
 
 /// The bot's side of the owner DM, on the bridge's `InlineClient`.
 pub(crate) struct BotDm {
@@ -1066,6 +1068,8 @@ pub(crate) async fn serve_relay(
     let mut health = relay.health();
     report(&health.borrow());
     let mut remote_delay = Duration::from_secs(3);
+    // Failed tries per unacknowledged delivery.
+    let mut failures: std::collections::HashMap<u64, u32> = std::collections::HashMap::new();
     tokio::pin!(stop);
     let result = loop {
         tokio::select! {
@@ -1125,11 +1129,27 @@ pub(crate) async fn serve_relay(
                 if let Some(event) = mapped
                     && let Err(error) = relay.handle_inline(event).await
                 {
-                    // Unacknowledged deliveries come back; a store or Inline
-                    // failure is retried rather than dropped.
-                    log::warn!(target: target, "{at}inline event not applied: {error}");
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    continue;
+                    // Unacknowledged deliveries come back. An outage is
+                    // retried until it clears; any other failure gets a few
+                    // tries and is then dropped, so it doesn't repeat
+                    // whatever it already did forever.
+                    let tries = delivery
+                        .delivery_id()
+                        .map(|id| {
+                            let tries = failures.entry(id).or_insert(0);
+                            *tries += 1;
+                            *tries
+                        })
+                        .unwrap_or(EVENT_TRIES);
+                    if error.is_transient() || tries < EVENT_TRIES {
+                        log::warn!(target: target, "{at}inline event not applied, retrying: {error}");
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        continue;
+                    }
+                    log::warn!(target: target, "{at}inline event dropped after {tries} tries: {error}");
+                }
+                if let Some(id) = delivery.delivery_id() {
+                    failures.remove(&id);
                 }
                 if let Err(error) = delivery.ack().await {
                     break Err(error.to_string());
