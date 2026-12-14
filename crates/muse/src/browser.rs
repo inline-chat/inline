@@ -44,6 +44,9 @@ use tokio::net::unix::pipe;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
+mod terminal;
+pub use terminal::{SignInAsk, SignInField, sign_in_in_terminal};
+
 use crate::connector::CredentialSource;
 use crate::error::{MuseError, MuseResult};
 use crate::link::{Credentials, is_muse_gateway};
@@ -597,6 +600,11 @@ impl Chrome {
         if headless {
             cmd.arg("--headless=new");
         }
+        // Chrome on Linux refuses to start as root with its sandbox on, and
+        // root is how many servers are run.
+        if cfg!(target_os = "linux") && running_as_root() {
+            cmd.arg("--no-sandbox");
+        }
         if let Some(proxy) = &config.socks5 {
             cmd.arg(format!("--proxy-server=socks5://{proxy}"));
         }
@@ -875,6 +883,15 @@ impl ProfileLock {
             }
         }
     }
+}
+
+/// Whether this process runs as root (Linux: /proc/self belongs to the
+/// effective user).
+fn running_as_root() -> bool {
+    std::fs::metadata("/proc/self").is_ok_and(|m| {
+        use std::os::unix::fs::MetadataExt;
+        m.uid() == 0
+    })
 }
 
 /// Stops a Chrome that outlived an earlier bridge run (for example after a
