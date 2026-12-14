@@ -74,6 +74,9 @@ impl Default for MuseSettings {
 /// reconnect renews it anyway; this covers links that stay up for days, so an
 /// ended session is renewed (one-tap) while idle, not when a message waits.
 const KEEP_FRESH_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long a side chat that couldn't be followed waits before another try
+/// (a send to it tries at once).
+const LANE_RETRY: Duration = Duration::from_secs(5 * 60);
 
 /// Renews credentials in the background while a link is up. Dropping it stops
 /// further renewals; one already running finishes (its Chrome is closed
@@ -283,9 +286,6 @@ impl MuseConnector {
         }
 
         let mut live = client.subscribe(None).await?;
-        let _ = events
-            .send(ConnectorEvent::Health(ConnectorHealth::Ready))
-            .await;
 
         let checkpoint = checkpoint
             .as_deref()
@@ -319,20 +319,43 @@ impl MuseConnector {
             }
         };
         // Follow every lane again, relaying what it got while we were away.
+        // A lane counts as followed only once its stream is open and its
+        // catch-up succeeded; until then its checkpoint stays put and it is
+        // tried again (on its next send, or after a while), so a hiccup at
+        // startup can't leave a chat deaf or skip what it missed.
+        let mut followed: HashMap<String, tokio::task::AbortHandle> = HashMap::new();
+        let mut retry_at: HashMap<String, Instant> = HashMap::new();
         for session in state.lanes.keys().cloned().collect::<Vec<_>>() {
-            if let Err(error) = self
-                .follow_lane(&client, &session, &lane_events_tx, &mut lane_tasks)
+            match self
+                .watch_lane(
+                    &client,
+                    &mut state,
+                    &session,
+                    &lane_events_tx,
+                    &mut lane_tasks,
+                    events,
+                )
                 .await
             {
-                log::warn!(target: "inline::bridge::muse", "muse: can't follow a side chat: {error}");
-                continue;
+                Ok(handle) => {
+                    followed.insert(session, handle);
+                }
+                Err(error) => {
+                    log::warn!(target: "inline::bridge::muse", "muse: can't follow a side chat yet: {error}");
+                    retry_at.insert(session, Instant::now() + LANE_RETRY);
+                }
             }
-            self.catch_up_lane(&client, &mut state, &session, events)
-                .await;
         }
         let _ = events
             .send(ConnectorEvent::Checkpoint(Checkpoint::of(&state)))
             .await;
+        // Ready only after catching up: a waiting send retried before its
+        // echo was read could reach Muse twice.
+        let _ = events
+            .send(ConnectorEvent::Health(ConnectorHealth::Ready))
+            .await;
+        let mut lane_retry = tokio::time::interval(Duration::from_secs(60));
+        lane_retry.tick().await;
 
         loop {
             if events.is_closed() {
@@ -346,17 +369,56 @@ impl MuseConnector {
                         let _ = events
                             .send(ConnectorEvent::Checkpoint(Checkpoint::of(&state)))
                             .await;
-                        // Checkpointed first: a reconnect follows it again.
-                        self.follow_lane(&client, &session, &lane_events_tx, &mut lane_tasks)
-                            .await?;
-                        // Anything it said before the stream opened.
-                        self.catch_up_lane(&client, &mut state, &session, events)
-                            .await;
+                    }
+                    // Checkpointed first: a reconnect follows it again.
+                    if !followed.contains_key(&session) {
+                        match self
+                            .watch_lane(&client, &mut state, &session, &lane_events_tx, &mut lane_tasks, events)
+                            .await
+                        {
+                            Ok(handle) => {
+                                followed.insert(session.clone(), handle);
+                                retry_at.remove(&session);
+                            }
+                            Err(error) => {
+                                log::warn!(target: "inline::bridge::muse", "muse: can't follow a side chat yet: {error}");
+                                retry_at.insert(session, Instant::now() + LANE_RETRY);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                _ = lane_retry.tick(), if !retry_at.is_empty() => {
+                    let due: Vec<String> = retry_at
+                        .iter()
+                        .filter(|(_, at)| **at <= Instant::now())
+                        .map(|(session, _)| session.clone())
+                        .collect();
+                    for session in due {
+                        match self
+                            .watch_lane(&client, &mut state, &session, &lane_events_tx, &mut lane_tasks, events)
+                            .await
+                        {
+                            Ok(handle) => {
+                                followed.insert(session.clone(), handle);
+                                retry_at.remove(&session);
+                            }
+                            Err(error) => {
+                                log::debug!(target: "inline::bridge::muse", "muse: side chat still can't be followed: {error}");
+                                retry_at.insert(session, Instant::now() + LANE_RETRY);
+                            }
+                        }
                     }
                     continue;
                 }
                 Some((session, event)) = lane_events.recv() => {
+                    // Left over from a stream given up on: its catch-up
+                    // relays these once it is followed again.
+                    if !followed.contains_key(&session) {
+                        continue;
+                    }
                     let Some(event) = event else {
+                        followed.remove(&session);
                         // A lane that stops streaming would go deaf: follow it
                         // again and catch up. One that keeps ending gets a
                         // fresh link instead.
@@ -366,10 +428,10 @@ impl MuseConnector {
                         if again || client.link().close_reason().is_some() {
                             return Err(MuseError::Closed(Some("a side chat stream ended".into())));
                         }
-                        self.follow_lane(&client, &session, &lane_events_tx, &mut lane_tasks)
+                        let handle = self
+                            .watch_lane(&client, &mut state, &session, &lane_events_tx, &mut lane_tasks, events)
                             .await?;
-                        self.catch_up_lane(&client, &mut state, &session, events)
-                            .await;
+                        followed.insert(session, handle);
                         continue;
                     };
                     self.apply(&mut state, &event, Some(&session), events, false).await;
@@ -392,6 +454,26 @@ impl MuseConnector {
         }
     }
 
+    /// Opens a lane's stream, then relays what it said before the stream
+    /// opened. On a failed catch-up the stream is stopped again, so nothing
+    /// newer moves the lane's checkpoint past what was missed.
+    async fn watch_lane(
+        &self,
+        client: &MuseClient,
+        state: &mut StreamState,
+        session: &str,
+        tx: &mpsc::Sender<(String, Option<ChatEvent>)>,
+        tasks: &mut tokio::task::JoinSet<()>,
+        events: &mpsc::Sender<ConnectorEvent>,
+    ) -> MuseResult<tokio::task::AbortHandle> {
+        let handle = self.follow_lane(client, session, tx, tasks).await?;
+        if let Err(error) = self.catch_up_lane(client, state, session, events).await {
+            handle.abort();
+            return Err(error);
+        }
+        Ok(handle)
+    }
+
     /// Streams a lane side chat's events into `tx`; `None` once the stream
     /// ends.
     async fn follow_lane(
@@ -400,19 +482,18 @@ impl MuseConnector {
         session: &str,
         tx: &mpsc::Sender<(String, Option<ChatEvent>)>,
         tasks: &mut tokio::task::JoinSet<()>,
-    ) -> MuseResult<()> {
+    ) -> MuseResult<tokio::task::AbortHandle> {
         let mut stream = client.subscribe(Some(session)).await?;
         let tx = tx.clone();
         let session = session.to_owned();
-        tasks.spawn(async move {
+        Ok(tasks.spawn(async move {
             while let Ok(Some(event)) = stream.next().await {
                 if tx.send((session.clone(), Some(event))).await.is_err() {
                     return;
                 }
             }
             let _ = tx.send((session, None)).await;
-        });
-        Ok(())
+        }))
     }
 
     /// Relays what a lane got after the last event seen in it.
@@ -422,18 +503,13 @@ impl MuseConnector {
         state: &mut StreamState,
         session: &str,
         events: &mpsc::Sender<ConnectorEvent>,
-    ) {
+    ) -> MuseResult<()> {
         let seen = state.lanes.get(session).copied().unwrap_or(0);
-        match self.missed_since(client, Some(session), seen).await {
-            Ok(history) => {
-                for event in &history {
-                    self.apply(state, event, Some(session), events, true).await;
-                }
-            }
-            Err(error) => {
-                log::warn!(target: "inline::bridge::muse", "muse: side chat catch-up failed: {error}");
-            }
+        let history = self.missed_since(client, Some(session), seen).await?;
+        for event in &history {
+            self.apply(state, event, Some(session), events, true).await;
         }
+        Ok(())
     }
 
     /// Applies one event of the main chat (`lane: None`) or of a lane side
@@ -562,10 +638,15 @@ impl MuseConnector {
             }
             "agent.status" if !history => {
                 let code = event.str("activity_code").unwrap_or("");
+                // The web app's working codes, plus older ones seen live.
                 let busy = matches!(
                     code,
                     "working"
                         | "responding"
+                        | "composing"
+                        | "making_something"
+                        | "waiting_for_subagents"
+                        | "compacting"
                         | "thinking"
                         | "researching"
                         | "planning"
@@ -573,6 +654,25 @@ impl MuseConnector {
                         | "generating"
                         | "executing"
                 );
+                // Muse stopped for something only muse.ai can settle: say so
+                // once, instead of going quiet.
+                match blocked_notice(event) {
+                    Some(text) => {
+                        let key = format!("{}\u{1f}{text}", lane.unwrap_or(""));
+                        if state.last_blocked.as_deref() != Some(key.as_str()) {
+                            state.last_blocked = Some(key);
+                            let id = format!("status:{}", uuid::Uuid::new_v4());
+                            let mut message = agent_message(&id, text, Vec::new(), None);
+                            if let Some(session) = lane {
+                                message.reply_to = Some(format!("{LANE_PREFIX}{session}"));
+                            }
+                            message.revision = revision(&message);
+                            let _ = events.send(ConnectorEvent::Message(message)).await;
+                        }
+                    }
+                    None if busy => state.last_blocked = None,
+                    None => {}
+                }
                 match lane {
                     Some(session) => {
                         let typing = state.lane_typing.entry(session.to_owned()).or_default();
@@ -716,6 +816,9 @@ struct StreamState {
     /// Lane each message seen in a side chat belongs to.
     lane_of: HashMap<String, String>,
     lane_typing: HashMap<String, bool>,
+    /// The last "Muse is blocked" notice posted, so a repeated status isn't
+    /// posted again.
+    last_blocked: Option<String>,
 }
 
 impl StreamState {
@@ -727,8 +830,39 @@ impl StreamState {
             lanes: BTreeMap::new(),
             lane_of: HashMap::new(),
             lane_typing: HashMap::new(),
+            last_blocked: None,
         }
     }
+}
+
+/// What to tell the owner when a status says Muse is waiting on them in
+/// muse.ai: out of usage (the web app's upgrade or top-up prompt), or an
+/// action waiting for approval. Muse's own words lead when it sent some.
+fn blocked_notice(event: &ChatEvent) -> Option<String> {
+    let said = event
+        .str("activity_text")
+        .map(|text| text.trim().trim_end_matches('.').to_string());
+    let cta = event
+        .payload
+        .get("cta")
+        .or_else(|| event.raw.get("cta"))
+        .and_then(|cta| cta.as_str().or_else(|| cta.get("command")?.as_str()))
+        .unwrap_or("");
+    let (fallback, next) = if cta.starts_with("subscriptions.") {
+        (
+            "Muse has reached its usage limit",
+            "Open muse.ai to upgrade or add usage.",
+        )
+    } else if event.str("activity_code") == Some("needs_approval") {
+        (
+            "Muse is waiting for your approval",
+            "Approve or deny it in muse.ai.",
+        )
+    } else {
+        return None;
+    };
+    let said = said.filter(|text| !text.is_empty());
+    Some(format!("_{}. {next}_", said.as_deref().unwrap_or(fallback)))
 }
 
 #[derive(Default)]
@@ -2014,6 +2148,28 @@ mod tests {
         })
         .await;
         assert_eq!(photo.mime, "image/webp");
+    }
+
+    #[test]
+    fn usage_limit_and_approval_statuses_become_notices() {
+        let limit = event(
+            "agent.status",
+            json!({"activity_code": "idle", "cta": {"command": "subscriptions.upgrade"}}),
+        );
+        assert_eq!(
+            blocked_notice(&limit).as_deref(),
+            Some("_Muse has reached its usage limit. Open muse.ai to upgrade or add usage._")
+        );
+        let approval = event(
+            "agent.status",
+            json!({"activity_code": "needs_approval", "activity_text": "Wants to send an email."}),
+        );
+        assert_eq!(
+            blocked_notice(&approval).as_deref(),
+            Some("_Wants to send an email. Approve or deny it in muse.ai._")
+        );
+        let working = event("agent.status", json!({"activity_code": "composing"}));
+        assert_eq!(blocked_notice(&working), None);
     }
 
     #[test]
