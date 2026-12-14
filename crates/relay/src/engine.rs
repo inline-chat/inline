@@ -44,6 +44,9 @@ const FILE_RETRY_PREFIX: &str = "file_retry\u{1f}";
 const MAX_FILE_ATTEMPTS: u32 = 6;
 const OWNER_TYPING_INTERVAL: Duration = Duration::from_secs(4);
 const MAX_SEND_ATTEMPTS: u32 = 8;
+/// Tags the stored id of a "not delivered yet" notice. Older releases stored
+/// a bare marker ("1"), which must not be read as message 1.
+const NOTICE_ID_PREFIX: &str = "id:";
 const CONFIRMATION_CALLBACK_VERSION: u32 = 1;
 const OPTION_CALLBACK_VERSION: u32 = 1;
 /// Inline allows 8 button rows; each option takes one.
@@ -1385,8 +1388,16 @@ impl Relay {
     async fn owner_delete(&self, message_id: i64) -> RelayResult<()> {
         // Deleted before it reached the agent: it never will.
         if let Some(pending) = self.store.pending_by_inline(message_id)? {
+            let notice = self.delayed_notice(message_id)?;
             self.store.settle_send(&pending.request_id, None)?;
             self.publish_pending_count()?;
+            if let Some(id) = notice {
+                let text = format!(
+                    "Not sent: you deleted it before it reached {}.",
+                    self.config.agent_name
+                );
+                self.inline_soft(self.inline.edit(id, &text, None).await);
+            }
             return Ok(());
         }
         let Some(remote_id) = self.store.remote_for_inline(message_id)? else {
@@ -1579,14 +1590,8 @@ impl Relay {
                 match self.inline.fetch_media(&media, limit).await {
                     Ok(data) => Some(data),
                     Err(error) if too_large => {
-                        self.store.settle_send(&pending.request_id, None)?;
-                        self.publish_pending_count()?;
                         return self
-                            .notice(
-                                pending.inline_id,
-                                format!("failed:{}", pending.inline_id),
-                                format!("Couldn't send that file: {error}"),
-                            )
+                            .settle_failed(&pending, format!("Couldn't send that file: {error}"))
                             .await;
                     }
                     // Downloading from Inline failed (network, a link not
@@ -1627,17 +1632,11 @@ impl Relay {
                 self.publish_pending_count()
             }
             Err(error) if error.kind == FailureKind::Rejected => {
-                self.store.settle_send(&pending.request_id, None)?;
-                self.publish_pending_count()?;
-                self.notice(
-                    pending.inline_id,
-                    format!("failed:{}", pending.inline_id),
-                    format!(
-                        "{} didn't accept this message: {}",
-                        self.config.network_name, error.message
-                    ),
-                )
-                .await
+                let text = format!(
+                    "{} didn't accept this message: {}",
+                    self.config.network_name, error.message
+                );
+                self.settle_failed(&pending, text).await
             }
             Err(error) => self.defer(&pending, attempts, &error).await,
         }
@@ -1658,12 +1657,7 @@ impl Relay {
             self.notice(pending.inline_id, format!("queued_edit_delivered:{}", pending.inline_id),
                 format!("{} received the earlier version before your edit. Send a new message with the correction.", self.config.network_name)).await?;
         }
-        let [.., notice_key] = crate::store::send_scratch_keys(pending.inline_id);
-        let delayed_notice = self
-            .store
-            .kv_get(&notice_key)?
-            .and_then(|id| id.parse::<i64>().ok())
-            .filter(|id| *id > 0);
+        let delayed_notice = self.delayed_notice(pending.inline_id)?;
         self.store
             .settle_send(&pending.request_id, Some(remote_id))?;
         // The owner was told it was late; now the notice says it arrived.
@@ -1672,6 +1666,40 @@ impl Relay {
             self.inline_soft(self.inline.edit(id, &text, None).await);
         }
         Ok(())
+    }
+
+    /// The "not delivered yet" notice posted for this message, if its id is
+    /// known.
+    fn delayed_notice(&self, inline_id: i64) -> RelayResult<Option<i64>> {
+        let [.., notice_key] = crate::store::send_scratch_keys(inline_id);
+        Ok(self
+            .store
+            .kv_get(&notice_key)?
+            .and_then(|value| value.strip_prefix(NOTICE_ID_PREFIX)?.parse::<i64>().ok())
+            .filter(|id| *id > 0))
+    }
+
+    /// Gives up on a send and says why. A "not delivered yet" notice becomes
+    /// the explanation, so the chat doesn't keep a stale promise beside it.
+    async fn settle_failed(&self, pending: &PendingSend, text: String) -> RelayResult<()> {
+        let notice = self.delayed_notice(pending.inline_id)?;
+        self.store.settle_send(&pending.request_id, None)?;
+        self.publish_pending_count()?;
+        if let Some(id) = notice {
+            match self.inline.edit(id, &text, None).await {
+                Ok(()) => return Ok(()),
+                Err(error) => log::debug!(
+                    target: "inline::bridge::relay",
+                    "delayed notice edit failed, posting instead: {error}"
+                ),
+            }
+        }
+        self.notice(
+            pending.inline_id,
+            format!("failed:{}", pending.inline_id),
+            text,
+        )
+        .await
     }
 
     async fn defer(
@@ -1687,35 +1715,11 @@ impl Relay {
             FailureKind::NeedsLogin | FailureKind::Unavailable
         );
         if attempts >= MAX_SEND_ATTEMPTS && !waits {
-            let [.., notice_key] = crate::store::send_scratch_keys(pending.inline_id);
-            let delayed_notice = self
-                .store
-                .kv_get(&notice_key)?
-                .and_then(|id| id.parse::<i64>().ok())
-                .filter(|id| *id > 0);
-            self.store.settle_send(&pending.request_id, None)?;
-            self.publish_pending_count()?;
             let text = format!(
                 "Couldn't deliver this to {} after several tries ({}). Send it again if it isn't there.",
                 self.config.agent_name, error.message
             );
-            // The "not delivered yet" notice becomes the failure, so the
-            // chat doesn't keep a stale promise next to it.
-            if let Some(id) = delayed_notice {
-                match self.inline.edit(id, &text, None).await {
-                    Ok(()) => return Ok(()),
-                    Err(error) => {
-                        log::debug!(target: "inline::bridge::relay", "delayed notice edit failed, posting instead: {error}")
-                    }
-                }
-            }
-            return self
-                .notice(
-                    pending.inline_id,
-                    format!("failed:{}", pending.inline_id),
-                    text,
-                )
-                .await;
+            return self.settle_failed(pending, text).await;
         }
         let delay = 15i64 << attempts.min(6);
         self.store
@@ -1744,7 +1748,8 @@ impl Relay {
                 })
                 .await?;
             // Kept so the notice can say so once the message lands.
-            self.store.kv_set(&notice_key, &id.to_string())?;
+            self.store
+                .kv_set(&notice_key, &format!("{NOTICE_ID_PREFIX}{id}"))?;
         }
         Ok(())
     }
