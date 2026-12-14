@@ -434,7 +434,7 @@ fn uses_production_api(api_base_url: &str) -> bool {
 
 /// A terminal reached over SSH, where a browser or Inline for Mac on this
 /// host would open on a screen the person at the keyboard can't see.
-fn remote_terminal_session() -> bool {
+pub(crate) fn remote_terminal_session() -> bool {
     is_remote_terminal_session(|key| std::env::var_os(key))
 }
 

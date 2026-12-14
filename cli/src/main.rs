@@ -908,6 +908,11 @@ struct SetupMuseArgs {
         help = "Import a muse.ai session exported as DevTools cookie JSON instead of signing in"
     )]
     import_cookies: Option<PathBuf>,
+    #[arg(
+        long,
+        help = "Sign in to Muse with questions in this terminal instead of a Chrome window (automatic over SSH and without a display)"
+    )]
+    terminal: bool,
     #[arg(long, help = "Configure without installing a launchd/systemd service")]
     no_service: bool,
 }
@@ -3842,10 +3847,15 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                                     },
                                     chrome: args.chrome.clone().or(saved.chrome),
                                 };
+                                let sign_in = bridge::MuseSignIn::choose(
+                                    !cli.json && is_interactive_terminal(),
+                                    args.terminal,
+                                    auth_flow::remote_terminal_session(),
+                                );
                                 let muse_name = bridge::muse_prepare(
                                     &settings,
                                     args.import_cookies.as_deref(),
-                                    !cli.json,
+                                    sign_in,
                                 )
                                 .await
                                 .map_err(|error| -> Box<dyn std::error::Error> {
