@@ -60,6 +60,11 @@ impl Heard {
     }
 }
 const MAX_NOISE_MESSAGE: usize = 65_535;
+/// Bodies up to this size go inside the request head; larger ones follow it
+/// in parts, as Muse's own Gadget SDK sends them (`MAX_INLINE_REQUEST_BYTES`).
+const MAX_INLINE_BODY: usize = 64 * 1024;
+/// Size of each body part after the head (the SDK's `REQUEST_CHUNK_BYTES`).
+const BODY_PART: usize = 16 * 1024;
 /// Frames buffered per stream before the link gives up on a slow reader.
 const STREAM_BUFFER: usize = 1024;
 /// The default gateway host.
@@ -434,22 +439,15 @@ impl Link {
             .expect("streams lock")
             .insert(stream_id, tx);
         let headers = self.headers(!body.is_empty(), accept_ndjson);
-        let payload = wire::request_envelope(
-            Service::Daemon,
-            stream_id,
-            method,
-            path,
-            &headers,
-            &body,
-            true,
-        );
-        if payload.len() > wire::MAX_PAYLOAD {
+        if body.len() > wire::MAX_PAYLOAD {
             self.forget(stream_id);
             return Err(MuseError::Shape("request too large"));
         }
-        if self.inner.out.send(payload).is_err() {
-            self.forget(stream_id);
-            return Err(MuseError::Closed(self.close_reason()));
+        for payload in request_payloads(stream_id, method, path, &headers, &body) {
+            if self.inner.out.send(payload).is_err() {
+                self.forget(stream_id);
+                return Err(MuseError::Closed(self.close_reason()));
+            }
         }
         Ok((stream_id, rx))
     }
@@ -566,6 +564,49 @@ impl Link {
             link: self.clone(),
         })
     }
+}
+
+/// The envelopes for one request: the head with its body when the body is
+/// small, else an open head followed by the body in parts, the last one
+/// ending it.
+fn request_payloads(
+    stream_id: i64,
+    method: &str,
+    path: &str,
+    headers: &[Header],
+    body: &[u8],
+) -> Vec<Vec<u8>> {
+    if body.len() <= MAX_INLINE_BODY {
+        return vec![wire::request_envelope(
+            Service::Daemon,
+            stream_id,
+            method,
+            path,
+            headers,
+            body,
+            true,
+        )];
+    }
+    let mut payloads = vec![wire::request_envelope(
+        Service::Daemon,
+        stream_id,
+        method,
+        path,
+        headers,
+        &[],
+        false,
+    )];
+    let parts = body.chunks(BODY_PART);
+    let last = parts.len() - 1;
+    for (index, part) in parts.enumerate() {
+        payloads.push(wire::body_envelope(
+            Service::Daemon,
+            stream_id,
+            part,
+            index == last,
+        ));
+    }
+    payloads
 }
 
 async fn writer(
@@ -793,6 +834,42 @@ fn _assert_send() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_large_body_follows_its_head_in_parts() {
+        use super::{BODY_PART, MAX_INLINE_BODY, request_payloads};
+        use crate::wire::{self, Service};
+        // Small: one envelope, body inline, ended.
+        let small = request_payloads(3, "POST", "/chat/stream", &[], b"{}");
+        assert_eq!(
+            small,
+            vec![wire::request_envelope(
+                Service::Daemon,
+                3,
+                "POST",
+                "/chat/stream",
+                &[],
+                b"{}",
+                true
+            )]
+        );
+        // Large: an open head, then 16 KiB parts, only the last one ending.
+        let body = vec![b'x'; MAX_INLINE_BODY + BODY_PART + 7];
+        let large = request_payloads(4, "POST", "/chat/stream", &[], &body);
+        assert_eq!(large.len(), 1 + 6);
+        assert_eq!(
+            large[0],
+            wire::request_envelope(Service::Daemon, 4, "POST", "/chat/stream", &[], &[], false)
+        );
+        assert_eq!(
+            large[1],
+            wire::body_envelope(Service::Daemon, 4, &body[..BODY_PART], false)
+        );
+        assert_eq!(
+            large[6],
+            wire::body_envelope(Service::Daemon, 4, &body[5 * BODY_PART..], true)
+        );
+    }
+
     #[test]
     fn a_sleep_counts_as_quiet_time() {
         use super::{Heard, QUIET_DEAD};
