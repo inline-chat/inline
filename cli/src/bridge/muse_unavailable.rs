@@ -22,6 +22,11 @@ pub(crate) fn load_settings() -> MuseLocalSettings {
     MuseLocalSettings::default()
 }
 
+// Setup fails with UNAVAILABLE before the proxy is used.
+pub(crate) fn normalize_socks5(_value: &str) -> Result<String, String> {
+    Err(UNAVAILABLE.to_owned())
+}
+
 pub(crate) fn runtime_executable() -> Result<PathBuf, String> {
     Err(UNAVAILABLE.to_owned())
 }

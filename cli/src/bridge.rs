@@ -102,7 +102,7 @@ use inline_tools::*;
 pub(crate) use machine_setup::{MachineSetupCandidate, setup_machine};
 pub(crate) use muse::{
     MUSE_PROVIDER_ID, MuseLocalSettings, MuseSignIn, load_settings as muse_load_settings,
-    prepare as muse_prepare,
+    normalize_socks5 as muse_normalize_socks5, prepare as muse_prepare,
 };
 pub(crate) use provider::bridge_provider_setup_descriptors;
 pub(crate) use provider::opencode_startup_version;
@@ -345,6 +345,11 @@ pub(crate) async fn setup_provider_core(
         |_| {},
     )
     .await
+}
+
+/// Why `inline setup` can't install the bridge service here, if it can't.
+pub(crate) fn service_unavailable_reason() -> Option<String> {
+    service::service_unavailable_reason()
 }
 
 pub(crate) fn preflight_claude_setup(

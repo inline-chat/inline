@@ -3836,14 +3836,27 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                                 },
                             ),
                             SetupCommand::Muse(args) => {
+                                // Before any sign-in: a setup that can't
+                                // install its service would fail after the
+                                // person typed their codes.
+                                if manage_service
+                                    && let Some(reason) = bridge::service_unavailable_reason()
+                                {
+                                    return Err(format!("Muse setup can't finish here: {reason}").into());
+                                }
                                 // Re-running setup (say, after a sign-out)
                                 // keeps the proxy and Chrome given before.
                                 let saved = bridge::muse_load_settings();
+                                let socks5 = args
+                                    .socks5
+                                    .as_deref()
+                                    .map(bridge::muse_normalize_socks5)
+                                    .transpose()?;
                                 let settings = bridge::MuseLocalSettings {
                                     socks5: if args.no_socks5 {
                                         None
                                     } else {
-                                        args.socks5.clone().or(saved.socks5)
+                                        socks5.or(saved.socks5)
                                     },
                                     chrome: args.chrome.clone().or(saved.chrome),
                                 };
@@ -3859,7 +3872,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                                 )
                                 .await
                                 .map_err(|error| -> Box<dyn std::error::Error> {
-                                    format!("Muse sign-in failed: {error}").into()
+                                    format!("Muse setup failed: {error}").into()
                                 })?;
                                 (
                                     bridge::MUSE_PROVIDER_ID,

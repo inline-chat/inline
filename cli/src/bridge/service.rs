@@ -918,6 +918,48 @@ fn merge_service_lifecycle_detail(
     }
 }
 
+/// Why a background service can't be installed for this user right now, if
+/// it can't. Setups that sign in first check this before asking for codes,
+/// so nobody signs in for a setup that then fails at its last step.
+#[cfg(target_os = "macos")]
+pub(super) fn service_unavailable_reason() -> Option<String> {
+    let domain = launchd_domain().ok()?;
+    let available = Command::new("launchctl")
+        .args(["print", &domain])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|output| output.status.success());
+    (!available).then(|| {
+        format!(
+            "this user has no Mac login session for the bridge service ({domain} is missing, \
+             as over SSH before anyone logs in on the screen); log in on the Mac once and run \
+             this again, or pass --no-service"
+        )
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn service_unavailable_reason() -> Option<String> {
+    let available = Command::new("systemctl")
+        .args(["--user", "show-environment"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    (!available).then(|| {
+        "systemd user services aren't available here (a container, WSL without systemd, or \
+         a shell from `su` or `sudo -i`); log in as this user over SSH and run this again, or \
+         pass --no-service and start the bridge yourself"
+            .to_string()
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(super) fn service_unavailable_reason() -> Option<String> {
+    None
+}
+
 /// A setup-time warning when the installed service will not outlive the
 /// current login (a headless server or VM reached over SSH).
 #[cfg(target_os = "linux")]
