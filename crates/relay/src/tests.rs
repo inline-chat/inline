@@ -755,6 +755,96 @@ async fn a_late_message_is_noticed_after_a_failed_retry_and_marked_delivered() {
     );
 }
 
+/// Fails the first send and its retry, so the owner gets a
+/// "not delivered yet" notice; returns its id.
+async fn noticed_send(h: &Harness, request: &str) -> i64 {
+    let offline = || Err(ConnectorError::new(FailureKind::Transient, "offline"));
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(offline());
+    h.relay.handle_inline(owner_text(9, "hi")).await.unwrap();
+    h.connector.find_results.lock().unwrap().push_back(Ok(None));
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(offline());
+    h.store.defer_send(request, 1, 0).unwrap();
+    h.relay.retry_pending().await.unwrap();
+    assert_eq!(h.inline.posts().len(), 1);
+    h.inline.posts()[0].0
+}
+
+#[tokio::test]
+async fn a_notice_marker_from_an_older_release_is_not_read_as_a_message_id() {
+    let h = harness();
+    let request = correlation_id("bot-1", 9);
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(
+            FailureKind::NeedsLogin,
+            "signed out",
+        )));
+    h.relay.handle_inline(owner_text(9, "hi")).await.unwrap();
+    assert_eq!(h.inline.posts().len(), 1);
+    // Older releases stored only "1" once the notice was posted.
+    let [.., notice_key] = crate::store::send_scratch_keys(9);
+    h.store.kv_set(&notice_key, "1").unwrap();
+    // It lands after the upgrade: no edit of message 1, no second notice.
+    h.connector.find_results.lock().unwrap().push_back(Ok(None));
+    h.store.defer_send(&request, 1, 0).unwrap();
+    h.relay.retry_pending().await.unwrap();
+    assert!(h.store.pending_sends().unwrap().is_empty());
+    assert!(h.inline.edits.lock().unwrap().is_empty());
+    assert_eq!(h.inline.posts().len(), 1);
+}
+
+#[tokio::test]
+async fn a_rejection_after_a_notice_replaces_the_notice() {
+    let h = harness();
+    let request = correlation_id("bot-1", 9);
+    let notice_id = noticed_send(&h, &request).await;
+    h.connector.find_results.lock().unwrap().push_back(Ok(None));
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(FailureKind::Rejected, "too long")));
+    h.store.defer_send(&request, 2, 0).unwrap();
+    h.relay.retry_pending().await.unwrap();
+    assert!(h.store.pending_sends().unwrap().is_empty());
+    assert_eq!(h.inline.posts().len(), 1, "no second notice");
+    let edits = h.inline.edits.lock().unwrap().clone();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].0, notice_id);
+    assert!(edits[0].1.contains("didn't accept this message: too long"));
+}
+
+#[tokio::test]
+async fn deleting_a_message_still_waiting_updates_its_notice() {
+    let h = harness();
+    let request = correlation_id("bot-1", 9);
+    let notice_id = noticed_send(&h, &request).await;
+    h.relay
+        .handle_inline(InlineEvent::Deleted { message_id: 9 })
+        .await
+        .unwrap();
+    assert!(h.store.pending_sends().unwrap().is_empty());
+    let edits = h.inline.edits.lock().unwrap().clone();
+    assert_eq!(
+        edits,
+        vec![(
+            notice_id,
+            "Not sent: you deleted it before it reached Dot.".to_string(),
+            usize::MAX
+        )]
+    );
+}
+
 #[tokio::test]
 async fn a_message_that_finally_fails_turns_its_notice_into_the_failure() {
     let h = harness();
