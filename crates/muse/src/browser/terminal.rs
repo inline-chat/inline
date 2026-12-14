@@ -15,7 +15,7 @@ use tokio::time::Instant;
 
 use super::{
     Chrome, LOG, MUSE_URL, ONE_TAP_JS, PAGE_STATE_JS, PROFILE_LOCK_WAIT, PageState, ProfileLock,
-    next_socket, one_tap_marker, page_value,
+    UNAVAILABLE_HINT, next_socket, one_tap_marker, page_value,
 };
 use crate::browser::BrowserConfig;
 use crate::error::{MuseError, MuseResult};
@@ -331,12 +331,18 @@ where
             ));
         }
         let Some(field) = form.next_field() else {
+            let state = page_value(chrome, PAGE_STATE_JS)
+                .await
+                .map(|value| PageState::from_value(&value));
+            // Muse's error page: waiting won't help, a proxy might.
+            if state == Some(PageState::Unavailable) {
+                return Err(MuseError::Unavailable(UNAVAILABLE_HINT.into()));
+            }
             // The remembered account ("Remember this device") is offered as a
             // one-tap card; pressing it signs in without a code, or moves on
             // to a code field.
             if !tapped
-                && let Some(state) = page_value(chrome, PAGE_STATE_JS).await
-                && PageState::from_value(&state) == PageState::OneTap
+                && state == Some(PageState::OneTap)
                 && page_value(chrome, ONE_TAP_JS)
                     .await
                     .and_then(|v| v.as_bool())
