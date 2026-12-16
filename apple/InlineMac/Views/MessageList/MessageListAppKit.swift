@@ -4343,7 +4343,8 @@ class MessageListAppKit: NSViewController {
     // opening delay must not drop the messages the chat opened with.
     let previous = deferredTranslationTask
     deferredTranslationTask = Task(priority: .userInitiated) { [weak self] in
-      await previous?.value
+      // Cancelling the newest batch (chat closed, list torn down) cancels the whole queue.
+      await withTaskCancellationHandler { await previous?.value } onCancel: { previous?.cancel() }
       guard !Task.isCancelled else { return }
       guard let self else { return }
       await performTranslationWork(messages: messages, analyzeForDetection: analyzeForDetection)
