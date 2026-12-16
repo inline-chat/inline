@@ -9,6 +9,7 @@ import {
   randomBytes,
 } from "node:crypto"
 import type { NotificationSyncOps } from "@in/server/modules/notifications/notificationSyncOps"
+import type { NotificationButton } from "@in/server/modules/notifications/notificationButtons"
 
 const X25519_RAW_PUBLIC_KEY_LENGTH = 32
 const X25519_SPKI_DER_PREFIX = Buffer.from("302a300506032b656e032100", "hex")
@@ -50,6 +51,8 @@ export type EncryptedSendMessagePushContent = {
   photoUrl?: string
   /** Recent read/delete state from the user's other devices; see notificationSyncOps. */
   sync?: NotificationSyncOps
+  /** Bot buttons the recipient can press from the notification; see notificationButtons. */
+  actions?: NotificationButton[]
 }
 
 /** Non-message activity (invites, integrations, agent attention). Rendered as plain text, no sender styling. */
@@ -61,6 +64,10 @@ export type EncryptedAlertPushContent = {
   threadId: string
   isThread: boolean
   isReplyThread?: boolean
+  /** The message the alert is about, such as an agent's approval card. */
+  messageId?: string
+  /** That message's bot buttons the recipient can press from the notification. */
+  actions?: NotificationButton[]
 }
 
 export type EncryptedPushContent = EncryptedSendMessagePushContent | EncryptedAlertPushContent

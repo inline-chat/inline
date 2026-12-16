@@ -25,6 +25,7 @@ import { normalizeGlobalNotificationMode } from "./notificationSettingsCompat"
 import { resolveEffectiveNotificationMode } from "./dialogNotificationSettings"
 import { getInheritedDialogNotificationSettings } from "./inheritedDialogNotificationSettings"
 import { getAppBadgeCount } from "./appBadge"
+import type { NotificationButton } from "./notificationButtons"
 
 type AlertPushPayload = {
   kind: "alert"
@@ -38,6 +39,10 @@ type AlertPushPayload = {
   isThread?: boolean
   isReplyThread?: boolean
   threadEmoji?: string
+  /** The message the alert is about. Carried only inside encrypted content. */
+  messageId?: string
+  /** Carried only inside encrypted content. */
+  buttons?: NotificationButton[]
 }
 
 type SendMessagePushPayload = {
@@ -57,6 +62,8 @@ type SendMessagePushPayload = {
   threadEmoji?: string
   /** Capability carried only inside encrypted Apple push content. */
   photoUrl?: string
+  /** Bot buttons the recipient can press. Carried only inside encrypted content. */
+  buttons?: NotificationButton[]
 }
 
 type MessageDeletedPushPayload = {
@@ -310,6 +317,7 @@ export const buildApnNotification = ({
             threadEmoji: payload.threadEmoji,
             photoUrl: payload.photoUrl,
             ...(syncOps ? { sync: syncOps } : {}),
+            ...(payload.buttons?.length ? { actions: payload.buttons } : {}),
           },
         })
       } catch (error) {
@@ -342,14 +350,21 @@ export const buildApnNotification = ({
         // Sync ops are best-effort cleanup. Drop them before any message content.
         return buildApnNotification({
           session, recipientUserId, payload,
-          silent, topic, nowSeconds, encrypt, onEncryptionError, onPayloadTooLarge,
+          silent, topic, nowSeconds, encrypt, onEncryptionError, onPayloadTooLarge, badge,
         })
       }
       if (payload.photoUrl && encryptedContent && Buffer.byteLength(JSON.stringify(notification), "utf8") > 4_096) {
         // The image is optional. Preserve the encrypted caption before using the generic fallback.
         return buildApnNotification({
           session, recipientUserId, payload: { ...payload, photoUrl: undefined },
-          silent, topic, nowSeconds, encrypt, onEncryptionError, onPayloadTooLarge,
+          silent, topic, nowSeconds, encrypt, onEncryptionError, onPayloadTooLarge, syncOps, badge,
+        })
+      }
+      if (payload.buttons?.length && encryptedContent && Buffer.byteLength(JSON.stringify(notification), "utf8") > 4_096) {
+        // Buttons are optional too; the message text matters more.
+        return buildApnNotification({
+          session, recipientUserId, payload: { ...payload, buttons: undefined },
+          silent, topic, nowSeconds, encrypt, onEncryptionError, onPayloadTooLarge, syncOps, badge,
         })
       }
     } else {
@@ -373,6 +388,8 @@ export const buildApnNotification = ({
             threadId: payload.threadId,
             isThread: payload.isThread ?? false,
             isReplyThread: payload.isReplyThread ?? false,
+            ...(payload.messageId ? { messageId: payload.messageId } : {}),
+            ...(payload.messageId && payload.buttons?.length ? { actions: payload.buttons } : {}),
           },
         })
       } catch (error) {
@@ -401,6 +418,17 @@ export const buildApnNotification = ({
     notification.alert = {
       title: "Inline",
       body: "Open Inline to see the update.",
+    }
+    if (payload.buttons?.length && encryptedContent) {
+      const measured = { ...notification.payload, recipientUserId: String(recipientUserId) }
+      notification.payload = measured
+      if (Buffer.byteLength(JSON.stringify(notification), "utf8") > 4_096) {
+        // Buttons are optional; never let them cost the alert its encrypted text.
+        return buildApnNotification({
+          session, recipientUserId, payload: { ...payload, buttons: undefined }, silent, topic, nowSeconds,
+          encrypt, onEncryptionError, onPayloadTooLarge, syncOps, badge,
+        })
+      }
     }
     return finalize()
   }

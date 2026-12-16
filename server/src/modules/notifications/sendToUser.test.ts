@@ -268,6 +268,76 @@ describe("sendToUser alert payloads", () => {
   })
 })
 
+describe("sendToUser notification buttons", () => {
+  const keyPair = () => generateKeyPairSync("x25519")
+  const sessionFor = (recipient: ReturnType<typeof keyPair>, version = PUSH_CONTENT_ALERT_VERSION) => ({
+    pushContentKeyPublic: recipient.publicKey.export({ format: "der", type: "spki" }).subarray(-32),
+    pushContentKeyId: "ios-x25519-v1", pushContentVersion: version,
+    pushContentKeyAlgorithm: PUSH_CONTENT_ALGORITHM,
+  })
+  const buttons = [{ id: "deny", title: "Deny", style: "destructive" as const }, { id: "allow", title: "Allow" }]
+
+  it("carries bot buttons only inside encrypted message content", () => {
+    const recipient = keyPair()
+    const payload = {
+      kind: "send_message" as const, senderUserId: 42, threadId: "chat_7", messageId: "19",
+      title: "Atlas", body: "Book the Friday flight?", buttons,
+    }
+    const notification = buildApnNotification({ session: sessionFor(recipient), payload, recipientUserId: 12,
+      silent: false, topic: "chat.inline.Inline", nowSeconds: 100 })!
+    expect(JSON.stringify(notification)).not.toContain("Allow")
+    const decrypted = decryptSendMessagePushContentForTests({ privateKey: recipient.privateKey,
+      envelope: notification.payload.encryptedContent })
+    expect(decrypted.actions).toEqual(buttons)
+    const plaintext = buildApnNotification({ session: unencryptedSession, payload, recipientUserId: 12,
+      silent: false, topic: "chat.inline.Inline", nowSeconds: 100 })!
+    expect(JSON.stringify(plaintext)).not.toContain("Allow")
+  })
+
+  it("drops buttons before losing encrypted text to the APNs size fallback", () => {
+    const recipient = keyPair()
+    const long = Array.from({ length: 3 }, (_, index) => ({ id: `a${index}`, title: "x".repeat(900) }))
+    const notification = buildApnNotification({ session: sessionFor(recipient), recipientUserId: 12, silent: true,
+      topic: "chat.inline.Inline", nowSeconds: 100,
+      payload: { kind: "send_message", senderUserId: 42, threadId: "chat_7", messageId: "19",
+        title: "Atlas", body: "Book it?", buttons: long } })!
+    expect(Buffer.byteLength(JSON.stringify(notification))).toBeLessThanOrEqual(4096)
+    const decrypted = decryptSendMessagePushContentForTests({ privateKey: recipient.privateKey,
+      envelope: notification.payload.encryptedContent })
+    expect(decrypted.actions).toBeUndefined()
+    expect(decrypted.body).toBe("Book it?")
+  })
+
+  it("drops alert buttons before losing the alert's encrypted text", () => {
+    const recipient = keyPair()
+    const long = Array.from({ length: 3 }, (_, index) => ({ id: `a${index}`, title: "x".repeat(900) }))
+    const notification = buildApnNotification({ session: sessionFor(recipient), recipientUserId: 12, silent: false,
+      topic: "chat.inline.Inline", nowSeconds: 100, badge: 4,
+      payload: { kind: "alert", senderUserId: 5, chatId: 7, threadId: "chat_7", title: "Codex",
+        body: "Approve: cargo test", isThread: true, messageId: "33", buttons: long } })!
+    expect(Buffer.byteLength(JSON.stringify(notification))).toBeLessThanOrEqual(4096)
+    const decrypted = decryptSendMessagePushContentForTests<EncryptedAlertPushContent>({
+      privateKey: recipient.privateKey, envelope: notification.payload.encryptedContent })
+    expect(decrypted.body).toBe("Approve: cargo test")
+    expect(decrypted.messageId).toBe("33")
+    expect(decrypted.actions).toBeUndefined()
+    expect(JSON.parse(JSON.stringify(notification)).aps.badge).toBe(4)
+  })
+
+  it("carries the card message and its buttons on encrypted alerts", () => {
+    const recipient = keyPair()
+    const notification = buildApnNotification({ session: sessionFor(recipient), recipientUserId: 12, silent: false,
+      topic: "chat.inline.Inline", nowSeconds: 100,
+      payload: { kind: "alert", senderUserId: 5, chatId: 7, threadId: "chat_7", title: "Codex",
+        body: "Approve: cargo test", isThread: true, messageId: "33", buttons } })!
+    expect(JSON.stringify(notification)).not.toContain("Allow")
+    const decrypted = decryptSendMessagePushContentForTests<EncryptedAlertPushContent>({
+      privateKey: recipient.privateKey, envelope: notification.payload.encryptedContent })
+    expect(decrypted.messageId).toBe("33")
+    expect(decrypted.actions).toEqual(buttons)
+  })
+})
+
 describe("sendToUser APN payloads", () => {
   it("carries photo capabilities only inside encrypted Apple content", () => {
     const recipient = generateKeyPairSync("x25519")

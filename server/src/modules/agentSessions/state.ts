@@ -25,6 +25,10 @@ import { resolveEffectiveNotificationMode } from "@in/server/modules/notificatio
 import { getInheritedDialogNotificationSettings } from "@in/server/modules/notifications/inheritedDialogNotificationSettings"
 import { normalizeGlobalNotificationMode } from "@in/server/modules/notifications/notificationSettingsCompat"
 import { Notifications } from "@in/server/modules/notifications/notifications"
+import {
+  safeNotificationButtonsForRecipient,
+  storedMessageActions,
+} from "@in/server/modules/notifications/notificationButtons"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { encodeOutputPeerFromChat } from "@in/server/realtime/encoders/encodePeer"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
@@ -284,12 +288,34 @@ const attentionFallback: Record<number, string> = {
   [AgentAttentionKind.ERROR]: "stopped with an error",
 }
 
+async function attentionCardActions(chatId: number, messageId: number, botUserId: number) {
+  try {
+    const [card] = await db
+      .select({
+        fromId: messages.fromId,
+        actionsEncrypted: messages.actionsEncrypted,
+        actionsIv: messages.actionsIv,
+        actionsTag: messages.actionsTag,
+      })
+      .from(messages)
+      .where(and(eq(messages.chatId, chatId), eq(messages.messageId, messageId)))
+      .limit(1)
+    return card && card.fromId === botUserId ? storedMessageActions(card) : undefined
+  } catch (error) {
+    log.warn("Failed to load attention card actions", { chatId, messageId, error })
+    return undefined
+  }
+}
+
 async function pushAttention(row: DbAgentSession, chat: DbChat): Promise<void> {
   const state = decryptAgentSessionState(row.stateEncrypted)
   const attention = state?.attention
   if (!attention || attention.userIds.length === 0) return
   const bot = await UsersModel.getUserById(row.botUserId)
   const name = [bot?.firstName, bot?.lastName].filter(Boolean).join(" ") || "Agent"
+  // The card's own buttons (Allow, Deny) can answer from the notification.
+  const cardMessageId = attention.messageId !== undefined ? Number(attention.messageId) : undefined
+  const cardActions = cardMessageId && bot ? await attentionCardActions(chat.id, cardMessageId, bot.id) : undefined
   const userIds = attention.userIds.map(Number)
   const dialogSettings = await getInheritedDialogNotificationSettings(chat.id, userIds)
   for (const userId of userIds) {
@@ -307,6 +333,10 @@ async function pushAttention(row: DbAgentSession, chat: DbChat): Promise<void> {
       isExplicitlyMentioned: true,
     })
     if (!decision.shouldNotify) continue
+    // A failed grant lookup means no buttons, never no notification.
+    const buttons = cardActions && bot
+      ? await safeNotificationButtonsForRecipient({ actions: cardActions, sender: bot, recipientUserId: userId })
+      : undefined
     try {
       await Notifications.sendToUser({
         userId,
@@ -319,6 +349,8 @@ async function pushAttention(row: DbAgentSession, chat: DbChat): Promise<void> {
           body: attention.text ?? `${name} ${attentionFallback[attention.kind] ?? "needs you"}`,
           isThread: chat.type === "thread",
           isReplyThread: chat.parentMessageId !== null,
+          ...(cardMessageId ? { messageId: String(cardMessageId) } : {}),
+          ...(buttons ? { buttons } : {}),
         },
       })
     } catch (error) {

@@ -1,3 +1,7 @@
+import {
+  notificationButtonsResolver,
+  type NotificationButton,
+} from "@in/server/modules/notifications/notificationButtons"
 import { SessionsModel, type PushSession } from "@in/server/db/models/sessions"
 import {
   InputPeer,
@@ -1507,6 +1511,9 @@ async function sendNotifications(input: SendPushForMsgInput) {
     return undefined
   })
 
+  // Bot buttons: actions decrypted and sender looked up once per message, grants per recipient.
+  const buttonsForRecipient = notificationButtonsResolver(messageInfo.message)
+
   // Resolve policy/provider preparation first, then take one current authority
   // snapshot immediately before submitting the eligible notification audience.
   const prepared = await Promise.all(
@@ -1530,6 +1537,7 @@ async function sendNotifications(input: SendPushForMsgInput) {
           senderHasProfilePhoto: senderPhoto?.hasPhoto,
           dialogNotificationSettings: dialogNotificationSettingsByUserId.get(userId),
           pushSessions: pushSessionsByUserId ? (pushSessionsByUserId.get(userId) ?? []) : undefined,
+          buttonsForRecipient,
         })
         return send ? { userId, send } : undefined
       } catch (error) {
@@ -1603,6 +1611,7 @@ async function prepareNotificationForUser({
   senderHasProfilePhoto,
   dialogNotificationSettings,
   pushSessions,
+  buttonsForRecipient,
 }: {
   userId: number
   messageInfo: MessageInfo
@@ -1623,6 +1632,8 @@ async function prepareNotificationForUser({
   dialogNotificationSettings?: ReturnType<typeof decodeDialogNotificationSettings>
   /** Preloaded push sessions; undefined loads them for this user. */
   pushSessions?: PushSession[]
+  /** Bot buttons this recipient may press from the notification. */
+  buttonsForRecipient?: (userId: number) => Promise<NotificationButton[] | undefined>
 }) {
   // FIRST, check if we should notify this user or not ---------------------------------
   const userSettings = await getCachedUserSettings(userId)
@@ -1703,6 +1714,13 @@ async function prepareNotificationForUser({
     isUrgentNudge,
   })
 
+  // Bot buttons the recipient may press from the notification itself. Only for an iPhone push
+  // that will go out: a recipient without push devices costs no grant lookup.
+  const buttons =
+    suppressionDecision.suppress || !buttonsForRecipient || (pushSessions && pushSessions.length === 0)
+      ? undefined
+      : await buttonsForRecipient(userId)
+
   const pushSubmission = !suppressionDecision.suppress
     ? await Notifications.prepareSendToUser({
         userId,
@@ -1721,6 +1739,7 @@ async function prepareNotificationForUser({
           senderHasProfilePhoto,
           threadEmoji: chat?.emoji ?? undefined,
           photoUrl: messageInfo.message.isSticker ? undefined : notificationPhotoUrl(messageInfo.photo),
+          buttons,
         },
       }, pushSessions ? { sessions: pushSessions } : undefined)
     : undefined
