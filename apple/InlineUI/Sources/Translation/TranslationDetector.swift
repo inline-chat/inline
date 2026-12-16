@@ -39,9 +39,11 @@ public final class TranslationDetector: @unchecked Sendable {
   private let assessor = ChatLanguageAssessor()
   @MainActor private let publisher = PassthroughSubject<DetectionResult, Never>()
   @MainActor private var latest: [Peer: ChatLanguageAssessment] = [:]
+  /// The newest batch applied to `latest` per chat; an older batch finishing late is dropped.
+  @MainActor private var applied: [Peer: Int] = [:]
   /// Each chat's most recent samples by message ID, so a few new messages are assessed together
-  /// with the ones before them.
-  private let recent = Mutex<[Peer: [Int64: ChatLanguageSample]]>([:])
+  /// with the ones before them, and a running batch number.
+  private let recent = Mutex<(samples: [Peer: [Int64: ChatLanguageSample]], batch: Int)>(([:], 0))
 
   init(
     cache: LanguageDetectionCache = .shared,
@@ -83,17 +85,20 @@ public final class TranslationDetector: @unchecked Sendable {
       let key = candidate.request.key
       added[key.messageID] = ChatLanguageSample(detection: result.detection, isOutgoing: candidate.isOutgoing)
     }
-    let samples = recent.withLock { recent -> [ChatLanguageSample] in
-      var merged = recent[peer, default: [:]].merging(added) { _, new in new }
+    let (samples, batch) = recent.withLock { recent -> ([ChatLanguageSample], Int) in
+      var merged = recent.samples[peer, default: [:]].merging(added) { _, new in new }
       let ordered = merged.keys.sorted()
       for id in ordered.dropLast(Self.sampleLimit) { merged[id] = nil }
-      recent[peer] = merged
-      return ordered.suffix(Self.sampleLimit).compactMap { merged[$0] }
+      recent.samples[peer] = merged
+      recent.batch += 1
+      return (ordered.suffix(Self.sampleLimit).compactMap { merged[$0] }, recent.batch)
     }
 
     let assessment = assessor.assess(samples, reading: readingLanguages.current)
     log.trace("Assessed \(peer): \(assessment)")
     await MainActor.run {
+      guard batch > applied[peer, default: 0] else { return }
+      applied[peer] = batch
       let previous = latest[peer]
       latest[peer] = assessment
       let action = ChatTranslationSuggestion.action(for: assessment, context: context(for: peer))
@@ -101,8 +106,9 @@ public final class TranslationDetector: @unchecked Sendable {
       if previous == assessment, action == .none { return }
       if case let .enable(language) = action {
         log.debug("Turning on translation from \(language) in \(peer)")
-        preferences.markAutoEnabled(chat: peer.toString())
-        TranslationState.shared.setTranslationEnabled(true, for: peer)
+        if TranslationState.shared.setTranslationEnabled(true, for: peer) {
+          preferences.markAutoEnabled(chat: peer.toString())
+        }
       }
       publisher.send(DetectionResult(peer: peer, assessment: assessment, action: action))
     }

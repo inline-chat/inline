@@ -105,8 +105,8 @@ struct ChatTranslationSuggestionTests {
   func automatic() {
     #expect(action(mode: .automatic) == .enable(.persian))
     #expect(action(mode: .automatic, autoEnabled: true) == .none)
-    // A prompt dismissal doesn't block automatic mode.
-    #expect(action(mode: .automatic, dismissed: true) == .enable(.persian))
+    // Turning translation off in a chat (or closing its prompt) stays respected after switching to automatic.
+    #expect(action(mode: .automatic, dismissed: true) == .none)
   }
 
   @Test("off mode, an enabled chat, a readable language, or a mostly readable chat do nothing")
