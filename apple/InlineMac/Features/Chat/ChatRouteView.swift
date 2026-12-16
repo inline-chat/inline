@@ -29,6 +29,8 @@ struct ChatRouteView: View {
 
   init(peer: InlineKit.Peer) {
     self.peer = peer
+    // Known before the first frame, so the toolbar doesn't re-lay out when the button arrives.
+    _showsTranslationButton = State(initialValue: TranslationRelevance.isRelevant(peer))
     _botChatSettingsBox = State(initialValue: PeerBoundBox(release: { $0.cancel() }))
     _agentThreadToolbarHost = StateObject(wrappedValue: PeerBoundObject(
       peer: peer,
