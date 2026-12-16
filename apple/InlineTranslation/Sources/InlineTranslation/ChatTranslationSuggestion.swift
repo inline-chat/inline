@@ -48,7 +48,8 @@ public enum ChatTranslationSuggestion {
       case .off:
         return .none
       case .automatic:
-        return context.wasAutoEnabled ? .none : .enable(language)
+        // Once on, or once the user turned it off here, it's the user's call.
+        return context.wasAutoEnabled || context.isDismissedInChat ? .none : .enable(language)
       case .suggest:
         guard !context.isDismissedInChat, !context.promptedLanguages.contains(language) else { return .none }
         return .prompt(language)

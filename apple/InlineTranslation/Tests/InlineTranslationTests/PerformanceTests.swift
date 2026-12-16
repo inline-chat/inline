@@ -14,14 +14,15 @@ struct PerformanceTests {
       "ok", "👍", "https://inline.chat/docs",
     ]
     _ = detector.detect(texts[0]) // warm the recognizer's model
+    // The fastest of several rounds: a busy machine slows some rounds, not the code.
     let clock = ContinuousClock()
-    let elapsed = clock.measure {
-      for _ in 0 ..< 50 { for text in texts { _ = detector.detect(text) } }
-    }
-    let perMessage = elapsed / 300
+    let fastest = (0 ..< 8).map { _ in
+      clock.measure { for _ in 0 ..< 10 { for text in texts { _ = detector.detect(text) } } }
+    }.min()!
+    let perMessage = fastest / 60
     print("detection: \(perMessage) per message")
-    // About 0.2 ms locally; shared CI runners measured 1.15 ms under load. The bound
-    // catches a real regression (a model reload per message costs far more), not runner noise.
+    // About 0.2 ms locally. The bound catches a real regression (a model reload per message),
+    // not runner noise.
     #expect(perMessage < .milliseconds(5), "\(perMessage) per message")
   }
 }
