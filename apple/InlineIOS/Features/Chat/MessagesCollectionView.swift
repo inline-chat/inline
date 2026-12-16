@@ -102,7 +102,7 @@ final class MessagesCollectionView: UICollectionView {
     setContentOffset(clampedSendAnimationContentOffset(offset), animated: false)
   }
 
-  private var lastKnownNavBarHeight: CGFloat = 0
+  private var lastKnownNavBarBottom: CGFloat = 0
   private var needsContentInsetUpdateAfterContextMenu = false
   private var pendingScrollMessageID: Int64?
   /// Initial opens jump without animation; later inset/layout passes would
@@ -1125,15 +1125,13 @@ final class MessagesCollectionView: UICollectionView {
     needsContentInsetUpdateAfterContextMenu = false
 
     let topContentPadding: CGFloat = -10
-    let navBarHeight = (findViewController()?.navigationController?.navigationBar.frame.height ?? 0)
-    if navBarHeight > 0 {
-      lastKnownNavBarHeight = navBarHeight
+    let navBarBottom = navigationBarBottom(in: window)
+    if navBarBottom > 0 {
+      lastKnownNavBarBottom = navBarBottom
     }
-    let effectiveNavBarHeight = navBarHeight > 0 ? navBarHeight : lastKnownNavBarHeight
 
-    let topSafeArea = window.safeAreaInsets.top
     let bottomSafeArea = window.safeAreaInsets.bottom
-    let navBarInset = topSafeArea + effectiveNavBarHeight
+    let navBarInset = lastKnownNavBarBottom > 0 ? lastKnownNavBarBottom : window.safeAreaInsets.top
     let totalTopInset = navBarInset + pinnedHeaderHeight
 
     NotificationCenter.default.post(
@@ -1648,13 +1646,11 @@ extension MessagesCollectionView: UICollectionViewDataSourcePrefetching {
   ) -> Any? {
     guard let window else { return nil }
 
-    let navBarHeight = (findViewController()?.navigationController?.navigationBar.frame.height ?? 0)
-    if navBarHeight > 0 {
-      lastKnownNavBarHeight = navBarHeight
+    let navBarBottom = navigationBarBottom(in: window)
+    if navBarBottom > 0 {
+      lastKnownNavBarBottom = navBarBottom
     }
-    let effectiveNavBarHeight = navBarHeight > 0 ? navBarHeight : lastKnownNavBarHeight
-    let topSafeArea = window.safeAreaInsets.top
-    let totalTopInset = topSafeArea + effectiveNavBarHeight
+    let totalTopInset = lastKnownNavBarBottom > 0 ? lastKnownNavBarBottom : window.safeAreaInsets.top
 
     let styleClass = NSClassFromString("_UIContextMenuStyle") as? NSObject.Type
     guard let style = styleClass?.perform(NSSelectorFromString("defaultStyle"))?.takeUnretainedValue() as? NSObject

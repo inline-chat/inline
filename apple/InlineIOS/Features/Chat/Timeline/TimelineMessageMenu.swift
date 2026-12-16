@@ -547,9 +547,9 @@ extension TimelineMessageMenu: UIContextMenuInteractionDelegate {
     _: UIContextMenuInteraction, styleForMenuWithConfiguration _: UIContextMenuConfiguration
   ) -> Any? {
     guard let list, let window = list.window else { return nil }
-    let barHeight = list.navigationBarHeight()
+    let barBottom = list.navigationBarBottom(in: window)
     let known = navigationInset()
-    let top = barHeight > 0 || known <= 0 ? window.safeAreaInsets.top + barHeight : known
+    let top = barBottom > 0 ? barBottom : known > 0 ? known : window.safeAreaInsets.top
     let styleClass = NSClassFromString("_UIContextMenuStyle") as? NSObject.Type
     guard let style = styleClass?.perform(NSSelectorFromString("defaultStyle"))?.takeUnretainedValue() as? NSObject
     else { return nil }
@@ -778,13 +778,17 @@ extension TimelineMessageMenu: UIContextMenuInteractionDelegate {
   }
 }
 
-private extension UIView {
-  /// The navigation bar's height of the controller this view is in, or 0.
-  func navigationBarHeight() -> CGFloat {
+extension UIView {
+  /// Where the navigation bar of the controller this view is in ends, in window coordinates, or 0
+  /// when there is none. Not the window's top inset plus the bar's height: with a vertical toolbar
+  /// (an iPhone Duo) the status bar moves to the side, the window's top inset drops to 0, and the bar
+  /// still sits below the top edge.
+  func navigationBarBottom(in window: UIWindow) -> CGFloat {
     var responder: UIResponder? = self
     while let next = responder?.next {
       if let controller = next as? UIViewController {
-        return controller.navigationController?.navigationBar.frame.height ?? 0
+        guard let bar = controller.navigationController?.navigationBar, bar.frame.height > 0 else { return 0 }
+        return bar.convert(bar.bounds, to: window).maxY
       }
       responder = next
     }

@@ -477,8 +477,8 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
   /// The top inset is the navigation bar and the pinned header; the bottom one is the compose area.
   private func applyInsets(_ timing: TimelineTiming) {
     guard let window else { return }
-    let barHeight = findViewController()?.navigationController?.navigationBar.frame.height ?? 0
-    if barHeight > 0 { lastNavigationInset = window.safeAreaInsets.top + barHeight }
+    let barBottom = navigationBarBottom(in: window)
+    if barBottom > 0 { lastNavigationInset = barBottom }
     let navigationInset = lastNavigationInset > 0 ? lastNavigationInset : window.safeAreaInsets.top
     // The chat header sizes its blur from this, as it does for the collection view.
     NotificationCenter.default.post(
