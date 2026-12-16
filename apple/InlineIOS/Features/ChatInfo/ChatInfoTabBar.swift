@@ -23,7 +23,8 @@ enum ChatInfoTab: CaseIterable, Hashable, Identifiable {
 }
 
 /// The chat info section switcher: a centered capsule of tabs with a pill that slides to
-/// the selection. It scrolls sideways inside the capsule when the tabs don't fit.
+/// the selection. When the tabs don't fit it first tightens their padding, as on an iPhone Duo's
+/// outer screen beside the vertical toolbar, and only then scrolls sideways inside the capsule.
 ///
 /// Liquid Glass on iOS 26, a material capsule before. Selecting another tab plays a
 /// selection haptic; tapping the selected one calls `onReselect` (scroll to top).
@@ -47,8 +48,9 @@ struct ChatInfoTabBar<Tab: Hashable & Identifiable>: View {
 
   var body: some View {
     ViewThatFits(in: .horizontal) {
-      track(scrolls: false)
-      track(scrolls: true)
+      track(scrolls: false, padding: ChatInfoTabBarItems<Tab>.regularPadding)
+      track(scrolls: false, padding: ChatInfoTabBarItems<Tab>.compactPadding)
+      track(scrolls: true, padding: ChatInfoTabBarItems<Tab>.compactPadding)
     }
     .frame(maxWidth: .infinity)
     .padding(.horizontal, 16)
@@ -59,8 +61,14 @@ struct ChatInfoTabBar<Tab: Hashable & Identifiable>: View {
   }
 
   @ViewBuilder
-  private func track(scrolls: Bool) -> some View {
-    let items = ChatInfoTabBarItems(tabs: tabs, selection: $selection, title: title, onReselect: onReselect)
+  private func track(scrolls: Bool, padding: CGFloat) -> some View {
+    let items = ChatInfoTabBarItems(
+      tabs: tabs,
+      selection: $selection,
+      title: title,
+      onReselect: onReselect,
+      horizontalPadding: padding
+    )
     if scrolls {
       ScrollViewReader { proxy in
         ScrollView(.horizontal) {
@@ -100,6 +108,10 @@ private struct ChatInfoTabBarItems<Tab: Hashable & Identifiable>: View {
   @Binding var selection: Tab
   let title: (Tab) -> String
   let onReselect: ((Tab) -> Void)?
+  let horizontalPadding: CGFloat
+
+  static var regularPadding: CGFloat { 14 }
+  static var compactPadding: CGFloat { 10 }
 
   @Namespace private var pill
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -116,7 +128,7 @@ private struct ChatInfoTabBarItems<Tab: Hashable & Identifiable>: View {
             .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
             .lineLimit(1)
             .fixedSize()
-            .padding(.horizontal, 14)
+            .padding(.horizontal, horizontalPadding)
             .padding(.vertical, 8)
             .frame(minHeight: 36)
             .background {
