@@ -6,6 +6,7 @@ import Foundation
 import GRDB
 import ImageIO
 import InlineAvatarCore
+import InlineNotificationFence
 import InlineProtocol
 import Logger
 import UniformTypeIdentifiers
@@ -175,6 +176,8 @@ public actor MacNotifications {
     soundOverride: Bool? = nil,
     requestIdentifier: String? = nil,
     threadIdentifier: String? = nil,
+    /// For new messages: Reply plus these bot buttons. Nil shows no buttons.
+    buttons: [NotificationButton]? = nil,
     expectedAccount: AuthAccountMutationToken? = nil
   ) async -> Bool {
     guard Self.canPostSystemNotifications(bundleURL: Bundle.main.bundleURL) else { return false }
@@ -184,6 +187,12 @@ public actor MacNotifications {
     content.body = body
     if let subtitle {
       content.subtitle = subtitle
+    }
+    var userInfo = userInfo
+    if let buttons {
+      if !buttons.isEmpty { userInfo[NotificationButtons.userInfoKey] = NotificationButtons.userInfoValue(buttons) }
+      content.categoryIdentifier = NotificationButtons.categoryIdentifier(for: buttons)
+      await NotificationButtons.register(buttons)
     }
     content.userInfo = userInfo
     if let threadIdentifier {
@@ -543,6 +552,7 @@ extension MacNotifications {
       }
     }
     let isUrgentNudge = Self.isUrgentNudge(protocolMsg)
+    let buttons = await Self.notificationButtons(for: protocolMsg, senderIsBot: user?.user.bot == true)
     var notificationUserInfo: [AnyHashable: Any] = [
       "userId": protocolMsg.fromID,
       "isThread": isThread,
@@ -570,8 +580,22 @@ extension MacNotifications {
         messageID: protocolMsg.id
       ),
       threadIdentifier: Self.notificationThreadIdentifier(chatID: protocolMsg.chatID),
+      buttons: buttons,
       expectedAccount: account
     )
+  }
+
+  /// A bot's buttons the viewer can press from the notification. Grant-gated ones only when the
+  /// viewer's access is already known to cover them, so nobody sees an Allow they can't use.
+  static func notificationButtons(
+    for message: InlineProtocol.Message,
+    senderIsBot: Bool
+  ) async -> [NotificationButton] {
+    guard senderIsBot, message.hasActions, !message.actions.rows.isEmpty else { return [] }
+    let access = await MainActor.run { AgentGrantStore.shared.access(botUserID: message.fromID) }
+    return NotificationButtonRunner.buttons(for: message.actions) { requirement in
+      access?.satisfies(requirement) == true
+    }
   }
 }
 
