@@ -59,8 +59,9 @@ signs back in by itself with the remembered device, the same "Log in" button
 muse.ai shows you, so you don't have to do anything.
 
 If Muse asks for a code instead (for example, "Remember this device" was off,
-or you signed out of that device), the bot tells you in its DM and names the
-machine to run `inline setup muse` on. Messages you send meanwhile wait and
+or you signed out of that device), the bot tells you in its DM once its next
+try to sign back in fails too, about a minute later, and names the machine to
+run `inline setup muse` on. Messages you send meanwhile wait and
 are delivered once you do. A code Muse emails you around then came from the
 bridge trying to sign back in; you can ignore it.
 
