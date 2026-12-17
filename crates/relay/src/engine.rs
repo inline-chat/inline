@@ -1632,9 +1632,15 @@ impl Relay {
                 self.publish_pending_count()
             }
             Err(error) if error.kind == FailureKind::Rejected => {
+                let reason = error.message.trim_end();
+                let end = if reason.ends_with(['.', '!', '?']) {
+                    ""
+                } else {
+                    "."
+                };
                 let text = format!(
-                    "{} didn't accept this message: {}",
-                    self.config.network_name, error.message
+                    "{} didn't accept this message: {reason}{end}",
+                    self.config.network_name
                 );
                 self.settle_failed(&pending, text).await
             }
@@ -2797,8 +2803,8 @@ impl Relay {
                 );
                 self.store.kv_set(&key, &uncertain)?;
                 let reply = match self.connector.interrupt().await {
-                    Ok(true) => format!("Stopping {agent}'s answer."),
-                    Ok(false) => format!("{agent} isn't answering anything right now."),
+                    Ok(true) => "Stopped the current answer.".to_owned(),
+                    Ok(false) => "Nothing to stop right now.".to_owned(),
                     Err(error) => format!("Couldn't stop {agent}: {}", error.message),
                 };
                 self.store.kv_set(&key, &reply)?;
