@@ -241,7 +241,7 @@ final class PhotoView: UIView, QLPreviewControllerDataSource, QLPreviewControlle
     let previewController = QLPreviewController()
     previewController.dataSource = self
     previewController.delegate = self
-    previewController.title = "Photo"
+    previewController.title = String(localized: "Photo")
 
     previewController.modalPresentationStyle = .fullScreen
 

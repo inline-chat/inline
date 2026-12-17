@@ -35,9 +35,9 @@ enum ExperimentalHomeUnreadBadgeStyle: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .dot:
-      "Dot"
+      String(localized: "Dot")
     case .numbered:
-      "Numbered"
+      String(localized: "Numbered")
     }
   }
 
@@ -60,9 +60,9 @@ enum ExperimentalHomeChatScope: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .all:
-      "All"
+      String(localized: "All")
     case .home:
-      "Only Home"
+      String(localized: "Only Home")
     }
   }
 
@@ -85,9 +85,9 @@ enum ExperimentalHomeSortMode: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .openedTime:
-      "Opened Time"
+      String(localized: "Opened Time")
     case .recentActivity:
-      "Recent Activity"
+      String(localized: "Recent Activity")
     }
   }
 
@@ -117,11 +117,11 @@ enum ExperimentalHomeChatItemRenderMode: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .noLastMessage:
-      "Compact"
+      String(localized: "Compact")
     case .oneLineLastMessage, .twoLineLastMessage:
-      "Standard"
+      String(localized: "Standard")
     case .large:
-      "Large"
+      String(localized: "Large")
     }
   }
 

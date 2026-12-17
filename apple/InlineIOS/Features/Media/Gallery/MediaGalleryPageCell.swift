@@ -632,7 +632,7 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
         systemName: state.isAtEnd ? "arrow.counterclockwise" : "play.fill",
         withConfiguration: UIImage.SymbolConfiguration(pointSize: 26, weight: .semibold)
       )
-      playButton.accessibilityLabel = state.isAtEnd ? "Replay" : "Play"
+      playButton.accessibilityLabel = state.isAtEnd ? String(localized: "Replay") : String(localized: "Play")
     }
     if showsPlay { playButton.isHidden = false }
     UIView.animate(withDuration: 0.15) {

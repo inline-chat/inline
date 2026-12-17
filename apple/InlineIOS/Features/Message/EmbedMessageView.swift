@@ -459,11 +459,11 @@ private extension EmbedMessageView {
       case .replyInMessage:
         senderName
       case .replyingInCompose:
-        "Replying to \(senderName)"
+        String(localized: "Replying to \(senderName)")
       case .editingInCompose:
-        "Editing message"
+        String(localized: "Editing message")
       case .forwardingInCompose:
-        "Forward Message"
+        String(localized: "Forward Message")
       case .pinnedInHeader:
         pinnedHeaderTitle
     }

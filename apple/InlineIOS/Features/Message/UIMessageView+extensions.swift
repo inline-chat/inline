@@ -426,7 +426,7 @@ extension UIMessageView {
 
   func createUnsupportedLabel() -> UILabel {
     let label = UILabel()
-    label.text = "Unsupported message"
+    label.text = String(localized: "Unsupported message")
     label.backgroundColor = .clear
     label.textAlignment = .natural
     label.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .italicSystemFont(ofSize: 18))

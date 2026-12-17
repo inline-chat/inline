@@ -249,7 +249,7 @@ final class NewVideoView: UIView {
     button.setImage(UIImage(systemName: "xmark", withConfiguration: config), for: .normal)
     button.tintColor = .white
     button.isHidden = true
-    button.accessibilityLabel = "Cancel transfer"
+    button.accessibilityLabel = String(localized: "Cancel transfer")
     return button
   }()
 
@@ -683,14 +683,14 @@ final class NewVideoView: UIView {
       if let uploadProgressSnapshot {
         switch uploadProgressSnapshot.stage {
         case .processing:
-          durationBadge.text = "Processing"
+          durationBadge.text = String(localized: "Processing")
         case .uploading, .completed:
           durationBadge.text = uploadProgressLabel(uploadProgressSnapshot)
         case .failed:
           durationBadge.text = uploadProgressSnapshot.pendingRetryDescription
         }
       } else {
-        durationBadge.text = "Processing"
+        durationBadge.text = String(localized: "Processing")
       }
       return
     }
@@ -736,7 +736,7 @@ final class NewVideoView: UIView {
       return "\(percent)%"
     }
 
-    return "Uploading"
+    return String(localized: "Uploading")
   }
 
   private func downloadProgressLabel(_ progress: DownloadProgress) -> String {
@@ -750,7 +750,7 @@ final class NewVideoView: UIView {
       return "\(percent)%"
     }
 
-    return "Downloading"
+    return String(localized: "Downloading")
   }
 
   private func formatTransferBytes(_ bytes: Int64) -> String {

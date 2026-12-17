@@ -102,7 +102,7 @@ struct BotsSettingsView: View {
     .listStyle(.insetGrouped)
     .environment(\.editMode, .constant(bulk.isEditing ? .active : .inactive))
     .animation(.default, value: bulk.isEditing)
-    .navigationTitle(bulk.isEditing ? bulkTitle : "Bots")
+    .navigationTitle(bulk.isEditing ? bulkTitle : String(localized: "Bots"))
     .navigationBarTitleDisplayMode(.inline)
     .navigationBarBackButtonHidden(bulk.isEditing)
     .refreshable {
@@ -224,7 +224,7 @@ struct BotsSettingsView: View {
       ]
     )
     ToastManager.shared.showToast(
-      "Token copied for 60 seconds",
+      String(localized: "Token copied for 60 seconds"),
       type: .success,
       systemImage: "doc.on.doc.fill"
     )
@@ -464,8 +464,8 @@ final class IOSBotsSettingsModel {
   private static func message(for error: Error) -> String? {
     guard case let TransactionError.rpcError(rpcError) = error else { return nil }
     switch rpcError.errorCode {
-    case .usernameTaken: return "That username is already taken."
-    case .usernameInvalid: return "Usernames use letters, numbers, and underscores, and must end with “bot”."
+    case .usernameTaken: return String(localized: "That username is already taken.")
+    case .usernameInvalid: return String(localized: "Usernames use letters, numbers, and underscores, and must end with “bot”.")
     default: return nil
     }
   }
@@ -826,7 +826,7 @@ struct IOSManagedBotSettingsView: View {
       name = User(from: updated).displayName
       username = updated.username
       ToastManager.shared.showToast(
-        "Bot profile updated",
+        String(localized: "Bot profile updated"),
         type: .success,
         systemImage: "checkmark.circle.fill"
       )
@@ -931,7 +931,7 @@ private struct IOSManagedBotOutputSection: View {
             try await store.updateDefaultOutputMode(mode, botUserID: botUserID)
           } catch {
             ToastManager.shared.showToast(
-              "Couldn’t change the output mode",
+              String(localized: "Couldn’t change the output mode"),
               type: .error,
               systemImage: "exclamationmark.triangle.fill"
             )

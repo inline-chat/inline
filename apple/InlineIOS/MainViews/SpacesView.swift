@@ -31,7 +31,7 @@ struct SpacesView: View {
                 Text(space.space.nameWithoutEmoji)
                   .font(.body)
                   .foregroundColor(.primary)
-                Text("\(space.members.count) \(space.members.count == 1 ? "member" : "members")")
+                Text("\(space.members.count) members")
                   .font(.subheadline)
                   .fontWeight(.regular)
                   .foregroundColor(.secondary)

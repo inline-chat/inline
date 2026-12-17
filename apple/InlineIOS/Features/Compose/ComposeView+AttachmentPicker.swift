@@ -108,12 +108,12 @@ extension ComposeView: UIAdaptivePresentationControllerDelegate {
           guard let self, let presenter = attachmentPickerPresenter() else { return }
 
           let alert = UIAlertController(
-            title: "Clear message to show commands?",
-            message: "Commands only work when the message is empty.",
+            title: String(localized: "Clear message to show commands?"),
+            message: String(localized: "Commands only work when the message is empty."),
             preferredStyle: .alert
           )
-          alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-          alert.addAction(UIAlertAction(title: "Clear and Show Commands", style: .destructive) { [weak self] _ in
+          alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+          alert.addAction(UIAlertAction(title: String(localized: "Clear and Show Commands"), style: .destructive) { [weak self] _ in
             self?.clearInlineCommandText()
             self?.insertSlashAndShowCommands()
           })

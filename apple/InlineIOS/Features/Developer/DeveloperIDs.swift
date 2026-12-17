@@ -12,7 +12,7 @@ enum DeveloperIDs {
 
   static func copy(_ id: Int64, label: String) {
     UIPasteboard.general.string = String(id)
-    ToastManager.shared.showToast("Copied \(label.lowercased())", type: .success, systemImage: "number")
+    ToastManager.shared.showToast(String(localized: "Copied \(label.lowercased())"), type: .success, systemImage: "number")
   }
 }
 

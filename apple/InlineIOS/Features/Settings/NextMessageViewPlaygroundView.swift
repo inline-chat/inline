@@ -51,7 +51,7 @@ final class NextMessageViewPlaygroundController: UIViewController {
   private var streamTimer: Timer?
   private var streamedWords = 0
   private var isSlow = false
-  private lazy var slowItem = UIBarButtonItem(title: "Slow", style: .plain, target: self, action: #selector(toggleSlow))
+  private lazy var slowItem = UIBarButtonItem(title: String(localized: "Slow"), style: .plain, target: self, action: #selector(toggleSlow))
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -60,13 +60,13 @@ final class NextMessageViewPlaygroundController: UIViewController {
     view.addSubview(scrollView)
     view.addSubview(toolbar)
     toolbar.items = [
-      UIBarButtonItem(title: "Reaction", style: .plain, target: self, action: #selector(toggleReaction)),
+      UIBarButtonItem(title: String(localized: "Reaction"), style: .plain, target: self, action: #selector(toggleReaction)),
       .flexibleSpace(),
-      UIBarButtonItem(title: "Edit", style: .plain, target: self, action: #selector(toggleEdit)),
+      UIBarButtonItem(title: String(localized: "Edit"), style: .plain, target: self, action: #selector(toggleEdit)),
       .flexibleSpace(),
-      UIBarButtonItem(title: "Stream", style: .plain, target: self, action: #selector(startStream)),
+      UIBarButtonItem(title: String(localized: "Stream"), style: .plain, target: self, action: #selector(startStream)),
       .flexibleSpace(),
-      UIBarButtonItem(title: "Status", style: .plain, target: self, action: #selector(cycleStatus)),
+      UIBarButtonItem(title: String(localized: "Status"), style: .plain, target: self, action: #selector(cycleStatus)),
       .flexibleSpace(),
       slowItem,
     ]
@@ -189,7 +189,7 @@ final class NextMessageViewPlaygroundController: UIViewController {
   @objc private func toggleSlow() {
     isSlow.toggle()
     scrollView.layer.speed = isSlow ? 0.2 : 1
-    slowItem.title = isSlow ? "Normal" : "Slow"
+    slowItem.title = isSlow ? String(localized: "Normal") : String(localized: "Slow")
   }
 
   // MARK: - Catalog

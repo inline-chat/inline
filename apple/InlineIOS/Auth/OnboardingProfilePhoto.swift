@@ -32,11 +32,11 @@ enum OnboardingProfilePhotoError: LocalizedError {
 
   var errorDescription: String? {
     switch self {
-    case .invalidImage: "That photo could not be opened. Please choose another image."
-    case .imageTooLarge: "Choose a photo smaller than 10 MB."
-    case .notFound: "No public profile photo was found for that X username."
-    case .unavailable: "X photo lookup is temporarily unavailable. Try again or choose a photo from your library."
-    case .previewUnavailable: "X lookup is unavailable in this offline preview. You can still choose a photo from your library."
+    case .invalidImage: String(localized: "That photo could not be opened. Please choose another image.")
+    case .imageTooLarge: String(localized: "Choose a photo smaller than 10 MB.")
+    case .notFound: String(localized: "No public profile photo was found for that X username.")
+    case .unavailable: String(localized: "X photo lookup is temporarily unavailable. Try again or choose a photo from your library.")
+    case .previewUnavailable: String(localized: "X lookup is unavailable in this offline preview. You can still choose a photo from your library.")
     }
   }
 }

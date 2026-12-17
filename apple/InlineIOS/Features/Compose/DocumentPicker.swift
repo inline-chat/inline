@@ -98,7 +98,7 @@ extension ComposeView: UIDocumentPickerDelegate {
 
   func showFilesEditingFeedback(sending: Bool) {
     ToastManager.shared.showToast(
-      sending ? "Remove attachments before saving edits." : "Finish editing before attaching a file.",
+      sending ? String(localized: "Remove attachments before saving edits.") : String(localized: "Finish editing before attaching a file."),
       type: .error,
       systemImage: "paperclip"
     )
@@ -106,11 +106,11 @@ extension ComposeView: UIDocumentPickerDelegate {
 
   private func showFileError(_ error: Error) {
     let alert = UIAlertController(
-      title: "File Error",
-      message: "Failed to attach file: \(error.localizedDescription)",
+      title: String(localized: "File Error"),
+      message: String(localized: "Failed to attach file: \(error.localizedDescription)"),
       preferredStyle: .alert
     )
-    alert.addAction(UIAlertAction(title: "OK", style: .default))
+    alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .default))
 
     attachmentFlowPresenter()?.present(alert, animated: true)
   }

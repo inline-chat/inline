@@ -774,12 +774,12 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
           jumpToDay(dayStart)
         }
       case .unreadLine:
-        view.showLabel("Unread messages", style: .line, theme: theme)
+        view.showLabel(String(localized: "Unread messages"), style: .line, theme: theme)
       case let .statusNotice(text):
         view.showLabel(text, style: .notice, theme: theme)
       case .collapsedHistory:
         // As the collection view: tapping brings the hidden history back.
-        view.showLabel("Cleared", style: .action, theme: theme) { [weak self] in
+        view.showLabel(String(localized: "Cleared"), style: .action, theme: theme) { [weak self] in
           Task { @MainActor in
             do {
               try await self?.collapseHistory(maxID: nil)
@@ -883,8 +883,8 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
 
   private static func dayTitle(_ day: Date) -> String {
     let calendar = Calendar.autoupdatingCurrent
-    if calendar.isDateInToday(day) { return "Today" }
-    if calendar.isDateInYesterday(day) { return "Yesterday" }
+    if calendar.isDateInToday(day) { return String(localized: "Today") }
+    if calendar.isDateInYesterday(day) { return String(localized: "Yesterday") }
     let sameYear = calendar.isDate(day, equalTo: Date(), toGranularity: .year)
     // "Mon, November 16", as the collection view's sections read.
     let format = Date.FormatStyle.dateTime.weekday(.abbreviated).month(.wide).day()
@@ -1051,7 +1051,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     }
     if focusLoaded {
       pendingFocus = nil
-      ToastManager.shared.showToast("Message unavailable", type: .error, systemImage: "exclamationmark.triangle.fill")
+      ToastManager.shared.showToast(String(localized: "Message unavailable"), type: .error, systemImage: "exclamationmark.triangle.fill")
     }
     switch openAnchor {
       case .latest:
@@ -1151,7 +1151,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
           if landed == nil {
             pendingFocus = nil
             ToastManager.shared.showToast(
-              "Message unavailable", type: .error, systemImage: "exclamationmark.triangle.fill"
+              String(localized: "Message unavailable"), type: .error, systemImage: "exclamationmark.triangle.fill"
             )
           }
         } else if case .latest = target, list.isTracking {
@@ -1565,7 +1565,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
           // A useful cached latest window, with the coverage still unknown.
           _ = try? await viewModel.loadLatestWindowAsync()
         }
-        ToastManager.shared.showToast("Could not load latest history", type: .error)
+        ToastManager.shared.showToast(String(localized: "Could not load latest history"), type: .error)
       }
     }
   }
@@ -1616,7 +1616,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
       #if DEBUG
       debugLog("TIMELINE_DEBUG focus unavailable (cleared) \(messageID)")
       #endif
-      ToastManager.shared.showToast("Message unavailable", type: .error, systemImage: "exclamationmark.triangle.fill")
+      ToastManager.shared.showToast(String(localized: "Message unavailable"), type: .error, systemImage: "exclamationmark.triangle.fill")
       return
     }
     pendingFocus = PendingFocus(
@@ -1739,7 +1739,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     guard highlights else { return }
     guard focus.exact else {
       if let requested, !(focus.messageId < requested && focus.messageId == highestPositiveMessageId) {
-        ToastManager.shared.showToast("Message unavailable. Showing nearby history.", type: .info)
+        ToastManager.shared.showToast(String(localized: "Message unavailable. Showing nearby history."), type: .info)
       }
       return
     }
@@ -1817,14 +1817,15 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     let time = { (date: Date) in date.formatted(date: .omitted, time: .shortened) }
     var words = "\(Self.dayTitle(calendar.startOfDay(for: first))) \(time(first))"
     if last.timeIntervalSince(first) >= 60 {
-      words += calendar.isDate(first, inSameDayAs: last)
-        ? " to \(time(last))"
-        : " to \(Self.dayTitle(calendar.startOfDay(for: last))) \(time(last))"
+      let end = calendar.isDate(first, inSameDayAs: last)
+        ? time(last)
+        : "\(Self.dayTitle(calendar.startOfDay(for: last))) \(time(last))"
+      words = String(localized: "\(words) to \(end)", comment: "VoiceOver: when the messages on screen were sent, a start and end time")
     }
     if distanceFromBottom <= 12, viewModel.historyCoverage.isAtCertifiedLiveEnd {
-      words += ", latest messages"
+      words = String(localized: "\(words), latest messages", comment: "VoiceOver: a time range, then that the page reached the newest messages")
     } else if list.layout.distanceToOldest.map({ $0 <= 0.5 }) == true, snapshot.coverage.reachesOldest {
-      words += ", start of the conversation"
+      words = String(localized: "\(words), start of the conversation", comment: "VoiceOver: a time range, then that the page reached the first message")
     }
     return words
   }

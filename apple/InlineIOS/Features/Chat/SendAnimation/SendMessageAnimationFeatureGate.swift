@@ -12,7 +12,7 @@ struct SendMessageAnimationEligibility {
   let hasWindow: Bool
   let isEmojiOnlyText: Bool
 
-  var diagnosticSummary: String {
+  var diagnosticSummary: String { // l10n-ignore: diagnostics
     "text=\(hasText) emojiOnly=\(isEmojiOnlyText) attachments=\(hasAttachments) pendingVideos=\(hasPendingVideos) uploads=\(hasActiveAttachmentUploads) editing=\(isEditing) forwarding=\(isForwarding) replying=\(isReplying) focused=\(isComposeFocused) window=\(hasWindow)"
   }
 }

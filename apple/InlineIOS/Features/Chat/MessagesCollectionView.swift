@@ -505,7 +505,7 @@ final class MessagesCollectionView: UICollectionView {
             scrollToLoadedWindowBottom()
           }
         }
-        ToastManager.shared.showToast("Could not load latest history", type: .error)
+        ToastManager.shared.showToast(String(localized: "Could not load latest history"), type: .error)
       }
     }
   }
@@ -550,7 +550,7 @@ final class MessagesCollectionView: UICollectionView {
 
     guard !requiresExactMessage || !isHiddenByCollapsedHistory(messageID) else {
       pendingScrollMessageID = nil
-      ToastManager.shared.showToast("Message unavailable", type: .error, systemImage: "exclamationmark.triangle.fill")
+      ToastManager.shared.showToast(String(localized: "Message unavailable"), type: .error, systemImage: "exclamationmark.triangle.fill")
       return
     }
 
@@ -613,7 +613,7 @@ final class MessagesCollectionView: UICollectionView {
         if displayedMessageID != messageID,
            !(displayedMessageID < messageID && displayedMessageID == coordinator.highestPositiveMessageId)
         {
-          ToastManager.shared.showToast("Message unavailable. Showing nearby history.", type: .info)
+          ToastManager.shared.showToast(String(localized: "Message unavailable. Showing nearby history."), type: .info)
         }
       } catch is CancellationError {
         return
@@ -2260,7 +2260,7 @@ private extension MessagesCollectionView {
       contextMenuImplementation = .system
       if let customContextMenuGesture { collectionView.removeGestureRecognizer(customContextMenuGesture) }
       customContextMenuGesture = nil
-      MessageContextMenuRollout.didFallBack(reason: "\(customContextMenuFailures) holds in a row didn't open")
+      MessageContextMenuRollout.didFallBack(reason: "\(customContextMenuFailures) holds in a row didn't open") // l10n-ignore: diagnostics
     }
 
     /// Closes the custom menu without animation and drops a pending press, as when the chat
@@ -2294,16 +2294,16 @@ private extension MessagesCollectionView {
       in collectionView: MessagesCollectionView
     ) -> Bool {
       guard let window = collectionView.window else {
-        MessageContextMenuRollout.didFailToPresent(reason: "no window")
+        MessageContextMenuRollout.didFailToPresent(reason: "no window") // l10n-ignore: diagnostics
         return false
       }
       guard let geometry = contextMenuPreviewGeometry(for: cell) else {
-        MessageContextMenuRollout.didFailToPresent(reason: "no preview geometry")
+        MessageContextMenuRollout.didFailToPresent(reason: "no preview geometry") // l10n-ignore: diagnostics
         return false
       }
       let livePreview = customContextMenuLivePreview(for: cell, extent: geometry.rect)
       guard let preview = livePreview ?? customContextMenuSnapshot(of: geometry.view, in: geometry.rect) else {
-        MessageContextMenuRollout.didFailToPresent(reason: "empty preview next=\(cell.showsNextMessageView)")
+        MessageContextMenuRollout.didFailToPresent(reason: "empty preview next=\(cell.showsNextMessageView)") // l10n-ignore: diagnostics
         return false
       }
       let frame = geometry.view.convert(geometry.rect, to: window)
@@ -2691,9 +2691,9 @@ private extension MessagesCollectionView {
           guard let message = message(for: item) else { return nil }
           return MessageListItemModel(content: .message(message, displayMode: .threadAnchor))
         case .unreadSeparator:
-          return MessageListItemModel(content: .unreadSeparator(title: "Unread messages"))
+          return MessageListItemModel(content: .unreadSeparator(title: String(localized: "Unread messages")))
         case .collapsedHistory:
-          return MessageListItemModel(content: .collapsedHistory(title: "Cleared"))
+          return MessageListItemModel(content: .collapsedHistory(title: String(localized: "Cleared")))
         case .statusNotice:
           return MessageListItemModel(content: .statusNotice(title: statusNotice ?? ""))
       }

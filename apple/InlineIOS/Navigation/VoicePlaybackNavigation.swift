@@ -95,7 +95,7 @@ enum VoicePlaybackNavigation {
 
   private static func showUnavailable() {
     ToastManager.shared.showToast(
-      "Message unavailable",
+      String(localized: "Message unavailable"),
       type: .error,
       systemImage: "exclamationmark.triangle"
     )

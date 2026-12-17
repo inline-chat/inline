@@ -335,7 +335,7 @@ final class TimelineMessageMenu: NSObject {
     guard implementation == .custom else { return }
     implementation = .system
     updateSystemInteraction()
-    MessageContextMenuRollout.didFallBack(reason: "\(failures) holds in a row didn't open (timeline)")
+    MessageContextMenuRollout.didFallBack(reason: "\(failures) holds in a row didn't open (timeline)") // l10n-ignore: diagnostics
   }
 
   private func cancel(_ recognizer: UIGestureRecognizer) {
@@ -394,17 +394,17 @@ final class TimelineMessageMenu: NSObject {
 
   private func present(id: ChatRowID, message fullMessage: FullMessage, rowView: TimelineRowView, pressedScale: CGFloat) -> Bool {
     guard let list, let window = list.window else {
-      MessageContextMenuRollout.didFailToPresent(reason: "no window")
+      MessageContextMenuRollout.didFailToPresent(reason: "no window") // l10n-ignore: diagnostics
       return false
     }
     guard let geometry = geometry(for: rowView) else {
-      MessageContextMenuRollout.didFailToPresent(reason: "no preview geometry")
+      MessageContextMenuRollout.didFailToPresent(reason: "no preview geometry") // l10n-ignore: diagnostics
       return false
     }
     let messageView = rowView.shownMessageView
     let livePreview = messageView?.makeContextMenuPreview(extent: geometry.rect)
     guard let preview = livePreview ?? snapshot(of: geometry.view, in: geometry.rect) else {
-      MessageContextMenuRollout.didFailToPresent(reason: "empty preview timeline")
+      MessageContextMenuRollout.didFailToPresent(reason: "empty preview timeline") // l10n-ignore: diagnostics
       return false
     }
     let frame = geometry.view.convert(geometry.rect, to: window)

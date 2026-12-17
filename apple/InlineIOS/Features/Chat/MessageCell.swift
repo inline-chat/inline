@@ -156,7 +156,7 @@ class MessageCollectionViewCell: UICollectionViewCell, UIGestureRecognizerDelega
       pointSize: 17, weight: .medium
     )), for: .normal)
     button.tintColor = .secondaryLabel
-    button.accessibilityLabel = "Message actions"
+    button.accessibilityLabel = String(localized: "Message actions")
     button.accessibilityIdentifier = "messageActions"
     button.showsMenuAsPrimaryAction = true
     // Resolve both the cell's current identity and the menu state on each open;

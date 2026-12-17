@@ -280,7 +280,7 @@ struct ChatListItem: View {
     switch type {
       case let .chat(chat, spaceName):
         HStack(spacing: 0) {
-          Text(chat.humanReadableTitle ?? "Unknown Chat")
+          Text(chat.humanReadableTitle ?? String(localized: "Unknown Chat"))
             .font(titleFont)
             .foregroundColor(Self.titleColor)
             .lineLimit(1)
@@ -304,7 +304,7 @@ struct ChatListItem: View {
         }
       case let .user(userInfo, _):
         HStack(spacing: 0) {
-          Text(userInfo.user.needsDisplayNameFetch ? "Loading..." : userInfo.user.displayName)
+          Text(userInfo.user.needsDisplayNameFetch ? String(localized: "Loading...") : userInfo.user.displayName)
             .font(titleFont)
             .foregroundColor(Self.titleColor)
             .lineLimit(1)

@@ -368,11 +368,11 @@ extension ComposeView: UIImagePickerControllerDelegate, UINavigationControllerDe
 
   private func showVideoError(_ error: Error) {
     let alert = UIAlertController(
-      title: "Video Error",
-      message: "Failed to add video: \(error.localizedDescription)",
+      title: String(localized: "Video Error"),
+      message: String(localized: "Failed to add video: \(error.localizedDescription)"),
       preferredStyle: .alert
     )
-    alert.addAction(UIAlertAction(title: "OK", style: .default))
+    alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .default))
 
     attachmentFlowPresenter()?.present(alert, animated: true)
   }
@@ -542,11 +542,11 @@ extension ComposeView: UIImagePickerControllerDelegate, UINavigationControllerDe
 
   private func showRecentAssetError(message: String) {
     let alert = UIAlertController(
-      title: "Media Error",
+      title: String(localized: "Media Error"),
       message: message,
       preferredStyle: .alert
     )
-    alert.addAction(UIAlertAction(title: "OK", style: .default))
+    alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .default))
 
     attachmentFlowPresenter()?.present(alert, animated: true)
   }

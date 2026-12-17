@@ -116,7 +116,7 @@ enum ReplyThreadToolbarContextLoader {
 
     return ReplyThreadToolbarContext.ParentLink(
       peer: .thread(id: parentChatId),
-      title: "Thread",
+      title: String(localized: "Thread"),
       anchorMessageId: chat.parentMessageId
     )
   }
@@ -130,7 +130,7 @@ enum ReplyThreadToolbarContextLoader {
       if let userInfo {
         return userInfo.user.displayName
       }
-      return "Direct Message"
+      return String(localized: "Direct Message")
     }
 
     return try title(for: chat, db: db)

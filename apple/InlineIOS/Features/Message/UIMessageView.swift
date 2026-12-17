@@ -508,20 +508,20 @@ class UIMessageView: UIView {
       preferredStyle: .actionSheet
     )
 
-    alert.addAction(UIAlertAction(title: "Open", style: .default) { _ in
+    alert.addAction(UIAlertAction(title: String(localized: "Open"), style: .default) { _ in
       InAppBrowser.shared.open(url, from: viewController)
     })
 
-    alert.addAction(UIAlertAction(title: "Copy Link", style: .default) { _ in
+    alert.addAction(UIAlertAction(title: String(localized: "Copy Link"), style: .default) { _ in
       UIPasteboard.general.string = url.absoluteString
       ToastManager.shared.showToast(
-        "Copied link",
+        String(localized: "Copied link"),
         type: .success,
         systemImage: "doc.on.doc"
       )
     })
 
-    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+    alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
 
     if let popover = alert.popoverPresentationController {
       popover.sourceView = sourceView
@@ -1150,7 +1150,7 @@ class UIMessageView: UIView {
         await MainActor.run {
           MessageActionInteractionState.shared.fail(key: loadingKey)
           ToastManager.shared.showToast(
-            "Action failed",
+            String(localized: "Action failed"),
             type: .error,
             systemImage: "exclamationmark.triangle"
           )
@@ -1205,7 +1205,7 @@ class UIMessageView: UIView {
     let attributes: UIMenuElement.Attributes = isDisabled ? [.disabled] : []
 
     let openAction = UIAction(
-      title: message.isSubthreadPlacement ? "Open Subthread" : "Open Thread",
+      title: message.isSubthreadPlacement ? String(localized: "Open Subthread") : String(localized: "Open Thread"),
       image: UIImage(systemName: "arrow.turn.down.right"),
       attributes: attributes
     ) { [weak self] _ in
@@ -1214,7 +1214,7 @@ class UIMessageView: UIView {
     }
 
     let copyLinkAction = UIAction(
-      title: "Copy Link",
+      title: String(localized: "Copy Link"),
       image: UIImage(systemName: "link"),
       attributes: attributes
     ) { [weak self] _ in
@@ -1223,8 +1223,8 @@ class UIMessageView: UIView {
     }
 
     let addToInboxAction = UIAction(
-      title: "Open",
-      subtitle: "Add to Open Chats",
+      title: String(localized: "Open"),
+      subtitle: String(localized: "Add to Open Chats"),
       image: UIImage(systemName: "tray.and.arrow.down"),
       attributes: attributes
     ) { [weak self] _ in
@@ -1235,7 +1235,7 @@ class UIMessageView: UIView {
     var actions: [UIMenuElement] = [openAction, copyLinkAction, addToInboxAction]
     if message.isSubthreadPlacement {
       actions.append(UIAction(
-        title: "Delete",
+        title: String(localized: "Delete"),
         image: UIImage(systemName: "trash"),
         attributes: .destructive
       ) { [weak self] _ in
@@ -1803,7 +1803,7 @@ class UIMessageView: UIView {
       let codeText = (messageLabel.text as NSString).substring(with: codeRange)
       UIPasteboard.general.string = codeText
       ToastManager.shared.showToast(
-        "Copied code",
+        String(localized: "Copied code"),
         type: .success,
         systemImage: "doc.on.doc"
       )
@@ -1877,7 +1877,7 @@ class UIMessageView: UIView {
           let inlineCodeText = (attributedText.string as NSString).substring(with: inlineCodeRange)
           UIPasteboard.general.string = inlineCodeText
           ToastManager.shared.showToast(
-            "Copied code",
+            String(localized: "Copied code"),
             type: .success,
             systemImage: "doc.on.doc"
           )
@@ -1898,7 +1898,7 @@ class UIMessageView: UIView {
         if let email = attributedText.attribute(.emailAddress, at: characterIndex, effectiveRange: nil) as? String {
           UIPasteboard.general.string = email
           ToastManager.shared.showToast(
-            "Copied email",
+            String(localized: "Copied email"),
             type: .success,
             systemImage: "doc.on.doc"
           )
@@ -1910,7 +1910,7 @@ class UIMessageView: UIView {
         {
           UIPasteboard.general.string = phoneNumber
           ToastManager.shared.showToast(
-            "Copied number",
+            String(localized: "Copied number"),
             type: .success,
             systemImage: "doc.on.doc"
           )
@@ -1943,7 +1943,7 @@ class UIMessageView: UIView {
         ))
       } catch {
         ToastManager.shared.showToast(
-          "Failed to send command",
+          String(localized: "Failed to send command"),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )
@@ -2279,7 +2279,7 @@ class UIMessageView: UIView {
       } catch {
         Log.scoped("Acknowledgement").error("Failed to update Ack", error: error)
         ToastManager.shared.showToast(
-          "Could not update Ack",
+          String(localized: "Could not update Ack"),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )

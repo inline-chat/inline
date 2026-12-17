@@ -88,12 +88,12 @@ class MessageAttachmentEmbed: UIView, UIContextMenuInteractionDelegate, UIGestur
 
     let userName = userInfo.user.firstName ?? "User"
     if externalTask?.application == "linear" {
-      usernameLabel.text = "\(userName) created a Linear issue"
+      usernameLabel.text = String(localized: "\(userName) created a Linear issue")
     } else {
-      usernameLabel.text = "\(userName) will do"
+      usernameLabel.text = String(localized: "\(userName) will do")
     }
 
-    taskTitleLabel.text = title ?? "Task"
+    taskTitleLabel.text = title ?? String(localized: "Task")
 
     updateColors()
   }
@@ -130,7 +130,7 @@ class MessageAttachmentEmbed: UIView, UIContextMenuInteractionDelegate, UIGestur
       previewProvider: nil
     ) { [weak self] _ in
       let openAction = UIAction(
-        title: "Fast Open",
+        title: String(localized: "Fast Open"),
         image: UIImage(systemName: "safari")
       ) { _ in
         guard let url = self?.url else { return }
@@ -138,14 +138,14 @@ class MessageAttachmentEmbed: UIView, UIContextMenuInteractionDelegate, UIGestur
       }
 
       let copyURLAction = UIAction(
-        title: "Copy URL",
+        title: String(localized: "Copy URL"),
         image: UIImage(systemName: "doc.on.doc")
       ) { _ in
         UIPasteboard.general.string = self?.url?.absoluteString
       }
 
       let deleteAction = UIAction(
-        title: "Delete",
+        title: String(localized: "Delete"),
         image: UIImage(systemName: "trash"),
         attributes: .destructive
       ) { [weak self] _ in
@@ -229,16 +229,16 @@ class MessageAttachmentEmbed: UIView, UIContextMenuInteractionDelegate, UIGestur
 
     let integrationName = (externalTask?.application == "linear") ? "Linear" : "Notion"
     let alert = UIAlertController(
-      title: "Delete Task",
-      message: "This will delete the task from both Inline and \(integrationName). This action cannot be undone.",
+      title: String(localized: "Delete Task"),
+      message: String(localized: "This will delete the task from both Inline and \(integrationName). This action cannot be undone."),
       preferredStyle: .alert
     )
 
-    let deleteAction = UIAlertAction(title: "Delete", style: .destructive) { [weak self] _ in
+    let deleteAction = UIAlertAction(title: String(localized: "Delete"), style: .destructive) { [weak self] _ in
       self?.deleteAttachment()
     }
 
-    let cancelAction = UIAlertAction(title: "Cancel", style: .cancel)
+    let cancelAction = UIAlertAction(title: String(localized: "Cancel"), style: .cancel)
 
     alert.addAction(deleteAction)
     alert.addAction(cancelAction)
@@ -276,12 +276,12 @@ class MessageAttachmentEmbed: UIView, UIContextMenuInteractionDelegate, UIGestur
     guard let viewController = findViewController() else { return }
 
     let alert = UIAlertController(
-      title: "Delete Failed",
-      message: "Failed to delete the task: \(error.localizedDescription)",
+      title: String(localized: "Delete Failed"),
+      message: String(localized: "Failed to delete the task: \(error.localizedDescription)"),
       preferredStyle: .alert
     )
 
-    let okAction = UIAlertAction(title: "OK", style: .default)
+    let okAction = UIAlertAction(title: String(localized: "OK"), style: .default)
     alert.addAction(okAction)
 
     viewController.present(alert, animated: true)

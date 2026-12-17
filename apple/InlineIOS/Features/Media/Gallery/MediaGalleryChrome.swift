@@ -188,8 +188,8 @@ class MediaGalleryPassthroughView: UIView {
 
 /// Close, sender and date, and the actions menu.
 final class MediaGalleryTopBar: MediaGalleryPassthroughView {
-  let closeButton = MediaGalleryChromeStyle.iconButton("chevron.backward", label: "Close")
-  let menuButton = MediaGalleryChromeStyle.iconButton("ellipsis", label: "More")
+  let closeButton = MediaGalleryChromeStyle.iconButton("chevron.backward", label: String(localized: "Close"))
+  let menuButton = MediaGalleryChromeStyle.iconButton("ellipsis", label: String(localized: "More"))
   private let titlePanel = MediaGalleryChromeStyle.glassPanel(cornerRadius: 22)
   private let titleLabel = UILabel()
   private let subtitleLabel = UILabel()
@@ -261,7 +261,7 @@ final class MediaGalleryTopBar: MediaGalleryPassthroughView {
 final class MediaGalleryBottomBar: MediaGalleryPassthroughView {
   let strip = MediaGalleryThumbnailStrip()
   let videoControls = MediaGalleryVideoControls()
-  let shareButton = MediaGalleryChromeStyle.iconButton("square.and.arrow.up", label: "Share")
+  let shareButton = MediaGalleryChromeStyle.iconButton("square.and.arrow.up", label: String(localized: "Share"))
 
   private let captionPanel = MediaGalleryChromeStyle.glassPanel(cornerRadius: 18)
   private let captionScroll = UIScrollView()
@@ -497,7 +497,7 @@ final class MediaGalleryVideoControls: UIView {
       ),
       for: .normal
     )
-    playButton.accessibilityLabel = isPlaying ? "Pause" : "Play"
+    playButton.accessibilityLabel = isPlaying ? String(localized: "Pause") : String(localized: "Play")
     let muteSymbol = isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill"
     if muteButton.accessibilityValue != muteSymbol {
       muteButton.setImage(
@@ -505,7 +505,7 @@ final class MediaGalleryVideoControls: UIView {
         for: .normal
       )
       muteButton.accessibilityValue = muteSymbol
-      muteButton.accessibilityLabel = isMuted ? "Unmute" : "Mute"
+      muteButton.accessibilityLabel = isMuted ? String(localized: "Unmute") : String(localized: "Mute")
     }
   }
 

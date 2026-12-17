@@ -115,10 +115,9 @@ final class ReplyThreadSummaryView: UIControl {
     updateTitle(title)
     switch kind {
     case .reply:
-      replyCountLabel.text = messageCount == 1 ? "1 reply" : "\(messageCount) replies"
+      replyCountLabel.text = String(localized: "\(messageCount) replies")
     case .subthread:
-      let count = messageCount == 1 ? "1 message" : "\(messageCount) messages"
-      replyCountLabel.text = "Subthread · \(count)"
+      replyCountLabel.text = String(localized: "Subthread · \(messageCount) messages")
     }
     unreadDotView.isHidden = !hasUnread
     unreadDotLeadingConstraint?.constant = hasUnread ? Constants.contentSpacing : 0

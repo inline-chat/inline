@@ -46,7 +46,7 @@ enum ReplyThreadNavigator {
         return
       } catch {
         ToastManager.shared.showToast(
-          "Failed to open thread",
+          String(localized: "Failed to open thread"),
           type: .error,
           systemImage: "exclamationmark.triangle"
         )
@@ -67,7 +67,7 @@ enum ReplyThreadNavigator {
 
         UIPasteboard.general.string = url.absoluteString
         ToastManager.shared.showToast(
-          "Copied link",
+          String(localized: "Copied link"),
           type: .success,
           systemImage: "doc.on.doc"
         )
@@ -75,7 +75,7 @@ enum ReplyThreadNavigator {
         return
       } catch {
         ToastManager.shared.showToast(
-          "Failed to copy link",
+          String(localized: "Failed to copy link"),
           type: .error,
           systemImage: "exclamationmark.triangle"
         )
@@ -92,7 +92,7 @@ enum ReplyThreadNavigator {
         let peer = try await resolveThreadPeer(message: message, source: .menu)
         ToastManager.shared.hideToast()
         ToastManager.shared.showToast(
-          "Opening…",
+          String(localized: "Opening…"),
           type: .loading,
           systemImage: "bubble.left"
         )
@@ -102,7 +102,7 @@ enum ReplyThreadNavigator {
         ToastManager.shared.hideToast()
         guard didPerform else { return }
         ToastManager.shared.showToast(
-          "Now in Open Chats",
+          String(localized: "Now in Open Chats"),
           type: .success,
           systemImage: "bubble.left.fill"
         )
@@ -111,7 +111,7 @@ enum ReplyThreadNavigator {
       } catch {
         ToastManager.shared.hideToast()
         ToastManager.shared.showToast(
-          "Couldn’t open thread",
+          String(localized: "Couldn’t open thread"),
           type: .error,
           systemImage: "exclamationmark.triangle"
         )
@@ -141,7 +141,7 @@ enum ReplyThreadNavigator {
     if showsToast {
       ToastManager.shared.hideToast()
       ToastManager.shared.showToast(
-        "Creating thread...",
+        String(localized: "Creating thread..."),
         type: .loading,
         systemImage: "bubble.left.and.bubble.right"
       )

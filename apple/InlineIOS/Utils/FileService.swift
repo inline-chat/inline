@@ -14,9 +14,9 @@ enum FileError: LocalizedError {
   var errorDescription: String? {
     switch self {
       case let .permissionDenied(filename):
-        "Cannot access '\(filename)'. Make sure you have permission to view this file."
+        String(localized: "Cannot access '\(filename)'. Make sure you have permission to view this file.")
       case let .invalidFile(filename):
-        "'\(filename)' could not be opened. The file might be corrupted or in an unsupported format."
+        String(localized: "'\(filename)' could not be opened. The file might be corrupted or in an unsupported format.")
       case let .unknown(error):
         error.localizedDescription
     }
@@ -25,11 +25,11 @@ enum FileError: LocalizedError {
   var recoverySuggestion: String? {
     switch self {
       case .permissionDenied:
-        "Try selecting a different file or check the file permissions in Finder."
+        String(localized: "Try selecting a different file or check the file permissions in Finder.")
       case .invalidFile:
-        "Please select a valid image file."
+        String(localized: "Please select a valid image file.")
       case .unknown:
-        "Please try again or select a different file."
+        String(localized: "Please try again or select a different file.")
     }
   }
 }
@@ -159,8 +159,8 @@ final class FileUploadViewModel: ObservableObject {
     
   private func showError(_ error: FileError) {
     errorState = ErrorState(
-      title: "Upload Error",
-      message: error.errorDescription ?? "An unknown error occurred",
+      title: String(localized: "Upload Error"),
+      message: error.errorDescription ?? String(localized: "An unknown error occurred"),
       suggestion: error.recoverySuggestion
     )
   }

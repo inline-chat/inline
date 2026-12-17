@@ -182,7 +182,7 @@ struct AgentOutputModeSection: View {
         try await operation()
       } catch {
         ToastManager.shared.showToast(
-          "Couldn’t change the output mode",
+          String(localized: "Couldn’t change the output mode"),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )

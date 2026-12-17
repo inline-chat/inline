@@ -105,7 +105,7 @@ struct DataStorageSettingsView: View {
         NavigationLink {
           StorageChatsView(storage: storage)
         } label: {
-          SettingsItem(icon: "bubble.left.and.bubble.right.fill", iconColor: .accentColor, title: "Chats") {
+          SettingsItem(icon: "bubble.left.and.bubble.right.fill", iconColor: .accentColor, title: String(localized: "Chats")) {
             Text(storage.chats.count.formatted())
               .foregroundStyle(.secondary)
               .monospacedDigit()
@@ -150,14 +150,14 @@ struct DataStorageSettingsView: View {
       Picker(selection: keepMediaBinding) {
         ForEach(StorageKeepMedia.allCases) { Text($0.title).tag($0) }
       } label: {
-        SettingsItem(icon: "clock.arrow.circlepath", iconColor: .green, title: "Keep Media")
+        SettingsItem(icon: "clock.arrow.circlepath", iconColor: .green, title: String(localized: "Keep Media"))
       }
       .pickerStyle(.menu)
 
       Picker(selection: cacheLimitBinding) {
         ForEach(StorageCacheLimit.allCases) { Text($0.title).tag($0) }
       } label: {
-        SettingsItem(icon: "internaldrive.fill", iconColor: .gray, title: "Maximum Size")
+        SettingsItem(icon: "internaldrive.fill", iconColor: .gray, title: String(localized: "Maximum Size"))
       }
       .pickerStyle(.menu)
     } header: {
@@ -198,9 +198,9 @@ struct DataStorageSettingsView: View {
   @ViewBuilder
   private var autoDownloadSection: some View {
     Section {
-      limitPicker(icon: "photo.on.rectangle.angled", color: .blue, title: "Photos and Videos", kind: .media, value: binding(\.mediaMaxMB))
-      limitPicker(icon: "doc.fill", color: .orange, title: "Files", kind: .file, value: binding(\.fileMaxMB))
-      limitPicker(icon: "waveform", color: .pink, title: "Voice Messages", kind: .voice, value: binding(\.voiceMaxMB))
+      limitPicker(icon: "photo.on.rectangle.angled", color: .blue, title: String(localized: "Photos and Videos"), kind: .media, value: binding(\.mediaMaxMB))
+      limitPicker(icon: "doc.fill", color: .orange, title: String(localized: "Files"), kind: .file, value: binding(\.fileMaxMB))
+      limitPicker(icon: "waveform", color: .pink, title: String(localized: "Voice Messages"), kind: .voice, value: binding(\.voiceMaxMB))
     } header: {
       Text("Auto-Download")
     } footer: {
@@ -212,7 +212,7 @@ struct DataStorageSettingsView: View {
         allowsCellular = value
         AutoDownloadNetwork.allowsCellular = value
       })) {
-        SettingsItem(icon: "antenna.radiowaves.left.and.right", iconColor: .green, title: "Use Cellular Data")
+        SettingsItem(icon: "antenna.radiowaves.left.and.right", iconColor: .green, title: String(localized: "Use Cellular Data"))
       }
     } footer: {
       Text(allowsCellular
@@ -268,8 +268,8 @@ private enum PendingCleanup: Identifiable {
 
   var title: String {
     switch self {
-      case let .keepMedia(value, _): "Keep media for \(value.title.lowercased())?"
-      case let .cacheLimit(value, _): "Limit downloads to \(value.title)?"
+      case let .keepMedia(value, _): value.confirmationTitle
+      case let .cacheLimit(value, _): String(localized: "Limit downloads to \(value.title)?")
     }
   }
 }
@@ -280,7 +280,7 @@ private enum StorageFeedback {
     guard bytes > 0 else { return }
     UINotificationFeedbackGenerator().notificationOccurred(.success)
     ToastManager.shared.showToast(
-      "Freed \(bytes.storageFormatted)",
+      String(localized: "Freed \(bytes.storageFormatted)"),
       description: nil,
       type: .success,
       systemImage: "checkmark.circle.fill"
@@ -311,7 +311,7 @@ private struct StorageDonut: View {
       return Slice(id: category.rawValue, title: category.title, bytes: bytes, color: StorageCategoryStyle.color(category))
     }
     if summary.databaseBytes > 0 {
-      slices.append(Slice(id: "messages", title: "Messages", bytes: summary.databaseBytes, color: StorageCategoryStyle.databaseColor))
+      slices.append(Slice(id: "messages", title: String(localized: "Messages"), bytes: summary.databaseBytes, color: StorageCategoryStyle.databaseColor))
     }
     return slices
   }
@@ -424,7 +424,7 @@ private struct StorageCategoryRow<Destination: View>: View {
           VStack(alignment: .leading, spacing: 1) {
             Text(category.title).foregroundStyle(.primary)
             if let count {
-              Text(category == .other ? "Profile photos and unused files" : (count == 1 ? "1 item" : "\(count.formatted()) items"))
+              Text(category == .other ? String(localized: "Profile photos and unused files") : String(localized: "\(count) items"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
@@ -680,7 +680,7 @@ struct StorageItemsView: View {
       }
     }
     .confirmationDialog(
-      "Remove \(pendingRemoval.count == 1 ? "1 download" : "\(pendingRemoval.count.formatted()) downloads")?",
+      "Remove \(pendingRemoval.count) downloads?",
       isPresented: Binding(get: { !pendingRemoval.isEmpty }, set: { if !$0 { pendingRemoval = [] } }),
       titleVisibility: .visible
     ) {
@@ -701,7 +701,7 @@ struct StorageItemsView: View {
   private var title: String {
     switch scope {
       case let .category(category): category.title
-      case let .chat(chatId): storage.chat(chatId)?.title ?? "Chat"
+      case let .chat(chatId): storage.chat(chatId)?.title ?? String(localized: "Chat")
     }
   }
 

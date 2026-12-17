@@ -937,30 +937,30 @@ final class MediaGalleryViewController: UIViewController {
       children.append(UIMenu(options: .displayInline, children: [speed]))
     }
     if let showInChat = actions.showInChat {
-      children.append(UIAction(title: "Show in Chat", image: UIImage(systemName: "text.bubble")) { [weak self] _ in
+      children.append(UIAction(title: String(localized: "Show in Chat"), image: UIImage(systemName: "text.bubble")) { [weak self] _ in
         self?.performAfterDismiss { showInChat(item) }
       })
     }
     children.append(UIAction(
-      title: item.kind == .video ? "Save Video" : "Save to Photos",
+      title: item.kind == .video ? String(localized: "Save Video") : String(localized: "Save to Photos"),
       image: UIImage(systemName: "arrow.down.to.line")
     ) { [weak self] _ in self?.save(item) })
     if item.kind == .photo {
-      children.append(UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+      children.append(UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
         self?.copy(item)
       })
     }
-    children.append(UIAction(title: "Share", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
+    children.append(UIAction(title: String(localized: "Share"), image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
       self?.share(item)
     })
     if actions.forward != nil, item.message != nil {
-      children.append(UIAction(title: "Forward", image: UIImage(systemName: "arrowshape.turn.up.right")) { [weak self] _ in
+      children.append(UIAction(title: String(localized: "Forward"), image: UIImage(systemName: "arrowshape.turn.up.right")) { [weak self] _ in
         self?.forward(item)
       })
     }
     if canDelete(item) {
       children.append(UIMenu(options: .displayInline, children: [
-        UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+        UIAction(title: String(localized: "Delete"), image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
           self?.confirmDelete(item)
         },
       ]))
@@ -1018,15 +1018,15 @@ final class MediaGalleryViewController: UIViewController {
   private func confirmDelete(_ item: MediaGalleryItem) {
     guard let delete = actions.delete else { return }
     let alert = UIAlertController(
-      title: item.kind == .video ? "Delete Video" : "Delete Photo",
-      message: "This deletes the message for everyone in the chat.",
+      title: item.kind == .video ? String(localized: "Delete Video") : String(localized: "Delete Photo"),
+      message: String(localized: "This deletes the message for everyone in the chat."),
       preferredStyle: .actionSheet
     )
-    alert.addAction(UIAlertAction(title: "Delete", style: .destructive) { [weak self] _ in
+    alert.addAction(UIAlertAction(title: String(localized: "Delete"), style: .destructive) { [weak self] _ in
       delete(item)
       self?.source.remove(id: item.id)
     })
-    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+    alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
     alert.popoverPresentationController?.sourceView = topBar.menuButton
     alert.popoverPresentationController?.sourceRect = topBar.menuButton.bounds
     present(alert, animated: true)
@@ -1036,11 +1036,11 @@ final class MediaGalleryViewController: UIViewController {
     Task {
       let image = await fullImage(for: item)
       guard let image else {
-        showToast("Couldn't copy the photo", systemImage: "exclamationmark.triangle")
+        showToast(String(localized: "Couldn't copy the photo"), systemImage: "exclamationmark.triangle")
         return
       }
       UIPasteboard.general.image = image
-      showToast("Copied", systemImage: "doc.on.doc")
+      showToast(String(localized: "Copied"), systemImage: "doc.on.doc")
     }
   }
 
@@ -1065,7 +1065,7 @@ final class MediaGalleryViewController: UIViewController {
       // Swiped on while it downloaded: a sheet for a page no longer on screen would surprise.
       guard !didFinish, !isDismissing, currentItem?.id == item.id else { return }
       guard let activityItem else {
-        showToast("Couldn't load this item", systemImage: "exclamationmark.triangle")
+        showToast(String(localized: "Couldn't load this item"), systemImage: "exclamationmark.triangle")
         return
       }
       hideToast()
@@ -1080,7 +1080,7 @@ final class MediaGalleryViewController: UIViewController {
     Task {
       let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
       guard status == .authorized || status == .limited else {
-        showToast("Allow photo access in Settings", systemImage: "lock")
+        showToast(String(localized: "Allow photo access in Settings"), systemImage: "lock")
         return
       }
       do {
@@ -1103,10 +1103,10 @@ final class MediaGalleryViewController: UIViewController {
             }
         }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        showToast(item.kind == .video ? "Video saved" : "Saved to Photos", systemImage: "checkmark")
+        showToast(item.kind == .video ? String(localized: "Video saved") : String(localized: "Saved to Photos"), systemImage: "checkmark")
       } catch {
         Log.shared.error("Gallery failed to save media", error: error)
-        showToast("Couldn't save", systemImage: "exclamationmark.triangle")
+        showToast(String(localized: "Couldn't save"), systemImage: "exclamationmark.triangle")
       }
     }
   }

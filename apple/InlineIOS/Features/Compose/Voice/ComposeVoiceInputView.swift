@@ -28,14 +28,14 @@ struct ComposeVoiceInputView: View {
         progressIndicator
         waveform(progress: 0)
         durationLabel.hidden()
-        iconButton("stop.fill", title: "Stop recording", isEnabled: false, action: onStop)
-        iconButton("arrow.up", title: "Send voice message", isPrimary: true, isEnabled: false, action: onSend)
+        iconButton("stop.fill", title: String(localized: "Stop recording"), isEnabled: false, action: onStop)
+        iconButton("arrow.up", title: String(localized: "Send voice message"), isPrimary: true, isEnabled: false, action: onSend)
 
       case .recording:
         discardButton
         waveform(progress: 1)
         durationLabel
-        iconButton("stop.fill", title: "Stop recording", action: onStop)
+        iconButton("stop.fill", title: String(localized: "Stop recording"), action: onStop)
         sendButton
 
       case .finishing:
@@ -93,7 +93,7 @@ struct ComposeVoiceInputView: View {
   }
 
   private var discardButton: some View {
-    iconButton("xmark", title: "Discard voice message", action: onDiscard)
+    iconButton("xmark", title: String(localized: "Discard voice message"), action: onDiscard)
   }
 
   private var sendProgressIndicator: some View {
@@ -108,7 +108,7 @@ struct ComposeVoiceInputView: View {
       } else {
         iconButton(
           "arrow.up",
-          title: "Send voice message",
+          title: String(localized: "Send voice message"),
           isPrimary: true,
           isEnabled: viewModel.canSend || viewModel.phase == .recording,
           action: onSend
@@ -127,7 +127,7 @@ struct ComposeVoiceInputView: View {
   private var playButton: some View {
     iconButton(
       viewModel.isPlaying ? "pause.fill" : "play.fill",
-      title: viewModel.isPlaying ? "Pause voice message" : "Play voice message",
+      title: viewModel.isPlaying ? String(localized: "Pause voice message") : String(localized: "Play voice message"),
       isEnabled: !viewModel.isSending,
       action: onPlay
     )

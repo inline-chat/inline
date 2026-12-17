@@ -650,7 +650,7 @@ struct ChatView: View {
       }
 
       ToastManager.shared.showToast(
-        "You don't have access to that chat",
+        String(localized: "You don't have access to that chat"),
         type: .error,
         systemImage: "exclamationmark.triangle"
       )
@@ -752,13 +752,13 @@ struct ChatView: View {
         theme: themeManager.snapshot(variant: ThemeAppearanceVariant(colorScheme: colorScheme)),
         onRenameThread: {
           guard !preview, peerId.asThreadId() != nil else {
-            ToastManager.shared.showToast("Only threads can be renamed.", type: .error)
+            ToastManager.shared.showToast(String(localized: "Only threads can be renamed."), type: .error)
             return false
           }
           // ChatInfo retains its participant/space-role fallback while an older
           // cached chat has no server-provided permission value yet.
           guard let item = fullChatViewModel.chatItem, item.chat?.canUpdateInfo != false else {
-            ToastManager.shared.showToast("You can’t rename this thread.", type: .error)
+            ToastManager.shared.showToast(String(localized: "You can’t rename this thread."), type: .error)
             return false
           }
           renameRequested = true
@@ -1104,12 +1104,12 @@ private struct ChatToolbarMoreMenu: View {
       if developerMode {
         if let chatId = chat?.id {
           Button("Copy Chat ID", systemImage: "number") {
-            DeveloperIDs.copy(chatId, label: "Chat ID")
+            DeveloperIDs.copy(chatId, label: String(localized: "Chat ID"))
           }
         }
         if case let .user(userId) = peer {
           Button("Copy User ID", systemImage: "number") {
-            DeveloperIDs.copy(userId, label: "User ID")
+            DeveloperIDs.copy(userId, label: String(localized: "User ID"))
           }
         }
       }
@@ -1213,7 +1213,7 @@ private struct ChatToolbarMoreMenu: View {
           let url = InlineDeepLink.chat(id: chatId).webURL
     else {
       ToastManager.shared.showToast(
-        "Failed to copy link",
+        String(localized: "Failed to copy link"),
         type: .error,
         systemImage: "exclamationmark.triangle"
       )
@@ -1221,7 +1221,7 @@ private struct ChatToolbarMoreMenu: View {
     }
 
     UIPasteboard.general.string = url.absoluteString
-    ToastManager.shared.showToast("Copied link", type: .success, systemImage: "link")
+    ToastManager.shared.showToast(String(localized: "Copied link"), type: .success, systemImage: "link")
   }
 
   @MainActor
@@ -1230,7 +1230,7 @@ private struct ChatToolbarMoreMenu: View {
           let url = InlineDeepLink.chat(id: chatId).url
     else {
       ToastManager.shared.showToast(
-        "Failed to copy link",
+        String(localized: "Failed to copy link"),
         type: .error,
         systemImage: "exclamationmark.triangle"
       )
@@ -1238,7 +1238,7 @@ private struct ChatToolbarMoreMenu: View {
     }
 
     UIPasteboard.general.string = url.absoluteString
-    ToastManager.shared.showToast("Copied deep link", type: .success, systemImage: "link")
+    ToastManager.shared.showToast(String(localized: "Copied deep link"), type: .success, systemImage: "link")
   }
 
   private var notificationSelection: DialogNotificationSettingSelection {
@@ -1292,7 +1292,7 @@ private struct ChatToolbarMoreMenu: View {
         isAddingToInbox = false
         guard didPerform else { return }
         ToastManager.shared.showToast(
-          "Now in Open Chats",
+          String(localized: "Now in Open Chats"),
           type: .success,
           systemImage: "bubble.left.fill"
         )
@@ -1302,7 +1302,7 @@ private struct ChatToolbarMoreMenu: View {
         isAddingToInbox = false
         Log.shared.error("Failed to add chat to Inbox", error: error)
         ToastManager.shared.showToast(
-          "Couldn’t open chat",
+          String(localized: "Couldn’t open chat"),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )
@@ -1324,7 +1324,7 @@ private struct ChatToolbarMoreMenu: View {
       } catch {
         Log.shared.error("Failed to update dialog notification settings", error: error)
         ToastManager.shared.showToast(
-          "Could not update notifications",
+          String(localized: "Could not update notifications"),
           type: .error,
           systemImage: "exclamationmark.triangle"
         )
@@ -1347,7 +1347,7 @@ private struct ChatToolbarMoreMenu: View {
       } catch {
         Log.shared.error("Failed to update chat visibility", error: error)
         ToastManager.shared.showToast(
-          "Could not update chat visibility",
+          String(localized: "Could not update chat visibility"),
           type: .error,
           systemImage: "exclamationmark.triangle"
         )
@@ -1367,7 +1367,7 @@ private struct ChatToolbarMoreMenu: View {
       } catch {
         Log.shared.error("Failed to update pin state", error: error)
         ToastManager.shared.showToast(
-          "Could not update pin",
+          String(localized: "Could not update pin"),
           type: .error,
           systemImage: "exclamationmark.triangle"
         )
@@ -1383,10 +1383,10 @@ private struct ChatToolbarMoreMenu: View {
           selection: followed ? .following : .unfollowed
         ))
         ToastManager.shared.showToast(
-          followed ? "Following" : "Unfollowed",
+          followed ? String(localized: "Following") : String(localized: "Unfollowed"),
           description: followed
-            ? "New messages will appear in Open Chats."
-            : "Only mentions and replies can bring this chat back.",
+            ? String(localized: "New messages will appear in Open Chats.")
+            : String(localized: "Only mentions and replies can bring this chat back."),
           type: .success,
           systemImage: followed ? "eye.fill" : "eye.slash.fill"
         )
@@ -1395,7 +1395,7 @@ private struct ChatToolbarMoreMenu: View {
       } catch {
         Log.shared.error("Failed to update follow state", error: error)
         ToastManager.shared.showToast(
-          "Could not update follow state",
+          String(localized: "Could not update follow state"),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )
@@ -1408,7 +1408,7 @@ private struct ChatToolbarMoreMenu: View {
     guard transcriptTask == nil else { return }
     transcriptTask = Task(priority: .userInitiated) { @MainActor in
       defer { transcriptTask = nil }
-      ToastManager.shared.showToast("Preparing…", type: .loading)
+      ToastManager.shared.showToast(String(localized: "Preparing…"), type: .loading)
 
       do {
         let transcript = try await ChatTranscriptExporter.latest(peer: peer, realtime: realtimeV2)
@@ -1425,7 +1425,7 @@ private struct ChatToolbarMoreMenu: View {
         ToastManager.shared.hideToast()
       } catch {
         ToastManager.shared.showToast(
-          "Failed to prepare transcript",
+          String(localized: "Failed to prepare transcript"),
           type: .error,
           systemImage: "exclamationmark.triangle"
         )
@@ -1438,7 +1438,7 @@ private struct ChatToolbarMoreMenu: View {
     guard transcriptTask == nil else { return }
     transcriptTask = Task(priority: .userInitiated) { @MainActor in
       defer { transcriptTask = nil }
-      ToastManager.shared.showToast("Preparing…", type: .loading)
+      ToastManager.shared.showToast(String(localized: "Preparing…"), type: .loading)
 
       do {
         let transcript = try await ChatTranscriptExporter.all(
@@ -1453,7 +1453,7 @@ private struct ChatToolbarMoreMenu: View {
         ToastManager.shared.hideToast()
       } catch {
         ToastManager.shared.showToast(
-          "Failed to prepare transcript",
+          String(localized: "Failed to prepare transcript"),
           type: .error,
           systemImage: "exclamationmark.triangle"
         )
@@ -1465,7 +1465,7 @@ private struct ChatToolbarMoreMenu: View {
   private func copyTranscript(_ transcript: ChatTranscriptExport) {
     UIPasteboard.general.string = transcript.markdown
     pendingTranscript = nil
-    ToastManager.shared.showToast("Copied as Markdown", type: .success, systemImage: "doc.on.doc")
+    ToastManager.shared.showToast(String(localized: "Copied as Markdown"), type: .success, systemImage: "doc.on.doc")
   }
 }
 
@@ -1532,7 +1532,7 @@ private struct ChatToolbarVisibilityParticipantsSheet: View {
         isUpdating = false
         Log.shared.error("Failed to make chat private", error: error)
         ToastManager.shared.showToast(
-          "Could not make chat private",
+          String(localized: "Could not make chat private"),
           type: .error,
           systemImage: "exclamationmark.triangle"
         )

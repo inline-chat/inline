@@ -311,7 +311,7 @@ final class VoiceInputController: ObservableObject {
 
   private static func displayName(for input: AVAudioSessionPortDescription) -> String {
     guard !input.portName.isEmpty else {
-      return "Built-in Microphone"
+      return String(localized: "Built-in Microphone")
     }
 
     return input.portName
@@ -333,7 +333,7 @@ final class VoiceInputController: ObservableObject {
   }
 
   private func stateSummary(_ state: VoiceInputState) -> String {
-    "selected=\(state.selectedDeviceId ?? "nil") preferred=\(state.preferredDeviceId ?? "nil") pending=\(state.pendingDeviceId ?? "nil") visible=\(state.visibleSelectionId ?? "nil") devices=\(state.devices.count)"
+    "selected=\(state.selectedDeviceId ?? "nil") preferred=\(state.preferredDeviceId ?? "nil") pending=\(state.pendingDeviceId ?? "nil") visible=\(state.visibleSelectionId ?? "nil") devices=\(state.devices.count)" // l10n-ignore: diagnostics
   }
 
   private static func portSummary(_ port: AVAudioSessionPortDescription) -> String {
@@ -413,7 +413,7 @@ enum VoiceInputError: LocalizedError {
   var errorDescription: String? {
     switch self {
     case .inputUnavailable:
-      "Microphone input is unavailable."
+      String(localized: "Microphone input is unavailable.")
     }
   }
 }

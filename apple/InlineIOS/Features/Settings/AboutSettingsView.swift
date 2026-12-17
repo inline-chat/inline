@@ -62,7 +62,7 @@ private struct HelpCommunitySection: View {
     .alert("Couldn’t Complete Action", isPresented: errorIsPresented) {
       Button("OK", role: .cancel) {}
     } message: {
-      Text(errorMessage ?? "Please try again.")
+      Text(errorMessage ?? String(localized: "Please try again."))
     }
   }
 

@@ -23,7 +23,7 @@ struct SettingsView: View {
           if let currentUser {
             ProfileRow(userInfo: currentUser)
           } else {
-            SettingsItem(icon: "person.crop.circle", iconColor: .blue, title: "Account")
+            SettingsItem(icon: "person.crop.circle", iconColor: .blue, title: String(localized: "Account"))
           }
         }
       }

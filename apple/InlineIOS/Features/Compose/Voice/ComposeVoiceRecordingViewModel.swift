@@ -262,14 +262,14 @@ final class ComposeVoiceRecordingViewModel: NSObject, ObservableObject, AVAudioP
           playbackSessionToken = nil
           if !(error is CancellationError) {
             logPlaybackError("Failed to play voice recording", error: error, recording: recording)
-            showError((error as? AudioPlaybackError)?.localizedDescription ?? "Failed to play voice message")
+            showError((error as? AudioPlaybackError)?.localizedDescription ?? String(localized: "Failed to play voice message"))
           }
           stopPlayback(resetProgress: true)
         }
       }
     } catch {
       logPlaybackError("Failed to play voice recording", error: error, recording: recording)
-      showError((error as? AudioPlaybackError)?.localizedDescription ?? "Failed to play voice message")
+      showError((error as? AudioPlaybackError)?.localizedDescription ?? String(localized: "Failed to play voice message"))
       stopPlayback(resetProgress: true)
     }
   }
@@ -293,7 +293,7 @@ final class ComposeVoiceRecordingViewModel: NSObject, ObservableObject, AVAudioP
       }
     } catch {
       logPlaybackError("Failed to seek voice recording", error: error, recording: recording)
-      showError("Failed to seek voice message")
+      showError(String(localized: "Failed to seek voice message"))
       stopPlayback(resetProgress: true)
     }
   }
@@ -537,16 +537,16 @@ final class ComposeVoiceRecordingViewModel: NSObject, ObservableObject, AVAudioP
     case .undetermined:
       let granted = await requestMicrophoneAccess()
       if !granted {
-        showError("Microphone access is required to record voice messages.")
+        showError(String(localized: "Microphone access is required to record voice messages."))
         return nil
       }
       return .newlyAuthorized
     case .denied:
-      showError("Allow microphone access to record voice messages.")
+      showError(String(localized: "Allow microphone access to record voice messages."))
       openAppSettings()
       return nil
     @unknown default:
-      showError("Microphone access is unavailable.")
+      showError(String(localized: "Microphone access is unavailable."))
       return nil
     }
   }
@@ -562,7 +562,7 @@ final class ComposeVoiceRecordingViewModel: NSObject, ObservableObject, AVAudioP
       return true
     }
 
-    showError("Microphone access is unavailable.")
+    showError(String(localized: "Microphone access is unavailable."))
     return false
   }
 
@@ -617,7 +617,7 @@ final class ComposeVoiceRecordingViewModel: NSObject, ObservableObject, AVAudioP
     Task { @MainActor [weak self] in
       guard let self, let current = self.player, ObjectIdentifier(current) == identity, !current.isPlaying else { return }
       if !flag {
-        self.showError("Failed to play voice message")
+        self.showError(String(localized: "Failed to play voice message"))
       }
       self.stopPlayback(resetProgress: true)
     }
@@ -634,7 +634,7 @@ final class ComposeVoiceRecordingViewModel: NSObject, ObservableObject, AVAudioP
           recording: recording
         )
       }
-      self.showError("Failed to play voice message")
+      self.showError(String(localized: "Failed to play voice message"))
       self.stopPlayback(resetProgress: true)
     }
   }
@@ -753,11 +753,11 @@ private enum ComposeVoicePlaybackError: LocalizedError {
   var errorDescription: String? {
     switch self {
     case .preparationFailed:
-      "Could not prepare voice recording."
+      String(localized: "Could not prepare voice recording.")
     case .playFailed:
-      "Could not play voice recording."
+      String(localized: "Could not play voice recording.")
     case .decodeFailed:
-      "Could not decode voice recording."
+      String(localized: "Could not decode voice recording.")
     }
   }
 }

@@ -125,15 +125,15 @@ extension MessageRichContent.Builder {
   private func stateChip(_ state: BlockDecisionState, for subject: DecisionSubject) -> RichChip? {
     switch state {
     case .pending:
-      subject == .task ? nil : chip(subject == .plan ? "Awaiting approval" : "Needs approval", tone: subject == .plan ? .accent : .warning)
+      subject == .task ? nil : chip(subject == .plan ? String(localized: "Awaiting approval") : String(localized: "Needs approval"), tone: subject == .plan ? .accent : .warning)
     case .accepted:
-      chip(subject == .task ? "Started" : "Approved", tone: .success)
+      chip(subject == .task ? String(localized: "Started") : String(localized: "Approved"), tone: .success)
     case .declined:
-      chip(subject == .plan ? "Kept planning" : subject == .task ? "Dismissed" : "Denied", tone: .neutral)
+      chip(subject == .plan ? String(localized: "Kept planning") : subject == .task ? String(localized: "Dismissed") : String(localized: "Denied"), tone: .neutral)
     case .expired:
-      chip("Expired", tone: .neutral)
+      chip(String(localized: "Expired"), tone: .neutral)
     case .superseded:
-      chip("Replaced", tone: .neutral)
+      chip(String(localized: "Replaced"), tone: .neutral)
     case .unspecified, .UNRECOGNIZED:
       nil
     }
@@ -404,9 +404,9 @@ extension MessageRichContent.Builder {
       : plain("Review", font: titleFont, color: style.textColor)
     guard let title else { return nil }
     let verdict: RichChip? = switch review.verdict {
-    case .correct: chip("Looks good", tone: .success)
-    case .incorrect: chip("Issues found", tone: .critical)
-    case .needsAttention: chip("Needs attention", tone: .warning)
+    case .correct: chip(String(localized: "Looks good"), tone: .success)
+    case .incorrect: chip(String(localized: "Issues found"), tone: .critical)
+    case .needsAttention: chip(String(localized: "Needs attention"), tone: .warning)
     case .unspecified, .UNRECOGNIZED: nil
     }
     let count = review.findings.count
@@ -414,10 +414,10 @@ extension MessageRichContent.Builder {
     for (index, finding) in review.findings.enumerated() {
       guard let findingTitle = slice(finding.title), findingTitle.length > 0 else { return nil }
       let priority: RichChip? = switch finding.priority {
-      case .p0: chip("P0", tone: .critical)
-      case .p1: chip("P1", tone: .warning)
-      case .p2: chip("P2", tone: .caution)
-      case .p3: chip("P3", tone: .neutral)
+      case .p0: chip("P0", tone: .critical) // l10n-ignore: priority code
+      case .p1: chip("P1", tone: .warning) // l10n-ignore: priority code
+      case .p2: chip("P2", tone: .caution) // l10n-ignore: priority code
+      case .p3: chip("P3", tone: .neutral) // l10n-ignore: priority code
       case .unspecified, .UNRECOGNIZED: nil
       }
       var location: MessageText?
@@ -464,7 +464,7 @@ extension MessageRichContent.Builder {
       symbol: "checklist",
       title: title,
       verdict: verdict,
-      count: count == 0 ? nil : plain(count == 1 ? "1 finding" : "\(count) findings", font: secondaryFont, color: style.secondaryColor),
+      count: count == 0 ? nil : plain(String(localized: "\(count) findings"), font: secondaryFont, color: style.secondaryColor),
       summary: summary,
       findings: findings,
       isRightToLeft: review.hasIsRtl && review.isRtl
@@ -543,7 +543,7 @@ extension MessageRichContent.Builder {
     return .nextStep(RichNextStep(
       recap: recap,
       question: question,
-      waiting: step.blocking ? chip("Waiting on you", tone: .warning, symbol: "hand.raised.fill") : nil,
+      waiting: step.blocking ? chip(String(localized: "Waiting on you"), tone: .warning, symbol: "hand.raised.fill") : nil,
       buttons: buttons(step.actionIds),
       isRightToLeft: step.hasIsRtl && step.isRtl
     ))
@@ -672,7 +672,7 @@ extension MessageRichContent.Builder {
               ? slice(option.description_p, font: secondaryFont, color: style.secondaryColor)
               : nil,
             isSelected: selected.contains(option.optionID),
-            tag: option.recommended ? chip("Recommended", tone: .accent) : nil,
+            tag: option.recommended ? chip(String(localized: "Recommended"), tone: .accent) : nil,
             tap: isOpen ? .form(.select(formID: formID, fieldID: fieldID, optionID: option.optionID)) : nil
           ))
         }

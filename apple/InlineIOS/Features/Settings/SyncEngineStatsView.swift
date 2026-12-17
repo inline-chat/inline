@@ -52,7 +52,7 @@ struct SyncEngineStatsView: View {
           SettingsItem(
             icon: "arrow.clockwise",
             iconColor: .blue,
-            title: "Refresh Sync Stats"
+            title: String(localized: "Refresh Sync Stats")
           ) {
             if isLoadingStats {
               ProgressView()
@@ -193,13 +193,13 @@ struct SyncEngineStatsView: View {
       case .user:
         return "user"
       case let .space(id):
-        return "space \(id)"
+        return String(localized: "space \(id)")
       case let .chat(peer):
         switch peer.type {
           case let .chat(value):
-            return "chat \(value.chatID)"
+            return String(localized: "chat \(value.chatID)")
           case let .user(value):
-            return "dm \(value.userID)"
+            return String(localized: "dm \(value.userID)")
           default:
             return "chat"
         }

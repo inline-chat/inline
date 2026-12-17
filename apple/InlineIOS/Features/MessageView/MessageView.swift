@@ -672,14 +672,14 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     let presenter = presentingViewController
     let sheet = UIAlertController(title: nil, message: url.absoluteString, preferredStyle: .actionSheet)
-    sheet.addAction(UIAlertAction(title: "Open", style: .default) { _ in
+    sheet.addAction(UIAlertAction(title: String(localized: "Open"), style: .default) { _ in
       InAppBrowser.shared.open(url, from: presenter)
     })
-    sheet.addAction(UIAlertAction(title: "Copy Link", style: .default) { _ in
+    sheet.addAction(UIAlertAction(title: String(localized: "Copy Link"), style: .default) { _ in
       UIPasteboard.general.string = url.absoluteString
-      ToastManager.shared.showToast("Copied link", type: .success, systemImage: "doc.on.doc")
+      ToastManager.shared.showToast(String(localized: "Copied link"), type: .success, systemImage: "doc.on.doc")
     })
-    sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+    sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
     if let popover = sheet.popoverPresentationController {
       popover.sourceView = self
       popover.sourceRect = CGRect(origin: gesture.location(in: self), size: .zero)

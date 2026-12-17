@@ -295,7 +295,7 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
     fileSizeLabel.textColor = labelColor
     configureThumbnail()
 
-    fileNameLabel.text = document?.fileName ?? "Unknown File"
+    fileNameLabel.text = document?.fileName ?? String(localized: "Unknown File")
     fileSizeLabel.text = FileHelpers.formatFileSize(UInt64(document?.size ?? 0))
 
     // Set fixed width for fileSizeLabel to prevent layout shifts
@@ -443,7 +443,7 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
       switch documentState {
         case .uploadFailed:
           hideProgressRing()
-          fileSizeLabel.text = "Failed to send"
+          fileSizeLabel.text = String(localized: "Failed to send")
         case .locallyAvailable:
           hideProgressRing()
           fileSizeLabel.text = FileHelpers.formatFileSize(UInt64(document?.size ?? 0))
@@ -517,8 +517,8 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
             self.progressSubscription = nil
             if !FileDownloader.isCancellation(error) {
               ToastManager.shared.showToast(
-                "File download failed",
-                description: "Please try again.",
+                String(localized: "File download failed"),
+                description: String(localized: "Please try again."),
                 type: .error,
                 systemImage: "exclamationmark.triangle.fill"
               )
@@ -678,11 +678,11 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
     guard let viewController = findViewController() else { return }
 
     let alert = UIAlertController(
-      title: "Cannot Open Document",
-      message: "This document type is not supported for preview.",
+      title: String(localized: "Cannot Open Document"),
+      message: String(localized: "This document type is not supported for preview."),
       preferredStyle: .alert
     )
-    alert.addAction(UIAlertAction(title: "OK", style: .default))
+    alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .default))
     viewController.present(alert, animated: true)
   }
 

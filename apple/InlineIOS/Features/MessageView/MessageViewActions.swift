@@ -216,7 +216,7 @@ enum MessageViewActions {
         } catch {
           Log.shared.error("Failed to exclude URL preview host", error: error)
           await MainActor.run {
-            ToastManager.shared.showToast("Update failed", type: .error, systemImage: "exclamationmark.triangle")
+            ToastManager.shared.showToast(String(localized: "Update failed"), type: .error, systemImage: "exclamationmark.triangle")
           }
         }
       }
@@ -241,7 +241,7 @@ enum MessageViewActions {
       } catch {
         Log.shared.error("Failed to remove URL preview attachment", error: error)
         await MainActor.run {
-          ToastManager.shared.showToast("Remove failed", type: .error, systemImage: "exclamationmark.triangle")
+          ToastManager.shared.showToast(String(localized: "Remove failed"), type: .error, systemImage: "exclamationmark.triangle")
         }
       }
     }
@@ -253,22 +253,22 @@ enum MessageViewActions {
     let attributes: UIMenuElement.Attributes = isDisabled ? [.disabled] : []
     var actions: [UIMenuElement] = [
       UIAction(
-        title: message.isSubthreadPlacement ? "Open Subthread" : "Open Thread",
+        title: message.isSubthreadPlacement ? String(localized: "Open Subthread") : String(localized: "Open Thread"),
         image: UIImage(systemName: "arrow.turn.down.right"),
         attributes: attributes
       ) { _ in ReplyThreadNavigator.open(message: message, source: .menu) },
-      UIAction(title: "Copy Link", image: UIImage(systemName: "link"), attributes: attributes) { _ in
+      UIAction(title: String(localized: "Copy Link"), image: UIImage(systemName: "link"), attributes: attributes) { _ in
         ReplyThreadNavigator.copyLink(message: message)
       },
       UIAction(
-        title: "Open",
-        subtitle: "Add to Open Chats",
+        title: String(localized: "Open"),
+        subtitle: String(localized: "Add to Open Chats"),
         image: UIImage(systemName: "tray.and.arrow.down"),
         attributes: attributes
       ) { _ in ReplyThreadNavigator.addToInbox(message: message) },
     ]
     if message.isSubthreadPlacement {
-      actions.append(UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+      actions.append(UIAction(title: String(localized: "Delete"), image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
         confirmDelete(message, from: presenter())
       })
     }
@@ -311,7 +311,7 @@ enum MessageViewActions {
         try await Api.realtime.send(.acknowledgeMessages(message: target, action: action))
       } catch {
         Log.scoped("Acknowledgement").error("Failed to update Ack", error: error)
-        ToastManager.shared.showToast("Could not update Ack", type: .error, systemImage: "exclamationmark.triangle.fill")
+        ToastManager.shared.showToast(String(localized: "Could not update Ack"), type: .error, systemImage: "exclamationmark.triangle.fill")
       }
     }
   }
@@ -380,7 +380,7 @@ enum MessageViewActions {
           entities: entities
         ))
       } catch {
-        ToastManager.shared.showToast("Failed to send command", type: .error, systemImage: "exclamationmark.triangle.fill")
+        ToastManager.shared.showToast(String(localized: "Failed to send command"), type: .error, systemImage: "exclamationmark.triangle.fill")
       }
     }
   }

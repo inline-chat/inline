@@ -120,7 +120,7 @@ struct ExperimentalProfileView: View {
       }
 
       ToolbarItem(placement: .confirmationAction) {
-        Button(isSaving ? "Saving…" : "Save") {
+        Button(isSaving ? String(localized: "Saving…") : String(localized: "Save")) {
           saveProfile()
         }
         .disabled(!canSave)
@@ -294,7 +294,7 @@ struct ExperimentalProfileView: View {
         usernameCheckState = .current
         isSaving = false
         ToastManager.shared.showToast(
-          "Profile updated",
+          String(localized: "Profile updated"),
           type: .success,
           systemImage: "checkmark.circle.fill"
         )
@@ -373,7 +373,7 @@ struct ExperimentalProfileView: View {
         showSaveError(details)
       } else {
         ToastManager.shared.showToast(
-          "Profile photo updated",
+          String(localized: "Profile photo updated"),
           type: .success,
           systemImage: "checkmark.circle.fill"
         )

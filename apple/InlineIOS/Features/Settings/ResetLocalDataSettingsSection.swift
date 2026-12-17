@@ -19,7 +19,7 @@ struct ResetLocalDataSettingsSection: View {
         SettingsItem(
           icon: "arrow.counterclockwise.circle.fill",
           iconColor: .red,
-          title: "Reset Local Data"
+          title: String(localized: "Reset Local Data")
         ) {
           if isResetting {
             ProgressView()
@@ -63,8 +63,8 @@ struct ResetLocalDataSettingsSection: View {
         try await LocalDataResetPerformer.perform(realtimeV2: realtimeV2)
         NotificationCenter.default.post(name: .localDataCleared, object: nil)
         ToastManager.shared.showToast(
-          "Local data reset",
-          description: "Inline is reloading from the server.",
+          String(localized: "Local data reset"),
+          description: String(localized: "Inline is reloading from the server."),
           type: .success,
           systemImage: "arrow.clockwise"
         )

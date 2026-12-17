@@ -38,8 +38,8 @@ final class ComposeCommandArgsHintView {
     let font = textView.font ?? .preferredFont(forTextStyle: .body)
     label.font = font
     label.textColor = isFlagged ? .systemRed : .placeholderText
-    label.text = isFlagged ? "\(shown.placeholder) required" : shown.placeholder
-    label.accessibilityLabel = isFlagged ? "\(shown.placeholder) is required" : "Command argument: \(shown.placeholder)"
+    label.text = isFlagged ? String(localized: "\(shown.placeholder) required") : shown.placeholder
+    label.accessibilityLabel = isFlagged ? String(localized: "\(shown.placeholder) is required") : String(localized: "Command argument: \(shown.placeholder)")
 
     let caret = textView.caretRect(for: textView.endOfDocument)
     guard caret.origin.x.isFinite, !caret.isNull else {

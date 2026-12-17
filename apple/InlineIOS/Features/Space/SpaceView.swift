@@ -30,8 +30,8 @@ struct SpaceView: View {
 
     var title: String {
       switch self {
-        case .chats: "Chats"
-        case .members: "Members"
+        case .chats: String(localized: "Chats")
+        case .members: String(localized: "Members")
       }
     }
   }
@@ -76,7 +76,7 @@ struct SpaceView: View {
       contentView
     }
     .navigationBarTitleDisplayMode(.inline)
-    .navigationTitle(space?.displayName ?? "Space")
+    .navigationTitle(space?.displayName ?? String(localized: "Space"))
     .toolbar { toolbarContent }
     .task { await loadData() }
   }
@@ -229,7 +229,7 @@ private struct SpaceHeaderView: View {
           .padding(.trailing, 4)
       }
 
-      Text(space?.nameWithoutEmoji ?? space?.name ?? "Space")
+      Text(space?.nameWithoutEmoji ?? space?.name ?? String(localized: "Space"))
         .font(.title3)
         .fontWeight(.semibold)
     }

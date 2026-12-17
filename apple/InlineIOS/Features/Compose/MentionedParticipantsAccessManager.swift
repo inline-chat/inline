@@ -199,16 +199,16 @@ final class MentionedParticipantsAccessManager {
     let names = gap.users.map { $0.user.firstName ?? $0.user.displayName }
     let who = names.count == 1 ? names[0] : "\(names.count) people"
     let alert = UIAlertController(
-      title: "Add \(who) to \(gap.chatTitle)?",
-      message: "\(ListFormatter.localizedString(byJoining: names)) can't open the link you sent.",
+      title: String(localized: "Add \(who) to \(gap.chatTitle)?"),
+      message: String(localized: "\(ListFormatter.localizedString(byJoining: names)) can't open the link you sent."),
       preferredStyle: .actionSheet
     )
-    alert.addAction(UIAlertAction(title: "Add", style: .default) { [weak self] _ in
+    alert.addAction(UIAlertAction(title: String(localized: "Add"), style: .default) { [weak self] _ in
       Task { @MainActor [weak self] in
         await self?.addLinkRecipients(gap)
       }
     })
-    alert.addAction(UIAlertAction(title: "Not Now", style: .cancel))
+    alert.addAction(UIAlertAction(title: String(localized: "Not Now"), style: .cancel))
 
     if let popover = alert.popoverPresentationController {
       popover.sourceView = composeView.sendButton
@@ -231,7 +231,7 @@ final class MentionedParticipantsAccessManager {
 
     guard !added.isEmpty else {
       ToastManager.shared.showToast(
-        "Couldn't add them to \(gap.chatTitle)",
+        String(localized: "Couldn't add them to \(gap.chatTitle)"),
         type: .error,
         systemImage: "exclamationmark.triangle"
       )
@@ -239,7 +239,7 @@ final class MentionedParticipantsAccessManager {
     }
     let who = added.count == 1 ? (added[0].user.firstName ?? added[0].user.displayName) : "\(added.count) people"
     ToastManager.shared.showToast(
-      "Added \(who) to \(gap.chatTitle)",
+      String(localized: "Added \(who) to \(gap.chatTitle)"),
       type: .success,
       systemImage: "person.badge.plus"
     )
@@ -274,7 +274,7 @@ final class MentionedParticipantsAccessManager {
       message: OwnedBotSpaceAdmission.confirmationMessage(need: need),
       preferredStyle: .actionSheet
     )
-    alert.addAction(UIAlertAction(title: "Add", style: .default) { [weak self] _ in
+    alert.addAction(UIAlertAction(title: String(localized: "Add"), style: .default) { [weak self] _ in
       Task { @MainActor [weak self] in
         defer { release() }
         do {
@@ -282,8 +282,8 @@ final class MentionedParticipantsAccessManager {
           let admittedNames = Self.userInfos(for: admitted, from: users).map(\.user.displayName)
           ToastManager.shared.showToast(
             admittedNames.count == 1
-              ? "Added \(admittedNames[0]) to \(need.spaceName)"
-              : "Added \(admittedNames.count) agents to \(need.spaceName)",
+              ? String(localized: "Added \(admittedNames[0]) to \(need.spaceName)")
+              : String(localized: "Added \(admittedNames.count) agents to \(need.spaceName)"),
             type: .success,
             systemImage: "person.badge.plus"
           )
@@ -293,7 +293,7 @@ final class MentionedParticipantsAccessManager {
         }
       }
     })
-    alert.addAction(UIAlertAction(title: "Not Now", style: .cancel) { _ in release() })
+    alert.addAction(UIAlertAction(title: String(localized: "Not Now"), style: .cancel) { _ in release() })
 
     if let popover = alert.popoverPresentationController {
       popover.sourceView = composeView.sendButton
@@ -317,13 +317,13 @@ final class MentionedParticipantsAccessManager {
       message: Self.promptMessage(for: items),
       preferredStyle: .actionSheet
     )
-    alert.addAction(UIAlertAction(title: "Add", style: .default) { [weak self] _ in
+    alert.addAction(UIAlertAction(title: String(localized: "Add"), style: .default) { [weak self] _ in
       Task { @MainActor [weak self] in
         await self?.autoAdd(items, chatId: chatId, allowsUndo: allowsUndo)
         self?.release(items: items)
       }
     })
-    alert.addAction(UIAlertAction(title: "Not Now", style: .cancel) { [weak self] _ in
+    alert.addAction(UIAlertAction(title: String(localized: "Not Now"), style: .cancel) { [weak self] _ in
       self?.release(items: items)
     })
 
@@ -390,7 +390,7 @@ final class MentionedParticipantsAccessManager {
         } catch {
           log.error("Failed to undo mentioned participant add", error: error)
           ToastManager.shared.showToast(
-            "Failed to undo participant add",
+            String(localized: "Failed to undo participant add"),
             type: .error,
             systemImage: "exclamationmark.triangle.fill"
           )
@@ -551,35 +551,35 @@ final class MentionedParticipantsAccessManager {
 
   nonisolated private static func promptTitle(for items: [MentionCompletionItem]) -> String {
     if items.count == 1 {
-      return "Add \(items[0].title) to this thread?"
+      return String(localized: "Add \(items[0].title) to this thread?")
     }
 
-    return "Add mentioned access?"
+    return String(localized: "Add mentioned access?")
   }
 
   nonisolated private static func promptMessage(for items: [MentionCompletionItem]) -> String {
     if items.count == 1 {
-      return "They will be able to access this private thread."
+      return String(localized: "They will be able to access this private thread.")
     }
 
     let names = items.prefix(3).map(\.title).joined(separator: ", ")
     if items.count <= 3 {
-      return "\(names) will be able to access this private thread."
+      return String(localized: "\(names) will be able to access this private thread.")
     }
 
-    return "\(names), and \(items.count - 3) others will be able to access this private thread."
+    return String(localized: "\(names), and \(items.count - 3) others will be able to access this private thread.")
   }
 
   nonisolated private static func addedToastMessage(for items: [MentionCompletionItem]) -> String {
     switch items.count {
       case 1:
-        "Added \(items[0].title)"
+        String(localized: "Added \(items[0].title)")
       case 2:
-        "Added \(items[0].title) and \(items[1].title)"
+        String(localized: "Added \(items[0].title) and \(items[1].title)")
       case 3:
-        "Added \(items[0].title), \(items[1].title), and \(items[2].title)"
+        String(localized: "Added \(items[0].title), \(items[1].title), and \(items[2].title)")
       default:
-        "Added \(items[0].title), \(items[1].title), and \(items.count - 2) others"
+        String(localized: "Added \(items[0].title), \(items[1].title), and \(items.count - 2) others")
     }
   }
 }

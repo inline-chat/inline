@@ -585,7 +585,7 @@ class URLPreviewView: UIView, UIContextMenuInteractionDelegate, UIGestureRecogni
 
     return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
       let openAction = UIAction(
-        title: "Open Link",
+        title: String(localized: "Open Link"),
         image: UIImage(systemName: "safari")
       ) { _ in
         guard let self, let url = self.previewUrl else { return }
@@ -593,7 +593,7 @@ class URLPreviewView: UIView, UIContextMenuInteractionDelegate, UIGestureRecogni
       }
 
       let copyAction = UIAction(
-        title: "Copy Link",
+        title: String(localized: "Copy Link"),
         image: UIImage(systemName: "doc.on.doc")
       ) { [weak self] _ in
         UIPasteboard.general.string = self?.previewUrl?.absoluteString
@@ -603,7 +603,7 @@ class URLPreviewView: UIView, UIContextMenuInteractionDelegate, UIGestureRecogni
 
       if let exclusion = self?.neverShowPreviewActionProvider?() {
         let excludeAction = UIAction(
-          title: "Never Show Previews for \(exclusion.host)",
+          title: String(localized: "Never Show Previews for \(exclusion.host)"),
           image: UIImage(systemName: "eye.slash")
         ) { _ in
           exclusion.action()
@@ -613,7 +613,7 @@ class URLPreviewView: UIView, UIContextMenuInteractionDelegate, UIGestureRecogni
 
       if self?.canRemove == true {
         let removeAction = UIAction(
-          title: "Remove",
+          title: String(localized: "Remove"),
           image: UIImage(systemName: "trash"),
           attributes: .destructive
         ) { [weak self] _ in

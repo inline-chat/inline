@@ -263,8 +263,8 @@ struct InlineSearchResultsList: View {
   private func openInInbox(_ result: InlineSearchChatResult) {
     if isOpen(result) {
       ToastManager.shared.showToast(
-        "Already open",
-        description: "This chat is already in Open Chats.",
+        String(localized: "Already open"),
+        description: String(localized: "This chat is already in Open Chats."),
         type: .info,
         systemImage: "bubble.left.fill"
       )
@@ -280,7 +280,7 @@ struct InlineSearchResultsList: View {
         guard didPerform else { return }
         model.refresh()
         ToastManager.shared.showToast(
-          "Now in Open Chats",
+          String(localized: "Now in Open Chats"),
           type: .success,
           systemImage: "bubble.left.fill"
         )
@@ -289,7 +289,7 @@ struct InlineSearchResultsList: View {
       } catch {
         Log.shared.error("Failed to add Search result to Inbox", error: error)
         ToastManager.shared.showToast(
-          "Couldn’t open chat",
+          String(localized: "Couldn’t open chat"),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )
@@ -310,7 +310,7 @@ struct InlineSearchResultsList: View {
       } catch {
         Log.shared.error("Failed to update Search result pin state", error: error)
         ToastManager.shared.showToast(
-          "Could not update pin",
+          String(localized: "Could not update pin"),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )
@@ -328,10 +328,10 @@ struct InlineSearchResultsList: View {
         ))
         model.refresh()
         ToastManager.shared.showToast(
-          wasFollowed ? "Unfollowed" : "Following",
+          wasFollowed ? String(localized: "Unfollowed") : String(localized: "Following"),
           description: wasFollowed
-            ? "Only mentions and replies can bring this chat back."
-            : "New messages will appear in Open Chats.",
+            ? String(localized: "Only mentions and replies can bring this chat back.")
+            : String(localized: "New messages will appear in Open Chats."),
           type: .success,
           systemImage: wasFollowed ? "eye.slash.fill" : "eye.fill"
         )
@@ -340,7 +340,7 @@ struct InlineSearchResultsList: View {
       } catch {
         Log.shared.error("Failed to update Search result follow state", error: error)
         ToastManager.shared.showToast(
-          "Could not update follow state",
+          String(localized: "Could not update follow state"),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )

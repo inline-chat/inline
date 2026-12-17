@@ -42,16 +42,16 @@ struct CreateChatView: View {
   var navigationTitle: String {
     switch selectedRoute {
       case .createNewChat:
-        "Create New Chat"
+        String(localized: "Create New Chat")
       case .visibility:
-        "Visibility"
+        String(localized: "Visibility")
       case .selectParticipants:
         selectedParticipants
           .count > 0 ?
-          "\(selectedParticipants.count) \(selectedParticipants.count == 1 ? "participant" : "participants")" :
-          "Select Participants"
+          String(localized: "\(selectedParticipants.count) participants") :
+          String(localized: "Select Participants")
       default:
-        "Create Chat"
+        String(localized: "Create Chat")
     }
   }
 

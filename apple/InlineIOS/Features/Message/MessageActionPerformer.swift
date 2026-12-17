@@ -44,12 +44,12 @@ enum MessageActionPerformer {
     switch intent {
     case let .copyText(text):
       UIPasteboard.general.string = text
-      ToastManager.shared.showToast("Copied", type: .success, systemImage: "doc.on.doc")
+      ToastManager.shared.showToast(String(localized: "Copied"), type: .success, systemImage: "doc.on.doc")
     case let .openURL(url, _):
       UIApplication.shared.open(url) { opened in
         guard !opened else { return }
         Task { @MainActor in
-          ToastManager.shared.showToast("No app can open this link", type: .error, systemImage: "exclamationmark.triangle")
+          ToastManager.shared.showToast(String(localized: "No app can open this link"), type: .error, systemImage: "exclamationmark.triangle")
         }
       }
     case let .openLink(peer, _):
@@ -116,7 +116,7 @@ enum MessageActionPerformer {
     UIApplication.shared.open(url) { opened in
       guard !opened else { return }
       Task { @MainActor in
-        ToastManager.shared.showToast("No app can open this link", type: .error, systemImage: "exclamationmark.triangle")
+        ToastManager.shared.showToast(String(localized: "No app can open this link"), type: .error, systemImage: "exclamationmark.triangle")
       }
     }
   }

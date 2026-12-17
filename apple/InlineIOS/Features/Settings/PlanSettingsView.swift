@@ -27,7 +27,7 @@ struct PlanSettingsView: View {
           Section {
             ForEach(billing.visibleSpaceAccounts, id: \.spaceID) { account in
               VStack(alignment: .leading, spacing: 2) {
-                Text(model.spaceNames[account.spaceID] ?? "Space")
+                Text(model.spaceNames[account.spaceID] ?? String(localized: "Space"))
                 Text(status(account))
                   .font(.subheadline)
                   .foregroundStyle(account.hasSubscription && BillingFormat.isPastDue(account.subscription) ? Color.red : Color.secondary)
@@ -72,7 +72,7 @@ struct PlanSettingsView: View {
   private func accountRows(_ account: BillingAccount) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       HStack(spacing: 5) {
-        Text(account.isPro && account.hasSubscription ? BillingFormat.planName(account.subscription.plan) : "Free")
+        Text(account.isPro && account.hasSubscription ? BillingFormat.planName(account.subscription.plan) : String(localized: "Free"))
         if account.isPro, let badge = UserBadgeKind(rawValue: account.subscription.plan) {
           UserBadgeView(badge, size: 16)
         }
@@ -89,7 +89,7 @@ struct PlanSettingsView: View {
   }
 
   private func status(_ account: BillingAccount) -> String {
-    guard account.isPro, account.hasSubscription else { return "Free" }
+    guard account.isPro, account.hasSubscription else { return String(localized: "Free") }
     return BillingFormat.summary(account.subscription)
   }
 }

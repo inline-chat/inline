@@ -65,8 +65,8 @@ final class PinnedMessageHeaderView: UIView {
   private lazy var primaryButton: UIButton = {
     let button = UIButton(type: .system)
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.accessibilityLabel = "Open pinned message"
-    button.accessibilityHint = "Jumps to the pinned message in this chat"
+    button.accessibilityLabel = String(localized: "Open pinned message")
+    button.accessibilityHint = String(localized: "Jumps to the pinned message in this chat")
     button.addTarget(self, action: #selector(primaryTapped), for: .touchUpInside)
 
     if #available(iOS 26.0, *) {
@@ -121,8 +121,8 @@ final class PinnedMessageHeaderView: UIView {
     let config = UIImage.SymbolConfiguration(pointSize: 13, weight: .regular)
     button.setImage(UIImage(systemName: "xmark", withConfiguration: config), for: .normal)
     button.tintColor = .secondaryLabel
-    button.accessibilityLabel = "Unpin message"
-    button.accessibilityHint = "Removes this message from the pinned header"
+    button.accessibilityLabel = String(localized: "Unpin message")
+    button.accessibilityHint = String(localized: "Removes this message from the pinned header")
     button.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
     button.translatesAutoresizingMaskIntoConstraints = false
     return button
@@ -473,7 +473,7 @@ final class PinnedMessageHeaderView: UIView {
         outgoing: false,
         isOnlyEmoji: false,
         style: .replyBubble,
-        messageText: "Pinned message unavailable"
+        messageText: String(localized: "Pinned message unavailable")
       )
       Task {
         await TargetMessagesFetcher.shared.ensureCached(peer: peerId, chatId: chatId, messageIds: [messageId])
@@ -495,7 +495,7 @@ final class PinnedMessageHeaderView: UIView {
       : Constants.horizontalPadding
 
     if let index = bar.displayedIndex, hasSeveral {
-      primaryButton.accessibilityValue = "\(index + 1) of \(bar.count)"
+      primaryButton.accessibilityValue = String(localized: "\(index + 1) of \(bar.count)")
     } else {
       primaryButton.accessibilityValue = nil
     }
@@ -508,7 +508,7 @@ final class PinnedMessageHeaderView: UIView {
     )
     closeButton.menu = hasSeveral ? pinnedListMenu : nil
     closeButton.showsMenuAsPrimaryAction = hasSeveral
-    closeButton.accessibilityLabel = hasSeveral ? "Pinned messages" : "Unpin message"
+    closeButton.accessibilityLabel = hasSeveral ? String(localized: "Pinned messages") : String(localized: "Unpin message")
     closeButton.accessibilityHint = hasSeveral
       ? "Shows all pinned messages in this chat"
       : "Removes this message from the pinned header"
@@ -566,7 +566,7 @@ final class PinnedMessageHeaderView: UIView {
               outgoing: false,
               isOnlyEmoji: false,
               style: .replyBubble,
-              messageText: "Pinned message unavailable"
+              messageText: String(localized: "Pinned message unavailable")
             )
           }
         }
@@ -628,7 +628,7 @@ final class PinnedMessageHeaderView: UIView {
     let pins = messageIds.reversed().map { messageId -> UIAction in
       let message = messages[messageId]
       return UIAction(
-        title: message.map(Self.previewText) ?? "Pinned message unavailable",
+        title: message.map(Self.previewText) ?? String(localized: "Pinned message unavailable"),
         subtitle: message?.from?.shortDisplayName,
         state: messageId == bar.displayedMessageId ? .on : .off
       ) { [weak self] _ in
@@ -636,12 +636,12 @@ final class PinnedMessageHeaderView: UIView {
       }
     }
 
-    let unpinShown = UIAction(title: "Unpin", image: UIImage(systemName: "pin.slash")) { [weak self] _ in
+    let unpinShown = UIAction(title: String(localized: "Unpin"), image: UIImage(systemName: "pin.slash")) { [weak self] _ in
       guard let messageId = self?.currentMessageId else { return }
       self?.unpin(messageId)
     }
     let unpinAll = UIAction(
-      title: "Unpin All \(messageIds.count) Messages",
+      title: String(localized: "Unpin All \(messageIds.count) Messages"),
       image: UIImage(systemName: "pin.slash"),
       attributes: .destructive
     ) { [weak self] _ in
@@ -658,12 +658,12 @@ final class PinnedMessageHeaderView: UIView {
     let messageIds = bar.messageIds
     guard !messageIds.isEmpty, let controller = hostViewController else { return }
     let alert = UIAlertController(
-      title: "Unpin all \(messageIds.count) messages?",
-      message: "They'll be unpinned for everyone in this chat.",
+      title: String(localized: "Unpin all \(messageIds.count) messages?"),
+      message: String(localized: "They'll be unpinned for everyone in this chat."),
       preferredStyle: .alert
     )
-    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-    alert.addAction(UIAlertAction(title: "Unpin All", style: .destructive) { [weak self] _ in
+    alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+    alert.addAction(UIAlertAction(title: String(localized: "Unpin All"), style: .destructive) { [weak self] _ in
       self?.unpinAll()
     })
     controller.present(alert, animated: true)

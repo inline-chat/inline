@@ -12,7 +12,7 @@ struct ReactionUser {
   let reactedAt: Date
 
   var displayName: String {
-    userInfo?.user.firstName ?? userInfo?.user.email?.components(separatedBy: "@").first ?? "User"
+    userInfo?.user.firstName ?? userInfo?.user.email?.components(separatedBy: "@").first ?? String(localized: "User")
   }
 }
 

@@ -121,7 +121,7 @@ final class TimelineRowView: UIView {
         pointSize: 17, weight: .medium
       )), for: .normal)
       button.tintColor = .secondaryLabel
-      button.accessibilityLabel = "Message actions"
+      button.accessibilityLabel = String(localized: "Message actions")
       button.accessibilityIdentifier = "messageActions"
       button.addAction(UIAction { [weak self] _ in
         guard case let .open(open)? = self?.messageActions else { return }
