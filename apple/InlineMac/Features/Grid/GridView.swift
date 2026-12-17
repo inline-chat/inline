@@ -20,8 +20,8 @@ struct GridView: View {
       didFailLoading: store.failedLoadSpaceIDs.contains(spaceID),
       localRoomID: localRoomID,
       roomIdentity: store.displayIdentity(roomID:),
-      // Rooms stay live while a change is at the server; the newest tap wins.
-      isJoiningDisabled: store.callTransferEnabled && store.currentCall?.ownedByCurrentSession == false,
+      // Rooms stay live while a change is at the server or the call is on
+      // another device: the newest tap wins and takes the call here.
       audioLevel: store.audioLevel,
       isScreenSharing: { store.isScreenSharing(avatar: $0) },
       connectionState: isJoiningInSpace || store.connectionRecoveryAttempt > 0
@@ -115,7 +115,6 @@ struct GridView: View {
           Button(call.ownedByCurrentSession ? "Resume here" : "Move here", systemImage: "arrow.down.to.line") {
             store.moveCallHere()
           }
-          .disabled(store.membershipMutationInFlight)
           if store.membershipMutationInFlight {
             Button("Cancel") { store.withdrawLocalAdmission() }
           }
@@ -124,7 +123,6 @@ struct GridView: View {
       } else if let room = currentRoom {
         HStack(spacing: 12) {
           Button("Resume here", systemImage: "arrow.down.to.line") { store.join(roomID: room.id) }
-            .disabled(store.membershipMutationInFlight)
           if store.membershipMutationInFlight {
             Button("Cancel") { store.withdrawLocalAdmission() }
           }

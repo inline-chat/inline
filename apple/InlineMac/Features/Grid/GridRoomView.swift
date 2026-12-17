@@ -71,7 +71,6 @@ struct GridContent: View {
   let didFailLoading: Bool
   let localRoomID: Int64?
   let roomIdentity: (Int64) -> Int64
-  let isJoiningDisabled: Bool
   let audioLevel: (Int64) -> Float
   let isScreenSharing: (GridAvatar) -> Bool
   let connectionState: GridMediaConnectionStatus
@@ -99,7 +98,6 @@ struct GridContent: View {
               GridRoomCard(
                 room: room,
                 isCurrent: localRoomID == room.id || room.isLocalPlaceholder,
-                isJoiningDisabled: isJoiningDisabled,
                 faces: faces,
                 audioLevel: audioLevel,
                 isScreenSharing: isScreenSharing,
@@ -115,7 +113,6 @@ struct GridContent: View {
               )
             }
             GridCreateRoomCard(action: onCreate)
-              .disabled(isJoiningDisabled)
           }
         }
         .animation(GridMotion.move, value: grid.gridLayoutKey)
@@ -175,7 +172,6 @@ private struct GridCreateRoomCard: View {
 private struct GridRoomCard: View {
   let room: GridRoom
   let isCurrent: Bool
-  let isJoiningDisabled: Bool
   let faces: Namespace.ID
   let audioLevel: (Int64) -> Float
   let isScreenSharing: (GridAvatar) -> Bool
@@ -225,7 +221,7 @@ private struct GridRoomCard: View {
         }
         .buttonStyle(GridPressStyle())
         .gridHoverLift()
-        .disabled(room.locked || isJoiningDisabled)
+        .disabled(room.locked)
       }
 
       // A room still being made has nothing to name, lock or delete yet.
