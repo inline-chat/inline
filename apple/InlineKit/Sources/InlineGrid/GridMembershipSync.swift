@@ -164,28 +164,10 @@ final class GridMembershipSync {
     subscribers.values.forEach { $0.yield(event) }
   }
 
-  /// Races the change against its deadline without waiting on a transport
-  /// that ignores cancellation: whichever finishes first decides.
   private func performWithinDeadline(_ operation: GridMembershipOperation) async throws -> GridMembershipSyncEvent {
-    let deadline = replyDeadline
-    let race = GridMembershipDeadlineRace()
-    return try await withCheckedThrowingContinuation { continuation in
-      let work = Task { @MainActor [weak self] in
-        do {
-          guard let self else { throw CancellationError() }
-          let event = try await self.perform(operation)
-          if race.claim() { continuation.resume(returning: event) }
-        } catch {
-          if race.claim() { continuation.resume(throwing: error) }
-        }
-        race.timer?.cancel()
-      }
-      race.timer = Task { @MainActor in
-        try? await Task.sleep(for: deadline)
-        guard !Task.isCancelled, race.claim() else { return }
-        work.cancel()
-        continuation.resume(throwing: GridMembershipDeadlineExceeded())
-      }
+    try await gridWithinDeadline(replyDeadline) { [weak self] in
+      guard let self else { throw CancellationError() }
+      return try await self.perform(operation)
     }
   }
 
@@ -252,14 +234,48 @@ struct GridMembershipDeadlineExceeded: Error, CustomStringConvertible {
   var description: String { "No answer from Grid in time" }
 }
 
+/// Races `work` against `deadline` without waiting on a transport that
+/// ignores cancellation: whichever finishes first decides. Cancelling the
+/// caller cancels the work and returns at once.
 @MainActor
-private final class GridMembershipDeadlineRace {
-  private var settled = false
+func gridWithinDeadline<T: Sendable>(
+  _ deadline: Duration,
+  _ work: @escaping @MainActor () async throws -> T
+) async throws -> T {
+  let race = GridDeadlineRace<T>()
+  return try await withTaskCancellationHandler {
+    try await withCheckedThrowingContinuation { continuation in
+      race.continuation = continuation
+      race.work = Task { @MainActor in
+        do {
+          try race.finish(.success(await work()))
+        } catch {
+          race.finish(.failure(error))
+        }
+      }
+      race.timer = Task { @MainActor in
+        try? await Task.sleep(for: deadline)
+        guard !Task.isCancelled else { return }
+        race.finish(.failure(GridMembershipDeadlineExceeded()))
+      }
+    }
+  } onCancel: {
+    Task { @MainActor in race.finish(.failure(CancellationError())) }
+  }
+}
+
+/// Settles exactly once; the loser is cancelled.
+@MainActor
+private final class GridDeadlineRace<T: Sendable> {
+  var continuation: CheckedContinuation<T, any Error>?
+  var work: Task<Void, Never>?
   var timer: Task<Void, Never>?
 
-  func claim() -> Bool {
-    guard !settled else { return false }
-    settled = true
-    return true
+  func finish(_ result: Result<T, any Error>) {
+    guard let continuation else { return }
+    self.continuation = nil
+    work?.cancel()
+    timer?.cancel()
+    continuation.resume(with: result)
   }
 }
