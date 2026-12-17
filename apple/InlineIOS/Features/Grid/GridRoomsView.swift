@@ -46,9 +46,10 @@ struct GridRoomsView: View {
     return store.orderedHomeSpaces.first?.spaceID
   }
 
-  /// Rooms stay live while a change is at the server; the newest tap wins.
+  /// Rooms stay live while a change is at the server or the call is on
+  /// another device: the newest tap wins and takes the call here.
   private var canCreateRoom: Bool {
-    store.callTransferEnabled && store.currentCall?.ownedByCurrentSession != false
+    store.callTransferEnabled
   }
 
   var body: some View {
@@ -448,7 +449,7 @@ private struct GridRoomCapsule: View {
     if holdsCallElsewhere {
       return !store.callTransferEnabled
     }
-    return !store.callTransferEnabled || room.locked || store.currentCall?.ownedByCurrentSession == false
+    return !store.callTransferEnabled || room.locked
   }
 
   var body: some View {
