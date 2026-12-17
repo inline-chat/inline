@@ -977,7 +977,7 @@ fn sniff_picture(bytes: &[u8]) -> Option<&'static str> {
 /// they fit. The error is a reason safe to show the owner.
 fn picture_for_muse(file: &FileData) -> Result<ChatImage, &'static str> {
     let Some(mime) = sniff_picture(&file.bytes) else {
-        return Err("it takes pictures only (JPEG, PNG, GIF or WebP), not other files");
+        return Err("it only takes pictures (JPEG, PNG, GIF or WebP)");
     };
     let name = Some(file.name.clone()).filter(|name| !name.trim().is_empty());
     if file.bytes.len() <= MAX_IMAGE_BYTES {
