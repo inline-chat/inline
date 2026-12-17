@@ -137,6 +137,30 @@ struct LiveKitGridIOSAudioDriverTests {
     #expect(!backend.outputAvailable)
   }
 
+  @Test("a recovery cut short by a room rebuild leaves the next recovery able to restart capture")
+  func supersededRecoveryCanRecoverAgain() async throws {
+    let backend = BlockingIOSGridAudioBackend()
+    let driver = LiveKitGridIOSAudioDriver(testingBackend: backend)
+    try await driver.setMediaDemandActive(true, epoch: 1)
+    try await driver.setPrepared(true)
+    backend.blockNextPreparation()
+    let recovery = Task { try await driver.recoverPreparedAudio(preserving: nil) }
+    try await waitUntil { backend.hasBlockedOperation }
+
+    // The same call is rebuilt: demand stays active under a new epoch.
+    try await driver.setMediaDemandActive(true, epoch: 2)
+    backend.releaseBlockedOperation()
+    do {
+      try await recovery.value
+      Issue.record("The rebuilt call supersedes the old recovery")
+    } catch {}
+
+    let openings = backend.inputOpeningCount
+    try await driver.recoverPreparedAudio(preserving: nil)
+    #expect(backend.inputOpeningCount == openings + 1)
+    #expect(backend.outputAvailable)
+  }
+
   @Test("the process is quarantined before an audio reset waits for native warm teardown")
   func resetQuarantinesBeforeSuspendedStop() async throws {
     let backend = BlockingIOSGridAudioBackend()
@@ -217,6 +241,7 @@ private final class BlockingIOSGridAudioBackend: IOSGridAudioBackend, @unchecked
   }
 
   func blockNextStop() { lock.withLock { blocksStop = true } }
+  func blockNextPreparation() { lock.withLock { blocksPreparation = true } }
 
   func releaseBlockedOperation() {
     let continuation = lock.withLock {
