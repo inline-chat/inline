@@ -281,7 +281,7 @@ pub fn task_card(task: &TaskUpdate) -> String {
 /// `/help`.
 pub fn help(agent: &str, network: &str, stop: bool) -> String {
     let stop = if stop {
-        format!("`/stop` — stop {agent}'s current answer\n")
+        "`/stop` — stop the current answer\n".to_owned()
     } else {
         String::new()
     };
