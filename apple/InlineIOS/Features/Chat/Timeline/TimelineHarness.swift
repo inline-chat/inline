@@ -324,6 +324,7 @@ private struct TimelineHarnessChat: UIViewRepresentable {
   let theme: IOSThemeSnapshot
 
   func makeUIView(context _: Context) -> ChatContainerView {
+    Self.applyEdgeTuning()
     let view = ChatContainerView(
       peerId: fixture.peer, chatId: fixture.chatId, spaceId: nil, initialMessages: initialState,
       isPreview: CommandLine.arguments.contains("--timeline-harness-preview"), theme: theme,
@@ -335,6 +336,24 @@ private struct TimelineHarnessChat: UIViewRepresentable {
       view.focusMessage(id, requestRevision: 1, requiresExactMessage: false)
     }
     return view
+  }
+
+  /// Bottom scroll-edge variants for side-by-side shots: `--timeline-harness-edge
+  /// <fade pt>,<alpha at the composer>,<alpha at the bottom>`, or `off` for no edge.
+  private static func applyEdgeTuning() {
+    guard let raw = TimelineHarnessRootView.argument("--timeline-harness-edge") else { return }
+    var tuning = ComposeBottomEdgeView.Tuning()
+    if raw == "off" {
+      tuning.composerTopAlpha = 0
+      tuning.bottomAlpha = 0
+    } else {
+      let values = raw.split(separator: ",").compactMap { Double($0) }.map { CGFloat($0) }
+      guard values.count == 3 else { return }
+      tuning.fadeHeight = values[0]
+      tuning.composerTopAlpha = values[1]
+      tuning.bottomAlpha = values[2]
+    }
+    ComposeBottomEdgeView.tuning = tuning
   }
 
   func updateUIView(_ view: ChatContainerView, context _: Context) {
