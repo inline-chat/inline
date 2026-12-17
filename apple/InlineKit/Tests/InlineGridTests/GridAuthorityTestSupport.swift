@@ -27,7 +27,8 @@ final class GridAuthorityTestFixture {
     configurationBlocked: Bool = false,
     control: GridAuthorityMembershipControl? = nil,
     defaultsValues: [String: Bool] = [:],
-    holdsAudioWhileInRoom: Bool = false
+    holdsAudioWhileInRoom: Bool = false,
+    membershipReplyDeadline: Duration = .seconds(10)
   ) {
     self.control = control
     defaults = UserDefaults(suiteName: "grid-authority-test-\(namespace)")!
@@ -58,7 +59,8 @@ final class GridAuthorityTestFixture {
     }
     service = GridRoomService(
       realtime: realtime, userDefaults: defaults, engine: engine, auth: auth,
-      sendGridTransaction: send, holdsAudioWhileInRoom: holdsAudioWhileInRoom
+      sendGridTransaction: send, holdsAudioWhileInRoom: holdsAudioWhileInRoom,
+      membershipReplyDeadline: membershipReplyDeadline
     )
   }
 
@@ -275,8 +277,18 @@ final class GridAuthorityMembershipControl {
     continuation.resume(returning: result)
   }
 
+  /// The server refused the change: nothing was committed.
   func fail(_ index: Int) {
-    pending.removeValue(forKey: index)?.resume(throwing: GridRoomAPIError.invalidResponse)
+    pending.removeValue(forKey: index)?.resume(throwing: TransactionError.rpcError(.with {
+      $0.errorCode = .badRequest
+      $0.message = "Refused"
+    }))
+  }
+
+  /// The connection dropped after the change was sent: the server may have
+  /// made it, but its answer never arrives.
+  func loseReply(_ index: Int) {
+    pending.removeValue(forKey: index)?.resume(throwing: TransactionError.commitOutcomeUnknownAfterReconnect)
   }
 
   func failAll() {
