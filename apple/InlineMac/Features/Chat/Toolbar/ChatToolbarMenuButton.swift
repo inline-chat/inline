@@ -92,17 +92,6 @@ struct ChatToolbarMenuButton: View {
         }
       }
 
-      // Every chat can turn translation on here, whether or not the toolbar shows the button.
-      Divider()
-      Toggle(isOn: translationBinding) {
-        Label("Translate Messages", systemImage: "translate")
-      }
-      if let chatInfo {
-        Button("Translation Options…", systemImage: "globe") {
-          chatInfo.onTranslationOptions()
-        }
-      }
-
       Divider()
 
       if peer.isThread, model.state.canRename, chatInfo == nil {
@@ -168,6 +157,17 @@ struct ChatToolbarMenuButton: View {
           spaceID: dependencies.activeSpaceId,
           dependencies: dependencies
         )
+      }
+
+      // Every chat can turn translation on here, whether or not the toolbar shows the button.
+      Divider()
+      Toggle(isOn: translationBinding) {
+        Label("Translate", systemImage: "translate")
+      }
+      if let chatInfo {
+        Button("Translation Options…", systemImage: "globe") {
+          chatInfo.onTranslationOptions()
+        }
       }
 
       historySection(model.state)
