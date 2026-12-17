@@ -35,8 +35,12 @@ pub(crate) const DOTS_PROVIDER_ID: &str = "dots";
 /// Default bot name when the Dot has none.
 pub(crate) const DOTS_DISPLAY_NAME: &str = "ChatGPT Dot";
 const EXTERNAL_SOURCE: &str = "dots-bridge";
-/// Tries an Inline event gets when it fails for a reason other than an outage.
-const EVENT_TRIES: u32 = 5;
+/// An Inline event that keeps failing for a reason other than an outage is
+/// retried this long, then dropped, so a server error during a deploy
+/// doesn't lose it but a broken event doesn't repeat forever.
+const EVENT_RETRY_FOR: Duration = Duration::from_secs(5 * 60);
+/// The longest wait between two tries of a failing event.
+const EVENT_RETRY_MAX_WAIT: Duration = Duration::from_secs(30);
 
 /// The bot's side of the owner DM, on the bridge's `InlineClient`.
 pub(crate) struct BotDm {
@@ -1068,8 +1072,9 @@ pub(crate) async fn serve_relay(
     let mut health = relay.health();
     report(&health.borrow());
     let mut remote_delay = Duration::from_secs(3);
-    // Failed tries per unacknowledged delivery.
-    let mut failures: std::collections::HashMap<u64, u32> = std::collections::HashMap::new();
+    // Per unacknowledged delivery: failed tries and when the first failed.
+    let mut failures: std::collections::HashMap<u64, (u32, tokio::time::Instant)> =
+        std::collections::HashMap::new();
     tokio::pin!(stop);
     let result = loop {
         tokio::select! {
@@ -1130,20 +1135,30 @@ pub(crate) async fn serve_relay(
                     && let Err(error) = relay.handle_inline(event).await
                 {
                     // Unacknowledged deliveries come back. An outage is
-                    // retried until it clears; any other failure gets a few
-                    // tries and is then dropped, so it doesn't repeat
+                    // retried until it clears; any other failure (a server
+                    // error during a deploy, say) is retried for
+                    // EVENT_RETRY_FOR and then dropped, so it doesn't repeat
                     // whatever it already did forever.
-                    let tries = delivery
-                        .delivery_id()
-                        .map(|id| {
-                            let tries = failures.entry(id).or_insert(0);
-                            *tries += 1;
-                            *tries
-                        })
-                        .unwrap_or(EVENT_TRIES);
-                    if error.is_transient() || tries < EVENT_TRIES {
+                    let (tries, failing_for) = match delivery.delivery_id() {
+                        Some(id) => {
+                            let entry = failures
+                                .entry(id)
+                                .or_insert((0, tokio::time::Instant::now()));
+                            entry.0 += 1;
+                            (entry.0, entry.1.elapsed())
+                        }
+                        // Without an id it can't come back to be retried.
+                        None => (1, EVENT_RETRY_FOR),
+                    };
+                    if error.is_transient() || failing_for < EVENT_RETRY_FOR {
                         log::warn!(target: target, "{at}inline event not applied, retrying: {error}");
-                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        let wait = if error.is_transient() {
+                            Duration::from_secs(2)
+                        } else {
+                            Duration::from_secs(2u64.saturating_pow(tries.min(5)))
+                                .min(EVENT_RETRY_MAX_WAIT)
+                        };
+                        tokio::time::sleep(wait).await;
                         continue;
                     }
                     log::warn!(target: target, "{at}inline event dropped after {tries} tries: {error}");

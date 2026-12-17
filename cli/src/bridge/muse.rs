@@ -174,7 +174,9 @@ fn chrome_hint(linux: bool, arch: &str, root: bool) -> String {
 /// write hidden folders in the home directory (~/.local/share/inline).
 fn unusable_chrome(chrome: &Path) -> Option<String> {
     let resolved = std::fs::canonicalize(chrome).unwrap_or_else(|_| chrome.to_path_buf());
-    let snap = resolved.starts_with("/snap") || is_snap_wrapper(&resolved);
+    // /snap/bin/chromium is a link to /usr/bin/snap, so check the path as given too.
+    let snap =
+        chrome.starts_with("/snap") || resolved.starts_with("/snap") || is_snap_wrapper(&resolved);
     snap.then(|| {
         format!(
             "{} is the snap Chromium, which can't use the bridge's profile folder. {}",
@@ -341,7 +343,7 @@ fn prompt_sign_in(ask: &browser::SignInAsk) -> dialoguer::Result<String> {
     if let Some(line) = &ask.page_says {
         eprintln!("muse.ai: {line}");
     } else if ask.retry {
-        eprintln!("muse.ai didn't take that. Try again.");
+        eprintln!("muse.ai is still on this step. Enter it again, or leave it empty to cancel.");
     }
     match ask.field {
         SignInField::Contact => dialoguer::Input::<String>::new()
@@ -599,6 +601,8 @@ mod tests {
         std::fs::write(&real, "\x7fELF").unwrap();
         assert!(unusable_chrome(&wrapper).is_some());
         assert!(unusable_chrome(&real).is_none());
+        // On Ubuntu this is a link to /usr/bin/snap.
+        assert!(unusable_chrome(Path::new("/snap/bin/chromium")).is_some());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
