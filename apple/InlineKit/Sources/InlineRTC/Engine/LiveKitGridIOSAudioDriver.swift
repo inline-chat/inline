@@ -192,8 +192,13 @@ actor LiveKitGridIOSAudioDriver: GridAudioDriver {
   }
 
   func recoverPreparedAudio(preserving _: AudioInputRouteTarget?) async throws {
-    guard prepared, mediaDemandActive, !safetyPaused, !interruptionActive else { return }
-    try await setPrepared(false)
+    guard mediaDemandActive, !safetyPaused, !interruptionActive else { return }
+    // The engine only recovers while the call wants capture. A recovery cut
+    // short by a call change leaves this driver unprepared, and the engine
+    // has no other way to bring it back, so recovery prepares either way.
+    if prepared {
+      try await setPrepared(false)
+    }
     let epoch = lifecycleEpoch
     guard mediaDemandActive, !safetyPaused, !interruptionActive else { return }
     try await setPrepared(true)
