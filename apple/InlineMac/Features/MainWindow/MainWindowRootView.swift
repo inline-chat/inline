@@ -174,7 +174,11 @@ struct MainWindowRootView: View {
   @ViewBuilder private var topLevelContent: some View {
     switch topLevelRoute {
     case .loading:
-      MainWindowLoadingView(viewModel: viewModel, columnVisibility: $columnVisibility)
+      MainWindowLoadingView(
+        viewModel: viewModel,
+        columnVisibility: $columnVisibility,
+        contentBackground: nav3.currentRoute.routeContentBackgroundStyle
+      )
 
     case .onboarding:
       Onboarding(
@@ -347,6 +351,9 @@ private final class NativeWindowTabModel {
 private struct MainWindowLoadingView: View {
   @ObservedObject var viewModel: MainWindowViewModel
   @Binding var columnVisibility: NavigationSplitViewVisibility
+  /// The window takes the restored route's background while loading, so paint what that route's
+  /// page would: the empty route clears the window and expects its page to fill it.
+  let contentBackground: RouteContentBackgroundStyle
 
   var body: some View {
     NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -359,6 +366,7 @@ private struct MainWindowLoadingView: View {
         .toolbar(removing: .sidebarToggle)
     } detail: {
       MainWindowLoadingStatus(viewModel: viewModel)
+        .routeContentBackground(contentBackground)
     }
   }
 }
