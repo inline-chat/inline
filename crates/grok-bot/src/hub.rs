@@ -208,6 +208,7 @@ impl Hub {
         let watchdog = {
             let out = out.clone();
             let close = close.clone();
+            let pending = pending.clone();
             let last_frame = last_frame.clone();
             tokio::spawn(async move {
                 let mut tick = tokio::time::interval(WATCH_EVERY);
@@ -219,6 +220,9 @@ impl Hub {
                     if quiet >= QUIET_DEAD_MS {
                         log::info!(target: "inline::bridge::grokbot", "Grok Bot socket quiet for {}s; reconnecting", quiet / 1000);
                         let _ = close.send(true);
+                        // A hung socket may never reach the reader's cleanup;
+                        // fail the requests waiting on it now.
+                        pending.lock().await.clear();
                         break;
                     }
                     // A JSON-RPC ping, as the web app probes a quiet socket:
@@ -341,6 +345,7 @@ impl Hub {
                 // dead even if it never closed. The next call reconnects.
                 if self.last_frame.load(Ordering::Relaxed) < started {
                     let _ = self.close.send(true);
+                    self.pending.lock().await.clear();
                 }
                 Err(GrokError::Timeout("a request"))
             }
@@ -700,9 +705,11 @@ fn refusal(status: u16, cf_mitigated: bool, content_type: Option<&str>, body: &[
     let head = String::from_utf8_lossy(&body[..body.len().min(4096)]);
     let html = content_type.is_some_and(|kind| kind.to_ascii_lowercase().contains("html"))
         || head.trim_start().starts_with('<');
-    // A challenge or block page; a 5xx page is Cloudflare or grok.com being
-    // down, not this network being refused.
-    if cf_mitigated || (html && status < 500) {
+    // A challenge or block page answers with a refusal status, or a captive
+    // portal with its own page. Any other page (a 404, a 5xx) is grok.com
+    // moving or being down, not this network being refused.
+    let refuses = matches!(status, 200..=399 | 401 | 403 | 407 | 429);
+    if cf_mitigated || (html && refuses) {
         return GrokError::Blocked(status);
     }
     if matches!(status, 401 | 403) {
@@ -857,6 +864,15 @@ mod tests {
         assert!(matches!(outage, GrokError::Upgrade(522)));
         assert!(outage.is_retryable());
         assert!(refusal(429, false, None, b"").is_retryable());
+        // A moved or retired endpoint's page is not a block.
+        assert!(matches!(
+            refusal(404, false, Some("text/html"), b"<!DOCTYPE html>"),
+            GrokError::Upgrade(404)
+        ));
+        assert!(matches!(
+            refusal(200, false, Some("text/html"), b"<html>wifi login</html>"),
+            GrokError::Blocked(200)
+        ));
     }
 
     type ServerSocket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
