@@ -2203,6 +2203,32 @@ async fn the_owner_is_told_once_when_the_connector_needs_sign_in() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_sign_out_fixed_by_the_next_try_is_not_told() {
+    let h = harness();
+    h.connector
+        .run_errors
+        .lock()
+        .unwrap()
+        .push_back(ConnectorError::new(
+            FailureKind::NeedsLogin,
+            "the Muse session is signed out",
+        ));
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let relay = Arc::new(h.relay.with_sign_out_notice("Run `inline setup muse`."));
+    let worker = tokio::spawn(async move { relay.run_remote(stopped).await });
+    for _ in 0..5 {
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(std::time::Duration::from_secs(60)).await;
+    }
+    assert_eq!(*h.connector.runs.lock().unwrap(), 2);
+    assert!(h.inline.texts().is_empty());
+    stop.send(true).unwrap();
+    worker.await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_short_inline_outage_delays_messages_without_losing_them() {
     let h = harness();
     // More failures than the attempt limit, but well under five minutes.
