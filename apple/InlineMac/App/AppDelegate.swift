@@ -1133,6 +1133,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate {
   func setupNotifications() {
     notifications.setup()
+    // Reply needs its category registered before a notification is shown.
+    Task { await NotificationButtonRunner.registerReplyCategory() }
     notifications.onNotificationReceived { response in
       self.handleNotification(response)
     }
@@ -1140,7 +1142,12 @@ extension AppDelegate {
   }
 
   @MainActor func handleNotification(_ response: UNNotificationResponse) {
-    guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+    if let buttonID = NotificationButtonRunner.buttonID(fromActionIdentifier: response.actionIdentifier) {
+      runNotificationButton(buttonID, notification: response.notification)
+      return
+    }
+    let isReply = response.actionIdentifier == NotificationButtonRunner.replyActionIdentifier
+    guard response.actionIdentifier == UNNotificationDefaultActionIdentifier || isReply else { return }
 #if DEBUG || DEBUG_BUILD
     // Playground notifications exercise system rendering without fixture navigation.
     if let userInfo = response.notification.request.content.userInfo as? [String: Any],
@@ -1175,11 +1182,33 @@ extension AppDelegate {
         // messages, never back at a saved reading place.
         ChatReadingPlaceStore.shared.clear(for: peerId)
         self.openChat(peer: peerId, targetMessageId: target.focusMessageID)
+        if isReply, let messageID = target.messageID, let chatID = target.chatID {
+          // Reply: the message becomes the reply target and the composer takes focus.
+          ChatsManager.get(for: peerId, chatId: chatID).setReplyingToMsgId(messageID)
+        }
         guard !Task.isCancelled, MessageNotificationAccount.isCurrent(account) else { return }
         await self.unarchiveIfNeeded(peer: peerId)
       }
     } else {
       log.warning("Failed to resolve peer from notification userInfo")
+    }
+  }
+
+  /// A bot button pressed on a notification: sent without opening the chat.
+  @MainActor private func runNotificationButton(_ buttonID: String, notification: UNNotification) {
+    let content = notification.request.content
+    guard let target = MessageNotificationTarget(userInfo: content.userInfo, threadIdentifier: content.threadIdentifier),
+          let account = MessageNotificationAccount.capture(userInfo: content.userInfo)
+    else { return }
+    let failure = NotificationButtonRunner.FailureNotice(
+      buttonID: buttonID,
+      original: content,
+      requestIdentifier: notification.request.identifier
+    )
+    Task {
+      let sent = await NotificationButtonRunner.run(buttonID: buttonID, target: target, account: account)
+      guard !sent, MessageNotificationAccount.isCurrent(account) else { return }
+      await NotificationButtonRunner.notifyFailure(failure)
     }
   }
 

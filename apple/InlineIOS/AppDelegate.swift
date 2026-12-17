@@ -40,6 +40,8 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     AgentControlErrors.report = { ToastManager.shared.showToast($0, type: .error) }
+    // Before any notification is shown or answered: Reply needs its category registered.
+    Task { await NotificationButtons.register([]) }
     AgentControlErrors.notice = { ToastManager.shared.showToast($0, type: .info) }
     // After launch work, so reading Focus never delays the first frame.
     Task { @MainActor in FocusStatusReporter.shared.start() }
@@ -422,13 +424,25 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
     let content = response.notification.request.content
-    guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+    if let buttonID = NotificationButtons.buttonID(fromActionIdentifier: response.actionIdentifier) {
+      runNotificationButton(
+        buttonID,
+        content: content,
+        requestIdentifier: response.notification.request.identifier,
+        completionHandler: completionHandler
+      )
+      return
+    }
+    let isReply = response.actionIdentifier == NotificationButtons.replyActionIdentifier
+    guard response.actionIdentifier == UNNotificationDefaultActionIdentifier || isReply,
           let target = MessageNotificationTarget(userInfo: content.userInfo, threadIdentifier: content.threadIdentifier),
           let account = MessageNotificationAccount.capture(userInfo: content.userInfo)
     else {
       completionHandler()
       return
     }
+    // Reply opens the chat with this message as the reply target; the composer focuses on it.
+    let replyToMessageID = isReply ? target.messageID : nil
 
     cancelPendingChatLink()
     let waitsForSceneActivation = UIApplication.shared.applicationState == .background
@@ -439,7 +453,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
 
     if let peer = target.peer {
       navigateFromNotification(
-        peerId: peer, messageID: target.focusMessageID, account: account,
+        peerId: peer, messageID: target.focusMessageID, replyToMessageID: replyToMessageID, account: account,
         waitsForSceneActivation: waitsForSceneActivation, navigationReservation: navigationReservation,
         completionHandler: completionHandler
       )
@@ -450,7 +464,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
       Task { @MainActor in
         guard let peer = await target.resolvePeer(fetchIfMissingFor: account) else { return }
         navigateFromNotification(
-          peerId: peer, messageID: target.focusMessageID, account: account,
+          peerId: peer, messageID: target.focusMessageID, replyToMessageID: replyToMessageID, account: account,
           waitsForSceneActivation: waitsForSceneActivation, navigationReservation: navigationReservation,
           completionHandler: {}
         )
@@ -458,9 +472,40 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     }
   }
 
+  /// A bot button pressed on a notification: sent in the background, no chat opened. The system
+  /// unlocks the device first (the action asks for authentication).
+  private func runNotificationButton(
+    _ buttonID: String,
+    content: UNNotificationContent,
+    requestIdentifier: String,
+    completionHandler: @escaping () -> Void
+  ) {
+    guard let target = MessageNotificationTarget(userInfo: content.userInfo, threadIdentifier: content.threadIdentifier),
+          let account = MessageNotificationAccount.capture(userInfo: content.userInfo)
+    else {
+      completionHandler()
+      return
+    }
+    let failure = NotificationButtonRunner.FailureNotice(
+      buttonID: buttonID,
+      original: content,
+      requestIdentifier: requestIdentifier
+    )
+    let backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "notification-button")
+    Task { @MainActor in
+      let sent = await NotificationButtonRunner.run(buttonID: buttonID, target: target, account: account)
+      if !sent, MessageNotificationAccount.isCurrent(account) {
+        await NotificationButtonRunner.notifyFailure(failure)
+      }
+      completionHandler()
+      if backgroundTask != .invalid { UIApplication.shared.endBackgroundTask(backgroundTask) }
+    }
+  }
+
   private func navigateFromNotification(
     peerId: Peer,
     messageID: Int64?,
+    replyToMessageID: Int64? = nil,
     account: AuthAccountMutationToken,
     waitsForSceneActivation: Bool,
     navigationReservation: UInt64,
@@ -473,6 +518,10 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     // A notification opens at the unread line or the latest messages, as Telegram does, never
     // far back at a saved place. Cleared before navigation starts the chat's window read.
     ChatReadingPlaceStore.shared.clear(for: peerId)
+    if let replyToMessageID {
+      // Set before the chat opens: the composer starts with the reply and takes focus.
+      ChatState.shared.setReplyingMessageId(peer: peerId, id: replyToMessageID)
+    }
     if waitsForSceneActivation {
       let accepted = sceneRouterRegistry.navigate(
         .externalChat(peer: peerId, contextSpaceID: nil, messageID: messageID),

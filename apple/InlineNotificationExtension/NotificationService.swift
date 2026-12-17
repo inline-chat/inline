@@ -116,6 +116,11 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
     }
     delivery.cancelOnFinish { deadline.cancel() }
 
+    // First, under the deadline: the category must exist for the notification's buttons to show.
+    if let buttons = hydration.buttons {
+      await NotificationButtons.register(buttons)
+    }
+
     guard let sender = SenderPayload(userInfo: content.userInfo) else {
       delivery.finish()
       return
@@ -224,6 +229,8 @@ private extension NotificationService {
     var placeholderReason: String?
     var photoURL: URL?
     var syncOps: NotificationSyncOps?
+    /// Buttons for the category this notification shows, Reply included. Nil when it has none.
+    var buttons: [NotificationButton]?
 
     var healthFields: [String: String] {
       var fields = ["notification_outcome": outcome.rawValue]
@@ -295,6 +302,8 @@ private extension NotificationService {
     let threadId: String
     let isThread: Bool
     let isReplyThread: Bool?
+    /// The message the alert is about, such as an agent's approval card.
+    let messageId: String?
   }
 
   /// Photo capabilities and sync ops are accepted only from authenticated encrypted content,
@@ -336,6 +345,7 @@ private extension NotificationService {
 
     do {
       let payloadData = try decryptEnvelope(envelope, privateKey: privateKey)
+      let object = try? JSONSerialization.jsonObject(with: payloadData) as? [String: Any]
       if let alert = try? JSONDecoder().decode(DecryptedAlertPayload.self, from: payloadData), alert.kind == "alert" {
         // Invites, integrations and agent attention: plain text, no sender or communication styling.
         content.title = alert.title
@@ -345,8 +355,14 @@ private extension NotificationService {
         userInfo["threadId"] = alert.threadId
         userInfo["isThread"] = alert.isThread
         userInfo["isReplyThread"] = alert.isReplyThread ?? false
+        var buttons: [NotificationButton]?
+        if let messageId = alert.messageId {
+          // About a message (an approval card): Reply, and the card's buttons from the server.
+          userInfo["messageId"] = messageId
+          buttons = applyButtons(NotificationButtons.buttons(jsonObject: object?["actions"]), to: &userInfo, content: content)
+        }
         content.userInfo = userInfo
-        return Hydration(outcome: .decrypted)
+        return Hydration(outcome: .decrypted, buttons: buttons)
       }
       let payload = try JSONDecoder().decode(DecryptedSendMessagePayload.self, from: payloadData)
       guard payload.kind == "send_message" else {
@@ -379,19 +395,40 @@ private extension NotificationService {
         senderInfo["hasProfilePhoto"] = hasProfilePhoto
       }
       userInfo["sender"] = senderInfo
+      let buttons = applyButtons(
+        NotificationButtons.buttons(jsonObject: object?["actions"]),
+        to: &userInfo,
+        content: content
+      )
       content.userInfo = userInfo
 
       logger.info("decrypted encrypted notification content")
-      let object = try? JSONSerialization.jsonObject(with: payloadData) as? [String: Any]
       return Hydration(
         outcome: .decrypted,
         photoURL: InlineNotificationPhoto.url(inDecryptedContent: payloadData),
-        syncOps: NotificationSyncOps(jsonObject: object?["sync"])
+        syncOps: NotificationSyncOps(jsonObject: object?["sync"]),
+        buttons: buttons
       )
     } catch {
       logger.error("failed to decrypt encrypted notification content")
       return Hydration(outcome: .decryptFailed)
     }
+  }
+
+  /// Buttons are accepted only from authenticated encrypted content. The category names the set;
+  /// `userInfo` keeps the bot's action IDs for the app's tap handler.
+  func applyButtons(
+    _ buttons: [NotificationButton],
+    to userInfo: inout [AnyHashable: Any],
+    content: UNMutableNotificationContent
+  ) -> [NotificationButton] {
+    if buttons.isEmpty {
+      userInfo.removeValue(forKey: NotificationButtons.userInfoKey)
+    } else {
+      userInfo[NotificationButtons.userInfoKey] = NotificationButtons.userInfoValue(buttons)
+    }
+    content.categoryIdentifier = NotificationButtons.categoryIdentifier(for: buttons)
+    return buttons
   }
 
   func decryptEnvelope(
@@ -596,7 +633,7 @@ private extension NotificationService {
   func conversationId(from content: UNNotificationContent) -> String? {
     if let threadId = content.threadIdentifier.nonEmpty { return threadId }
     if let targetId = content.targetContentIdentifier?.nonEmpty { return targetId }
-    if let categoryId = content.categoryIdentifier.nonEmpty { return categoryId }
+    // Not the category: it names a button set, not a conversation.
     return nil
   }
 }
