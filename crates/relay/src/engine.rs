@@ -365,6 +365,8 @@ impl Relay {
         let mut backoff = Duration::from_secs(3);
         let mut parked_delay = PARKED_RETRY_MIN;
         let mut last_stop: Option<String> = None;
+        // Runs in a row that ended needing sign-in.
+        let mut signed_out_runs = 0u32;
         let mut apply_failures = HashMap::new();
         let mut retry_event = None;
         loop {
@@ -453,7 +455,10 @@ impl Relay {
                 backoff = Duration::from_secs(3);
             }
             let delay = match outcome {
-                Ok(()) => Duration::from_secs(3),
+                Ok(()) => {
+                    signed_out_runs = 0;
+                    Duration::from_secs(3)
+                }
                 Err(error) => {
                     let health = match error.kind {
                         FailureKind::NeedsLogin => {
@@ -474,7 +479,15 @@ impl Relay {
                         .expect("down_since lock")
                         .get_or_insert_with(|| (std::time::Instant::now(), error.message.clone()));
                     self.set_connector_health(health);
-                    if error.kind == FailureKind::NeedsLogin
+                    signed_out_runs = if error.kind == FailureKind::NeedsLogin {
+                        signed_out_runs + 1
+                    } else {
+                        0
+                    };
+                    // A session that ends often signs back in on the next
+                    // try (Muse's remembered account), so the owner is told
+                    // only when that try needs sign-in too.
+                    if signed_out_runs >= 2
                         && let Err(notice_error) = self.tell_signed_out(&error).await
                     {
                         log::warn!(target: "inline::bridge::relay", "sign-in notice not posted: {notice_error}");
