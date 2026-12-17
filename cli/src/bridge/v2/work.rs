@@ -730,8 +730,8 @@ struct Actor {
     release_notice: Option<i64>,
     /// The other client last shown holding the session.
     held_by: Option<HeldBy>,
-    /// Why "Continue here" did not work; leads the next held notice.
-    take_over_refusal: Option<String>,
+    /// Why "Continue here" did not work; the next held notice says it.
+    take_over_refusal: Option<TakeOverRefusal>,
     offers: HashMap<InputId, i64>,
     slots: HashMap<u32, i64>,
     edits: HashMap<u32, PendingEdit>,
@@ -1697,7 +1697,7 @@ impl Actor {
                     &self.agent.agent_name,
                     self.renderer.vocabulary().product(),
                     &by,
-                    refusal.as_deref(),
+                    refusal.as_ref(),
                 );
                 let actions = if by.surface == HeldSurface::DesktopApp {
                     button_rows(&[
@@ -1937,9 +1937,10 @@ impl Actor {
     /// starts it again from the transcript when the person goes back), then
     /// this thread resumes the same session.
     async fn take_over(&mut self) -> Option<HoldEvent> {
-        let product = self.renderer.vocabulary().product();
         let Some(native) = self.native.clone() else {
-            self.take_over_refusal = Some("this thread has no session to continue".to_owned());
+            self.take_over_refusal = Some(TakeOverRefusal::Other(
+                "this thread has no session to continue".to_owned(),
+            ));
             return self
                 .held_by
                 .clone()
@@ -1949,19 +1950,17 @@ impl Actor {
             Ok(()) => return self.acquire().await,
             Err(TakeOverError::Busy(by)) => {
                 self.held_by = Some(by);
-                format!(
-                    "{product} is working on a turn in the app right now. Try again once it finishes"
-                )
+                TakeOverRefusal::Busy
             }
             Err(TakeOverError::NotStoppable(by)) => {
-                let label = held_label(&by);
                 self.held_by = Some(by);
-                format!("only {label} can let go of it")
+                TakeOverRefusal::Moved
             }
-            Err(TakeOverError::Unsupported) => {
-                format!("{} can't take sessions over", self.agent.agent_name)
-            }
-            Err(TakeOverError::Failed(message)) => message,
+            Err(TakeOverError::Unsupported) => TakeOverRefusal::Other(format!(
+                "{} can't take sessions over",
+                self.agent.agent_name
+            )),
+            Err(TakeOverError::Failed(message)) => TakeOverRefusal::Other(message),
         };
         self.take_over_refusal = Some(refusal);
         let by = self.held_by.clone().unwrap_or(HeldBy {
@@ -4977,12 +4976,25 @@ pub(crate) fn paragraph(text: &str) -> Doc {
     builder.finish()
 }
 
-/// "Claude is open in the Claude app (…)": how to continue, after why
-/// "Continue here" did not work, if it did not.
-fn held_notice(agent: &str, product: &str, by: &HeldBy, refusal: Option<&str>) -> String {
-    let lead = refusal
-        .map(|refusal| format!("Couldn't continue here: {refusal}. "))
-        .unwrap_or_default();
+/// Why "Continue here" did not work.
+#[derive(Debug)]
+enum TakeOverRefusal {
+    /// The app is in the middle of a turn.
+    Busy,
+    /// Another client holds the session now, one that can't be asked to let go.
+    Moved,
+    /// Anything else, as a lowercase clause.
+    Other(String),
+}
+
+/// Where the session is open and how to go on; after a refused "Continue
+/// here", why first. The buttons under it offer the rest.
+fn held_notice(
+    agent: &str,
+    product: &str,
+    by: &HeldBy,
+    refusal: Option<&TakeOverRefusal>,
+) -> String {
     if by.surface == HeldSurface::DesktopApp {
         let name = by
             .detail
@@ -4990,14 +5002,38 @@ fn held_notice(agent: &str, product: &str, by: &HeldBy, refusal: Option<&str>) -
             .filter(|name| !name.trim().is_empty())
             .map(|name| format!(" (“{name}”)"))
             .unwrap_or_default();
-        return format!(
-            "{lead}{agent} is open in the {product} app{name}. Continue here to pick it up from the app, which catches up when you go back to it, or fork the session here."
-        );
+        return match refusal {
+            Some(TakeOverRefusal::Busy) => format!(
+                "{agent} is working on a turn in the {product} app{name}. Continue here once it finishes."
+            ),
+            Some(TakeOverRefusal::Other(reason)) => {
+                format!("{}. Try Continue here again.", sentence_case(reason))
+            }
+            None | Some(TakeOverRefusal::Moved) => format!(
+                "This session is open in the {product} app{name}. Continue here moves it to this thread; the app catches up when you go back to it."
+            ),
+        };
     }
+    let lead = match refusal {
+        None => String::new(),
+        Some(TakeOverRefusal::Other(reason)) => format!("Couldn't continue here: {reason}. "),
+        Some(TakeOverRefusal::Busy | TakeOverRefusal::Moved) => {
+            "Couldn't continue here. ".to_owned()
+        }
+    };
     format!(
         "{lead}{agent} is open in {}. Continue there, or fork the session here.",
         held_label(by)
     )
+}
+
+/// "couldn't see…" → "Couldn't see…", for a clause that opens a message.
+fn sentence_case(clause: &str) -> String {
+    let mut chars = clause.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 fn held_label(by: &HeldBy) -> String {
@@ -5296,11 +5332,30 @@ mod tests {
         };
         assert_eq!(
             held_notice("Claude", "Claude", &app, None),
-            "Claude is open in the Claude app (“Session export”). Continue here to pick it up from the app, which catches up when you go back to it, or fork the session here."
+            "This session is open in the Claude app (“Session export”). Continue here moves it to this thread; the app catches up when you go back to it."
         );
-        assert!(
-            held_notice("Claude", "Claude", &app, Some("Claude is working on a turn in the app right now. Try again once it finishes"))
-                .starts_with("Couldn't continue here: Claude is working on a turn in the app right now. Try again once it finishes. Claude is open in the Claude app")
+        assert_eq!(
+            held_notice("Claude", "Claude", &app, Some(&TakeOverRefusal::Busy)),
+            "Claude is working on a turn in the Claude app (“Session export”). Continue here once it finishes."
+        );
+        assert_eq!(
+            held_notice(
+                "Claude",
+                "Claude",
+                &app,
+                Some(&TakeOverRefusal::Other(
+                    "couldn't see which Claude sessions are open (timed out)".into()
+                ))
+            ),
+            "Couldn't see which Claude sessions are open (timed out). Try Continue here again."
+        );
+        let unnamed = HeldBy {
+            surface: HeldSurface::DesktopApp,
+            detail: None,
+        };
+        assert_eq!(
+            held_notice("Claude", "Claude", &unnamed, None),
+            "This session is open in the Claude app. Continue here moves it to this thread; the app catches up when you go back to it."
         );
         let terminal = HeldBy {
             surface: HeldSurface::Terminal,
@@ -5309,6 +5364,10 @@ mod tests {
         assert_eq!(
             held_notice("Claude", "Claude", &terminal, None),
             "Claude is open in a terminal (pid 7). Continue there, or fork the session here."
+        );
+        assert_eq!(
+            held_notice("Claude", "Claude", &terminal, Some(&TakeOverRefusal::Moved)),
+            "Couldn't continue here. Claude is open in a terminal (pid 7). Continue there, or fork the session here."
         );
     }
 
