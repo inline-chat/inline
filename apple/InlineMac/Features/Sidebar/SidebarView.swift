@@ -58,6 +58,9 @@ struct SidebarView: View {
   @State private var isLocationHovering = false
   @State private var isArchiveVisible = false
   @State private var isWhatsNewPresented = false
+  /// Height of the floating update button, measured so the list can make
+  /// room for it after its last row.
+  @State private var updateButtonHeight: CGFloat = 0
   @State private var showConnectedState = false
   @State private var hideConnectedTask: Task<Void, Never>?
   @State private var pendingSpaceAction: SidebarSpacePendingAction?
@@ -351,9 +354,21 @@ struct SidebarView: View {
         externalDropTarget: makeAppKitExternalDropTarget,
         externalDropTargetChanged: { appKitExternalDropTargetID = $0 },
         performExternalDrop: performAppKitExternalDrop
-      )
+      ),
+      bottomContentPadding: floatingUpdateButtonClearance
     )
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+
+  /// The update button floats over the list above the footer; this much room
+  /// after the last row lets those rows scroll clear of it.
+  private var floatingUpdateButtonClearance: CGFloat {
+#if SPARKLE
+    guard updates.showsSidebarAction, updateButtonHeight > 0 else { return 0 }
+    return updateButtonHeight + SidebarFooterMetrics.accessoryEdgePadding
+#else
+    0
+#endif
   }
 
   private var appKitRenderState: SidebarCollectionRenderState {
@@ -1530,6 +1545,7 @@ struct SidebarView: View {
       if updates.showsSidebarAction {
         installUpdateButton
           .fixedSize()
+          .onGeometryChange(for: CGFloat.self, of: \.size.height) { updateButtonHeight = $0 }
           .frame(height: 0, alignment: .bottom)
           .offset(y: -SidebarFooterMetrics.accessoryEdgePadding)
           .transition(.opacity)

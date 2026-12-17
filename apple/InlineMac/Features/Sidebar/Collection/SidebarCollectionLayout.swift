@@ -60,6 +60,9 @@ final class SidebarCollectionBodyLayout: NSCollectionViewFlowLayout {
   private(set) var slotFrame: CGRect?
   private(set) var laneBoundaryFrame: CGRect?
   private(set) var scrollEdgeContentHeight: CGFloat = 0
+  /// Added after the trailing padding for chrome floating over the list's
+  /// bottom edge. Set by the body controller, which invalidates on change.
+  var bottomContentPadding: CGFloat = 0
 
   private var presentation: SidebarBodyPresentation?
   private var drag: SidebarBodyLayoutDrag?
@@ -186,7 +189,7 @@ final class SidebarCollectionBodyLayout: NSCollectionViewFlowLayout {
     // still filling a short sidebar.
     let viewportHeight = collectionView.enclosingScrollView?.contentView.bounds.height ?? 0
     scrollEdgeContentHeight = CGFloat(plan.contentHeight)
-    let trailingScrollPadding: CGFloat = rows.isEmpty ? 0 : 20
+    let trailingScrollPadding: CGFloat = rows.isEmpty ? 0 : 20 + bottomContentPadding
     contentSize = CGSize(
       width: collectionView.bounds.width,
       height: max(CGFloat(plan.contentHeight) + trailingScrollPadding, viewportHeight)
