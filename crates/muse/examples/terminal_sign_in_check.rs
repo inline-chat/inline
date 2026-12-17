@@ -13,8 +13,23 @@ use inline_muse::{BrowserConfig, BrowserCredentials, MuseClient, MuseError};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::Mutex;
 
+/// Prints the bridge's log lines to stderr.
+struct Stderr;
+impl log::Log for Stderr {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+    fn log(&self, record: &log::Record) {
+        if record.target().contains("muse") {
+            eprintln!("LOG {} {}", record.level(), record.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let _ = log::set_logger(&Stderr).map(|()| log::set_max_level(log::LevelFilter::Debug));
     let config = BrowserConfig {
         chrome: BrowserConfig::find_chrome().ok_or("no Chrome found")?,
         profile_dir: std::env::var("MUSE_PROFILE")?.into(),

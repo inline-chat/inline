@@ -29,6 +29,13 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(180);
 const SETTLE: Duration = Duration::from_secs(8);
 /// How long the page gets to submit a typed answer by itself.
 const SUBMIT_GRACE: Duration = Duration::from_millis(1500);
+/// How long a fresh page's form is left to finish loading before the
+/// first question.
+const PAGE_SETTLE: Duration = Duration::from_secs(3);
+/// How long muse.ai's error page has to stay before sign-in gives up.
+const UNAVAILABLE_FOR: Duration = Duration::from_secs(30);
+/// How often the page is checked during `SUBMIT_GRACE`.
+const GRACE_POLL: Duration = Duration::from_millis(100);
 /// Answers per field before giving up.
 const MAX_TRIES: u32 = 4;
 
@@ -98,7 +105,8 @@ const FORM_JS: &str = r#"(() => {
 
 /// Clears every visible input of `kind` and focuses the first one.
 const FOCUS_JS: &str = r#"((kind) => {
-  const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
+    && getComputedStyle(el).visibility !== 'hidden';
   const describe = el => [el.getAttribute('aria-label'), el.placeholder, el.name, el.id,
     el.autocomplete, el.labels && [...el.labels].map(l => l.innerText).join(' ')]
     .filter(Boolean).join(' ').toLowerCase();
@@ -169,6 +177,15 @@ const SUBMIT_JS: &str = r#"(() => {
   const all = [...document.querySelectorAll('button,[role=button],input[type=submit]')].filter(visible);
   const busy = all.some(b => names.includes(label(b)) || /(…|\.\.\.)$/.test(label(b)));
   return busy ? 'busy' : 'none';
+})()"#;
+
+/// Whether the page is sending an answer: a button that reads "Confirming…"
+/// or a form marked busy.
+const BUSY_JS: &str = r#"(() => {
+  const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  return [...document.querySelectorAll('button,[role=button],input[type=submit]')]
+    .some(b => visible(b) && /(…|\.\.\.)$/.test((b.innerText || b.value || '').trim()))
+    || !!document.querySelector('form[aria-busy=true],[aria-busy=true] input');
 })()"#;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -286,6 +303,10 @@ where
     Fut: Future<Output = MuseResult<String>>,
 {
     let mut step_deadline = Instant::now() + STEP_TIMEOUT;
+    // When the first question's field showed up.
+    let mut form_seen: Option<Instant> = None;
+    // When muse.ai's "Something went wrong" page last appeared.
+    let mut unavailable_since: Option<Instant> = None;
     let mut next_check = Instant::now() + Duration::from_secs(3);
     // The field last answered, when, and the error the page showed before it.
     let mut last_answer: Option<(SignInField, Instant, Option<String>)> = None;
@@ -334,10 +355,17 @@ where
             let state = page_value(chrome, PAGE_STATE_JS)
                 .await
                 .map(|value| PageState::from_value(&value));
-            // Muse's error page: waiting won't help, a proxy might.
+            // Muse's error page also flashes by while a new sign-in sets up
+            // its session, so only one that stays means muse.ai can't be
+            // used from here (a proxy might help).
             if state == Some(PageState::Unavailable) {
-                return Err(MuseError::Unavailable(UNAVAILABLE_HINT.into()));
+                let since = *unavailable_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= UNAVAILABLE_FOR {
+                    return Err(MuseError::Unavailable(UNAVAILABLE_HINT.into()));
+                }
+                continue;
             }
+            unavailable_since = None;
             // The remembered account ("Remember this device") is offered as a
             // one-tap card; pressing it signs in without a code, or moves on
             // to a code field.
@@ -354,12 +382,24 @@ where
             }
             continue;
         };
+        // muse.ai draws its form before its scripts are ready: an answer typed
+        // and submitted then is lost. Give a fresh page a moment first.
+        if last_answer.is_none() {
+            let seen = *form_seen.get_or_insert_with(Instant::now);
+            if seen.elapsed() < PAGE_SETTLE {
+                next_check = Instant::now() + Duration::from_millis(500);
+                continue;
+            }
+        }
         // Give the page time to react to the last answer before asking again.
         let retry = match last_answer {
             Some((last, at, ref before)) if last == field => {
                 // An error still on screen from the answer before is not a
-                // verdict on this one.
-                let fresh_error = form.error.is_some() && form.error != *before;
+                // verdict on this one, nor is any error while the page is
+                // still sending the answer.
+                let fresh_error = form.error.is_some()
+                    && form.error != *before
+                    && page_value(chrome, BUSY_JS).await.and_then(|v| v.as_bool()) != Some(true);
                 if at.elapsed() < SETTLE && !fresh_error {
                     continue;
                 }
@@ -417,6 +457,7 @@ async fn fill(chrome: &mut Chrome, field: SignInField, answer: &str) -> MuseResu
     if page_value(chrome, &focus).await.and_then(|v| v.as_bool()) != Some(true) {
         // The page moved on while the person typed; the loop asks again if
         // the field comes back.
+        log::debug!(target: LOG, "muse sign-in: {field:?} field gone before typing");
         return Ok(before);
     }
     // One character at a time, so split code boxes advance as they would
@@ -438,17 +479,37 @@ async fn fill(chrome: &mut Chrome, field: SignInField, answer: &str) -> MuseResu
     let _ = page_value(chrome, REMEMBER_JS).await;
     // A code form often submits itself on the last digit (muse.ai does). A
     // second submit would send the same code again after the first used it
-    // up, and the page would answer "incorrect or expired"; so submit only
-    // when the page is still on this field with no verdict.
-    tokio::time::sleep(SUBMIT_GRACE).await;
-    if let Some(value) = page_value(chrome, FORM_JS).await {
+    // up, and the page would answer "incorrect or expired"; so watch the page
+    // for a moment and submit only when it is still on this field, hasn't
+    // started sending and has given no verdict.
+    let mut before = before;
+    let mut sending = false;
+    let grace_ends = Instant::now() + SUBMIT_GRACE;
+    while Instant::now() < grace_ends {
+        tokio::time::sleep(GRACE_POLL).await;
+        sending |= page_value(chrome, BUSY_JS).await.and_then(|v| v.as_bool()) == Some(true);
+        let Some(value) = page_value(chrome, FORM_JS).await else {
+            continue;
+        };
         let form = Form::from_value(&value);
+        if form.error.is_none() {
+            // The old error is gone: the same words again are a new verdict.
+            before = None;
+        }
         let fresh_error = form.error.is_some() && form.error != before;
         if fresh_error || form.field(field).is_none() {
+            log::debug!(target: LOG, "muse sign-in: {field:?} answered by the page (error: {fresh_error})");
             return Ok(before);
         }
     }
+    if sending {
+        log::debug!(target: LOG, "muse sign-in: {field:?} sent by the page itself");
+        // The page sent it itself; the loop waits for its verdict. The same
+        // error again after this counts as an answer to this try.
+        return Ok(None);
+    }
     let submit = page_value(chrome, SUBMIT_JS).await;
+    log::debug!(target: LOG, "muse sign-in: {field:?} submit: {submit:?}");
     if submit.as_ref().and_then(|v| v.as_str()) == Some("none") {
         for kind in ["keyDown", "keyUp"] {
             chrome

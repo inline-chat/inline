@@ -378,6 +378,9 @@ pub async fn import_cookies(config: &BrowserConfig, cookies_json: &Path) -> Muse
             c.get("domain")
                 .and_then(Value::as_str)
                 .is_some_and(is_session_domain)
+                // Chrome refuses the whole batch over one cookie without these.
+                && c.get("name").is_some_and(Value::is_string)
+                && c.get("value").is_some_and(Value::is_string)
         })
         .map(|c| {
             let mut p = serde_json::Map::new();
@@ -412,6 +415,13 @@ pub async fn import_cookies(config: &BrowserConfig, cookies_json: &Path) -> Muse
             Value::Object(p)
         })
         .collect();
+    if cookies.is_empty() {
+        return Err(MuseError::NeedsLogin(
+            "the cookie file has no muse.ai or meta.com cookies; export them while signed in \
+             to muse.ai"
+                .into(),
+        ));
+    }
     let _profile = ProfileLock::acquire(&config.profile_dir, PROFILE_LOCK_WAIT).await?;
     let mut chrome = Chrome::launch(config, true, "about:blank").await?;
     let result = async {
@@ -1133,6 +1143,30 @@ mod tests {
         ] {
             assert!(!is_session_domain(domain), "{domain}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_cookie_file_without_muse_cookies_is_refused() {
+        let file =
+            std::env::temp_dir().join(format!("inline-muse-cookies-{}.json", std::process::id()));
+        std::fs::write(
+            &file,
+            r#"[{"name":"a","value":"1","domain":".example.com"},
+                {"name":"b","domain":".muse.ai"}]"#,
+        )
+        .unwrap();
+        let config = BrowserConfig {
+            chrome: "/nonexistent/chrome".into(),
+            profile_dir: std::env::temp_dir().join("inline-muse-cookies-profile"),
+            socks5: None,
+            reuse_for: Duration::from_secs(1),
+        };
+        let error = import_cookies(&config, &file).await.unwrap_err();
+        std::fs::remove_file(&file).unwrap();
+        assert!(
+            error.to_string().contains("no muse.ai or meta.com cookies"),
+            "{error}"
+        );
     }
 
     #[test]
