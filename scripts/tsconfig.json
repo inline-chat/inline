@@ -10,5 +10,5 @@
     "noEmit": true,
     "types": ["bun", "node"]
   },
-  "include": ["*.ts", "ci/**/*.ts", "docker/**/*.ts", "macos/**/*.ts", "tools/**/*.ts"]
+  "include": ["*.ts", "ci/**/*.ts", "l10n/**/*.ts", "docker/**/*.ts", "macos/**/*.ts", "tools/**/*.ts"]
 }
