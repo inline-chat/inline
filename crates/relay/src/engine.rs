@@ -396,8 +396,11 @@ impl Relay {
                 typing_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 let mut run_result = None;
                 // Waiting sends are retried only once this run's connector
-                // says it is ready: before that every try fails and uses up
-                // one of the message's attempts.
+                // has reported in: before that every try fails and uses up
+                // one of the message's attempts. A degraded connector still
+                // takes sends (a paused Dot reports so from its start and
+                // never says Ready while it runs); one that needs sign-in
+                // doesn't.
                 let mut ready = false;
                 loop {
                     tokio::select! {
@@ -408,7 +411,7 @@ impl Relay {
                         event = receiver.recv() => match event {
                             Some(event) => {
                                 if let ConnectorEvent::Health(health) = &event {
-                                    ready = *health == ConnectorHealth::Ready;
+                                    ready = !matches!(health, ConnectorHealth::NeedsLogin(_));
                                 }
                                 if !self.apply_or_defer(&event, &mut apply_failures).await? {
                                     retry_event = Some(event);

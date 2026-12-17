@@ -305,6 +305,8 @@ struct FakeConnector {
     /// How long each failing run stays up first (zero when missing).
     run_error_after: Mutex<VecDeque<std::time::Duration>>,
     runs: Mutex<usize>,
+    /// Health a good run reports first (`Ready` when missing).
+    start_health: Mutex<Option<ConnectorHealth>>,
     /// Reported as `Capabilities::turns`.
     turns: Mutex<bool>,
     reply_threads: Mutex<bool>,
@@ -356,10 +358,13 @@ impl Connector for FakeConnector {
                 return Err(error);
             }
             let messages = self.run_messages.lock().unwrap().clone();
-            _events
-                .send(ConnectorEvent::Health(ConnectorHealth::Ready))
-                .await
-                .unwrap();
+            let health = self
+                .start_health
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or(ConnectorHealth::Ready);
+            _events.send(ConnectorEvent::Health(health)).await.unwrap();
             for message in messages {
                 _events
                     .send(ConnectorEvent::Message(message))
@@ -2088,6 +2093,44 @@ async fn a_waiting_send_is_not_retried_until_the_connector_is_ready() {
     assert!(h.store.pending_sends().unwrap().is_empty());
     stop.send(true).unwrap();
     worker.await.unwrap().unwrap();
+}
+
+/// A paused Dot reports itself degraded from its start and never says Ready
+/// while it runs; its waiting sends are still retried. One that needs sign-in
+/// is not.
+#[tokio::test(start_paused = true)]
+async fn a_waiting_send_is_retried_by_a_degraded_connector_but_not_one_needing_sign_in() {
+    for (health, retried) in [
+        (ConnectorHealth::Degraded("your Dot is paused".into()), true),
+        (ConnectorHealth::NeedsLogin("signed out".into()), false),
+    ] {
+        let h = harness();
+        let request = correlation_id("bot-1", 9);
+        h.connector
+            .send_results
+            .lock()
+            .unwrap()
+            .push_back(Err(ConnectorError::new(FailureKind::Transient, "offline")));
+        h.relay.handle_inline(owner_text(9, "hi")).await.unwrap();
+        h.store.defer_send(&request, 1, 0).unwrap();
+        *h.connector.start_health.lock().unwrap() = Some(health.clone());
+        for _ in 0..4 {
+            h.connector.find_results.lock().unwrap().push_back(Ok(None));
+        }
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let relay = Arc::new(h.relay);
+        let worker = tokio::spawn(async move { relay.run_remote(stopped).await });
+        for _ in 0..30 {
+            for _ in 0..4 {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        }
+        let sends = h.connector.sends.lock().unwrap().len();
+        assert_eq!(sends, if retried { 2 } else { 1 }, "{health:?}");
+        stop.send(true).unwrap();
+        worker.await.unwrap().unwrap();
+    }
 }
 
 #[tokio::test(start_paused = true)]
