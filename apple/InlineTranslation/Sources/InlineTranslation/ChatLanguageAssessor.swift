@@ -30,8 +30,10 @@ public struct ChatLanguageAssessment: Sendable, Hashable {
   }
 }
 
-/// Decides when a chat warrants offering translation, with one rule: most of the recent messages
-/// from others (and at least three) are in languages the user doesn't read.
+/// Decides when a chat warrants offering translation: most of the recent messages from others
+/// are in languages the user doesn't read, and at least three of them are. A new chat, where
+/// others have written only one or two messages, qualifies sooner if those messages are
+/// conclusive: near certain and long enough (see `TextLanguageDetector`).
 ///
 /// Only confident detections count; short replies, links and emoji are ignored, as are the
 /// user's own messages.
@@ -39,7 +41,7 @@ public struct ChatLanguageAssessor: Sendable {
   public struct Configuration: Sendable, Hashable {
     /// Recent confident messages from others to look at.
     public var window = 20
-    /// Foreign messages needed besides being the majority, so one message never decides.
+    /// Foreign messages needed besides being the majority, so one short message never decides.
     public var minimumForeignMessages = 3
 
     public init() {}
@@ -53,10 +55,9 @@ public struct ChatLanguageAssessor: Sendable {
 
   /// - Parameter samples: messages oldest to newest.
   public func assess(_ samples: [ChatLanguageSample], reading: ReadingLanguages) -> ChatLanguageAssessment {
-    let considered = samples
-      .filter { !$0.isOutgoing }
-      .compactMap(\.detection.language)
-      .suffix(configuration.window)
+    let fromOthers = samples.filter { !$0.isOutgoing && $0.detection.outcome != .noLanguage }
+    let detected = fromOthers.filter { $0.detection.language != nil }.suffix(configuration.window)
+    let considered = detected.compactMap(\.detection.language)
     guard !considered.isEmpty else { return .none }
 
     let foreign = considered.filter { !reading.canRead($0) }
@@ -74,12 +75,16 @@ public struct ChatLanguageAssessor: Sendable {
     let language = counts.max { ($0.value, lastSeen[$0.key]!) < ($1.value, lastSeen[$1.key]!) }!.key
 
     let isMajority = foreign.count * 2 > considered.count
+    // A new chat: everything others wrote so far (short replies included) is under the minimum,
+    // and every foreign message is conclusive.
+    let isNewChatConclusive = fromOthers.count < configuration.minimumForeignMessages
+      && detected.allSatisfy { reading.canRead($0.detection.language!) || $0.detection.isConclusive }
 
     return ChatLanguageAssessment(
       foreignLanguage: language,
       foreignCount: foreign.count,
       consideredCount: considered.count,
-      suggestsTranslation: isMajority && foreign.count >= configuration.minimumForeignMessages
+      suggestsTranslation: isMajority && (foreign.count >= configuration.minimumForeignMessages || isNewChatConclusive)
     )
   }
 }

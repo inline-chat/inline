@@ -8,10 +8,9 @@ import Synchronization
 /// Decides whether to offer translation for a chat, from its recent messages.
 ///
 /// Each message is detected once (cached by message and revision). Only a chat mostly in a
-/// language the user doesn't read counts; see `ChatLanguageAssessor`. What happens then
-/// depends on the mode (`ChatTranslationSuggestion`): ask once per language, turn translation
-/// on by itself, or nothing. The user's own confident messages teach `ReadingLanguagesStore`
-/// which languages they read.
+/// language the user doesn't read counts, or a new chat whose first messages clearly are; see
+/// `ChatLanguageAssessor`. What happens then depends on the mode (`ChatTranslationSuggestion`):
+/// ask once per language, turn translation on by itself, or nothing.
 public final class TranslationDetector: @unchecked Sendable {
   public static let shared = TranslationDetector()
 
