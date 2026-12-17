@@ -100,7 +100,8 @@ describe("Grid call ownership", () => {
     expect(current.membershipId).not.toBe(old.membershipId)
     // OFF retains legacy Join semantics; stable call identity belongs to Move.
     expect(current.callId).not.toBe(old.callId)
-    expect(joined.grids[0]!.rooms[0]!.connection!.generation).not.toBe(generation)
+    // A device change keeps the room's media session; only the old device leaves it.
+    expect(joined.grids[0]!.rooms[0]!.connection!.generation).toBe(generation)
     const effects = await db.select().from(gridProviderEffects)
     expect(
       effects.some(
@@ -108,7 +109,7 @@ describe("Grid call ownership", () => {
           effect.participantIdentity === `inline-grid-user-${contexts[0]!.currentUserId}-${old.membershipId}`,
       ),
     ).toBe(true)
-    expect(effects.some((effect) => effect.kind === "close_connection" && effect.connectionGeneration === generation)).toBe(true)
+    expect(effects.some((effect) => effect.kind === "close_connection")).toBe(false)
     await expect(joinGridRoom({ roomId: old.roomId, expectedMembershipId: old.membershipId }, contexts[0]!)).rejects.toThrow()
     await expect(createGridRoom({ spaceId: BigInt(space.id), expectedMembershipId: old.membershipId }, contexts[0]!)).rejects.toThrow()
     expect((await ownPresence(contexts[0]!)).mediaMembershipId).toBe(current.membershipId)
@@ -131,7 +132,7 @@ describe("Grid call ownership", () => {
     expect((await ownPresence(contexts[0]!)).mediaMembershipId).toBe(current.membershipId)
   })
 
-  test("OFF foreign exact fences cannot Leave, mute, Prepare, or renew; ON claims still require the owning device", async () => {
+  test("foreign exact fences cannot Leave, mute, Prepare, or renew; a claim with the current fence takes the call", async () => {
     const { space, contexts, created, targetContext, generation } = await activeCall()
     process.env["GRID_CALL_TRANSFER_ENABLED"] = ""
     const call = created.currentCall!
@@ -149,11 +150,20 @@ describe("Grid call ownership", () => {
     await getGrid({ spaceId: BigInt(space.id), expectedMembershipId: call.membershipId }, targetContext)
     expect((await ownPresence(contexts[0]!)).leaseExpiresAt).toEqual(shortenedLease)
     process.env["GRID_CALL_TRANSFER_ENABLED"] = "true"
-    await expect(joinGridRoom({ roomId: call.roomId, expectedMembershipId: call.membershipId }, targetContext)).rejects.toThrow()
-    await expect(createGridRoom({ spaceId: BigInt(space.id), expectedMembershipId: call.membershipId }, targetContext)).rejects.toThrow()
-    const unchanged = await ownPresence(contexts[0]!)
-    expect(unchanged.ownerSessionId).toBe(contexts[0]!.currentSessionId)
-    expect(unchanged.mediaMembershipId).toBe(call.membershipId)
+    // A tap on another of the user's devices takes the call when it saw the current one.
+    await expect(
+      joinGridRoom({ roomId: call.roomId, expectedMembershipId: randomUUID() }, targetContext),
+    ).rejects.toThrow()
+    const taken = await joinGridRoom({ roomId: call.roomId, expectedMembershipId: call.membershipId }, targetContext)
+    expect(taken.currentCall).toMatchObject({ roomId: call.roomId, ownedByCurrentSession: true })
+    expect(taken.grids[0]!.rooms[0]!.connection!.generation).toBe(generation)
+    const moved = await ownPresence(contexts[0]!)
+    expect(moved.ownerSessionId).toBe(targetContext.currentSessionId)
+    expect(moved.mediaMembershipId).not.toBe(call.membershipId)
+    // The device that lost the call cannot take it back with what it saw before.
+    await expect(
+      createGridRoom({ spaceId: BigInt(space.id), expectedMembershipId: call.membershipId }, contexts[0]!),
+    ).rejects.toThrow()
   })
 
   test("browsing is read-only; only an exact admitted owner heartbeat renews", async () => {
@@ -172,7 +182,7 @@ describe("Grid call ownership", () => {
     expect((await ownPresence(contexts[0]!)).leaseExpiresAt.getTime()).toBeGreaterThan(shortenedLease.getTime())
   })
 
-  test("moves one stable presence to another device and isolates self-hosted media generations", async () => {
+  test("moves one stable presence to another device without restarting the room", async () => {
     const { contexts, created, generation, targetContext } = await activeCall()
     const before = await ownPresence(contexts[0]!)
     await setGridAvatarMicrophoneEnabled(
@@ -203,7 +213,7 @@ describe("Grid call ownership", () => {
       ownerClientType: "ios",
     })
     expect(moved.grids[0]!.rooms[0]!.avatars).toHaveLength(2)
-    expect(moved.grids[0]!.rooms[0]!.connection!.generation).toBe(generation + 1)
+    expect(moved.grids[0]!.rooms[0]!.connection!.generation).toBe(generation)
     const oldView = await getGridHome({}, contexts[0]!)
     expect(oldView.currentCall?.ownedByCurrentSession).toBe(false)
     expect(oldView.currentCall?.membershipId).toBe(after.mediaMembershipId)
@@ -215,9 +225,7 @@ describe("Grid call ownership", () => {
           effect.participantIdentity === `inline-grid-user-${contexts[0]!.currentUserId}-${before.mediaMembershipId}`,
       ),
     ).toBe(true)
-    expect(
-      effects.some((effect) => effect.kind === "close_connection" && effect.connectionGeneration === generation),
-    ).toBe(true)
+    expect(effects.some((effect) => effect.kind === "close_connection")).toBe(false)
   })
 
   test("concurrent transfer intents claim the observed membership only once", async () => {
@@ -237,7 +245,7 @@ describe("Grid call ownership", () => {
     expect(await db.select().from(gridPresence)).toHaveLength(2)
   })
 
-  test("A to B to A cannot apply A's old Leave, mute, join, create, renew, Prepare, or move", async () => {
+  test("A to B to A cannot apply A's old Leave, mute, create, renew, Prepare, or move", async () => {
     const { space, contexts, created, targetContext } = await activeCall()
     const old = created.currentCall!
     const toPhone = await moveGridCallHere(
@@ -260,9 +268,9 @@ describe("Grid call ownership", () => {
         contexts[0]!,
       ),
     ).rejects.toThrow()
-    await expect(
-      joinGridRoom({ roomId: old.roomId, expectedMembershipId: old.membershipId }, contexts[0]!),
-    ).rejects.toThrow()
+    // Re-joining the room A already holds is a harmless retry: it keeps the call.
+    const rejoined = await joinGridRoom({ roomId: old.roomId, expectedMembershipId: old.membershipId }, contexts[0]!)
+    expect(rejoined.currentCall!.membershipId).toBe(current.membershipId)
     await expect(
       createGridRoom({ spaceId: BigInt(space.id), expectedMembershipId: old.membershipId }, contexts[0]!),
     ).rejects.toThrow()
@@ -288,18 +296,54 @@ describe("Grid call ownership", () => {
     expect((await ownPresence(contexts[0]!)).mediaMembershipId).toBe(current.membershipId)
   })
 
-  test("explicit same-login cold Resume replaces ownership; retrying its old CAS does not replace it again", async () => {
-    const { contexts, created } = await activeCall()
+  test("same-login cold Resume keeps the membership and the room, and a retry is harmless", async () => {
+    const { contexts, created, generation } = await activeCall()
     const before = await ownPresence(contexts[0]!)
     const input = { callId: created.currentCall!.callId, expectedMembershipId: before.mediaMembershipId }
     const resumed = await moveGridCallHere(input, contexts[0]!)
     expect(resumed.moved).toBe(true)
     expect(resumed.currentCall!.callId).toBe(before.callId)
-    expect(resumed.currentCall!.membershipId).not.toBe(before.mediaMembershipId)
+    expect(resumed.currentCall!.membershipId).toBe(before.mediaMembershipId)
+    expect(resumed.grids[0]!.rooms[0]!.connection!.generation).toBe(generation)
     expect((await ownPresence(contexts[0]!)).joinedAt).toEqual(before.joinedAt)
     const retried = await moveGridCallHere(input, contexts[0]!)
-    expect(retried.moved).toBe(false)
-    expect(retried.currentCall!.membershipId).toBe(resumed.currentCall!.membershipId)
+    expect(retried.moved).toBe(true)
+    expect(retried.currentCall!.membershipId).toBe(before.mediaMembershipId)
+    const effects = await db.select().from(gridProviderEffects)
+    expect(effects.some((effect) => effect.kind === "revoke_participant" || effect.kind === "close_connection")).toBe(false)
+  })
+
+  test("a claim whose reply was lost can be sent again with the fence it carried", async () => {
+    const { space, contexts } = await fixture(2)
+    const created = await createGridRoom({ spaceId: BigInt(space.id), expectedMembershipId: "" }, contexts[0]!)
+    const first = created.currentCall!
+    const other = await createGridRoom({ spaceId: BigInt(space.id), expectedMembershipId: "" }, contexts[1]!)
+    const target = other.currentCall!.roomId
+    const input = { roomId: target, expectedMembershipId: first.membershipId }
+    const committed = await joinGridRoom(input, contexts[0]!)
+    // The client never saw that reply and sends the same request again.
+    const retried = await joinGridRoom(input, contexts[0]!)
+    expect(retried.currentCall).toMatchObject({
+      roomId: target,
+      membershipId: committed.currentCall!.membershipId,
+      callId: committed.currentCall!.callId,
+      ownedByCurrentSession: true,
+    })
+    const generation = committed.grids[0]!.rooms.find((room) => room.id === target)!.connection!.generation
+    expect(retried.grids[0]!.rooms.find((room) => room.id === target)!.connection!.generation).toBe(generation)
+  })
+
+  test("with no call left there is nothing to fence, so a stale view can still join", async () => {
+    const { space, contexts } = await fixture(1)
+    const created = await createGridRoom({ spaceId: BigInt(space.id), expectedMembershipId: "" }, contexts[0]!)
+    const old = created.currentCall!
+    await setGridRoomTitle({ roomId: old.roomId, title: "Standing room" }, contexts[0]!)
+    await leaveGridRoom({ expectedRoomId: old.roomId, expectedMembershipId: old.membershipId }, contexts[0]!)
+    const phone = await testUtils.createSessionForUser(contexts[0]!.currentUserId, { clientType: "ios" })
+    const phoneContext = testUtils.functionContext({ userId: contexts[0]!.currentUserId, sessionId: phone.session.id })
+    // The phone still shows the call that was left on the Mac.
+    const joined = await joinGridRoom({ roomId: old.roomId, expectedMembershipId: old.membershipId }, phoneContext)
+    expect(joined.currentCall).toMatchObject({ roomId: old.roomId, ownedByCurrentSession: true })
   })
 
   test("Leave ends the call episode even when the named room is reused", async () => {
@@ -435,7 +479,7 @@ describe("Grid call transfer transcription authority", () => {
   for (const provider of ["self_hosted", "cloud"] as const) {
     for (const sameLogin of [false, true]) {
       const replacement = sameLogin ? "same-login Resume" : "device Move"
-      test(`${provider} ${replacement} discards admitted speech before ownership replacement`, async () => {
+      test(`${provider} ${replacement} keeps the room and its transcript running`, async () => {
         providerSpy = spyOn(livekit, "getLiveKitGridConfig").mockReturnValue({
           serverUrl: "wss://grid-transfer.example.test",
           apiKey: "transfer-test-key",
@@ -531,87 +575,76 @@ describe("Grid call transfer transcription authority", () => {
         expect(after.roomId).toBe(before.roomId)
         expect(after.joinedAt).toEqual(before.joinedAt)
         expect(after.ownerSessionId).toBe(target.currentSessionId)
-        expect(after.mediaMembershipId).not.toBe(before.mediaMembershipId)
         expect(after.microphoneEnabled).toBe(false)
-        expect((await currentRoom(target)).connection!.generation).toBe(
-          generation + (provider === "self_hosted" ? 1 : 0),
-        )
-        const stoppedRun = (
+        // Neither provider restarts the room or stops its transcription.
+        expect((await currentRoom(target)).connection!.generation).toBe(generation)
+        const runAfterMove = (
           await db.select().from(gridTranscriptionRuns).where(eq(gridTranscriptionRuns.id, claim.runId))
         )[0]
-        expect(stoppedRun).toMatchObject({
-          state: "stopping",
-          interruptionReason: provider === "self_hosted" ? "generation_changed" : "authority_lost",
-        })
-        const oldSegment = (
-          await db.select().from(gridTranscriptionSegments).where(eq(gridTranscriptionSegments.id, ticket.segmentId))
-        )[0]
-        expect(oldSegment?.state).toBe("discarded")
+        expect(runAfterMove?.state).toBe("active")
+        // The peer's speech is untouched by someone else changing devices.
         expect(
           (await db.select().from(gridTranscriptionSegments).where(eq(gridTranscriptionSegments.id, peerTicket.segmentId)))[0]?.state,
-        ).toBe("discarded")
-        expect((await workerApi("admit", { ...admission, sourceTurnKey: "after-move" }, claim.runToken)).status).toBe(409)
-        const final = await workerApi(
-          "final",
-          { segmentId: ticket.segmentId, text: "Late old membership" },
-          claim.runToken,
-        )
-        expect(final.status).toBe(200)
-        expect(await final.json()).toEqual({ messageId: null })
-        expect(
-          await (await workerApi("final", { segmentId: peerTicket.segmentId, text: "Late peer turn" }, claim.runToken)).json(),
-        ).toEqual({ messageId: null })
-        expect(await db.select().from(messages).where(eq(messages.chatId, run.transcriptChatId))).toEqual(priorMessages)
-        expect(await (await workerApi("renew", {}, claim.runToken)).json()).toMatchObject({
-          state: "stopping",
-          allowFinalFlush: false,
-        })
-        const staleCredentials = await prepareGridConnection(
-          { roomId, generation, expectedMembershipId: before.mediaMembershipId },
-          owner,
-        )
-        expect(staleCredentials.connection).toBeUndefined()
-        expect(staleCredentials.unavailableReason).toBe(GridConnectionUnavailableReason.NOT_ACTIVE)
+        ).not.toBe("discarded")
+        const peerFinal = await workerApi("final", { segmentId: peerTicket.segmentId, text: "Peer turn" }, claim.runToken)
+        expect(peerFinal.status).toBe(200)
+        expect(((await peerFinal.json()) as { messageId: number | null }).messageId).not.toBeNull()
+
+        if (sameLogin) {
+          // The same device keeps its membership, so its speech stays valid.
+          expect(after.mediaMembershipId).toBe(before.mediaMembershipId)
+          const ownFinal = await workerApi("final", { segmentId: ticket.segmentId, text: "Own turn" }, claim.runToken)
+          expect(ownFinal.status).toBe(200)
+          expect(((await ownFinal.json()) as { messageId: number | null }).messageId).not.toBeNull()
+        } else {
+          expect(after.mediaMembershipId).not.toBe(before.mediaMembershipId)
+          // Speech the old device captured but did not finish is dropped, and it cannot add more.
+          const oldSegment = (
+            await db.select().from(gridTranscriptionSegments).where(eq(gridTranscriptionSegments.id, ticket.segmentId))
+          )[0]
+          expect(oldSegment?.state).toBe("discarded")
+          expect((await workerApi("admit", { ...admission, sourceTurnKey: "after-move" }, claim.runToken)).status).toBe(409)
+          const lateFinal = await workerApi("final", { segmentId: ticket.segmentId, text: "Late old membership" }, claim.runToken)
+          expect(lateFinal.status).toBe(200)
+          expect(await lateFinal.json()).toEqual({ messageId: null })
+          const staleCredentials = await prepareGridConnection(
+            { roomId, generation, expectedMembershipId: before.mediaMembershipId },
+            owner,
+          )
+          expect(staleCredentials.connection).toBeUndefined()
+          expect(staleCredentials.unavailableReason).toBe(GridConnectionUnavailableReason.NOT_ACTIVE)
+
+          // The new device speaks into the same transcript.
+          const renewed = (await (await workerApi("renew", {}, claim.runToken)).json()) as {
+            state: string
+            participants: { identity: string; userId: number; membershipId: string }[]
+          }
+          expect(renewed.state).toBe("active")
+          const newParticipant = renewed.participants.find((speaker) => speaker.userId === owner.currentUserId)!
+          expect(newParticipant.membershipId).toBe(after.mediaMembershipId)
+          const newAdmission = await workerApi(
+            "admit",
+            { participantIdentity: newParticipant.identity, trackSid: "TR-transfer-new", sourceTurnKey: "new-turn" },
+            claim.runToken,
+          )
+          expect(newAdmission.status).toBe(200)
+          const newTicket = (await newAdmission.json()) as { segmentId: string }
+          const newFinal = await workerApi("final", { segmentId: newTicket.segmentId, text: "New device turn" }, claim.runToken)
+          expect(newFinal.status).toBe(200)
+          expect(((await newFinal.json()) as { messageId: number | null }).messageId).not.toBeNull()
+        }
+        expect((await db.select().from(messages).where(eq(messages.chatId, run.transcriptChatId))).length)
+          .toBeGreaterThan(priorMessages.length)
+
         const freshCredentials = await prepareGridConnection(
-          {
-            roomId,
-            generation: (await currentRoom(target)).connection!.generation,
-            expectedMembershipId: after.mediaMembershipId,
-          },
+          { roomId, generation, expectedMembershipId: after.mediaMembershipId },
           target,
         )
         expect(freshCredentials.connection).toMatchObject({
           callId: before.callId,
           membershipId: after.mediaMembershipId,
-          connection: { generation: generation + (provider === "self_hosted" ? 1 : 0) },
+          connection: { generation },
         })
-        await expect(start(target)).rejects.toThrow()
-        expect((await workerApi("stopped", {}, claim.runToken)).status).toBe(200)
-        await start(target)
-        const newClaimResponse = await workerApi("claim", { workerId: "grid-transfer-test" })
-        expect(newClaimResponse.status).toBe(200)
-        const newClaim = (await newClaimResponse.json()) as typeof claim
-        expect(newClaim.runId).not.toBe(claim.runId)
-        const newParticipant = newClaim.participants.find((speaker) => speaker.userId === owner.currentUserId)!
-        expect(newParticipant.membershipId).toBe(after.mediaMembershipId)
-        const newAdmission = await workerApi(
-          "admit",
-          { participantIdentity: newParticipant.identity, trackSid: "TR-transfer-new", sourceTurnKey: "new-turn" },
-          newClaim.runToken,
-        )
-        expect(newAdmission.status).toBe(200)
-        const newTicket = (await newAdmission.json()) as { segmentId: string }
-        const newFinal = await workerApi("final", { segmentId: newTicket.segmentId, text: "New owner turn" }, newClaim.runToken)
-        expect(newFinal.status).toBe(200)
-        const committed = (await newFinal.json()) as { messageId: number | null }
-        expect(committed.messageId).not.toBeNull()
-        const newRun = (
-          await db.select().from(gridTranscriptionRuns).where(eq(gridTranscriptionRuns.id, newClaim.runId))
-        )[0]!
-        expect(
-          (await db.select().from(messages).where(eq(messages.chatId, newRun.transcriptChatId)))
-            .some((message) => message.messageId === committed.messageId),
-        ).toBe(true)
       })
     }
   }
