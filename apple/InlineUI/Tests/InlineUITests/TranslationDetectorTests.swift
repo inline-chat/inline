@@ -42,6 +42,14 @@ struct TranslationDetectorTests {
     #expect(assessment?.consideredCount == 4)
   }
 
+  @Test("a new chat gets its button from one clear message")
+  func newChat() async {
+    let detector = makeDetector()
+    await detector.analyzeMessages(peer: peer, messages: [message(1, persian[1])])
+    #expect(detector.assessment(for: peer)?.suggestsTranslation == true)
+    #expect(detector.assessment(for: peer)?.foreignLanguage == .persian)
+  }
+
   private func message(_ id: Int64, _ text: String) -> FullMessage {
     let message = Message(
       messageId: id,

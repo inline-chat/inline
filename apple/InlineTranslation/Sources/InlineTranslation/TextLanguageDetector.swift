@@ -19,11 +19,14 @@ public struct LanguageDetection: Sendable, Hashable {
   public let confidence: Double
   /// The script with the most letters, when there are letters.
   public let script: WritingScript?
+  /// Detected, near certain and long enough to decide on its own (a chat's first message).
+  public let isConclusive: Bool
 
-  public init(outcome: Outcome, confidence: Double = 0, script: WritingScript? = nil) {
+  public init(outcome: Outcome, confidence: Double = 0, script: WritingScript? = nil, isConclusive: Bool = false) {
     self.outcome = outcome
     self.confidence = confidence
     self.script = script
+    self.isConclusive = isConclusive
   }
 
   /// The detected language, when confident.
@@ -48,6 +51,12 @@ public struct TextLanguageDetector: Sendable {
     public var minimumCJKCharacters = 4
     /// Below this, the result is `.uncertain`.
     public var minimumConfidence = 0.8
+    /// A conclusive detection needs this confidence...
+    public var conclusiveConfidence = 0.95
+    /// ...and this many words (non-CJK)...
+    public var conclusiveWords = 6
+    /// ...or Chinese, Japanese or Korean characters.
+    public var conclusiveCJKCharacters = 8
 
     public init() {}
   }
@@ -87,7 +96,7 @@ public struct TextLanguageDetector: Sendable {
     if script == .arabic, let persian = persianOverride(prepared, hypotheses: hypotheses) {
       (best, confidence) = persian
     }
-    return result(best, confidence: confidence, script: script)
+    return result(best, confidence: confidence, prepared: prepared, script: script)
   }
 
   // MARK: - Script rules
@@ -106,25 +115,29 @@ public struct TextLanguageDetector: Sendable {
 
   private func detectCJK(_ prepared: PreparedText, script: WritingScript) -> LanguageDetection {
     if prepared.count(.hangul) * 2 >= prepared.cjkLetterCount {
-      return LanguageDetection(outcome: .detected(.korean), confidence: 1, script: .hangul)
+      return result("ko", confidence: 1, prepared: prepared, script: .hangul)
     }
     if prepared.count(.kana) > 0 {
-      return LanguageDetection(outcome: .detected(.japanese), confidence: 1, script: .kana)
+      return result("ja", confidence: 1, prepared: prepared, script: .kana)
     }
     // Han only: Chinese unless the recognizer is sure it's Japanese kanji.
     let hypotheses = Self.hypotheses(for: prepared.text)
     let hans = hypotheses["zh-Hans"] ?? 0, hant = hypotheses["zh-Hant"] ?? 0, ja = hypotheses["ja"] ?? 0
     if ja > hans + hant {
-      return result("ja", confidence: ja, script: script)
+      return result("ja", confidence: ja, prepared: prepared, script: script)
     }
-    return result(hant > hans ? "zh-Hant" : "zh-Hans", confidence: hans + hant, script: script)
+    return result(hant > hans ? "zh-Hant" : "zh-Hans", confidence: hans + hant, prepared: prepared, script: script)
   }
 
-  private func result(_ code: String, confidence: Double, script: WritingScript) -> LanguageDetection {
+  private func result(_ code: String, confidence: Double, prepared: PreparedText, script: WritingScript) -> LanguageDetection {
     guard confidence >= configuration.minimumConfidence, let tag = LanguageTag(code) else {
       return LanguageDetection(outcome: .uncertain, confidence: confidence, script: script)
     }
-    return LanguageDetection(outcome: .detected(tag), confidence: confidence, script: script)
+    let isLongEnough = script.isCJK
+      ? prepared.cjkLetterCount >= configuration.conclusiveCJKCharacters
+      : prepared.wordCount >= configuration.conclusiveWords
+    let isConclusive = confidence >= configuration.conclusiveConfidence && isLongEnough
+    return LanguageDetection(outcome: .detected(tag), confidence: confidence, script: script, isConclusive: isConclusive)
   }
 
   private static func hypotheses(for text: String) -> [String: Double] {

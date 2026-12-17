@@ -22,6 +22,20 @@ struct TextLanguageDetectorTests {
     #expect(detector.detect(text).language?.identifier == expected)
   }
 
+  @Test("a full sentence is conclusive; a short or hesitant one isn't", arguments: [
+    ("¿Puedes revisar el PR antes de la reunión de mañana?", true),
+    ("我已经推送了修复，几分钟后测试环境就会更新", true),
+    ("내일 회의 전에 PR 좀 봐줄 수 있어요?", true),
+    ("Можешь посмотреть PR до завтрашнего созвона?", true),
+    ("Можешь глянуть PR завтра?", false),
+    ("Lass uns das Meeting verschieben", false),
+    ("明天开会吗", false),
+  ])
+  func conclusive(text: String, expected: Bool) {
+    let detection = detector.detect(text)
+    #expect(detection.isConclusive == expected, "\(text): \(detection)")
+  }
+
   @Test("tells casual Persian from Arabic and Urdu", arguments: [
     "میشه قبل جلسه فردا یه نگاه به PR بندازی؟",
     "فیکس رو پوش کردم، چند دقیقه دیگه روی استیجینگ میاد",
