@@ -156,9 +156,15 @@ public enum GridOptimisticState {
       .flatMap(\.avatars)
       .first(where: \.ownedByCurrentSession)
     let avatar = previousOwnedAvatar ?? avatar
+    // Joining here also takes the call from another of the user's devices,
+    // so their avatar leaves wherever that device had it.
+    let selfUserID = avatar?.user.id
+    let isSelf: (GridAvatar) -> Bool = { candidate in
+      candidate.ownedByCurrentSession || (selfUserID != nil && candidate.user.id == selfUserID)
+    }
     var relevantSpaceIDs = Set([entry.key])
     for (spaceID, grid) in grids where grid.hasCurrentRoomID
-      || grid.rooms.contains(where: { $0.avatars.contains(where: \.ownedByCurrentSession) }) {
+      || grid.rooms.contains(where: { $0.avatars.contains(where: isSelf) }) {
       relevantSpaceIDs.insert(spaceID)
     }
     let previousGrids = grids.filter { relevantSpaceIDs.contains($0.key) }
@@ -167,7 +173,7 @@ public enum GridOptimisticState {
     for spaceID in Array(nextGrids.keys) {
       guard var grid = nextGrids[spaceID] else { continue }
       for index in grid.rooms.indices {
-        grid.rooms[index].avatars.removeAll(where: \.ownedByCurrentSession)
+        grid.rooms[index].avatars.removeAll(where: isSelf)
         if grid.rooms[index].avatars.isEmpty {
           grid.rooms[index].locked = false
         }
