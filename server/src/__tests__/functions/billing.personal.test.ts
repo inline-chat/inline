@@ -10,7 +10,7 @@ import { billingOrders, billingSubscriptions, updates, UpdateBucket, users } fro
 import { checkoutService, type CheckoutConfig } from "../../modules/billing/checkoutClient"
 import { handleBillingWebhook } from "../../modules/billing/http"
 import { recoverPendingCheckouts, resetReturnChecks } from "../../modules/billing/recovery"
-import { applyNotification, createCheckout, setBillingOpenForTests, setCheckoutConfigForTests } from "../../modules/billing/service"
+import { applyNotification, createCheckout, salesOpen, setBillingOpenForTests, setCheckoutConfigForTests } from "../../modules/billing/service"
 import { encodeUser } from "../../realtime/encoders/encodeUser"
 import { createBillingCheckoutHandler, createBillingPortalHandler, getBillingHandler } from "../../realtime/handlers/billing"
 import { setupTestLifecycle, testUtils } from "../setup"
@@ -25,6 +25,17 @@ const context = (userId: number) => ({
 const session = (orderId: string, plan: string) => ({
   id: `cs_${orderId}`, url: `https://checkout.stripe.com/${orderId}`, status: "open", paymentStatus: "unpaid",
   subscriptionId: null, paymentIntentId: null, orderId, plan,
+})
+
+describe("sales gate", () => {
+  test("production sells once checkout is live, and INLINE_BILLING_OPEN=false pauses it", () => {
+    expect(salesOpen({ isProd: true, flag: undefined, live: true })).toBe(true)
+    expect(salesOpen({ isProd: true, flag: "true", live: true })).toBe(true)
+    expect(salesOpen({ isProd: true, flag: "false", live: true })).toBe(false)
+    expect(salesOpen({ isProd: true, flag: undefined, live: false })).toBe(false)
+    expect(salesOpen({ isProd: true, flag: "true", live: false })).toBe(false)
+    expect(salesOpen({ isProd: false, flag: "false", live: false })).toBe(true)
+  })
 })
 
 describe("personal checkout", () => {

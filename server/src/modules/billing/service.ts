@@ -51,14 +51,17 @@ export const setCheckoutConfigForTests = (config: CheckoutConfig | null | undefi
 }
 
 /**
- * Who can buy new plans. In production, public sales require live checkout
- * and INLINE_BILLING_OPEN=true. Existing payers can still manage their plan.
- * Everything else keeps running for everyone: signed webhooks, credit plans, the
- * sweeper, seat sync for existing plans, and admin.
+ * Whether anyone can buy new plans. Production sells once checkout is live;
+ * INLINE_BILLING_OPEN=false pauses new sales. Outside production sales are always open.
+ * A pause leaves existing payers' portal, signed webhooks, credit plans, the sweeper,
+ * seat sync and admin running.
  */
+export const salesOpen = (input: { isProd: boolean; flag: string | undefined; live: boolean }) =>
+  !input.isProd || (input.live && input.flag !== "false")
+
 let billingOpenOverride: boolean | undefined
 export const billingOpen = () => billingOpenOverride
-  ?? (!isProd || (process.env["INLINE_BILLING_OPEN"] === "true" && checkoutConfig()?.live === true))
+  ?? salesOpen({ isProd, flag: process.env["INLINE_BILLING_OPEN"], live: checkoutConfig()?.live === true })
 /** Tests only: true opens billing to everyone, false limits it to the Inline team. */
 export const setBillingOpenForTests = (open: boolean | undefined) => {
   billingOpenOverride = open
