@@ -1,5 +1,6 @@
 import Foundation
 import Logger
+import Synchronization
 
 protocol GridRTCDriver: Sendable {
   var lifecycleEvents: AsyncStream<GridRTCLifecycleEventEnvelope> { get }
@@ -800,15 +801,67 @@ actor GridRTCEngine {
     let timeout = configuration.connection.initialConnectWatchdogTimeout
     guard timeout > 0 else { return nil }
     let remaining = max(timeout - Date().timeIntervalSince(startedAt), 0)
+    let transportGrace = configuration.connection.primaryTransportConnectTimeout
+    let driver = driver
     return Task { [weak self] in
       try? await Task.sleep(for: .milliseconds(Int(remaining * 1_000)))
       guard !Task.isCancelled else { return }
+      // Once the server answered the join, the rest is ICE and publish on a
+      // slow link. Restarting then throws away progress, so the SDK gets its
+      // own transport timeout to finish or fail. A wedged provider gets no
+      // say: an unanswered sample counts as no progress.
+      if transportGrace > 0,
+         await Self.connectPhase(of: room, from: driver, within: .seconds(1))?.signalJoined == true
+      {
+        guard !Task.isCancelled else { return }
+        await self?.initialConnectProgressing(room: room, target: target, startedAt: startedAt)
+        try? await Task.sleep(for: .milliseconds(Int(transportGrace * 1_000)))
+        guard !Task.isCancelled else { return }
+      }
       await self?.initialConnectTimedOut(
         room: room,
         target: target,
         startedAt: startedAt
       )
     }
+  }
+
+  /// Samples how far a connect got, waiting at most `limit` on the provider.
+  private static func connectPhase(
+    of room: GridRTCRoomHandle,
+    from driver: any GridRTCDriver,
+    within limit: Duration
+  ) async -> GridRTCConnectPhase? {
+    let once = GridRTCOnce()
+    return await withCheckedContinuation { continuation in
+      let finish: @Sendable (GridRTCConnectPhase?) -> Void = { phase in
+        guard once.claim() else { return }
+        continuation.resume(returning: phase)
+      }
+      Task { await finish(driver.connectPhase(room)) }
+      Task {
+        try? await Task.sleep(for: limit)
+        finish(nil)
+      }
+    }
+  }
+
+  private func initialConnectProgressing(
+    room: GridRTCRoomHandle,
+    target: InlineRTCSessionID,
+    startedAt: Date
+  ) {
+    guard self.room == room, roomTarget == target, case .connecting = state else { return }
+    let elapsed = elapsedMilliseconds(since: startedAt)
+    log.warning(
+      "GRID_ENGINE phase=rtc_initial_connect_extended session=\(target.rawValue) elapsed_ms=\(elapsed) signal_joined=true"
+    )
+    PerformanceTrace.breadcrumb(
+      "Grid RTC initial connection extended after signal join",
+      category: "Grid.RTC",
+      level: .warning,
+      data: ["elapsed_ms": elapsed, "attempt": recoveryAttempt]
+    )
   }
 
   private func initialConnectIsSlow(
@@ -2197,4 +2250,17 @@ private enum GridRTCLocalAudioFlowError: Error {
 
 private enum GridRTCRemoteAudioFlowError: Error {
   case missing
+}
+
+/// A one-shot latch for racing a provider call against a deadline.
+private final class GridRTCOnce: Sendable {
+  private let settled = Mutex(false)
+
+  func claim() -> Bool {
+    settled.withLock { settled in
+      guard !settled else { return false }
+      settled = true
+      return true
+    }
+  }
 }

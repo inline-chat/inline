@@ -1476,6 +1476,44 @@ struct GridRTCEngineTests {
     #expect(await driver.operations().filter { $0 == "publish:22:muted=true" }.count == 1)
   }
 
+  @Test("a connect that reached the server gets the transport timeout before it is rebuilt")
+  func initialConnectWatchdogWaitsAfterSignalJoin() async throws {
+    let audio = GridAudioEngine(
+      driver: RTCFakeAudioDriver(),
+      permissionDriver: TestGridMicrophonePermissionDriver()
+    )
+    let driver = FakeGridRTCDriver(blockedRoomID: 27, blockedConnectCalls: 1)
+    await driver.setReportsSignalJoined(true)
+    var configuration = InlineRTCConfiguration.voice
+    configuration.connection.initialConnectSlowWarningDelay = 0.01
+    configuration.connection.initialConnectWatchdogTimeout = 0.03
+    configuration.connection.primaryTransportConnectTimeout = 0.8
+    configuration.connection.audioPreparationConnectWaitTimeout = 0
+    let rtc = GridRTCEngine(audio: audio, driver: driver, configuration: configuration)
+    let target = InlineRTCSessionID("grid-test:1:27:1")
+
+    do {
+      await rtc.setDemand(demand(target: target, microphoneEnabled: true))
+      // Well past the watchdog, the attempt that reached the server keeps going.
+      try await Task.sleep(for: .milliseconds(400))
+      #expect(await driver.operations().contains("disconnect:27") == false)
+      #expect(await driver.operations().filter { $0 == "connect:27" }.count == 1)
+      #expect(await rtc.currentSnapshot().abandonedProviderOperationCount == 0)
+
+      // A connect still stuck after the transport timeout is rebuilt as before.
+      try await eventuallyRTC(timeout: .seconds(4)) {
+        await driver.operations().contains("disconnect:27")
+      }
+      try await eventuallyRTC(timeout: .seconds(4)) {
+        await rtc.currentSnapshot().state == .connected(target)
+      }
+    } catch {
+      await driver.releaseBlockedConnect()
+      throw error
+    }
+    await driver.releaseBlockedConnect()
+  }
+
   @Test("repeated stuck connects open a bounded circuit until retired calls return")
   func connectCircuitBreaker() async throws {
     let audio = GridAudioEngine(
@@ -3279,6 +3317,18 @@ private actor FakeGridRTCDriver: GridRTCDriver {
       localResourcesReleased: true,
       failures: []
     )
+  }
+
+  private var reportsSignalJoined = false
+
+  /// Report that signalling joined, so a stuck connect reads as ICE/publish.
+  func setReportsSignalJoined(_ value: Bool) {
+    reportsSignalJoined = value
+  }
+
+  func connectPhase(_: GridRTCRoomHandle) async -> GridRTCConnectPhase? {
+    guard reportsSignalJoined else { return nil }
+    return GridRTCConnectPhase(signalJoined: true, providerState: "connecting", serverRegion: nil)
   }
 
   func releaseBlockedConnect() {
