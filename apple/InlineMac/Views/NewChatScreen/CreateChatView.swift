@@ -87,7 +87,7 @@ public struct CreateChatView: View {
       EmojiTextFieldPicker(
         emoji: selectedEmojiBinding,
         targetSize: CGSize(width: 28, height: 28),
-        accessibilityLabel: "Chat icon"
+        accessibilityLabel: String(localized: "Chat icon")
       ) { emoji, _, _ in
         iconPickerLabel(emoji)
       }
@@ -126,7 +126,7 @@ public struct CreateChatView: View {
   private var invitePeopleSection: some View {
     Section(header: Text("Invite People")) {
       HStack {
-        Text(selectedPeople.isEmpty ? "Select participants" : "\(selectedPeople.count) participant\(selectedPeople.count == 1 ? "" : "s") selected")
+        Text(selectedPeople.isEmpty ? String(localized: "Select participants") : String(localized: "\(selectedPeople.count) participants selected"))
           .foregroundColor(selectedPeople.isEmpty ? .secondary : .primary)
         Spacer()
         Image(systemName: "chevron.right")

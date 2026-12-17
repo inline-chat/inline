@@ -238,7 +238,7 @@ private final class EmojiPicker2RootView: NSView {
   private let scrollView = EmojiPicker2ScrollView()
   private let collectionView = EmojiPicker2CollectionView()
   private let collectionLayout = NSCollectionViewFlowLayout()
-  private let emptyLabel = NSTextField(labelWithString: "No Results")
+  private let emptyLabel = NSTextField(labelWithString: String(localized: "No Results"))
   private let categoryBar = EmojiPicker2BarView(separatorEdge: .top)
 
   /// Captured when the picker opens so Frequently Used doesn't reshuffle under the pointer.
@@ -358,7 +358,7 @@ private final class EmojiPicker2RootView: NSView {
   }
 
   private func setupSearchField() {
-    searchField.placeholderString = "Search Emoji"
+    searchField.placeholderString = String(localized: "Search Emoji")
     searchField.controlSize = .regular
     searchField.font = .systemFont(ofSize: NSFont.systemFontSize(for: searchField.controlSize))
     searchField.focusRingType = .default
@@ -367,7 +367,7 @@ private final class EmojiPicker2RootView: NSView {
     searchField.delegate = self
     searchField.target = self
     searchField.action = #selector(searchChanged(_:))
-    searchField.setAccessibilityLabel("Search emoji")
+    searchField.setAccessibilityLabel(String(localized: "Search emoji"))
     searchBar.contentView.addSubview(searchField)
   }
 

@@ -193,7 +193,7 @@ struct ChatToolbarShareButton: View {
         ToastCenter.shared.dismiss()
       } catch {
         ToastCenter.shared.dismiss()
-        ToastCenter.shared.showError("Failed to prepare transcript")
+        ToastCenter.shared.showError(String(localized: "Failed to prepare transcript"))
       }
     }
   }
@@ -218,7 +218,7 @@ struct ChatToolbarShareButton: View {
         ToastCenter.shared.dismiss()
       } catch {
         ToastCenter.shared.dismiss()
-        ToastCenter.shared.showError("Failed to prepare transcript")
+        ToastCenter.shared.showError(String(localized: "Failed to prepare transcript"))
       }
     }
   }
@@ -232,11 +232,11 @@ struct ChatToolbarShareButton: View {
       if let previousString {
         pasteboard.setString(previousString, forType: .string)
       }
-      ToastCenter.shared.showError("Failed to copy transcript")
+      ToastCenter.shared.showError(String(localized: "Failed to copy transcript"))
       return
     }
     pendingTranscript = nil
-    ToastCenter.shared.showSuccess("Copied as Markdown")
+    ToastCenter.shared.showSuccess(String(localized: "Copied as Markdown"))
   }
 
   private func toggleVisibility() {
@@ -267,14 +267,14 @@ struct ChatToolbarShareButton: View {
         }
       } catch {
         Log.shared.error("Failed to update chat visibility from share menu", error: error)
-        ToastCenter.shared.showError("Failed to update chat visibility")
+        ToastCenter.shared.showError(String(localized: "Failed to update chat visibility"))
       }
     }
   }
 
   private func copyPrivateLink() {
     guard case let .thread(chatId) = peer else {
-      ToastCenter.shared.showError("Failed to copy link")
+      ToastCenter.shared.showError(String(localized: "Failed to copy link"))
       return
     }
     copyLink(InlineDeepLink.chat(id: chatId).webURL, successMessage: "Copied link")
@@ -282,7 +282,7 @@ struct ChatToolbarShareButton: View {
 
   private func copyDeepLink() {
     guard case let .thread(chatId) = peer else {
-      ToastCenter.shared.showError("Failed to copy link")
+      ToastCenter.shared.showError(String(localized: "Failed to copy link"))
       return
     }
     copyLink(InlineDeepLink.chat(id: chatId).url, successMessage: "Copied deep link")
@@ -290,7 +290,7 @@ struct ChatToolbarShareButton: View {
 
   private func copyLink(_ url: URL?, successMessage: String) {
     guard let url else {
-      ToastCenter.shared.showError("Failed to copy link")
+      ToastCenter.shared.showError(String(localized: "Failed to copy link"))
       return
     }
 
@@ -301,7 +301,7 @@ struct ChatToolbarShareButton: View {
       if let previousString {
         pasteboard.setString(previousString, forType: .string)
       }
-      ToastCenter.shared.showError("Failed to copy link")
+      ToastCenter.shared.showError(String(localized: "Failed to copy link"))
       return
     }
     ToastCenter.shared.showSuccess(successMessage)

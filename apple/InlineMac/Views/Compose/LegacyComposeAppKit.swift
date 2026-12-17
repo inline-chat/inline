@@ -60,7 +60,7 @@ class LegacyComposeAppKit: NSView {
 
   private var placeholderText: String {
     if chat?.isReplyThread == true {
-      return "Reply"
+      return String(localized: "Reply")
     }
 
     guard let peerUser,
@@ -69,10 +69,10 @@ class LegacyComposeAppKit: NSView {
           let firstName = peerUser.firstName?.trimmingCharacters(in: .whitespacesAndNewlines),
           !firstName.isEmpty
     else {
-      return "Message"
+      return String(localized: "Message")
     }
 
-    return "Message \(firstName)"
+    return String(localized: "Message \(firstName)")
   }
 
   private func isVoiceRecordingAvailable(isVoiceActive: Bool) -> Bool {
@@ -481,7 +481,7 @@ class LegacyComposeAppKit: NSView {
 
   func prepareForMessageSelection() -> Bool {
     guard !currentVoiceActive else {
-      ToastCenter.shared.showError("Finish your voice message before selecting messages.")
+      ToastCenter.shared.showError(String(localized: "Finish your voice message before selecting messages."))
       return false
     }
     hideMentionCompletion()
@@ -663,7 +663,7 @@ class LegacyComposeAppKit: NSView {
       .sink { [weak self] isEnabled in
         self?.updateSilentModeUI()
         ToastCenter.shared.showInfo(
-          isEnabled ? "Send silently enabled" : "Send silently disabled"
+          isEnabled ? String(localized: "Send silently enabled") : String(localized: "Send silently disabled")
         )
       }.store(in: &cancellables)
 
@@ -911,7 +911,7 @@ class LegacyComposeAppKit: NSView {
       }
     } catch {
       log.error("Failed to send voice recording", error: error)
-      ToastCenter.shared.showError("Failed to send voice message")
+      ToastCenter.shared.showError(String(localized: "Failed to send voice message"))
     }
   }
 
@@ -1621,7 +1621,7 @@ class LegacyComposeAppKit: NSView {
       if let (_, url) = result {
         addFile(url)
       } else {
-        ToastCenter.shared.showError("Couldn’t add attachment as media or a file.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t add attachment as media or a file."))
       }
       return
     }
@@ -1956,7 +1956,7 @@ class LegacyComposeAppKit: NSView {
         switch action {
         case .renameThread:
           guard let threadId = invocationPeerId.asThreadId() else {
-            ToastCenter.shared.showError("Only threads can be renamed.")
+            ToastCenter.shared.showError(String(localized: "Only threads can be renamed."))
             return
           }
           if !argument.isEmpty {
@@ -1972,7 +1972,7 @@ class LegacyComposeAppKit: NSView {
           guard MainWindowOpenCoordinator.shared.isViewingChat(invocationPeerId),
                 MainWindowOpenCoordinator.shared.renameThread()
           else {
-            ToastCenter.shared.showError("Couldn’t open title editing for this thread.")
+            ToastCenter.shared.showError(String(localized: "Couldn’t open title editing for this thread."))
             return
           }
           execution = .completed
@@ -2007,7 +2007,7 @@ class LegacyComposeAppKit: NSView {
         if case let .openThread(result) = execution {
           dependencies.openChatRoute(peer: result.peer)
           if !result.didOpenInSidebar {
-            ToastCenter.shared.showError("Thread created, but couldn’t open it in the sidebar.")
+            ToastCenter.shared.showError(String(localized: "Thread created, but couldn’t open it in the sidebar."))
           }
         }
       } catch {
@@ -2051,11 +2051,11 @@ class LegacyComposeAppKit: NSView {
       case .text:
         guard let window else { return }
         let alert = NSAlert()
-        alert.messageText = "Clear message to show commands?"
-        alert.informativeText = "Commands only work when the message is empty."
+        alert.messageText = String(localized: "Clear message to show commands?")
+        alert.informativeText = String(localized: "Commands only work when the message is empty.")
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "Clear and Show Commands")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: String(localized: "Clear and Show Commands"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
         alert.beginSheetModal(for: window) { [weak self] response in
           guard response == .alertFirstButtonReturn else { return }
           self?.clearInlineCommandText()
@@ -3305,7 +3305,7 @@ extension LegacyComposeAppKit {
       case let .failure(pendingId, message):
         removeDraftAttachmentPlaceholder(id: pendingId)
         log.error("Failed to save draft attachment: \(message)")
-        ToastCenter.shared.showError("Couldn’t add attachment as media or a file.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t add attachment as media or a file."))
         updateHeight(animate: true)
         updateSendButtonIfNeeded()
       case let .cancelled(pendingId):
@@ -3383,7 +3383,7 @@ extension LegacyComposeAppKit: ComposeImplementation, ComposeAttachmentOwner {
       guard let switched else {
         if attachmentItems[id] != nil {
           ToastCenter.shared.showError(
-            media.isSentAsFile ? "This file can only be sent as a file." : "There's no original file for this item."
+            media.isSentAsFile ? String(localized: "This file can only be sent as a file.") : String(localized: "There's no original file for this item.")
           )
         }
         return

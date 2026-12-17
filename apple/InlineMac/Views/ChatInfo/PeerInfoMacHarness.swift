@@ -23,7 +23,7 @@ enum PeerInfoMacHarness {
       .environment(dependencies: dependencies)
     let controller = NSHostingController(rootView: root)
     let window = NSWindow(contentViewController: controller)
-    window.title = "Chat Info Harness"
+    window.title = String(localized: "Chat Info Harness")
     window.styleMask = [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView]
     window.setContentSize(NSSize(width: 980, height: 860))
     window.center()

@@ -599,7 +599,7 @@ class ComposeNSTextView: NSTextView {
 
     menu.addItem(.separator())
 
-    let item = NSMenuItem(title: "Make Link...", action: #selector(makeLink(_:)), keyEquivalent: "")
+    let item = NSMenuItem(title: String(localized: "Make Link..."), action: #selector(makeLink(_:)), keyEquivalent: "")
     item.target = self
     item.image = NSImage(systemSymbolName: "link", accessibilityDescription: nil)
     menu.addItem(item)
@@ -634,10 +634,10 @@ class ComposeNSTextView: NSTextView {
     input.frame = NSRect(x: 0, y: 0, width: 320, height: 24)
 
     let alert = NSAlert()
-    alert.messageText = "Make Link"
-    alert.informativeText = "Enter a URL for the selected text."
-    alert.addButton(withTitle: "Add Link")
-    alert.addButton(withTitle: "Cancel")
+    alert.messageText = String(localized: "Make Link")
+    alert.informativeText = String(localized: "Enter a URL for the selected text.")
+    alert.addButton(withTitle: String(localized: "Add Link"))
+    alert.addButton(withTitle: String(localized: "Cancel"))
     alert.accessoryView = input
     alert.window.initialFirstResponder = input
 

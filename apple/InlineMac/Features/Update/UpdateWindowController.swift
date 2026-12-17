@@ -62,7 +62,7 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate, Update
 
   private func configure(_ window: NSWindow) {
     let contentSize = UpdateWindowView.contentSize
-    window.title = "Software Update"
+    window.title = String(localized: "Software Update")
     window.level = .normal
     window.animationBehavior = .documentWindow
     window.collectionBehavior = [.moveToActiveSpace]

@@ -189,9 +189,9 @@ enum LocalAgentWorkspaceRegistrar {
 
     var errorDescription: String? {
       switch self {
-      case .invalidEndpoint, .unavailable: "The local agent bridge is unavailable."
-      case .unsupportedVersion: "The local agent bridge needs an update."
-      case .rejected: "That folder could not be registered."
+      case .invalidEndpoint, .unavailable: String(localized: "The local agent bridge is unavailable.")
+      case .unsupportedVersion: String(localized: "The local agent bridge needs an update.")
+      case .rejected: String(localized: "That folder could not be registered.")
       }
     }
   }

@@ -242,7 +242,7 @@ private struct AccountSettingsRow: View {
 
       VStack(alignment: .leading, spacing: 0) {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
-          Text(root.currentUser?.fullName ?? "User not loaded")
+          Text(root.currentUser?.fullName ?? String(localized: "User not loaded"))
             .font(.body)
             .fontWeight(.medium)
             .lineLimit(1)

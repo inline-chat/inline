@@ -243,7 +243,7 @@ class DocumentView: NSView {
   }()
 
   private lazy var fileNameLabel: NSTextField = {
-    let label = NSTextField(labelWithString: "File")
+    let label = NSTextField(labelWithString: String(localized: "File"))
     label.font = DocumentPresentationPlan.fileNameFont
     label.maximumNumberOfLines = 1
     label.lineBreakMode = .byTruncatingTail
@@ -255,7 +255,7 @@ class DocumentView: NSView {
   }()
 
   private lazy var fileSizeLabel: NSTextField = {
-    let label = NSTextField(labelWithString: "2 MB")
+    let label = NSTextField(labelWithString: String(localized: "2 MB"))
     label.font = DocumentPresentationPlan.metadataFont
     label.maximumNumberOfLines = 1
     label.lineBreakMode = .byTruncatingTail
@@ -266,7 +266,7 @@ class DocumentView: NSView {
   }()
 
   private lazy var actionButton: NSButton = {
-    let button = NSButton(title: "– Download", target: nil, action: #selector(actionButtonTapped))
+    let button = NSButton(title: String(localized: "– Download"), target: nil, action: #selector(actionButtonTapped))
     button.isBordered = false
     button.font = DocumentPresentationPlan.actionFont
     button.alignment = .left
@@ -432,7 +432,7 @@ class DocumentView: NSView {
   }
 
   private func updateUI() {
-    fileNameLabel.stringValue = documentInfo.document.fileName ?? "Unknown File"
+    fileNameLabel.stringValue = documentInfo.document.fileName ?? String(localized: "Unknown File")
     updateThumbnail()
     updateButtonState()
     updateIconForCurrentState()
@@ -496,7 +496,7 @@ class DocumentView: NSView {
         uploadCancelButton.isHidden = true
         cancelIcon.isHidden = true
         fileSizeLabel.stringValue = FileHelpers.formatFileSize(UInt64(documentInfo.document.size ?? 0))
-        actionButton.title = "– Show in Finder"
+        actionButton.title = String(localized: "– Show in Finder")
         actionButton.contentTintColor = actionColor
         updateIconForCurrentState()
 
@@ -507,7 +507,7 @@ class DocumentView: NSView {
         uploadCancelButton.isHidden = true
         cancelIcon.isHidden = true
         fileSizeLabel.stringValue = FileHelpers.formatFileSize(UInt64(documentInfo.document.size ?? 0))
-        actionButton.title = "– Download"
+        actionButton.title = String(localized: "– Download")
         actionButton.contentTintColor = actionColor
         updateIconForCurrentState()
 
@@ -529,7 +529,7 @@ class DocumentView: NSView {
         cancelIcon.isHidden = true
         uploadProgressRing.isHidden = true
         uploadCancelButton.isHidden = true
-        fileSizeLabel.stringValue = "Failed to send"
+        fileSizeLabel.stringValue = String(localized: "Failed to send")
         updateIconForCurrentState()
 
       case .uploadProcessing:
@@ -538,7 +538,7 @@ class DocumentView: NSView {
         uploadProgressRing.isHidden = false
         uploadCancelButton.isHidden = false
         uploadProgressRing.setProgress(0)
-        fileSizeLabel.stringValue = uploadProgressSnapshot?.pendingRetryDescription ?? "Processing"
+        fileSizeLabel.stringValue = uploadProgressSnapshot?.pendingRetryDescription ?? String(localized: "Processing")
 
       case let .uploading(bytesSent, totalBytes):
         iconView.isHidden = true
@@ -639,7 +639,7 @@ class DocumentView: NSView {
           self.stopMonitoringProgress()
           if !FileDownloader.isCancellation(error) {
             ToastCenter.shared.showError(
-              "File download failed. Please try again."
+              String(localized: "File download failed. Please try again.")
             )
           }
         }
@@ -669,47 +669,47 @@ class DocumentView: NSView {
     switch state {
     case .uploadFailed:
       menu.addItem(documentMenuItem(
-        title: "Resend", symbolName: "arrow.clockwise", action: #selector(resendFailedDocument)
+        title: String(localized: "Resend"), symbolName: "arrow.clockwise", action: #selector(resendFailedDocument)
       ))
       if currentLocalDocumentURL() != nil {
         menu.addItem(documentMenuItem(
-          title: "Open Document", symbolName: "doc.text.magnifyingglass", action: #selector(openDocumentFromMenu)
+          title: String(localized: "Open Document"), symbolName: "doc.text.magnifyingglass", action: #selector(openDocumentFromMenu)
         ))
         menu.addItem(documentMenuItem(
-          title: "Show in Finder", symbolName: "folder", action: #selector(showDocumentInFinderFromMenu)
+          title: String(localized: "Show in Finder"), symbolName: "folder", action: #selector(showDocumentInFinderFromMenu)
         ))
       }
     case .locallyAvailable:
       menu.addItem(documentMenuItem(
-        title: "Open Document",
+        title: String(localized: "Open Document"),
         symbolName: "doc.text.magnifyingglass",
         action: #selector(openDocumentFromMenu)
       ))
       menu.addItem(documentMenuItem(
-        title: "Show in Finder",
+        title: String(localized: "Show in Finder"),
         symbolName: "folder",
         action: #selector(showDocumentInFinderFromMenu)
       ))
       menu.addItem(documentMenuItem(
-        title: "Save Document As…",
+        title: String(localized: "Save Document As…"),
         symbolName: "square.and.arrow.down",
         action: #selector(saveDocumentFromMenu)
       ))
     case .needsDownload:
       menu.addItem(documentMenuItem(
-        title: "Download Document",
+        title: String(localized: "Download Document"),
         symbolName: "arrow.down.circle",
         action: #selector(downloadDocumentFromMenu)
       ))
     case .downloading:
       menu.addItem(documentMenuItem(
-        title: "Cancel Download",
+        title: String(localized: "Cancel Download"),
         symbolName: "xmark.circle",
         action: #selector(cancelDocumentTransferFromMenu)
       ))
     case .uploadProcessing, .uploading:
       menu.addItem(documentMenuItem(
-        title: "Cancel Upload",
+        title: String(localized: "Cancel Upload"),
         symbolName: "xmark.circle",
         action: #selector(cancelDocumentTransferFromMenu)
       ))
@@ -942,7 +942,7 @@ class DocumentView: NSView {
       )
     } catch {
       Log.shared.error("Failed to toggle document audio playback", error: error)
-      ToastCenter.shared.showError("Failed to play audio")
+      ToastCenter.shared.showError(String(localized: "Failed to play audio"))
     }
   }
 

@@ -38,7 +38,7 @@ struct NewChatRouteView: View {
       }
     } else {
       RoutePlaceholderView(
-        title: "Open a space to start a chat",
+        title: String(localized: "Open a space to start a chat"),
         systemImage: "square.and.pencil"
       )
     }
@@ -92,7 +92,7 @@ struct InviteRouteView: View {
       )
     } else {
       RoutePlaceholderView(
-        title: "Start a new invitation",
+        title: String(localized: "Start a new invitation"),
         systemImage: "person.badge.plus"
       )
       .task {

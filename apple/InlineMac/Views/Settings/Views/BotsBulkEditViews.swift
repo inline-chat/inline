@@ -25,7 +25,7 @@ struct BotSettingsSubtitleLabel: View {
   var body: some View {
     Group {
       if let text = BotSettingsSubtitle.text(botUserID: botUserID, work: work, grants: grants) {
-        Text(isAdmin ? "\(text) · Admin" : text)
+        Text(isAdmin ? String(localized: "\(text) · Admin") : text)
       } else if isAdmin {
         Text("Admin")
       }

@@ -167,11 +167,11 @@ class ImageAttachmentView: NSView, QLPreviewItem {
   private func setupContextMenu() {
     let menu = NSMenu()
     
-    let removeItem = NSMenuItem(title: "Remove", action: #selector(removeButtonClicked), keyEquivalent: "")
+    let removeItem = NSMenuItem(title: String(localized: "Remove"), action: #selector(removeButtonClicked), keyEquivalent: "")
     removeItem.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
     menu.addItem(removeItem)
     
-    let copyItem = NSMenuItem(title: "Copy", action: #selector(copyImage), keyEquivalent: "")
+    let copyItem = NSMenuItem(title: String(localized: "Copy"), action: #selector(copyImage), keyEquivalent: "")
     copyItem.image = NSImage(systemSymbolName: "document.on.document", accessibilityDescription: nil)
     menu.addItem(copyItem)
 
@@ -186,7 +186,7 @@ class ImageAttachmentView: NSView, QLPreviewItem {
   @objc private func copyImage() {
     guard let image = imageView.image else {
       Task { @MainActor in
-        ToastCenter.shared.showError("Failed to copy image")
+        ToastCenter.shared.showError(String(localized: "Failed to copy image"))
       }
       return
     }
@@ -194,7 +194,7 @@ class ImageAttachmentView: NSView, QLPreviewItem {
     pasteboard.clearContents()
     pasteboard.writeObjects([image])
     Task { @MainActor in
-      ToastCenter.shared.showSuccess("Copied image")
+      ToastCenter.shared.showSuccess(String(localized: "Copied image"))
     }
   }
 
@@ -246,7 +246,7 @@ class ImageAttachmentView: NSView, QLPreviewItem {
   // Quick Look
   private var tempImageURL: URL?
   var previewItemTitle: String? {
-    "Image Preview"
+    String(localized: "Image Preview")
   }
 
   // QLPreviewItem protocol implementation

@@ -23,7 +23,7 @@ struct SidebarViewOptionsMenuButton: NSViewRepresentable {
     )
     button.imageScaling = .scaleProportionallyDown
     button.contentTintColor = .tertiaryLabelColor
-    button.setAccessibilityLabel("View options")
+    button.setAccessibilityLabel(String(localized: "View options"))
     button.target = context.coordinator
     button.action = #selector(Coordinator.showMenu(_:))
     button.setInlineTooltip("View options", placement: .above)
@@ -57,7 +57,7 @@ struct SidebarViewOptionsMenuButton: NSViewRepresentable {
     }
 
     private func makeMenu() -> NSMenu {
-      let menu = NSMenu(title: "View Options")
+      let menu = NSMenu(title: String(localized: "View Options"))
       menu.autoenablesItems = false
       menu.addItem(sidebarModeItem())
       menu.addItem(itemSizeItem())
@@ -68,7 +68,7 @@ struct SidebarViewOptionsMenuButton: NSViewRepresentable {
     }
 
     private func sidebarModeItem() -> NSMenuItem {
-      let submenu = NSMenu(title: "Sidebar View")
+      let submenu = NSMenu(title: String(localized: "Sidebar View"))
       for (index, mode) in SidebarMode.allCases.enumerated() {
         submenu.addItem(choiceItem(
           title: mode.title,
@@ -79,7 +79,7 @@ struct SidebarViewOptionsMenuButton: NSViewRepresentable {
         ))
       }
       return submenuItem(
-        title: "Sidebar View",
+        title: String(localized: "Sidebar View"),
         subtitle: configuration.sidebarMode.title,
         systemImage: "sidebar.left",
         submenu: submenu
@@ -87,7 +87,7 @@ struct SidebarViewOptionsMenuButton: NSViewRepresentable {
     }
 
     private func itemSizeItem() -> NSMenuItem {
-      let submenu = NSMenu(title: "Item Size")
+      let submenu = NSMenu(title: String(localized: "Item Size"))
       for (index, size) in SidebarItemSize.allCases.enumerated() {
         submenu.addItem(choiceItem(
           title: String(localized: size.title),
@@ -98,7 +98,7 @@ struct SidebarViewOptionsMenuButton: NSViewRepresentable {
         ))
       }
       return submenuItem(
-        title: "Item Size",
+        title: String(localized: "Item Size"),
         subtitle: String(localized: configuration.itemSize.title),
         systemImage: "textformat.size",
         submenu: submenu
@@ -109,7 +109,7 @@ struct SidebarViewOptionsMenuButton: NSViewRepresentable {
       let effectiveMode: SidebarSortMode = configuration.sidebarMode == .allChats
         ? .recentActivity
         : configuration.sortMode
-      let submenu = NSMenu(title: "Sort By")
+      let submenu = NSMenu(title: String(localized: "Sort By"))
       for (index, mode) in SidebarSortMode.allCases.enumerated() {
         let item = choiceItem(
           title: mode.title,
@@ -122,7 +122,7 @@ struct SidebarViewOptionsMenuButton: NSViewRepresentable {
         submenu.addItem(item)
       }
       return submenuItem(
-        title: "Sort By",
+        title: String(localized: "Sort By"),
         subtitle: effectiveMode.title,
         systemImage: "arrow.up.arrow.down",
         submenu: submenu
@@ -130,7 +130,7 @@ struct SidebarViewOptionsMenuButton: NSViewRepresentable {
     }
 
     private func cleanupItem() -> NSMenuItem {
-      let submenu = NSMenu(title: "Open Chats Cleanup")
+      let submenu = NSMenu(title: String(localized: "Open Chats Cleanup"))
       submenu.addItem(choiceItem(
         title: SidebarCleanupInterval.never.title,
         subtitle: SidebarCleanupInterval.never.detailText,
@@ -139,7 +139,7 @@ struct SidebarViewOptionsMenuButton: NSViewRepresentable {
         action: #selector(selectCleanupInterval(_:))
       ))
       submenu.addItem(.separator())
-      submenu.addItem(.sectionHeader(title: "Close Open Chats After"))
+      submenu.addItem(.sectionHeader(title: String(localized: "Close Open Chats After")))
       for (index, interval) in SidebarCleanupInterval.allCases.enumerated()
         where interval != .never {
         submenu.addItem(choiceItem(
@@ -150,7 +150,7 @@ struct SidebarViewOptionsMenuButton: NSViewRepresentable {
         ))
       }
       return submenuItem(
-        title: "Open Chats Cleanup",
+        title: String(localized: "Open Chats Cleanup"),
         subtitle: configuration.cleanupInterval.title,
         systemImage: "clock.arrow.circlepath",
         submenu: submenu

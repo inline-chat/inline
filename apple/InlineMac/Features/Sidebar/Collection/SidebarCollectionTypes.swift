@@ -57,9 +57,9 @@ struct SidebarCollectionRow: Equatable, Identifiable {
     func title(sidebarAsInbox: Bool, archiveVisible: Bool) -> String {
       switch self {
       case .pinned:
-        "Pinned"
+        String(localized: "Pinned")
       case .content:
-        archiveVisible ? "Archived" : (sidebarAsInbox ? "Open" : "Chats")
+        archiveVisible ? String(localized: "Archived") : (sidebarAsInbox ? "Open" : "Chats")
       }
     }
   }

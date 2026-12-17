@@ -122,8 +122,8 @@ final class ComposeVoiceButton: NSView {
         button.imagePosition = .imageOnly
         button.imageScaling = .scaleNone
         button.image = image
-        button.toolTip = "Record voice message"
-        button.setAccessibilityLabel("Record voice message")
+        button.toolTip = String(localized: "Record voice message")
+        button.setAccessibilityLabel(String(localized: "Record voice message"))
         button.bezelStyle = .glass
         button.borderShape = .circle
         button.isBordered = true
@@ -194,7 +194,7 @@ final class ComposeVoiceButton: NSView {
       }
       menu.addItem(.separator())
     }
-    menu.addItem(.sectionHeader(title: "Transcribe With"))
+    menu.addItem(.sectionHeader(title: String(localized: "Transcribe With")))
     SpeechLanguages.refresh()
     let selectedEngine = DictationEngine.selected
     for engine in DictationEngine.available {

@@ -38,7 +38,7 @@ final class RichBlockTableNodeView: RichBlockRenderableView {
     layer?.masksToBounds = true
     addSubview(scrollView)
     setAccessibilityRole(.group)
-    setAccessibilityLabel("Table")
+    setAccessibilityLabel(String(localized: "Table"))
   }
 
   @available(*, unavailable)

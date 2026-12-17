@@ -17,9 +17,9 @@ enum UploadFileError: LocalizedError {
   var errorDescription: String? {
     switch self {
     case let .permissionDenied(filename):
-      "Cannot access '\(filename)'. Make sure you have permission to view this file."
+      String(localized: "Cannot access '\(filename)'. Make sure you have permission to view this file.")
     case let .invalidFile(filename):
-      "'\(filename)' could not be opened. The file might be corrupted or in an unsupported format."
+      String(localized: "'\(filename)' could not be opened. The file might be corrupted or in an unsupported format.")
     case let .unknown(error):
       error.localizedDescription
     }
@@ -28,11 +28,11 @@ enum UploadFileError: LocalizedError {
   var recoverySuggestion: String? {
     switch self {
     case .permissionDenied:
-      "Try selecting a different file or check the file permissions in Finder."
+      String(localized: "Try selecting a different file or check the file permissions in Finder.")
     case .invalidFile:
-      "Please select a valid image file."
+      String(localized: "Please select a valid image file.")
     case .unknown:
-      "Please try again or select a different file."
+      String(localized: "Please try again or select a different file.")
     }
   }
 }
@@ -156,8 +156,8 @@ final class AccountSettingsPhotoViewModel: ObservableObject {
   private func showError(_ error: UploadFileError) {
     showUploadSheet = false
     errorState = ErrorState(
-      title: "Upload Error",
-      message: error.errorDescription ?? "An unknown error occurred",
+      title: String(localized: "Upload Error"),
+      message: error.errorDescription ?? String(localized: "An unknown error occurred"),
       suggestion: error.recoverySuggestion
     )
   }
@@ -310,8 +310,8 @@ struct AccountSettingsDetailView: View {
 
   private func handleFilePickerFailure(_: Error) {
     photoViewModel.errorState = AccountSettingsPhotoViewModel.ErrorState(
-      title: "Selection Error",
-      message: "Could not select the image file.",
+      title: String(localized: "Selection Error"),
+      message: String(localized: "Could not select the image file."),
       suggestion: "Please try selecting a different image."
     )
   }
@@ -404,7 +404,7 @@ private struct AccountProfileSection: View {
   }
 
   private var displayName: String {
-    user.fullName.settingsTrimmed.isEmpty ? "Unnamed Account" : user.fullName
+    user.fullName.settingsTrimmed.isEmpty ? String(localized: "Unnamed Account") : user.fullName
   }
 
   private func nonEmpty(_ value: String?) -> String? {
@@ -881,17 +881,17 @@ private struct AccountSessionRow: View {
   private var clientTitle: String {
     switch session.clientType {
     case "macos":
-      "Inline for Mac"
+      String(localized: "Inline for Mac")
     case "ios":
-      "Inline for iOS"
+      String(localized: "Inline for iOS")
     case "web":
-      "Inline Web"
+      String(localized: "Inline Web")
     case "cli":
-      "Inline CLI"
+      String(localized: "Inline CLI")
     case "api":
-      "API"
+      String(localized: "API")
     default:
-      "Unknown Client"
+      String(localized: "Unknown Client")
     }
   }
 

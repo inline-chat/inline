@@ -818,7 +818,7 @@ extension NewPhotoView {
       let png = bitmap.representation(using: .png, properties: [:])
     else {
       Task { @MainActor in
-        ToastCenter.shared.showError("Failed to copy image")
+        ToastCenter.shared.showError(String(localized: "Failed to copy image"))
       }
       return
     }
@@ -835,7 +835,7 @@ extension NewPhotoView {
     } catch {
       Log.shared.error("Failed to write temp image for pasteboard: \(error)")
       Task { @MainActor in
-        ToastCenter.shared.showError("Failed to copy image")
+        ToastCenter.shared.showError(String(localized: "Failed to copy image"))
       }
       return
     }
@@ -854,14 +854,14 @@ extension NewPhotoView {
     pasteboard.writeObjects([item])
 
     Task { @MainActor in
-      ToastCenter.shared.showSuccess("Copied image")
+      ToastCenter.shared.showSuccess(String(localized: "Copied image"))
     }
   }
 
   @objc func saveImage() {
     guard currentImage != nil else {
       Task { @MainActor in
-        ToastCenter.shared.showError("Failed to save image")
+        ToastCenter.shared.showError(String(localized: "Failed to save image"))
       }
       return
     }
@@ -889,7 +889,7 @@ extension NewPhotoView {
           localUrl = await FileCache.shared.downloadAndWait(photo: photoInfo, reloadMessageOnFinish: self.fullMessage.message)
         }
         guard let localUrl else {
-          ToastCenter.shared.showError("Image isn’t downloaded yet")
+          ToastCenter.shared.showError(String(localized: "Image isn’t downloaded yet"))
           return
         }
         self.copySavedImage(from: localUrl, to: url)
@@ -905,14 +905,14 @@ extension NewPhotoView {
         }
         try fileManager.copyItem(at: localUrl, to: url)
         Task { @MainActor in
-          ToastCenter.shared.showSuccess("Image saved", actionTitle: "Show") {
+          ToastCenter.shared.showSuccess(String(localized: "Image saved"), actionTitle: String(localized: "Show")) {
             NSWorkspace.shared.activateFileViewerSelecting([url])
           }
         }
       } catch {
         Log.shared.error("Failed to save image: \(error)")
         Task { @MainActor in
-          ToastCenter.shared.showError("Failed to save image")
+          ToastCenter.shared.showError(String(localized: "Failed to save image"))
         }
       }
   }

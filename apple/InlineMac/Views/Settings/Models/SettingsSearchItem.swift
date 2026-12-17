@@ -252,9 +252,9 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .skilledAgents: "Skilled Agents"
     case .signedInDevices: "Signed-In Devices"
 #if SPARKLE
-    case .softwareUpdate: "Software Update"
-    case .automaticUpdates: "Automatic Updates"
-    case .updateChannel: "Update Channel"
+    case .softwareUpdate: LocalizedStringResource("Software Update")
+    case .automaticUpdates: LocalizedStringResource("Automatic Updates")
+    case .updateChannel: LocalizedStringResource("Update Channel")
 #endif
     case .newThreadAgentPicker: "New Thread Agent Picker"
     case .sidebarAgentRowNewThread: "Agent Row New Thread Button"

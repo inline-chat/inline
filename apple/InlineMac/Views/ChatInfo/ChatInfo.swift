@@ -23,9 +23,9 @@ private enum ChatVisibilitySelection: String, CaseIterable, Hashable {
   var title: String {
     switch self {
       case .publicChat:
-        "Public"
+        String(localized: "Public")
       case .privateChat:
-        "Private"
+        String(localized: "Private")
     }
   }
 }
@@ -99,9 +99,9 @@ struct ChatInfo: View {
     if let userInfo {
       userInfo.user.fullName
     } else if let chat = currentChat {
-      chat.humanReadableTitle ?? "Chat"
+      chat.humanReadableTitle ?? String(localized: "Chat")
     } else {
-      "Chat"
+      String(localized: "Chat")
     }
   }
 
@@ -340,7 +340,7 @@ struct ChatInfo: View {
           emoji: chatIconBinding,
           targetSize: CGSize(width: 88, height: 88),
           isDisabled: isSavingIcon,
-          accessibilityLabel: "Thread icon"
+          accessibilityLabel: String(localized: "Thread icon")
         ) { _, _, isDisabled in
           ChatIcon(peer: .chat(chat), size: 88)
             .opacity(isDisabled ? 0.65 : 1)
@@ -445,21 +445,21 @@ struct ChatInfo: View {
     switch action {
     case .open:
       tileButton(
-        subject.isThread ? "Open" : "Message",
+        subject.isThread ? String(localized: "Open") : String(localized: "Message"),
         systemImage: subject.isThread ? "bubble.left.and.bubble.right" : "message",
-        help: subject.isThread ? "Open this thread" : "Open your chat"
+        help: subject.isThread ? String(localized: "Open this thread") : String(localized: "Open your chat")
       ) {
         dependencies?.requestOpenChat(peer: peerId)
       }
     case .search:
-      tileButton("Search", systemImage: "magnifyingglass", help: "Search messages in this chat") {
+      tileButton(String(localized: "Search"), systemImage: "magnifyingglass", help: String(localized: "Search messages in this chat")) {
         searchInChat()
       }
     case .notifications:
       notificationsButton
     case .follow:
       tileButton(
-        isFollowing ? "Following" : "Follow",
+        isFollowing ? String(localized: "Following") : String(localized: "Follow"),
         systemImage: isFollowing ? "checkmark.circle" : "eye",
         help: ChatToolbarFollowPresentation(isFollowing: isFollowing).tooltip
       ) {
@@ -471,11 +471,11 @@ struct ChatInfo: View {
         AgentOutputModeSettingsRow(peer: peerId, botUserID: bot.user.id, style: .actionTile)
       }
     case .share:
-      tileButton("Share", systemImage: "person.crop.circle.badge.plus", help: "Choose who can message this bot") {
+      tileButton(String(localized: "Share"), systemImage: "person.crop.circle.badge.plus", help: String(localized: "Choose who can message this bot")) {
         showBotAccess = true
       }
     case .addMembers:
-      tileButton("Add", systemImage: "person.badge.plus", help: "Add people or groups to this thread") {
+      tileButton(String(localized: "Add"), systemImage: "person.badge.plus", help: String(localized: "Add people or groups to this thread")) {
         showAddParticipants = true
       }
     }
@@ -502,7 +502,7 @@ struct ChatInfo: View {
       notificationMenuItems
     } label: {
       PeerInfoActionTile(
-        notifications.isMuted ? "Unmute" : "Mute",
+        notifications.isMuted ? String(localized: "Unmute") : String(localized: "Mute"),
         systemImage: notifications.isMuted ? "bell.slash.fill" : "bell",
         detail: notifications.isMuted ? nil : notificationDetail(notifications),
         isHighlighted: notifications.isMuted
@@ -522,7 +522,7 @@ struct ChatInfo: View {
   /// "Mentions" under Mute when only mentions notify, so the row shows the state.
   private func notificationDetail(_ notifications: PeerInfoNotificationsPresentation) -> String? {
     switch notifications.effectiveMode {
-    case .mentions, .onlyMentions, .importantOnly: "Mentions"
+    case .mentions, .onlyMentions, .importantOnly: String(localized: "Mentions")
     default: nil
     }
   }
@@ -531,12 +531,24 @@ struct ChatInfo: View {
   private var notificationMenuItems: some View {
     let defaultMode = PeerInfoNotificationsPresentation(selection: .global, globalMode: notificationSettings.mode)
     Section {
-      notificationMenuItem(.global, title: "Default (\(defaultMode.isMuted ? "Muted" : defaultMode.title == "Mentions" ? "Mentions" : "All Messages"))")
+      notificationMenuItem(.global, title: defaultMenuTitle(defaultMode))
     }
     Section("This Chat") {
-      notificationMenuItem(.all, title: "All Messages")
-      notificationMenuItem(.mentions, title: "Mentions Only")
-      notificationMenuItem(.none, title: "None")
+      notificationMenuItem(.all, title: String(localized: "All Messages"))
+      notificationMenuItem(.mentions, title: String(localized: "Mentions Only"))
+      notificationMenuItem(.none, title: String(localized: "None"))
+    }
+  }
+
+  private func defaultMenuTitle(_ defaultMode: PeerInfoNotificationsPresentation) -> String {
+    if defaultMode.isMuted {
+      return String(localized: "Default (Muted)", comment: "Chat notification menu: follow the global setting, which is muted.")
+    }
+    return switch defaultMode.effectiveMode {
+    case .mentions, .onlyMentions, .importantOnly:
+      String(localized: "Default (Mentions)", comment: "Chat notification menu: follow the global setting, which is mentions only.")
+    default:
+      String(localized: "Default (All Messages)", comment: "Chat notification menu: follow the global setting, which is all messages.")
     }
   }
 
@@ -554,7 +566,7 @@ struct ChatInfo: View {
     updateNotificationSettings(selection)
     guard announce else { return }
     let next = PeerInfoNotificationsPresentation(selection: selection, globalMode: notificationSettings.mode)
-    ToastCenter.shared.showSuccess(next.isMuted ? "Muted" : "Unmuted")
+    ToastCenter.shared.showSuccess(next.isMuted ? String(localized: "Muted") : String(localized: "Unmuted"))
   }
 
   private func searchInChat() {
@@ -606,9 +618,9 @@ struct ChatInfo: View {
           PeerInfoActionRowButton(
             caption: nil,
             title: space.displayName,
-            detail: "Space",
+            detail: String(localized: "Space"),
             kind: .navigation,
-            help: "Show this space in the sidebar",
+            help: String(localized: "Show this space in the sidebar"),
             action: { dependencies?.openSpaceContext(id: space.id, name: space.displayName, keeping: peerId) },
             leading: { SpaceAvatar(space: space, size: 24, cornerRadius: 6) },
             trailing: { EmptyView() }
@@ -617,10 +629,10 @@ struct ChatInfo: View {
         if let parentChatId = subject.parentChatId {
           PeerInfoActionRowButton(
             caption: nil,
-            title: parent?.humanReadableTitle ?? "Parent thread",
-            detail: subject.parentMessageId != nil ? "Started from a message here" : "Parent thread",
+            title: parent?.humanReadableTitle ?? String(localized: "Parent thread"),
+            detail: subject.parentMessageId != nil ? String(localized: "Started from a message here") : String(localized: "Parent thread"),
             kind: .navigation,
-            help: subject.parentMessageId != nil ? "Show the message this thread started from" : "Open the parent thread",
+            help: subject.parentMessageId != nil ? String(localized: "Show the message this thread started from") : String(localized: "Open the parent thread"),
             action: {
               let parentPeer = parent?.deepLinkPeer ?? .thread(id: parentChatId)
               dependencies?.requestOpenChat(peer: parentPeer, targetMessageId: subject.parentMessageId)
@@ -658,7 +670,7 @@ struct ChatInfo: View {
     ToolbarItemGroup(placement: .primaryAction) {
       if canEdit {
         Button("Edit") { edit() }
-          .help(subject.isThread ? "Edit this thread’s name, icon and visibility" : "Edit this bot’s profile")
+          .help(subject.isThread ? String(localized: "Edit this thread’s name, icon and visibility") : String(localized: "Edit this bot’s profile"))
       }
       if let dependencies {
         ChatToolbarMenuButton(
@@ -717,8 +729,8 @@ struct ChatInfo: View {
   private var threadsTab: some View {
     if let threadsModel {
       PeerInfoMacThreadsList(model: threadsModel, emptyMessage: subject.isThread
-        ? "No subthreads yet. Reply in a thread to start one."
-        : "No shared threads yet.")
+        ? String(localized: "No subthreads yet. Reply in a thread to start one.")
+        : String(localized: "No shared threads yet."))
     } else {
       resourceResolutionView
     }
@@ -980,7 +992,7 @@ struct ChatInfo: View {
     let pasteboard = NSPasteboard.general
     pasteboard.clearContents()
     pasteboard.setString(String(threadId), forType: .string)
-    ToastCenter.shared.showSuccess("Copied chat ID")
+    ToastCenter.shared.showSuccess(String(localized: "Copied chat ID"))
   }
 
   private func loadVisibilityPermissions() async {
@@ -1201,7 +1213,7 @@ private final class ChatInfoAvatarQuickLookPresenter: NSObject, ObservableObject
     let title = user.displayName.isEmpty ? "Avatar" : user.displayName
 
     guard let source = UserAvatarImageSource(user: user, scale: scale) else {
-      ToastCenter.shared.showError("Avatar isn't available")
+      ToastCenter.shared.showError(String(localized: "Avatar isn't available"))
       return
     }
 
@@ -1214,7 +1226,7 @@ private final class ChatInfoAvatarQuickLookPresenter: NSObject, ObservableObject
       let previewURL = try makeTempURL(for: image)
       present(url: previewURL, title: title)
     } catch {
-      ToastCenter.shared.showError("Failed to open avatar")
+      ToastCenter.shared.showError(String(localized: "Failed to open avatar"))
     }
   }
 
@@ -1371,7 +1383,7 @@ private struct ChatInfoParticipantsList: View {
       }
 
       if !sortedGroups.isEmpty {
-        PeerInfoCard(sortedGroups.count == 1 ? "1 Group" : "\(sortedGroups.count) Groups") {
+        PeerInfoCard(String(localized: "\(sortedGroups.count) Groups")) {
           ForEach(sortedGroups) { group in
             ChatInfoGroupAccessRow(
               group: group,
@@ -1382,12 +1394,12 @@ private struct ChatInfoParticipantsList: View {
         }
       }
 
-      PeerInfoCard(sortedParticipants.count == 1 ? "1 Person" : "\(sortedParticipants.count) People") {
+      PeerInfoCard(String(localized: "\(sortedParticipants.count) People")) {
         if canAddParticipants {
           PeerInfoActionRowButton(
-            title: "Add Members",
+            title: String(localized: "Add Members"),
             kind: .action(systemImage: "plus"),
-            help: "Add people or groups to this thread",
+            help: String(localized: "Add people or groups to this thread"),
             action: onAddParticipants,
             leading: { PeerInfoRowIcon(systemImage: "person.badge.plus") },
             trailing: { EmptyView() }
@@ -1468,7 +1480,7 @@ private struct ChatInfoGroupAccessRow: View {
   }
 
   private var subtitle: String {
-    let count = group.memberCount == 1 ? "1 person" : "\(group.memberCount) people"
+    let count = String(localized: "\(group.memberCount) people")
     guard let description = group.description, !description.isEmpty else { return count }
     return "\(description) · \(count)"
   }

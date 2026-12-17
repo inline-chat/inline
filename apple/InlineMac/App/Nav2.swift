@@ -70,7 +70,7 @@ enum TabId: Hashable, Codable {
       case let .space(_, name):
         name
       case .home:
-        "Home"
+        String(localized: "Home")
     }
   }
 }

@@ -235,7 +235,7 @@ private struct ChatToolbarNotificationPopover: View {
   private func title(for option: DialogNotificationSettingSelection) -> String {
     switch option {
       case .global:
-        "Default"
+        String(localized: "Default")
       default:
         option.title
     }

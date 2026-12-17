@@ -66,7 +66,7 @@ final class VideoAttachmentView: NSView, QLPreviewItem {
 
   private func setupContextMenu() {
     let menu = NSMenu()
-    let removeItem = NSMenuItem(title: "Remove", action: #selector(removeButtonClicked), keyEquivalent: "")
+    let removeItem = NSMenuItem(title: String(localized: "Remove"), action: #selector(removeButtonClicked), keyEquivalent: "")
     removeItem.target = self
     removeItem.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
     menu.addItem(removeItem)
@@ -201,7 +201,7 @@ final class VideoAttachmentView: NSView, QLPreviewItem {
 
   // MARK: Quick Look
 
-  var previewItemTitle: String? { "Video" }
+  var previewItemTitle: String? { String(localized: "Video") }
   @objc var previewItemURL: URL? { videoURL }
 
   private func showQuickLookPreview() {

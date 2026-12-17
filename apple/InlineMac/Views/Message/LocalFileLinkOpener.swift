@@ -125,16 +125,16 @@ enum LocalFileLinkOpener {
 
     let alert = NSAlert()
     alert.alertStyle = .warning
-    alert.messageText = canOpen ? "Open a file from \(name)?" : "Show a file from \(name) in Finder?"
-    alert.informativeText = "\(link.path)\n\nThis link points to a file on your Mac. Continue only if you expected it."
+    alert.messageText = canOpen ? String(localized: "Open a file from \(name)?") : String(localized: "Show a file from \(name) in Finder?")
+    alert.informativeText = String(localized: "\(link.path)\n\nThis link points to a file on your Mac. Continue only if you expected it.")
     if canOpen {
-      alert.addButton(withTitle: "Open")
+      alert.addButton(withTitle: String(localized: "Open"))
     }
-    alert.addButton(withTitle: "Show in Finder")
-    alert.addButton(withTitle: "Cancel")
+    alert.addButton(withTitle: String(localized: "Show in Finder"))
+    alert.addButton(withTitle: String(localized: "Cancel"))
     if sender != nil {
       alert.showsSuppressionButton = true
-      alert.suppressionButton?.title = "Always allow file links from \(name)"
+      alert.suppressionButton?.title = String(localized: "Always allow file links from \(name)")
     }
 
     let response = alert.runModal()
@@ -152,9 +152,9 @@ enum LocalFileLinkOpener {
 
   private static func showUnavailable(_ link: LocalFileLink) {
     let alert = NSAlert()
-    alert.messageText = "Inline can't access this file"
-    alert.informativeText = "\(link.path)\n\nIt may be on another computer, or it may have been moved or deleted."
-    alert.addButton(withTitle: "OK")
+    alert.messageText = String(localized: "Inline can't access this file")
+    alert.informativeText = String(localized: "\(link.path)\n\nIt may be on another computer, or it may have been moved or deleted.")
+    alert.addButton(withTitle: String(localized: "OK"))
     alert.runModal()
   }
 }

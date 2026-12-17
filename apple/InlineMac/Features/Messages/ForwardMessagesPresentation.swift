@@ -33,7 +33,7 @@ final class ForwardMessagesPresenter {
             $0.chatId == source.chatId && $0.message.messageId > 0 && !$0.message.isServiceMessage
               && !$0.message.isSubthreadPlacement && ($0.message.status == nil || $0.message.status == .sent)
           }) else {
-      ToastCenter.shared.showError("These messages cannot be forwarded.")
+      ToastCenter.shared.showError(String(localized: "These messages cannot be forwarded."))
       return
     }
     Task { @MainActor in
@@ -46,10 +46,10 @@ final class ForwardMessagesPresenter {
         if case let .forwardMessages(response) = result, response.updates.isEmpty {
           _ = await dependencies.realtimeV2.sendQueued(.getChatHistory(peer: destination.peerId))
         }
-        ToastCenter.shared.showSuccess("Forwarded to \(destination.title)")
+        ToastCenter.shared.showSuccess(String(localized: "Forwarded to \(destination.title)"))
       } catch {
         ToastCenter.shared.showError(
-          "Could not confirm forwarding. Messages may already have arrived. Check before retrying. \(error.localizedDescription)"
+          String(localized: "Could not confirm forwarding. Messages may already have arrived. Check before retrying. \(error.localizedDescription)")
         )
       }
     }
@@ -107,7 +107,7 @@ struct ForwardMessagesPresentation: ViewModifier {
             },
             onComplete: { count in
               request.onComplete?()
-              ToastCenter.shared.showSuccess(count == 1 ? "Forwarded" : "Forwarded to \(count) chats")
+              ToastCenter.shared.showSuccess(count == 1 ? String(localized: "Forwarded") : String(localized: "Forwarded to \(count) chats"))
             }
           )
           .accentColor(Color(nsColor: Theme.accentColor))
@@ -180,7 +180,7 @@ struct ForwardMessagesPresentation: ViewModifier {
       }
     }
 
-    ToastCenter.shared.showSuccess("Forwarded to \(destinations.count) chats")
+    ToastCenter.shared.showSuccess(String(localized: "Forwarded to \(destinations.count) chats"))
   }
 }
 
@@ -188,6 +188,6 @@ private enum QuickForwardError: LocalizedError {
   case missingChat
 
   var errorDescription: String? {
-    "This chat is no longer available. Close the picker and choose another chat."
+    String(localized: "This chat is no longer available. Close the picker and choose another chat.")
   }
 }

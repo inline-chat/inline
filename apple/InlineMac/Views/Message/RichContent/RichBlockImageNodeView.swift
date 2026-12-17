@@ -51,14 +51,14 @@ final class RichBlockImageNodeView: RichBlockRenderableView {
 
     switch image.state {
     case .pending:
-      setAccessibilityLabel("Image loading")
+      setAccessibilityLabel(String(localized: "Image loading"))
       clearPhoto()
     case .unavailable:
-      setAccessibilityLabel("Image unavailable")
+      setAccessibilityLabel(String(localized: "Image unavailable"))
       clearPhoto()
       unavailableIcon.isHidden = false
     case let .ready(photoInfo):
-      setAccessibilityLabel("Image")
+      setAccessibilityLabel(String(localized: "Image"))
       if let photoView, currentPhoto?.id == photoInfo.id {
         if currentPhoto != photoInfo {
           photoView.update(with: photoInfo)

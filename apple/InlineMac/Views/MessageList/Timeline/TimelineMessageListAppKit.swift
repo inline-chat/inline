@@ -1350,7 +1350,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
         }
         let towards = direction(to: messageId)
         guard outcome != .empty, chatRows.loadLocalWindowAroundMessage(messageId: messageId, publish: false) else {
-          ToastCenter.shared.showError("Could not load that message")
+          ToastCenter.shared.showError(String(localized: "Could not load that message"))
           return
         }
         _ = chatRows.syncFromViewModelAfterManualMutation()
@@ -1364,7 +1364,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
             rows: chatRows.rows, coverage: coverage(), scroll: fallback.map { .to($0, .center) } ?? .latest,
             timing: .standard, arrives: false, towards: towards
           ))
-          ToastCenter.shared.showError("Could not load that message")
+          ToastCenter.shared.showError(String(localized: "Could not load that message"))
           return
         }
         chatRows.setHistoryAnchor(shown)
@@ -1377,7 +1377,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
           highlightWhenLanded(request, revision: revision, delay: opening ? 0.45 : 0.4)
         } else if !(shown < messageId && shown == chatRows.highestPositiveMessageId) {
           // Landing on the newest message below the target is the ordinary latest view, not a detour to announce.
-          ToastCenter.shared.showInfo("Message unavailable. Showing nearby history.")
+          ToastCenter.shared.showInfo(String(localized: "Message unavailable. Showing nearby history."))
         }
       } catch is CancellationError {
         return
@@ -1385,7 +1385,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
         guard let self, !Task.isCancelled, !isDisposed, jumpRevision == revision else { return }
         jumpTask = nil
         log.error("Failed to load history for message focus", error: error)
-        ToastCenter.shared.showError("Could not load that message")
+        ToastCenter.shared.showError(String(localized: "Could not load that message"))
       }
     }
   }

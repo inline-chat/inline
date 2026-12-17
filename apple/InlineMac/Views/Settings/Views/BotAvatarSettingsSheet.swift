@@ -15,24 +15,24 @@ private enum BotAvatarSettingsError: LocalizedError {
   var errorDescription: String? {
     switch self {
       case let .permissionDenied(filename):
-        "Cannot access '\(filename)'. Make sure you have permission to view this file."
+        String(localized: "Cannot access '\(filename)'. Make sure you have permission to view this file.")
       case let .invalidArchive(message):
         message
       case .uploadFailed:
-        "Failed to upload the bot avatar."
+        String(localized: "Failed to upload the bot avatar.")
       case .updateFailed:
-        "Failed to update the bot avatar."
+        String(localized: "Failed to update the bot avatar.")
     }
   }
 
   var recoverySuggestion: String? {
     switch self {
       case .permissionDenied:
-        "Try selecting a different file or check the file permissions in Finder."
+        String(localized: "Try selecting a different file or check the file permissions in Finder.")
       case .invalidArchive:
-        "Choose a zip exported in the Codex pet format."
+        String(localized: "Choose a zip exported in the Codex pet format.")
       case .uploadFailed, .updateFailed:
-        "Please try again."
+        String(localized: "Please try again.")
     }
   }
 }
@@ -285,7 +285,7 @@ private final class BotAvatarSettingsViewModel: ObservableObject {
 
   private func showError(_ error: BotAvatarSettingsError) {
     errorState = ErrorState(
-      message: error.errorDescription ?? "Failed to update the bot avatar.",
+      message: error.errorDescription ?? String(localized: "Failed to update the bot avatar."),
       suggestion: error.recoverySuggestion
     )
   }
@@ -301,7 +301,7 @@ private final class BotAvatarSettingsViewModel: ObservableObject {
 
     Log.shared.error("Failed to select bot avatar archive", error: error)
     errorState = ErrorState(
-      message: "Could not select the bot avatar archive.",
+      message: String(localized: "Could not select the bot avatar archive."),
       suggestion: "Please try selecting a different zip file."
     )
   }
@@ -395,8 +395,8 @@ struct BotAvatarSettingsSheet: View {
   }
 
   private var currentAvatarTitle: String {
-    guard currentBot.hasBotAvatar else { return "No avatar configured." }
-    return currentBot.botAvatar.displayName.isEmpty ? "Avatar configured." : currentBot.botAvatar.displayName
+    guard currentBot.hasBotAvatar else { return String(localized: "No avatar configured.") }
+    return currentBot.botAvatar.displayName.isEmpty ? String(localized: "Avatar configured.") : currentBot.botAvatar.displayName
   }
 
   private var currentAvatarDescription: String? {

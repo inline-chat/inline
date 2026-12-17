@@ -150,7 +150,7 @@ struct AgentSetupWizardFooter: View {
           }
         }
       case .installingCLI, .signingIn, .discovering, .settingUp:
-        Button(model.isCancelling ? "Cancelling…" : "Cancel") {
+        Button(model.isCancelling ? String(localized: "Cancelling…") : String(localized: "Cancel")) {
           model.cancelOperation()
         }
         .disabled(model.isCancelling)
@@ -170,7 +170,7 @@ struct AgentSetupReplacementButton: View {
   let action: () -> Void
 
   private var label: String {
-    presentation?.replacementActionLabel ?? "Replace Existing Setup…"
+    presentation?.replacementActionLabel ?? String(localized: "Replace Existing Setup…")
   }
 
   var body: some View {
@@ -237,7 +237,7 @@ private struct AgentSetupRemoteMachineRow: View {
     let pasteboard = NSPasteboard.general
     pasteboard.clearContents()
     pasteboard.setString(remoteSetup.prompt, forType: .string)
-    ToastCenter.shared.showSuccess("Copied setup prompt")
+    ToastCenter.shared.showSuccess(String(localized: "Copied setup prompt"))
   }
 }
 
@@ -414,7 +414,7 @@ private struct AgentSetupHarnessResourcesMenu: View {
     let pasteboard = NSPasteboard.general
     pasteboard.clearContents()
     pasteboard.setString(prompt, forType: .string)
-    ToastCenter.shared.showSuccess("Copied setup prompt")
+    ToastCenter.shared.showSuccess(String(localized: "Copied setup prompt"))
   }
 }
 
@@ -1006,7 +1006,7 @@ private struct AgentSetupRecoveryCard: View {
     let pasteboard = NSPasteboard.general
     pasteboard.clearContents()
     pasteboard.setString(command, forType: .string)
-    ToastCenter.shared.showSuccess("Copied command")
+    ToastCenter.shared.showSuccess(String(localized: "Copied command"))
   }
 }
 

@@ -485,7 +485,7 @@ struct GridFloatingCallView: View {
       GridFloatingCallButton(
         systemName: rooms.media.isMicrophoneEnabled ? "mic.fill" : "mic.slash.fill",
         isActive: rooms.media.isMicrophoneEnabled,
-        help: rooms.media.isMicrophoneEnabled ? "Mute microphone" : "Unmute microphone"
+        help: rooms.media.isMicrophoneEnabled ? String(localized: "Mute microphone") : String(localized: "Unmute microphone")
       ) {
         rooms.toggleMicrophone(spaceID: room.spaceID)
       }
@@ -494,13 +494,13 @@ struct GridFloatingCallView: View {
       GridFloatingCallButton(
         systemName: isSharingScreen ? "rectangle.on.rectangle.slash" : "rectangle.on.rectangle",
         isActive: isSharingScreen,
-        help: isSharingScreen ? "Stop sharing screen" : "Share screen"
+        help: isSharingScreen ? String(localized: "Stop sharing screen") : String(localized: "Share screen")
       ) {
         rooms.toggleScreenShare()
       }
       .modifier(GridFloatingCallFold(isFolded: folded, depth: 1))
 
-      GridFloatingCallButton(systemName: "door.left.hand.open", isDestructive: true, help: "Leave room") {
+      GridFloatingCallButton(systemName: "door.left.hand.open", isDestructive: true, help: String(localized: "Leave room")) {
         rooms.leaveCurrentRoom(spaceID: room.spaceID)
       }
       .modifier(GridFloatingCallFold(isFolded: folded, depth: 0))

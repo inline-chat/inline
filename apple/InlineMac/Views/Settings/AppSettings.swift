@@ -23,11 +23,11 @@ enum AppAppearance: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .system:
-      return "Auto"
+      return String(localized: "Auto")
     case .light:
-      return "Light"
+      return String(localized: "Light")
     case .dark:
-      return "Dark"
+      return String(localized: "Dark")
     }
   }
 
@@ -52,9 +52,9 @@ enum MacToolbarStyle: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .unified:
-      return "Unified"
+      return String(localized: "Unified")
     case .unifiedCompact:
-      return "Compact"
+      return String(localized: "Compact")
     }
   }
 
@@ -82,15 +82,15 @@ enum SidebarCleanupInterval: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .twelveHours:
-      return "12 hrs"
+      return String(localized: "12 hrs")
     case .twentyFourHours:
-      return "24 hrs"
+      return String(localized: "24 hrs")
     case .twoDays:
-      return "2 days"
+      return String(localized: "2 days")
     case .fiveDays:
-      return "5 days"
+      return String(localized: "5 days")
     case .never:
-      return "Off"
+      return String(localized: "Off")
     }
   }
 
@@ -112,15 +112,15 @@ enum SidebarCleanupInterval: String, CaseIterable, Identifiable {
   var detailText: String {
     switch self {
     case .twelveHours:
-      return "Close chats I haven't opened or sent to in 12 hrs."
+      return String(localized: "Close chats I haven't opened or sent to in 12 hrs.")
     case .twentyFourHours:
-      return "Close chats I haven't opened or sent to in 24 hrs."
+      return String(localized: "Close chats I haven't opened or sent to in 24 hrs.")
     case .twoDays:
-      return "Close chats I haven't opened or sent to in 2 days."
+      return String(localized: "Close chats I haven't opened or sent to in 2 days.")
     case .fiveDays:
-      return "Close chats I haven't opened or sent to in 5 days."
+      return String(localized: "Close chats I haven't opened or sent to in 5 days.")
     case .never:
-      return "Don't close chats automatically."
+      return String(localized: "Don't close chats automatically.")
     }
   }
 }
@@ -137,11 +137,11 @@ enum SidebarActiveRowStyle: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .solid:
-      return "Solid"
+      return String(localized: "Solid")
     case .glass:
-      return "Glass"
+      return String(localized: "Glass")
     case .gray:
-      return "Gray"
+      return String(localized: "Gray")
     }
   }
 }

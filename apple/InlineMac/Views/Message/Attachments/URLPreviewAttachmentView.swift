@@ -876,12 +876,12 @@ final class URLPreviewAttachmentView: NSView, AttachmentView {
 
     let menu = ContextMenu()
 
-    let openAction = NSMenuItem(title: "Open Link", action: #selector(openPreviewURLFromMenu), keyEquivalent: "")
+    let openAction = NSMenuItem(title: String(localized: "Open Link"), action: #selector(openPreviewURLFromMenu), keyEquivalent: "")
     openAction.target = self
     openAction.image = NSImage(systemSymbolName: "arrow.up.right.square", accessibilityDescription: nil)
     menu.addItem(openAction)
 
-    let copyAction = NSMenuItem(title: "Copy Link", action: #selector(copyPreviewURL), keyEquivalent: "")
+    let copyAction = NSMenuItem(title: String(localized: "Copy Link"), action: #selector(copyPreviewURL), keyEquivalent: "")
     copyAction.target = self
     copyAction.image = NSImage(systemSymbolName: "document.on.document", accessibilityDescription: nil)
     menu.addItem(copyAction)
@@ -893,7 +893,7 @@ final class URLPreviewAttachmentView: NSView, AttachmentView {
       menu.addItem(NSMenuItem.separator())
 
       let previewAction = NSMenuItem(
-        title: "Quick Look Image",
+        title: String(localized: "Quick Look Image"),
         action: #selector(openPhotoPreviewFromMenu),
         keyEquivalent: ""
       )
@@ -906,7 +906,7 @@ final class URLPreviewAttachmentView: NSView, AttachmentView {
       menu.addItem(NSMenuItem.separator())
 
       let excludeAction = NSMenuItem(
-        title: "Never Show Previews for \(exclusionContext.pattern.host)",
+        title: String(localized: "Never Show Previews for \(exclusionContext.pattern.host)"),
         action: #selector(neverShowPreviewFromMenu),
         keyEquivalent: ""
       )
@@ -918,7 +918,7 @@ final class URLPreviewAttachmentView: NSView, AttachmentView {
     if canRemovePreview {
       menu.addItem(NSMenuItem.separator())
 
-      let removeAction = NSMenuItem(title: "Remove", action: #selector(removePreviewFromMenu), keyEquivalent: "")
+      let removeAction = NSMenuItem(title: String(localized: "Remove"), action: #selector(removePreviewFromMenu), keyEquivalent: "")
       removeAction.target = self
       removeAction.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
       menu.addItem(removeAction)
@@ -957,19 +957,19 @@ final class URLPreviewAttachmentView: NSView, AttachmentView {
 
   private func showRemoveErrorAlert(error: Error) {
     let alert = NSAlert()
-    alert.messageText = "Remove Failed"
-    alert.informativeText = "Failed to remove the link preview: \(error.localizedDescription)"
+    alert.messageText = String(localized: "Remove Failed")
+    alert.informativeText = String(localized: "Failed to remove the link preview: \(error.localizedDescription)")
     alert.alertStyle = .critical
-    alert.addButton(withTitle: "OK")
+    alert.addButton(withTitle: String(localized: "OK"))
     alert.runModal()
   }
 
   private func showExcludeErrorAlert(error: Error) {
     let alert = NSAlert()
-    alert.messageText = "Update Failed"
-    alert.informativeText = "Failed to update URL preview settings: \(error.localizedDescription)"
+    alert.messageText = String(localized: "Update Failed")
+    alert.informativeText = String(localized: "Failed to update URL preview settings: \(error.localizedDescription)")
     alert.alertStyle = .critical
-    alert.addButton(withTitle: "OK")
+    alert.addButton(withTitle: String(localized: "OK"))
     alert.runModal()
   }
 

@@ -165,43 +165,43 @@ struct IntegrationOptionsView: View {
 
   private var statusText: String {
     if isLoading {
-      return provider == "linear" ? "Updating teams..." : "Updating Notion sources..."
+      return provider == "linear" ? String(localized: "Updating teams...") : String(localized: "Updating Notion sources...")
     }
     if let lastLoadedAt {
-      return "Updated \(lastLoadedAt.formatted(date: .abbreviated, time: .shortened))"
+      return String(localized: "Updated \(lastLoadedAt.formatted(date: .abbreviated, time: .shortened))")
     }
     if didLoadFromCache {
-      return "Showing cached results"
+      return String(localized: "Showing cached results")
     }
-    return provider == "linear" ? "Loading teams..." : "Loading Notion sources..."
+    return provider == "linear" ? String(localized: "Loading teams...") : String(localized: "Loading Notion sources...")
   }
 
   private var notionSelectionSummary: String {
     guard provider == "notion" else { return "" }
     if hadStaleNotionSelection {
-      return "Your previous Notion selection isn't valid for this space anymore. Select a Notion source again."
+      return String(localized: "Your previous Notion selection isn't valid for this space anymore. Select a Notion source again.")
     }
     guard let selectedDatabase, !selectedDatabase.isEmpty else {
-      return "Select a Notion source to enable \"Will Do\" tasks."
+      return String(localized: "Select a Notion source to enable \"Will Do\" tasks.")
     }
     guard let source = databases.first(where: { $0.id == selectedDatabase }) else {
-      return "Selected Notion source"
+      return String(localized: "Selected Notion source")
     }
-    return "Tasks will be created in \(source.title)."
+    return String(localized: "Tasks will be created in \(source.title).")
   }
 
   private var linearSelectionSummary: String {
     guard provider == "linear" else { return "" }
     if hadStaleCachedSelection {
-      return "Your previous selection wasn't saved for this space. Select a team again."
+      return String(localized: "Your previous selection wasn't saved for this space. Select a team again.")
     }
     guard let selectedTeamId, !selectedTeamId.isEmpty else {
-      return "Select a team to enable \"Create Linear Issue\"."
+      return String(localized: "Select a team to enable \"Create Linear Issue\".")
     }
     guard let team = teams.first(where: { $0.id == selectedTeamId }) else {
-      return "Default team selected"
+      return String(localized: "Default team selected")
     }
-    return "Issues will be created in \(team.name) (\(team.key))."
+    return String(localized: "Issues will be created in \(team.name) (\(team.key)).")
   }
 
   private func cacheNotionSelection(_ value: String) {

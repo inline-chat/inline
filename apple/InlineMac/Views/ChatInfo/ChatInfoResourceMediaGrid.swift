@@ -475,7 +475,7 @@ final class ChatInfoMediaGridController {
   private func localFile(for media: MediaMessage) async -> URL? {
     if let photo = media.photo {
       let url = await ChatInfoResourceFiles.ensurePhoto(photo, message: media.message)
-      if url == nil { ToastCenter.shared.showError("Couldn’t load this photo") }
+      if url == nil { ToastCenter.shared.showError(String(localized: "Couldn’t load this photo")) }
       return url
     }
     guard let video = media.video else { return nil }
@@ -492,7 +492,7 @@ final class ChatInfoMediaGridController {
       setTransfer(nil, for: media.id)
       if !wasCancelled, !FileDownloader.isCancellation(error) {
         Log.shared.error("Failed to download video for preview", error: error)
-        ToastCenter.shared.showError("Couldn’t download this video")
+        ToastCenter.shared.showError(String(localized: "Couldn’t download this video"))
       }
       return nil
     }

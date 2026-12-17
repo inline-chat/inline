@@ -60,8 +60,8 @@ final class ComposeEmojiButton: NSView {
 
     button.target = self
     button.action = #selector(handleClick)
-    button.toolTip = "Emoji"
-    button.setAccessibilityLabel("Emoji")
+    button.toolTip = String(localized: "Emoji")
+    button.setAccessibilityLabel(String(localized: "Emoji"))
 
     addSubview(button)
 

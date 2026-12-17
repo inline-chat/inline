@@ -24,8 +24,8 @@ final class RichBlockCodeNodeView: RichBlockRenderableView {
     button.imagePosition = .imageOnly
     button.imageScaling = .scaleProportionallyDown
     button.image = RichBlockCodeNodeView.copyIcon
-    button.toolTip = "Copy code"
-    button.setAccessibilityLabel("Copy code")
+    button.toolTip = String(localized: "Copy code")
+    button.setAccessibilityLabel(String(localized: "Copy code"))
     return button
   }()
   private var showsCopiedFeedback = false

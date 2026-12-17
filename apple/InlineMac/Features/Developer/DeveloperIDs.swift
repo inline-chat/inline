@@ -7,9 +7,9 @@ enum DeveloperIDs {
     let pasteboard = NSPasteboard.general
     pasteboard.clearContents()
     guard pasteboard.setString(String(id), forType: .string) else {
-      ToastCenter.shared.showError("Failed to copy \(label.lowercased())")
+      ToastCenter.shared.showError(String(localized: "Failed to copy \(label.lowercased())"))
       return
     }
-    ToastCenter.shared.showSuccess("Copied \(label.lowercased())")
+    ToastCenter.shared.showSuccess(String(localized: "Copied \(label.lowercased())"))
   }
 }

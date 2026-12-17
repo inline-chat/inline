@@ -114,9 +114,9 @@ struct IntegrationCard: View {
   }
 
   private var buttonTitle: String {
-    if isConnected { return "Connected" }
-    if isConnecting { return "Connecting..." }
-    return "Connect"
+    if isConnected { return String(localized: "Connected") }
+    if isConnecting { return String(localized: "Connecting...") }
+    return String(localized: "Connect")
   }
 
   private func connect() {

@@ -64,7 +64,7 @@ struct EmptyRouteView: View {
     switch action {
     case .setUpAgent:
       guard let dependencies else {
-        ToastCenter.shared.showError("Couldn’t open Agent Setup. Please try again.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t open Agent Setup. Please try again."))
         return
       }
       AgentSetupWindowController.show(using: dependencies)
@@ -78,12 +78,12 @@ struct EmptyRouteView: View {
     case .installTools:
       guard let url = URL(string: "https://inline.chat/docs/add-inline") else { return }
       if NSWorkspace.shared.open(url) == false {
-        ToastCenter.shared.showError("Couldn’t open the Inline setup guide. Please try again.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t open the Inline setup guide. Please try again."))
       }
 
     case .messageFounder:
       guard let dependencies else {
-        ToastCenter.shared.showError("Couldn’t start a DM with @mo. Please try again.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t start a DM with @mo. Please try again."))
         return
       }
       do {
@@ -92,12 +92,12 @@ struct EmptyRouteView: View {
         return
       } catch {
         Log.shared.error("Failed to open getting-started founder DM", error: error)
-        ToastCenter.shared.showError("Couldn’t start a DM with @mo. Please try again.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t start a DM with @mo. Please try again."))
       }
 
     case .joinCommunity:
       guard let dependencies else {
-        ToastCenter.shared.showError("Couldn’t join the Inline community. Please try again.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t join the Inline community. Please try again."))
         return
       }
       do {
@@ -107,7 +107,7 @@ struct EmptyRouteView: View {
         return
       } catch {
         Log.shared.error("Failed to join getting-started community", error: error)
-        ToastCenter.shared.showError("Couldn’t join the Inline community. Please try again.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t join the Inline community. Please try again."))
       }
     }
   }

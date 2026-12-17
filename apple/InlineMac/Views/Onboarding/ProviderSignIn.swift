@@ -76,7 +76,7 @@ struct OnboardingProviderSignIn: View {
   private var statusDescription: LocalizedStringResource {
     if coordinator.isRedeeming { return "Finishing sign-in…" }
     if openingBrowser || signInURL == nil {
-      return provider == .google ? "Opening Google Sign-In…" : "Opening Apple Sign-In…"
+      return provider == .google ? "Opening Google Sign-In…" : "Opening Apple Sign-In…" // l10n-ignore: LocalizedStringResource
     }
     return provider == .google
       ? "Complete Google Sign-In in your browser."

@@ -18,7 +18,7 @@ struct GeneralSettingsDetailView: View {
         Toggle(isOn: .constant(false)) {
           SettingsRowLabel(
             .launchAtLogin,
-            description: "Unavailable in local debug builds."
+            description: String(localized: "Unavailable in local debug builds.")
           )
         }
         .settingsSearchAnchor(.launchAtLogin)

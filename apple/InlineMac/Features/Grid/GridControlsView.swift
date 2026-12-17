@@ -30,8 +30,8 @@ struct GridControlPill: View {
     VStack(spacing: 8) {
       if media.providerCircuitOpen {
         GridMediaNotice(
-          title: "Voice connection paused",
-          actionTitle: "Leave Room",
+          title: String(localized: "Voice connection paused"),
+          actionTitle: String(localized: "Leave Room"),
           action: onLeave
         )
       } else if let screenCaptureError = media.screenCaptureError {
@@ -42,26 +42,26 @@ struct GridControlPill: View {
         )
       } else if media.microphonePermission == .denied || media.microphonePermission == .restricted {
         GridMediaNotice(
-          title: "Microphone access is off",
-          actionTitle: "Open Settings",
+          title: String(localized: "Microphone access is off"),
+          actionTitle: String(localized: "Open Settings"),
           action: openMicrophoneSettings
         )
       } else if case let .failed(message) = media.audioState {
         GridMediaNotice(
           title: message,
-          actionTitle: "Try Again",
+          actionTitle: String(localized: "Try Again"),
           action: onRetryAudio
         )
       } else if media.isMicrophoneEnabled, media.localAudioFlowState == .missing {
         GridMediaNotice(
-          title: "Microphone audio stopped",
-          actionTitle: "Try Again",
+          title: String(localized: "Microphone audio stopped"),
+          actionTitle: String(localized: "Try Again"),
           action: onRetryAudio
         )
       } else if media.hasRemoteAudioFlowFailure {
         GridMediaNotice(
-          title: "Incoming audio stalled",
-          actionTitle: "Try Again",
+          title: String(localized: "Incoming audio stalled"),
+          actionTitle: String(localized: "Try Again"),
           action: onRetryAudio
         )
       } else if let transcriptionNotice {
@@ -104,30 +104,30 @@ struct GridControlPill: View {
 
   private func screenCaptureNoticeTitle(_ error: String) -> String {
     guard CGPreflightScreenCaptureAccess() else {
-      return "Screen Recording access is off"
+      return String(localized: "Screen Recording access is off")
     }
     switch media.screenCaptureIssue {
     case .sourceDiscovery:
-      return "Displays couldn’t be loaded"
+      return String(localized: "Displays couldn’t be loaded")
     case .sharing:
       if error == "Screen sharing stopped" {
         return error
       }
       if error == "Screen sharing did not stop" {
-        return "Screen sharing couldn’t be stopped safely"
+        return String(localized: "Screen sharing couldn’t be stopped safely")
       }
-      return "Screen sharing couldn’t start"
+      return String(localized: "Screen sharing couldn’t start")
     case nil:
       return error
     }
   }
 
   private var screenCaptureNoticeActionTitle: String {
-    guard CGPreflightScreenCaptureAccess() else { return "Open Settings" }
+    guard CGPreflightScreenCaptureAccess() else { return String(localized: "Open Settings") }
     if media.screenCaptureError == "Screen sharing did not stop" {
-      return "Leave Room"
+      return String(localized: "Leave Room")
     }
-    return media.screenCaptureIssue == .sharing ? "Share Again" : "Refresh"
+    return media.screenCaptureIssue == .sharing ? String(localized: "Share Again") : String(localized: "Refresh")
   }
 
   private func screenCaptureNoticeAction() {
@@ -173,7 +173,7 @@ struct GridControlPill: View {
         onRefreshOutputDevices: onRefreshOutputDevices,
         onSetVolume: onSetOutputVolume
       )
-      GridCircularControlButton(help: "Leave room", action: onLeave) {
+      GridCircularControlButton(help: String(localized: "Leave room"), action: onLeave) {
         Image(systemName: "door.left.hand.open")
           .foregroundStyle(.pink)
       }
@@ -377,9 +377,9 @@ private struct GridScreenShareControl: View {
 
   private var screenShareControlLabel: String {
     if isLoadingScreenCaptureSources {
-      return "Loading displays"
+      return String(localized: "Loading displays")
     }
-    return media.isScreenShareRequested ? "Stop sharing screen" : "Share screen"
+    return media.isScreenShareRequested ? String(localized: "Stop sharing screen") : String(localized: "Share screen")
   }
 
   private var isStoppingScreenShare: Bool {

@@ -90,8 +90,8 @@ final class ActivityJumpButtonHostingView: NSControl {
 
   override func accessibilityLabel() -> String? {
     switch kind {
-      case .mention: count == 1 ? "1 unread mention" : "\(count) unread mentions"
-      case .reaction: count == 1 ? "1 unread reaction" : "\(count) unread reactions"
+      case .mention: String(localized: "\(count) unread mentions")
+      case .reaction: String(localized: "\(count) unread reactions")
     }
   }
 

@@ -224,7 +224,7 @@ private struct ProfileAvatarMenuControl: NSViewRepresentable {
     let button = CircularAvatarMenuButton()
     button.focusRingType = .none
     button.setAccessibilityLabel(photoLabel)
-    button.setAccessibilityHelp("Opens photo options")
+    button.setAccessibilityHelp(String(localized: "Opens photo options"))
     button.onHover = { [weak coordinator = context.coordinator] isHovering in
       coordinator?.parent.isHovering = isHovering
     }
@@ -257,21 +257,21 @@ private struct ProfileAvatarMenuControl: NSViewRepresentable {
       menu.minimumWidth = 240
       menu.addItem(NSMenuItem(title: "", action: nil, keyEquivalent: ""))
       menu.addItem(item(
-        "Choose Photo…",
-        subtitle: "Select an image from your Mac.",
+        String(localized: "Choose Photo…"),
+        subtitle: String(localized: "Select an image from your Mac."),
         symbol: "photo",
         action: #selector(choosePhoto)
       ))
       menu.addItem(item(
-        "From X…",
-        subtitle: "Find your public X profile photo.",
+        String(localized: "From X…"),
+        subtitle: String(localized: "Find your public X profile photo."),
         symbol: "at",
         action: #selector(chooseX)
       ))
       if parent.showsMemoji {
         menu.addItem(item(
-          "Memoji",
-          subtitle: "Choose from your saved Memoji.",
+          String(localized: "Memoji"),
+          subtitle: String(localized: "Choose from your saved Memoji."),
           symbol: "face.smiling",
           action: #selector(chooseMemoji)
         ))
@@ -279,8 +279,8 @@ private struct ProfileAvatarMenuControl: NSViewRepresentable {
       if parent.hasPhoto {
         menu.addItem(.separator())
         menu.addItem(item(
-          "Remove Photo",
-          subtitle: "Use your initials instead.",
+          String(localized: "Remove Photo"),
+          subtitle: String(localized: "Use your initials instead."),
           symbol: "trash",
           action: #selector(removePhoto)
         ))
@@ -628,7 +628,7 @@ enum ProfilePhotoProcessor {
   enum ProcessingError: LocalizedError {
     case invalidImage
 
-    var errorDescription: String? { "That image could not be used." }
+    var errorDescription: String? { String(localized: "That image could not be used.") }
   }
 
   /// A square photo ready to upload: JPEG, or PNG when the image has transparency (logos).

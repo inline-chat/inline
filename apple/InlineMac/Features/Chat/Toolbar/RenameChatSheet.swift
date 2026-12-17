@@ -85,7 +85,7 @@ struct RenameChatSheet: View {
         ))
       } catch {
         await MainActor.run {
-          ToastCenter.shared.showError("Couldn’t rename thread. Please try again.")
+          ToastCenter.shared.showError(String(localized: "Couldn’t rename thread. Please try again."))
         }
       }
     }

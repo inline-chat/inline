@@ -31,13 +31,13 @@ final class OwnedBotEditorPresenter {
         let result = try await realtimeV2.send(.listBots(includeManaged: true))
         guard case let .listBots(response) = result else { throw TransactionExecutionError.invalid }
         guard let bot = response.bots.first(where: { $0.id == botUserID }) else {
-          ToastCenter.shared.showError("Only the bot’s owner and admins can edit it.")
+          ToastCenter.shared.showError(String(localized: "Only the bot’s owner and admins can edit it."))
           return
         }
         presented = Presented(kind: kind, bot: bot)
       } catch {
         log.error("Failed to load bot \(botUserID) for editing", error: error)
-        ToastCenter.shared.showError("Couldn’t load the bot. Try again.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t load the bot. Try again."))
       }
     }
   }

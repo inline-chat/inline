@@ -323,7 +323,7 @@ final class MessageWidgetHost: NSObject, WidgetCoordinatorDelegate {
     case let .copy(text):
       NSPasteboard.general.clearContents()
       NSPasteboard.general.setString(text, forType: .string)
-      ToastCenter.shared.showSuccess("Copied")
+      ToastCenter.shared.showSuccess(String(localized: "Copied"))
     case let .openLink(url):
       InlineWebLinkOpener.open(url)
     case let .sendPrompt(text):

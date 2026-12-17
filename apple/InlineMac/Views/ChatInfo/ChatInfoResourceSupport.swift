@@ -270,7 +270,7 @@ enum ChatInfoResourceFiles {
 
   static func open(_ url: URL) {
     if !NSWorkspace.shared.open(url) {
-      ToastCenter.shared.showError("Couldn’t open this file")
+      ToastCenter.shared.showError(String(localized: "Couldn’t open this file"))
     }
   }
 
@@ -286,7 +286,7 @@ enum ChatInfoResourceFiles {
           NSWorkspace.shared.activateFileViewerSelecting([destination])
         case let .failure(error):
           Log.shared.error("Failed to copy file to Downloads", error: error)
-          ToastCenter.shared.showError("Couldn’t save to Downloads")
+          ToastCenter.shared.showError(String(localized: "Couldn’t save to Downloads"))
       }
     }
   }
@@ -309,7 +309,7 @@ enum ChatInfoResourceFiles {
             NSWorkspace.shared.activateFileViewerSelecting([destination])
           case let .failure(error):
             Log.shared.error("Failed to save file", error: error)
-            ToastCenter.shared.showError("Couldn’t save this file")
+            ToastCenter.shared.showError(String(localized: "Couldn’t save this file"))
         }
       }
     }
@@ -337,7 +337,7 @@ enum ChatInfoResourceFiles {
         return (data, type.identifier, tiff)
       }.value
       guard let (data, typeIdentifier, tiff) = encoded else {
-        ToastCenter.shared.showError("Couldn’t copy this image")
+        ToastCenter.shared.showError(String(localized: "Couldn’t copy this image"))
         return
       }
       let item = NSPasteboardItem()
@@ -347,7 +347,7 @@ enum ChatInfoResourceFiles {
       let pasteboard = NSPasteboard.general
       pasteboard.clearContents()
       pasteboard.writeObjects([item])
-      ToastCenter.shared.showSuccess("Copied image")
+      ToastCenter.shared.showSuccess(String(localized: "Copied image"))
     }
   }
 

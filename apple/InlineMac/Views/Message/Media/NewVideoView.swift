@@ -1029,14 +1029,14 @@ final class NewVideoView: NSView {
       if let uploadProgressSnapshot {
         switch uploadProgressSnapshot.stage {
         case .processing:
-          durationBadge.stringValue = "Processing"
+          durationBadge.stringValue = String(localized: "Processing")
         case .uploading, .completed:
           durationBadge.stringValue = uploadProgressLabel(uploadProgressSnapshot)
         case .failed:
           durationBadge.stringValue = uploadProgressSnapshot.pendingRetryDescription ?? ""
         }
       } else {
-        durationBadge.stringValue = "Processing"
+        durationBadge.stringValue = String(localized: "Processing")
       }
       return
     }
@@ -1087,7 +1087,7 @@ final class NewVideoView: NSView {
       return "\(percent)%"
     }
 
-    return "Uploading"
+    return String(localized: "Uploading")
   }
 
   private func downloadProgressLabel(_ progress: DownloadProgress) -> String {
@@ -1101,7 +1101,7 @@ final class NewVideoView: NSView {
       return "\(percent)%"
     }
 
-    return "Downloading"
+    return String(localized: "Downloading")
   }
 
   private func formatTransferBytes(_ bytes: Int64) -> String {
@@ -1738,10 +1738,10 @@ extension NewVideoView {
       }
 
       let alert = NSAlert()
-      alert.messageText = "Download video to save?"
-      alert.informativeText = "The video needs to download before it can be saved."
-      alert.addButton(withTitle: "Download")
-      alert.addButton(withTitle: "Cancel")
+      alert.messageText = String(localized: "Download video to save?")
+      alert.informativeText = String(localized: "The video needs to download before it can be saved.")
+      alert.addButton(withTitle: String(localized: "Download"))
+      alert.addButton(withTitle: String(localized: "Cancel"))
 
       alert.beginSheetModal(for: window) { [weak self] modalResponse in
         guard let self else { return }
@@ -1755,7 +1755,7 @@ extension NewVideoView {
           case let .failure(error):
             Log.shared.error("Failed to download video for saving", error: error)
             Task { @MainActor in
-              ToastCenter.shared.showError("Failed to download video")
+              ToastCenter.shared.showError(String(localized: "Failed to download video"))
             }
           }
         }
@@ -1781,10 +1781,10 @@ extension NewVideoView {
       }
 
       let alert = NSAlert()
-      alert.messageText = "Download video to save as GIF?"
-      alert.informativeText = "The animated video needs to download before it can be converted."
-      alert.addButton(withTitle: "Download")
-      alert.addButton(withTitle: "Cancel")
+      alert.messageText = String(localized: "Download video to save as GIF?")
+      alert.informativeText = String(localized: "The animated video needs to download before it can be converted.")
+      alert.addButton(withTitle: String(localized: "Download"))
+      alert.addButton(withTitle: String(localized: "Cancel"))
 
       alert.beginSheetModal(for: window) { [weak self] modalResponse in
         guard let self else { return }
@@ -1798,7 +1798,7 @@ extension NewVideoView {
           case let .failure(error):
             Log.shared.error("Failed to download animated video for GIF export", error: error)
             Task { @MainActor in
-              ToastCenter.shared.showError("Failed to download video")
+              ToastCenter.shared.showError(String(localized: "Failed to download video"))
             }
           }
         }
@@ -1815,13 +1815,13 @@ extension NewVideoView {
 
       try FileManager.default.copyItem(at: source, to: destinationURL)
       Task { @MainActor in
-        ToastCenter.shared.showSuccess("Video saved")
+        ToastCenter.shared.showSuccess(String(localized: "Video saved"))
       }
       NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
     } catch {
       Log.shared.error("Failed to save video", error: error)
       Task { @MainActor in
-        ToastCenter.shared.showError("Failed to save video")
+        ToastCenter.shared.showError(String(localized: "Failed to save video"))
       }
     }
   }
@@ -1839,13 +1839,13 @@ extension NewVideoView {
         try fileManager.copyItem(at: exportedURL, to: destinationURL)
 
         await MainActor.run {
-          ToastCenter.shared.showSuccess("GIF saved")
+          ToastCenter.shared.showSuccess(String(localized: "GIF saved"))
           NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
         }
       } catch {
         Log.shared.error("Failed to save GIF", error: error)
         await MainActor.run {
-          ToastCenter.shared.showError("Failed to save GIF")
+          ToastCenter.shared.showError(String(localized: "Failed to save GIF"))
         }
       }
     }

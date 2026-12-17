@@ -448,7 +448,7 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
     guard let from = embeddedMessage.from else {
       self.kind = kind
       applyLeadingBarVerticalInsets()
-      messageLabel.stringValue = "Unknown sender"
+      messageLabel.stringValue = String(localized: "Unknown sender")
       return
     }
 
@@ -476,7 +476,7 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
     guard let from = fullMessage.from else {
       self.kind = kind
       applyLeadingBarVerticalInsets()
-      messageLabel.stringValue = "Unknown sender"
+      messageLabel.stringValue = String(localized: "Unknown sender")
       return
     }
 
@@ -698,15 +698,15 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
     documentMimeType: String?
   ) -> String {
     if message.isSticker == true {
-      "Sticker"
+      String(localized: "Sticker")
     } else if let _ = message.photoId {
-      "Photo"
+      String(localized: "Photo")
     } else if let _ = message.videoId {
-      "🎥 Video"
+      String(localized: "🎥 Video")
     } else if let _ = message.documentId {
       MessagePreviewText.document(fileName: documentFileName, mimeType: documentMimeType)
     } else {
-      "Message"
+      String(localized: "Message")
     }
   }
 

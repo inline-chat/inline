@@ -71,7 +71,7 @@ struct MessageTextSettingsSection: View {
 
   /// One line naming the choices, so the row says what's set without opening it.
   static func summary(_ typography: ChatTypography) -> String {
-    let font = typography.selectedSystemDesign?.title ?? typography.font.familyName ?? "System"
+    let font = typography.selectedSystemDesign?.title ?? typography.font.familyName ?? String(localized: "System")
     var parts = [font, "\(lineSpacingTitle(typography.lineHeight)) spacing"]
     if let code = typography.codeFontFamilyName {
       parts.append("\(code) code")
@@ -81,10 +81,10 @@ struct MessageTextSettingsSection: View {
 
   static func lineSpacingTitle(_ lineHeight: CGFloat) -> String {
     switch lineHeight {
-    case 1.2: "Compact"
-    case 1.28: "Standard"
-    case 1.4: "Relaxed"
-    case 1.55: "Spacious"
+    case 1.2: String(localized: "Compact")
+    case 1.28: String(localized: "Standard")
+    case 1.4: String(localized: "Relaxed")
+    case 1.55: String(localized: "Spacious")
     default: "\(ChatTypography.format(lineHeight))\u{00D7}"
     }
   }
@@ -295,7 +295,7 @@ private struct MessageFallbackFontMenu: View {
         }
       }
     } label: {
-      Text(fallback.isEmpty ? "None" : fallback)
+      Text(fallback.isEmpty ? String(localized: "None") : fallback)
     }
     .fixedSize()
   }
@@ -336,7 +336,7 @@ private struct MessageCodeFontMenu: View {
         }
       }
     } label: {
-      Text(selected.isEmpty ? "SF Mono" : selected)
+      Text(selected.isEmpty ? "SF Mono" : selected) // l10n-ignore: font name
     }
     .fixedSize()
     .onAppear {
@@ -466,8 +466,8 @@ private struct MessageTextSizeSlider: View {
 
   private var sizeLabel: String {
     pointSize == ChatTypography.defaultPointSize
-      ? "Default"
-      : "\(ChatTypography.format(pointSize)) pt"
+      ? String(localized: "Default")
+      : String(localized: "\(ChatTypography.format(pointSize)) pt")
   }
 }
 

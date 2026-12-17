@@ -145,7 +145,7 @@ private struct DevBarMetricsView: View {
   private func launchHelp(latest: LaunchTimeline.Milestone) -> String {
     let lines = LaunchTimeline.Milestone.allCases.compactMap { milestone -> String? in
       guard let seconds = LaunchTimeline.marks[milestone] else { return nil }
-      return "\(milestone.title): \(Int((seconds * 1_000).rounded())) ms"
+      return String(localized: "\(milestone.title): \(Int((seconds * 1_000).rounded())) ms")
     }
     return (["App load from process start"] + lines).joined(separator: "\n")
   }

@@ -32,8 +32,8 @@ struct AgentThreadToolbarIndicator: View {
   private func tooltip(_ presentation: AgentThreadToolbarPresentation) -> String {
     let owner = presentation.name == presentation.botName
       ? presentation.name
-      : "\(presentation.name) via \(presentation.botName)"
-    return "Bound to \(owner). This thread has its own Agent session."
+      : String(localized: "\(presentation.name) via \(presentation.botName)")
+    return String(localized: "Bound to \(owner). This thread has its own Agent session.")
   }
 }
 
@@ -66,15 +66,15 @@ struct AgentThreadSettingsRows: View {
     if model.context != nil {
       if let projectTitle = model.projectTitle {
         row(
-          "Folder",
+          String(localized: "Folder"),
           value: projectTitle,
           options: (model.catalog?.projects ?? []).map(AgentThreadSettingOption.init),
           selectedID: model.effectiveProjectID,
           automaticTitle: nil,
           isEditable: model.canEditProject,
           help: model.canEditProject
-            ? "Changing the folder starts or resumes this chat’s session in that folder."
-            : "The folder can change only for chats that aren’t linked to an existing session."
+            ? String(localized: "Changing the folder starts or resumes this chat’s session in that folder.")
+            : String(localized: "The folder can change only for chats that aren’t linked to an existing session.")
         ) { id in
           guard let context = model.contextSelectingProject(id) else { return }
           model.performUpdate(context, using: update)
@@ -83,7 +83,7 @@ struct AgentThreadSettingsRows: View {
 
       if let modelTitle = model.modelTitle {
         row(
-          "Model",
+          String(localized: "Model"),
           value: modelTitle,
           options: (model.catalog?.models ?? []).map(AgentThreadSettingOption.init),
           selectedID: model.explicitModelID,
@@ -98,7 +98,7 @@ struct AgentThreadSettingsRows: View {
 
       if let reasoningTitle = model.reasoningTitle {
         row(
-          "Reasoning",
+          String(localized: "Reasoning"),
           value: reasoningTitle,
           options: (model.availableReasoningOptions ?? []).map(AgentThreadSettingOption.init),
           selectedID: model.explicitReasoningID,

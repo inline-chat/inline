@@ -27,19 +27,19 @@ enum InlineWebLinkOpener {
     }
     guard let app = NSWorkspace.shared.urlForApplication(toOpen: url) else {
       let alert = NSAlert()
-      alert.messageText = "No app can open this link"
+      alert.messageText = String(localized: "No app can open this link")
       alert.informativeText = url.absoluteString
-      alert.addButton(withTitle: "OK")
+      alert.addButton(withTitle: String(localized: "OK"))
       alert.runModal()
       return
     }
     let appName = FileManager.default.displayName(atPath: app.path)
     let alert = NSAlert()
     alert.alertStyle = .warning
-    alert.messageText = "Open this link in \(appName)?"
-    alert.informativeText = "\(url.absoluteString)\n\nThis link isn't a web page. Continue only if you expected it."
-    alert.addButton(withTitle: "Open")
-    alert.addButton(withTitle: "Cancel")
+    alert.messageText = String(localized: "Open this link in \(appName)?")
+    alert.informativeText = String(localized: "\(url.absoluteString)\n\nThis link isn't a web page. Continue only if you expected it.")
+    alert.addButton(withTitle: String(localized: "Open"))
+    alert.addButton(withTitle: String(localized: "Cancel"))
     guard alert.runModal() == .alertFirstButtonReturn else { return }
     NSWorkspace.shared.open(url)
   }

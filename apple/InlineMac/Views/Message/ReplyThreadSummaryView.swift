@@ -112,10 +112,9 @@ final class ReplyThreadSummaryView: NSView {
     let countText: String
     switch kind {
     case .reply:
-      countText = messageCount == 1 ? "1 reply" : "\(messageCount) replies"
+      countText = String(localized: "\(messageCount) replies")
     case .subthread:
-      let count = messageCount == 1 ? "1 message" : "\(messageCount) messages"
-      countText = "Subthread · \(count)"
+      countText = String(localized: "Subthread · \(messageCount) messages")
     }
     replyCountLabel.stringValue = countText
     self.hasUnread = hasUnread

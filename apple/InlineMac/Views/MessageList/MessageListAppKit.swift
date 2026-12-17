@@ -2016,7 +2016,7 @@ class MessageListAppKit: NSViewController {
         return
       } catch {
         guard !Task.isCancelled, !isDisposed else { return }
-        ToastCenter.shared.showError("Could not load latest history")
+        ToastCenter.shared.showError(String(localized: "Could not load latest history"))
       }
     }
   }
@@ -5037,7 +5037,7 @@ extension MessageListAppKit {
           messageId: request.messageId,
           publish: false
         ) else {
-          ToastCenter.shared.showError("Could not load that message")
+          ToastCenter.shared.showError(String(localized: "Could not load that message"))
           return
         }
         rebuildRowItems()
@@ -5048,7 +5048,7 @@ extension MessageListAppKit {
         await Task.yield()
         guard !Task.isCancelled, !isDisposed else { return }
         guard let displayedMessageID = nearestDisplayedMessageID(to: request.messageId) else {
-          ToastCenter.shared.showError("Could not load that message")
+          ToastCenter.shared.showError(String(localized: "Could not load that message"))
           return
         }
         scrollToMessage(
@@ -5062,14 +5062,14 @@ extension MessageListAppKit {
         if displayedMessageID != request.messageId,
            !(displayedMessageID < request.messageId && displayedMessageID == messages.lazy.map(\.message.messageId).max())
         {
-          ToastCenter.shared.showInfo("Message unavailable. Showing nearby history.")
+          ToastCenter.shared.showInfo(String(localized: "Message unavailable. Showing nearby history."))
         }
       } catch is CancellationError {
         return
       } catch {
         guard let self, !Task.isCancelled, !isDisposed else { return }
         log.error("Failed to load history for message focus", error: error)
-        ToastCenter.shared.showError("Could not load that message")
+        ToastCenter.shared.showError(String(localized: "Could not load that message"))
       }
     }
   }
@@ -5102,7 +5102,7 @@ extension MessageListAppKit {
     let stableId = messages[messageIndex].id
     guard let row = chatRows.rowIndex(forMessageStableId: stableId) else {
       log.error("Row not found for stable message id \(stableId)")
-      ToastCenter.shared.showError("Could not load that message")
+      ToastCenter.shared.showError(String(localized: "Could not load that message"))
       return
     }
 

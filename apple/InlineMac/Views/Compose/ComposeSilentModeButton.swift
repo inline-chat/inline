@@ -82,7 +82,7 @@ final class ComposeSilentModeButton: NSView {
     button.image = NSImage(systemSymbolName: "bell.slash", accessibilityDescription: nil)?
       .withSymbolConfiguration(.init(pointSize: mode.silentIconPointSize, weight: .medium))
     button.contentTintColor = .tertiaryLabelColor
-    button.setAccessibilityLabel("Disable send silently")
+    button.setAccessibilityLabel(String(localized: "Disable send silently"))
     return button
   }
 
@@ -96,7 +96,7 @@ final class ComposeSilentModeButton: NSView {
     // labelColor is translucent; match the microphone's opaque foreground.
     button.contentTintColor = .textColor
     button.setAccessibilityRole(.checkBox)
-    button.setAccessibilityLabel("Silent mode")
+    button.setAccessibilityLabel(String(localized: "Silent mode"))
     button.setAccessibilityValue(enabled ? 1 : 0)
     toolTip = nil
   }

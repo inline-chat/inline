@@ -75,7 +75,7 @@ final class ScrollToBottomButtonHostingView: NSControl {
 
   override func accessibilityValue() -> Any? {
     guard count > 0 else { return nil }
-    return count == 1 ? "1 unread message" : "\(count) unread messages"
+    return String(localized: "\(count) unread messages")
   }
 
   func setVisibility(_ visible: Bool) {

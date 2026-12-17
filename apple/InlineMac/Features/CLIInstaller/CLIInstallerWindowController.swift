@@ -59,7 +59,7 @@ final class CLIInstallerWindowController: NSWindowController {
 
   private func configure(_ window: NSWindow, installer: CLIInstallerController) {
     let contentSize = CLIInstallerView.contentSize
-    window.title = "Install Inline CLI"
+    window.title = String(localized: "Install Inline CLI")
     window.level = .normal
     window.animationBehavior = .documentWindow
     window.collectionBehavior = [.moveToActiveSpace]

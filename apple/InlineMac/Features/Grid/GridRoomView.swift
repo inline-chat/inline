@@ -538,9 +538,9 @@ private struct GridSpeakingAvatar: View {
 
   private var helpText: String {
     if avatar.ownedByCurrentSession && allowsLocalControls {
-      return isScreenSharing ? "You’re sharing · mute or unmute" : "Mute or unmute"
+      return isScreenSharing ? String(localized: "You’re sharing · mute or unmute") : String(localized: "Mute or unmute")
     }
-    if isScreenSharing { return "Open screen" }
+    if isScreenSharing { return String(localized: "Open screen") }
     return InlineKit.User(from: avatar.user).displayName
   }
 }

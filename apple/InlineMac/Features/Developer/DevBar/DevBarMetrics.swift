@@ -18,9 +18,9 @@ enum LaunchTimeline {
 
     var title: String {
       switch self {
-      case .didFinishLaunching: "Finish launching"
-      case .firstWindow: "First window"
-      case .mainUI: "Main UI"
+      case .didFinishLaunching: String(localized: "Finish launching")
+      case .firstWindow: String(localized: "First window")
+      case .mainUI: String(localized: "Main UI")
       }
     }
 

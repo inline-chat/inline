@@ -214,7 +214,7 @@ class MessageViewAppKit: NSView {
 
   private var forwardHeaderTitle: String {
     if message.forwardFromPeerThreadId != nil {
-      return fullMessage.forwardFromChatInfo?.humanReadableTitle ?? "Untitled"
+      return fullMessage.forwardFromChatInfo?.humanReadableTitle ?? String(localized: "Untitled")
     }
 
     if message.forwardFromPeerUserId != nil {
@@ -227,7 +227,7 @@ class MessageViewAppKit: NSView {
       }
     }
 
-    return "User"
+    return String(localized: "User")
   }
 
   private var forwardHeaderIsPrivate: Bool {
@@ -251,9 +251,9 @@ class MessageViewAppKit: NSView {
 
   private var forwardHeaderText: String {
     if forwardHeaderIsPrivate {
-      return "Forwarded from a private chat"
+      return String(localized: "Forwarded from a private chat")
     }
-    return "Forwarded from: \(forwardHeaderTitle)"
+    return String(localized: "Forwarded from: \(forwardHeaderTitle)")
   }
 
   static func textColor(usesOutgoingBubbleStyle: Bool) -> NSColor {
@@ -858,7 +858,7 @@ class MessageViewAppKit: NSView {
         await MainActor.run {
           MessageActionInteractionState.shared.fail(key: loadingKey)
           refreshMessageActionRowsView()
-          ToastCenter.shared.showError("Action failed")
+          ToastCenter.shared.showError(String(localized: "Action failed"))
         }
       }
     }
@@ -1667,7 +1667,7 @@ class MessageViewAppKit: NSView {
       let codeText = (attributedString.string as NSString).substring(with: codeRange)
       NSPasteboard.general.clearContents()
       NSPasteboard.general.setString(codeText, forType: .string)
-      ToastCenter.shared.showSuccess("Copied code")
+      ToastCenter.shared.showSuccess(String(localized: "Copied code"))
       performProgressiveHaptic()
       MessageGestureTrace.debug(
         "MessageView.handleTextEntityClick messageId=\(message.messageId) action=copyCodeBlock range=\(MessageGestureTrace.range(codeRange))"
@@ -1678,7 +1678,7 @@ class MessageViewAppKit: NSView {
       let inlineCodeText = (attributedString.string as NSString).substring(with: inlineCodeRange)
       NSPasteboard.general.clearContents()
       NSPasteboard.general.setString(inlineCodeText, forType: .string)
-      ToastCenter.shared.showSuccess("Copied code")
+      ToastCenter.shared.showSuccess(String(localized: "Copied code"))
       performProgressiveHaptic()
       MessageGestureTrace.debug(
         "MessageView.handleTextEntityClick messageId=\(message.messageId) action=copyInlineCode range=\(MessageGestureTrace.range(inlineCodeRange))"
@@ -1757,7 +1757,7 @@ class MessageViewAppKit: NSView {
       if let email = attributedString.attribute(.emailAddress, at: characterIndex, effectiveRange: nil) as? String {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(email, forType: .string)
-        ToastCenter.shared.showSuccess("Copied email")
+        ToastCenter.shared.showSuccess(String(localized: "Copied email"))
         performProgressiveHaptic()
         MessageGestureTrace.debug(
           "MessageView.handleTextEntityClick messageId=\(message.messageId) action=copyEmail range=\(MessageGestureTrace.range(range))"
@@ -1770,7 +1770,7 @@ class MessageViewAppKit: NSView {
       {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(phoneNumber, forType: .string)
-        ToastCenter.shared.showSuccess("Copied number")
+        ToastCenter.shared.showSuccess(String(localized: "Copied number"))
         performProgressiveHaptic()
         MessageGestureTrace.debug(
           "MessageView.handleTextEntityClick messageId=\(message.messageId) action=copyPhone range=\(MessageGestureTrace.range(range))"
@@ -1809,7 +1809,7 @@ class MessageViewAppKit: NSView {
           entities: botCommandEntities(for: command)
         ))
       } catch {
-        ToastCenter.shared.showError("Failed to send command")
+        ToastCenter.shared.showError(String(localized: "Failed to send command"))
       }
     }
   }
@@ -1915,16 +1915,16 @@ class MessageViewAppKit: NSView {
           database: database,
           realtimeV2: realtimeV2
         ) else {
-          ToastCenter.shared.showError("Thread not found")
+          ToastCenter.shared.showError(String(localized: "Thread not found"))
           return
         }
 
         openChat(peer: peer)
         performProgressiveHaptic()
       } catch ThreadLinkResolver.Error.missingCurrentUser {
-        ToastCenter.shared.showError("You're signed out. Please log in again.")
+        ToastCenter.shared.showError(String(localized: "You're signed out. Please log in again."))
       } catch {
-        ToastCenter.shared.showError("Failed to open thread")
+        ToastCenter.shared.showError(String(localized: "Failed to open thread"))
         log.error("Failed to resolve thread link", error: error)
       }
     }
@@ -2250,7 +2250,7 @@ class MessageViewAppKit: NSView {
         try await Api.realtime.send(.acknowledgeMessages(message: targetMessage, action: action))
       } catch {
         self?.log.error("Failed to update Ack", error: error)
-        ToastCenter.shared.showError("Could not update Ack")
+        ToastCenter.shared.showError(String(localized: "Could not update Ack"))
       }
     }
   }
@@ -2402,7 +2402,7 @@ class MessageViewAppKit: NSView {
         try Chat.getByPeerId(db: db, peerId: targetPeer)
       }) else {
         MessageGestureTrace.debug("MessageView.handleForwardHeaderClick messageId=\(messageId) result=noForwardPeerAccess")
-        ToastCenter.shared.showError("You don't have access to that chat")
+        ToastCenter.shared.showError(String(localized: "You don't have access to that chat"))
         return
       }
 
@@ -3226,30 +3226,30 @@ class MessageViewAppKit: NSView {
     let menu = ContextMenu()
     if !message.isSubthreadPlacement {
       menu.addItem(replyThreadMenuItem(
-        title: "Open in Side Pane",
+        title: String(localized: "Open in Side Pane"),
         systemSymbolName: "arrow.turn.down.right",
         action: #selector(openReplyThreadInSidePaneFromSummaryMenu)
       ))
     }
     menu.addItem(replyThreadMenuItem(
-      title: message.isSubthreadPlacement ? "Open Subthread" : "Open as Chat",
+      title: message.isSubthreadPlacement ? String(localized: "Open Subthread") : String(localized: "Open as Chat"),
       systemSymbolName: "arrow.up.left.and.arrow.down.right",
       action: #selector(openReplyThreadAsChatFromSummaryMenu)
     ))
     menu.addItem(replyThreadMenuItem(
-      title: "Copy Link",
+      title: String(localized: "Copy Link"),
       systemSymbolName: "link",
       action: #selector(copyReplyThreadLinkFromSummaryMenu)
     ))
     menu.addItem(replyThreadMenuItem(
-      title: "Open in Sidebar",
+      title: String(localized: "Open in Sidebar"),
       systemSymbolName: "sidebar.left",
       action: #selector(addReplyThreadToInboxFromSummaryMenu)
     ))
     if message.isSubthreadPlacement {
       menu.addItem(.separator())
       menu.addItem(replyThreadMenuItem(
-        title: "Delete",
+        title: String(localized: "Delete"),
         systemSymbolName: "trash",
         action: #selector(deleteMessage)
       ))
@@ -3290,9 +3290,9 @@ class MessageViewAppKit: NSView {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(url.absoluteString, forType: .string)
-        ToastCenter.shared.showSuccess("Copied link")
+        ToastCenter.shared.showSuccess(String(localized: "Copied link"))
       } catch {
-        ToastCenter.shared.showError("Failed to copy link")
+        ToastCenter.shared.showError(String(localized: "Failed to copy link"))
         log.error("Failed to copy reply thread link", error: error)
       }
     }
@@ -3314,10 +3314,10 @@ class MessageViewAppKit: NSView {
         try await InboxMembershipService.shared.open(peer: peer)
 
         ToastCenter.shared.dismiss()
-        ToastCenter.shared.showSuccess("Opened in sidebar")
+        ToastCenter.shared.showSuccess(String(localized: "Opened in sidebar"))
       } catch {
         ToastCenter.shared.dismiss()
-        ToastCenter.shared.showError("Couldn’t open in sidebar")
+        ToastCenter.shared.showError(String(localized: "Couldn’t open in sidebar"))
         log.error("Failed to add reply thread to inbox", error: error)
       }
     }
@@ -3393,7 +3393,7 @@ class MessageViewAppKit: NSView {
       }
 
       guard let dependencies else {
-        ToastCenter.shared.showError("Failed to open thread")
+        ToastCenter.shared.showError(String(localized: "Failed to open thread"))
         return
       }
 
@@ -3437,7 +3437,7 @@ class MessageViewAppKit: NSView {
         if !useInlineSpinner {
           ToastCenter.shared.dismiss()
         }
-        ToastCenter.shared.showError("Failed to open thread")
+        ToastCenter.shared.showError(String(localized: "Failed to open thread"))
         log.error("Failed to open reply thread", error: error)
       }
     }
@@ -3512,7 +3512,7 @@ class MessageViewAppKit: NSView {
 
     let hostingController = NSHostingController(rootView: AnyView(rootView))
     weakHostingController = hostingController
-    hostingController.title = "Forward"
+    hostingController.title = String(localized: "Forward")
     hostingController.preferredContentSize = NSSize(width: 480, height: 560)
 
     let cleanupForwardSheetDismissHandlers = {
@@ -3541,7 +3541,7 @@ class MessageViewAppKit: NSView {
     presentingController.presentAsSheet(hostingController)
     DispatchQueue.main.async { [weak hostingController] in
       guard let hostingController, let sheetWindow = hostingController.view.window else { return }
-      sheetWindow.title = "Forward"
+      sheetWindow.title = String(localized: "Forward")
       sheetWindow.styleMask.insert(.closable)
       sheetWindow.standardWindowButton(.closeButton)?.isHidden = false
 
@@ -3669,7 +3669,7 @@ class MessageViewAppKit: NSView {
       }
     }
 
-    ToastCenter.shared.showSuccess("Forwarded to \(destinations.count) chats")
+    ToastCenter.shared.showSuccess(String(localized: "Forwarded to \(destinations.count) chats"))
   }
 
   @objc private func editMessage() {
@@ -3728,14 +3728,14 @@ class MessageViewAppKit: NSView {
     let cacheDirectory = FileHelpers.getLocalCacheDirectory(for: .documents)
     guard let localPath = documentInfo.document.localPath else {
       Task { @MainActor in
-        ToastCenter.shared.showError("File isn’t available")
+        ToastCenter.shared.showError(String(localized: "File isn’t available"))
       }
       return
     }
     let sourceURL = cacheDirectory.appendingPathComponent(localPath)
     guard FileManager.default.fileExists(atPath: sourceURL.path) else {
       Task { @MainActor in
-        ToastCenter.shared.showError("File isn’t downloaded yet")
+        ToastCenter.shared.showError(String(localized: "File isn’t downloaded yet"))
       }
       return
     }
@@ -3758,13 +3758,13 @@ class MessageViewAppKit: NSView {
         do {
           try SavedFileCopy.copyReplacing(sourceURL, to: destinationURL)
           Task { @MainActor in
-            ToastCenter.shared.showSuccess("File saved")
+            ToastCenter.shared.showSuccess(String(localized: "File saved"))
           }
           NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
         } catch {
           self?.log.error("Error saving document", error: error)
           Task { @MainActor in
-            ToastCenter.shared.showError("Failed to save file")
+            ToastCenter.shared.showError(String(localized: "Failed to save file"))
           }
         }
       }
@@ -4629,7 +4629,7 @@ extension MessageViewAppKit: NSGestureRecognizerDelegate {
 
   private func eventSummary(_ event: NSEvent) -> String {
     let point = convert(event.locationInWindow, from: nil)
-    return "\(MessageGestureTrace.eventDescription(event)) local=\(MessageGestureTrace.point(point))"
+    return "\(MessageGestureTrace.eventDescription(event)) local=\(MessageGestureTrace.point(point))" // l10n-ignore
   }
 }
 
@@ -4640,7 +4640,7 @@ extension MessageViewAppKit: MessageSelectionMenuProviding {
     let regularMessage = message.status != .sending && message.status != .failed
     guard regularMessage, !isAnchorMessage, let quoted = selectedTextForQuote() else { return [] }
     return [
-      .init(title: "Quote") { [weak self] in
+      .init(title: String(localized: "Quote")) { [weak self] in
         guard let self, !self.isAnchorMessage else { return }
         ChatsManager
           .get(for: self.fullMessage.peerId, chatId: self.fullMessage.chatId)
@@ -4723,7 +4723,7 @@ extension MessageViewAppKit: NSMenuDelegate {
     // Answer: reply, quote, thread, forward.
     var answerItems: [NSMenuItem] = []
     if regularMessage, !isAnchorMessage {
-      let replyItem = NSMenuItem(title: "Reply", action: #selector(replyFromMenu(_:)), keyEquivalent: "r")
+      let replyItem = NSMenuItem(title: String(localized: "Reply"), action: #selector(replyFromMenu(_:)), keyEquivalent: "r")
       // On an album, the reply goes to the photo, video or file the menu opened on.
       replyItem.representedObject = albumItemUnderMouse?.message.messageId
       replyItem.image = NSImage(systemSymbolName: "arrowshape.turn.up.left", accessibilityDescription: "Reply")
@@ -4731,14 +4731,14 @@ extension MessageViewAppKit: NSMenuDelegate {
 
       // Quote is offered only while part of this message is selected.
       if let quoted = selectedTextForQuote() {
-        let quoteItem = NSMenuItem(title: "Quote", action: #selector(quoteSelection(_:)), keyEquivalent: "")
+        let quoteItem = NSMenuItem(title: String(localized: "Quote"), action: #selector(quoteSelection(_:)), keyEquivalent: "")
         quoteItem.image = NSImage(systemSymbolName: "text.quote", accessibilityDescription: "Quote")
         quoteItem.representedObject = quoted
         answerItems.append(quoteItem)
       }
 
       let replyInThreadItem = NSMenuItem(
-        title: message.isSubthreadPlacement ? "Open Subthread" : "Reply in Thread",
+        title: message.isSubthreadPlacement ? String(localized: "Open Subthread") : String(localized: "Reply in Thread"),
         action: #selector(replyInThread),
         keyEquivalent: ""
       )
@@ -4749,7 +4749,7 @@ extension MessageViewAppKit: NSMenuDelegate {
       answerItems.append(replyInThreadItem)
 
       if !message.isSubthreadPlacement {
-        let forwardItem = NSMenuItem(title: "Forward", action: #selector(forwardMessage), keyEquivalent: "")
+        let forwardItem = NSMenuItem(title: String(localized: "Forward"), action: #selector(forwardMessage), keyEquivalent: "")
         forwardItem.image = NSImage(systemSymbolName: "arrowshape.turn.up.right", accessibilityDescription: "Forward")
         if ExperimentalFeatureFlags.quickForwardEnabled, let dependencies,
            dependencies.forwardMessages != nil {
@@ -4763,13 +4763,13 @@ extension MessageViewAppKit: NSMenuDelegate {
     // Copy: the message, the selection, a link under the pointer, the message link, the image.
     var copyItems: [NSMenuItem] = []
     if hasText {
-      let copyItem = NSMenuItem(title: "Copy Text", action: #selector(copyMessage), keyEquivalent: "c")
+      let copyItem = NSMenuItem(title: String(localized: "Copy Text"), action: #selector(copyMessage), keyEquivalent: "c")
       copyItem.image = NSImage(systemSymbolName: "document.on.document", accessibilityDescription: "Copy")
       copyItems.append(copyItem)
 
       if canCopyMessageWithEntities {
         let debugCopyItem = NSMenuItem(
-          title: "Copy Message + Entities",
+          title: String(localized: "Copy Message + Entities"),
           action: #selector(copyMessageWithEntities),
           keyEquivalent: ""
         )
@@ -4782,14 +4782,14 @@ extension MessageViewAppKit: NSMenuDelegate {
        let nativeCopyItem = nativeMenu.items.first(where: { $0.action == #selector(NSText.copy(_:)) })
     {
       let newItem = nativeCopyItem.copy() as! NSMenuItem
-      newItem.title = "Copy Selected Text"
+      newItem.title = String(localized: "Copy Selected Text")
       newItem.image = NSImage(systemSymbolName: "text.cursor", accessibilityDescription: nil)
       copyItems.append(newItem)
     }
 
     if context == .textView, let linkURL {
       let copyLinkItem = NSMenuItem(
-        title: "Copy Link Address",
+        title: String(localized: "Copy Link Address"),
         action: #selector(copyLinkAddress),
         keyEquivalent: ""
       )
@@ -4802,7 +4802,7 @@ extension MessageViewAppKit: NSMenuDelegate {
     if regularMessage,
        InlineDeepLink.message(chatId: message.chatId, messageId: message.messageId).url != nil {
       let copyMessageLinkItem = NSMenuItem(
-        title: "Copy Message Link",
+        title: String(localized: "Copy Message Link"),
         action: #selector(copyMessageLink),
         keyEquivalent: ""
       )
@@ -4816,7 +4816,7 @@ extension MessageViewAppKit: NSMenuDelegate {
 
     // An album's photos open one at a time, from their tiles.
     if hasPhoto, props.album == nil {
-      let copyItem = NSMenuItem(title: "Copy Image", action: #selector(photoView.copyImage), keyEquivalent: "i")
+      let copyItem = NSMenuItem(title: String(localized: "Copy Image"), action: #selector(photoView.copyImage), keyEquivalent: "i")
       copyItem.target = photoView
       copyItem.isEnabled = true
       copyItem.image = NSImage(systemSymbolName: "photo.on.rectangle", accessibilityDescription: "Copy Image")
@@ -4826,7 +4826,7 @@ extension MessageViewAppKit: NSMenuDelegate {
 
     // Media and files.
     if hasPhoto {
-      let saveItem = NSMenuItem(title: "Save Image", action: #selector(photoView.saveImage), keyEquivalent: "m")
+      let saveItem = NSMenuItem(title: String(localized: "Save Image"), action: #selector(photoView.saveImage), keyEquivalent: "m")
       saveItem.target = photoView
       saveItem.isEnabled = true
       saveItem.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: "Save Image")
@@ -4835,14 +4835,14 @@ extension MessageViewAppKit: NSMenuDelegate {
 
     if hasVideo {
       var videoItems: [NSMenuItem] = []
-      let openItem = NSMenuItem(title: "Open Video", action: #selector(videoView.openQuickLook), keyEquivalent: "v")
+      let openItem = NSMenuItem(title: String(localized: "Open Video"), action: #selector(videoView.openQuickLook), keyEquivalent: "v")
       openItem.target = videoView
       openItem.isEnabled = true
       openItem.image = NSImage(systemSymbolName: "play.circle", accessibilityDescription: "Play")
       videoItems.append(openItem)
 
       let saveItem = NSMenuItem(
-        title: "Save Video",
+        title: String(localized: "Save Video"),
         action: #selector(videoView.saveVideo),
         keyEquivalent: "s"
       )
@@ -4853,7 +4853,7 @@ extension MessageViewAppKit: NSMenuDelegate {
 
       if videoView.canSaveAsGIF {
         let saveGIFItem = NSMenuItem(
-          title: "Save GIF",
+          title: String(localized: "Save GIF"),
           action: #selector(videoView.saveGIF),
           keyEquivalent: "g"
         )
@@ -4878,7 +4878,7 @@ extension MessageViewAppKit: NSMenuDelegate {
     }
 
     if canSaveLoadedVoice {
-      let saveItem = NSMenuItem(title: "Save Audio", action: #selector(saveAudio), keyEquivalent: "s")
+      let saveItem = NSMenuItem(title: String(localized: "Save Audio"), action: #selector(saveAudio), keyEquivalent: "s")
       saveItem.target = self
       saveItem.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: "Save Audio")
       addSection([saveItem])
@@ -4889,7 +4889,7 @@ extension MessageViewAppKit: NSMenuDelegate {
     if !isAnchorMessage, !message.isSubthreadPlacement, !message.isGridTranscript, message.out == true,
        message.status == .sent
     {
-      let editItem = NSMenuItem(title: "Edit", action: #selector(editMessage), keyEquivalent: "e")
+      let editItem = NSMenuItem(title: String(localized: "Edit"), action: #selector(editMessage), keyEquivalent: "e")
       editItem.image = NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: "Edit")
       changeItems.append(editItem)
     }
@@ -4910,7 +4910,7 @@ extension MessageViewAppKit: NSMenuDelegate {
        message.status == nil || message.status == .sent
     {
       let selectItem = NSMenuItem(
-        title: "Select", action: #selector(selectMessagesForForwarding), keyEquivalent: ""
+        title: String(localized: "Select"), action: #selector(selectMessagesForForwarding), keyEquivalent: ""
       )
       selectItem.target = self
       selectItem.image = NSImage(systemSymbolName: "checkmark.circle", accessibilityDescription: nil)
@@ -4922,7 +4922,7 @@ extension MessageViewAppKit: NSMenuDelegate {
     var integrationItems: [NSMenuItem] = []
 
     if regularMessage, !isAnchorMessage, NotionTaskService.shared.hasAccess(peerId: message.peerId) {
-      let willDoItem = NSMenuItem(title: "Create Notion Task", action: #selector(handleWillDo), keyEquivalent: "")
+      let willDoItem = NSMenuItem(title: String(localized: "Create Notion Task"), action: #selector(handleWillDo), keyEquivalent: "")
       willDoItem.image = NSImage(
         systemSymbolName: "circle.badge.plus",
         accessibilityDescription: "Create Notion Task"
@@ -4933,7 +4933,7 @@ extension MessageViewAppKit: NSMenuDelegate {
     if regularMessage, !isAnchorMessage, hasText {
       if messageHasLinearAccess() {
         let createLinearIssueItem = NSMenuItem(
-          title: "Create Linear Issue",
+          title: String(localized: "Create Linear Issue"),
           action: #selector(handleCreateLinearIssue),
           keyEquivalent: ""
         )
@@ -4968,7 +4968,7 @@ extension MessageViewAppKit: NSMenuDelegate {
     // Resend, then delete or cancel.
     var destructiveItems: [NSMenuItem] = []
     if message.status == .failed {
-      let resendItem = NSMenuItem(title: "Resend", action: #selector(resendMessage), keyEquivalent: "")
+      let resendItem = NSMenuItem(title: String(localized: "Resend"), action: #selector(resendMessage), keyEquivalent: "")
       resendItem.target = self
       resendItem.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Resend")
       destructiveItems.append(resendItem)
@@ -4982,7 +4982,7 @@ extension MessageViewAppKit: NSMenuDelegate {
       cancelItem.contextMenuStyle = .destructive
       destructiveItems.append(cancelItem)
     } else {
-      let deleteItem = NSMenuItem(title: "Delete", action: #selector(deleteMessage), keyEquivalent: "\u{8}")
+      let deleteItem = NSMenuItem(title: String(localized: "Delete"), action: #selector(deleteMessage), keyEquivalent: "\u{8}")
       deleteItem.target = self
       deleteItem.image = NSImage(systemSymbolName: "trash", accessibilityDescription: "Delete")
       deleteItem.contextMenuStyle = .destructive

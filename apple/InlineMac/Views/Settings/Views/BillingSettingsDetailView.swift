@@ -306,7 +306,7 @@ final class BillingSettingsModel {
     var phase: Phase = .waiting
 
     var successTitle: String {
-      if let spaceName { "\(spaceName) Is on \(planName)" } else { "You're on \(planName)" }
+      if let spaceName { String(localized: "\(spaceName) Is on \(planName)") } else { String(localized: "You're on \(planName)") }
     }
   }
 

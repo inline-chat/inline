@@ -550,17 +550,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   @MainActor private func handleCLIAuthURL(_ url: URL) async {
     guard let endpoint = LocalCLIAuthBroker.Endpoint(url: url) else {
       presentCLIAuthAlert(
-        title: "Invalid CLI sign-in request",
-        message: "Inline could not verify this local sign-in request. Start login again from the Inline CLI."
+        title: String(localized: "Invalid CLI sign-in request"),
+        message: String(localized: "Inline could not verify this local sign-in request. Start login again from the Inline CLI.")
       )
       return
     }
 
     guard Auth.shared.getIsLoggedIn(), dependencies.viewModel.topLevelRoute == .main else {
-      await LocalCLIAuthBroker.cancel(endpoint, detail: "Inline for Mac is not signed in.")
+      await LocalCLIAuthBroker.cancel(endpoint, detail: String(localized: "Inline for Mac is not signed in."))
       presentCLIAuthAlert(
-        title: "Sign in to Inline first",
-        message: "Sign in to Inline for Mac, then start CLI login again."
+        title: String(localized: "Sign in to Inline first"),
+        message: String(localized: "Sign in to Inline for Mac, then start CLI login again.")
       )
       return
     }
@@ -568,7 +568,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     do {
       let client = try await LocalCLIAuthBroker.probe(endpoint)
       guard approveCLIAuth(client) else {
-        await LocalCLIAuthBroker.cancel(endpoint, detail: "The request was declined in Inline for Mac.")
+        await LocalCLIAuthBroker.cancel(endpoint, detail: String(localized: "The request was declined in Inline for Mac."))
         return
       }
 
@@ -578,11 +578,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         realtime: dependencies.realtimeV2
       )
     } catch {
-      await LocalCLIAuthBroker.cancel(endpoint, detail: "Inline for Mac could not complete the request.")
+      await LocalCLIAuthBroker.cancel(endpoint, detail: String(localized: "Inline for Mac could not complete the request."))
       log.error("Local CLI auth handoff failed: \(error.localizedDescription)")
       presentCLIAuthAlert(
-        title: "Could not sign in to the CLI",
-        message: "\(error.localizedDescription) Start login again from the Inline CLI."
+        title: String(localized: "Could not sign in to the CLI"),
+        message: String(localized: "\(error.localizedDescription) Start login again from the Inline CLI.")
       )
     }
   }
@@ -592,10 +592,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     let displayName = deviceName.flatMap { $0.isEmpty ? nil : $0 } ?? "this Mac"
     let alert = NSAlert()
     alert.alertStyle = .informational
-    alert.messageText = "Allow Inline CLI to sign in?"
-    alert.informativeText = "A CLI on \(displayName) is requesting access. Verify that the CLI shows code \(client.verificationCode)."
-    alert.addButton(withTitle: "Allow")
-    alert.addButton(withTitle: "Cancel")
+    alert.messageText = String(localized: "Allow Inline CLI to sign in?")
+    alert.informativeText = String(localized: "A CLI on \(displayName) is requesting access. Verify that the CLI shows code \(client.verificationCode).")
+    alert.addButton(withTitle: String(localized: "Allow"))
+    alert.addButton(withTitle: String(localized: "Cancel"))
     return alert.runModal() == .alertFirstButtonReturn
   }
 
@@ -604,7 +604,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     alert.alertStyle = .warning
     alert.messageText = title
     alert.informativeText = message
-    alert.addButton(withTitle: "OK")
+    alert.addButton(withTitle: String(localized: "OK"))
     alert.runModal()
   }
 
@@ -638,7 +638,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       chatId: target.chatId,
       targetMessageId: target.messageId
     ) else {
-      ToastCenter.shared.showError("Couldn’t open chat link")
+      ToastCenter.shared.showError(String(localized: "Couldn’t open chat link"))
       return
     }
 
@@ -649,7 +649,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     guard let deepLink = InlineDeepLink(url: url, supportedSchemes: Self.customURLSchemes),
           let reference = SpaceJoinReference(deepLink: deepLink)
     else {
-      ToastCenter.shared.showError("This invite is invalid, expired, or unavailable.")
+      ToastCenter.shared.showError(String(localized: "This invite is invalid, expired, or unavailable."))
       return
     }
 
@@ -689,7 +689,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       } catch {
         guard self?.spaceJoinGeneration == generation else { return }
         self?.pendingSpaceJoin = nil
-        ToastCenter.shared.showError("This invite is invalid, expired, or unavailable.")
+        ToastCenter.shared.showError(String(localized: "This invite is invalid, expired, or unavailable."))
       }
     }
   }
@@ -991,25 +991,25 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     let alert = NSAlert()
     alert.alertStyle = .warning
-    alert.messageText = "Connection Error"
+    alert.messageText = String(localized: "Connection Error")
 
 #if SPARKLE
     if shouldShowRestartAction {
-      alert.informativeText = "Inline couldn't complete a secure connection to your account. Please restart the app."
-      alert.addButton(withTitle: "Restart Inline")
-      alert.addButton(withTitle: "Close")
+      alert.informativeText = String(localized: "Inline couldn't complete a secure connection to your account. Please restart the app.")
+      alert.addButton(withTitle: String(localized: "Restart Inline"))
+      alert.addButton(withTitle: String(localized: "Close"))
       let response = alert.runModal()
       if response == .alertFirstButtonReturn {
         restartApplication()
       }
     } else {
-      alert.informativeText = "Inline couldn't complete a secure connection to your account. Please restart the app manually."
-      alert.addButton(withTitle: "Close")
+      alert.informativeText = String(localized: "Inline couldn't complete a secure connection to your account. Please restart the app manually.")
+      alert.addButton(withTitle: String(localized: "Close"))
       _ = alert.runModal()
     }
 #else
-    alert.informativeText = "Inline couldn't complete a secure connection to your account. Please restart the app."
-    alert.addButton(withTitle: "Close")
+    alert.informativeText = String(localized: "Inline couldn't complete a secure connection to your account. Please restart the app.")
+    alert.addButton(withTitle: String(localized: "Close"))
     _ = alert.runModal()
 #endif
   }

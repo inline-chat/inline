@@ -55,7 +55,7 @@ struct ChatRouteView: View {
   }
 
   private var fallbackTitle: String {
-    peer.isThread ? "Chat" : "Direct Message"
+    peer.isThread ? String(localized: "Chat") : String(localized: "Direct Message")
   }
 
   private var isOwnedBotChat: Bool {
@@ -360,7 +360,7 @@ struct ChatRouteView: View {
       }
     } else {
       RoutePlaceholderView(
-        title: "Missing App Dependencies",
+        title: String(localized: "Missing App Dependencies"),
         systemImage: "exclamationmark.triangle"
       )
     }
@@ -466,7 +466,7 @@ struct ChatRouteView: View {
             || (dialog?.unreadMentionsCount ?? 0) > 0
           if isUnread {
             guard let chatId = dialog?.chatId else {
-              await MainActor.run { ToastCenter.shared.showError("Failed to update read status") }
+              await MainActor.run { ToastCenter.shared.showError(String(localized: "Failed to update read status")) }
               return
             }
             UnreadManager.shared.markChatRead(peer, chatId: chatId)
@@ -474,7 +474,7 @@ struct ChatRouteView: View {
             try await dependencies.realtimeV2.send(.markAsUnread(peerId: peer))
           }
         } catch {
-          await MainActor.run { ToastCenter.shared.showError("Failed to update read status") }
+          await MainActor.run { ToastCenter.shared.showError(String(localized: "Failed to update read status")) }
         }
       }
     case .toggleFollow:

@@ -401,7 +401,7 @@ final class ComposeVoiceRecordingViewModel: ObservableObject {
       startPlaybackTimer()
     } catch {
       log.error("Failed to play voice recording", error: error)
-      ToastCenter.shared.showError("Failed to play voice message")
+      ToastCenter.shared.showError(String(localized: "Failed to play voice message"))
       stopPlayback(resetProgress: true)
     }
   }
@@ -425,7 +425,7 @@ final class ComposeVoiceRecordingViewModel: ObservableObject {
       }
     } catch {
       log.error("Failed to seek voice recording", error: error)
-      ToastCenter.shared.showError("Failed to seek voice message")
+      ToastCenter.shared.showError(String(localized: "Failed to seek voice message"))
       stopPlayback(resetProgress: true)
     }
   }
@@ -523,16 +523,16 @@ final class ComposeVoiceRecordingViewModel: ObservableObject {
     case .notDetermined:
       let granted = await MacPermissions.requestMediaAccess(for: .audio)
       if !granted {
-        ToastCenter.shared.showError("Microphone access is required to record voice messages.")
+        ToastCenter.shared.showError(String(localized: "Microphone access is required to record voice messages."))
         return nil
       }
       return .newlyAuthorized
     case .denied, .restricted:
-      ToastCenter.shared.showError("Allow microphone access to record voice messages.")
+      ToastCenter.shared.showError(String(localized: "Allow microphone access to record voice messages."))
       MacPermissions.openSystemSettings(.microphone)
       return nil
     @unknown default:
-      ToastCenter.shared.showError("Microphone access is unavailable.")
+      ToastCenter.shared.showError(String(localized: "Microphone access is unavailable."))
       return nil
     }
   }
@@ -551,7 +551,7 @@ final class ComposeVoiceRecordingViewModel: ObservableObject {
       return true
     }
 
-    ToastCenter.shared.showError("Microphone access is unavailable.")
+    ToastCenter.shared.showError(String(localized: "Microphone access is unavailable."))
     return false
   }
 

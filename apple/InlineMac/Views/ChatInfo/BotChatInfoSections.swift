@@ -99,7 +99,7 @@ struct BotAccessSheet: View {
       VStack(alignment: .leading, spacing: 4) {
         Text("Who Can Message \(botName)")
           .font(.title3.weight(.semibold))
-        Text(introduction ?? "People with access can message \(botName), mention it and add it to chats. Nobody else can find it or write to it.")
+        Text(introduction ?? String(localized: "People with access can message \(botName), mention it and add it to chats. Nobody else can find it or write to it."))
           .font(.callout)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
@@ -144,7 +144,7 @@ struct BotAccessSheet: View {
           let groups = model.groupMatches(query, excluding: owned?.groupIDs ?? [])
           Section("Results") {
             if search.results.isEmpty, spaces.isEmpty, groups.isEmpty {
-              Text(search.isSearching ? "Searching…" : "No people, spaces or groups found.")
+              Text(search.isSearching ? String(localized: "Searching…") : String(localized: "No people, spaces or groups found."))
                 .foregroundStyle(.secondary)
             }
             ForEach(spaces) { space in

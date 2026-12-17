@@ -362,7 +362,7 @@ private struct ChatToolbarMentionParticipantPromptPresentation: ViewModifier {
       }
 
       guard addedCount > 0 else {
-        ToastCenter.shared.showError("Failed to add participants")
+        ToastCenter.shared.showError(String(localized: "Failed to add participants"))
         return
       }
 

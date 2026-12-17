@@ -69,7 +69,7 @@ struct SidebarFooterView: View {
         slot {
           SidebarFooterButton(
             symbolName: isArchiveActive ? "archivebox.fill" : "archivebox",
-            accessibilityLabel: "Archive",
+            accessibilityLabel: String(localized: "Archive"),
             tint: iconTint,
             action: onToggleArchive
           )
@@ -79,7 +79,7 @@ struct SidebarFooterView: View {
       slot {
         SidebarFooterButton(
           symbolName: "magnifyingglass",
-          accessibilityLabel: "Search",
+          accessibilityLabel: String(localized: "Search"),
           tint: iconTint,
           shortcut: .command("K"),
           action: onSearch
@@ -89,7 +89,7 @@ struct SidebarFooterView: View {
       slot {
         SidebarFooterMenu(
           symbolName: "questionmark",
-          accessibilityLabel: "Help",
+          accessibilityLabel: String(localized: "Help"),
           tint: iconTint
         ) {
           Button(action: onOpenDocs) {
@@ -159,7 +159,7 @@ struct SidebarFooterView: View {
       slot {
         SidebarFooterMenu(
           symbolName: "plus",
-          accessibilityLabel: "New",
+          accessibilityLabel: String(localized: "New"),
           tint: iconTint
         ) {
           Button(action: onCreateSpace) {

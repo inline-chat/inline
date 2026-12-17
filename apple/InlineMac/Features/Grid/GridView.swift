@@ -52,7 +52,7 @@ struct GridView: View {
             title: title,
             selectedSpaceID: spaceID,
             spaces: toolbarSpaces,
-            help: "Choose a Space Grid",
+            help: String(localized: "Choose a Space Grid"),
             onSelect: { selectedSpaceID in
               guard let selectedSpaceID else { return }
               openGrid(spaceID: selectedSpaceID)
@@ -190,8 +190,8 @@ struct GridView: View {
   private var pageTitle: String {
     guard let spaceName = sidebar.space(id: spaceID)?.displayName,
           spaceName.isEmpty == false
-    else { return "Grid" }
-    return "\(spaceName) Grid"
+    else { return String(localized: "Grid") }
+    return String(localized: "\(spaceName) Grid")
   }
 
   private var toolbarSpaces: [RouteToolbarSpacePickerItem] {

@@ -259,7 +259,7 @@ final class AgentSetupWizardModel {
   }
 
   var remoteSetupPrompt: String {
-    "Set up this agent as a bot in Inline by following \(agentInstructionsURL.absoluteString)"
+    String(localized: "Set up this agent as a bot in Inline by following \(agentInstructionsURL.absoluteString)")
   }
 
   func goBack() {
@@ -409,7 +409,7 @@ final class AgentSetupWizardModel {
       guard dependencies.auth.getIsLoggedIn() else {
         throw AgentSetupFailure(
           code: "inline_not_authenticated",
-          message: "Sign in to Inline for Mac before setting up an agent.",
+          message: String(localized: "Sign in to Inline for Mac before setting up an agent."),
           recoveryURL: URL(string: "https://inline.chat/docs/agents")!
         )
       }
@@ -417,8 +417,8 @@ final class AgentSetupWizardModel {
       guard CLIAuthBootstrapper.isSupportedInCurrentProcess else {
         throw AgentSetupFailure(
           code: "agent_setup_requires_direct_app",
-          message: "This sandboxed Inline build cannot configure local agent harnesses.",
-          hint: "Use Inline’s direct macOS beta, or run `inline agents setup` in Terminal.",
+          message: String(localized: "This sandboxed Inline build cannot configure local agent harnesses."),
+          hint: String(localized: "Use Inline’s direct macOS beta, or run `inline agents setup` in Terminal."),
           recoveryURL: URL(string: "https://inline.chat/docs/agents")!
         )
       }
@@ -476,7 +476,7 @@ final class AgentSetupWizardModel {
         guard plan.localInstallation != nil else {
           throw installerFailure(
             code: "cli_missing",
-            message: "Inline CLI was detected, but its executable could not be found."
+            message: String(localized: "Inline CLI was detected, but its executable could not be found.")
           )
         }
         if let compatible = await dependencies.cliInstaller.compatibleLocalInstallationForAgentSetup(),
@@ -502,12 +502,12 @@ final class AgentSetupWizardModel {
     case .checkingLocal, .checkingRemote, .downloading, .verifying, .installing:
       throw installerFailure(
         code: "cli_install_in_progress",
-        message: "Another Inline CLI installation or update is still running. Wait for it to finish, then retry setup."
+        message: String(localized: "Another Inline CLI installation or update is still running. Wait for it to finish, then retry setup.")
       )
     case .idle:
       throw installerFailure(
         code: "cli_install_incomplete",
-        message: "Inline CLI installation did not finish."
+        message: String(localized: "Inline CLI installation did not finish.")
       )
     }
   }
@@ -536,14 +536,14 @@ final class AgentSetupWizardModel {
       failure = AgentSetupFailure(
         code: "cli_auth_handoff_failed",
         message: CLIAgentSetupRunner.safeStructuredText(brokerFailure.localizedDescription, maximumScalars: 1_000),
-        hint: "Retry sign-in from Inline, or run `inline login` in Terminal.",
+        hint: String(localized: "Retry sign-in from Inline, or run `inline login` in Terminal."),
         recoveryURL: URL(string: "https://inline.chat/docs/agents")!
       )
     } else {
       failure = AgentSetupFailure(
         code: "agent_setup_failed",
-        message: "Inline could not finish agent setup.",
-        hint: "Try again, or continue with the setup guide and CLI diagnostics.",
+        message: String(localized: "Inline could not finish agent setup."),
+        hint: String(localized: "Try again, or continue with the setup guide and CLI diagnostics."),
         recoveryURL: URL(string: "https://inline.chat/docs/agents")!
       )
     }
@@ -722,7 +722,7 @@ final class AgentSetupWizardModel {
     AgentSetupFailure(
       code: "cli_\(failure.kind.rawValue)",
       message: CLIAgentSetupRunner.safeStructuredText(failure.message, maximumScalars: 1_000),
-      hint: "Use the manual CLI installation guide if automatic installation keeps failing.",
+      hint: String(localized: "Use the manual CLI installation guide if automatic installation keeps failing."),
       recoveryURL: failure.recoveryURL
     )
   }

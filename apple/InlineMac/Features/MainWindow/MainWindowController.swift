@@ -326,7 +326,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
   }
 
   private func configureWindow(_ window: NSWindow) {
-    window.title = "Inline"
+    window.title = String(localized: "Inline")
     window.titleVisibility = .hidden
     window.toolbarStyle = AppSettings.shared.toolbarStyle.nsToolbarStyle
     window.tabbingMode = .preferred

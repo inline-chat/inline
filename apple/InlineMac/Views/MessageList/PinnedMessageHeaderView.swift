@@ -72,7 +72,7 @@ final class PinnedMessageHeaderView: NSView {
     button.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Unpin")
     button.target = self
     button.action = #selector(unpinTapped)
-    button.toolTip = "Unpin"
+    button.toolTip = String(localized: "Unpin")
     return button
   }()
 
@@ -325,7 +325,7 @@ final class PinnedMessageHeaderView: NSView {
       outgoing: false,
       isOnlyEmoji: false,
       style: .replyBubble,
-      messageText: "Pinned message unavailable"
+      messageText: String(localized: "Pinned message unavailable")
     )
 
     guard shouldFetch, let messageId else { return }
@@ -474,18 +474,18 @@ final class PinnedMessageHeaderView: NSView {
 
     let menu = NSMenu()
     menu.addItem(contextMenuItem(
-      title: "Go to Message",
+      title: String(localized: "Go to Message"),
       systemSymbolName: "text.bubble",
       action: #selector(goToMessage)
     ))
     menu.addItem(contextMenuItem(
-      title: "Unpin",
+      title: String(localized: "Unpin"),
       systemSymbolName: "pin.slash",
       action: #selector(unpinShown)
     ))
     if bar.count > 1 {
       menu.addItem(contextMenuItem(
-        title: "Unpin All \(bar.count) Messages…",
+        title: String(localized: "Unpin All \(bar.count) Messages…"),
         systemSymbolName: "pin.slash",
         action: #selector(confirmUnpinAll)
       ))
@@ -507,7 +507,7 @@ final class PinnedMessageHeaderView: NSView {
 
     for messageId in messageIds.reversed() {
       let item = NSMenuItem(
-        title: messages[messageId].map(Self.menuTitle) ?? "Pinned message unavailable",
+        title: messages[messageId].map(Self.menuTitle) ?? String(localized: "Pinned message unavailable"),
         action: #selector(openPinFromMenu(_:)),
         keyEquivalent: ""
       )
@@ -519,12 +519,12 @@ final class PinnedMessageHeaderView: NSView {
 
     menu.addItem(.separator())
     menu.addItem(contextMenuItem(
-      title: "Unpin",
+      title: String(localized: "Unpin"),
       systemSymbolName: "pin.slash",
       action: #selector(unpinShown)
     ))
     menu.addItem(contextMenuItem(
-      title: "Unpin All \(messageIds.count) Messages…",
+      title: String(localized: "Unpin All \(messageIds.count) Messages…"),
       systemSymbolName: "pin.slash",
       action: #selector(confirmUnpinAll)
     ))
@@ -620,10 +620,10 @@ final class PinnedMessageHeaderView: NSView {
     let messageIds = bar.messageIds
     guard !messageIds.isEmpty else { return }
     let alert = NSAlert()
-    alert.messageText = "Unpin all \(messageIds.count) messages?"
-    alert.informativeText = "They'll be unpinned for everyone in this chat."
-    alert.addButton(withTitle: "Unpin All").hasDestructiveAction = true
-    alert.addButton(withTitle: "Cancel")
+    alert.messageText = String(localized: "Unpin all \(messageIds.count) messages?")
+    alert.informativeText = String(localized: "They'll be unpinned for everyone in this chat.")
+    alert.addButton(withTitle: String(localized: "Unpin All")).hasDestructiveAction = true
+    alert.addButton(withTitle: String(localized: "Cancel"))
     let unpinAll: (NSApplication.ModalResponse) -> Void = { [weak self] response in
       guard response == .alertFirstButtonReturn else { return }
       self?.unpinAll()

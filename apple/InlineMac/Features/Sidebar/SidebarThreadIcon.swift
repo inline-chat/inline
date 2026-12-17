@@ -13,9 +13,9 @@ enum ChatSymbol: String, CaseIterable, Identifiable {
   var id: String { rawValue }
   var title: String {
     switch self {
-    case .existing: "Bubble"
-    case .hashtag: "Hashtag"
-    case .message: "Message"
+    case .existing: String(localized: "Bubble")
+    case .hashtag: String(localized: "Hashtag")
+    case .message: String(localized: "Message")
     }
   }
 

@@ -155,14 +155,14 @@ struct UpdatesSettingsDetailView: View {
       LabeledContent {
         Text(updates.phase.statusText)
       } label: {
-        SettingsRowLabel("Current Status")
+        SettingsRowLabel(LocalizedStringResource("Current Status"))
       }
 
       if let lastCheckDate = updates.lastCheckDate {
         LabeledContent {
           Text(lastCheckDate, style: .relative)
         } label: {
-          SettingsRowLabel("Last Checked")
+          SettingsRowLabel(LocalizedStringResource("Last Checked"))
         }
       }
 
@@ -170,7 +170,7 @@ struct UpdatesSettingsDetailView: View {
         LabeledContent {
           Text(nextCheckDate, style: .relative)
         } label: {
-          SettingsRowLabel("Next Check")
+          SettingsRowLabel(LocalizedStringResource("Next Check"))
         }
       }
 
@@ -194,10 +194,10 @@ struct UpdatesSettingsDetailView: View {
       }
 
       if case let .failed(message) = updates.phase {
-        SettingsErrorRow("Update Failed", message: message)
+        SettingsErrorRow(LocalizedStringResource("Update Failed"), message: message)
       }
     } header: {
-      SettingsSectionHeader("Status")
+      SettingsSectionHeader(LocalizedStringResource("Status"))
     }
 
     Section {
@@ -225,12 +225,12 @@ struct UpdatesSettingsDetailView: View {
       } label: {
         SettingsRowLabel(
           .updateChannel,
-          description: "Beta receives preview releases; Tip receives the latest builds several times a day."
+          description: LocalizedStringResource("Beta receives preview releases; Tip receives the latest builds several times a day.")
         )
       }
       .settingsSearchAnchor(.updateChannel)
     } header: {
-      SettingsSectionHeader("Automatic Updates")
+      SettingsSectionHeader(LocalizedStringResource("Automatic Updates"))
     }
 
     Section {
@@ -332,7 +332,7 @@ private struct BridgeLogsSheet: View {
   var body: some View {
     VStack(spacing: 0) {
       ScrollView {
-        Text(lines.isEmpty ? "No recent bridge logs." : lines.joined(separator: "\n"))
+        Text(lines.isEmpty ? String(localized: "No recent bridge logs.") : lines.joined(separator: "\n"))
           .font(.system(.caption, design: .monospaced))
           .textSelection(.enabled)
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -360,15 +360,15 @@ private extension SoftwareUpdatePhase {
   var loadingTitle: LocalizedStringResource {
     switch self {
     case .checking:
-      "Checking for Updates"
+      LocalizedStringResource("Checking for Updates")
     case .extracting:
-      "Preparing Update"
+      LocalizedStringResource("Preparing Update")
     case .installing:
-      "Installing Update"
+      LocalizedStringResource("Installing Update")
     case .downloading:
-      "Downloading Update"
+      LocalizedStringResource("Downloading Update")
     default:
-      "Working"
+      LocalizedStringResource("Working")
     }
   }
 }

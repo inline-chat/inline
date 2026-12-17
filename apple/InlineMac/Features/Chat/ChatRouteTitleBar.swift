@@ -180,7 +180,7 @@ struct ChatRouteTitleBar: View {
   }
 
   private var renameHelp: String {
-    model.isOwnedBotChat ? "Rename Bot" : "Rename Chat"
+    model.isOwnedBotChat ? String(localized: "Rename Bot") : String(localized: "Rename Chat")
   }
 
   private var titleLabel: some View {
@@ -221,7 +221,7 @@ struct ChatRouteTitleBar: View {
             emoji: $model.emojiDraft,
             size: 28,
             placeholderSystemImage: "bubble.middle.bottom.fill",
-            accessibilityLabel: "Chat icon"
+            accessibilityLabel: String(localized: "Chat icon")
           )
         }
 
@@ -255,8 +255,8 @@ struct ChatRouteTitleBar: View {
       if let space = breadcrumb.space {
         BreadcrumbSegmentButton(
           title: space.title,
-          help: "Open Space",
-          accessibilityLabel: "Open Space \(space.title)"
+          help: String(localized: "Open Space"),
+          accessibilityLabel: String(localized: "Open Space \(space.title)")
         ) {
           openSpace(space)
         }
@@ -271,8 +271,8 @@ struct ChatRouteTitleBar: View {
       if let parentThread = breadcrumb.parentThread {
         BreadcrumbSegmentButton(
           title: parentThread.title,
-          help: "Open Parent Chat",
-          accessibilityLabel: "Open Parent Chat \(parentThread.title)"
+          help: String(localized: "Open Parent Chat"),
+          accessibilityLabel: String(localized: "Open Parent Chat \(parentThread.title)")
         ) {
           openParentThread(parentThread)
         }
@@ -285,8 +285,8 @@ struct ChatRouteTitleBar: View {
           .foregroundStyle(.tertiary)
         BreadcrumbSegmentButton(
           title: reference.label,
-          help: "Copy Thread Reference",
-          accessibilityLabel: "Copy thread reference \(reference.label)"
+          help: String(localized: "Copy Thread Reference"),
+          accessibilityLabel: String(localized: "Copy thread reference \(reference.label)")
         ) {
           copyReference(reference)
         }
@@ -297,9 +297,9 @@ struct ChatRouteTitleBar: View {
 
   private func copyReference(_ reference: ThreadReference) {
     if ThreadReferencePasteboard.copy(reference) {
-      ToastCenter.shared.showSuccess("Copied thread link")
+      ToastCenter.shared.showSuccess(String(localized: "Copied thread link"))
     } else {
-      ToastCenter.shared.showError("Failed to copy thread link")
+      ToastCenter.shared.showError(String(localized: "Failed to copy thread link"))
     }
   }
 
@@ -547,6 +547,6 @@ struct ChatUnavailableTitleBar: View {
 
 enum ChatUnavailableCopy {
   static func title(for peer: InlineKit.Peer) -> String {
-    peer.isThread ? "Private Thread" : "Chat Unavailable"
+    peer.isThread ? String(localized: "Private Thread") : String(localized: "Chat Unavailable")
   }
 }

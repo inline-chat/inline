@@ -73,14 +73,14 @@ final class AppMenu: NSObject {
     mainMenu.addItem(appMenuItem)
 
     appMenu.addItem(
-      withTitle: "About \(appName)",
+      withTitle: String(localized: "About \(appName)"),
       action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
       keyEquivalent: ""
     )
 
 #if SPARKLE
     let checkForUpdatesMenuItem = NSMenuItem(
-      title: "Check for Updates…",
+      title: String(localized: "Check for Updates…"),
       action: #selector(handleUpdateMenuAction(_:)),
       keyEquivalent: ""
     )
@@ -97,7 +97,7 @@ final class AppMenu: NSObject {
     appMenu.addItem(NSMenuItem.separator())
 
     let settingsMenuItem = NSMenuItem(
-      title: "Settings…",
+      title: String(localized: "Settings…"),
       action: #selector(showPreferences),
       keyEquivalent: ","
     )
@@ -108,7 +108,7 @@ final class AppMenu: NSObject {
     appMenu.addItem(NSMenuItem.separator())
 
     let installCLIMenuItem = NSMenuItem(
-      title: "Install Inline CLI…",
+      title: String(localized: "Install Inline CLI…"),
       action: #selector(handleCLIInstallerMenuAction(_:)),
       keyEquivalent: ""
     )
@@ -122,7 +122,7 @@ final class AppMenu: NSObject {
     bindCLIInstallerMenuItemState()
 
     let setupAgentMenuItem = NSMenuItem(
-      title: "Set Up an Agent…",
+      title: String(localized: "Set Up an Agent…"),
       action: #selector(handleAgentSetupMenuAction(_:)),
       keyEquivalent: ""
     )
@@ -136,13 +136,13 @@ final class AppMenu: NSObject {
     appMenu.addItem(NSMenuItem.separator())
 
     let servicesMenu = NSMenu()
-    let servicesMenuItem = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
+    let servicesMenuItem = NSMenuItem(title: String(localized: "Services"), action: nil, keyEquivalent: "")
     servicesMenuItem.submenu = servicesMenu
     appMenu.addItem(servicesMenuItem)
     NSApp.servicesMenu = servicesMenu
 
     let logoutMenuItem = NSMenuItem(
-      title: "Log Out…",
+      title: String(localized: "Log Out…"),
       action: #selector(logOut(_:)),
       keyEquivalent: ""
     )
@@ -156,13 +156,13 @@ final class AppMenu: NSObject {
     appMenu.addItem(NSMenuItem.separator())
 
     appMenu.addItem(
-      withTitle: "Hide \(appName)",
+      withTitle: String(localized: "Hide \(appName)"),
       action: #selector(NSApplication.hide(_:)),
       keyEquivalent: "h"
     )
 
     let hideOthersItem = NSMenuItem(
-      title: "Hide Others",
+      title: String(localized: "Hide Others"),
       action: #selector(NSApplication.hideOtherApplications(_:)),
       keyEquivalent: "h"
     )
@@ -170,7 +170,7 @@ final class AppMenu: NSObject {
     appMenu.addItem(hideOthersItem)
 
     appMenu.addItem(
-      withTitle: "Show All",
+      withTitle: String(localized: "Show All"),
       action: #selector(NSApplication.unhideAllApplications(_:)),
       keyEquivalent: ""
     )
@@ -178,20 +178,20 @@ final class AppMenu: NSObject {
     appMenu.addItem(NSMenuItem.separator())
 
     appMenu.addItem(
-      withTitle: "Quit \(appName)",
+      withTitle: String(localized: "Quit \(appName)"),
       action: #selector(NSApplication.terminate(_:)),
       keyEquivalent: "q"
     )
   }
 
   private func setupFileMenu() {
-    let fileMenu = NSMenu(title: "File")
-    let fileMenuItem = NSMenuItem(title: "File", action: nil, keyEquivalent: "")
+    let fileMenu = NSMenu(title: String(localized: "File"))
+    let fileMenuItem = NSMenuItem(title: String(localized: "File"), action: nil, keyEquivalent: "")
     fileMenuItem.submenu = fileMenu
     mainMenu.addItem(fileMenuItem)
 
     let newThreadItem = NSMenuItem(
-      title: "New Thread",
+      title: String(localized: "New Thread"),
       action: #selector(newThread(_:)),
       keyEquivalent: "n"
     )
@@ -200,7 +200,7 @@ final class AppMenu: NSObject {
     fileMenu.addItem(newThreadItem)
 
     let newWindowItem = NSMenuItem(
-      title: "New Window",
+      title: String(localized: "New Window"),
       action: #selector(newWindow(_:)),
       keyEquivalent: "n"
     )
@@ -210,7 +210,7 @@ final class AppMenu: NSObject {
     fileMenu.addItem(newWindowItem)
 
     let newTabItem = NSMenuItem(
-      title: "New Tab",
+      title: String(localized: "New Tab"),
       action: #selector(newTab(_:)),
       keyEquivalent: "t"
     )
@@ -221,7 +221,7 @@ final class AppMenu: NSObject {
     fileMenu.addItem(NSMenuItem.separator())
 
     let closeItem = NSMenuItem(
-      title: "Close Window",
+      title: String(localized: "Close Window"),
       action: #selector(NSWindow.performClose(_:)),
       keyEquivalent: "w"
     )
@@ -230,14 +230,14 @@ final class AppMenu: NSObject {
   }
 
   private func setupEditMenu() {
-    let editMenu = NSMenu(title: "Edit")
-    let editMenuItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+    let editMenu = NSMenu(title: String(localized: "Edit"))
+    let editMenuItem = NSMenuItem(title: String(localized: "Edit"), action: nil, keyEquivalent: "")
     editMenuItem.submenu = editMenu
     mainMenu.addItem(editMenuItem)
 
     // Undo/Redo
     let undoItem = NSMenuItem(
-      title: "Undo",
+      title: String(localized: "Undo"),
       action: #selector(performUndo(_:)),
       keyEquivalent: "z"
     )
@@ -246,7 +246,7 @@ final class AppMenu: NSObject {
     undoMenuItem = undoItem
 
     let redoItem = NSMenuItem(
-      title: "Redo",
+      title: String(localized: "Redo"),
       action: #selector(performRedo(_:)),
       keyEquivalent: "Z"
     )
@@ -258,22 +258,22 @@ final class AppMenu: NSObject {
 
     // Cut/Copy/Paste
     editMenu.addItem(
-      withTitle: "Cut",
+      withTitle: String(localized: "Cut"),
       action: #selector(NSText.cut(_:)),
       keyEquivalent: "x"
     )
     editMenu.addItem(
-      withTitle: "Copy",
+      withTitle: String(localized: "Copy"),
       action: #selector(NSText.copy(_:)),
       keyEquivalent: "c"
     )
     editMenu.addItem(
-      withTitle: "Paste",
+      withTitle: String(localized: "Paste"),
       action: #selector(NSText.paste(_:)),
       keyEquivalent: "v"
     )
     let pasteAndMatchStyleItem = NSMenuItem(
-      title: "Paste and Match Style",
+      title: String(localized: "Paste and Match Style"),
       action: #selector(NSTextView.pasteAsPlainText(_:)),
       keyEquivalent: "v"
     )
@@ -282,47 +282,47 @@ final class AppMenu: NSObject {
     // No key equivalent: as a menu shortcut ⌘⌫ would be claimed here and never
     // reach text views, where it deletes to the start of the line.
     editMenu.addItem(
-      withTitle: "Delete",
+      withTitle: String(localized: "Delete"),
       action: #selector(NSText.delete(_:)),
       keyEquivalent: ""
     )
     editMenu.addItem(
-      withTitle: "Select All",
+      withTitle: String(localized: "Select All"),
       action: #selector(NSText.selectAll(_:)),
       keyEquivalent: "a"
     )
     editMenu.addItem(NSMenuItem.separator())
 
     // Find
-    let findMenu = NSMenu(title: "Find")
-    let findMenuItem = NSMenuItem(title: "Find", action: nil, keyEquivalent: "")
+    let findMenu = NSMenu(title: String(localized: "Find"))
+    let findMenuItem = NSMenuItem(title: String(localized: "Find"), action: nil, keyEquivalent: "")
     findMenuItem.submenu = findMenu
     editMenu.addItem(findMenuItem)
 
     // Chat views answer these through the responder chain; nothing else in the app uses
     // NSTextFinder, whose untagged items were inert.
     findMenu.addItem(
-      withTitle: "Find…",
+      withTitle: String(localized: "Find…"),
       action: #selector(InChatSearchMenuActions.showInChatSearch(_:)),
       keyEquivalent: "f"
     )
     findMenu.addItem(
-      withTitle: "Find Next",
+      withTitle: String(localized: "Find Next"),
       action: #selector(InChatSearchMenuActions.findNextInChat(_:)),
       keyEquivalent: "g"
     )
     findMenu.addItem(
-      withTitle: "Find Previous",
+      withTitle: String(localized: "Find Previous"),
       action: #selector(InChatSearchMenuActions.findPreviousInChat(_:)),
       keyEquivalent: "G"
     )
     findMenu.addItem(
-      withTitle: "Use Selection for Find",
+      withTitle: String(localized: "Use Selection for Find"),
       action: #selector(NSResponder.performTextFinderAction(_:)),
       keyEquivalent: "e"
     )
     findMenu.addItem(
-      withTitle: "Jump to Selection",
+      withTitle: String(localized: "Jump to Selection"),
       action: #selector(NSResponder.centerSelectionInVisibleArea(_:)),
       keyEquivalent: "j"
     )
@@ -330,9 +330,9 @@ final class AppMenu: NSObject {
     editMenu.addItem(NSMenuItem.separator())
 
     // Spelling and Grammar
-    let spellingMenu = NSMenu(title: "Spelling")
+    let spellingMenu = NSMenu(title: String(localized: "Spelling"))
     let spellingMenuItem = NSMenuItem(
-      title: "Spelling and Grammar",
+      title: String(localized: "Spelling and Grammar"),
       action: nil,
       keyEquivalent: ""
     )
@@ -340,12 +340,12 @@ final class AppMenu: NSObject {
     editMenu.addItem(spellingMenuItem)
 
     spellingMenu.addItem(
-      withTitle: "Show Spelling and Grammar",
+      withTitle: String(localized: "Show Spelling and Grammar"),
       action: #selector(NSText.showGuessPanel(_:)),
       keyEquivalent: ":"
     )
     spellingMenu.addItem(
-      withTitle: "Check Document Now",
+      withTitle: String(localized: "Check Document Now"),
       action: #selector(NSText.checkSpelling(_:)),
       keyEquivalent: ";"
     )
@@ -353,25 +353,25 @@ final class AppMenu: NSObject {
     spellingMenu.addItem(NSMenuItem.separator())
 
     spellingMenu.addItem(
-      withTitle: "Check Spelling While Typing",
+      withTitle: String(localized: "Check Spelling While Typing"),
       action: #selector(NSTextView.toggleContinuousSpellChecking(_:)),
       keyEquivalent: ""
     )
     spellingMenu.addItem(
-      withTitle: "Check Grammar With Spelling",
+      withTitle: String(localized: "Check Grammar With Spelling"),
       action: #selector(NSTextView.toggleGrammarChecking(_:)),
       keyEquivalent: ""
     )
     spellingMenu.addItem(
-      withTitle: "Correct Spelling Automatically",
+      withTitle: String(localized: "Correct Spelling Automatically"),
       action: #selector(NSTextView.toggleAutomaticSpellingCorrection(_:)),
       keyEquivalent: ""
     )
 
     // Substitutions
-    let substitutionsMenu = NSMenu(title: "Substitutions")
+    let substitutionsMenu = NSMenu(title: String(localized: "Substitutions"))
     let substitutionsMenuItem = NSMenuItem(
-      title: "Substitutions",
+      title: String(localized: "Substitutions"),
       action: nil,
       keyEquivalent: ""
     )
@@ -379,7 +379,7 @@ final class AppMenu: NSObject {
     editMenu.addItem(substitutionsMenuItem)
 
     substitutionsMenu.addItem(
-      withTitle: "Show Substitutions",
+      withTitle: String(localized: "Show Substitutions"),
       action: #selector(NSTextView.orderFrontSubstitutionsPanel(_:)),
       keyEquivalent: ""
     )
@@ -387,35 +387,35 @@ final class AppMenu: NSObject {
     substitutionsMenu.addItem(NSMenuItem.separator())
 
     substitutionsMenu.addItem(
-      withTitle: "Smart Copy/Paste",
+      withTitle: String(localized: "Smart Copy/Paste"),
       action: #selector(NSTextView.toggleSmartInsertDelete(_:)),
       keyEquivalent: ""
     )
     substitutionsMenu.addItem(
-      withTitle: "Smart Quotes",
+      withTitle: String(localized: "Smart Quotes"),
       action: #selector(NSTextView.toggleAutomaticQuoteSubstitution(_:)),
       keyEquivalent: ""
     )
     substitutionsMenu.addItem(
-      withTitle: "Smart Dashes",
+      withTitle: String(localized: "Smart Dashes"),
       action: #selector(NSTextView.toggleAutomaticDashSubstitution(_:)),
       keyEquivalent: ""
     )
     substitutionsMenu.addItem(
-      withTitle: "Smart Links",
+      withTitle: String(localized: "Smart Links"),
       action: #selector(NSTextView.toggleAutomaticLinkDetection(_:)),
       keyEquivalent: ""
     )
     substitutionsMenu.addItem(
-      withTitle: "Text Replacement",
+      withTitle: String(localized: "Text Replacement"),
       action: #selector(NSTextView.toggleAutomaticTextReplacement(_:)),
       keyEquivalent: ""
     )
 
     // Transformations
-    let transformationsMenu = NSMenu(title: "Transformations")
+    let transformationsMenu = NSMenu(title: String(localized: "Transformations"))
     let transformationsMenuItem = NSMenuItem(
-      title: "Transformations",
+      title: String(localized: "Transformations"),
       action: nil,
       keyEquivalent: ""
     )
@@ -423,17 +423,17 @@ final class AppMenu: NSObject {
     editMenu.addItem(transformationsMenuItem)
 
     transformationsMenu.addItem(
-      withTitle: "Make Upper Case",
+      withTitle: String(localized: "Make Upper Case"),
       action: #selector(NSResponder.uppercaseWord(_:)),
       keyEquivalent: ""
     )
     transformationsMenu.addItem(
-      withTitle: "Make Lower Case",
+      withTitle: String(localized: "Make Lower Case"),
       action: #selector(NSResponder.lowercaseWord(_:)),
       keyEquivalent: ""
     )
     transformationsMenu.addItem(
-      withTitle: "Capitalize",
+      withTitle: String(localized: "Capitalize"),
       action: #selector(NSResponder.capitalizeWord(_:)),
       keyEquivalent: ""
     )
@@ -448,18 +448,18 @@ final class AppMenu: NSObject {
 
     editMenu.addItem(NSMenuItem.separator())
 
-    let speechMenu = NSMenu(title: "Speech")
-    let speechMenuItem = NSMenuItem(title: "Speech", action: nil, keyEquivalent: "")
+    let speechMenu = NSMenu(title: String(localized: "Speech"))
+    let speechMenuItem = NSMenuItem(title: String(localized: "Speech"), action: nil, keyEquivalent: "")
     speechMenuItem.submenu = speechMenu
     editMenu.addItem(speechMenuItem)
 
     speechMenu.addItem(
-      withTitle: "Start Speaking",
+      withTitle: String(localized: "Start Speaking"),
       action: Selector(("startSpeaking:")),
       keyEquivalent: ""
     )
     speechMenu.addItem(
-      withTitle: "Stop Speaking",
+      withTitle: String(localized: "Stop Speaking"),
       action: Selector(("stopSpeaking:")),
       keyEquivalent: ""
     )
@@ -469,29 +469,29 @@ final class AppMenu: NSObject {
   }
 
   private func setupFormatMenu() {
-    let formatMenu = NSMenu(title: "Format")
-    let formatMenuItem = NSMenuItem(title: "Format", action: nil, keyEquivalent: "")
+    let formatMenu = NSMenu(title: String(localized: "Format"))
+    let formatMenuItem = NSMenuItem(title: String(localized: "Format"), action: nil, keyEquivalent: "")
     formatMenuItem.identifier = NSUserInterfaceItemIdentifier("menu.format")
     formatMenuItem.submenu = formatMenu
     mainMenu.addItem(formatMenuItem)
 
     formatMenu.addItem(
-      withTitle: "Bold",
+      withTitle: String(localized: "Bold"),
       action: #selector(ComposeNSTextView.toggleBold(_:)),
       keyEquivalent: "b"
     )
     formatMenu.addItem(
-      withTitle: "Italic",
+      withTitle: String(localized: "Italic"),
       action: #selector(ComposeNSTextView.toggleItalic(_:)),
       keyEquivalent: "i"
     )
 
-    formatMenu.addItem(withTitle: "Underline", action: #selector(ComposeNSTextView.toggleUnderline(_:)), keyEquivalent: "u")
-    formatMenu.addItem(withTitle: "Strikethrough", action: #selector(ComposeNSTextView.toggleStrikethrough(_:)), keyEquivalent: "")
-    formatMenu.addItem(withTitle: "Highlight", action: #selector(ComposeNSTextView.toggleHighlight(_:)), keyEquivalent: "")
+    formatMenu.addItem(withTitle: String(localized: "Underline"), action: #selector(ComposeNSTextView.toggleUnderline(_:)), keyEquivalent: "u")
+    formatMenu.addItem(withTitle: String(localized: "Strikethrough"), action: #selector(ComposeNSTextView.toggleStrikethrough(_:)), keyEquivalent: "")
+    formatMenu.addItem(withTitle: String(localized: "Highlight"), action: #selector(ComposeNSTextView.toggleHighlight(_:)), keyEquivalent: "")
 
     let inlineCodeItem = NSMenuItem(
-      title: "Inline Code",
+      title: String(localized: "Inline Code"),
       action: #selector(ComposeNSTextView.toggleInlineCode(_:)),
       keyEquivalent: "c"
     )
@@ -500,20 +500,20 @@ final class AppMenu: NSObject {
 
     formatMenu.addItem(NSMenuItem.separator())
     formatMenu.addItem(
-      withTitle: "Add Link…",
+      withTitle: String(localized: "Add Link…"),
       action: #selector(ComposeNSTextView.makeLink(_:)),
       keyEquivalent: ""
     )
   }
 
   private func setupViewMenu() {
-    let viewMenu = NSMenu(title: "View")
-    let viewMenuItem = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
+    let viewMenu = NSMenu(title: String(localized: "View"))
+    let viewMenuItem = NSMenuItem(title: String(localized: "View"), action: nil, keyEquivalent: "")
     viewMenuItem.submenu = viewMenu
     mainMenu.addItem(viewMenuItem)
 
     let quickSearchItem = NSMenuItem(
-      title: "Quick Search",
+      title: String(localized: "Quick Search"),
       action: #selector(toggleQuickSearch(_:)),
       keyEquivalent: "k"
     )
@@ -523,7 +523,7 @@ final class AppMenu: NSObject {
     viewMenu.addItem(quickSearchItem)
 
     let toggleSidebarItem = NSMenuItem(
-      title: "Toggle Sidebar",
+      title: String(localized: "Toggle Sidebar"),
       action: #selector(toggleSidebar(_:)),
       keyEquivalent: "s"
     )
@@ -533,7 +533,7 @@ final class AppMenu: NSObject {
     viewMenu.addItem(toggleSidebarItem)
 
     let tabStripItem = NSMenuItem(
-      title: "Show Tab Bar",
+      title: String(localized: "Show Tab Bar"),
       action: #selector(toggleNativeTabBar(_:)),
       keyEquivalent: "s"
     )
@@ -548,7 +548,7 @@ final class AppMenu: NSObject {
     tabBarMenuItem = tabStripItem
 
     let showAllTabsItem = NSMenuItem(
-      title: "Show All Tabs",
+      title: String(localized: "Show All Tabs"),
       action: #selector(showAllTabs(_:)),
       keyEquivalent: "\\"
     )
@@ -561,7 +561,7 @@ final class AppMenu: NSObject {
 
     // ⌃⌘F per the HIG; plain ⌘F belongs to Edit > Find, which is matched first.
     let fullScreenItem = viewMenu.addItem(
-      withTitle: "Toggle Full Screen",
+      withTitle: String(localized: "Toggle Full Screen"),
       action: #selector(NSWindow.toggleFullScreen(_:)),
       keyEquivalent: "f"
     )
@@ -578,7 +578,7 @@ final class AppMenu: NSObject {
     viewMenu.addItem(NSMenuItem.separator())
 
     let backItem = NSMenuItem(
-      title: "Back",
+      title: String(localized: "Back"),
       action: #selector(goBack(_:)),
       keyEquivalent: "["
     )
@@ -588,7 +588,7 @@ final class AppMenu: NSObject {
     viewMenu.addItem(backItem)
 
     let forwardItem = NSMenuItem(
-      title: "Forward",
+      title: String(localized: "Forward"),
       action: #selector(goForward(_:)),
       keyEquivalent: "]"
     )
@@ -602,7 +602,7 @@ final class AppMenu: NSObject {
   /// Message text size, named and bound like Messages and Mail.
   private func setupTextSizeMenuItems(in menu: NSMenu) {
     let normalItem = NSMenuItem(
-      title: "Make Text Normal Size",
+      title: String(localized: "Make Text Normal Size"),
       action: #selector(makeTextNormalSize(_:)),
       keyEquivalent: "0"
     )
@@ -611,7 +611,7 @@ final class AppMenu: NSObject {
     menu.addItem(normalItem)
 
     let biggerItem = NSMenuItem(
-      title: "Make Text Bigger",
+      title: String(localized: "Make Text Bigger"),
       action: #selector(makeTextBigger(_:)),
       keyEquivalent: "+"
     )
@@ -622,7 +622,7 @@ final class AppMenu: NSObject {
 
     // ⌘= is the unshifted ⌘+ on most layouts; keep it working without showing a duplicate.
     let biggerUnshiftedItem = NSMenuItem(
-      title: "Make Text Bigger",
+      title: String(localized: "Make Text Bigger"),
       action: #selector(makeTextBigger(_:)),
       keyEquivalent: "="
     )
@@ -633,7 +633,7 @@ final class AppMenu: NSObject {
     menu.addItem(biggerUnshiftedItem)
 
     let smallerItem = NSMenuItem(
-      title: "Make Text Smaller",
+      title: String(localized: "Make Text Smaller"),
       action: #selector(makeTextSmaller(_:)),
       keyEquivalent: "-"
     )
@@ -657,65 +657,65 @@ final class AppMenu: NSObject {
 
   private func setupViewPreferenceMenus(in menu: NSMenu) {
     menu.addItem(preferenceSubmenu(
-      title: "Appearance",
+      title: String(localized: "Appearance"),
       values: AppAppearance.pickerOrder,
       action: #selector(selectAppearance(_:)),
       itemTitle: \AppAppearance.title
     ))
     menu.addItem(preferenceSubmenu(
-      title: "Theme",
+      title: String(localized: "Theme"),
       values: AppThemePreset.allCases,
       action: #selector(selectTheme(_:)),
       itemTitle: \AppThemePreset.title
     ))
     menu.addItem(preferenceSubmenu(
-      title: "Message Style",
+      title: String(localized: "Message Style"),
       values: MessageRenderStyle.allCases,
       action: #selector(selectMessageStyle(_:)),
       itemTitle: \MessageRenderStyle.title
     ))
     menu.addItem(togglePreferenceItem(
-      title: "Compact Toolbar",
+      title: String(localized: "Compact Toolbar"),
       action: #selector(toggleCompactToolbar(_:))
     ))
     menu.addItem(togglePreferenceItem(
-      title: "Sidebar Tint",
+      title: String(localized: "Sidebar Tint"),
       action: #selector(toggleSidebarTint(_:))
     ))
 
     menu.addItem(NSMenuItem.separator())
 
     menu.addItem(preferenceSubmenu(
-      title: "Sidebar View",
+      title: String(localized: "Sidebar View"),
       values: SidebarMode.allCases,
       action: #selector(selectSidebarMode(_:)),
       itemTitle: \SidebarMode.title
     ))
     menu.addItem(togglePreferenceItem(
       title: AppSettings.shared.showGridInSidebar
-        ? "Hide Grid in Sidebar"
-        : "Show Grid in Sidebar",
+        ? String(localized: "Hide Grid in Sidebar")
+        : String(localized: "Show Grid in Sidebar"),
       action: #selector(toggleGridInSidebar(_:))
     ))
     menu.addItem(preferenceSubmenu(
-      title: "Sidebar Item Size",
+      title: String(localized: "Sidebar Item Size"),
       values: SidebarItemSize.allCases,
       action: #selector(selectSidebarItemSize(_:)),
       itemTitle: { String(localized: $0.title) }
     ))
     menu.addItem(preferenceSubmenu(
-      title: "Sidebar Sort",
+      title: String(localized: "Sidebar Sort"),
       values: SidebarSortMode.allCases,
       action: #selector(selectSidebarSort(_:)),
       itemTitle: \SidebarSortMode.title
     ))
     menu.addItem(sidebarCleanupSubmenu())
     menu.addItem(togglePreferenceItem(
-      title: "Open Reply Threads in Side Pane",
+      title: String(localized: "Open Reply Threads in Side Pane"),
       action: #selector(toggleReplyThreadSidePane(_:))
     ))
     menu.addItem(togglePreferenceItem(
-      title: "Show Dock Badge",
+      title: String(localized: "Show Dock Badge"),
       action: #selector(toggleDockBadge(_:))
     ))
   }
@@ -745,7 +745,7 @@ final class AppMenu: NSObject {
   }
 
   private func sidebarCleanupSubmenu() -> NSMenuItem {
-    let submenu = NSMenu(title: "Open Chats Cleanup")
+    let submenu = NSMenu(title: String(localized: "Open Chats Cleanup"))
     let off = NSMenuItem(
       title: SidebarCleanupInterval.never.title,
       action: #selector(selectSidebarCleanupInterval(_:)),
@@ -755,7 +755,7 @@ final class AppMenu: NSObject {
     off.tag = SidebarCleanupInterval.allCases.firstIndex(of: .never) ?? 0
     submenu.addItem(off)
     submenu.addItem(NSMenuItem.separator())
-    submenu.addItem(.sectionHeader(title: "Close Open Chats After"))
+    submenu.addItem(.sectionHeader(title: String(localized: "Close Open Chats After")))
     for (index, interval) in SidebarCleanupInterval.allCases.enumerated() where interval != .never {
       let item = NSMenuItem(
         title: interval.title,
@@ -766,15 +766,15 @@ final class AppMenu: NSObject {
       item.tag = index
       submenu.addItem(item)
     }
-    let item = NSMenuItem(title: "Open Chats Cleanup", action: nil, keyEquivalent: "")
+    let item = NSMenuItem(title: String(localized: "Open Chats Cleanup"), action: nil, keyEquivalent: "")
     item.submenu = submenu
     return item
   }
 
   private func setupSpaceMenu() {
-    let menu = NSMenu(title: "Space")
+    let menu = NSMenu(title: String(localized: "Space"))
     menu.delegate = self
-    let item = NSMenuItem(title: "Space", action: nil, keyEquivalent: "")
+    let item = NSMenuItem(title: String(localized: "Space"), action: nil, keyEquivalent: "")
     item.identifier = NSUserInterfaceItemIdentifier("menu.space")
     item.submenu = menu
     mainMenu.addItem(item)
@@ -782,8 +782,8 @@ final class AppMenu: NSObject {
   }
 
   private func setupChatMenu() {
-    let menu = NSMenu(title: "Chat")
-    let item = NSMenuItem(title: "Chat", action: nil, keyEquivalent: "")
+    let menu = NSMenu(title: String(localized: "Chat"))
+    let item = NSMenuItem(title: String(localized: "Chat"), action: nil, keyEquivalent: "")
     item.identifier = NSUserInterfaceItemIdentifier("menu.chat")
     item.submenu = menu
     mainMenu.addItem(item)
@@ -820,7 +820,7 @@ final class AppMenu: NSObject {
     menu.addItem(NSMenuItem.separator())
 
     let previous = NSMenuItem(
-      title: "Previous Chat",
+      title: String(localized: "Previous Chat"),
       action: #selector(prevChat(_:)),
       keyEquivalent: String(UnicodeScalar(NSEvent.SpecialKey.upArrow.rawValue)!)
     )
@@ -829,7 +829,7 @@ final class AppMenu: NSObject {
     menu.addItem(previous)
 
     let next = NSMenuItem(
-      title: "Next Chat",
+      title: String(localized: "Next Chat"),
       action: #selector(nextChat(_:)),
       keyEquivalent: String(UnicodeScalar(NSEvent.SpecialKey.downArrow.rawValue)!)
     )
@@ -839,25 +839,25 @@ final class AppMenu: NSObject {
   }
 
   private func setupWindowMenu() {
-    let windowMenu = NSMenu(title: "Window")
+    let windowMenu = NSMenu(title: String(localized: "Window"))
     windowMenu.delegate = self
-    let windowMenuItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
+    let windowMenuItem = NSMenuItem(title: String(localized: "Window"), action: nil, keyEquivalent: "")
     windowMenuItem.submenu = windowMenu
     mainMenu.addItem(windowMenuItem)
 
     windowMenu.addItem(
-      withTitle: "Minimize",
+      withTitle: String(localized: "Minimize"),
       action: #selector(NSWindow.performMiniaturize(_:)),
       keyEquivalent: "m"
     )
     windowMenu.addItem(
-      withTitle: "Zoom",
+      withTitle: String(localized: "Zoom"),
       action: #selector(NSWindow.performZoom(_:)),
       keyEquivalent: ""
     )
 
     let alwaysOnTopItem = NSMenuItem(
-      title: "Always on Top",
+      title: String(localized: "Always on Top"),
       action: #selector(toggleAlwaysOnTop(_:)),
       keyEquivalent: "t"
     )
@@ -868,7 +868,7 @@ final class AppMenu: NSObject {
 
     windowMenu.addItem(NSMenuItem.separator())
 
-    let filesItem = NSMenuItem(title: "Files", action: #selector(openFiles(_:)), keyEquivalent: "")
+    let filesItem = NSMenuItem(title: String(localized: "Files"), action: #selector(openFiles(_:)), keyEquivalent: "")
     filesItem.target = self
     filesItem.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
     filesItem.isHidden = !ExperimentalFeatureFlags.fileBrowserEnabled
@@ -876,7 +876,7 @@ final class AppMenu: NSObject {
     filesMenuItem = filesItem
 
     let macDevtoolsItem = NSMenuItem(
-      title: "Open Devtools",
+      title: String(localized: "Open Devtools"),
       action: #selector(openMacDevtools(_:)),
       keyEquivalent: "d"
     )
@@ -886,7 +886,7 @@ final class AppMenu: NSObject {
     windowMenu.addItem(macDevtoolsItem)
 
     let devBarItem = NSMenuItem(
-      title: "Show Dev Bar",
+      title: String(localized: "Show Dev Bar"),
       action: #selector(toggleDevBar(_:)),
       keyEquivalent: "b"
     )
@@ -897,7 +897,7 @@ final class AppMenu: NSObject {
 
 #if DEBUG || DEBUG_BUILD
     let playgroundItem = NSMenuItem(
-      title: "Open Playground",
+      title: String(localized: "Open Playground"),
       action: #selector(openDeveloperPlayground(_:)),
       keyEquivalent: "p"
     )
@@ -910,7 +910,7 @@ final class AppMenu: NSObject {
     windowMenu.addItem(NSMenuItem.separator())
 
     windowMenu.addItem(
-      withTitle: "Bring All to Front",
+      withTitle: String(localized: "Bring All to Front"),
       action: #selector(NSApplication.arrangeInFront(_:)),
       keyEquivalent: ""
     )
@@ -919,13 +919,13 @@ final class AppMenu: NSObject {
   }
 
   private func setupHelpMenu() {
-    let helpMenu = NSMenu(title: "Help")
-    let helpMenuItem = NSMenuItem(title: "Help", action: nil, keyEquivalent: "")
+    let helpMenu = NSMenu(title: String(localized: "Help"))
+    let helpMenuItem = NSMenuItem(title: String(localized: "Help"), action: nil, keyEquivalent: "")
     helpMenuItem.submenu = helpMenu
     mainMenu.addItem(helpMenuItem)
 
     let docsItem = NSMenuItem(
-      title: "Documentation",
+      title: String(localized: "Documentation"),
       action: #selector(openDocs(_:)),
       keyEquivalent: ""
     )
@@ -934,7 +934,7 @@ final class AppMenu: NSObject {
     helpMenu.addItem(docsItem)
 
     let whatsNewItem = NSMenuItem(
-      title: "What’s New",
+      title: String(localized: "What’s New"),
       action: #selector(openWhatsNew(_:)),
       keyEquivalent: ""
     )
@@ -943,7 +943,7 @@ final class AppMenu: NSObject {
     helpMenu.addItem(whatsNewItem)
 
     let previousVersionsItem = NSMenuItem(
-      title: "Previous Versions",
+      title: String(localized: "Previous Versions"),
       action: #selector(openPreviousVersions(_:)),
       keyEquivalent: ""
     )
@@ -952,7 +952,7 @@ final class AppMenu: NSObject {
     helpMenu.addItem(previousVersionsItem)
 
     let feedbackItem = NSMenuItem(
-      title: "Send Feedback",
+      title: String(localized: "Send Feedback"),
       action: #selector(sendFeedback(_:)),
       keyEquivalent: ""
     )
@@ -963,7 +963,7 @@ final class AppMenu: NSObject {
     helpMenu.addItem(NSMenuItem.separator())
 
     let websiteItem = NSMenuItem(
-      title: "Website",
+      title: String(localized: "Website"),
       action: #selector(openWebsite(_:)),
       keyEquivalent: ""
     )
@@ -972,7 +972,7 @@ final class AppMenu: NSObject {
     helpMenu.addItem(websiteItem)
 
     let githubItem = NSMenuItem(
-      title: "GitHub",
+      title: String(localized: "GitHub"),
       action: #selector(openGitHub(_:)),
       keyEquivalent: ""
     )
@@ -981,7 +981,7 @@ final class AppMenu: NSObject {
     helpMenu.addItem(githubItem)
 
     let xItem = NSMenuItem(
-      title: "Updates on X",
+      title: String(localized: "Updates on X"),
       action: #selector(openX(_:)),
       keyEquivalent: ""
     )
@@ -992,7 +992,7 @@ final class AppMenu: NSObject {
     helpMenu.addItem(NSMenuItem.separator())
 
     let statusPageItem = NSMenuItem(
-      title: "Status Page",
+      title: String(localized: "Status Page"),
       action: #selector(openStatusPage(_:)),
       keyEquivalent: ""
     )
@@ -1001,7 +1001,7 @@ final class AppMenu: NSObject {
     helpMenu.addItem(statusPageItem)
 
     let callDiagnosticsItem = NSMenuItem(
-      title: "Call Diagnostics",
+      title: String(localized: "Call Diagnostics"),
       action: #selector(openCallDiagnostics(_:)),
       keyEquivalent: ""
     )
@@ -1012,7 +1012,7 @@ final class AppMenu: NSObject {
     helpMenu.addItem(NSMenuItem.separator())
 
     let clearCacheItem = NSMenuItem(
-      title: "Reset Local Data…",
+      title: String(localized: "Reset Local Data…"),
       action: #selector(clearCache(_:)),
       keyEquivalent: ""
     )
@@ -1048,11 +1048,11 @@ final class AppMenu: NSObject {
     isPresentingLogoutConfirmation = true
 
     let alert = NSAlert()
-    alert.messageText = "Log Out"
-    alert.informativeText = "Are you sure you want to log out?"
-    alert.addButton(withTitle: "Cancel")
+    alert.messageText = String(localized: "Log Out")
+    alert.informativeText = String(localized: "Are you sure you want to log out?")
+    alert.addButton(withTitle: String(localized: "Cancel"))
     alert.alertStyle = .warning
-    let button = alert.addButton(withTitle: "Log Out")
+    let button = alert.addButton(withTitle: String(localized: "Log Out"))
     button.hasDestructiveAction = true
 
     alert.beginSheetModal(for: window) { [weak self] response in
@@ -1463,7 +1463,7 @@ extension AppMenu: NSMenuDelegate {
     menu.removeAllItems()
 
     guard let context = MainWindowOpenCoordinator.shared.activeSpaceMenuContext else {
-      let unavailable = NSMenuItem(title: "No Active Space", action: nil, keyEquivalent: "")
+      let unavailable = NSMenuItem(title: String(localized: "No Active Space"), action: nil, keyEquivalent: "")
       unavailable.isEnabled = false
       menu.addItem(unavailable)
       return
@@ -1475,20 +1475,20 @@ extension AppMenu: NSMenuDelegate {
     let contextTitle = context.selectedSpaceID == nil ? "Home" : selectedSpace?.name ?? "Space"
     menu.addItem(.sectionHeader(title: contextTitle))
 
-    let newThread = NSMenuItem(title: "New Thread", action: #selector(newThread(_:)), keyEquivalent: "")
+    let newThread = NSMenuItem(title: String(localized: "New Thread"), action: #selector(newThread(_:)), keyEquivalent: "")
     newThread.target = self
     menu.addItem(newThread)
 
     if context.selectedSpaceID != nil {
-      let settings = NSMenuItem(title: "Space Settings…", action: #selector(showSpaceSettings(_:)), keyEquivalent: "")
+      let settings = NSMenuItem(title: String(localized: "Space Settings…"), action: #selector(showSpaceSettings(_:)), keyEquivalent: "")
       settings.target = self
       menu.addItem(settings)
 
-      let members = NSMenuItem(title: "Members", action: #selector(showSpaceMembers(_:)), keyEquivalent: "")
+      let members = NSMenuItem(title: String(localized: "Members"), action: #selector(showSpaceMembers(_:)), keyEquivalent: "")
       members.target = self
       menu.addItem(members)
 
-      let integrations = NSMenuItem(title: "Integrations", action: #selector(showSpaceIntegrations(_:)), keyEquivalent: "")
+      let integrations = NSMenuItem(title: String(localized: "Integrations"), action: #selector(showSpaceIntegrations(_:)), keyEquivalent: "")
       integrations.target = self
       menu.addItem(integrations)
     }
@@ -1496,22 +1496,22 @@ extension AppMenu: NSMenuDelegate {
     let gridSpaceID = context.selectedSpaceID
       ?? dependencies?.grid.orderedHomeSpaces.first?.spaceID
     if let gridSpaceID {
-      let grid = NSMenuItem(title: "Grid", action: #selector(showSpaceGrid(_:)), keyEquivalent: "")
+      let grid = NSMenuItem(title: String(localized: "Grid"), action: #selector(showSpaceGrid(_:)), keyEquivalent: "")
       grid.target = self
       grid.representedObject = NSNumber(value: gridSpaceID)
       menu.addItem(grid)
     }
 
-    let invite = NSMenuItem(title: "Invite…", action: #selector(inviteToSpace(_:)), keyEquivalent: "")
+    let invite = NSMenuItem(title: String(localized: "Invite…"), action: #selector(inviteToSpace(_:)), keyEquivalent: "")
     invite.target = self
     menu.addItem(invite)
 
     menu.addItem(NSMenuItem.separator())
 
-    let switchSpaceMenu = NSMenu(title: "Switch Space")
-    let home = NSMenuItem(title: "Home", action: #selector(selectHomeSpace(_:)), keyEquivalent: "")
+    let switchSpaceMenu = NSMenu(title: String(localized: "Switch Space"))
+    let home = NSMenuItem(title: String(localized: "Home"), action: #selector(selectHomeSpace(_:)), keyEquivalent: "")
     home.target = self
-    home.subtitle = "Your main chat list"
+    home.subtitle = String(localized: "Your main chat list")
     home.state = context.selectedSpaceID == nil ? .on : .off
     switchSpaceMenu.addItem(home)
 
@@ -1528,11 +1528,11 @@ extension AppMenu: NSMenuDelegate {
       switchSpaceMenu.addItem(item)
     }
 
-    let switchSpace = NSMenuItem(title: "Switch Space", action: nil, keyEquivalent: "")
+    let switchSpace = NSMenuItem(title: String(localized: "Switch Space"), action: nil, keyEquivalent: "")
     switchSpace.submenu = switchSpaceMenu
     menu.addItem(switchSpace)
 
-    let create = NSMenuItem(title: "Create Space…", action: #selector(createSpace(_:)), keyEquivalent: "")
+    let create = NSMenuItem(title: String(localized: "Create Space…"), action: #selector(createSpace(_:)), keyEquivalent: "")
     create.target = self
     menu.addItem(create)
   }
@@ -1734,10 +1734,10 @@ extension AppMenu: NSMenuItemValidation {
       let undoManager = window.firstResponder?.undoManager ?? window.undoManager
       switch direction {
       case .undo:
-        menuItem.title = undoManager?.undoMenuItemTitle ?? "Undo"
+        menuItem.title = undoManager?.undoMenuItemTitle ?? String(localized: "Undo")
         return undoManager?.canUndo == true
       case .redo:
-        menuItem.title = undoManager?.redoMenuItemTitle ?? "Redo"
+        menuItem.title = undoManager?.redoMenuItemTitle ?? String(localized: "Redo")
         return undoManager?.canRedo == true
       }
     }

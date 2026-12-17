@@ -847,7 +847,7 @@ final class RichBlockContentView: NSView {
     guard previewGeneration == generation else { return }
     let showError = window?.isKeyWindow == true
     clearPreview()
-    if showError { ToastCenter.shared.showError("Unable to open image. Please try again.") }
+    if showError { ToastCenter.shared.showError(String(localized: "Unable to open image. Please try again.")) }
   }
 
   private func controlsPreviewPanel(_ panel: QLPreviewPanel) -> Bool {
@@ -990,7 +990,7 @@ extension RichBlockContentView: QLPreviewPanelDataSource, QLPreviewPanelDelegate
 private final class RichBlockPreviewItem: NSObject, QLPreviewItem {
   let occurrenceID: Int64
   let previewItemURL: URL?
-  var previewItemTitle: String? { "Image" }
+  var previewItemTitle: String? { String(localized: "Image") }
 
   init(occurrenceID: Int64, url: URL) {
     self.occurrenceID = occurrenceID

@@ -165,7 +165,7 @@ public struct ParticipantsPopoverView: View {
 
       // Search (for 10+ participants)
       if shouldShowSearch {
-        SearchField(text: $searchText, placeholder: "Search participants...")
+        SearchField(text: $searchText, placeholder: String(localized: "Search participants..."))
           .padding(.horizontal, 10)
       }
 
@@ -173,7 +173,7 @@ public struct ParticipantsPopoverView: View {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
           if !filteredGroups.isEmpty {
-            SectionHeader("Groups")
+            SectionHeader(String(localized: "Groups"))
 
             ForEach(filteredGroups) { group in
               GroupAccessRow(
@@ -189,7 +189,7 @@ public struct ParticipantsPopoverView: View {
           }
 
           if !filteredParticipants.isEmpty {
-            SectionHeader("People")
+            SectionHeader(String(localized: "People"))
 
             ForEach(filteredParticipants, id: \.id) { participant in
               ParticipantRow(
@@ -402,7 +402,7 @@ private struct GroupAccessRow: View {
         Text(group.name)
           .font(.system(size: 12, weight: .medium))
           .lineLimit(1)
-        Text(group.memberCount == 1 ? "1 person" : "\(group.memberCount) people")
+        Text("\(group.memberCount) people")
           .font(.system(size: 10))
           .foregroundStyle(.secondary)
           .lineLimit(1)

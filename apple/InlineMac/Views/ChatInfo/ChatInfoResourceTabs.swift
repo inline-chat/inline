@@ -347,7 +347,7 @@ final class ChatInfoFilesController {
           case let .failure(error):
             if !FileDownloader.isCancellation(error) {
               Log.shared.error("Failed to download file from chat info", error: error)
-              ToastCenter.shared.showError("Couldn’t download this file")
+              ToastCenter.shared.showError(String(localized: "Couldn’t download this file"))
             }
         }
       }
@@ -384,7 +384,7 @@ final class ChatInfoFilesController {
   private func withLocalFile(_ item: DocumentMessage, _ body: @escaping @MainActor (URL) -> Void) {
     Task { @MainActor in
       guard let url = try? await ChatInfoResourceFiles.ensureDocument(item.document, message: item.message) else {
-        ToastCenter.shared.showError("Couldn’t open this file")
+        ToastCenter.shared.showError(String(localized: "Couldn’t open this file"))
         return
       }
       body(url)
@@ -422,7 +422,7 @@ final class ChatInfoFilesController {
       )
     } catch {
       Log.shared.error("Failed to play audio file from chat info", error: error)
-      ToastCenter.shared.showError("Couldn’t play this file")
+      ToastCenter.shared.showError(String(localized: "Couldn’t play this file"))
     }
   }
 
@@ -530,7 +530,7 @@ private struct ChatInfoFileRow: View {
   private func subtitle(progress: Double?) -> String {
     let size = item.document.document.size
     if let progress, let size, size > 0 {
-      let received = ChatInfoResourceFormat.fileSize(Int(Double(size) * progress)) ?? "0 KB"
+      let received = ChatInfoResourceFormat.fileSize(Int(Double(size) * progress)) ?? String(localized: "0 KB")
       let total = ChatInfoResourceFormat.fileSize(size) ?? ""
       return String(localized: "\(received) of \(total)")
     }

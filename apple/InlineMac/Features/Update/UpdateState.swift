@@ -10,9 +10,9 @@ enum AutoUpdateChannel: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .beta:
-      "Beta"
+      String(localized: "Beta")
     case .tip:
-      "Tip"
+      String(localized: "Tip")
     }
   }
 }
@@ -27,11 +27,11 @@ enum AutoUpdateMode: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .off:
-      "Off"
+      String(localized: "Off")
     case .check:
-      "Check Automatically"
+      String(localized: "Check Automatically")
     case .download:
-      "Download Automatically"
+      String(localized: "Download Automatically")
     }
   }
 }
@@ -46,9 +46,9 @@ struct SoftwareUpdateInfo: Equatable {
 
   var versionLine: String {
     if let build, !build.isEmpty, build != version {
-      return "Version \(version) (\(build))"
+      return String(localized: "Version \(version) (\(build))")
     }
-    return "Version \(version)"
+    return String(localized: "Version \(version)")
   }
 }
 
@@ -66,48 +66,48 @@ enum SoftwareUpdatePhase: Equatable {
   var statusText: String {
     switch self {
     case .idle:
-      "Ready"
+      String(localized: "Ready")
     case .checking:
-      "Checking for updates"
+      String(localized: "Checking for updates")
     case .updateAvailable:
-      "Update available"
+      String(localized: "Update available")
     case .downloading:
-      "Downloading update"
+      String(localized: "Downloading update")
     case .extracting:
-      "Preparing update"
+      String(localized: "Preparing update")
     case .readyToInstall:
-      "Downloaded and ready to install"
+      String(localized: "Downloaded and ready to install")
     case .installing:
-      "Installing update"
+      String(localized: "Installing update")
     case .upToDate:
-      "You're up to date"
+      String(localized: "You're up to date")
     case .failed:
-      "Update failed"
+      String(localized: "Update failed")
     }
   }
 
   var menuTitle: String {
     switch self {
     case .idle, .upToDate:
-      return "Check for Updates…"
+      return String(localized: "Check for Updates…")
     case .checking:
-      return "Checking for Updates…"
+      return String(localized: "Checking for Updates…")
     case let .updateAvailable(info):
-      return "Update \(info.version) Available…"
+      return String(localized: "Update \(info.version) Available…")
     case let .downloading(_, receivedBytes, expectedBytes):
       if let receivedBytes, let expectedBytes, expectedBytes > 0 {
         let progress = min(100, max(0, Int(Double(receivedBytes) / Double(expectedBytes) * 100)))
-        return "Downloading Update… \(progress)%"
+        return String(localized: "Downloading Update… \(progress)%")
       }
-      return "Downloading Update…"
+      return String(localized: "Downloading Update…")
     case .extracting:
-      return "Preparing Update…"
+      return String(localized: "Preparing Update…")
     case .readyToInstall:
-      return "Restart to Update…"
+      return String(localized: "Restart to Update…")
     case .installing:
-      return "Installing Update…"
+      return String(localized: "Installing Update…")
     case .failed:
-      return "Retry Update Check…"
+      return String(localized: "Retry Update Check…")
     }
   }
 
@@ -149,23 +149,23 @@ enum DebugSoftwareUpdatePreview: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .checking:
-      "Checking"
+      String(localized: "Checking")
     case .updateAvailable:
-      "Update Available"
+      String(localized: "Update Available")
     case .informationalUpdate:
-      "Informational Update"
+      String(localized: "Informational Update")
     case .downloading:
-      "Downloading"
+      String(localized: "Downloading")
     case .preparing:
-      "Preparing"
+      String(localized: "Preparing")
     case .readyToInstall:
-      "Ready to Install"
+      String(localized: "Ready to Install")
     case .installing:
-      "Installing"
+      String(localized: "Installing")
     case .upToDate:
-      "Up to Date"
+      String(localized: "Up to Date")
     case .failed:
-      "Error"
+      String(localized: "Error")
     }
   }
 
@@ -202,7 +202,7 @@ enum DebugSoftwareUpdatePreview: String, CaseIterable, Identifiable {
     case .upToDate:
       .upToDate
     case .failed:
-      .failed(message: "Inline couldn’t connect to the update server. Check your internet connection and try again.")
+      .failed(message: String(localized: "Inline couldn’t connect to the update server. Check your internet connection and try again."))
     }
   }
 }

@@ -9,18 +9,18 @@ enum SidebarMode: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .allChats:
-      "All Chats"
+      String(localized: "All Chats")
     case .inbox:
-      "Open"
+      String(localized: "Open")
     }
   }
 
   var detail: String {
     switch self {
     case .allChats:
-      "Every chat, ordered by recent activity"
+      String(localized: "Every chat, ordered by recent activity")
     case .inbox:
-      "Chats you keep open in the sidebar"
+      String(localized: "Chats you keep open in the sidebar")
     }
   }
 }

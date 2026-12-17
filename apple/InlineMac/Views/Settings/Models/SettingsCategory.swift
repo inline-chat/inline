@@ -45,37 +45,37 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .general:
-      return "General"
+      return String(localized: "General")
     case .audioAndVideo:
-      return "Audio and Video"
+      return String(localized: "Audio and Video")
     case .dataStorage:
-      return "Data & Storage"
+      return String(localized: "Data & Storage")
     case .connectors:
-      return "Connectors"
+      return String(localized: "Connectors")
     case .hotkeys:
-      return "Hotkeys"
+      return String(localized: "Hotkeys")
     case .appearance:
-      return "Appearance"
+      return String(localized: "Appearance")
     case .account:
-      return "Account"
+      return String(localized: "Account")
     case .billing:
-      return "Plan"
+      return String(localized: "Plan")
     case .activeSessions:
-      return "Active Sessions"
+      return String(localized: "Active Sessions")
     case .bots:
-      return "Bots"
+      return String(localized: "Bots")
 #if SPARKLE
     case .updates:
-      return "Updates"
+      return String(localized: "Updates")
 #endif
     case .notifications:
-      return "Notifications"
+      return String(localized: "Notifications")
     case .privacy:
-      return "Privacy"
+      return String(localized: "Privacy")
     case .experimental:
-      return "Experimental"
+      return String(localized: "Experimental")
     case .debug:
-      return "Debug"
+      return String(localized: "Debug")
     }
   }
 

@@ -17,18 +17,18 @@ enum VoiceMessageAudioSaver {
 
     let fileManager = FileManager.default
     guard let sourceURL = message.voiceLocalURL else {
-      ToastCenter.shared.showError("Audio isn't available")
+      ToastCenter.shared.showError(String(localized: "Audio isn't available"))
       return
     }
 
     guard fileManager.fileExists(atPath: sourceURL.path) else {
-      ToastCenter.shared.showError("Audio isn't downloaded yet")
+      ToastCenter.shared.showError(String(localized: "Audio isn't downloaded yet"))
       return
     }
 
     let savePanel = NSSavePanel()
     guard let fileExtension = fileExtension(for: message.voiceContent, sourceURL: sourceURL) else {
-      ToastCenter.shared.showError("Unsupported audio type")
+      ToastCenter.shared.showError(String(localized: "Unsupported audio type"))
       return
     }
 
@@ -80,13 +80,13 @@ enum VoiceMessageAudioSaver {
 
       try fileManager.copyItem(at: sourceURL, to: destinationURL)
       Task { @MainActor in
-        ToastCenter.shared.showSuccess("Audio saved")
+        ToastCenter.shared.showSuccess(String(localized: "Audio saved"))
         NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
       }
     } catch {
       Log.shared.error("Failed to save audio", error: error)
       Task { @MainActor in
-        ToastCenter.shared.showError("Failed to save audio")
+        ToastCenter.shared.showError(String(localized: "Failed to save audio"))
       }
     }
   }

@@ -97,7 +97,7 @@ enum TimelineJourneyRunner {
 
   static func start(open: @escaping @MainActor (Peer) -> Void) {
     activity = ProcessInfo.processInfo.beginActivity(
-      options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "timeline journey"
+      options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "timeline journey" // l10n-ignore
     )
     Task { @MainActor in await run(open: open) }
   }
