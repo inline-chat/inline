@@ -27,6 +27,7 @@ import { zodResponseFormat } from "openai/helpers/zod"
 import { RealtimeUpdates } from "../realtime/message"
 import { prompt } from "../libs/linear/prompt"
 import { Notifications } from "../modules/notifications/notifications"
+import { PUSH_TEXT, pushString } from "../modules/notifications/pushText"
 import { encodeMessageAttachmentUpdate } from "../realtime/encoders/encodeMessageAttachment"
 import { ProtocolConvertors } from "@in/server/types/protocolConvertors"
 import { resolveProviderActionContext } from "@in/server/modules/integrations/providerActionContext"
@@ -581,7 +582,7 @@ async function sendNotificationToUser({
   chatId: number
   isThread: boolean
 }) {
-  const title = `${actorName} created a Linear issue`
+  const title = pushString(PUSH_TEXT.createdLinearIssue, actorName)
   const body = messageText || `"${issueTitle}"`
 
   await Notifications.sendToUser({
@@ -591,7 +592,8 @@ async function sendNotificationToUser({
       senderUserId: currentUserId,
       chatId,
       threadId: `chat_${chatId}`,
-      title,
+      title: title.text,
+      titleLoc: title.loc,
       body,
       subtitle: issueTitle,
       isThread,

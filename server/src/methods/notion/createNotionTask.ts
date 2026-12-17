@@ -13,6 +13,7 @@ import { connectionManager } from "../../ws/connections"
 import { MessageAttachmentExternalTask_Status, type MessageAttachment } from "@inline-chat/protocol/core"
 import { RealtimeUpdates } from "../../realtime/message"
 import { Notifications } from "../../modules/notifications/notifications"
+import { PUSH_TEXT, pushString } from "../../modules/notifications/pushText"
 import { encrypt, type EncryptedData } from "@in/server/modules/encryption/encryption"
 import { encodeMessageAttachmentUpdate } from "../../realtime/encoders/encodeMessageAttachment"
 import { ProtocolConvertors } from "@in/server/types/protocolConvertors"
@@ -214,6 +215,7 @@ export const handler = async (
 
       if (messageSenderId !== context.currentUserId) {
         const messageText = notionTaskNotificationText(message)
+        const title = pushString(PUSH_TEXT.willDo, senderUser.firstName ?? PUSH_TEXT.someone)
 
         parallelOperations.push(
           Notifications.sendToUser({
@@ -223,7 +225,8 @@ export const handler = async (
               senderUserId: context.currentUserId,
               chatId,
               threadId: `chat_${chatId}`,
-              title: `${senderUser.firstName ?? "Someone"} will do`,
+              title: title.text,
+              titleLoc: title.loc,
               subtitle: result.taskTitle ?? undefined,
               body: messageText,
               isThread: updateGroup.type === "threadUsers",

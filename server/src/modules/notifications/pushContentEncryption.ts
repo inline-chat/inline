@@ -31,6 +31,9 @@ export type EncryptedPushContentEnvelope = {
   tag: string
 }
 
+/** How the app localizes a field: the English format (also the catalog key) and its arguments. */
+export type EncryptedPushLoc = { key: string; args?: string[] }
+
 export type EncryptedSendMessagePushContent = {
   kind: "send_message"
   sender: {
@@ -48,6 +51,10 @@ export type EncryptedSendMessagePushContent = {
   isReplyThread?: boolean
   threadEmoji?: string
   photoUrl?: string
+  /** Set when the title is server text the app can show translated, e.g. "Message". */
+  titleLoc?: EncryptedPushLoc
+  /** Set when the body ends with server text the app can show translated, e.g. "🖼️ Photo". */
+  bodyLoc?: EncryptedPushLoc
   /** Recent read/delete state from the user's other devices; see notificationSyncOps. */
   sync?: NotificationSyncOps
 }
@@ -61,6 +68,8 @@ export type EncryptedAlertPushContent = {
   threadId: string
   isThread: boolean
   isReplyThread?: boolean
+  titleLoc?: EncryptedPushLoc
+  bodyLoc?: EncryptedPushLoc
 }
 
 export type EncryptedPushContent = EncryptedSendMessagePushContent | EncryptedAlertPushContent

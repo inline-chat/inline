@@ -8,6 +8,7 @@ import { Encoders } from "@in/server/realtime/encoders/encoders"
 import { isValidEmail, isValidSpaceId } from "@in/server/utils/validate"
 import { sendEmail } from "@in/server/utils/email"
 import { Notifications } from "@in/server/modules/notifications/notifications"
+import { PUSH_TEXT, pushString } from "@in/server/modules/notifications/pushText"
 import { getCachedUserName } from "@in/server/modules/cache/userNames"
 import { Log } from "@in/server/utils/log"
 import { BotAlerts } from "@in/server/modules/bot-events/alerts"
@@ -131,14 +132,18 @@ async function sendInvite(user: DbUser, space: DbSpace, context: FunctionContext
       (invitedByUserName?.username ? `@${invitedByUserName.username}` : invitedByUserName?.email)
 
     // Now send push notification
+    const title = pushString(PUSH_TEXT.addedToSpace, inviterName ?? PUSH_TEXT.someone, space?.name ?? "Unnamed")
+    const body = pushString(PUSH_TEXT.addedToSpaceBody)
     await Notifications.sendToUser({
       userId: user.id,
       payload: {
         kind: "alert",
         senderUserId: context.currentUserId,
         threadId: `invite_${space.id}`,
-        title: `${inviterName ?? "Someone"} added you to "${space?.name ?? "Unnamed"}" space`,
-        body: `Open the app, tap on the space name to start chatting.`,
+        title: title.text,
+        titleLoc: title.loc,
+        body: body.text,
+        bodyLoc: body.loc,
       },
     })
   }

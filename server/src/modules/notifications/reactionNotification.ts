@@ -8,6 +8,7 @@ import { Log } from "@in/server/utils/log"
 import { desktopPushSuppressionTracker } from "./desktopPushSuppression"
 import { maxNotificationNameBytes, messageNotificationBody, notificationText } from "./messagePreview"
 import { Notifications } from "./notifications"
+import { PUSH_TEXT, pushString, type PushLoc } from "./pushText"
 
 const log = new Log("notifications.reaction")
 
@@ -20,7 +21,7 @@ export type ReactionNotificationInput = {
   updateGroup: UpdateGroup
 }
 
-export type ReactionNotificationText = { title: string; body: string }
+export type ReactionNotificationText = { title: string; body: string; titleLoc?: PushLoc; bodyLoc: PushLoc }
 
 /**
  * DMs title the alert with the reactor, threads with the thread title. The body
@@ -38,12 +39,18 @@ export const reactionNotificationText = ({
   chatTitle: string | undefined
   messagePreview: string | undefined
 }): ReactionNotificationText => {
-  const name = reactorName || "Someone"
-  const target = messagePreview ? `to "${messagePreview}"` : "to your message"
+  const name = reactorName || PUSH_TEXT.someone
+  const titleLoc = reactorName ? undefined : pushString(PUSH_TEXT.someone).loc
   if (chatTitle) {
-    return { title: chatTitle, body: `${name} reacted ${emoji} ${target}` }
+    const body = messagePreview
+      ? pushString(PUSH_TEXT.namedReactedToQuote, name, emoji, messagePreview)
+      : pushString(PUSH_TEXT.namedReactedToYourMessage, name, emoji)
+    return { title: chatTitle, body: body.text, bodyLoc: body.loc }
   }
-  return { title: name, body: `Reacted ${emoji} ${target}` }
+  const body = messagePreview
+    ? pushString(PUSH_TEXT.reactedToQuote, emoji, messagePreview)
+    : pushString(PUSH_TEXT.reactedToYourMessage, emoji)
+  return { title: name, body: body.text, ...(titleLoc ? { titleLoc } : {}), bodyLoc: body.loc }
 }
 
 /** Alerts the message's author about a new reaction when they turned reaction notifications on. */
@@ -79,7 +86,7 @@ export const notifyAuthorOfReaction = async (input: ReactionNotificationInput): 
         isAlbum: Boolean(message.groupedId),
       })
     : undefined
-  const { title, body } = reactionNotificationText({
+  const { title, body, titleLoc, bodyLoc } = reactionNotificationText({
     reactorName: reactorName
       ? notificationText(UserNamesCache.getDisplayName(reactorName), maxNotificationNameBytes) || undefined
       : undefined,
@@ -98,6 +105,8 @@ export const notifyAuthorOfReaction = async (input: ReactionNotificationInput): 
       threadId: `chat_${chat.id}`,
       title,
       body,
+      titleLoc,
+      bodyLoc,
       isThread: chat.type === "thread",
       isReplyThread: isReplyThread(chat),
     },

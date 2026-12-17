@@ -6,6 +6,7 @@ import { chats, dialogs, type DbUser } from "@in/server/db/schema"
 import type { FunctionContext } from "@in/server/functions/_types"
 import { handler as createPrivateChat } from "@in/server/methods/createPrivateChat"
 import { Notifications } from "@in/server/modules/notifications/notifications"
+import { PUSH_TEXT, pushString } from "@in/server/modules/notifications/pushText"
 import { InMemoryRateLimiter } from "@in/server/modules/oauth/rateLimiter"
 import { encodePublicUser } from "@in/server/modules/privacy/userPrivacy"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
@@ -224,14 +225,18 @@ async function deliverInvite(user: DbUser, target: NormalizedInviteTarget, conte
   }
 
   if (!user.pendingSetup) {
+    const title = pushString(PUSH_TEXT.invitedToInline, inviterName)
+    const body = pushString(PUSH_TEXT.invitedToInlineBody)
     void Notifications.sendToUser({
       userId: user.id,
       payload: {
         kind: "alert",
         senderUserId: context.currentUserId,
         threadId: `invite_inline_${context.currentUserId}`,
-        title: `${inviterName} invited you to chat on Inline`,
-        body: "Open Inline to start chatting.",
+        title: title.text,
+        titleLoc: title.loc,
+        body: body.text,
+        bodyLoc: body.loc,
       },
     }).catch((error) => {
       Log.shared.error("Failed to notify existing user about general Inline invitation", {

@@ -32,6 +32,7 @@ import { Log } from "@in/server/utils/log"
 import { and, desc, eq, gt, inArray, notInArray } from "drizzle-orm"
 import { AgentSessionMovedError, MAX_MOVE_RETRIES } from "./moved"
 import { agentSessionV2Fields, decryptAgentSessionState, encryptAgentSessionState } from "./stateFields"
+import { PUSH_TEXT, pushString, type PushTextKey } from "@in/server/modules/notifications/pushText"
 
 const log = new Log("AgentSessions.runState")
 
@@ -275,13 +276,13 @@ async function updateAgentSessionStateOnce(
   return { agentSession, applied: result.applied }
 }
 
-const attentionFallback: Record<number, string> = {
-  [AgentAttentionKind.APPROVAL]: "needs your approval",
-  [AgentAttentionKind.QUESTION]: "has a question",
-  [AgentAttentionKind.DIALOG]: "is waiting for you",
-  [AgentAttentionKind.LIMIT]: "reached a usage limit",
-  [AgentAttentionKind.SETUP]: "needs setup",
-  [AgentAttentionKind.ERROR]: "stopped with an error",
+const attentionFallback: Record<number, PushTextKey> = {
+  [AgentAttentionKind.APPROVAL]: PUSH_TEXT.agentNeedsApproval,
+  [AgentAttentionKind.QUESTION]: PUSH_TEXT.agentHasQuestion,
+  [AgentAttentionKind.DIALOG]: PUSH_TEXT.agentIsWaiting,
+  [AgentAttentionKind.LIMIT]: PUSH_TEXT.agentReachedLimit,
+  [AgentAttentionKind.SETUP]: PUSH_TEXT.agentNeedsSetup,
+  [AgentAttentionKind.ERROR]: PUSH_TEXT.agentStoppedWithError,
 }
 
 async function pushAttention(row: DbAgentSession, chat: DbChat): Promise<void> {
@@ -291,6 +292,9 @@ async function pushAttention(row: DbAgentSession, chat: DbChat): Promise<void> {
   const bot = await UsersModel.getUserById(row.botUserId)
   const name = [bot?.firstName, bot?.lastName].filter(Boolean).join(" ") || "Agent"
   const userIds = attention.userIds.map(Number)
+  // The agent's own text is shown as is; the fallback is ours, so it carries its key for translation.
+  const fallback = pushString(attentionFallback[attention.kind] ?? PUSH_TEXT.agentNeedsYou, name)
+  const body = attention.text ? { body: attention.text } : { body: fallback.text, bodyLoc: fallback.loc }
   const dialogSettings = await getInheritedDialogNotificationSettings(chat.id, userIds)
   for (const userId of userIds) {
     // Attention is addressed to these people, so it notifies like a mention:
@@ -316,7 +320,7 @@ async function pushAttention(row: DbAgentSession, chat: DbChat): Promise<void> {
           chatId: chat.id,
           threadId: `chat_${chat.id}`,
           title: name,
-          body: attention.text ?? `${name} ${attentionFallback[attention.kind] ?? "needs you"}`,
+          ...body,
           isThread: chat.type === "thread",
           isReplyThread: chat.parentMessageId !== null,
         },

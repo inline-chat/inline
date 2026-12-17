@@ -383,6 +383,7 @@ describe("sendToUser APN payloads", () => {
     expect(compiled.aps.alert).toEqual({
       title: "Inline",
       body: "Open Inline to see the update.",
+      "loc-key": "Open Inline to see the update.",
     })
     expect(Buffer.byteLength(JSON.stringify(notification), "utf8")).toBeLessThanOrEqual(4_096)
   })
@@ -694,7 +695,12 @@ describe("sendToUser APN payloads", () => {
       messageId: "90",
     })
     expect(notification?.payload).not.toHaveProperty("userId")
-    expect(notification?.aps.alert).toEqual({ title: "New message", body: "Open Inline to read it." })
+    expect(notification?.aps.alert).toEqual({
+      title: "New message",
+      body: "Open Inline to read it.",
+      "title-loc-key": "New message",
+      "loc-key": "Open Inline to read it.",
+    })
   })
 })
 

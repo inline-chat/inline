@@ -1,3 +1,5 @@
+import { PUSH_TEXT, pushString, type PushLoc, type PushTextKey } from "./pushText"
+
 export type MessageNotificationMediaType = "photo" | "video" | "document" | "voice" | "nudge" | null | undefined
 
 type MessageNotificationBodyInput = {
@@ -98,7 +100,13 @@ export const notificationBodyText = (
   maxBytes = maxMessagePreviewBytes,
 ): string => truncatePreview(normalizedBodyText(text), maxBytes)
 
-export const messageNotificationBody = ({
+/** The English preview text, plus its localization when the preview is one of the fixed push strings. */
+export type MessageNotificationPreview = { text: string; loc?: PushLoc }
+
+export const messageNotificationBody = (input: MessageNotificationBodyInput): string =>
+  messageNotificationPreview(input).text
+
+export const messageNotificationPreview = ({
   messageText,
   mediaType,
   isSticker,
@@ -106,43 +114,48 @@ export const messageNotificationBody = ({
   isAnimated,
   voiceDuration,
   isAlbum,
-}: MessageNotificationBodyInput): string => {
+}: MessageNotificationBodyInput): MessageNotificationPreview => {
+  const fixed = (key: PushTextKey, ...args: string[]): MessageNotificationPreview => {
+    const string = pushString(key, ...args)
+    return { text: notificationBodyText(string.text), loc: string.loc }
+  }
   const text = normalizedBodyText(messageText)
   if (mediaType === "nudge") {
-    return text === "🚨" ? "🚨 Urgent nudge" : "👋 Nudge"
+    return text === "🚨" ? fixed(PUSH_TEXT.urgentNudge) : fixed(PUSH_TEXT.nudge)
   }
   if (text) {
     const prefix = isSticker ? "🖼️ " : mediaType === "video" && isAnimated ? "🎞️ " : mediaPrefix(mediaType)
-    return notificationBodyText(prefix + text)
+    return { text: notificationBodyText(prefix + text) }
   }
   if (isSticker) {
-    return notificationBodyText("🖼️ Sticker")
+    return fixed(PUSH_TEXT.sticker)
   }
   if (isAlbum && (mediaType === "photo" || mediaType === "video")) {
-    return notificationBodyText("🖼️ Album")
+    return fixed(PUSH_TEXT.album)
   }
   if (isAlbum && mediaType === "document") {
-    return notificationBodyText("📄 Files")
+    return fixed(PUSH_TEXT.files)
   }
 
   switch (mediaType) {
     case "photo":
-      return notificationBodyText("🖼️ Photo")
+      return fixed(PUSH_TEXT.photo)
     case "video":
-      return notificationBodyText(isAnimated ? "🎞️ GIF" : "🎥 Video")
-    case "document":
-      return notificationBodyText(
-        `📄 ${truncatePreview(normalizedText(documentFileName), maxDocumentFileNamePreviewBytes) || "Document"}`,
-      )
+      return fixed(isAnimated ? PUSH_TEXT.gif : PUSH_TEXT.video)
+    case "document": {
+      const fileName = truncatePreview(normalizedText(documentFileName), maxDocumentFileNamePreviewBytes)
+      return fileName ? { text: notificationBodyText(`📄 ${fileName}`) } : fixed(PUSH_TEXT.document)
+    }
     case "voice":
       if (voiceDuration != null && Number.isFinite(voiceDuration) && voiceDuration > 0) {
         const seconds = Math.floor(voiceDuration)
-        return notificationBodyText(
-          `🎤 Voice message (${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")})`,
+        return fixed(
+          PUSH_TEXT.voiceMessageWithDuration,
+          `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`,
         )
       }
-      return notificationBodyText("🎤 Voice message")
+      return fixed(PUSH_TEXT.voiceMessage)
     default:
-      return notificationBodyText("New message")
+      return fixed(PUSH_TEXT.newMessage)
   }
 }

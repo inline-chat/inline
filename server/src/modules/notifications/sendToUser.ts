@@ -12,6 +12,7 @@ import { Log } from "@in/server/utils/log"
 import { Notification } from "apn"
 import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
 import { configureAlertNotification, configureBackgroundNotification, iOSTopic } from "./utils"
+import { PUSH_TEXT, type PushLoc } from "./pushText"
 import { notificationSyncOpsTracker, type NotificationSyncOps } from "./notificationSyncOps"
 import { maxNotificationNameBytes, notificationBodyText, notificationText } from "./messagePreview"
 import {
@@ -35,6 +36,9 @@ type AlertPushPayload = {
   title: string
   body: string
   subtitle?: string
+  /** Localization of `title` / of the end of `body`; see pushText.ts. */
+  titleLoc?: PushLoc
+  bodyLoc?: PushLoc
   isThread?: boolean
   isReplyThread?: boolean
   threadEmoji?: string
@@ -50,6 +54,8 @@ type SendMessagePushPayload = {
   isThread?: boolean
   isReplyThread?: boolean
   messageId: string
+  titleLoc?: PushLoc
+  bodyLoc?: PushLoc
   isUrgentNudge?: boolean
   senderDisplayName?: string
   senderProfilePhotoUrl?: string
@@ -148,14 +154,21 @@ const configureGenericSendMessageNotification = ({
   if (payload.isUrgentNudge) {
     configureTimeSensitive(notification)
   }
+  setGenericMessageAlert(notification)
+}
+
+const genericEncryptedAlertTitle = PUSH_TEXT.newMessage
+const genericEncryptedAlertBody = PUSH_TEXT.openToRead
+
+/** The clear placeholder shown when the extension cannot decrypt. The loc keys let iOS show it translated. */
+const setGenericMessageAlert = (notification: Notification) => {
   notification.alert = {
     title: genericEncryptedAlertTitle,
     body: genericEncryptedAlertBody,
+    "title-loc-key": genericEncryptedAlertTitle,
+    "loc-key": genericEncryptedAlertBody,
   }
 }
-
-const genericEncryptedAlertTitle = "New message"
-const genericEncryptedAlertBody = "Open Inline to read it."
 
 const optionalNotificationText = (value: string | undefined, maxBytes: number): string | undefined => {
   const projected = value ? notificationText(value, maxBytes) : ""
@@ -272,7 +285,7 @@ export const buildApnNotification = ({
       messageId: payload.messageId,
       placeholderReason: "too_large" satisfies PushPlaceholderReason,
     }
-    notification.alert = { title: genericEncryptedAlertTitle, body: genericEncryptedAlertBody }
+    setGenericMessageAlert(notification)
     return Buffer.byteLength(JSON.stringify(notification), "utf8") <= 4_096 ? notification : undefined
   }
 
@@ -309,6 +322,8 @@ export const buildApnNotification = ({
             isReplyThread: payload.isReplyThread ?? false,
             threadEmoji: payload.threadEmoji,
             photoUrl: payload.photoUrl,
+            ...(payload.titleLoc ? { titleLoc: payload.titleLoc } : {}),
+            ...(payload.bodyLoc ? { bodyLoc: payload.bodyLoc } : {}),
             ...(syncOps ? { sync: syncOps } : {}),
           },
         })
@@ -333,10 +348,7 @@ export const buildApnNotification = ({
       if (payload.isUrgentNudge) {
         configureTimeSensitive(notification)
       }
-      notification.alert = {
-        title: genericEncryptedAlertTitle,
-        body: genericEncryptedAlertBody,
-      }
+      setGenericMessageAlert(notification)
       notification.payload = { ...notification.payload, recipientUserId: String(recipientUserId) }
       if (syncOps && encryptedContent && Buffer.byteLength(JSON.stringify(notification), "utf8") > 4_096) {
         // Sync ops are best-effort cleanup. Drop them before any message content.
@@ -373,6 +385,8 @@ export const buildApnNotification = ({
             threadId: payload.threadId,
             isThread: payload.isThread ?? false,
             isReplyThread: payload.isReplyThread ?? false,
+            ...(payload.titleLoc ? { titleLoc: payload.titleLoc } : {}),
+            ...(payload.bodyLoc ? { bodyLoc: payload.bodyLoc } : {}),
           },
         })
       } catch (error) {
@@ -398,10 +412,7 @@ export const buildApnNotification = ({
     notification.mutableContent = true
     configureAlertNotification(notification)
     configureSound({ notification, silent })
-    notification.alert = {
-      title: "Inline",
-      body: "Open Inline to see the update.",
-    }
+    notification.alert = { title: "Inline", body: PUSH_TEXT.openToSeeUpdate, "loc-key": PUSH_TEXT.openToSeeUpdate }
     return finalize()
   }
 
