@@ -122,6 +122,10 @@ public final class GridRoomService {
   @ObservationIgnored private var membershipRepairTask: Task<Void, Never>?
   @ObservationIgnored private var membershipRepairSequence = 0
   @ObservationIgnored private var membershipRetry: (intent: GridMembershipIntent, attempts: Int)?
+  /// The change a repair sent. If the server refuses it, the read it was fenced
+  /// on may have run before a slow original committed, so it is read again.
+  @ObservationIgnored private var membershipRepairResendRevision: Int?
+  private let membershipReplyDeadline: Duration
   @ObservationIgnored private var membershipRollbackBaseline =
     GridOptimisticState.MembershipRollbackBaseline()
   @ObservationIgnored private var acceptedOwnedRoom: GridOwnedRoomAuthority?
@@ -166,6 +170,7 @@ public final class GridRoomService {
     let api = GridRoomAPI(realtime: realtime, auth: auth, send: sendGridTransaction)
     self.api = api
     avatarStateSync = GridAvatarStateSync(api: api)
+    self.membershipReplyDeadline = membershipReplyDeadline
     let membershipSync = GridMembershipSync(api: api, auth: auth, replyDeadline: membershipReplyDeadline)
     self.membershipSync = membershipSync
     let networkMonitor = GridNetworkMonitor()
@@ -1654,10 +1659,21 @@ public final class GridRoomService {
       return
     }
 
-    if case let .failed(_, failure) = event, failure.isUnknown,
+    let isRepairResend = operation.revision == membershipRepairResendRevision
+    if isRepairResend {
+      membershipRepairResendRevision = nil
+    }
+    let rejection: String? = if case let .failed(_, failure) = event, !failure.isUnknown { failure.message } else { nil }
+    let needsRepair = switch event {
+      case let .failed(_, failure): failure.isUnknown || isRepairResend
+      case let .created(_, response), let .joined(_, response), let .moved(_, response):
+        isRepairResend && !response.moved
+      case .left: false
+    }
+    if needsRepair,
        beginMembershipRepair(
          operation: operation, mutation: mutation, queued: queued,
-         wasCancelled: wasCancelled, failure: failure
+         wasCancelled: wasCancelled, rejection: rejection
        )
     {
       return
@@ -1798,14 +1814,15 @@ public final class GridRoomService {
     mutation: OptimisticMembershipMutation?,
     queued: QueuedMembership?,
     wasCancelled: Bool,
-    failure: GridMembershipFailure
+    rejection: String?
   ) -> Bool {
     // An automatic resume is never repeated on its own; the user's Resume decides.
     guard !operation.isAutomatic || queued != nil || wasCancelled else { return false }
-    let intent: GridMembershipIntent = if wasCancelled {
-      .leave
-    } else if let queued {
+    // Leave and Cancel drop any held pick, so a held pick is always newer.
+    let intent: GridMembershipIntent = if let queued {
       queued.intent.membershipIntent
+    } else if wasCancelled {
+      .leave
     } else {
       GridMembershipIntent(operation.kind, spaceID: operation.spaceID)
     }
@@ -1828,18 +1845,27 @@ public final class GridRoomService {
     if let call = currentCall {
       spaceIDs.insert(call.spaceID)
     }
+    let createdIn: Int64? = if case .create = operation.kind, intent == .create(spaceID: operation.spaceID) {
+      operation.spaceID
+    } else {
+      nil
+    }
     membershipRepairSequence &+= 1
     membershipRepair = GridMembershipRepair(
       id: membershipRepairSequence,
       intent: intent,
       displayRevision: mutation?.revision,
       spaceIDs: spaceIDs,
-      accountToken: operation.accountToken
+      accountToken: operation.accountToken,
+      unansweredCreateSpaceID: createdIn,
+      originRoomID: currentCall?.ownedByCurrentSession == true ? currentCall?.roomID : nil,
+      rejection: rejection
     )
     log.warning(
       "GRID_TRACE phase=membership_repair_scheduled intent=\(intent.logDescription) attempt=\(attempts) realtime_ready=\(realtimeReady)"
     )
-    scheduleMembershipRepair()
+    // A later attempt gives a slow original change time to commit first.
+    scheduleMembershipRepair(after: .seconds(attempts - 1))
     return true
   }
 
@@ -1859,23 +1885,30 @@ public final class GridRoomService {
     // Offline the wish just waits; the connection coming back resumes it.
     guard realtimeReady else { return }
     let accessRevisions = spaceAccessRevisions
+    let api = api
     do {
-      let home = try await api.home(accountToken: repair.accountToken)
+      let home = try await gridWithinDeadline(membershipReplyDeadline) {
+        try await api.home(accountToken: repair.accountToken)
+      }
       var spaceIDs = repair.spaceIDs
       if let call = home.currentCall {
         spaceIDs.insert(call.spaceID)
       }
       var snapshots: [InlineProtocol.Grid] = []
       for spaceID in spaceIDs.sorted() where grids[spaceID] != nil || enabledSpaceIDs.contains(spaceID) {
-        try await snapshots.append(api.grid(spaceID: spaceID, accountToken: repair.accountToken).grid)
+        try await snapshots.append(gridWithinDeadline(membershipReplyDeadline) {
+          try await api.grid(spaceID: spaceID, accountToken: repair.accountToken).grid
+        })
       }
-      guard membershipRepair?.id == repair.id else { return }
+      guard !Task.isCancelled, membershipRepair?.id == repair.id else { return }
       let current = snapshots.filter {
         accessRevisions[$0.spaceID, default: 0] == spaceAccessRevisions[$0.spaceID, default: 0]
       }
       finishMembershipRepair(repair, home: home, snapshots: current)
     } catch {
-      guard membershipRepair?.id == repair.id, realtimeReady else { return }
+      // A read cut short by a newer schedule (reconnect, network change) is
+      // not a failed read: that schedule reads again.
+      guard !Task.isCancelled, membershipRepair?.id == repair.id, realtimeReady else { return }
       membershipRepair?.readFailures += 1
       log.warning("GRID_TRACE phase=membership_repair_read_failed failures=\(membershipRepair?.readFailures ?? 0)")
       if (membershipRepair?.readFailures ?? 0) >= Self.membershipRepairAttempts {
@@ -1915,9 +1948,19 @@ public final class GridRoomService {
     applySnapshot(snapshots)
     let queued = queuedMembership
     queuedMembership = nil
-    let intent: GridMembershipIntent = userLeft ? .leave : (queued?.intent.membershipIntent ?? repair.intent)
+    // Leave and Cancel drop any held pick, so a held pick is newer than them.
+    var intent: GridMembershipIntent = queued?.intent.membershipIntent ?? (userLeft ? .leave : repair.intent)
+    // The create that got no answer did make its room: join it rather than
+    // make another and leave whoever came in.
+    if queued == nil, !userLeft, case let .create(spaceID) = intent, repair.unansweredCreateSpaceID == spaceID,
+       let call = home.currentCall, call.ownedByCurrentSession, call.spaceID == spaceID,
+       call.roomID != repair.originRoomID
+    {
+      intent = .join(roomID: call.roomID)
+    }
     log.info("GRID_TRACE phase=membership_repair_read intent=\(intent.logDescription) server_room=\(home.currentCall?.roomID ?? 0) owned_here=\(home.currentCall?.ownedByCurrentSession ?? false)")
-    if !userLeft, let queued {
+    let revisionBefore = membershipMutationRevision
+    if let queued {
       runQueuedMembership(queued)
     } else {
       switch intent {
@@ -1927,9 +1970,14 @@ public final class GridRoomService {
         case .leave: leaveOwnedCallAfterRepair()
       }
     }
-    if !membershipMutationInFlight {
+    if membershipMutationInFlight, membershipMutationRevision != revisionBefore {
+      membershipRepairResendRevision = membershipMutationRevision
+    } else {
       // Nothing left to send: what the server says is what shows.
       membershipRetry = nil
+      if intent != .leave, let rejection = repair.rejection {
+        lastError = rejection
+      }
       if pendingMembershipMutations.isEmpty {
         membershipRollbackBaseline.clear()
       }
@@ -1992,6 +2040,7 @@ public final class GridRoomService {
     membershipRepairTask = nil
     membershipRepair = nil
     membershipRetry = nil
+    membershipRepairResendRevision = nil
   }
 
   private static let unreachableMessage = "Grid isn't answering. Check your connection and try again."
@@ -2854,6 +2903,12 @@ private struct GridMembershipRepair {
   let displayRevision: Int?
   let spaceIDs: Set<Int64>
   let accountToken: AuthAccountMutationToken
+  /// The space of a create that got no answer itself, and the room this
+  /// device held before it: a call here in another room means it landed.
+  let unansweredCreateSpaceID: Int64?
+  let originRoomID: Int64?
+  /// The server's reason when it refused the repair's last send.
+  let rejection: String?
   var readFailures = 0
 }
 
