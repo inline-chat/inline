@@ -1,10 +1,10 @@
 import type { ErrorEvent } from "@sentry/bun"
 import { mcpProcessIdentity } from "../process-diagnostics"
-import { classifyMcpFailure } from "./request-log"
+import { classifyMcpFailure, setRequestLogSink, type McpRequestLine } from "./request-log"
 
 /**
- * Unexpected failures go to Sentry when `SENTRY_DSN` is set; without it this is
- * a no-op. Events keep the exception type and our stack frames only: messages,
+ * Unexpected failures and every `mcp.request` line go to Sentry when
+ * `SENTRY_DSN` is set; without it this is a no-op. Events keep the exception type and our stack frames only: messages,
  * request data, breadcrumbs, users and extra context are dropped, because an
  * error message here can carry upstream text the MCP server must not export.
  */
@@ -36,6 +36,29 @@ export function scrubSentryEvent(event: ErrorEvent): ErrorEvent {
   return event
 }
 
+/**
+ * The request line as Sentry Logs attributes: the same closed fields as the
+ * stdout line, nulls left out. Sentry keeps logs 30 days (Coolify keeps hours).
+ */
+export function requestLogAttributes(line: McpRequestLine): Record<string, string | number> {
+  const attributes: Record<string, string | number> = {}
+  for (const [key, value] of Object.entries(line)) {
+    if (key === "event" || value == null) continue
+    if (typeof value === "string" || typeof value === "number") attributes[key] = value
+  }
+  return attributes
+}
+
+export function requestLogLevel(line: McpRequestLine): "info" | "warn" | "error" {
+  if (line.status >= 500) return "error"
+  return line.outcome === "error" ? "warn" : "info"
+}
+
+/** Only request lines leave as logs; anything else (console capture, SDK internals) is dropped. */
+export function keepRequestLog<T extends { message: unknown }>(log: T): T | null {
+  return String(log.message) === "mcp.request" ? log : null
+}
+
 export async function initSentry(env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
   const dsn = env.SENTRY_DSN?.trim()
   if (!dsn) return false
@@ -48,9 +71,14 @@ export async function initSentry(env: NodeJS.ProcessEnv = process.env): Promise<
     tracesSampleRate: 0,
     beforeBreadcrumb: () => null,
     beforeSend: (event) => scrubSentryEvent(event),
+    enableLogs: true,
+    beforeSendLog: keepRequestLog,
   })
   reporter = (error, area) => {
     Sentry.captureException(error, { tags: { area, kind: classifyMcpFailure(error) } })
   }
+  setRequestLogSink((line) => {
+    Sentry.logger[requestLogLevel(line)]("mcp.request", requestLogAttributes(line))
+  })
   return true
 }

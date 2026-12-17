@@ -7,8 +7,8 @@ import { defaultConfig } from "../config"
 import * as inlineApi from "../inline/inline-api"
 import { MODERN_MCP_VERSION } from "../mcp/modern"
 import { toolFailureKind } from "../mcp/server"
-import { classifyMcpFailure, RequestLog, sanitizeKind, traceMcpRequest, type McpRequestLine } from "./request-log"
-import { scrubSentryEvent } from "./sentry"
+import { classifyMcpFailure, RequestLog, sanitizeKind, setRequestLogSink, traceMcpRequest, type McpRequestLine } from "./request-log"
+import { keepRequestLog, requestLogAttributes, requestLogLevel, scrubSentryEvent } from "./sentry"
 
 const BEARER = "oauth-secret-bearer"
 const INLINE_TOKEN = "1:inline-secret-session"
@@ -250,5 +250,41 @@ describe("Sentry scrubbing", () => {
       contexts: { runtime: { name: "bun" } },
       exception: { values: [{ type: "TypeError", stacktrace: { frames: [{ filename: "handler.js", lineno: 3 }] } }] },
     })
+  })
+})
+
+describe("Sentry Logs sink", () => {
+  afterEach(() => setRequestLogSink(null))
+
+  it("receives each request line alongside stdout, and a failing sink changes nothing", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(null, { status: 401 }))
+    vi.spyOn(console, "info").mockImplementation(() => {})
+    const sunk: McpRequestLine[] = []
+    setRequestLogSink((line) => sunk.push(line))
+    expect((await app().fetch(toolCall("spaces.list"))).status).toBe(401)
+    expect(sunk).toEqual([expect.objectContaining({ event: "mcp.request", status: 401, errorKind: "invalid_token" })])
+
+    setRequestLogSink(() => { throw new Error("sentry down") })
+    expect((await app().fetch(toolCall("spaces.list"))).status).toBe(401)
+  })
+
+  it("sends the closed fields without nulls, at a level that follows the outcome", () => {
+    const line: McpRequestLine = {
+      event: "mcp.request", path: "/mcp/v2", httpMethod: "POST", mcpMethod: "tools/call", tool: "spaces.list",
+      status: 200, outcome: "ok", errorKind: null, grantId: "grant-1", clientId: "client-1", app: null,
+      mcpClient: null, durationMs: 12, introspectMs: 3, introspectStatus: 200, rpcCount: 2, rpcMs: 8, rpcError: null, revision: null,
+    }
+    expect(requestLogAttributes(line)).toEqual({
+      path: "/mcp/v2", httpMethod: "POST", mcpMethod: "tools/call", tool: "spaces.list", status: 200, outcome: "ok",
+      grantId: "grant-1", clientId: "client-1", durationMs: 12, introspectMs: 3, introspectStatus: 200, rpcCount: 2, rpcMs: 8,
+    })
+    expect(requestLogLevel(line)).toBe("info")
+    expect(requestLogLevel({ ...line, outcome: "error", errorKind: "rpc_unavailable" })).toBe("warn")
+    expect(requestLogLevel({ ...line, status: 502, outcome: "error", errorKind: "oauth_introspection_failed" })).toBe("error")
+  })
+
+  it("lets only request lines leave as Sentry logs", () => {
+    expect(keepRequestLog({ message: "mcp.request", level: "info" })).toEqual({ message: "mcp.request", level: "info" })
+    expect(keepRequestLog({ message: "console capture with private words", level: "info" })).toBeNull()
   })
 })
