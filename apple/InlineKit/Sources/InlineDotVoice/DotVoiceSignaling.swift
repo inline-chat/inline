@@ -53,7 +53,7 @@ public struct DotVoiceLabSignaler: DotVoiceSignaler {
   public func startCall(offerSDP: String) async throws -> DotVoiceAnswer {
     let (data, _) = try await post("call", body: Data(offerSDP.utf8), contentType: "application/sdp")
     guard let sdp = String(data: data, encoding: .utf8), sdp.hasPrefix("v=0") else {
-      throw DotVoiceSignalingError(status: nil, detail: "answer is not SDP")
+      throw DotVoiceSignalingError(status: nil, detail: "answer is not SDP") // l10n-ignore: diagnostics
     }
     // The lab keeps the call id itself.
     return DotVoiceAnswer(callID: "lab", sdp: sdp, needsAttach: true)
@@ -76,7 +76,7 @@ public struct DotVoiceLabSignaler: DotVoiceSignaler {
     request.timeoutInterval = 30
     let (data, response) = try await session.data(for: request)
     guard let http = response as? HTTPURLResponse else {
-      throw DotVoiceSignalingError(status: nil, detail: "no HTTP response")
+      throw DotVoiceSignalingError(status: nil, detail: "no HTTP response") // l10n-ignore: diagnostics
     }
     guard (200 ..< 300).contains(http.statusCode) else {
       let detail = String(decoding: data.prefix(300), as: UTF8.self)

@@ -25,8 +25,8 @@ public enum ChatListActivityBadge: String, Codable, Hashable, Sendable {
 
   public var accessibilityLabel: String {
     switch self {
-      case .mention: "Unread mention"
-      case .reaction: "Unread reaction"
+      case .mention: String(localized: "Unread mention")
+      case .reaction: String(localized: "Unread reaction")
     }
   }
 

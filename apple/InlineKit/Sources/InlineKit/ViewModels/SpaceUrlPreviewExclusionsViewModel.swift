@@ -271,9 +271,9 @@ private enum SpaceUrlPreviewExclusionsError: LocalizedError {
   var errorDescription: String? {
     switch self {
       case .invalidPattern:
-        "Enter a valid host or URL path."
+        String(localized: "Enter a valid host or URL path.")
       case .invalidResponse:
-        "The server returned an invalid URL preview exclusion response."
+        String(localized: "The server returned an invalid URL preview exclusion response.")
     }
   }
 }

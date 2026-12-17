@@ -168,7 +168,7 @@ public extension Chat {
     {
       return trimmed
     }
-    return type == .thread ? "New thread" : nil
+    return type == .thread ? String(localized: "New thread") : nil
   }
 
   /// Provisional, presentation-only label for a numbered thread in an official scope.
@@ -237,7 +237,7 @@ public extension Chat {
     id: Int64.random(in: 1 ... 50_000),
     date: Date(),
     type: .privateChat,
-    title: "Preview Chat",
+    title: String(localized: "Preview Chat"),
     spaceId: nil,
     peerUserId: nil,
     lastMsgId: nil,

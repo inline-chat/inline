@@ -921,6 +921,47 @@ public struct MessageServiceDisplaySegment: Equatable, Sendable {
     self.link = link
     self.tone = tone
   }
+
+  /// Splits a localized sentence around its `%@` / `%1$@` placeholders, so each argument keeps its own link and
+  /// tone while translations choose the word order. Text between placeholders gets the default tone.
+  public static func sentence(_ format: String, _ arguments: [[MessageServiceDisplaySegment]]) -> [MessageServiceDisplaySegment] {
+    var segments: [MessageServiceDisplaySegment] = []
+    var literal = ""
+    var nextArgument = 0
+    var index = format.startIndex
+    func flush() {
+      if !literal.isEmpty { segments.append(MessageServiceDisplaySegment(text: literal)) }
+      literal = ""
+    }
+    while index < format.endIndex {
+      let rest = format[index...]
+      if rest.hasPrefix("%%") {
+        literal.append("%")
+        index = format.index(index, offsetBy: 2)
+        continue
+      }
+      if rest.hasPrefix("%@") {
+        flush()
+        if nextArgument < arguments.count { segments += arguments[nextArgument] }
+        nextArgument += 1
+        index = format.index(index, offsetBy: 2)
+        continue
+      }
+      if rest.hasPrefix("%"), let dollar = rest.firstIndex(of: "$"),
+         let position = Int(rest[rest.index(after: rest.startIndex) ..< dollar]),
+         rest[rest.index(after: dollar)...].hasPrefix("@")
+      {
+        flush()
+        if position >= 1, position <= arguments.count { segments += arguments[position - 1] }
+        index = format.index(dollar, offsetBy: 2)
+        continue
+      }
+      literal.append(format[index])
+      index = format.index(after: index)
+    }
+    flush()
+    return segments
+  }
 }
 
 public extension Message {
@@ -1014,35 +1055,42 @@ public extension Message {
     let actorLink: MessageServiceDisplaySegment.Link? = fromId > 0 ? .user(fromId) : nil
     let actorSegment = MessageServiceDisplaySegment(text: actor, link: actorLink)
 
+    // Each event is one localized sentence; the actor (and source thread) stay their own linked segments.
     switch serviceMessage.event {
       case let .threadBacklink(backlink):
         if let sourceTitle = backlink.sourceDisplayTitle {
           let sourceLink = backlink.sourceChatLink
-          return [
-            actorSegment,
-            MessageServiceDisplaySegment(text: " linked from "),
+          let source = [
             MessageServiceDisplaySegment(text: "[[", link: sourceLink, tone: .tertiary),
-            MessageServiceDisplaySegment(
-              text: sourceTitle,
-              link: sourceLink
-            ),
+            MessageServiceDisplaySegment(text: sourceTitle, link: sourceLink),
             MessageServiceDisplaySegment(text: "]]", link: sourceLink, tone: .tertiary),
           ]
+          return MessageServiceDisplaySegment.sentence(
+            String(localized: "%1$@ linked from %2$@", comment: "Service message: actor linked this thread from another thread"),
+            [[actorSegment], source]
+          )
         }
-        return [
-          actorSegment,
-          MessageServiceDisplaySegment(text: " linked to this thread"),
-        ]
+        return MessageServiceDisplaySegment.sentence(
+          String(localized: "%@ linked to this thread", comment: "Service message: actor"),
+          [[actorSegment]]
+        )
       case .pinnedMessage:
-        return [
-          actorSegment,
-          MessageServiceDisplaySegment(text: " pinned a message"),
-        ]
+        return MessageServiceDisplaySegment.sentence(
+          String(localized: "%@ pinned a message", comment: "Service message: actor"),
+          [[actorSegment]]
+        )
       case let .autoDelete(autoDelete):
-        return [
-          actorSegment,
-          MessageServiceDisplaySegment(text: " " + ChatAutoDelete.serviceText(period: Int(autoDelete.period))),
-        ]
+        let period = Int(autoDelete.period)
+        if period > 0 {
+          return MessageServiceDisplaySegment.sentence(
+            String(localized: "%1$@ set messages to auto-delete after %2$@", comment: "Service message: actor, then a period such as 1 week"),
+            [[actorSegment], [MessageServiceDisplaySegment(text: ChatAutoDelete.label(period))]]
+          )
+        }
+        return MessageServiceDisplaySegment.sentence(
+          String(localized: "%@ turned off auto-delete", comment: "Service message: actor"),
+          [[actorSegment]]
+        )
       case let .gridTranscript(transcript):
         let body = text ?? ""
         if transcript.kind == .gridTranscriptTurn {
@@ -1203,14 +1251,13 @@ public extension MessageService {
     switch event {
       case let .threadBacklink(backlink):
         if let sourceTitle = backlink.sourceDisplayTitle {
-          return "Linked from \(sourceTitle)"
+          return String(localized: "Linked from \(sourceTitle)")
         }
-        return "Linked from another thread"
+        return String(localized: "Linked from another thread")
       case .pinnedMessage:
-        return "Pinned a message"
+        return String(localized: "Pinned a message")
       case let .autoDelete(autoDelete):
-        let text = ChatAutoDelete.serviceText(period: Int(autoDelete.period))
-        return text.prefix(1).uppercased() + text.dropFirst()
+        return ChatAutoDelete.serviceText(period: Int(autoDelete.period))
       case .gridTranscript:
         // Its meaningful fallback is the encrypted Message.message text.
         return nil

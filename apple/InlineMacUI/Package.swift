@@ -18,6 +18,7 @@ let swiftSettings: [SwiftSetting] = [
 
 let package = Package(
   name: "InlineMacUI",
+  defaultLocalization: "en",
 
   platforms: [
     .macOS(.v15),

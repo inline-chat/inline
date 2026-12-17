@@ -83,9 +83,9 @@ public enum BillingError {
     if case let TransactionError2.rpcError(rpc) = error {
       switch rpc.errorCode {
       case .spaceAdminRequired:
-        return Message(title: "Admins Only", body: "Only admins of this space can change its plan.")
+        return Message(title: String(localized: "Admins Only"), body: String(localized: "Only admins of this space can change its plan."))
       case .rateLimit:
-        return Message(title: "Too Many Tries", body: "Wait a minute, then try again.")
+        return Message(title: String(localized: "Too Many Tries"), body: String(localized: "Wait a minute, then try again."))
       default:
         break
       }
@@ -93,31 +93,31 @@ public enum BillingError {
     switch reason(of: error) {
     case "already_subscribed":
       return Message(
-        title: forSpace ? "Space Already on a Plan" : "You're Already on Pro",
-        body: "Use Manage Billing to update your card or cancel."
+        title: forSpace ? String(localized: "Space Already on a Plan") : String(localized: "You're Already on Pro"),
+        body: String(localized: "Use Manage Billing to update your card or cancel.")
       )
     case "checkout_in_progress":
       return Message(
-        title: "Checkout in Progress",
+        title: String(localized: "Checkout in Progress"),
         body: forSpace
-          ? "A payment is already in progress for this space. Check the plan before trying again."
-          : "A payment is already in progress. Check your plan before trying again."
+          ? String(localized: "A payment is already in progress for this space. Check the plan before trying again.")
+          : String(localized: "A payment is already in progress. Check your plan before trying again.")
       )
     case "not_payer":
       return Message(
-        title: "Managed by Another Admin",
-        body: "Only the admin who pays for this plan can change its billing."
+        title: String(localized: "Managed by Another Admin"),
+        body: String(localized: "Only the admin who pays for this plan can change its billing.")
       )
     case "no_subscription":
-      return Message(title: "Nothing to Manage", body: "There's no paid plan to manage yet.")
+      return Message(title: String(localized: "Nothing to Manage"), body: String(localized: "There's no paid plan to manage yet."))
     case "unknown_plan":
-      return Message(title: "Plan Not Offered", body: "That plan isn't offered anymore. Reopen this page to see current plans.")
+      return Message(title: String(localized: "Plan Not Offered"), body: String(localized: "That plan isn't offered anymore. Reopen this page to see current plans."))
     case "billing_unavailable":
-      return Message(title: "Plans Aren't Available Yet", body: "Paid plans aren't open for your account yet.")
+      return Message(title: String(localized: "Plans Aren't Available Yet"), body: String(localized: "Paid plans aren't open for your account yet."))
     default:
       return Message(
-        title: "Couldn't Open Payment",
-        body: "The payment page didn't load. Check your connection and try again."
+        title: String(localized: "Couldn't Open Payment"),
+        body: String(localized: "The payment page didn't load. Check your connection and try again.")
       )
     }
   }
@@ -167,18 +167,18 @@ public enum BillingFormat {
     var text: String = switch sub.funding {
     case "stripe":
       if sub.status == "past_due" {
-        sub.canManage ? "Payment failed. Update your card to keep your plan." : "Payment failed. The payer needs to update their card."
+        sub.canManage ? String(localized: "Payment failed. Update your card to keep your plan.") : String(localized: "Payment failed. The payer needs to update their card.")
       } else if sub.cancelAtPeriodEnd, let end {
-        "Ends \(end)"
+        String(localized: "Ends \(end)")
       } else if let end {
-        "Renews \(end)"
+        String(localized: "Renews \(end)")
       } else {
-        "Active"
+        String(localized: "Active")
       }
     case "comp":
-      end.map { "Provided by Inline until \($0)" } ?? "Provided by Inline"
+      end.map { String(localized: "Provided by Inline until \($0)") } ?? String(localized: "Provided by Inline")
     default:
-      end.map { "Prepaid through \($0)" } ?? "Active"
+      end.map { String(localized: "Prepaid through \($0)") } ?? String(localized: "Active")
     }
     if sub.seats > 1 { text += " · \(sub.seats) members" }
     if sub.funding == "stripe", !sub.canManage, sub.status != "past_due" {

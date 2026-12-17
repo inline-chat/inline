@@ -14,11 +14,11 @@ public enum NativeFileDownloadError: Error, LocalizedError, Sendable {
   case invalidRequest, invalidResponse, integrity, fileTooLarge, inaccessible
   public var errorDescription: String? {
     switch self {
-    case .invalidRequest: "The file download request is invalid."
-    case .invalidResponse: "The server returned an invalid file response."
-    case .integrity: "The downloaded file failed its integrity check."
-    case .fileTooLarge: "The file exceeds the download size limit."
-    case .inaccessible: "The file is no longer available in this message."
+    case .invalidRequest: String(localized: "The file download request is invalid.")
+    case .invalidResponse: String(localized: "The server returned an invalid file response.")
+    case .integrity: String(localized: "The downloaded file failed its integrity check.")
+    case .fileTooLarge: String(localized: "The file exceeds the download size limit.")
+    case .inaccessible: String(localized: "The file is no longer available in this message.")
     }
   }
 }

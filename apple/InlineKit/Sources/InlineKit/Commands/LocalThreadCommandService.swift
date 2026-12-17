@@ -8,7 +8,7 @@ public enum LocalThreadCommandError: LocalizedError, Sendable {
   public var errorDescription: String? {
     switch self {
       case .invalidCreateResponse:
-        "Couldn’t create thread."
+        String(localized: "Couldn’t create thread.")
     }
   }
 }

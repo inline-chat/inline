@@ -229,7 +229,7 @@ public struct User: FetchableRecord, Identifiable, Codable, Hashable, Persistabl
       ?? normalizedUserText(username)
       ?? normalizedUserText(email)
       ?? normalizedUserText(phoneNumber)
-      ?? "User"
+      ?? String(localized: "User")
   }
 
   public var shortDisplayName: String {
@@ -787,8 +787,8 @@ public enum UserBadgeKind: String, Codable, Hashable, Sendable, DatabaseValueCon
 
   public var title: String {
     switch self {
-    case .pro: "Pro"
-    case .believer: "Believer"
+    case .pro: String(localized: "Pro")
+    case .believer: String(localized: "Believer")
     }
   }
 }

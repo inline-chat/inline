@@ -670,9 +670,9 @@ private struct BotChatSettingsFolderRow: View {
 
   private var accessibilityHint: String {
     if let disabledReason { return disabledReason }
-    if canBrowseRemotely { return "Browse files and choose a folder on \(presentation.hostLabel)." }
-    if canPickLocally { return "Choose a recent folder or pick one on this Mac." }
-    return "On \(presentation.hostLabel). \(presentation.remotePickerMessage)"
+    if canBrowseRemotely { return String(localized: "Browse files and choose a folder on \(presentation.hostLabel).") }
+    if canPickLocally { return String(localized: "Choose a recent folder or pick one on this Mac.") }
+    return String(localized: "On \(presentation.hostLabel). \(presentation.remotePickerMessage)")
   }
 
   private var pickerProbeID: String {

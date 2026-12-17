@@ -36,13 +36,13 @@ public extension DialogNotificationSettingSelection {
   var title: String {
     switch self {
       case .global:
-        "Default"
+        String(localized: "Default")
       case .all:
-        "All"
+        String(localized: "All")
       case .mentions:
-        "Mentions"
+        String(localized: "Mentions")
       case .none:
-        "None"
+        String(localized: "None")
     }
   }
 
@@ -62,13 +62,13 @@ public extension DialogNotificationSettingSelection {
   var menuDescription: String {
     switch self {
       case .global:
-        "Use the parent chat’s notification settings, or your global settings for a top-level chat."
+        String(localized: "Use the parent chat’s notification settings, or your global settings for a top-level chat.")
       case .all:
-        "Notify for every message in this chat."
+        String(localized: "Notify for every message in this chat.")
       case .mentions:
-        "Notify when you are mentioned or replied to."
+        String(localized: "Notify when you are mentioned or replied to.")
       case .none:
-        "Mute notifications for this chat."
+        String(localized: "Mute notifications for this chat.")
     }
   }
 }

@@ -16,11 +16,11 @@ public extension RealtimeConnectionState {
   var title: String {
     switch self {
       case .connecting:
-        "Connecting..."
+        String(localized: "Connecting...")
       case .updating:
-        "Updating..."
+        String(localized: "Updating...")
       case .connected:
-        "Connected"
+        String(localized: "Connected")
     }
   }
 }

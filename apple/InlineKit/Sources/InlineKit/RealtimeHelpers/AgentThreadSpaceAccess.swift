@@ -9,9 +9,9 @@ public enum AgentThreadSpaceAccessError: Error, LocalizedError, Equatable {
   public var errorDescription: String? {
     switch self {
     case .notAMember:
-      "This agent isn't a member of this space. Choose Home, or add the agent to the space before sending. Your message is still here."
+      String(localized: "This agent isn't a member of this space. Choose Home, or add the agent to the space before sending. Your message is still here.")
     case .publicAccessDenied:
-      "This agent can't access public threads in this space. Choose a private thread or Home, or update its space access. Your message is still here."
+      String(localized: "This agent can't access public threads in this space. Choose a private thread or Home, or update its space access. Your message is still here.")
     }
   }
 }
@@ -107,18 +107,18 @@ public enum OwnedBotSpaceAdmission {
   /// Confirmation copy shared by the Apple clients.
   public static func confirmationTitle(names: [String], need: Need) -> String {
     names.count == 1
-      ? "Add \(names[0]) to \(need.spaceName)?"
-      : "Add \(names.count) agents to \(need.spaceName)?"
+      ? String(localized: "Add \(names[0]) to \(need.spaceName)?")
+      : String(localized: "Add \(names.count) agents to \(need.spaceName)?")
   }
 
   public static func confirmationMessage(need: Need) -> String {
     need.grantsPublicAccess
-      ? "It joins this space and can read its public threads. Everyone in the space can see it."
-      : "It joins this space and this thread, and can read only the threads it's added to. Everyone in the space can see it."
+      ? String(localized: "It joins this space and can read its public threads. Everyone in the space can see it.")
+      : String(localized: "It joins this space and this thread, and can read only the threads it's added to. Everyone in the space can see it.")
   }
 
   public static func failureMessage(need: Need) -> String {
-    "Couldn't add the agent to \(need.spaceName). Only space admins can add members."
+    String(localized: "Couldn't add the agent to \(need.spaceName). Only space admins can add members.")
   }
 }
 

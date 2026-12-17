@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 
 public enum SpacePhotoProcessingError: LocalizedError {
   case invalidImage
-  public var errorDescription: String? { "Choose an image smaller than 10 MB." }
+  public var errorDescription: String? { String(localized: "Choose an image smaller than 10 MB.") }
 }
 
 public enum SpacePhotoProcessor {

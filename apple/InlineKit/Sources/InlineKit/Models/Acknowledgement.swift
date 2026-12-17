@@ -252,24 +252,26 @@ public extension FullMessage {
     let confirmedActors = actors.filter { !$0.acknowledgement.isOptimisticProjection }
     let hasPendingActor = confirmedActors.count != actors.count
     guard !confirmedActors.isEmpty else {
-      return hasPendingActor ? "Sending your Ack" : "Ack"
+      return hasPendingActor ? String(localized: "Sending your Ack") : String(localized: "Ack")
     }
     let names = confirmedActors.compactMap { $0.userInfo?.user.shortDisplayName }
     let confirmedLabel: String
     if confirmedActors.count == 1, let name = names.first {
-      confirmedLabel = "Ack by \(name)"
+      confirmedLabel = String(localized: "Ack by \(name)")
     } else {
       let shown = Array(names.prefix(3))
       let hiddenCount = confirmedActors.count - shown.count
       if shown.isEmpty {
-        confirmedLabel = "Ack by \(confirmedActors.count) people"
+        confirmedLabel = String(localized: "Ack by \(confirmedActors.count) people")
+      } else if hiddenCount > 0 {
+        let more = String(localized: "\(hiddenCount) more", comment: "Last item of a list of names, as in Ava, Sam, and 2 more")
+        confirmedLabel = String(localized: "Ack by \((shown + [more]).formatted(.list(type: .and)))")
       } else {
-        let prefix = "Ack by " + shown.joined(separator: ", ")
-        confirmedLabel = hiddenCount > 0 ? prefix + ", and \(hiddenCount) more" : prefix
+        confirmedLabel = String(localized: "Ack by \(shown.formatted(.list(type: .and)))")
       }
     }
     if hasPendingActor {
-      return confirmedLabel + ". Your Ack is syncing"
+      return String(localized: "\(confirmedLabel). Your Ack is syncing")
     }
     return confirmedLabel
   }
@@ -284,24 +286,17 @@ public extension FullMessage {
     let hiddenCount = actors.count - shown.count
     guard !shown.isEmpty else {
       return actors.count == 1
-        ? "Ack by 1 person"
-        : "Ack by \(actors.count) people"
+        ? String(localized: "Ack by 1 person")
+        : String(localized: "Ack by \(actors.count) people")
     }
 
     if hiddenCount > 0 {
-      return "Ack by \(shown.joined(separator: ", ")), and \(hiddenCount) more"
+      let more = String(localized: "\(hiddenCount) more", comment: "Last item of a list of names, as in Ava, Sam, and 2 more")
+      return String(localized: "Ack by \((shown + [more]).formatted(.list(type: .and)))")
     }
 
-    let visibleNames: String
-    switch shown.count {
-      case 1:
-        visibleNames = shown[0]
-      case 2:
-        visibleNames = "\(shown[0]) and \(shown[1])"
-      default:
-        visibleNames = "\(shown[0]), \(shown[1]), and \(shown[2])"
-    }
-    return "Ack by \(visibleNames)"
+    // "Ava", "Ava and Sam", "Ava, Sam, and Lee" in English; each language joins lists its own way.
+    return String(localized: "Ack by \(shown.formatted(.list(type: .and)))")
   }
 }
 

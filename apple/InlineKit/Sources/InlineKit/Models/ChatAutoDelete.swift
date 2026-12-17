@@ -12,11 +12,11 @@ public enum ChatAutoDelete {
   public static func label(_ period: Int) -> String {
     let days = max(1, period / day)
     switch days {
-      case 1: return "1 day"
-      case 7: return "1 week"
-      case 30: return "1 month"
-      case let days where days % 7 == 0 && days < 30: return "\(days / 7) weeks"
-      default: return "\(days) days"
+      case 1: return String(localized: "1 day")
+      case 7: return String(localized: "1 week")
+      case 30: return String(localized: "1 month")
+      case let days where days % 7 == 0 && days < 30: return String(localized: "\(days / 7) weeks")
+      default: return String(localized: "\(days) days")
     }
   }
 
@@ -32,12 +32,13 @@ public enum ChatAutoDelete {
 
   /// Menu title for a picker row; 0 is Off.
   public static func menuTitle(_ period: Int) -> String {
-    period > 0 ? label(period) : "Off"
+    period > 0 ? label(period) : String(localized: "Off")
   }
 
-  /// Lowercase sentence after the actor's name: "set messages to auto-delete after 1 week".
+  /// The change on its own, without an actor: "Set messages to auto-delete after 1 week".
+  /// With an actor, service messages use their own sentence (Message.serviceDisplaySegments).
   public static func serviceText(period: Int) -> String {
-    period > 0 ? "set messages to auto-delete after \(label(period))" : "turned off auto-delete"
+    period > 0 ? String(localized: "Set messages to auto-delete after \(label(period))") : String(localized: "Turned off auto-delete")
   }
 
   /// Turning it on or shortening it deletes existing history right away, so it needs a confirmation.
@@ -48,11 +49,11 @@ public enum ChatAutoDelete {
   }
 
   public static func confirmationTitle(_ period: Int) -> String {
-    "Auto-delete messages after \(label(period))?"
+    String(localized: "Auto-delete messages after \(label(period))?")
   }
 
   public static func confirmationMessage(_ period: Int) -> String {
-    "Messages older than \(label(period)) will be deleted for everyone, now and from then on. This can't be undone."
+    String(localized: "Messages older than \(label(period)) will be deleted for everyone, now and from then on. This can't be undone.")
   }
 
   /// Footer under the picker. Says what it does without promising disappearing messages; short enough

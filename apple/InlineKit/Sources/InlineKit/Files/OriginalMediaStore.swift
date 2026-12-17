@@ -106,7 +106,7 @@ public struct OriginalMediaSummary: Sendable, Equatable {
   /// "2.8 MB · Includes location"
   public var detailText: String {
     let size = ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .file)
-    return includesLocation ? "\(size) · Includes location" : size
+    return includesLocation ? String(localized: "\(size) · Includes location") : size
   }
 }
 

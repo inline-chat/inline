@@ -17,12 +17,12 @@ public enum MessageDeletion {
   public static func confirmation(count: Int) -> Confirmation {
     let single = count <= 1
     return Confirmation(
-      title: single ? "Delete this message?" : "Delete \(count) messages?",
+      title: single ? String(localized: "Delete this message?") : String(localized: "Delete \(count) messages?"),
       message: single
-        ? "This message will be deleted for everyone in this chat. This cannot be undone."
-        : "These messages will be deleted for everyone in this chat. This cannot be undone.",
-      confirmTitle: "Delete for Everyone",
-      cancelTitle: "Cancel"
+        ? String(localized: "This message will be deleted for everyone in this chat. This cannot be undone.")
+        : String(localized: "These messages will be deleted for everyone in this chat. This cannot be undone."),
+      confirmTitle: String(localized: "Delete for Everyone"),
+      cancelTitle: String(localized: "Cancel")
     )
   }
 
@@ -47,17 +47,17 @@ public enum MessageDeletion {
   public static func failureMessage(for error: any Error, count: Int = 1, isGridTranscript: Bool = false) -> String {
     if case let .rpcError(rpc) = error as? TransactionError2, rpc.errorCode == .spaceAdminRequired {
       if isGridTranscript {
-        return "Only the person who started transcription or a space admin can delete this message."
+        return String(localized: "Only the person who started transcription or a space admin can delete this message.")
       }
       return count <= 1
-        ? "Only the author or a space admin can delete this message."
-        : "Only the authors or a space admin can delete these messages."
+        ? String(localized: "Only the author or a space admin can delete this message.")
+        : String(localized: "Only the authors or a space admin can delete these messages.")
     }
     if case .commitOutcomeUnknownAfterReconnect = error as? TransactionError2 {
-      return "Could not confirm the deletion. Check again once you're back online."
+      return String(localized: "Could not confirm the deletion. Check again once you're back online.")
     }
     return count <= 1
-      ? "Could not delete the message. Please try again."
-      : "Could not delete the messages. Please try again."
+      ? String(localized: "Could not delete the message. Please try again.")
+      : String(localized: "Could not delete the messages. Please try again.")
   }
 }

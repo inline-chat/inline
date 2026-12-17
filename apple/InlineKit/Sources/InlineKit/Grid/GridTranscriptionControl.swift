@@ -91,13 +91,13 @@ public extension GridRoom {
   /// The transcription toggle's action for this snapshot, shared by the Grid
   /// pill and the sidebar indicator's stop button.
   var transcriptionControlTitle: String {
-    guard hasTranscription else { return "Start transcription" }
+    guard hasTranscription else { return String(localized: "Start transcription") }
     switch transcription.state {
-      case .gridTranscriptionStarting: return "Cancel transcription"
-      case .gridTranscriptionActive: return "Stop transcription"
-      case .gridTranscriptionStopping: return "Stopping transcription…"
-      case .gridTranscriptionStopped, .gridTranscriptionInterrupted: return "Start transcription"
-      default: return "Transcription unavailable"
+      case .gridTranscriptionStarting: return String(localized: "Cancel transcription")
+      case .gridTranscriptionActive: return String(localized: "Stop transcription")
+      case .gridTranscriptionStopping: return String(localized: "Stopping transcription…")
+      case .gridTranscriptionStopped, .gridTranscriptionInterrupted: return String(localized: "Start transcription")
+      default: return String(localized: "Transcription unavailable")
     }
   }
 }

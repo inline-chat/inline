@@ -207,9 +207,9 @@ public enum UserGroupsViewModelError: LocalizedError, Equatable {
   public var errorDescription: String? {
     switch self {
       case .emptyName:
-        "Group name is required."
+        String(localized: "Group name is required.")
       case let .tooManyMembers(max):
-        "User groups can include up to \(max) people."
+        String(localized: "User groups can include up to \(max) people.")
     }
   }
 }

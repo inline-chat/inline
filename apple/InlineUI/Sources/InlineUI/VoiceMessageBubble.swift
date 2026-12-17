@@ -176,20 +176,20 @@ public struct VoiceMessageBubble: View {
 
   private var buttonActionLabel: String {
     if localURL != nil {
-      return isPlaying ? "Pause voice message" : "Play voice message"
+      return isPlaying ? String(localized: "Pause voice message") : String(localized: "Play voice message")
     }
     if isDownloading {
-      return "Cancel download"
+      return String(localized: "Cancel download")
     }
     if hasDownloadError {
-      return "Retry voice message download"
+      return String(localized: "Retry voice message download")
     }
-    return "Download voice message"
+    return String(localized: "Download voice message")
   }
 
   private var timeLabel: String {
     if hasDownloadError {
-      return "Failed"
+      return String(localized: "Failed")
     }
     if let downloadProgress = visibleDownloadProgress, downloadProgress.totalBytes > 0 {
       return "\(Int((downloadProgress.progress * 100).rounded()))%"

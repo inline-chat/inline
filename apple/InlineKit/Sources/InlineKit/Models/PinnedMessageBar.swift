@@ -26,9 +26,9 @@ public struct PinnedMessageBar: Equatable, Sendable {
   }
 
   public var title: String {
-    guard let index = displayedIndex, count > 1, index != count - 1 else { return "Pinned Message" }
-    if count == 2 { return "Previous Message" }
-    return "Pinned Message #\(index + 1)"
+    guard let index = displayedIndex, count > 1, index != count - 1 else { return String(localized: "Pinned Message") }
+    if count == 2 { return String(localized: "Previous Message") }
+    return String(localized: "Pinned Message #\(index + 1)")
   }
 
   /// The run of stripe segments to draw, so the shown pin stays visible when there are more than fit.

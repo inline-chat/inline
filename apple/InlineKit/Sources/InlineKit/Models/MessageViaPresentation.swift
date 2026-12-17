@@ -22,7 +22,7 @@ public struct MessageViaPresentation: Equatable, Sendable {
   private let isBot: Bool
 
   /// "Sent via Codex".
-  public var label: String { "Sent via \(name)" }
+  public var label: String { String(localized: "Sent via \(name)") }
 
   public init(name: String, mark: Mark?, isBot: Bool = false) {
     self.name = name
@@ -32,14 +32,14 @@ public struct MessageViaPresentation: Equatable, Sendable {
 
   /// "Mo sent this using Codex, an AI agent."
   public func detail(senderName: String?) -> String {
-    let sender = senderName.flatMap { $0.isEmpty ? nil : $0 } ?? "The sender"
+    let sender = senderName.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "The sender")
     if isBot {
-      return "\(sender) sent this using their bot \(name)."
+      return String(localized: "\(sender) sent this using their bot \(name).")
     }
     if mark == .agent(Self.genericAgentId) {
-      return "\(sender) sent this using an AI agent."
+      return String(localized: "\(sender) sent this using an AI agent.")
     }
-    return "\(sender) sent this using \(name), an AI agent."
+    return String(localized: "\(sender) sent this using \(name), an AI agent.")
   }
 
   public static let genericAgentId = "agent"

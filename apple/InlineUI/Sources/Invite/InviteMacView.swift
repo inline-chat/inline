@@ -159,9 +159,9 @@ private struct InviteMacSelectionScreen: View {
 
   private var selectionSubtitle: String {
     if model.selected.isEmpty {
-      return model.isSpaceInvite ? model.destinationName ?? "Space" : "Inline"
+      return model.isSpaceInvite ? model.destinationName ?? String(localized: "Space") : String(localized: "Inline")
     }
-    return model.selected.count == 1 ? "1 selected" : "\(model.selected.count) selected"
+    return String(localized: "\(model.selected.count) selected")
   }
 }
 
@@ -180,7 +180,7 @@ private struct InviteMacSearchSurface: View {
       InviteMacAppKitSearchField(
         text: $text,
         isFocused: $isFocused,
-        placeholder: "Name, username, email, or phone"
+        placeholder: String(localized: "Name, username, email, or phone")
       )
       .frame(height: 28)
 
@@ -515,25 +515,28 @@ private struct InviteMacOptionsScreen: View {
   }
 
   private var reviewSubtitle: String {
-    let count = model.selected.count == 1 ? "1 person" : "\(model.selected.count) people"
+    let count = String(localized: "\(model.selected.count) people")
     guard model.fixesDestination, let destinationName = model.destinationName else { return count }
     return "\(destinationName) · \(count)"
   }
 
   private func actionDescription(for target: InviteTarget) -> String {
-    switch (target.kind, model.destination) {
+    let space = model.destinationName ?? String(localized: "the space")
+    return switch (target.kind, model.destination) {
     case (.user, .inline):
-      "Start a chat on Inline"
+      String(localized: "Start a chat on Inline")
     case (.email, .inline):
-      "Send an email invitation to join Inline"
+      String(localized: "Send an email invitation to join Inline")
     case (.phone, .inline):
-      "Share an Inline invitation by text message"
+      String(localized: "Share an Inline invitation by text message")
     case (.user, .space):
-      "Add to \(model.destinationName ?? "the space") as \(model.accessLevel == .admin ? "an admin" : "a member")"
+      model.accessLevel == .admin
+        ? String(localized: "Add to \(space) as an admin")
+        : String(localized: "Add to \(space) as a member")
     case (.email, .space):
-      "Send an email invitation to join \(model.destinationName ?? "the space")"
+      String(localized: "Send an email invitation to join \(space)")
     case (.phone, .space):
-      "Share an invitation to join \(model.destinationName ?? "the space") by text message"
+      String(localized: "Share an invitation to join \(space) by text message")
     }
   }
 }
@@ -611,7 +614,7 @@ private struct InviteMacOutcomeScreen: View {
     .toolbar(removing: .title)
     .toolbar {
       let titleItem = ToolbarItem(placement: .navigation) {
-        InviteMacToolbarTitle(title: "Invitations", subtitle: "Review what happened")
+        InviteMacToolbarTitle(title: "Invitations", subtitle: String(localized: "Review what happened"))
       }
       if #available(macOS 26.0, *) {
         titleItem.sharedBackgroundVisibility(.hidden)

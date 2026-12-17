@@ -36,7 +36,7 @@ struct DbGlobalSyncState: Codable, FetchableRecord, PersistableRecord {
 enum SyncRemovalRevision {
   static func read(_ db: Database) throws -> Int64 {
     guard let revision = try Int64.fetchOne(db, sql: "SELECT revision FROM sync_removal_revision WHERE id = 1") else {
-      throw DatabaseError(resultCode: .SQLITE_CORRUPT, message: "Missing sync removal revision")
+      throw DatabaseError(resultCode: .SQLITE_CORRUPT, message: "Missing sync removal revision") // l10n-ignore: diagnostics
     }
     return revision
   }
@@ -44,7 +44,7 @@ enum SyncRemovalRevision {
   static func advance(_ db: Database) throws {
     try db.execute(sql: "UPDATE sync_removal_revision SET revision = revision + 1 WHERE id = 1")
     guard db.changesCount == 1 else {
-      throw DatabaseError(resultCode: .SQLITE_CORRUPT, message: "Missing sync removal revision")
+      throw DatabaseError(resultCode: .SQLITE_CORRUPT, message: "Missing sync removal revision") // l10n-ignore: diagnostics
     }
   }
 }

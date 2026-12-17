@@ -90,7 +90,7 @@ public struct VoicePlaybackPill: View {
       }
     } label: {
       VStack(alignment: .leading, spacing: 2) {
-        Text(content.display?.senderName ?? "Voice message")
+        Text(content.display?.senderName ?? String(localized: "Voice message"))
           .font(.system(size: titleFontSize, weight: .medium))
           .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
           .foregroundStyle(.primary)
@@ -294,9 +294,9 @@ public struct VoicePlaybackPill: View {
     let content = content
     if content.isLoading {
       if let progress = content.loadingProgress {
-        return "Downloading \(Int(min(max(progress, 0), 1) * 100))%"
+        return String(localized: "Downloading \(Int(min(max(progress, 0), 1) * 100))%")
       }
-      return "Downloading…"
+      return String(localized: "Downloading…")
     }
     return "\(timeLabel(content.currentTime)) / \(timeLabel(content.duration))"
   }

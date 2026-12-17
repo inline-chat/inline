@@ -880,30 +880,16 @@ public struct TransactionSendMessage: Transaction {
   }
 
   private func mediaSendFailureDescription(error: Error?) -> String {
-    let itemName = attachments.first.map { attachmentName(for: $0.media) } ?? "attachment"
-
-    guard let error else {
-      return "Couldn't send \(itemName)."
+    // One whole sentence per kind, so translations don't splice an English noun.
+    let sentence = switch attachments.first?.media {
+      case .photo: String(localized: "Couldn't send the photo.")
+      case .video: String(localized: "Couldn't send the video.")
+      case .document: String(localized: "Couldn't send the file.")
+      case .voice: String(localized: "Couldn't send the voice message.")
+      case nil: String(localized: "Couldn't send the attachment.")
     }
 
-    let detail = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-    if detail.isEmpty {
-      return "Couldn't send \(itemName)."
-    }
-
-    return "Couldn't send \(itemName). \(detail)"
-  }
-
-  private func attachmentName(for media: FileMediaItem) -> String {
-    switch media {
-      case .photo:
-        "photo"
-      case .video:
-        "video"
-      case .document:
-        "file"
-      case .voice:
-        "voice message"
-    }
+    let detail = error?.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return detail.isEmpty ? sentence : "\(sentence) \(detail)"
   }
 }

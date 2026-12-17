@@ -18,11 +18,11 @@ public enum StorageCategory: String, CaseIterable, Sendable, Identifiable, Hasha
 
   public var title: String {
     switch self {
-      case .photos: "Photos"
-      case .videos: "Videos"
-      case .files: "Files"
-      case .voice: "Voice Messages"
-      case .other: "Other"
+      case .photos: String(localized: "Photos")
+      case .videos: String(localized: "Videos")
+      case .files: String(localized: "Files")
+      case .voice: String(localized: "Voice Messages")
+      case .other: String(localized: "Other")
     }
   }
 
@@ -172,10 +172,20 @@ public enum StorageKeepMedia: Int, CaseIterable, Sendable, Identifiable {
 
   public var title: String {
     switch self {
-      case .week: "1 Week"
-      case .month: "1 Month"
-      case .threeMonths: "3 Months"
-      case .forever: "Forever"
+      case .week: String(localized: "1 Week")
+      case .month: String(localized: "1 Month")
+      case .threeMonths: String(localized: "3 Months")
+      case .forever: String(localized: "Forever")
+    }
+  }
+
+  /// Confirmation title when choosing it removes media, as one sentence per option for translation.
+  public var confirmationTitle: String {
+    switch self {
+      case .week: String(localized: "Keep media for 1 week?")
+      case .month: String(localized: "Keep media for 1 month?")
+      case .threeMonths: String(localized: "Keep media for 3 months?")
+      case .forever: String(localized: "Keep media forever?")
     }
   }
 
@@ -205,7 +215,7 @@ public enum StorageCacheLimit: Int, CaseIterable, Sendable, Identifiable {
   public var id: Int { rawValue }
 
   public var title: String {
-    rawValue > 0 ? "\(rawValue) GB" : "No Limit"
+    rawValue > 0 ? String(localized: "\(rawValue) GB") : String(localized: "No Limit")
   }
 
   public var maxBytes: Int64? {

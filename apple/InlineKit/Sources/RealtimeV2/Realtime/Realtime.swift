@@ -2179,7 +2179,7 @@ public actor RealtimeV2 {
     guard auth.snapshot().isLoggedIn else {
       return SyncDebugActionResult(
         succeeded: false,
-        summary: "Sign in before cycling the realtime connection."
+        summary: String(localized: "Sign in before cycling the realtime connection.")
       )
     }
 
@@ -2195,7 +2195,7 @@ public actor RealtimeV2 {
       if snapshot.state == .open {
         return SyncDebugActionResult(
           succeeded: true,
-          summary: "Cycled the real connection owner and reached authenticated open; reconnect discovery is running normally."
+          summary: String(localized: "Cycled the real connection owner and reached authenticated open; reconnect discovery is running normally.")
         )
       }
       do {
@@ -2203,7 +2203,7 @@ public actor RealtimeV2 {
       } catch {
         return SyncDebugActionResult(
           succeeded: false,
-          summary: "Connection-cycle observation was cancelled."
+          summary: String(localized: "Connection-cycle observation was cancelled.")
         )
       }
     }
@@ -2211,7 +2211,7 @@ public actor RealtimeV2 {
     let snapshot = await connectionManager.currentSnapshot()
     return SyncDebugActionResult(
       succeeded: false,
-      summary: "Connection cycle did not reopen within 15 seconds (state: \(snapshot.state))."
+      summary: String(localized: "Connection cycle did not reopen within 15 seconds (state: \(snapshot.state)).")
     )
   }
   #endif

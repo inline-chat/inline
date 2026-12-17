@@ -16,17 +16,17 @@ public enum MessageGestureAction: String, CaseIterable, Identifiable, Codable, S
   public var title: String {
     switch self {
     case .none:
-      return "Nothing"
+      return String(localized: "Nothing")
     case .toggleAck:
-      return "Toggle Ack"
+      return String(localized: "Toggle Ack")
     case .reply:
-      return "Reply"
+      return String(localized: "Reply")
     case .toggleHeart:
-      return "Toggle heart"
+      return String(localized: "Toggle heart")
     case .toggleThumbsUp:
-      return "Toggle thumbs up"
+      return String(localized: "Toggle thumbs up")
     case .reactionsMenu:
-      return "Reactions menu"
+      return String(localized: "Reactions menu")
     }
   }
 

@@ -178,8 +178,8 @@ public extension AutoDownloadSettingsManager {
   }
 
   static func sizeLabel(_ megabytes: Int) -> String {
-    guard megabytes > 0 else { return "Off" }
-    let size = megabytes >= 1_024 && megabytes % 1_024 == 0 ? "\(megabytes / 1_024) GB" : "\(megabytes) MB"
-    return "Up to \(size)"
+    guard megabytes > 0 else { return String(localized: "Off") }
+    let size = megabytes >= 1_024 && megabytes % 1_024 == 0 ? String(localized: "\(megabytes / 1_024) GB") : String(localized: "\(megabytes) MB")
+    return String(localized: "Up to \(size)")
   }
 }

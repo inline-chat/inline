@@ -11,7 +11,7 @@ public enum AttachmentMediaMaterializer {
 
     public var errorDescription: String? {
       switch self {
-      case .videoNotPrepared: "This video couldn't be prepared for sending."
+      case .videoNotPrepared: String(localized: "This video couldn't be prepared for sending.")
       }
     }
   }

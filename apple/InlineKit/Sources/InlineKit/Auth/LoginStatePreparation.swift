@@ -12,9 +12,9 @@ public enum LoginStatePreparationError: Error, LocalizedError, Sendable,
   public var errorDescription: String? {
     switch self {
     case .localStateUnavailable:
-      "Inline couldn’t prepare a clean local account. Quit and reopen Inline, then try again."
+      String(localized: "Inline couldn’t prepare a clean local account. Quit and reopen Inline, then try again.")
     case .authenticatedAccountMismatch:
-      "Sign out before signing in to a different Inline account."
+      String(localized: "Sign out before signing in to a different Inline account.")
     }
   }
 

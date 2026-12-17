@@ -164,17 +164,17 @@ public struct AttachmentPickerSheet: View {
   private var actionList: some View {
     VStack(spacing: 18) {
       listActionButton(
-        title: "Commands",
+        title: String(localized: "Commands"),
         systemImage: "slash.circle",
-        subtitle: "Use a slash command",
+        subtitle: String(localized: "Use a slash command"),
         isEnabled: actions.isCommandsEnabled && model.selectedRecentItems.isEmpty,
         action: actions.showCommands
       )
 
       listActionButton(
-        title: "Files",
+        title: String(localized: "Files"),
         systemImage: "folder",
-        subtitle: "Browse iCloud Drive and on-device files",
+        subtitle: String(localized: "Browse iCloud Drive and on-device files"),
         action: actions.openFiles
       )
       .background(Color.clear)
@@ -281,7 +281,7 @@ public struct AttachmentPickerSheet: View {
 
     switch model.authorizationStatus {
       case .denied, .restricted:
-        return "Allow photo access to see recent media here."
+        return String(localized: "Allow photo access to see recent media here.")
       case .authorized, .limited:
         return nil
       case .notDetermined:

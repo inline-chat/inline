@@ -116,7 +116,7 @@ public struct InviteView: View {
     .alert("Couldn’t complete every invitation", isPresented: $model.showsError) {
       Button("OK", role: .cancel) {}
     } message: {
-      Text(model.errorMessage ?? "Please try again.")
+      Text(model.errorMessage ?? String(localized: "Please try again."))
     }
   }
 }
@@ -177,18 +177,18 @@ final class InviteComposerModel {
   var title: String {
     switch destination {
     case .inline:
-      "Invite to Inline"
+      String(localized: "Invite to Inline")
     case .space:
-      "Invite to \(destinationName ?? "a space")"
+      String(localized: "Invite to \(destinationName ?? String(localized: "a space"))")
     }
   }
 
   var subtitle: String {
     switch destination {
     case .inline:
-      "Invite people to chat. For a team or community, choose or create a space below."
+      String(localized: "Invite people to chat. For a team or community, choose or create a space below.")
     case .space:
-      "Find an Inline user or invite someone to collaborate in this space."
+      String(localized: "Find an Inline user or invite someone to collaborate in this space.")
     }
   }
 
@@ -484,17 +484,17 @@ final class InviteComposerModel {
     case let .rpcError(errorCode, _, _):
       switch errorCode {
       case .userIDInvalid:
-        "This person can’t be invited. They may be unavailable, or this may be your own email or phone number."
+        String(localized: "This person can’t be invited. They may be unavailable, or this may be your own email or phone number.")
       case .userAlreadyMember:
-        "This person is already a member of the space."
+        String(localized: "This person is already a member of the space.")
       case .emailInvalid:
-        "Enter a valid email address."
+        String(localized: "Enter a valid email address.")
       case .phoneNumberInvalid:
-        "Enter a valid phone number."
+        String(localized: "Enter a valid phone number.")
       case .spaceAdminRequired:
-        "A space admin must send this invitation."
+        String(localized: "A space admin must send this invitation.")
       case .rateLimit:
-        "You’ve sent several invitations. Wait a moment and try again."
+        String(localized: "You’ve sent several invitations. Wait a moment and try again.")
       default:
         realtimeError.localizedDescription
       }

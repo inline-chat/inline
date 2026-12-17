@@ -13,9 +13,9 @@ public enum MessageSwipeToReplyDirection: String, CaseIterable, Identifiable, Co
   public var title: String {
     switch self {
       case .leftToRight:
-        "Right"
+        String(localized: "Right")
       case .rightToLeft:
-        "Left"
+        String(localized: "Left")
     }
   }
 

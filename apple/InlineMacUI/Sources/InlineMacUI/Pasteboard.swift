@@ -26,14 +26,14 @@ public enum PasteboardAttachmentFailure: Equatable, Sendable {
   public var userFacingMessage: String {
     switch self {
     case .materializationFailed:
-      "Couldn't prepare that item."
+      String(localized: "Couldn't prepare that item.")
     case let .unreadableFile(_, isSymlink, isTelegram):
       if isTelegram {
-        "Telegram copies images as private files. Drag the image or use Save Media."
+        String(localized: "Telegram copies images as private files. Drag the image or use Save Media.")
       } else if isSymlink {
-        "That file is a private symlink and can't be read."
+        String(localized: "That file is a private symlink and can't be read.")
       } else {
-        "Couldn't read that file."
+        String(localized: "Couldn't read that file.")
       }
     }
   }

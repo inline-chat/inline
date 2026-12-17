@@ -1684,7 +1684,7 @@ public extension AppDatabase {
       if let table {
         details += " table=\(table)"
       }
-      return "Database logout cleanup failed \(details) reason=\(reason)"
+      return "Database logout cleanup failed \(details) reason=\(reason)" // l10n-ignore: diagnostics
     }
 
     public var privacySafeErrorCategory: String {
@@ -1968,7 +1968,7 @@ public extension AppDatabase {
         throw LogoutCleanupError(
           phase: .openPersistent,
           table: nil,
-          reason: "persistent database unavailable"
+          reason: "persistent database unavailable" // l10n-ignore: diagnostics
         )
       }
       try clearDB()
@@ -2026,7 +2026,7 @@ public extension AppDatabase {
       throw LogoutCleanupError(
         phase: .openPersistent,
         table: nil,
-        reason: "persistent database unavailable"
+        reason: "persistent database unavailable" // l10n-ignore: diagnostics
       )
     }
   }
@@ -2460,7 +2460,7 @@ public extension AppDatabase {
       candidates.append((label: "dbKey", passphrase: dbKey))
     }
     if let token, token != dbKey {
-      candidates.append((label: "token", passphrase: token))
+      candidates.append((label: "token", passphrase: token)) // l10n-ignore: diagnostics
     }
     candidates.append((label: "legacy123", passphrase: "123"))
 
@@ -2612,7 +2612,7 @@ public extension AppDatabase {
     let db = AppDatabase.empty()
     do {
       try db.dbWriter.write { db in
-        let chat = Chat(id: 1_234, date: Date.now, type: .thread, title: "Main", spaceId: nil)
+        let chat = Chat(id: 1_234, date: Date.now, type: .thread, title: String(localized: "Main"), spaceId: nil)
 
         try chat.insert(db)
       }
@@ -2658,9 +2658,9 @@ public extension AppDatabase {
         Chat(id: 2, date: Date(), type: .privateChat, title: nil, spaceId: nil, peerUserId: 3),
 
         // Thread chats
-        Chat(id: 3, date: Date(), type: .thread, title: "General", spaceId: 1),
-        Chat(id: 4, date: Date(), type: .thread, title: "Random", spaceId: 1),
-        Chat(id: 5, date: Date(), type: .thread, title: "Design System", spaceId: 2),
+        Chat(id: 3, date: Date(), type: .thread, title: String(localized: "General"), spaceId: 1),
+        Chat(id: 4, date: Date(), type: .thread, title: String(localized: "Random"), spaceId: 1),
+        Chat(id: 5, date: Date(), type: .thread, title: String(localized: "Design System"), spaceId: 2),
       ]
       try chats.forEach { try $0.save(db) }
 

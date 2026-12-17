@@ -18,14 +18,14 @@ public final class RemoteFolderBrowser: NSViewController, NSTableViewDataSource,
   private var generation = 0
   private var busy = false
   private let table = RemoteDirectoryTableView()
-  private let pathLabel = NSTextField(labelWithString: "Loading home directory…")
+  private let pathLabel = NSTextField(labelWithString: String(localized: "Loading home directory…"))
   private let status = NSTextField(wrappingLabelWithString: "")
-  private let backButton = NSButton(title: "Back", target: nil, action: nil)
-  private let upButton = NSButton(title: "Up", target: nil, action: nil)
-  private let homeButton = NSButton(title: "Home", target: nil, action: nil)
-  private let refreshButton = NSButton(title: "Refresh", target: nil, action: nil)
-  private let moreButton = NSButton(title: "Load More", target: nil, action: nil)
-  private let chooseButton = NSButton(title: "Use This Folder", target: nil, action: nil)
+  private let backButton = NSButton(title: String(localized: "Back"), target: nil, action: nil)
+  private let upButton = NSButton(title: String(localized: "Up"), target: nil, action: nil)
+  private let homeButton = NSButton(title: String(localized: "Home"), target: nil, action: nil)
+  private let refreshButton = NSButton(title: String(localized: "Refresh"), target: nil, action: nil)
+  private let moreButton = NSButton(title: String(localized: "Load More"), target: nil, action: nil)
+  private let chooseButton = NSButton(title: String(localized: "Use This Folder"), target: nil, action: nil)
   private var sheet: NSWindow?
 
   public init(hostLabel: String, request: @escaping Request) {
@@ -44,7 +44,7 @@ public final class RemoteFolderBrowser: NSViewController, NSTableViewDataSource,
       await withCheckedContinuation { continuation in
         let window = NSWindow(contentViewController: browser)
         window.styleMask = [.titled, .resizable]
-        window.title = "Choose a Folder on \(hostLabel)"
+        window.title = String(localized: "Choose a Folder on \(hostLabel)")
         window.contentMinSize = NSSize(width: 560, height: 380)
         window.setContentSize(NSSize(width: 700, height: 480))
         browser.sheet = window
@@ -74,11 +74,11 @@ public final class RemoteFolderBrowser: NSViewController, NSTableViewDataSource,
 
   public override func loadView() {
     view = NSView()
-    let title = NSTextField(labelWithString: "Files on \(hostLabel)")
+    let title = NSTextField(labelWithString: String(localized: "Files on \(hostLabel)"))
     title.font = .boldSystemFont(ofSize: 14)
     pathLabel.lineBreakMode = .byTruncatingMiddle
     pathLabel.isSelectable = true
-    pathLabel.setAccessibilityLabel("Current remote folder")
+    pathLabel.setAccessibilityLabel(String(localized: "Current remote folder"))
     let nav = NSStackView(views: [backButton, upButton, homeButton, refreshButton])
     nav.spacing = 8
     for (button, action) in [(backButton, #selector(goBack)), (upButton, #selector(goUp)), (homeButton, #selector(goHome)), (refreshButton, #selector(refresh)), (moreButton, #selector(loadMore)), (chooseButton, #selector(choose))] {
@@ -87,7 +87,7 @@ public final class RemoteFolderBrowser: NSViewController, NSTableViewDataSource,
       button.bezelStyle = .rounded
     }
     chooseButton.keyEquivalent = "\r"
-    let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelBrowser))
+    let cancel = NSButton(title: String(localized: "Cancel"), target: self, action: #selector(cancelBrowser))
     cancel.keyEquivalent = "\u{1b}"
     let footer = NSStackView(views: [moreButton, NSView(), cancel, chooseButton])
     footer.spacing = 8
@@ -101,7 +101,7 @@ public final class RemoteFolderBrowser: NSViewController, NSTableViewDataSource,
     table.doubleAction = #selector(openSelected)
     table.openFolder = { [weak self] in self?.openSelected() }
     table.parentFolder = { [weak self] in self?.goUp() }
-    table.setAccessibilityLabel("Remote files and folders")
+    table.setAccessibilityLabel(String(localized: "Remote files and folders"))
     for (id, title, width) in [("name", "Name", 420.0), ("kind", "Kind", 110.0), ("size", "Size", 90.0)] {
       let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
       column.title = title
@@ -171,7 +171,7 @@ public final class RemoteFolderBrowser: NSViewController, NSTableViewDataSource,
     field.lineBreakMode = .byTruncatingMiddle
     switch column.identifier.rawValue {
     case "name": field.stringValue = entry.name
-    case "kind": field.stringValue = switch entry.kind { case .directory: "Folder"; case .file: "File"; case .symlink: "Symbolic Link"; default: "Other" }
+    case "kind": field.stringValue = switch entry.kind { case .directory: String(localized: "Folder"); case .file: String(localized: "File"); case .symlink: String(localized: "Symbolic Link"); default: String(localized: "Other") }
     default: field.stringValue = entry.kind == .file ? ByteCountFormatter.string(fromByteCount: Int64(clamping: entry.size), countStyle: .file) : "—"
     }
     return field
@@ -202,7 +202,7 @@ public final class RemoteFolderBrowser: NSViewController, NSTableViewDataSource,
     let expected = generation
     task?.cancel()
     busy = true
-    status.stringValue = "Loading…"
+    status.stringValue = String(localized: "Loading…")
     updateControls()
     task = Task { [weak self] in
       guard let self else { return }
@@ -226,7 +226,7 @@ public final class RemoteFolderBrowser: NSViewController, NSTableViewDataSource,
           pathLabel.stringValue = listing.path
           table.reloadData()
           if after.isEmpty, !entries.isEmpty { table.scrollRowToVisible(0) }
-          status.stringValue = entries.isEmpty ? "No items to show." : "\(entries.count) items loaded. Double-click a folder to open it."
+          status.stringValue = entries.isEmpty ? String(localized: "No items to show.") : String(localized: "\(entries.count) items loaded. Double-click a folder to open it.")
         case let .problem(message): status.stringValue = message
         default: throw RemoteFilesystemError.invalidResponse
         }
@@ -236,7 +236,7 @@ public final class RemoteFolderBrowser: NSViewController, NSTableViewDataSource,
         return
       } catch {
         guard generation == expected else { return }
-        status.stringValue = "Couldn’t open this folder. Check the connection and try again."
+        status.stringValue = String(localized: "Couldn’t open this folder. Check the connection and try again.")
       }
       guard generation == expected else { return }
       busy = false
@@ -249,7 +249,7 @@ public final class RemoteFolderBrowser: NSViewController, NSTableViewDataSource,
     busy = true
     generation += 1
     let expected = generation
-    status.stringValue = "Choosing folder…"
+    status.stringValue = String(localized: "Choosing folder…")
     updateControls()
     task = Task { [weak self] in
       guard let self else { return }
@@ -267,7 +267,7 @@ public final class RemoteFolderBrowser: NSViewController, NSTableViewDataSource,
         return
       } catch {
         guard generation == expected else { return }
-        status.stringValue = "Couldn’t choose this folder. Try again."
+        status.stringValue = String(localized: "Couldn’t choose this folder. Try again.")
       }
       busy = false
       updateControls()
@@ -282,7 +282,7 @@ public final class RemoteFolderBrowser: NSViewController, NSTableViewDataSource,
     moreButton.isHidden = page?.hasNextAfter != true
     moreButton.isEnabled = !busy && entries.count < 10_000
     if !busy, entries.count >= 10_000, page?.hasNextAfter == true {
-      status.stringValue = "Showing the first 10,000 items. Open a subfolder to inspect more."
+      status.stringValue = String(localized: "Showing the first 10,000 items. Open a subfolder to inspect more.")
     }
     chooseButton.isEnabled = !busy && page != nil && page?.hasParentPath == true
   }

@@ -49,7 +49,7 @@ public struct UserGroupMembersSheet: View {
           ProgressView()
         }
       }
-      .navigationTitle(viewModel.group?.name ?? "User Group")
+      .navigationTitle(viewModel.group?.name ?? String(localized: "User Group"))
       #if os(iOS)
       .navigationBarTitleDisplayMode(.inline)
       #endif
@@ -193,7 +193,7 @@ private struct UserGroupSummaryRow: View {
   }
 
   private var memberCountText: String {
-    memberCount == 1 ? "1 member" : "\(memberCount) members"
+    String(localized: "\(memberCount) members")
   }
 }
 
@@ -220,7 +220,7 @@ private struct UserGroupUnavailableView: View {
     ContentUnavailableView(
       "User Group Unavailable",
       systemImage: "person.3",
-      description: Text(errorMessage ?? "This group is not available locally.")
+      description: Text(errorMessage ?? String(localized: "This group is not available locally."))
     )
   }
 }

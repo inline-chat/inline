@@ -12,7 +12,7 @@ public class MessagesSectionedViewModel {
   private static let currentYearFormatter: DateFormatter = {
     let formatter = DateFormatter()
     // formatter.dateFormat = "MMMM d"
-    formatter.dateFormat = "E, MMMM d"
+    formatter.setLocalizedDateFormatFromTemplate("EMMMMd")
 
     return formatter
   }()
@@ -20,7 +20,7 @@ public class MessagesSectionedViewModel {
   private static let otherYearFormatter: DateFormatter = {
     let formatter = DateFormatter()
     // formatter.dateFormat = "MMMM d, yyyy"
-    formatter.dateFormat = "E, MMMM d, yyyy"
+    formatter.setLocalizedDateFormatFromTemplate("EMMMMdyyyy")
     return formatter
   }()
 

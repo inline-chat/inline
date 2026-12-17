@@ -10,7 +10,7 @@ public struct AttachmentPickerCameraTile: View {
 
   public var body: some View {
     AttachmentPickerActionTile(
-      title: "Camera",
+      title: String(localized: "Camera"),
       systemImage: "camera",
       action: action
     )
@@ -27,7 +27,7 @@ public struct AttachmentPickerPhotosTile: View {
 
   public var body: some View {
     AttachmentPickerActionTile(
-      title: "Photos",
+      title: String(localized: "Photos"),
       systemImage: "photo.on.rectangle.angled",
       action: action
     )

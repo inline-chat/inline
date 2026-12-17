@@ -3,7 +3,7 @@ import Foundation
 enum TransferPreparationError: LocalizedError, Sendable {
   case timedOut
 
-  var errorDescription: String? { "Preparing this file took too long. Please try attaching it again." }
+  var errorDescription: String? { String(localized: "Preparing this file took too long. Please try attaching it again.") }
 }
 
 /// The cancellation hook stops the underlying AVFoundation operation, allowing

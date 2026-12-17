@@ -497,7 +497,7 @@ public enum ChatListDatabaseQuery {
         anchorText: anchorPreview
       )
     }
-    return singleLineText(rawTitle) ?? "New thread"
+    return singleLineText(rawTitle) ?? String(localized: "New thread")
   }
 
   private static func userDisplayName(
@@ -594,10 +594,10 @@ public enum ChatListDatabaseQuery {
         username: row[.parentPeerUsername],
         email: row[.parentPeerEmail],
         phoneNumber: row[.parentPeerPhoneNumber]
-      ) ?? "Direct Message"
+      ) ?? String(localized: "Direct Message")
     }
 
-    return singleLineText(row[.parentChatTitle]) ?? "Chat"
+    return singleLineText(row[.parentChatTitle]) ?? String(localized: "Chat")
   }
 
   private static func scopePredicate(

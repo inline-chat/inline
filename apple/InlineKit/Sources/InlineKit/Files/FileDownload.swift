@@ -22,13 +22,13 @@ enum FileDownloadValidationError: Error, LocalizedError, Equatable, Sendable {
   var errorDescription: String? {
     switch self {
     case .invalidHTTPResponse:
-      "The server returned an invalid file response."
+      String(localized: "The server returned an invalid file response.")
     case let .httpStatus(status):
-      "The file download failed (HTTP \(status))."
+      String(localized: "The file download failed (HTTP \(status)).")
     case .byteCountMismatch:
-      "The downloaded file has an unexpected size. Please retry the download."
+      String(localized: "The downloaded file has an unexpected size. Please retry the download.")
     case .unexpectedContentType:
-      "The network returned a web page instead of the file. Check your connection and retry."
+      String(localized: "The network returned a web page instead of the file. Check your connection and retry.")
     }
   }
 }

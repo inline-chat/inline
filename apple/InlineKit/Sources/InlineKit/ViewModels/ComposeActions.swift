@@ -247,16 +247,16 @@ public class ComposeActions: ObservableObject {
           return nil
         case 1:
           if length == .min {
-            return "typing"
+            return String(localized: "typing", comment: "Chat activity, shown after a name")
           } else {
-            return "typing..."
+            return String(localized: "typing...", comment: "Shown after a name: Mo is typing...")
           }
         default:
           // This shouldn't happen in a DM, but fallback to regular behavior
           if length == .min {
-            return "typing"
+            return String(localized: "typing", comment: "Chat activity, shown after a name")
           } else {
-            return "typing..."
+            return String(localized: "typing...", comment: "Shown after a name: Mo is typing...")
           }
       }
     }
@@ -267,24 +267,24 @@ public class ComposeActions: ObservableObject {
         case 0:
           return nil
         case 1:
-          return "\(displayNames[0]) is typing..."
+          return String(localized: "\(displayNames[0]) is typing...")
         case 2:
-          return "\(displayNames[0]) and \(displayNames[1]) are typing..."
+          return String(localized: "\(displayNames[0]) and \(displayNames[1]) are typing...")
         case 3:
-          return "\(displayNames[0]), \(displayNames[1]) and \(displayNames[2]) are typing..."
+          return String(localized: "\(displayNames[0]), \(displayNames[1]) and \(displayNames[2]) are typing...")
         default:
-          return "\(displayNames[0]), \(displayNames[1]) and \(displayNames.count - 2) others are typing..."
+          return String(localized: "\(displayNames[0]), \(displayNames[1]) and \(displayNames.count - 2) others are typing...")
       }
     } else if length == .short {
       switch displayNames.count {
         case 0:
           return nil
         case 1:
-          return "\(displayNames[0]) is typing..."
+          return String(localized: "\(displayNames[0]) is typing...")
         case 2:
-          return "\(displayNames[0]) and \(displayNames[1]) are typing..."
+          return String(localized: "\(displayNames[0]) and \(displayNames[1]) are typing...")
         default:
-          return "\(displayNames[0]) and \(displayNames.count - 1) others are typing..."
+          return String(localized: "\(displayNames[0]) and \(displayNames.count - 1) others are typing...")
       }
     } else {
       switch displayNames.count {
@@ -293,9 +293,9 @@ public class ComposeActions: ObservableObject {
         case 1:
           return "\(displayNames[0])"
         case 2:
-          return "\(displayNames[0]) and \(displayNames[1])"
+          return String(localized: "\(displayNames[0]) and \(displayNames[1])")
         default:
-          return "\(displayNames[0]) and \(displayNames.count - 1) others"
+          return String(localized: "\(displayNames[0]) and \(displayNames.count - 1) others")
       }
     }
   }
@@ -310,7 +310,7 @@ public class ComposeActions: ObservableObject {
           let name = ObjectCache.shared.getUser(id: info.userId)?.user.shortDisplayName,
           !name.isEmpty
     else { return text }
-    return "\(name) is \(text)"
+    return String(localized: "\(name) is \(text)")
   }
 
   /// Activities a person does, so a group line names them. Agent "Working" stays as is.

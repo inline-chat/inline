@@ -13,6 +13,7 @@ let swiftSettings: [SwiftSetting] = [
 
 let package = Package(
   name: "InlineUI",
+  defaultLocalization: "en",
 
   platforms: [
     .iOS(.v18),

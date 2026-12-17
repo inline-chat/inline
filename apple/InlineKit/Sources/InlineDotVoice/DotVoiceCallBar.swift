@@ -90,20 +90,20 @@ public struct DotVoiceCallBar: View {
   /// The line being spoken, else the last one.
   private var caption: String {
     guard let line = state.transcript.liveLine ?? state.transcript.lines.last else { return "" }
-    let who = line.speaker == .dot ? "Dot" : "You"
+    let who = line.speaker == .dot ? String(localized: "Dot") : String(localized: "You")
     return "\(who): \(line.text)"
   }
 
   static func title(_ reason: DotVoiceEndReason) -> String {
     switch reason {
-    case .hungUp, .remoteClosed: "Call ended"
+    case .hungUp, .remoteClosed: String(localized: "Call ended")
     case let .failed(failure):
       switch failure {
-      case .microphoneDenied: "Microphone access is off"
-      case .connectTimeout: "Couldn’t connect"
-      case .connectionLost: "Connection lost"
-      case .signaling: "Couldn’t start the call"
-      case .peer: "Call failed"
+      case .microphoneDenied: String(localized: "Microphone access is off")
+      case .connectTimeout: String(localized: "Couldn’t connect")
+      case .connectionLost: String(localized: "Connection lost")
+      case .signaling: String(localized: "Couldn’t start the call")
+      case .peer: String(localized: "Call failed")
       }
     }
   }

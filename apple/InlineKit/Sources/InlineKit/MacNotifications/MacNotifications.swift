@@ -365,7 +365,7 @@ extension MacNotifications {
       let projectedChatName = MessageNotificationPreview.singleLine(chatName)
       return .init(
         titleOverride: "Message failed to send",
-        body: "A message could not be sent in \(projectedChatName.isEmpty ? "Chat" : projectedChatName).",
+        body: String(localized: "A message could not be sent in \(projectedChatName.isEmpty ? "Chat" : projectedChatName)."),
         forceSound: false,
         includesSenderArtwork: false
       )
@@ -709,7 +709,7 @@ private enum ThreadIconNotificationAttachmentRenderer {
   static func attachmentURL(for chat: Chat?) -> URL? {
     guard let data = NotificationThreadIconRenderer.makePNGData(
       emoji: chat?.emoji,
-      title: chat?.title ?? "Thread",
+      title: chat?.title ?? String(localized: "Thread"),
       isReplyThread: chat?.isReplyThread == true,
       size: CGSize(width: iconDiameter, height: iconDiameter)
     ) else {

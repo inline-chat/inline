@@ -255,7 +255,7 @@ public struct ThreadIconView: View, Equatable {
   }
 
   private var accessibilityLabel: Text {
-    Text(descriptor.accessibilityLabel ?? descriptor.title ?? "Thread")
+    Text(descriptor.accessibilityLabel ?? descriptor.title ?? String(localized: "Thread"))
   }
 }
 

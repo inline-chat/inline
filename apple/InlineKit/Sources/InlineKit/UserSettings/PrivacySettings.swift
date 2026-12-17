@@ -39,14 +39,14 @@ public struct PrivacyRuleValue: Codable, Equatable, Hashable, Sendable {
   public var summary: String {
     let count = exceptions.count
     switch audience {
-      case .everyone: return count == 0 ? "Everyone" : "Everyone except \(count)"
-      case .nobody: return count == 0 ? "Nobody" : (count == 1 ? "1 person" : "\(count) people")
+      case .everyone: return count == 0 ? String(localized: "Everyone") : String(localized: "Everyone except \(count)")
+      case .nobody: return count == 0 ? String(localized: "Nobody") : String(localized: "\(count) people")
     }
   }
 
   /// Title for the list that applies to the current audience.
   public var exceptionsTitle: String {
-    audience == .everyone ? "Never Share With" : "Always Share With"
+    audience == .everyone ? String(localized: "Never Share With") : String(localized: "Always Share With")
   }
 
   init(from rule: InlineProtocol.PrivacyRule) {

@@ -8,9 +8,9 @@ public final class MessageQuickActionsView: NSView {
 
     fileprivate var title: String {
       switch self {
-        case .replyInThread: "Reply in Thread"
-        case .reaction: "Add Reaction"
-        case .more: "More Actions"
+        case .replyInThread: String(localized: "Reply in Thread")
+        case .reaction: String(localized: "Add Reaction")
+        case .more: String(localized: "More Actions")
       }
     }
   }

@@ -32,7 +32,7 @@ public final class TimeZoneSyncCoordinator {
       queue: .main
     ) { [weak self] _ in
       Task { @MainActor [weak self] in
-        self?.syncIfNeeded(reason: "system change")
+        self?.syncIfNeeded(reason: "system change") // l10n-ignore: diagnostics
       }
     }
 
@@ -51,7 +51,7 @@ public final class TimeZoneSyncCoordinator {
     appStateObservers = appStateNotifications.map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         Task { @MainActor [weak self] in
-          self?.syncIfNeeded(reason: "app active")
+          self?.syncIfNeeded(reason: "app active") // l10n-ignore: diagnostics
         }
       }
     }

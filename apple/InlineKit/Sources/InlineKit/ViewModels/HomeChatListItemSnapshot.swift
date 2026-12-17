@@ -79,10 +79,10 @@ public struct HomeChatListItemSnapshot: Hashable, Identifiable, Sendable {
 
   private static func title(for item: HomeChatItem, titleOverride: String?) -> String {
     if let userInfo = item.displayUserInfo {
-      return userInfo.user.needsDisplayNameFetch ? "Loading..." : userInfo.user.displayName
+      return userInfo.user.needsDisplayNameFetch ? String(localized: "Loading...") : userInfo.user.displayName
     }
 
-    return titleOverride ?? item.chat?.humanReadableTitle ?? "Chat"
+    return titleOverride ?? item.chat?.humanReadableTitle ?? String(localized: "Chat")
   }
 
   private static func preview(for item: HomeChatItem) -> String {

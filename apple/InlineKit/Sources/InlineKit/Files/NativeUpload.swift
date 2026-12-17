@@ -27,7 +27,7 @@ public enum MediaUploadLimits {
 
 public struct AttachmentSizeLimitError: LocalizedError, Sendable {
   public let maximumBytes: Int
-  public var errorDescription: String? { "This file is too large. The upload limit is \(maximumBytes / 1_000_000) MB." }
+  public var errorDescription: String? { String(localized: "This file is too large. The upload limit is \(maximumBytes / 1_000_000) MB.") }
 }
 
 let maximumUploadProcessingRetrySeconds: UInt32 = 30
@@ -623,17 +623,17 @@ public enum NativeMediaUploadError: Error, LocalizedError, Sendable, PrivacySafe
 
   public var errorDescription: String? {
     switch self {
-    case .emptySource: "The upload source is empty."
-    case .fileTooLarge: "The upload source exceeds the media size limit."
-    case .invalidGeometry: "The server returned invalid upload geometry."
-    case .unauthenticated: "An authenticated account is required to upload media."
-    case .unexpectedResponse: "The server returned an unexpected upload response."
-    case .processingTimedOut: "The file transferred, but processing did not finish in time. Try sending again."
+    case .emptySource: String(localized: "The upload source is empty.")
+    case .fileTooLarge: String(localized: "The upload source exceeds the media size limit.")
+    case .invalidGeometry: String(localized: "The server returned invalid upload geometry.")
+    case .unauthenticated: String(localized: "An authenticated account is required to upload media.")
+    case .unexpectedResponse: String(localized: "The server returned an unexpected upload response.")
+    case .processingTimedOut: String(localized: "The file transferred, but processing did not finish in time. Try sending again.")
     case let .rejected(code, retryable):
-      "Upload processing failed (\(code), retryable: \(retryable))."
-    case .sourceChanged: "The upload source changed while it was being read."
-    case .canceled: "The upload was canceled."
-    case .expired: "The upload expired before it completed."
+      String(localized: "Upload processing failed (\(code), retryable: \(retryable)).")
+    case .sourceChanged: String(localized: "The upload source changed while it was being read.")
+    case .canceled: String(localized: "The upload was canceled.")
+    case .expired: String(localized: "The upload expired before it completed.")
     }
   }
 

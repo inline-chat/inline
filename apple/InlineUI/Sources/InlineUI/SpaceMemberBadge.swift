@@ -15,7 +15,7 @@ public struct SpaceMemberBadge: View {
   public var body: some View {
     if let space = model.space {
       SpaceBadgeTile(space: space, size: size)
-        .badgeLabel("Member of \(space.displayName)")
+        .badgeLabel(String(localized: "Member of \(space.displayName)"))
         .accessibilityLabel("Member of \(space.displayName)")
     }
   }
