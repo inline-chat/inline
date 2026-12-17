@@ -585,7 +585,7 @@ describe("grid", () => {
     expect(presence?.ownerSessionId).toBe(newSession.session.id)
   })
 
-  test("a same-room session handoff revokes the old participant and rotates self-hosted authority", async () => {
+  test("a same-room session handoff removes only the old participant and keeps the room", async () => {
     const { space, users, contexts } = await createFixture("active-session-handoff", 2)
     await toggleSpaceGrid({ spaceId: BigInt(space.id), enabled: true }, contexts[0]!)
     const created = await createGridRoom({ spaceId: BigInt(space.id) }, contexts[0]!)
@@ -600,11 +600,11 @@ describe("grid", () => {
 
     const room = handedOff.grids[0]!.rooms[0]!
     expect(room.avatars).toHaveLength(2)
-    expect(room.connection!.generation).toBe(oldGeneration + 1)
+    expect(room.connection!.generation).toBe(oldGeneration)
     const effects = await db.select().from(gridProviderEffects)
     expect(effects.find((effect) => effect.kind === "revoke_participant")?.participantIdentity)
       .toBe(`inline-grid-user-${users[0]!.id}-${oldPresence!.mediaMembershipId}`)
-    expect(effects.find((effect) => effect.kind === "close_connection")?.connectionGeneration).toBe(oldGeneration)
+    expect(effects.some((effect) => effect.kind === "close_connection")).toBe(false)
     expect(effects.every((effect) => effect.availableAt.getTime() <= Date.now())).toBe(true)
 
     // An idempotent retry from the new owner must preserve membership and media.
