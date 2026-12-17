@@ -140,8 +140,18 @@ export const RequestLog = {
 
 export type RequestLogWriter = (line: McpRequestLine) => void
 
+let sink: RequestLogWriter | null = null
+
+/** A second destination for request lines (Sentry Logs when configured). */
+export function setRequestLogSink(next: RequestLogWriter | null): void {
+  sink = next
+}
+
 const defaultWriter: RequestLogWriter = (line) => {
   console.info(JSON.stringify(line))
+  try {
+    sink?.(line)
+  } catch { /* A sink failure never changes the response. */ }
 }
 
 /**
