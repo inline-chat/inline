@@ -826,7 +826,7 @@ async fn a_rejection_after_a_notice_replaces_the_notice() {
     let edits = h.inline.edits.lock().unwrap().clone();
     assert_eq!(edits.len(), 1);
     assert_eq!(edits[0].0, notice_id);
-    assert!(edits[0].1.contains("didn't accept this message: too long"));
+    assert!(edits[0].1.contains("didn't accept this message: too long."));
 }
 
 #[tokio::test]
@@ -1412,7 +1412,7 @@ async fn stop_asks_the_agent_to_stop_when_the_network_can() {
     let h = harness();
     *h.connector.interrupt_result.lock().unwrap() = Some(Ok(true));
     h.relay.handle_inline(owner_text(1, "/help")).await.unwrap();
-    assert!(h.inline.texts()[0].contains("`/stop` — stop Dot's current answer"));
+    assert!(h.inline.texts()[0].contains("`/stop` — stop the current answer"));
     h.relay.handle_inline(owner_text(2, "/stop")).await.unwrap();
     *h.connector.interrupt_result.lock().unwrap() = Some(Ok(false));
     h.relay.handle_inline(owner_text(3, "/Stop")).await.unwrap();
@@ -1420,8 +1420,8 @@ async fn stop_asks_the_agent_to_stop_when_the_network_can() {
         Some(Err(ConnectorError::new(FailureKind::Transient, "offline")));
     h.relay.handle_inline(owner_text(4, "/stop")).await.unwrap();
     let texts = h.inline.texts();
-    assert_eq!(texts[1], "Stopping Dot's answer.");
-    assert_eq!(texts[2], "Dot isn't answering anything right now.");
+    assert_eq!(texts[1], "Stopped the current answer.");
+    assert_eq!(texts[2], "Nothing to stop right now.");
     assert_eq!(texts[3], "Couldn't stop Dot: offline");
     assert!(
         h.connector.sends.lock().unwrap().is_empty(),
@@ -1445,7 +1445,7 @@ async fn replay_of_a_stop_retries_only_the_notice() {
     h.relay.handle_inline(stop()).await.unwrap();
     h.relay.handle_inline(stop()).await.unwrap();
     assert_eq!(*h.connector.interrupts.lock().unwrap(), 1);
-    assert_eq!(h.inline.texts(), vec!["Stopping Dot's answer."]);
+    assert_eq!(h.inline.texts(), vec!["Stopped the current answer."]);
     assert_eq!(h.inline.posts()[0].1.reply_to, Some(42));
 
     h.relay
@@ -1453,10 +1453,7 @@ async fn replay_of_a_stop_retries_only_the_notice() {
         .await
         .unwrap();
     assert_eq!(*h.connector.interrupts.lock().unwrap(), 2);
-    assert_eq!(
-        h.inline.texts()[1],
-        "Dot isn't answering anything right now."
-    );
+    assert_eq!(h.inline.texts()[1], "Nothing to stop right now.");
 }
 
 #[tokio::test(start_paused = true)]
