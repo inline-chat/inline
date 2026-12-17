@@ -905,7 +905,12 @@ async fn opencode_before_v2_stays_parked_until_it_is_upgraded() {
         !parked.is_finished(),
         "an executable OpenCode 1.x must not count as recovered"
     );
-    fs::write(&installation.executable, b"#!/bin/sh\necho 2.2.0\n").expect("upgrade");
+    // Upgrade the way an installer does: replace the file, don't rewrite it.
+    // Linux refuses to write a script a re-probe may be running (ETXTBSY).
+    let upgraded = directory.path().join("opencode.new");
+    fs::write(&upgraded, b"#!/bin/sh\necho 2.2.0\n").expect("upgrade");
+    set_file_mode(&upgraded, 0o755).expect("make executable");
+    fs::rename(&upgraded, &installation.executable).expect("install upgrade");
     let resumed = tokio::time::timeout(Duration::from_secs(5), parked)
         .await
         .expect("re-probe finds OpenCode 2")

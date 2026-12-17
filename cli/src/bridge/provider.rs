@@ -1532,8 +1532,12 @@ mod tests {
     #[cfg(unix)]
     fn write_script(path: &std::path::Path, body: &str) {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::write(path, body).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Replace rather than rewrite: Linux refuses to write a script that
+        // was just run (ETXTBSY).
+        let staged = path.with_extension("new");
+        std::fs::write(&staged, body).unwrap();
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::rename(&staged, path).unwrap();
     }
 
     fn route_paths(root: &std::path::Path) -> super::super::BridgePaths {
