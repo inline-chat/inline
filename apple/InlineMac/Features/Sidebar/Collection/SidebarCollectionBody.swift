@@ -34,9 +34,14 @@ struct SidebarCollectionBody: NSViewControllerRepresentable {
   ) -> SidebarNativeRowConfiguration
   let dragPreviewContent: (SidebarCollectionRow) -> AnyView
   let actions: SidebarCollectionActions
+  /// Extra room after the last row for chrome that floats over the list's
+  /// bottom edge (the sidebar's update button), so the last rows can scroll
+  /// clear of it.
+  var bottomContentPadding: CGFloat = 0
 
   func makeNSViewController(context _: Context) -> SidebarCollectionBodyController {
     let controller = SidebarCollectionBodyController()
+    controller.setBottomContentPadding(bottomContentPadding)
     controller.update(
       input: SidebarCollectionBodyInput(
         rows: rows,
@@ -56,6 +61,7 @@ struct SidebarCollectionBody: NSViewControllerRepresentable {
   }
 
   func updateNSViewController(_ controller: SidebarCollectionBodyController, context _: Context) {
+    controller.setBottomContentPadding(bottomContentPadding)
     controller.update(
       input: SidebarCollectionBodyInput(
         rows: rows,
@@ -1033,6 +1039,12 @@ final class SidebarCollectionBodyController: NSViewController {
   }
 
   // MARK: - SwiftUI input and diffable presentation
+
+  fileprivate func setBottomContentPadding(_ padding: CGFloat) {
+    guard abs(layout.bottomContentPadding - padding) > 0.5 else { return }
+    layout.bottomContentPadding = padding
+    layout.invalidateLayout()
+  }
 
   fileprivate func update(
     input: SidebarCollectionBodyInput,
