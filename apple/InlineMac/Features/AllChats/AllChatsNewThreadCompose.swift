@@ -1324,6 +1324,11 @@ private final class NewThreadGlassComposeHostView: ChatDropView {
         tooltipPlacement: placement.tooltipPlacement
       )
     )
+    // The pills' widths must not become a minimum width for Compose: in a
+    // narrow window that pushed Compose past both edges of the page. The row
+    // takes the slot's width and drops pills that don't fit.
+    supplementaryAccessoryView.sizingOptions = []
+    supplementaryAccessoryView.clipsToBounds = true
     compose = GlassComposeAppKit(
       newThread: model.makeContext(
         overlayHost: {
@@ -1571,9 +1576,30 @@ private struct AllChatsComposeAccessoryView: View {
   @ObservedObject var model: AllChatsNewThreadComposeModel
   let tooltipPlacement: InlineTooltipPlacement
 
+  /// How much of the row is shown. A narrow window drops the trailing agent
+  /// settings first, then the visibility and folder pills, so the destination
+  /// and agent stay readable.
+  private enum Detail {
+    case full
+    case leading
+    case compact
+  }
+
   var body: some View {
-    // This view fills the AppKit accessory slot. Controls hug their contents;
-    // Agent choice labels cap long titles at 112 points.
+    // This view fills the AppKit accessory slot, which has no minimum width of
+    // its own. Controls hug their contents; Agent choice labels cap long
+    // titles at 112 points.
+    ViewThatFits(in: .horizontal) {
+      row(.full)
+      row(.leading)
+      row(.compact)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .frame(height: 24)
+    .animation(.easeOut(duration: 0.16), value: model.showsVisibility)
+  }
+
+  private func row(_ detail: Detail) -> some View {
     HStack(spacing: 4) {
       Menu {
         Button("Home", action: model.selectHome)
@@ -1599,7 +1625,7 @@ private struct AllChatsComposeAccessoryView: View {
         placement: tooltipPlacement
       )
 
-      if model.showsVisibility {
+      if detail != .compact, model.showsVisibility {
         Button(action: model.toggleVisibility) {
           AllChatsComposePillLabel(title: model.isPublic ? String(localized: "Public") : String(localized: "Private"))
         }
@@ -1618,7 +1644,7 @@ private struct AllChatsComposeAccessoryView: View {
         agentPicker
       }
 
-      if let projects = model.agentCatalog?.projects, let title = model.projectTitle {
+      if detail != .compact, let projects = model.agentCatalog?.projects, let title = model.projectTitle {
         AgentConfigurationMenu(
           title: title,
           automaticTitle: nil,
@@ -1635,34 +1661,8 @@ private struct AllChatsComposeAccessoryView: View {
 
       Spacer(minLength: 0)
 
-      if #available(macOS 26.0, *), let usage = model.agentUsage {
-        ComposeAgentUsageButton(model: usage, showsContext: false)
-      }
-
-      if let models = model.agentCatalog?.models, let title = model.modelTitle {
-        AgentModelConfigurationMenu(
-          title: title,
-          automaticTitle: model.automaticModelTitle,
-          options: models,
-          selection: model.selectedModelID,
-          isDisabled: model.isSubmitting,
-          tooltipPlacement: tooltipPlacement,
-          select: model.selectModel
-        )
-      }
-
-      if let title = model.reasoningTitle {
-        AgentConfigurationMenu(
-          title: title,
-          automaticTitle: model.automaticReasoningTitle,
-          options: model.availableReasoningOptions ?? [],
-          selection: model.selectedReasoningID,
-          isDisabled: model.isSubmitting,
-          tooltipTitle: "Reasoning",
-          tooltipDescription: "Choose reasoning effort for this thread only.",
-          tooltipPlacement: tooltipPlacement,
-          select: model.selectReasoning
-        )
+      if detail == .full {
+        agentSettings
       }
 
       if model.isSubmitting {
@@ -1670,8 +1670,39 @@ private struct AllChatsComposeAccessoryView: View {
           .controlSize(.mini)
       }
     }
-    .frame(height: 24)
-    .animation(.easeOut(duration: 0.16), value: model.showsVisibility)
+  }
+
+  @ViewBuilder
+  private var agentSettings: some View {
+    if #available(macOS 26.0, *), let usage = model.agentUsage {
+      ComposeAgentUsageButton(model: usage, showsContext: false)
+    }
+
+    if let models = model.agentCatalog?.models, let title = model.modelTitle {
+      AgentModelConfigurationMenu(
+        title: title,
+        automaticTitle: model.automaticModelTitle,
+        options: models,
+        selection: model.selectedModelID,
+        isDisabled: model.isSubmitting,
+        tooltipPlacement: tooltipPlacement,
+        select: model.selectModel
+      )
+    }
+
+    if let title = model.reasoningTitle {
+      AgentConfigurationMenu(
+        title: title,
+        automaticTitle: model.automaticReasoningTitle,
+        options: model.availableReasoningOptions ?? [],
+        selection: model.selectedReasoningID,
+        isDisabled: model.isSubmitting,
+        tooltipTitle: "Reasoning",
+        tooltipDescription: "Choose reasoning effort for this thread only.",
+        tooltipPlacement: tooltipPlacement,
+        select: model.selectReasoning
+      )
+    }
   }
 
   private var agentPicker: some View {
