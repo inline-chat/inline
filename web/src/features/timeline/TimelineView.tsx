@@ -57,6 +57,8 @@ export type TimelineViewProps = {
    * as pins stay in sight either way.
    */
   stickyHeader?: (section: Accessor<TimelineItem>) => JSX.Element
+  /** Keep the messages in a centered column (`CHAT_COLUMN_WIDTH`) when the list is wider (Mac "Centered Chats"). */
+  centered?: boolean
   style?: stylex.StyleXStyles
 }
 
@@ -66,7 +68,7 @@ export function TimelineView(props: TimelineViewProps) {
   // Resolved once: reading `props.floating` again would create its elements again.
   const floating = children(() => props.floating)
   return (
-    <div ref={attach(props.surface.root)} {...stylex.attrs(styles.root, props.style)}>
+    <div ref={attach(props.surface.root)} {...stylex.attrs(styles.root, props.centered ? styles.centered : null, props.style)}>
       <TimelineScroller surface={props.surface} renderItem={props.renderItem} label={props.label ?? "Messages"} />
       <Show when={stickyModule.get()}>
         {(sticky) => <Dynamic component={sticky().StickyLayer} surface={props.surface} render={props.stickyHeader} />}
@@ -243,7 +245,12 @@ const flashStatic = stylex.keyframes({
   "100%": { opacity: 0 },
 })
 
+/** Mac `ChatLayoutMetrics.maximumWidth`: the messages' column, which the composer under them shares. */
+const CHAT_COLUMN_WIDTH = "850px"
+
 const styles = stylex.create({
+  // The space beside the column. Each use resolves the percentage against its own containing block, all as wide as the list.
+  centered: { "--timeline-column-inset": `max(0px, (100% - ${CHAT_COLUMN_WIDTH}) / 2)` },
   root: {
     position: "relative",
     isolation: "isolate",
@@ -292,6 +299,7 @@ const styles = stylex.create({
     minBlockSize: "100%",
     // Mac `messageListBottomInset` (10) plus whatever overlays the bottom (the composer).
     paddingBlockEnd: `calc(10px + var(--timeline-inset-bottom, 0px))`,
+    paddingInline: "var(--timeline-column-inset, 0px)",
   },
   row: {
     position: "relative",
@@ -340,7 +348,7 @@ const styles = stylex.create({
     position: "absolute",
     zIndex: 1,
     // Mac: centered `leadingControlCenterX` (32) from the trailing edge, `messageListBottomInset` (10) above compose.
-    insetInlineEnd: `calc(32px - ${size.controlLarge} / 2)`,
+    insetInlineEnd: `calc(32px - ${size.controlLarge} / 2 + var(--timeline-column-inset, 0px))`,
     insetBlockEnd: "calc(10px + var(--timeline-inset-bottom, 0px))",
     transformOrigin: "bottom center",
     transitionProperty: "opacity, transform",
@@ -351,7 +359,7 @@ const styles = stylex.create({
   floating: {
     position: "absolute",
     zIndex: 1,
-    insetInlineEnd: `calc(32px - ${size.controlLarge} / 2)`,
+    insetInlineEnd: `calc(32px - ${size.controlLarge} / 2 + var(--timeline-column-inset, 0px))`,
     insetBlockEnd: `calc(10px + var(--timeline-inset-bottom, 0px) + ${size.controlLarge} + ${space.md})`,
     display: "flex",
     flexDirection: "column-reverse",

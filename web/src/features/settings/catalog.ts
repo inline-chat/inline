@@ -102,6 +102,7 @@ export const SETTINGS_ITEMS = [
   item("appearance", "Message Text", "fontSize", "Text Size", ["font size", "text size", "bigger", "smaller", "zoom", "typography"]),
   item("appearance", "Message Text", "lineSpacing", "Line Spacing", ["line height", "leading", "spacing", "typography"]),
   item("appearance", "Badges", "unreadBadgeStyle", "Unread Badge Style", ["count", "dot", "unread", "numbered"]),
+  item("appearance", "Chat Layout", "centeredChats", "Centered Chats", ["width", "column", "layout", "composer"]),
 
   item("notifications", "Notifications", "notificationPermission", "Notifications in This Browser", [
     "permission",
