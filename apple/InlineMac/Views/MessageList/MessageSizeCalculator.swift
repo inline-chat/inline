@@ -35,7 +35,7 @@ class MessageSizeCalculator {
   static let safeAreaWidth: CGFloat = Theme.messageRowSafeAreaInset
   static let extraSafeWidth = 0.0
 
-  static let maxMessageWidth: CGFloat = Theme.messageMaxWidth
+  static var maxMessageWidth: CGFloat { Theme.messageMaxWidth }
   static let minimalMaxMessageWidth: CGFloat = 600
   static let bubbleAvatarLeadingInset = ChatLayoutMetrics.avatarLeadingInset(size: Theme.messageAvatarSize)
   static let minimalAvatarSize: CGFloat = 30
@@ -62,7 +62,10 @@ class MessageSizeCalculator {
   static let minimalReactionBottomSpacing: CGFloat = 4
   static let minimalNameAvatarOffset: CGFloat = 2
   static let acknowledgementFooterSpacing: CGFloat = 5
-  static let acknowledgementTrailingInset: CGFloat = 6
+  /// Gaps between the time or the Ack pill and the bubble's edges. They grow with the corner radius, so the corner
+  /// never cuts into them.
+  static var acknowledgementTrailingInset: CGFloat { ChatTypography.current.scaled(6) }
+  static var timeBottomSpacing: CGFloat { ChatTypography.current.scaled(5) }
   static let acknowledgementStandaloneFooterHeight: CGFloat = 20
 
   /// Minimal rows close an agent's run with a "Sent via …" footer line.
@@ -1314,7 +1317,7 @@ class MessageSizeCalculator {
       forwardHeaderPlan!.size.height = Theme.messageNameLabelHeight
       forwardHeaderPlan!.size.width = 0
       forwardHeaderPlan!.spacing = .init(
-        top: 4.0,
+        top: ChatTypography.current.scaled(4),
         left: bubbleContentHorizontalInset,
         bottom: 2.0,
         right: bubbleContentHorizontalInset
@@ -1328,9 +1331,9 @@ class MessageSizeCalculator {
       replyPlan!.size.height = Theme.embeddedMessageHeight
       replyPlan!.size.width = 200
       replyPlan!.spacing = .init(
-        top: 6.0,
+        top: Theme.messageTextOnlyVerticalInsets,
         left: bubbleContentHorizontalInset,
-        bottom: 3.0,
+        bottom: ChatTypography.current.scaled(3),
         right: bubbleContentHorizontalInset
       )
     }
@@ -1526,10 +1529,14 @@ class MessageSizeCalculator {
     )
 
     if isSingleLine {
-      timePlan!.spacing = .init(top: 0, left: 0, bottom: 5.0, right: 9.0)
+      timePlan!.spacing = .init(top: 0, left: 0, bottom: Self.timeBottomSpacing, right: ChatTypography.current.scaled(9))
     } else {
-      //timePlan!.spacing = .init(top: 1.0, left: 9.0, bottom: 5.0, right: 9.0)
-      timePlan!.spacing = .init(top: 1.0, left: 0.0, bottom: 5.0, right: 6.0)
+      timePlan!.spacing = .init(
+        top: 1.0,
+        left: 0.0,
+        bottom: Self.timeBottomSpacing,
+        right: ChatTypography.current.scaled(6)
+      )
     }
     if hasAcknowledgement {
       timePlan!.spacing.right = acknowledgementWidth

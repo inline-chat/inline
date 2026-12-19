@@ -217,7 +217,7 @@ public enum Theme {
 
   // MARK: - Message View
 
-  public static let messageMaxWidth: CGFloat = 420
+  public static var messageMaxWidth: CGFloat { ChatTypography.current.bubbleMaxWidth }
   public static let messageOuterVerticalPadding: CGFloat = 1.0 // gap between consequetive messages
   /// Gap between consecutive bubbles. A row keeps `messageOuterVerticalPadding` below its bubble
   /// (the avatar rests on it) and puts the rest above.
@@ -378,10 +378,10 @@ public enum Theme {
 
   /// used for bubbles diff to edge
   public static let messageRowSafeAreaInset: CGFloat = 50.0
-  public static let messageBubbleContentHorizontalInset: CGFloat = 11.0
+  public static var messageBubbleContentHorizontalInset: CGFloat { ChatTypography.current.bubbleHorizontalInset }
   public static var messageBubbleCornerRadius: CGFloat { messageBubbleCornerRadius(for: .current) }
   public static let messageTimeHeight: CGFloat = 13.0
-  public static let messageTextOnlyVerticalInsets: CGFloat = 6.0
+  public static var messageTextOnlyVerticalInsets: CGFloat { ChatTypography.current.bubbleVerticalInset }
   public static let messageTextAndPhotoSpacing: CGFloat = 10.0
   public static let messageTextAndTimeSpacing: CGFloat = 0.0
 
@@ -393,12 +393,13 @@ public enum Theme {
 
   /// 28 pt at the default size.
   public static func messageSingleLineBubbleHeight(for typography: ChatTypography) -> CGFloat {
-    typography.singleLineHeight + 2 * messageTextOnlyVerticalInsets
+    typography.singleLineHeight + 2 * typography.bubbleVerticalInset
   }
 
-  /// Least height of a minimal message's text: one line and 6 pt around it (22 pt at the default size).
+  /// Least height of a minimal message's text: one line and the room around it, which follows the text size (22 pt at
+  /// the default size).
   public static func messageMinimalTextMinHeight(for typography: ChatTypography) -> CGFloat {
-    typography.singleLineHeight + 6
+    typography.singleLineHeight + typography.scaled(6)
   }
 
   // MARK: - Chat View

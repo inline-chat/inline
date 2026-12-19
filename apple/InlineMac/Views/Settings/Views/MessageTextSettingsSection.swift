@@ -560,8 +560,8 @@ private struct MessageTextPreview: View {
           .foregroundStyle(timeColor)
           .offset(y: 1)
       }
-      .padding(.horizontal, Theme.messageBubbleContentHorizontalInset)
-      .padding(.vertical, Theme.messageTextOnlyVerticalInsets)
+      .padding(.horizontal, typography.bubbleHorizontalInset)
+      .padding(.vertical, typography.bubbleVerticalInset)
       .background(
         Color(nsColor: isOutgoing ? Theme.messageBubblePrimaryBgColor : Theme.messageBubbleSecondaryBgColor),
         in: RoundedRectangle(cornerRadius: Theme.messageBubbleCornerRadius(for: typography), style: .continuous)

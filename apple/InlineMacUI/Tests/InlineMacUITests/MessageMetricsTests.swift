@@ -30,10 +30,25 @@ struct MessageMetricsTests {
     #expect(radius == radius.rounded())
   }
 
-  @Test("minimal text keeps the same room around one line at every size", arguments: ["10", "11", "13", "17", "20", "32"])
+  @Test("the room around one line of minimal text follows the text size", arguments: ["10", "11", "13", "17", "20", "32"])
   func minimalText(size: String) {
     let typography = typography(size)
-    #expect(Theme.messageMinimalTextMinHeight(for: typography) - typography.singleLineHeight == 6)
+    let room = Theme.messageMinimalTextMinHeight(for: typography) - typography.singleLineHeight
+    #expect(abs(room - 6 * typography.pointSize / ChatTypography.defaultPointSize) <= 0.5)
+  }
+
+  @Test("a bubble keeps its padding and width at the default size, and both follow the text", arguments: ChatTypography.sizeSteps)
+  func bubbleBox(size: CGFloat) {
+    let typography = typography(ChatTypography.format(size))
+    if size == ChatTypography.defaultPointSize {
+      #expect(typography.bubbleHorizontalInset == 11)
+      #expect(typography.bubbleVerticalInset == 6)
+      #expect(typography.bubbleMaxWidth == 420)
+    }
+    let scale = size / ChatTypography.defaultPointSize
+    #expect(abs(typography.bubbleHorizontalInset - 11 * scale) <= 0.5)
+    #expect(abs(typography.bubbleVerticalInset - 6 * scale) <= 0.5)
+    #expect(abs(typography.bubbleMaxWidth - 420 * scale) <= 0.5)
   }
 
   /// Heights message rows measure at, which font metrics alone miss at 11, 17 and for Geeza Pro.
