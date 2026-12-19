@@ -1,5 +1,6 @@
 import AppKit
 import InlineKit
+import InlineMacUI
 import InlineUI
 import Logger
 import SwiftUI
@@ -39,6 +40,9 @@ class MessageTimeAndState: NSView {
   }
 
   private var isOverlay: Bool
+  /// Whether the sending clock and the sent check show here. Minimal rows show them at the row's trailing
+  /// edge instead and keep only the failure symbol beside the time.
+  private let showsPendingStatus: Bool
   private var usesOutgoingBubbleStyle: Bool
   private var contentAlignment: ContentAlignment
 
@@ -60,7 +64,12 @@ class MessageTimeAndState: NSView {
   }
 
   private var hasSymbol: Bool {
-    fullMessage.message.out == true
+    fullMessage.message.out == true && (showsPendingStatus || isFailedMessage)
+  }
+
+  /// The ticking clock stands in for the status symbol while the message sends.
+  private var showsClock: Bool {
+    hasSymbol && fullMessage.message.status == .sending
   }
 
   private var isFailedMessage: Bool {
@@ -88,6 +97,18 @@ class MessageTimeAndState: NSView {
   private lazy var timeLayer: CATextLayer = createTextLayer()
   private lazy var statusLayer: CALayer = createStatusLayer()
   private lazy var backgroundLayer: CALayer = createBackgroundLayer()
+  /// Built the first time this row shows a send: most rows never do.
+  private var clockLayer: SendingClockLayer?
+
+  private func makeClockLayer() -> SendingClockLayer {
+    let clock = SendingClockLayer()
+    clock.contentsScale = effectiveScaleFactor
+    clock.color = resolvedTextColor.cgColor
+    layer?.addSublayer(clock)
+    clockLayer = clock
+    needsLayout = true
+    return clock
+  }
 
   private func createTextLayer() -> CATextLayer {
     let layer = CATextLayer()
@@ -226,6 +247,7 @@ class MessageTimeAndState: NSView {
     statusLayer.contentsScale = scale
     statusLayer.rasterizationScale = scale
     statusLayer.contents = createStatusImage()
+    clockLayer?.contentsScale = scale
   }
 
   // MARK: - Initialization
@@ -236,10 +258,12 @@ class MessageTimeAndState: NSView {
     usesOutgoingBubbleStyle: Bool = false,
     contentAlignment: ContentAlignment = .center,
     via: MessageViaPresentation? = nil,
-    showsToolTip: Bool = true
+    showsToolTip: Bool = true,
+    showsPendingStatus: Bool = true
   ) {
     self.fullMessage = fullMessage
     self.showsToolTip = showsToolTip
+    self.showsPendingStatus = showsPendingStatus
     viaPrefix = via.map { Self.viaPrefix(for: $0) }
     viaDetail = via?.detail(senderName: fullMessage.senderInfo?.user.shortDisplayName)
     viaPrefixWidth = Self.viaPrefixWidth(viaPrefix)
@@ -262,7 +286,7 @@ class MessageTimeAndState: NSView {
     layer?.addSublayer(backgroundLayer)
     layer?.addSublayer(timeLayer)
     layer?.addSublayer(statusLayer)
-    statusLayer.isHidden = !hasSymbol
+    updateStatusVisibility()
     updateTooltip()
   }
 
@@ -306,13 +330,16 @@ class MessageTimeAndState: NSView {
     let maxTimeWidth = Self.timeWidth + viaPrefixWidth
     let symbolWidth = Self.symbolWidth
     let totalWidth = maxTimeWidth + (hasSymbol ? symbolWidth : 0.0)
+    // An outgoing row's frame keeps the symbol's width; with the symbol hidden, right-aligned time
+    // takes that space so it still ends where the symbol would.
+    let hiddenSymbolWidth = fullMessage.message.out == true && !hasSymbol ? symbolWidth : 0
     let timeX: CGFloat = switch contentAlignment {
     case .left:
       0
     case .center:
       (maxTimeWidth - timeWidth) / 2
     case .right:
-      maxTimeWidth - timeWidth
+      maxTimeWidth + hiddenSymbolWidth - timeWidth
     }
     let paddingV = 2.0
 
@@ -341,6 +368,18 @@ class MessageTimeAndState: NSView {
         width: symbolWidth - 2,
         height: symbolWidth - 2
       )
+      if let clockLayer {
+        // On whole pixels: the hands turn about the center, and a fractional one makes them wobble.
+        let scale = effectiveScaleFactor
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        clockLayer.bounds = CGRect(origin: .zero, size: statusLayer.bounds.size)
+        clockLayer.position = CGPoint(
+          x: (statusLayer.frame.midX * scale).rounded() / scale,
+          y: (statusLayer.frame.midY * scale).rounded() / scale
+        )
+        CATransaction.commit()
+      }
     }
   }
 
@@ -362,6 +401,7 @@ class MessageTimeAndState: NSView {
     }
 
     let oldStatus = self.fullMessage.message.status
+    let isSameMessage = self.fullMessage.message.stableId == fullMessage.message.stableId
     let oldDate = self.fullMessage.message.date
     let oldOut = self.fullMessage.message.out
     let oldIsOverlay = isOverlay
@@ -384,12 +424,15 @@ class MessageTimeAndState: NSView {
       if (oldStatus == .failed) != isFailedMessage {
         updateTimeContent()
       }
-      updateStatusContent()
+      updateStatusContent(confirmsSend: isSameMessage && oldStatus == .sending && fullMessage.message.status == .sent)
+    } else if !isSameMessage {
+      // A reused row: a check still being drawn belongs to the message that left.
+      statusLayer.mask = nil
     }
 
     if fullMessage.message.out != oldOut {
       // A reused row can move between outgoing and incoming messages; only outgoing ones show status.
-      statusLayer.isHidden = !hasSymbol
+      updateStatusVisibility()
       updateColorStyles()
     }
 
@@ -533,14 +576,38 @@ class MessageTimeAndState: NSView {
     return text
   }
 
-  private func updateStatusContent() {
-    guard hasSymbol else { return }
+  /// `confirmsSend` when this row saw its message go from sending to sent: the clock leaves and the check is drawn.
+  private func updateStatusContent(confirmsSend: Bool = false) {
+    let animated = confirmsSend && hasSymbol && window != nil
+      && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    updateStatusVisibility(clockLeavesAnimated: animated)
+    guard hasSymbol, !showsClock else { return }
     statusLayer.contents = createStatusImage()
+    if animated { SendStatusMotion.revealCheck(statusLayer) }
+  }
+
+  private func updateStatusVisibility(clockLeavesAnimated: Bool = false) {
+    let showsClock = showsClock
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    statusLayer.mask = nil
+    statusLayer.isHidden = !hasSymbol || showsClock
+    if showsClock {
+      let clock = clockLayer ?? makeClockLayer()
+      if !clock.isShown {
+        let moves = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        clock.show(animated: moves, ticking: moves)
+      }
+    } else {
+      clockLayer?.hide(animated: clockLeavesAnimated)
+    }
+    CATransaction.commit()
   }
 
   private func updateColorStyles() {
     timeLayer.foregroundColor = resolvedTextColor.cgColor
     statusLayer.contents = createStatusImage()
+    clockLayer?.color = resolvedTextColor.cgColor
   }
 
   // MARK: - Image Generation
