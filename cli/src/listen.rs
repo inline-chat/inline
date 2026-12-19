@@ -19,9 +19,11 @@ use chrono::{TimeZone, Utc};
 use clap::{Args, ValueEnum};
 use inline_client::{
     ClientEvent, ClientIdentity, ClientStatus, ClientStore, ConnectRequest, ConversationKind,
-    DialogRecord, InMemoryStore, InlineClient, InlineId, MediaKind, MessageContent, MessageRecord,
-    SdkBackend, SqliteStore, UserRecord, UsersRequest,
+    DialogNotificationMode, DialogRecord, InMemoryStore, InlineClient, InlineId, MediaKind,
+    MessageContent, MessageRecord, NotificationMode, NudgeKind, SdkBackend, SqliteStore,
+    UserRecord, UsersRequest,
 };
+use inline_protocol::proto;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthStore;
@@ -39,11 +41,22 @@ pub(crate) const LISTEN_HELP: &str = r#"Examples:
   inline listen --mentions-me --contains deploy --json
   inline listen --event message.created,reaction.added --chat-id 123 --json
   inline listen --name triage --space-id 7 --json        resumable across restarts
+  inline listen --name agent --notifying --json          what would notify you
+  inline listen --addressed-to-me --json                 DMs, mentions and replies to you
 
 Filters: values of one flag are alternatives (comma-separated or repeated).
 Where (--chat-id, --user-id, --space-id) are alternatives too; where, who
-(--sender-id) and what (--mentions-me, --contains) must all match. Your own
-messages and reactions are skipped unless you pass --include-own.
+(--sender-id) and what (--mentions-me, --addressed-to-me, --notifying,
+--contains) must all match. Your own messages and reactions are skipped unless
+you pass --include-own.
+
+--notifying delivers the new messages Inline would notify you about, by your
+notification settings: a chat's own setting, else its parent chat's, else your
+global one. Set what an agent watches the way a person would, for example
+everything in two chats, mentions in the rest. Silent messages never notify;
+an album notifies once. --addressed-to-me delivers messages that are for you
+whatever the settings: every DM message, mentions of you (directly or through
+a group), and replies to your messages.
 
 Output with --json is one compact JSON object per line. The first line is
 {"type":"ready",...} once the subscription is live; then one line per event:
@@ -152,6 +165,18 @@ pub(crate) struct ListenArgs {
     mentions_me: bool,
 
     #[arg(
+        long,
+        help = "Only messages addressed to you: DMs, mentions of you (directly or through a group), and replies to your messages"
+    )]
+    addressed_to_me: bool,
+
+    #[arg(
+        long,
+        help = "Only new messages that would notify you, by your Inline notification settings"
+    )]
+    notifying: bool,
+
+    #[arg(
         long = "contains",
         value_name = "TEXT",
         help = "Only messages whose text or caption contains this, ignoring case (repeat for any of several)"
@@ -198,6 +223,8 @@ struct Filter {
     with_threads: bool,
     sender_ids: HashSet<i64>,
     mentions_me: bool,
+    addressed_to_me: bool,
+    notifying: bool,
     contains: Vec<String>,
     include_own: bool,
     me: Option<i64>,
@@ -224,6 +251,8 @@ struct ChatFacts {
     space_id: Option<i64>,
     parent_chat_id: Option<i64>,
     parent_message_id: Option<i64>,
+    /// This chat's own notification setting; absent inherits.
+    notification_mode: Option<DialogNotificationMode>,
 }
 
 impl From<&DialogRecord> for ChatFacts {
@@ -235,6 +264,7 @@ impl From<&DialogRecord> for ChatFacts {
             space_id: dialog.space_id.map(InlineId::get),
             parent_chat_id: dialog.parent_chat_id.map(InlineId::get),
             parent_message_id: dialog.parent_message_id.map(InlineId::get),
+            notification_mode: dialog.notification_mode,
         }
     }
 }
@@ -256,6 +286,8 @@ impl Filter {
             with_threads: args.with_threads,
             sender_ids: args.sender_ids.iter().copied().collect(),
             mentions_me: args.mentions_me,
+            addressed_to_me: args.addressed_to_me,
+            notifying: args.notifying,
             contains: args
                 .contains
                 .iter()
@@ -293,6 +325,22 @@ impl Filter {
             return false;
         }
         if self.mentions_me && !candidate.mentioned {
+            return false;
+        }
+        // Both judge a message: edits can newly address you, but only a new
+        // message notifies, and never your own.
+        if self.addressed_to_me
+            && !matches!(
+                candidate.event,
+                ListenEvent::MessageCreated | ListenEvent::MessageUpdated
+            )
+        {
+            return false;
+        }
+        if (self.addressed_to_me || self.notifying) && own {
+            return false;
+        }
+        if self.notifying && candidate.event != ListenEvent::MessageCreated {
             return false;
         }
         if !self.contains.is_empty() {
@@ -335,6 +383,77 @@ impl Filter {
                         .is_some_and(|space| self.space_ids.contains(&space))
             }),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Notification policy
+//
+// Mirrors the server's push decision (server/src/modules/notifications and
+// messages.sendMessage) so `--notifying` delivers what would notify you.
+
+/// Effective notification mode for one message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NotifyMode {
+    All,
+    /// Mentions, replies to you and DMs.
+    Mentions,
+    /// Explicit mentions only, DMs included.
+    OnlyMentions,
+    Off,
+}
+
+/// The global mode as the server normalizes it; `None` when unset, which
+/// notifies like `All`.
+fn global_notify_mode(mode: Option<NotificationMode>, disable_dms: bool) -> Option<NotifyMode> {
+    Some(match mode? {
+        NotificationMode::All => NotifyMode::All,
+        NotificationMode::None => NotifyMode::Off,
+        NotificationMode::ImportantOnly => NotifyMode::Mentions,
+        NotificationMode::Mentions if disable_dms => NotifyMode::OnlyMentions,
+        NotificationMode::Mentions => NotifyMode::Mentions,
+        NotificationMode::OnlyMentions => NotifyMode::OnlyMentions,
+    })
+}
+
+fn global_notify_mode_from_proto(settings: &proto::NotificationSettings) -> Option<NotifyMode> {
+    use proto::notification_settings::Mode;
+    let mode = match Mode::try_from(settings.mode?).ok()? {
+        Mode::All => NotificationMode::All,
+        Mode::None => NotificationMode::None,
+        Mode::Mentions => NotificationMode::Mentions,
+        Mode::ImportantOnly => NotificationMode::ImportantOnly,
+        Mode::OnlyMentions => NotificationMode::OnlyMentions,
+        Mode::Unspecified => return None,
+    };
+    global_notify_mode(Some(mode), settings.disable_dm_notifications == Some(true))
+}
+
+fn dialog_notify_mode(mode: DialogNotificationMode) -> NotifyMode {
+    match mode {
+        DialogNotificationMode::All => NotifyMode::All,
+        DialogNotificationMode::Mentions => NotifyMode::Mentions,
+        DialogNotificationMode::None => NotifyMode::Off,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct NotifyFacts {
+    dm: bool,
+    /// Mentioned directly or through a group.
+    mentioned: bool,
+    /// A reply to your message, or a message in a reply thread on yours.
+    reply_to_me: bool,
+    nudge: Option<NudgeKind>,
+}
+
+fn would_notify(mode: Option<NotifyMode>, facts: NotifyFacts) -> bool {
+    let nudge = facts.nudge.is_some();
+    match mode {
+        Some(NotifyMode::Off) => facts.nudge == Some(NudgeKind::Urgent),
+        Some(NotifyMode::OnlyMentions) => facts.mentioned || nudge,
+        Some(NotifyMode::Mentions) => facts.mentioned || facts.reply_to_me || facts.dm || nudge,
+        Some(NotifyMode::All) | None => true,
     }
 }
 
@@ -773,7 +892,22 @@ struct Directory {
     /// When a lookup last failed, for [`FAILED_LOOKUP_RETRY`].
     failed_chats: HashMap<i64, tokio::time::Instant>,
     failed_users: HashMap<i64, tokio::time::Instant>,
+    /// Authors of replied-to and thread-anchor messages; `None` when gone.
+    senders: HashMap<(i64, i64), Option<i64>>,
+    /// Albums already seen, by chat and group id: only the first notifies.
+    albums: HashSet<(i64, i64)>,
+    album_order: VecDeque<(i64, i64)>,
+    /// Global notification mode, for `--notifying`.
+    global_mode: Option<NotifyMode>,
+    /// Groups you belong to, per space, and when they were read.
+    groups: HashMap<i64, (tokio::time::Instant, HashSet<i64>)>,
 }
+
+/// How long a space's group membership is trusted before it is read again.
+const GROUP_MEMBERSHIP_TTL: Duration = Duration::from_secs(5 * 60);
+
+const MAX_CACHED_SENDERS: usize = 10_000;
+const MAX_TRACKED_ALBUMS: usize = 1_024;
 
 fn recently_failed(failures: &HashMap<i64, tokio::time::Instant>, id: i64) -> bool {
     failures
@@ -790,7 +924,178 @@ impl Directory {
             users: HashMap::new(),
             failed_chats: HashMap::new(),
             failed_users: HashMap::new(),
+            senders: HashMap::new(),
+            albums: HashSet::new(),
+            album_order: VecDeque::new(),
+            global_mode: None,
+            groups: HashMap::new(),
         }
+    }
+
+    /// Whether you belong to any of these groups of a space, from one
+    /// GetUserGroups read per space every few minutes. A failed read counts
+    /// as not a member and is retried on the next group mention.
+    async fn in_any_group(&mut self, space_id: i64, group_ids: &[i64]) -> bool {
+        let fresh = self
+            .groups
+            .get(&space_id)
+            .is_some_and(|(read, _)| read.elapsed() < GROUP_MEMBERSHIP_TTL);
+        if !fresh {
+            let result = self
+                .client
+                .invoke_rpc(
+                    proto::Method::GetUserGroups,
+                    proto::rpc_call::Input::GetUserGroups(proto::GetUserGroupsInput { space_id }),
+                )
+                .await;
+            match result {
+                Ok(proto::rpc_result::Result::GetUserGroups(result)) => {
+                    let mine = result
+                        .groups
+                        .iter()
+                        .filter(|group| group.current_user_is_member)
+                        .map(|group| group.id)
+                        .collect();
+                    self.groups
+                        .insert(space_id, (tokio::time::Instant::now(), mine));
+                }
+                _ => return false,
+            }
+        }
+        self.groups
+            .get(&space_id)
+            .is_some_and(|(_, mine)| group_ids.iter().any(|group| mine.contains(group)))
+    }
+
+    /// Reads the global notification mode from the server.
+    async fn load_global_mode(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        let result = self
+            .client
+            .invoke_rpc(
+                proto::Method::GetUserSettings,
+                proto::rpc_call::Input::GetUserSettings(proto::GetUserSettingsInput {}),
+            )
+            .await?;
+        let proto::rpc_result::Result::GetUserSettings(result) = result else {
+            return Err(io::Error::other("unexpected reply to GetUserSettings").into());
+        };
+        self.global_mode = result
+            .user_settings
+            .and_then(|settings| settings.notification_settings)
+            .as_ref()
+            .and_then(global_notify_mode_from_proto);
+        Ok(())
+    }
+
+    /// Takes a settings change the client stored from a live update.
+    async fn reload_global_mode(&mut self) {
+        if let Ok(Some(settings)) = self.store.user_settings().await {
+            self.global_mode = global_notify_mode(
+                settings.notification_mode,
+                settings.disable_dm_notifications == Some(true),
+            );
+        }
+    }
+
+    /// Takes a chat's notification setting the client stored from a live
+    /// update.
+    async fn refresh_chat_mode(&mut self, chat_id: i64) {
+        let Some(Some(facts)) = self.chats.get_mut(&chat_id) else {
+            return;
+        };
+        if let Ok(Some(dialog)) = self.store.dialog(InlineId::new(chat_id)).await {
+            facts.notification_mode = dialog.notification_mode;
+        }
+    }
+
+    /// The nearest explicit setting up the parent chain, else the global one.
+    async fn effective_mode(&mut self, chat_id: i64, facts: &ChatFacts) -> Option<NotifyMode> {
+        let mut seen = HashSet::from([chat_id]);
+        let mut current = facts.clone();
+        loop {
+            if let Some(mode) = current.notification_mode {
+                return Some(dialog_notify_mode(mode));
+            }
+            let Some(parent) = current.parent_chat_id else {
+                break;
+            };
+            if !seen.insert(parent) {
+                break;
+            }
+            match self.chat(parent).await {
+                Some(parent) => current = parent,
+                None => break,
+            }
+        }
+        self.global_mode
+    }
+
+    /// Who sent a message: the local store, else one GetMessages call.
+    /// Failures are not remembered, so the next event asks again.
+    async fn sender_of(&mut self, chat_id: i64, message_id: i64) -> Option<i64> {
+        if let Some(known) = self.senders.get(&(chat_id, message_id)) {
+            return *known;
+        }
+        let stored = self
+            .store
+            .message(InlineId::new(chat_id), InlineId::new(message_id))
+            .await
+            .ok()
+            .flatten();
+        let sender = match stored {
+            Some(message) => Some(message.sender_id.get()),
+            None => {
+                let result = self
+                    .client
+                    .invoke_rpc(
+                        proto::Method::GetMessages,
+                        proto::rpc_call::Input::GetMessages(proto::GetMessagesInput {
+                            peer_id: Some(proto::InputPeer {
+                                r#type: Some(proto::input_peer::Type::Chat(proto::InputPeerChat {
+                                    chat_id,
+                                })),
+                            }),
+                            message_ids: vec![message_id],
+                        }),
+                    )
+                    .await
+                    .ok()?;
+                let proto::rpc_result::Result::GetMessages(result) = result else {
+                    return None;
+                };
+                result
+                    .messages
+                    .iter()
+                    .find(|message| message.id == message_id)
+                    .map(|message| message.from_id)
+            }
+        };
+        if self.senders.len() >= MAX_CACHED_SENDERS {
+            self.senders.clear();
+        }
+        self.senders.insert((chat_id, message_id), sender);
+        sender
+    }
+
+    async fn sent_by(&mut self, me: i64, chat_id: i64, message_id: Option<i64>) -> bool {
+        match message_id {
+            Some(message_id) => self.sender_of(chat_id, message_id).await == Some(me),
+            None => false,
+        }
+    }
+
+    /// Whether this is the first message seen from an album.
+    fn first_of_album(&mut self, chat_id: i64, grouped_id: i64) -> bool {
+        if !self.albums.insert((chat_id, grouped_id)) {
+            return false;
+        }
+        self.album_order.push_back((chat_id, grouped_id));
+        while self.album_order.len() > MAX_TRACKED_ALBUMS {
+            if let Some(old) = self.album_order.pop_front() {
+                self.albums.remove(&old);
+            }
+        }
+        true
     }
 
     /// Local store first, then one GetChat for that chat only. A listener
@@ -799,15 +1104,25 @@ impl Directory {
         if let Some(known) = self.chats.get(&chat_id) {
             return known.clone();
         }
-        let dialog = match self.store.dialog(InlineId::new(chat_id)).await {
-            Ok(Some(dialog)) => Some(dialog),
-            _ if recently_failed(&self.failed_chats, chat_id) => return None,
-            _ => match self.client.fetch_dialog(InlineId::new(chat_id)).await {
-                Ok(dialog) => dialog,
+        // A chat first heard of through a live message is stored as a stub
+        // without its kind or parent; fetch it rather than judge by the stub.
+        let stored = self
+            .store
+            .dialog(InlineId::new(chat_id))
+            .await
+            .ok()
+            .flatten();
+        let dialog = match stored {
+            Some(dialog) if dialog.structure_known => Some(dialog),
+            stub if recently_failed(&self.failed_chats, chat_id) => {
+                return stub.as_ref().map(ChatFacts::from);
+            }
+            stub => match self.client.fetch_dialog(InlineId::new(chat_id)).await {
+                Ok(dialog) => dialog.or(stub),
                 Err(_) => {
                     self.failed_chats
                         .insert(chat_id, tokio::time::Instant::now());
-                    return None;
+                    return stub.as_ref().map(ChatFacts::from);
                 }
             },
         };
@@ -993,6 +1308,155 @@ fn occurrence_for(event: &ClientEvent, watermarks: &mut Watermarks) -> Option<Oc
     }
 }
 
+/// `--addressed-to-me` and `--notifying`. Facts that need a lookup (group
+/// membership, reply authors, parent chats) are resolved only when their
+/// answer could change the outcome.
+async fn addressing_matches(
+    filter: &Filter,
+    occurrence: &Occurrence,
+    chat: Option<&ChatFacts>,
+    directory: &mut Directory,
+) -> bool {
+    if !filter.addressed_to_me && !filter.notifying {
+        return true;
+    }
+    let (Occurrence::Message { message, .. }, Some(me), Some(chat)) = (occurrence, filter.me, chat)
+    else {
+        return false;
+    };
+    let mut facts = Addressing::new(me, message, chat);
+
+    if filter.addressed_to_me
+        && !facts.dm
+        && !facts.mentioned(directory).await
+        && !facts.replied_to_me(directory).await
+    {
+        return false;
+    }
+    if !filter.notifying {
+        return true;
+    }
+
+    if message.metadata.silent {
+        return false;
+    }
+    let mode = directory.effective_mode(facts.chat_id, chat).await;
+    let notifies = if !would_notify(mode, facts.notify_facts(true)) {
+        false
+    } else if would_notify(mode, facts.notify_facts(false)) {
+        true
+    } else {
+        facts.mentioned(directory).await;
+        if would_notify(mode, facts.notify_facts(false)) {
+            true
+        } else if !would_notify(mode, facts.notify_facts(true)) {
+            false
+        } else {
+            facts.replied_to_me(directory).await || facts.in_thread_on_mine(directory).await
+        }
+    };
+    notifies
+        && message
+            .metadata
+            .grouped_id
+            .is_none_or(|group| directory.first_of_album(facts.chat_id, group))
+}
+
+/// What one message says about you, looked up on first use.
+struct Addressing<'a> {
+    me: i64,
+    chat_id: i64,
+    chat: &'a ChatFacts,
+    dm: bool,
+    nudge: Option<NudgeKind>,
+    reply_to: Option<i64>,
+    group_ids: Vec<i64>,
+    mentioned: Option<bool>,
+    replied: Option<bool>,
+    anchored: Option<bool>,
+}
+
+impl<'a> Addressing<'a> {
+    fn new(me: i64, message: &MessageRecord, chat: &'a ChatFacts) -> Self {
+        let direct = message.metadata.mentioned.unwrap_or(false);
+        let group_ids: Vec<i64> = message
+            .metadata
+            .entities
+            .iter()
+            .filter_map(|entity| entity.group_id.map(InlineId::get))
+            .collect();
+        let reply_to = message.reply_to_message_id.map(InlineId::get);
+        let anchored =
+            (chat.parent_chat_id.is_none() || chat.parent_message_id.is_none()).then_some(false);
+        Self {
+            me,
+            chat_id: message.chat_id.get(),
+            chat,
+            dm: chat.kind == ConversationKind::DirectMessage,
+            nudge: message.metadata.nudge,
+            reply_to,
+            mentioned: (direct || group_ids.is_empty()).then_some(direct),
+            group_ids,
+            replied: reply_to.is_none().then_some(false),
+            anchored,
+        }
+    }
+
+    /// Mentioned directly, or through a group you belong to. The live
+    /// message flag covers direct mentions only.
+    async fn mentioned(&mut self, directory: &mut Directory) -> bool {
+        if let Some(mentioned) = self.mentioned {
+            return mentioned;
+        }
+        let mentioned = match self.chat.space_id {
+            Some(space_id) => directory.in_any_group(space_id, &self.group_ids).await,
+            None => false,
+        };
+        self.mentioned = Some(mentioned);
+        mentioned
+    }
+
+    /// A direct reply to one of your messages.
+    async fn replied_to_me(&mut self, directory: &mut Directory) -> bool {
+        if let Some(replied) = self.replied {
+            return replied;
+        }
+        let replied = directory
+            .sent_by(self.me, self.chat_id, self.reply_to)
+            .await;
+        self.replied = Some(replied);
+        replied
+    }
+
+    /// In a reply thread on one of your messages.
+    async fn in_thread_on_mine(&mut self, directory: &mut Directory) -> bool {
+        if let Some(anchored) = self.anchored {
+            return anchored;
+        }
+        let anchored = match (self.chat.parent_chat_id, self.chat.parent_message_id) {
+            (Some(parent), Some(anchor)) => directory.sent_by(self.me, parent, Some(anchor)).await,
+            _ => false,
+        };
+        self.anchored = Some(anchored);
+        anchored
+    }
+
+    /// Notification facts, taking what is not looked up yet as `unknown`.
+    fn notify_facts(&self, unknown: bool) -> NotifyFacts {
+        let reply = match (self.replied, self.anchored) {
+            (Some(true), _) | (_, Some(true)) => true,
+            (Some(false), Some(false)) => false,
+            _ => unknown,
+        };
+        NotifyFacts {
+            dm: self.dm,
+            mentioned: self.mentioned.unwrap_or(unknown),
+            reply_to_me: reply,
+            nudge: self.nudge,
+        }
+    }
+}
+
 async fn render(
     occurrence: &Occurrence,
     chat: Option<&ChatFacts>,
@@ -1069,6 +1533,25 @@ pub(crate) async fn run(
     }
     if args.with_threads && args.chat_ids.is_empty() {
         return Err(CliError::invalid_args("--with-threads needs --chat-id.").into());
+    }
+    if args.notifying && !args.events.contains(&ListenEvent::MessageCreated) {
+        return Err(CliError::invalid_args(
+            "--notifying matches new messages only; include --event message.created.",
+        )
+        .into());
+    }
+    if args.addressed_to_me
+        && !args.events.iter().any(|event| {
+            matches!(
+                event,
+                ListenEvent::MessageCreated | ListenEvent::MessageUpdated
+            )
+        })
+    {
+        return Err(CliError::invalid_args(
+            "--addressed-to-me matches messages; include --event message.created or message.updated.",
+        )
+        .into());
     }
     let limit = if args.once { Some(1) } else { args.count };
     if limit == Some(0) {
@@ -1156,6 +1639,14 @@ pub(crate) async fn run(
         named.save(&watermarks)?;
     }
 
+    let mut directory = Directory::new(client.clone(), store);
+    if filter.notifying
+        && let Err(error) = directory.load_global_mode().await
+    {
+        let _ = tokio::time::timeout(Duration::from_secs(3), client.shutdown()).await;
+        return Err(error);
+    }
+
     let mut event_names: Vec<&'static str> =
         filter.events.iter().map(|event| event.name()).collect();
     event_names.sort_unstable();
@@ -1182,7 +1673,6 @@ pub(crate) async fn run(
         );
     }
 
-    let mut directory = Directory::new(client.clone(), store);
     let deadline = timeout.map(|timeout| tokio::time::Instant::now() + timeout);
     let mut matched: u64 = 0;
     let mut dirty = false;
@@ -1215,6 +1705,16 @@ pub(crate) async fn run(
                     _ => {}
                 }
 
+                if filter.notifying {
+                    match delivery.event() {
+                        ClientEvent::ChatUpserted { chat_id } => {
+                            directory.refresh_chat_mode(chat_id.get()).await;
+                        }
+                        ClientEvent::UserSettingsChanged {} => directory.reload_global_mode().await,
+                        _ => {}
+                    }
+                }
+
                 let occurrence = occurrence_for(delivery.event(), &mut watermarks);
                 if matches!(delivery.event(), ClientEvent::MessageStored { .. }) {
                     dirty = true;
@@ -1231,6 +1731,13 @@ pub(crate) async fn run(
                             None
                         };
                         if filter.scope_with_chat(candidate.chat_id, chat.as_ref())
+                            && addressing_matches(
+                                &filter,
+                                &occurrence,
+                                chat.as_ref(),
+                                &mut directory,
+                            )
+                            .await
                             && watermarks.admit_occurrence(&occurrence.id())
                         {
                             line = Some(render(&occurrence, chat.as_ref(), &mut directory).await);
@@ -1381,6 +1888,166 @@ mod tests {
             message.metadata.mentioned = Some(true);
         }
         assert!(f.matches_without_chat(&occurrence.candidate()));
+    }
+
+    #[test]
+    fn notifying_and_addressed_judge_messages_only() {
+        let notifying = filter(|f| {
+            f.notifying = true;
+            f.include_own = true;
+            f.events.insert(ListenEvent::MessageUpdated);
+            f.events.insert(ListenEvent::ReactionAdded);
+        });
+        assert!(notifying.matches_without_chat(&created(5, 2, "hi").candidate()));
+        assert!(!notifying.matches_without_chat(&created(5, 1, "mine").candidate()));
+        let edited = Occurrence::Message {
+            event: ListenEvent::MessageUpdated,
+            message: Box::new(message(5, 10, 2, 1_000, "hi")),
+        };
+        assert!(!notifying.matches_without_chat(&edited.candidate()));
+        let reaction = Occurrence::Reaction {
+            chat_id: 5,
+            message_id: 10,
+            user_id: 2,
+            emoji: "👍".to_string(),
+            removed: false,
+        };
+        assert!(!notifying.matches_without_chat(&reaction.candidate()));
+
+        let addressed = filter(|f| {
+            f.addressed_to_me = true;
+            f.events.insert(ListenEvent::MessageUpdated);
+            f.events.insert(ListenEvent::ReactionAdded);
+        });
+        assert!(addressed.matches_without_chat(&edited.candidate()));
+        assert!(!addressed.matches_without_chat(&reaction.candidate()));
+    }
+
+    #[test]
+    fn global_mode_normalizes_like_the_server() {
+        assert_eq!(global_notify_mode(None, false), None);
+        assert_eq!(
+            global_notify_mode(Some(NotificationMode::All), true),
+            Some(NotifyMode::All)
+        );
+        assert_eq!(
+            global_notify_mode(Some(NotificationMode::Mentions), false),
+            Some(NotifyMode::Mentions)
+        );
+        assert_eq!(
+            global_notify_mode(Some(NotificationMode::Mentions), true),
+            Some(NotifyMode::OnlyMentions)
+        );
+        assert_eq!(
+            global_notify_mode(Some(NotificationMode::ImportantOnly), true),
+            Some(NotifyMode::Mentions)
+        );
+        assert_eq!(
+            global_notify_mode(Some(NotificationMode::None), false),
+            Some(NotifyMode::Off)
+        );
+        let wire = proto::NotificationSettings {
+            mode: Some(proto::notification_settings::Mode::Mentions as i32),
+            disable_dm_notifications: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            global_notify_mode_from_proto(&wire),
+            Some(NotifyMode::OnlyMentions)
+        );
+    }
+
+    #[test]
+    fn notification_decision_matches_the_server() {
+        let plain = NotifyFacts::default();
+        let dm = NotifyFacts { dm: true, ..plain };
+        let mention = NotifyFacts {
+            mentioned: true,
+            ..plain
+        };
+        let reply = NotifyFacts {
+            reply_to_me: true,
+            ..plain
+        };
+        let nudge = NotifyFacts {
+            dm: true,
+            nudge: Some(NudgeKind::Normal),
+            ..plain
+        };
+        let urgent = NotifyFacts {
+            dm: true,
+            nudge: Some(NudgeKind::Urgent),
+            ..plain
+        };
+
+        for facts in [plain, dm, mention, reply, nudge, urgent] {
+            assert!(would_notify(None, facts));
+            assert!(would_notify(Some(NotifyMode::All), facts));
+        }
+
+        let mentions = Some(NotifyMode::Mentions);
+        assert!(!would_notify(mentions, plain));
+        assert!(would_notify(mentions, dm));
+        assert!(would_notify(mentions, mention));
+        assert!(would_notify(mentions, reply));
+        assert!(would_notify(mentions, nudge));
+
+        let only = Some(NotifyMode::OnlyMentions);
+        assert!(!would_notify(only, plain));
+        assert!(!would_notify(only, dm));
+        assert!(!would_notify(only, reply));
+        assert!(would_notify(only, mention));
+        assert!(would_notify(only, nudge));
+
+        let off = Some(NotifyMode::Off);
+        assert!(!would_notify(off, mention));
+        assert!(!would_notify(off, nudge));
+        assert!(would_notify(off, urgent));
+    }
+
+    #[test]
+    fn addressing_starts_from_what_the_message_says() {
+        let chat = ChatFacts {
+            kind: ConversationKind::Chat,
+            space_id: Some(3),
+            ..ChatFacts::default()
+        };
+        let mut plain = message(5, 10, 2, 1_000, "hi");
+        let facts = Addressing::new(1, &plain, &chat);
+        // Nothing to look up: no mention entities, no reply, not a thread.
+        assert_eq!(facts.mentioned, Some(false));
+        assert_eq!(facts.replied, Some(false));
+        assert_eq!(facts.anchored, Some(false));
+        assert!(!facts.notify_facts(true).mentioned);
+        assert!(!facts.notify_facts(true).reply_to_me);
+
+        plain.reply_to_message_id = Some(InlineId::new(9));
+        plain.metadata.entities = vec![inline_client::MessageEntityRecord {
+            kind: "TYPE_GROUP_MENTION".to_string(),
+            offset: 0,
+            length: 3,
+            user_id: None,
+            agent_id: None,
+            group_id: Some(InlineId::new(4)),
+            chat_id: None,
+            value: None,
+        }];
+        let facts = Addressing::new(1, &plain, &chat);
+        assert_eq!(facts.mentioned, None);
+        assert_eq!(facts.replied, None);
+        assert!(facts.notify_facts(true).mentioned);
+        assert!(!facts.notify_facts(false).mentioned);
+
+        plain.metadata.mentioned = Some(true);
+        let facts = Addressing::new(1, &plain, &chat);
+        assert_eq!(facts.mentioned, Some(true));
+
+        let thread = ChatFacts {
+            parent_chat_id: Some(5),
+            parent_message_id: Some(8),
+            ..chat.clone()
+        };
+        assert_eq!(Addressing::new(1, &plain, &thread).anchored, None);
     }
 
     #[test]
