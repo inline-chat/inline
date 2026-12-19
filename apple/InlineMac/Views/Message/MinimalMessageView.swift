@@ -400,11 +400,16 @@ class MinimalMessageViewAppKit: NSView {
       overlay: isTimeOverlay,
       contentAlignment: timeContentAlignment,
       // `updateHoverChrome` registers it once the label shows.
-      showsToolTip: false
+      showsToolTip: false,
+      // The clock and the check show at the trailing edge (`sendStatusView`).
+      showsPendingStatus: false
     )
     view.wantsLayer = true
     return view
   }()
+
+  /// The ticking clock, then the fading check, at the row's trailing edge. Built for the first send.
+  private var sendStatusView: MinimalSendStatusView?
 
   /// Set once `photoView` is built. Reads that must not build the photo view use this.
   private var photoViewIfLoaded: NewPhotoView?
@@ -1467,6 +1472,7 @@ class MinimalMessageViewAppKit: NSView {
     updateReplyThreadSummaryView(for: props)
 
     addSubview(timeAndStateView)
+    updateSendStatus(previous: nil)
     updateHoverChrome()
 
     setupMessageText()
@@ -2472,6 +2478,25 @@ class MinimalMessageViewAppKit: NSView {
           x: contentLeading - time.spacing.left - time.size.width,
           top: bubbleTop + layout.topMostContentTopSpacing + MessageSizeCalculator.minimalFollowUpTimeTopOffset,
           size: time.size,
+          in: size,
+          mirrored: mirrored
+        )
+      }
+    }
+
+    // Send status: at the trailing edge, centered on the first line, where a follow-up's time would sit.
+    if let sendStatusView {
+      let side = MinimalSendStatusView.side
+      let lineTop = bubbleTop + layout.topMostContentTopSpacing + MessageSizeCalculator.minimalFollowUpTimeTopOffset
+      // Never slides with an animated row update, and sits on whole points so the hands turn cleanly.
+      NSAnimationContext.runAnimationGroup { context in
+        context.duration = 0
+        context.allowsImplicitAnimation = false
+        place(
+          sendStatusView,
+          x: (contentMaxX - side).rounded(),
+          top: (lineTop + (Theme.messageTimeHeight - side) / 2).rounded(),
+          size: CGSize(width: side, height: side),
           in: size,
           mirrored: mirrored
         )
@@ -3954,6 +3979,7 @@ class MinimalMessageViewAppKit: NSView {
       overlay: isTimeOverlay,
       contentAlignment: timeContentAlignment
     )
+    updateSendStatus(previous: prev)
     updateHoverChrome()
 
     // Ensure swipe UI is reset if message cannot be replied to
@@ -4464,8 +4490,34 @@ extension MinimalMessageViewAppKit {
     }
   }
 
+  /// A failed send keeps its time and symbol in view; sending shows at the trailing edge instead.
   var shouldAlwaysShowTimeAndState: Bool {
-    message.status == .sending || message.status == .failed
+    message.status == .failed
+  }
+
+  /// Clock while the message sends; the check when this row saw it go from sending to sent; else nothing.
+  private func updateSendStatus(previous: FullMessage?) {
+    let message = fullMessage.message
+    let isSameMessage = previous?.message.stableId == message.stableId
+    let next: MinimalSendStatusView.State
+    if message.out == true, message.status == .sending {
+      next = .sending
+    } else if message.out == true, message.status == .sent, isSameMessage, previous?.message.status == .sending {
+      next = .confirming
+    } else if isSameMessage, message.status == .sent, sendStatusView?.state == .confirming {
+      return // Let the check finish fading.
+    } else {
+      next = .hidden
+    }
+    if let sendStatusView {
+      sendStatusView.setState(next)
+    } else if next != .hidden {
+      let view = MinimalSendStatusView(frame: .zero)
+      addSubview(view)
+      sendStatusView = view
+      view.setState(next)
+      needsLayout = true
+    }
   }
 
   private var hoverBackgroundColor: NSColor {
@@ -4476,6 +4528,8 @@ extension MinimalMessageViewAppKit {
   private func updateHoverChrome() {
     hoverBackgroundView.backgroundColor = isMouseInside ? hoverBackgroundColor : nil
     hoverBackgroundView.isHidden = !isMouseInside
+    // The hover capsule sits over the trailing corner.
+    sendStatusView?.isSuppressed = isMouseInside
     let showsTimeAndState = (showsAvatar || shouldAlwaysShowTimeAndState) && timeHiddenForStream == nil
     timeAndStateView.isHidden = !showsTimeAndState
     // Most rows sit mid-group with the time hidden; they register no date tooltip.

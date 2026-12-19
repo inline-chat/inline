@@ -50,6 +50,8 @@ class MessageSizeCalculator {
   static let minimalHoverSideInset: CGFloat = minimalContentLeadingInset - minimalHoverContentInset
   static let minimalHoverContentInset: CGFloat = 6
   static let minimalInlineTimeSpacing: CGFloat = 6
+  /// Trailing room outgoing minimal text leaves for the send status (`MinimalSendStatusView.side` plus a gap).
+  static let minimalSendStatusReserve: CGFloat = 18
   static let minimalFollowUpTimeTopOffset: CGFloat = 1
   static let minimalInlineTimeVerticalOffset: CGFloat = 1
   static var minimalTextFontSize: Double { Double(ChatTypography.current.pointSize) }
@@ -1976,7 +1978,11 @@ class MessageSizeCalculator {
     }
 
     let parentAvailableWidth = getAvailableWidth(tableWidth: width, style: .minimal)
-    let textAvailableWidth = max(1, parentAvailableWidth)
+    // Outgoing text wraps short of the trailing edge, where the send status ticks: the clock never covers
+    // a line, and nothing reflows when it shows or goes.
+    let textAvailableWidth = max(1, isOutgoing
+      ? min(parentAvailableWidth, uncappedAvailableWidth(tableWidth: width, style: .minimal) - Self.minimalSendStatusReserve)
+      : parentAvailableWidth)
     var documentWidth: CGFloat?
     var attachmentsWidth: CGFloat?
 
