@@ -855,7 +855,6 @@ struct ChatView: View {
 
   private func scheduleUntitledThreadCleanupIfNeeded() {
     guard autoCleanupUntitledEmptyThreadOnBack else { return }
-    guard case .thread = peerId else { return }
     guard !attemptedUntitledCleanupOnExit else { return }
 
     Task { @MainActor in
@@ -864,22 +863,23 @@ struct ChatView: View {
 
       attemptedUntitledCleanupOnExit = true
       do {
-        if router.tracksHistory {
-          let didDelete = try await data.deleteThreadIfUntitledAndEmpty(peerId: peerId, canDelete: {
-            // Eligibility reads suspend. Forward may have reopened the chat meanwhile.
-            guard !chatRouteStillPresent else {
-              attemptedUntitledCleanupOnExit = false
-              return false
-            }
-            return true
-          })
-          if didDelete {
-            // A failed deletion must preserve history. Remove confirmed deletions
-            // here as well as at the root, without waiting for notification delivery.
-            router.removeChatRoutes(for: peerId)
+        // A thread opened on a reserved id may still be on its way to the server, which can't
+        // delete it before it exists.
+        guard case let .thread(chatId) = peerId,
+              try await Chat.waitUntilCreated(chatId: chatId, in: appDatabase)
+        else { return }
+        let didDelete = try await data.deleteThreadIfUntitledAndEmpty(peerId: peerId, canDelete: {
+          // The wait and the eligibility reads suspend. The chat may have been reopened meanwhile.
+          guard !chatRouteStillPresent else {
+            attemptedUntitledCleanupOnExit = false
+            return false
           }
-        } else {
-          _ = try await data.deleteThreadIfUntitledAndEmpty(peerId: peerId)
+          return true
+        })
+        if didDelete {
+          // A failed deletion must preserve history. Remove confirmed deletions
+          // here as well as at the root, without waiting for notification delivery.
+          router.removeChatRoutes(for: peerId)
         }
       } catch {
         Log.shared.error("Failed to cleanup untitled empty thread on exit", error: error)
@@ -888,14 +888,14 @@ struct ChatView: View {
   }
 
   private var chatRouteStillPresent: Bool {
-    AppTab.allCases.contains { tab in
-      router[tab].contains { destination in
-        switch destination {
-        case let .chat(peer), let .externalChat(peer, _, _), let .chatMessage(peer, _), let .voiceMessage(peer, _):
-          peer == peerId
-        default:
-          false
-        }
+    // Includes a reopening that is still being prepared.
+    let destinations = AppTab.allCases.flatMap { router[$0] } + [router.pendingPreparedDestination].compactMap(\.self)
+    return destinations.contains { destination in
+      switch destination {
+      case let .chat(peer), let .externalChat(peer, _, _), let .chatMessage(peer, _), let .voiceMessage(peer, _):
+        peer == peerId
+      default:
+        false
       }
     }
   }

@@ -1747,6 +1747,12 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
       name: .init("ChatStateClearForwardCalled"),
       object: nil
     )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleOpenDraftRequest(_:)),
+      name: OpenComposerDraftRequest.notification,
+      object: nil
+    )
   }
 
   func setupStickerObserver() {

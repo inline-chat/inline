@@ -40,7 +40,9 @@ enum ReplyThreadNavigator {
 
     Task { @MainActor in
       do {
-        let peer = try await resolveThreadPeer(message: message, source: source, setLoading: setLoading)
+        let peer = try await resolveThreadPeer(
+          message: message, source: source, opensBeforeConfirmation: true, setLoading: setLoading
+        )
         navigate(to: peer)
       } catch OpenError.alreadyOpening {
         return
@@ -120,9 +122,12 @@ enum ReplyThreadNavigator {
     }
   }
 
+  /// `opensBeforeConfirmation` allows a reserved id, which the screen showing it can follow if the
+  /// server already has another thread. Leave it off for a peer that outlives that, as a link does.
   private static func resolveThreadPeer(
     message: Message,
     source: Source,
+    opensBeforeConfirmation: Bool = false,
     setLoading: ((Bool) -> Void)? = nil
   ) async throws -> Peer {
     guard message.status != .sending, message.status != .failed else {
@@ -136,6 +141,14 @@ enum ReplyThreadNavigator {
     let key = MessageKey(chatId: message.chatId, messageId: message.messageId)
     guard !openingMessages.contains(key) else { throw OpenError.alreadyOpening }
     openingMessages.insert(key)
+    defer { openingMessages.remove(key) }
+
+    if opensBeforeConfirmation, let chatId = await Api.realtime.createReplyThreadLocally(
+      parentChatId: message.chatId,
+      parentMessageId: message.messageId
+    ) {
+      return .thread(id: chatId)
+    }
 
     let showsToast = source == .menu || setLoading == nil
     if showsToast {
@@ -149,7 +162,6 @@ enum ReplyThreadNavigator {
     setLoading?(true)
 
     defer {
-      openingMessages.remove(key)
       setLoading?(false)
       if showsToast {
         ToastManager.shared.hideToast()

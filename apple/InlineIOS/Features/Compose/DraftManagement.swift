@@ -21,8 +21,17 @@ extension ComposeView {
   }
 
   func saveDraftIfNeeded() {
-    let draft = draftBeforeEdit ?? textView.attributedText ?? NSAttributedString()
-    draftManager.save(peerId: peerId, attributedString: draft)
+    draftManager.save(peerId: peerId, attributedString: draftText)
+  }
+
+  /// While a message is being edited the draft is the text set aside, not the editor's.
+  private var draftText: NSAttributedString {
+    draftBeforeEdit ?? textView.attributedText ?? NSAttributedString()
+  }
+
+  @objc func handleOpenDraftRequest(_ notification: Notification) {
+    guard let request = notification.object as? OpenComposerDraftRequest, request.peer == peerId else { return }
+    request.answer(draftManager.draft(from: draftText))
   }
 
   // MARK: - Draft Management
