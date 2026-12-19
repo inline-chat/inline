@@ -56,6 +56,7 @@ struct LiveKitGridIOSAudioDriverTests {
     let driver = LiveKitGridIOSAudioDriver(testingBackend: backend)
     try await driver.setMediaDemandActive(true, epoch: 1)
     await driver.interruptionBegan()
+    backend.refuseActivations(1)
     do {
       try await driver.resumeListeningAfterSafetyPause()
       Issue.record("Retry must be rejected while interrupted")
@@ -68,6 +69,90 @@ struct LiveKitGridIOSAudioDriverTests {
     try await driver.resumeListeningAfterSafetyPause()
     #expect(backend.outputAvailable)
     #expect(backend.inputOpeningCount == 0)
+  }
+
+  @Test("Resume works when iOS never says the interruption ended")
+  func retryEndsAnInterruptionWithoutItsNotice() async throws {
+    let backend = BlockingIOSGridAudioBackend()
+    let driver = LiveKitGridIOSAudioDriver(testingBackend: backend)
+    try await driver.setMediaDemandActive(true, epoch: 1)
+    await driver.interruptionBegan()
+    try await driver.resumeListeningAfterSafetyPause()
+    #expect(backend.outputAvailable)
+    #expect(backend.inputOpeningCount == 0)
+  }
+
+  @Test("joining again does not inherit the last call's pause")
+  func newCallStartsWithoutTheOldPause() async throws {
+    let backend = BlockingIOSGridAudioBackend()
+    let driver = LiveKitGridIOSAudioDriver(testingBackend: backend)
+    try await driver.setMediaDemandActive(true, epoch: 1)
+    await driver.interruptionBegan()
+    #expect(!backend.outputAvailable)
+    try await driver.setMediaDemandActive(false, epoch: 2)
+    try await driver.setMediaDemandActive(true, epoch: 3)
+    #expect(backend.outputAvailable)
+    #expect(backend.inputOpeningCount == 0)
+  }
+
+  @Test("listening comes back even if the phone app holds the audio a moment longer")
+  func resumeAfterInterruptionIsRetried() async throws {
+    let backend = BlockingIOSGridAudioBackend()
+    let driver = LiveKitGridIOSAudioDriver(testingBackend: backend)
+    try await driver.setMediaDemandActive(true, epoch: 1)
+    await driver.interruptionBegan()
+    backend.refuseActivations(2)
+    await driver.interruptionEnded(shouldResume: true)
+    #expect(backend.outputAvailable)
+    #expect(backend.inputOpeningCount == 0)
+  }
+
+  @Test("Resume tapped during a phone call does not stop audio from coming back after it", arguments: [1, 2])
+  func refusedResumeKeepsTheCallReady(epoch: UInt64) async throws {
+    let backend = BlockingIOSGridAudioBackend()
+    let driver = LiveKitGridIOSAudioDriver(testingBackend: backend)
+    try await driver.setMediaDemandActive(true, epoch: 1)
+    await driver.interruptionBegan()
+    backend.refuseActivations(2)
+    await #expect(throws: (any Error).self) { try await driver.resumeListeningAfterSafetyPause() }
+    // The call checks its session again, in this room or the next one.
+    try await driver.setMediaDemandActive(true, epoch: epoch)
+    #expect(!backend.outputAvailable)
+    await driver.interruptionEnded(shouldResume: true)
+    #expect(backend.outputAvailable)
+    #expect(backend.inputOpeningCount == 0)
+  }
+
+  @Test("a phone call that ends while Resume is being refused still brings audio back")
+  func refusedResumeCannotUndoTheEnd() async throws {
+    let backend = BlockingIOSGridAudioBackend()
+    let driver = LiveKitGridIOSAudioDriver(testingBackend: backend)
+    try await driver.setMediaDemandActive(true, epoch: 1)
+    await driver.interruptionBegan()
+    backend.refuseActivations(2)
+    backend.blockNextStop()
+    let resume = Task { try await driver.resumeListeningAfterSafetyPause() }
+    try await waitUntil { backend.hasBlockedOperation }
+    let end = Task { await driver.interruptionEnded(shouldResume: true) }
+    try await waitUntil { backend.refusalsLeft == 1 }
+    backend.releaseBlockedOperation()
+    await #expect(throws: (any Error).self) { try await resume.value }
+    await end.value
+    #expect(backend.outputAvailable)
+  }
+
+  @Test("an interruption notice that arrives late cannot undo the newer one")
+  func staleInterruptionNoticeIsIgnored() async throws {
+    let backend = BlockingIOSGridAudioBackend()
+    let driver = LiveKitGridIOSAudioDriver(testingBackend: backend)
+    try await driver.setMediaDemandActive(true, epoch: 1)
+    await driver.interruptionBegan(notice: driver.nextInterruptionNotice())
+    #expect(!backend.outputAvailable)
+    let began = driver.nextInterruptionNotice()
+    let ended = driver.nextInterruptionNotice()
+    await driver.interruptionEnded(shouldResume: true, notice: ended)
+    await driver.interruptionBegan(notice: began)
+    #expect(backend.outputAvailable)
   }
 
   @Test("an unplugged private output requires explicit retry even after another interruption ends")
@@ -203,6 +288,8 @@ private final class BlockingIOSGridAudioBackend: IOSGridAudioBackend, @unchecked
   private var inputOpenings = 0
   private var output = false
   private var activations = 0
+  private var refusedActivations = 0
+  private var sessionActive = true
   private var quarantined = false
   private var reportedQuiescenceEpochs: [UInt64] = []
 
@@ -253,9 +340,26 @@ private final class BlockingIOSGridAudioBackend: IOSGridAudioBackend, @unchecked
   }
 
   func isQuarantined() async -> Bool { lock.withLock { quarantined } }
-  func setGridDemandActive(_: Bool, epoch _: UInt64) async throws {}
+  /// Like the process session, only one that was lost is activated again.
+  func setGridDemandActive(_ active: Bool, epoch _: UInt64) async throws {
+    try lock.withLock {
+      if active, !sessionActive { try activate() }
+    }
+  }
   func gridMediaDidQuiesce(epoch: UInt64) async { lock.withLock { reportedQuiescenceEpochs.append(epoch) } }
-  func resumeGridSession(epoch _: UInt64) async throws { lock.withLock { activations += 1 } }
+  func refuseActivations(_ count: Int) { lock.withLock { refusedActivations = count } }
+  var refusalsLeft: Int { lock.withLock { refusedActivations } }
+  func resumeGridSession(epoch _: UInt64) async throws { try lock.withLock { try activate() } }
+
+  private func activate() throws {
+    sessionActive = refusedActivations == 0
+    guard sessionActive else {
+      refusedActivations -= 1
+      throw IOSAudioSafetyTestTimeout()
+    }
+    activations += 1
+  }
+
   func quarantineAfterMediaServicesReset() async { lock.withLock { quarantined = true } }
 }
 
