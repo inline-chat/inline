@@ -194,8 +194,14 @@ actor LiveKitGridRTCDriver: GridRTCDriver {
       try await track.mute()
       stopLocalFlowMonitoring(in: room, context: context)
     } else {
-      try await track.unmute()
-      try applyAndVerifyAudioProcessing(to: track, context: context)
+      do {
+        try await track.unmute()
+        try applyAndVerifyAudioProcessing(to: track, context: context)
+      } catch {
+        // The engine still counts this microphone as muted, so it has to be.
+        _ = await Task { try? await track.mute() }.value
+        throw error
+      }
     }
     log.debug(
       "GRID_ENGINE phase=livekit_microphone_mute_applied handle=\(room.id) muted=\(muted)"
@@ -311,6 +317,7 @@ actor LiveKitGridRTCDriver: GridRTCDriver {
     )
     track.capturer.add(delegate: captureObserver)
     context.screenShareCaptureObserver = captureObserver
+    context.screenShareTrack = track
     context.screenCaptureSourceID = source.id
     context.screenShareQualityProfile = qualityProfile
     context.delegate.setLocalScreenCaptureSourceID(source.id)
@@ -319,8 +326,10 @@ actor LiveKitGridRTCDriver: GridRTCDriver {
         videoTrack: track,
         options: screenShareOptions.publish
       )
-      context.screenShareTrack = track
     } catch {
+      // Runs outside this task: LiveKit skips the stop when the publish was cancelled.
+      _ = await Task { try? await track.stop() }.value
+      if context.screenShareTrack === track { context.screenShareTrack = nil }
       track.capturer.remove(delegate: captureObserver)
       if context.screenShareCaptureObserver === captureObserver {
         context.screenShareCaptureObserver = nil
@@ -394,7 +403,9 @@ actor LiveKitGridRTCDriver: GridRTCDriver {
     context.isLocallyRetired = true
     context.localFlowCheckTask?.cancel()
     context.localFlowCheckTask = nil
+    await leaveServer(context)
     await context.room.disconnectLocally()
+    await stopAbandonedCapture(in: context)
     let microphonePublicationCount = context.room.localParticipant.localAudioTracks
       .filter { $0.source == .microphone }
       .count
@@ -452,6 +463,41 @@ actor LiveKitGridRTCDriver: GridRTCDriver {
       screenSharePublicationCount: screenSharePublicationCount,
       failures: failures
     )
+  }
+
+  /// Without a goodbye the server keeps us in the room, visible to everyone there, until it times
+  /// out. Leaving never waits on the network for it: the local teardown that follows is what counts.
+  private func leaveServer(_ context: RoomContext) async {
+    guard context.room.connectionState == .connected else { return }
+    let once = GridRTCOnce()
+    await withCheckedContinuation { continuation in
+      let finish: @Sendable () -> Void = { if once.claim() { continuation.resume() } }
+      Task {
+        try? await context.microphoneTrack?.mute()
+        await context.room.disconnect()
+        finish()
+      }
+      Task {
+        try? await Task.sleep(for: .milliseconds(100))
+        finish()
+      }
+    }
+  }
+
+  /// LiveKit stops a track only once it is published. A publish cancelled after capture started
+  /// leaves the track running with no publication to find it by, and one running microphone would
+  /// keep every later room from connecting.
+  private func stopAbandonedCapture(in context: RoomContext) async {
+    guard context.localMediaMutationCount == 0 else { return }
+    let tracks: [LocalTrack?] = [context.microphoneTrack, context.screenShareTrack]
+    for track in tracks.compactMap({ $0 }) where track.trackState == .started {
+      do {
+        try await track.stop()
+        log.info("GRID_ENGINE phase=livekit_abandoned_capture_stopped source=\(track.source)")
+      } catch {
+        log.error("GRID_ENGINE phase=livekit_abandoned_capture_stop_failed source=\(track.source)", error: error)
+      }
+    }
   }
 
   func diagnosticsSample(_ room: GridRTCRoomHandle) async -> InlineRTCDiagnosticsSample? {
@@ -998,6 +1044,12 @@ private final class LiveKitGridRoomDelegate: NSObject, RoomDelegate, @unchecked 
   }
 
   func room(_ room: Room, didCompleteReconnectWithMode mode: ReconnectMode) {
+    // LiveKit gives up after one failed full reconnect, yet reports it as finished. A room
+    // without a server session carries no sound, so hand it back to be rebuilt.
+    if mode == .full, room.sid == nil, room.serverNodeId == nil {
+      emitLifecycle(.disconnected(error: "LiveKit could not finish a full reconnect"))
+      return
+    }
     emitLifecycle(.reconnected(mode: gridReconnectMode(mode)))
     emitParticipants(in: room)
     emitScreenShares(in: room)

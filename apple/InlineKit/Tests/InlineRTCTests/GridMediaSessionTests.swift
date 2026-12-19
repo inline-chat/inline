@@ -81,20 +81,26 @@ struct GridMediaFoundationTests {
     #expect(roomOptions.defaultVideoPublishOptions.screenShareEncoding?.maxBitrate == 2_500_000)
     #expect(roomOptions.defaultVideoPublishOptions.screenShareEncoding?.maxFps == 15)
     #expect(roomOptions.defaultVideoPublishOptions.degradationPreference == .auto)
+    // iOS cleans up the voice itself; the Mac's own audio device leaves that to WebRTC.
+    #if os(iOS)
+    let usesPlatformProcessing = true
+    #else
+    let usesPlatformProcessing = false
+    #endif
     #expect(configuration.capture.echoCancellation)
-    #expect(configuration.capture.echoCancellationMode == .software)
+    #expect(configuration.capture.echoCancellationMode == (usesPlatformProcessing ? .platform : .software))
     #expect(configuration.capture.noiseSuppression)
-    #expect(configuration.capture.noiseSuppressionMode == .software)
+    #expect(configuration.capture.noiseSuppressionMode == (usesPlatformProcessing ? .platform : .software))
     let captureOptions = roomOptions.defaultAudioCaptureOptions
     #expect(captureOptions.echoCancellation)
-    #expect(captureOptions.echoCancellationMode == .software)
+    #expect(captureOptions.echoCancellationMode == (usesPlatformProcessing ? .platform : .software))
     #expect(captureOptions.noiseSuppression)
-    #expect(captureOptions.noiseSuppressionMode == .software)
+    #expect(captureOptions.noiseSuppressionMode == (usesPlatformProcessing ? .platform : .software))
     #expect(!captureOptions.typingNoiseDetection)
     #expect(configuration.publishing.quality == .speech)
     #expect(configuration.publishing.discontinuousTransmission)
     #expect(configuration.publishing.redundantEncoding)
-    #expect(configuration.voiceProcessing.platformVoiceProcessingAllowed == false)
+    #expect(configuration.voiceProcessing.platformVoiceProcessingAllowed == usesPlatformProcessing)
     #expect(configuration.voiceProcessing.bypassed == false)
     #expect(configuration.voiceProcessing.microphoneMuteMode == .inputMixer)
   }

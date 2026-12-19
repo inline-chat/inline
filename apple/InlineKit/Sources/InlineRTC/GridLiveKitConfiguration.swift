@@ -45,8 +45,8 @@ struct InlineRTCConfiguration: Equatable, Sendable {
     /// consuming them.
     public var dynacast = true
     /// Total LiveKit reconnect attempts after an established connection drops.
-    /// At the default maximum delay, 180 attempts cover roughly 20 minutes.
-    /// Inline also has an indefinite recovery loop after the SDK gives up.
+    /// At the default maximum delay, 180 attempts cover roughly 20 minutes, but
+    /// `reconnectWatchdogTimeout` hands the call to Inline's own recovery first.
     public var reconnectAttempts = 180
     /// First reconnect delay in seconds.
     public var reconnectAttemptDelay: TimeInterval = 0.3
@@ -67,6 +67,11 @@ struct InlineRTCConfiguration: Equatable, Sendable {
     /// room generation and the concrete LiveKit room handle before acting.
     /// Set to zero to disable.
     public var initialConnectWatchdogTimeout: TimeInterval = 12
+    /// Rebuild a call whose reconnect has not finished after this long. The SDK
+    /// keeps retrying with the token it had when the connection dropped, which the
+    /// server stops accepting; a rebuild gets a new one. Short drops stay with the
+    /// SDK, which resumes them without republishing. Set to zero to disable.
+    public var reconnectWatchdogTimeout: TimeInterval = 40
     /// Wait briefly for a healthy microphone graph before connecting. After
     /// this bound Grid joins listen-only and repairs publication separately,
     /// so a poisoned input device cannot block remote audio indefinitely.

@@ -2156,7 +2156,10 @@ struct GridRTCEngineTests {
     #expect(receipt.locallyActiveRoomCount == 1)
     #expect(receipt.microphonePublicationCount > 0)
     #expect(!receipt.failures.isEmpty)
+    #if os(macOS)
+    // iOS keeps the microphone with the call instead of with each room.
     #expect(await audio.currentSnapshot().captureLeaseCount == 1)
+    #endif
   }
 
   @Test("failed local quiescence fences a replacement room")
@@ -2180,6 +2183,189 @@ struct GridRTCEngineTests {
 
     #expect(await driver.operations().contains("connect:41") == false)
     #expect(await rtc.currentSnapshot().failedLocalQuiescenceCount == 1)
+  }
+
+  @Test("a room that fails to let go once is retried, so the next room connects by itself")
+  func failedLocalQuiescenceRecoversForReplacement() async throws {
+    let audio = GridAudioEngine(
+      driver: RTCFakeAudioDriver(),
+      permissionDriver: TestGridMicrophonePermissionDriver()
+    )
+    let driver = FakeGridRTCDriver(localQuiescenceFailureRoomID: 40, localQuiescenceFailures: 1)
+    var configuration = InlineRTCConfiguration.voice
+    configuration.connection.retirementBarrierTimeout = 0.02
+    let rtc = GridRTCEngine(audio: audio, driver: driver, configuration: configuration)
+    let replacement = InlineRTCSessionID("grid-test:1:41:1")
+
+    await rtc.setDemand(demand(target: .init("grid-test:1:40:1"), microphoneEnabled: false))
+    try await eventuallyRTC { await rtc.currentSnapshot().microphonePublicationState == .published }
+    await rtc.setDemand(demand(target: replacement, microphoneEnabled: false))
+    try await eventuallyRTC(timeout: .seconds(4)) { await rtc.currentSnapshot().state == .connected(replacement) }
+    #expect(await rtc.currentSnapshot().failedLocalQuiescenceCount == 0)
+  }
+
+  @Test("leaving settles as idle once a failed teardown is retried")
+  func failedLocalQuiescenceSettlesAsIdle() async throws {
+    let audio = GridAudioEngine(
+      driver: RTCFakeAudioDriver(),
+      permissionDriver: TestGridMicrophonePermissionDriver(),
+      captureCooldown: .milliseconds(10)
+    )
+    let driver = FakeGridRTCDriver(localQuiescenceFailureRoomID: 40, localQuiescenceFailures: 1)
+    let rtc = GridRTCEngine(audio: audio, driver: driver)
+
+    await rtc.setDemand(demand(target: .init("grid-test:1:40:1"), microphoneEnabled: false))
+    try await eventuallyRTC(timeout: .seconds(4)) {
+      await rtc.currentSnapshot().microphonePublicationState == .published
+    }
+    await rtc.setDemand(InlineRTCDemand())
+    try await eventuallyRTC(timeout: .seconds(4)) { await rtc.currentSnapshot().failedLocalQuiescenceCount == 1 }
+    // The first retry comes after a second.
+    try await eventuallyRTC(timeout: .seconds(4)) { await audio.currentSnapshot().captureLeaseCount == 0 }
+    try await eventuallyRTC(timeout: .seconds(4)) { await rtc.currentSnapshot().state == .idle }
+  }
+
+  @Test("a reconnect that never finishes is rebuilt, and one that does is left alone")
+  func endlessReconnectIsRebuilt() async throws {
+    let audio = GridAudioEngine(
+      driver: RTCFakeAudioDriver(),
+      permissionDriver: TestGridMicrophonePermissionDriver()
+    )
+    let driver = FakeGridRTCDriver()
+    var configuration = InlineRTCConfiguration.voice
+    configuration.connection.reconnectWatchdogTimeout = 0.2
+    let rtc = GridRTCEngine(audio: audio, driver: driver, configuration: configuration)
+    let target = InlineRTCSessionID("grid-test:1:48:1")
+    let connects = { @Sendable in await driver.operations().filter { $0 == "connect:48" }.count }
+
+    await rtc.setDemand(demand(target: target, microphoneEnabled: false))
+    try await eventuallyRTC(timeout: .seconds(4)) { await rtc.currentSnapshot().state == .connected(target) }
+    await driver.emitToCurrentRoom(.reconnecting(mode: .quick))
+    await driver.emitToCurrentRoom(.reconnected(mode: .quick))
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(await connects() == 1)
+
+    await driver.emitToCurrentRoom(.reconnecting(mode: .quick))
+    try await eventuallyRTC(timeout: .seconds(4)) { await connects() == 2 }
+    try await eventuallyRTC(timeout: .seconds(4)) { await rtc.currentSnapshot().state == .connected(target) }
+  }
+
+  @Test("muting applies at once while the connection is being restored")
+  func muteAppliesWhileReconnecting() async throws {
+    let audio = GridAudioEngine(
+      driver: RTCFakeAudioDriver(),
+      permissionDriver: TestGridMicrophonePermissionDriver()
+    )
+    let driver = FakeGridRTCDriver()
+    let rtc = GridRTCEngine(audio: audio, driver: driver)
+    let target = InlineRTCSessionID("grid-test:1:47:1")
+
+    await rtc.setDemand(demand(target: target, microphoneEnabled: true))
+    try await eventuallyRTC { await rtc.currentSnapshot().microphonePublicationState == .published }
+    await driver.emitToCurrentRoom(.reconnecting(mode: .quick))
+    try await eventuallyRTC { await rtc.currentSnapshot().state == .reconnecting(target) }
+    #expect(await driver.currentMutedState(roomID: 47) == false)
+
+    await rtc.setDemand(demand(target: target, microphoneEnabled: false))
+    try await eventuallyRTC { await driver.currentMutedState(roomID: 47) == true }
+    #expect(await rtc.currentSnapshot().state == .reconnecting(target))
+  }
+
+  @Test("another room does not inherit the last room's growing retry delay")
+  func newRoomStartsWithoutOldBackoff() async throws {
+    let audio = GridAudioEngine(
+      driver: RTCFakeAudioDriver(),
+      permissionDriver: TestGridMicrophonePermissionDriver()
+    )
+    let driver = FakeGridRTCDriver(failingConnectRoomIDs: [48, 49])
+    let rtc = GridRTCEngine(audio: audio, driver: driver)
+    let unreachable = InlineRTCSessionID("grid-test:1:48:1")
+    let next = InlineRTCSessionID("grid-test:1:49:1")
+
+    await rtc.setDemand(demand(target: unreachable, microphoneEnabled: false))
+    try await eventuallyRTC(timeout: .seconds(4)) {
+      await rtc.currentSnapshot().state == .backingOff(unreachable, attempt: 2, delaySeconds: 2)
+    }
+    await rtc.setDemand(demand(target: next, microphoneEnabled: false))
+    try await eventuallyRTC {
+      await rtc.currentSnapshot().state == .backingOff(next, attempt: 1, delaySeconds: 1)
+    }
+  }
+
+  @Test("a friend who stays silent does not drop the call again and again")
+  func silentFriendRebuildsAreSpaced() async throws {
+    let audio = GridAudioEngine(
+      driver: RTCFakeAudioDriver(),
+      permissionDriver: TestGridMicrophonePermissionDriver()
+    )
+    let driver = FakeGridRTCDriver()
+    let rtc = GridRTCEngine(audio: audio, driver: driver)
+
+    await rtc.setDemand(demand(target: .init("grid-test:1:51:1"), microphoneEnabled: false))
+    try await eventuallyRTC { await rtc.currentSnapshot().microphonePublicationState == .published }
+    await driver.emitToCurrentRoom(.remoteAudioFlow(identity: "remote", state: .missing))
+    try await eventuallyRTC { await driver.operations().filter { $0 == "connect:51" }.count == 2 }
+    try await eventuallyRTC { await rtc.currentSnapshot().microphonePublicationState == .published }
+    await driver.emitToCurrentRoom(.remoteAudioFlow(identity: "remote", state: .missing))
+    try await Task.sleep(for: .milliseconds(2_500))
+    #expect(await driver.operations().filter { $0 == "connect:51" }.count == 2)
+  }
+
+  @Test("a microphone given up and asked for again at once is not lost with the pause")
+  func lostLeaseIsTakenAgain() async throws {
+    let audioDriver = RTCFakeAudioDriver()
+    let audio = GridAudioEngine(
+      driver: audioDriver,
+      permissionDriver: TestGridMicrophonePermissionDriver()
+    )
+    let rtc = GridRTCEngine(audio: audio, driver: FakeGridRTCDriver())
+    let wish = demand(target: .init("grid-test:1:53:1"), microphoneEnabled: true)
+
+    await rtc.setDemand(wish)
+    try await eventuallyRTC { await rtc.currentSnapshot().microphonePublicationState == .published }
+    audioDriver.emit(.safetyPaused)
+    try await eventuallyRTC { await audio.currentSnapshot().isSafetyPaused }
+    audioDriver.emit(.listeningResumed)
+    try await eventuallyRTC { await !audio.currentSnapshot().isSafetyPaused }
+    #expect(await audio.currentSnapshot().captureLeaseCount == 0)
+
+    await rtc.setDemand(wish)
+    try await eventuallyRTC { await audio.currentSnapshot().captureLeaseCount == 1 }
+  }
+
+  @Test("paused audio is not mistaken for a silent friend until it resumes", arguments: [true, false])
+  func pausedAudioNeverRebuildsTheRoom(soundReturns: Bool) async throws {
+    let audioDriver = RTCFakeAudioDriver()
+    let audio = GridAudioEngine(
+      driver: audioDriver,
+      permissionDriver: TestGridMicrophonePermissionDriver()
+    )
+    let driver = FakeGridRTCDriver()
+    let rtc = GridRTCEngine(audio: audio, driver: driver)
+
+    await rtc.setDemand(demand(target: .init("grid-test:1:52:1"), microphoneEnabled: false))
+    try await eventuallyRTC { await rtc.currentSnapshot().microphonePublicationState == .published }
+    audioDriver.emit(.safetyPaused)
+    try await eventuallyRTC { await audio.currentSnapshot().isSafetyPaused }
+    await driver.emitToCurrentRoom(.remoteAudioFlow(identity: "remote", state: .missing))
+    for _ in 0 ..< 13 {
+      try await Task.sleep(for: .milliseconds(100))
+      #expect(await rtc.currentSnapshot().state == .connected(.init("grid-test:1:52:1")))
+    }
+    #expect(await driver.operations().filter { $0 == "connect:52" }.count == 1)
+
+    audioDriver.emit(.listeningResumed)
+    if soundReturns {
+      // The next check can come before the driver has heard anything.
+      try await Task.sleep(for: .milliseconds(1_200))
+      await driver.emitToCurrentRoom(.remoteAudioFlow(identity: "remote", state: .flowing))
+      try await Task.sleep(for: .seconds(3))
+      #expect(await driver.operations().filter { $0 == "connect:52" }.count == 1)
+    } else {
+      try await eventuallyRTC(timeout: .seconds(8)) {
+        await driver.operations().filter { $0 == "connect:52" }.count == 2
+      }
+    }
   }
 
   @Test("repeated room retirement does not accumulate local cleanup obligations")
@@ -2843,6 +3029,8 @@ struct GridRTCEngineTests {
 }
 
 private actor RTCFakeAudioDriver: GridAudioDriver {
+  nonisolated let events: AsyncStream<GridAudioDriverEvent>
+  private nonisolated let eventContinuation: AsyncStream<GridAudioDriverEvent>.Continuation
   nonisolated let preparationRequiresRTCTransport: Bool
   nonisolated let recordingStartsWithMicrophoneSender: Bool
   private var log: [String] = []
@@ -2867,6 +3055,7 @@ private actor RTCFakeAudioDriver: GridAudioDriver {
     audioSession: InlineAudioSession? = nil,
     nativeAvailabilityTracksMediaDemand: Bool = false
   ) {
+    (events, eventContinuation) = AsyncStream.makeStream(of: GridAudioDriverEvent.self)
     self.preparationRequiresRTCTransport = preparationRequiresRTCTransport
     self.mediaAdmissionBlocked = mediaAdmissionBlocked
     self.audioSession = audioSession
@@ -2876,6 +3065,10 @@ private actor RTCFakeAudioDriver: GridAudioDriver {
     self.inputRouteStartsRecording = inputRouteStartsRecording
     configureFailuresRemaining = max(configureFailures, 0)
     self.recordingStartsWithMicrophoneSender = recordingStartsWithMicrophoneSender
+  }
+
+  nonisolated func emit(_ event: GridAudioDriverEvent) {
+    eventContinuation.yield(event)
   }
 
   func configure(_: InlineRTCConfiguration) async throws {
@@ -3079,6 +3272,8 @@ private actor FakeGridRTCDriver: GridRTCDriver {
   private let blockDisconnectRoomID: Int64?
   private let blockLocalQuiescenceRoomID: Int64?
   private let localQuiescenceFailureRoomID: Int64?
+  private var localQuiescenceFailuresRemaining: Int
+  private let failingConnectRoomIDs: Set<Int64>
   private let disconnectDelay: Duration
   private var blockedConnectContinuations: [CheckedContinuation<Void, Never>] = []
   private var blockedConnectCallsRemaining: Int
@@ -3112,6 +3307,8 @@ private actor FakeGridRTCDriver: GridRTCDriver {
     blockDisconnectRoomID: Int64? = nil,
     blockLocalQuiescenceRoomID: Int64? = nil,
     localQuiescenceFailureRoomID: Int64? = nil,
+    localQuiescenceFailures: Int = .max,
+    failingConnectRoomIDs: Set<Int64> = [],
     publishFailures: Int = 0,
     screenShareFailures: Int = 0,
     disconnectDelay: Duration = .zero
@@ -3139,6 +3336,8 @@ private actor FakeGridRTCDriver: GridRTCDriver {
     self.blockDisconnectRoomID = blockDisconnectRoomID
     self.blockLocalQuiescenceRoomID = blockLocalQuiescenceRoomID
     self.localQuiescenceFailureRoomID = localQuiescenceFailureRoomID
+    localQuiescenceFailuresRemaining = localQuiescenceFailures
+    self.failingConnectRoomIDs = failingConnectRoomIDs
     blockedConnectCallsRemaining = blockedRoomID == nil ? 0 : max(blockedConnectCalls, 0)
     blockedPublishCallsRemaining = blockedPublishRoomID == nil ? 0 : 1
     blockedMuteCallsRemaining = blockedMuteRoomID == nil ? 0 : 1
@@ -3160,6 +3359,7 @@ private actor FakeGridRTCDriver: GridRTCDriver {
     roomIDs[room] = roomID
     mostRecentRoom = room
     log.append("connect:\(roomID)")
+    if failingConnectRoomIDs.contains(roomID) { throw FakeGridRTCDriverError.connectFailed }
     if blockedRoomID == roomID, blockedConnectCallsRemaining > 0 {
       blockedConnectCallsRemaining -= 1
       await withCheckedContinuation { continuation in
@@ -3289,7 +3489,8 @@ private actor FakeGridRTCDriver: GridRTCDriver {
       }
     }
     try? await Task.sleep(for: disconnectDelay)
-    if localQuiescenceFailureRoomID == roomID {
+    if localQuiescenceFailureRoomID == roomID, localQuiescenceFailuresRemaining > 0 {
+      localQuiescenceFailuresRemaining -= 1
       return GridLocalRoomQuiescenceReceipt(
         room: room,
         localResourcesReleased: false,
@@ -3410,6 +3611,7 @@ private actor FakeGridRTCDriver: GridRTCDriver {
 
 private enum FakeGridRTCDriverError: Error {
   case audioConfigureFailed
+  case connectFailed
   case publishFailed
   case screenShareFailed
 }
