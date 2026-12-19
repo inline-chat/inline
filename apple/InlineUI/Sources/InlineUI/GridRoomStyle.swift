@@ -27,9 +27,11 @@ public extension AnyTransition {
     )
   }
 
-  static var gridRoom: AnyTransition {
+  /// A room pops in, unless it is made for someone coming from another room:
+  /// then it is simply there, so their face stays whole on the way in.
+  static func gridRoom(isReceiving: Bool = false) -> AnyTransition {
     .asymmetric(
-      insertion: .scale(scale: 0.72).combined(with: .opacity).animation(GridMotion.appear),
+      insertion: isReceiving ? .identity : .scale(scale: 0.72).combined(with: .opacity).animation(GridMotion.appear),
       removal: .scale(scale: 0.9).combined(with: .opacity).animation(GridMotion.disappear)
     )
   }
@@ -53,14 +55,15 @@ public final class GridFaceTravel {
 
   public init() {}
 
-  /// The people who changed rooms in the latest layout. Asking again with the
-  /// same layout gives the same answer.
-  public func travellers(in grid: InlineProtocol.Grid) -> Set<Int64> {
+  /// The people whose face changed rooms in the latest layout; someone under
+  /// "+N" had no face to bring. `slots` is how many faces a room shows. Asking
+  /// again with the same layout gives the same answer.
+  public func travellers(in grid: InlineProtocol.Grid, slots: Int) -> Set<Int64> {
     let key = grid.gridLayoutKey
     if spaceID == grid.spaceID, layoutKey == key { return travelling }
     var rooms: [Int64: Int64] = [:]
     for room in grid.rooms {
-      for avatar in room.avatars { rooms[avatar.user.id] = room.id }
+      for avatar in GridRoomFaces.visible(room.avatars, slots: slots) { rooms[avatar.user.id] = room.id }
     }
     let previous = spaceID == grid.spaceID ? roomOfUser : [:]
     travelling = Set(rooms.keys.filter { previous[$0] != nil && previous[$0] != rooms[$0] })
@@ -154,6 +157,13 @@ private struct GridRoomButton<Target: View>: ViewModifier {
   }
 }
 
+public extension GridRoom {
+  /// Someone is on their way into this room, so it lies over the others.
+  func isReceiving(_ travellers: Set<Int64>) -> Bool {
+    avatars.contains { travellers.contains($0.user.id) }
+  }
+}
+
 public extension View {
   /// The room surface: glass, tinted with the accent while you are in it.
   func gridRoomGlass(isCurrent: Bool, accent: Color) -> some View {
@@ -205,9 +215,18 @@ private struct GridDoubleTapGuard: ViewModifier {
       .task(id: isActive) {
         isReady = false
         guard isActive else { return }
-        try? await Task.sleep(for: .milliseconds(350))
+        try? await Task.sleep(for: Self.interval)
         isReady = !Task.isCancelled
       }
+  }
+
+  /// How long a second tap still belongs to the first.
+  private static var interval: Duration {
+    #if os(macOS)
+    .seconds(NSEvent.doubleClickInterval)
+    #else
+    .milliseconds(350)
+    #endif
   }
 }
 

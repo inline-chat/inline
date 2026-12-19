@@ -2711,8 +2711,10 @@ public final class GridRoomService {
 
   private func applyPendingMembershipIntent() {
     // You left while a change was still at the server. A read that sees it
-    // land, before its answer does, must not bring you back.
-    if cancelPendingMembershipClaim, case .leave = submittedMembership {
+    // land must not bring you back, whether its answer is late or lost.
+    if cancelPendingMembershipClaim || membershipRepair?.intent == .leave,
+       case .leave = submittedMembership
+    {
       for spaceID in Array(grids.keys) {
         guard let change = GridOptimisticState.leaving(spaceID: spaceID, in: grids) else { continue }
         grids.merge(change.nextGrids) { _, next in next }
