@@ -384,6 +384,43 @@ struct GridMembershipRepairTests {
     await fixture.close()
   }
 
+  @Test("leaving a change whose answer was lost never shows you back in the room", arguments: [true, false])
+  func leaveStaysLeftDuringRepair(leavesBeforeLoss: Bool) async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control)
+    do {
+      try await fixture.seedAccount()
+      try await fixture.admit(extraRoomIDs: [8])
+      try await fixture.enableTransferForPublicActions()
+      serve(fixture.claimResult(membershipID: "membership-a", extraRoomIDs: [8]), on: control)
+
+      fixture.service.join(roomID: 8)
+      try await eventuallyGridAuthority { control.submissions.count == 1 }
+      if leavesBeforeLoss { fixture.service.leaveCurrentRoom(spaceID: 42) }
+      control.holdsNextGridRead = true
+      control.loseReply(0)
+      try await eventually(fixture, control, "the repair's read") { control.heldGridRead != nil }
+      if !leavesBeforeLoss { fixture.service.leaveCurrentRoom(spaceID: 42) }
+
+      // The change landed, and the rooms are read again before the repair finishes.
+      serve(fixture.claimResult(membershipID: "membership-b", revision: 5, extraRoomIDs: [8]), on: control)
+      await fixture.service.handle(GridEvent.with { $0.changed = .with { $0.spaceIds = [42] } })
+      try await eventually(fixture, control, "the newer read") { fixture.service.grids[42]?.revision == 5 }
+      #expect(fixture.service.membershipMutationInFlight)
+      #expect(ownedRoomID(fixture.service) == nil)
+      #expect(fixture.service.currentSessionRoom == nil)
+
+      control.releaseGridRead()
+      try await eventually(fixture, control, "leave") { control.submissions.count == 2 }
+      #expect(control.submissions[1].method == .leaveGridRoom)
+      #expect(ownedRoomID(fixture.service) == nil)
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
   @Test("a refused tap leaves the screen even when a newer read arrived first")
   func refusedTapIsUndoneOnANewerRead() async throws {
     let control = GridAuthorityMembershipControl()
