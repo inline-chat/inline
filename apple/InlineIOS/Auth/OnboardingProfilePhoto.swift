@@ -1,6 +1,8 @@
 import ImageIO
+#if !IOS_ONBOARDING_GALLERY_APP
+import InlineAvatarCore
+#endif
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct OnboardingProfilePhoto {
   enum FileFormat {
@@ -42,7 +44,7 @@ enum OnboardingProfilePhotoError: LocalizedError {
 }
 
 enum OnboardingProfilePhotoProcessor {
-  static func prepare(_ data: Data, cropToSquare: Bool = true) async throws -> Data {
+  static func prepare(_ data: Data, cropToSquare: Bool = true) async throws -> AvatarPhoto.Encoded {
     try await Task.detached(priority: .userInitiated) {
       guard data.count <= 10 * 1_024 * 1_024 else { throw OnboardingProfilePhotoError.imageTooLarge }
       guard let source = CGImageSourceCreateWithData(data as CFData, [
@@ -57,30 +59,13 @@ enum OnboardingProfilePhotoProcessor {
         ] as CFDictionary)
       else { throw OnboardingProfilePhotoError.invalidImage }
 
-      let output: CGImage
-      if cropToSquare {
-        let side = min(thumbnail.width, thumbnail.height)
-        guard let cropped = thumbnail.cropping(to: CGRect(
-          x: (thumbnail.width - side) / 2,
-          y: (thumbnail.height - side) / 2,
-          width: side,
-          height: side
-        )) else { throw OnboardingProfilePhotoError.invalidImage }
-        output = cropped
-      } else {
-        output = thumbnail
-      }
-
-      // Re-encode pixels only: never upload the original location/EXIF metadata. JPEG, as photos
-      // picked from the library are; the server renders every avatar size from it.
-      let encoded = NSMutableData()
-      guard let destination = CGImageDestinationCreateWithData(encoded, UTType.jpeg.identifier as CFString, 1, nil)
-      else { throw OnboardingProfilePhotoError.invalidImage }
-      CGImageDestinationAddImage(destination, output, [
-        kCGImageDestinationLossyCompressionQuality: 0.86,
-      ] as CFDictionary)
-      guard CGImageDestinationFinalize(destination) else { throw OnboardingProfilePhotoError.invalidImage }
-      return encoded as Data
+      // Re-encode pixels only: never upload the original location/EXIF metadata. The server renders
+      // every avatar size from this.
+      let encoded = cropToSquare
+        ? AvatarPhoto.encodeSquare(thumbnail, maximumSide: 1_280)
+        : AvatarPhoto.encode(thumbnail)
+      guard let encoded else { throw OnboardingProfilePhotoError.invalidImage }
+      return encoded
     }.value
   }
 }
@@ -113,9 +98,7 @@ struct OnboardingProfilePhotoPicker<Avatar: View>: View {
     } label: {
       Group {
         if let photo {
-          Image(uiImage: photo.image)
-            .resizable()
-            .scaledToFill()
+          AvatarPhotoView(image: photo.image, size: size)
         } else if hasExistingPhoto {
           avatar
         } else {
@@ -129,7 +112,6 @@ struct OnboardingProfilePhotoPicker<Avatar: View>: View {
         }
       }
       .frame(width: size, height: size)
-      .clipShape(Circle())
       .contentShape(Circle())
     }
     .buttonStyle(.plain)
@@ -190,10 +172,10 @@ struct OnboardingProfilePhotoPicker<Avatar: View>: View {
 
   private func accept(_ croppedImage: UIImage) {
     do {
-      guard let data = croppedImage.jpegData(compressionQuality: 0.86) else {
+      guard let encoded = croppedImage.cgImage.flatMap({ AvatarPhoto.encode($0) }) else {
         throw OnboardingProfilePhotoError.invalidImage
       }
-      let selectedPhoto = try OnboardingProfilePhoto(data: data, fileFormat: .jpeg)
+      let selectedPhoto = try OnboardingProfilePhoto(data: encoded.data, fileFormat: encoded.isPNG ? .png : .jpeg)
       photo = selectedPhoto
       errorMessage = ""
       upload(selectedPhoto)
@@ -297,9 +279,7 @@ struct OnboardingXPhotoPicker: View {
       OnboardingFormPage(focus: $isFocused, autofocus: state.photo == nil) {
         Group {
           if let photo = state.photo {
-            Image(uiImage: photo.image)
-              .resizable()
-              .scaledToFill()
+            AvatarPhotoView(image: photo.image, size: 104)
           } else {
             Circle()
               .fill(Color(uiColor: .secondarySystemBackground))
@@ -311,7 +291,6 @@ struct OnboardingXPhotoPicker: View {
           }
         }
         .frame(width: 104, height: 104)
-        .clipShape(Circle())
         .accessibilityLabel(state.photo == nil ? "No X photo selected" : "X profile photo preview")
 
         VStack(spacing: 8) {
@@ -384,7 +363,11 @@ struct OnboardingXPhotoPicker: View {
         let prepared = try await OnboardingProfilePhotoProcessor.prepare(data, cropToSquare: cropToSquare)
         try Task.checkCancellation()
         guard requestID == request, normalizedHandle == username else { return }
-        state = .found(try OnboardingProfilePhoto(data: prepared, xHandle: username, fileFormat: .jpeg))
+        state = .found(try OnboardingProfilePhoto(
+          data: prepared.data,
+          xHandle: username,
+          fileFormat: prepared.isPNG ? .png : .jpeg
+        ))
       } catch {
         guard !Task.isCancelled, requestID == request, normalizedHandle == username else { return }
         state = .failed(error.localizedDescription)

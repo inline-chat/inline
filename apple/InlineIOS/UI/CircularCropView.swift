@@ -1,5 +1,10 @@
+#if !IOS_ONBOARDING_GALLERY_APP
+import InlineAvatarCore
+#endif
 import SwiftUI
 
+/// Crops a photo to the shape it is shown in. A cutout (see `AvatarPhotoShape`) starts out whole, in a
+/// square, and can be made smaller than the crop.
 struct CircularCropView: View {
   let image: UIImage
   let cornerRadiusRatio: CGFloat
@@ -15,6 +20,7 @@ struct CircularCropView: View {
   @State private var displayImage: UIImage
   @State private var hasInitializedTransform = false
 
+  private let isCutout: Bool
   private let outputSize: CGFloat = 320
   private let baseCircleRatio: CGFloat = 0.82
   private let maxScaleMultiplier: CGFloat = 4.0
@@ -25,11 +31,13 @@ struct CircularCropView: View {
     self.onCrop = onCrop
     let normalized = image.imageOrientation == .up ? image : Self.normalizedImage(image)
     _displayImage = State(initialValue: normalized)
+    isCutout = cornerRadiusRatio == 0.5 && normalized.cgImage.map { AvatarPhotoShape($0) } == .cutout
   }
 
   var body: some View {
     ZStack {
-      Color.black.ignoresSafeArea()
+      // A dark drawing on a transparent background would be lost on black.
+      (isCutout ? Color(white: 0.5) : .black).ignoresSafeArea()
       GeometryReader { geo in
         let diameter = circleDiameter(in: geo.size)
         let minScale = minImageScale(in: geo.size, circleDiameter: diameter)
@@ -194,7 +202,9 @@ struct CircularCropView: View {
   }
 
   private func cropShape(diameter: CGFloat) -> AnyShape {
-    if cornerRadiusRatio == 0.5 {
+    if isCutout {
+      AnyShape(Rectangle())
+    } else if cornerRadiusRatio == 0.5 {
       AnyShape(Circle())
     } else {
       AnyShape(RoundedRectangle(cornerRadius: diameter * cornerRadiusRatio, style: .continuous))
@@ -233,15 +243,17 @@ struct CircularCropView: View {
       x: (center.x - imageOrigin.x) / viewScale,
       y: (center.y - imageOrigin.y) / viewScale
     )
-    let cropSide = min(diameter / viewScale, imgSize.width, imgSize.height)
+    let cropSide = isCutout ? diameter / viewScale : min(diameter / viewScale, imgSize.width, imgSize.height)
     var cropRect = CGRect(
       x: imageCenter.x - cropSide / 2,
       y: imageCenter.y - cropSide / 2,
       width: cropSide,
       height: cropSide
     )
-    cropRect.origin.x = min(max(cropRect.origin.x, 0), imgSize.width - cropRect.width)
-    cropRect.origin.y = min(max(cropRect.origin.y, 0), imgSize.height - cropRect.height)
+    if !isCutout {
+      cropRect.origin.x = min(max(cropRect.origin.x, 0), imgSize.width - cropRect.width)
+      cropRect.origin.y = min(max(cropRect.origin.y, 0), imgSize.height - cropRect.height)
+    }
 
     let renderer = UIGraphicsImageRenderer(size: CGSize(width: outputSize, height: outputSize))
     return renderer.image { _ in
@@ -264,6 +276,10 @@ struct CircularCropView: View {
     let imageSize = displayImage.size
     guard container.width > 0, container.height > 0, imageSize.width > 0, imageSize.height > 0 else {
       return 1
+    }
+
+    if isCutout {
+      return circleDiameter / max(imageSize.width, imageSize.height)
     }
 
     let scaleForWidth = container.width / imageSize.width

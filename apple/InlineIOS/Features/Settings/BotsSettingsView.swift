@@ -1,4 +1,5 @@
 import Auth
+import InlineAvatarCore
 import InlineKit
 import InlineProtocol
 import InlineUI
@@ -381,14 +382,14 @@ final class IOSBotsSettingsModel {
 
   func uploadPhoto(_ botID: Int64, image: UIImage, realtimeV2: RealtimeV2) async {
     await perform(botID, failure: "Could not update the bot photo. Try another image.") {
-      guard let data = image.jpegData(compressionQuality: 0.86) else {
+      guard let photo = image.cgImage.flatMap({ AvatarPhoto.encode($0) }) else {
         throw TransactionExecutionError.invalid
       }
       let upload = try await ApiClient.shared.uploadFile(
         type: .photo,
-        data: data,
-        filename: "bot-profile-photo.jpg",
-        mimeType: .imageJpeg,
+        data: photo.data,
+        filename: photo.isPNG ? "bot-profile-photo.png" : "bot-profile-photo.jpg",
+        mimeType: photo.isPNG ? .imagePng : .imageJpeg,
         progress: { _ in }
       )
       try await updateBotProfile(botID, photoFileUniqueId: upload.fileUniqueId, realtimeV2: realtimeV2)
