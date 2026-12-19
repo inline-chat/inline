@@ -73,7 +73,7 @@ struct GridContent: View {
   let roomIdentity: (Int64) -> Int64
   let audioLevel: (Int64) -> Float
   let isScreenSharing: (GridAvatar) -> Bool
-  let connectionState: GridMediaConnectionStatus
+  let isConnecting: Bool
   let onCreate: () -> Void
   let onRetry: () -> Void
   let onJoin: (Int64) -> Void
@@ -101,7 +101,7 @@ struct GridContent: View {
                 faces: faces,
                 audioLevel: audioLevel,
                 isScreenSharing: isScreenSharing,
-                connectionState: connectionState,
+                isConnecting: isConnecting,
                 onJoin: { onJoin(room.id) },
                 onLeave: onLeave,
                 onToggleMicrophone: onToggleMicrophone,
@@ -175,7 +175,7 @@ private struct GridRoomCard: View {
   let faces: Namespace.ID
   let audioLevel: (Int64) -> Float
   let isScreenSharing: (GridAvatar) -> Bool
-  let connectionState: GridMediaConnectionStatus
+  let isConnecting: Bool
   let onJoin: () -> Void
   let onLeave: () -> Void
   let onToggleMicrophone: () -> Void
@@ -198,7 +198,7 @@ private struct GridRoomCard: View {
           faces: faces,
           audioLevel: audioLevel,
           isScreenSharing: isScreenSharing,
-          connectionState: connectionState,
+          isConnecting: isConnecting,
           onLeave: onLeave,
           onToggleMicrophone: onToggleMicrophone,
           onOpenScreenShare: onOpenScreenShare,
@@ -212,7 +212,7 @@ private struct GridRoomCard: View {
             faces: faces,
             audioLevel: audioLevel,
             isScreenSharing: isScreenSharing,
-            connectionState: .disconnected,
+            isConnecting: false,
             onLeave: onLeave,
             onToggleMicrophone: onToggleMicrophone,
             onOpenScreenShare: onOpenScreenShare,
@@ -290,7 +290,7 @@ private struct GridRoomSurface: View {
   let faces: Namespace.ID
   let audioLevel: (Int64) -> Float
   let isScreenSharing: (GridAvatar) -> Bool
-  let connectionState: GridMediaConnectionStatus
+  let isConnecting: Bool
   let onLeave: () -> Void
   let onToggleMicrophone: () -> Void
   let onOpenScreenShare: (GridAvatar) -> Void
@@ -305,7 +305,7 @@ private struct GridRoomSurface: View {
           allowsLocalControls: isCurrent,
           audioLevel: audioLevel,
           isScreenSharing: isScreenSharing,
-          showsLocalConnectingIndicator: isCurrent && connectionState == .connecting,
+          isConnecting: isCurrent && isConnecting,
           onLeave: onLeave,
           onToggleMicrophone: onToggleMicrophone,
           onOpenScreenShare: onOpenScreenShare,
@@ -387,7 +387,7 @@ private struct GridRoomAvatars: View {
   let allowsLocalControls: Bool
   let audioLevel: (Int64) -> Float
   let isScreenSharing: (GridAvatar) -> Bool
-  let showsLocalConnectingIndicator: Bool
+  let isConnecting: Bool
   let onLeave: () -> Void
   let onToggleMicrophone: () -> Void
   let onOpenScreenShare: (GridAvatar) -> Void
@@ -401,7 +401,7 @@ private struct GridRoomAvatars: View {
           allowsLocalControls: allowsLocalControls,
           audioLevel: audioLevel(avatar.user.id),
           isScreenSharing: isScreenSharing(avatar),
-          showsConnectingIndicator: showsLocalConnectingIndicator && avatar.ownedByCurrentSession,
+          showsConnectingDot: isConnecting && !avatar.ownedByCurrentSession,
           onLeave: onLeave,
           onToggleMicrophone: onToggleMicrophone,
           onOpenScreenShare: { onOpenScreenShare(avatar) },
@@ -477,7 +477,7 @@ private struct GridSpeakingAvatar: View {
   let allowsLocalControls: Bool
   let audioLevel: Float
   let isScreenSharing: Bool
-  let showsConnectingIndicator: Bool
+  let showsConnectingDot: Bool
   let onLeave: () -> Void
   let onToggleMicrophone: () -> Void
   let onOpenScreenShare: () -> Void
@@ -493,7 +493,7 @@ private struct GridSpeakingAvatar: View {
             user: avatar.user,
             audioLevel: audioLevel,
             microphoneEnabled: avatar.microphoneEnabled,
-            showsConnectingIndicator: showsConnectingIndicator,
+            showsConnectingDot: false,
             isScreenSharing: isScreenSharing,
             size: 45
           )
@@ -505,7 +505,7 @@ private struct GridSpeakingAvatar: View {
           user: avatar.user,
           audioLevel: audioLevel,
           microphoneEnabled: avatar.ownedByCurrentSession && !allowsLocalControls ? false : avatar.microphoneEnabled,
-          showsConnectingIndicator: false,
+          showsConnectingDot: showsConnectingDot,
           isScreenSharing: isScreenSharing,
           size: 45
         )
@@ -572,7 +572,7 @@ private struct GridAvatarImage: View {
   let user: InlineProtocol.User
   let audioLevel: Float
   let microphoneEnabled: Bool
-  let showsConnectingIndicator: Bool
+  let showsConnectingDot: Bool
   let isScreenSharing: Bool
   let size: CGFloat
 
@@ -590,15 +590,21 @@ private struct GridAvatarImage: View {
           // to the ring so avatar loading/content never inherits the animation.
           .animation(.easeOut(duration: 0.12), value: audioLevel)
       )
-      .overlay(alignment: .bottomTrailing) {
-        if showsConnectingIndicator {
-          GridAvatarConnectingIndicator()
+      // Someone you can't hear yet.
+      .overlay(alignment: .topTrailing) {
+        ZStack {
+          if showsConnectingDot {
+            GridConnectingDot(accent: Color(nsColor: Theme.accentColor))
+              .transition(.gridBadge)
+          }
         }
+        .offset(x: 2, y: -2)
+        .animation(.smoothSnappy, value: showsConnectingDot)
       }
       // The screen share badge holds the trailing corner, so muted moves over.
       .overlay(alignment: isScreenSharing ? .bottomLeading : .bottomTrailing) {
         ZStack {
-          if !microphoneEnabled, !showsConnectingIndicator {
+          if !microphoneEnabled {
             GridMutedBadge(diameter: 16)
               .transition(.gridBadge)
           }
@@ -683,25 +689,5 @@ private struct GridAvatarScreenShareControl: View {
       }
       .scaleEffect(isHovered ? 1.06 : 1)
       .frame(width: 32, height: 32)
-  }
-}
-
-private struct GridAvatarConnectingIndicator: View {
-  @State private var isPulsing = false
-
-  var body: some View {
-    Circle()
-      .fill(Color(nsColor: Theme.accentColor))
-      .frame(width: 7, height: 7)
-      .scaleEffect(isPulsing ? 1.2 : 0.85)
-      .opacity(isPulsing ? 1 : 0.55)
-      .padding(2)
-      .background(.regularMaterial, in: Circle())
-      .transition(.scale.combined(with: .opacity))
-      .onAppear {
-        withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-          isPulsing = true
-        }
-      }
   }
 }
