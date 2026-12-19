@@ -231,14 +231,14 @@ private struct GridRoomList: View {
     let call = GridLocalCall(store: store)
     ScrollView {
       if let grid = store.grid(spaceID: spaceID) {
-        let travellers = travel.travellers(in: grid)
+        let travellers = travel.travellers(in: grid, slots: GridRoomCapsule.visibleAvatarCount)
         // Rooms keep the server's order, as on the Mac: they never jump.
         GridRoomFlowLayout(spacing: 12) {
           ForEach(grid.rooms.map { (store.displayIdentity(roomID: $0.id), $0) }, id: \.0) { item in
             GridRoomCapsule(
               store: store, call: call, room: item.1, faces: faces, travellers: travellers, onViewShare: onViewShare
             )
-            .transition(.gridRoom)
+            .transition(.gridRoom(isReceiving: item.1.isReceiving(travellers)))
           }
           // A new room shows at once as a stand-in with you in it.
           Button {
@@ -286,7 +286,7 @@ private struct GridRoomCapsule: View {
   @State private var draftTitle = ""
 
   /// Faces fit four to a room on any iPhone; a fuller room shows "+N" in the last slot.
-  private static let visibleAvatarCount = 4
+  static let visibleAvatarCount = 4
   /// Your face with its microphone ring; rooms are sized from it.
   static let faceSize: CGFloat = 56
   static let roomSize: CGFloat = faceSize + 16
@@ -328,8 +328,8 @@ private struct GridRoomCapsule: View {
           .transition(.scale(scale: 0.88).combined(with: .opacity))
       }
     }
-    // Your face crosses over other rooms on its way here.
-    .zIndex(isCurrent ? 1 : 0)
+    // A face crosses over other rooms on its way here.
+    .zIndex(room.isReceiving(travellers) ? 2 : isCurrent ? 1 : 0)
     .sensoryFeedback(.impact(weight: .light), trigger: isCurrent) { _, isCurrent in isCurrent }
     .accessibilityElement(children: .contain)
     .accessibilityLabel(accessibilityLabel)
