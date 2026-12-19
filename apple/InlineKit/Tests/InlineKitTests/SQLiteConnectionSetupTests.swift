@@ -147,11 +147,17 @@ struct SQLiteConnectionSetupTests {
 
   // MARK: - Helpers
 
+  #if os(macOS)
   static let lockProbe = "/usr/bin/python3"
+  #else
+  // Only macOS can start another process, so the tests that need one are skipped.
+  static let lockProbe = ""
+  #endif
 
   /// Asks a separate process to take a write lock on SQLite's shared-lock range of the file without waiting.
   /// POSIX locks only conflict across processes, so this is how another app process would see the file.
   private static func otherProcessCanLockForWriting(_ path: String) -> Bool? {
+    #if os(macOS)
     let script = """
     import fcntl, os, sys
     fd = os.open(sys.argv[1], os.O_RDWR)
@@ -174,6 +180,9 @@ struct SQLiteConnectionSetupTests {
       case "busy": return false
       default: return nil
     }
+    #else
+    return nil
+    #endif
   }
 
   private static func makeDirectory() throws -> URL {

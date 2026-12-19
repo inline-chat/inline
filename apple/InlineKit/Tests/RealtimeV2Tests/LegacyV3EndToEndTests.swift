@@ -1,3 +1,5 @@
+// Runs a server script with Process, which only macOS has.
+#if os(macOS)
 import AsyncAlgorithms
 @testable import Auth
 import Foundation
@@ -219,3 +221,4 @@ private final class E2EPreferenceBox: @unchecked Sendable {
     .init(prefersLegacy: { [self] in prefersLegacy }, record: { [self] next in lock.withLock { value = next } })
   }
 }
+#endif
