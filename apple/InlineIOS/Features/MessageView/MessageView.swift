@@ -209,7 +209,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
         statusSize: content.statusSize,
         statusColor: content.statusColor,
         pillPadding: layout.timePlacement == .overlay ? content.input.metrics.timeOverlayPadding : nil,
-        animated: animated
+        sameMessage: isSameMessage
       )
 
       let models = Dictionary(content.reactions.map { ($0.emoji, $0) }, uniquingKeysWith: { first, _ in first })
@@ -601,10 +601,12 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
   /// A bitmap of everything inside the bubble, for the send animation's landing.
   func sendAnimationBubbleSnapshot() -> UIView? {
     guard let frames = sendAnimationTargetFrames() else { return nil }
-    return bubbleContentView.sendAnimationLayerSnapshotView(
-      in: convert(frames.bubble, to: bubbleContentView),
-      debugName: "next-target-bubble"
-    )
+    return timeView.statusView.withoutStatus {
+      bubbleContentView.sendAnimationLayerSnapshotView(
+        in: convert(frames.bubble, to: bubbleContentView),
+        debugName: "next-target-bubble"
+      )
+    }
   }
 
   /// The bubble's background and, separately, everything on it, for a send flight that grows the
@@ -623,7 +625,9 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     }
     let wasHidden = bubbleView.isHidden
     bubbleView.isHidden = true
-    let content = bubbleContentView.sendAnimationLayerSnapshotView(in: rect, debugName: "next-target-content")
+    let content = timeView.statusView.withoutStatus {
+      bubbleContentView.sendAnimationLayerSnapshotView(in: rect, debugName: "next-target-content")
+    }
     bubbleView.isHidden = wasHidden
     guard let content else { return nil }
     // Corners stay whole and the middle stretches, from the composer's field size to the bubble's.

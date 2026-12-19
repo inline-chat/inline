@@ -70,8 +70,7 @@ final class TimelineRowView: UIView {
   var isSendTargetHidden = false {
     didSet {
       alpha = isSendTargetHidden ? 0 : 1
-      // The flight shows the bubble as it was when it took off; a check that came meanwhile pops on landing.
-      messageView?.timeView.holdsStatusPop = isSendTargetHidden
+      messageView?.timeView.statusView.isInFlight = isSendTargetHidden
     }
   }
 
@@ -530,7 +529,7 @@ final class TimelineRowView: UIView {
   func prepareForReuse() {
     accessibilityElementsHidden = false
     isMenuSourceHidden = false
-    messageView?.timeView.dropHeldStatusPop()
+    messageView?.timeView.statusView.prepareForReuse()
     isSendTargetHidden = false
     replyMessage = nil
     messageActions = nil

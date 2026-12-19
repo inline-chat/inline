@@ -8,7 +8,6 @@ private let dateFormatter: DateFormatter = {
 }()
 
 class MessageTimeAndStatus: UIView {
-  private static let statusTransitionDuration: CFTimeInterval = 0.25
   private var symbolSize: CGFloat {
     ChatTypography.font(11, style: .caption2, compatibleWith: traitCollection).pointSize
   }
@@ -41,8 +40,8 @@ class MessageTimeAndStatus: UIView {
     return label
   }()
 
-  private let statusImageView: UIImageView = {
-    let imageView = UIImageView()
+  let statusImageView: MessageDeliveryStatusView = {
+    let imageView = MessageDeliveryStatusView()
     imageView.contentMode = .scaleAspectFit
     imageView.translatesAutoresizingMaskIntoConstraints = false
     imageView.setContentHuggingPriority(.required, for: .horizontal)
@@ -51,7 +50,6 @@ class MessageTimeAndStatus: UIView {
   }()
 
   private var fullMessage: FullMessage
-  private var displayedStatus: MessageSendingStatus?
 
   var message: Message {
     fullMessage.message
@@ -76,14 +74,14 @@ class MessageTimeAndStatus: UIView {
     initiallyDisplaying status: MessageSendingStatus? = nil
   ) {
     fullMessage = message
-    displayedStatus = status ?? message.message.status
     super.init(frame: .zero)
     setupViews()
+    updateAppearance(status: status ?? message.message.status, sameMessage: false, animated: false)
     registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: MessageTimeAndStatus, _: UITraitCollection) in
       view.dateLabel.font = ChatTypography.font(11, style: .caption2, compatibleWith: view.traitCollection)
       view.symbolWidthConstraint?.constant = view.symbolSize
       view.symbolHeightConstraint?.constant = view.symbolSize
-      view.updateStatusImage(animated: false)
+      view.statusImageView.updateFailureSize()
       view.invalidateIntrinsicContentSize()
     }
   }
@@ -98,7 +96,6 @@ class MessageTimeAndStatus: UIView {
     addSubview(statusImageView)
 
     setupConstraints()
-    setupAppearance(animated: false)
   }
 
   func setupConstraints() {
@@ -126,61 +123,15 @@ class MessageTimeAndStatus: UIView {
   }
 
   func updateMessage(_ fullMessage: FullMessage, animated: Bool) {
-    let previousStatus = displayedStatus
+    let sameMessage = self.fullMessage.id == fullMessage.id
     self.fullMessage = fullMessage
-    displayedStatus = message.status
+    updateAppearance(status: message.status, sameMessage: sameMessage, animated: animated)
+  }
 
+  private func updateAppearance(status: MessageSendingStatus?, sameMessage: Bool, animated: Bool) {
     dateLabel.text = dateFormatter.string(from: message.date)
     dateLabel.textColor = textColor
     statusImageView.tintColor = imageColor
-
-    guard previousStatus != displayedStatus else { return }
-    updateStatusImage(animated: animated)
-  }
-
-  private func setupAppearance(animated: Bool) {
-    dateLabel.text = dateFormatter.string(from: message.date)
-    dateLabel.textColor = textColor
-
-    updateStatusImage(animated: animated)
-    statusImageView.tintColor = imageColor
-  }
-
-  private func updateStatusImage(animated: Bool) {
-    let imageName: String
-    let symbolConfig = UIImage.SymbolConfiguration(font: ChatTypography.font(
-      11, weight: .medium, style: .caption2, compatibleWith: traitCollection
-    ))
-
-    switch displayedStatus {
-      case .sent:
-        imageName = "checkmark"
-        statusImageView.preferredSymbolConfiguration = symbolConfig
-      case .sending:
-        imageName = "clock"
-        statusImageView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(font: ChatTypography.font(
-          10, weight: .medium, style: .caption2, compatibleWith: traitCollection
-        ))
-      case .failed:
-        imageName = "exclamationmark"
-        statusImageView.preferredSymbolConfiguration = symbolConfig
-      case .none:
-        imageName = ""
-    }
-
-    if let newImage = UIImage(systemName: imageName) {
-      if animated, !UIAccessibility.isReduceMotionEnabled, statusImageView.image != nil {
-        let transition = CATransition()
-        transition.duration = Self.statusTransitionDuration
-        transition.timingFunction = CAMediaTimingFunction(name: .default)
-        transition.type = .fade
-        statusImageView.layer.add(transition, forKey: "contents")
-        statusImageView.image = newImage
-      } else {
-        statusImageView.image = newImage
-      }
-    } else {
-      statusImageView.image = nil
-    }
+    statusImageView.configure(outgoing ? status : nil, sameMessage: sameMessage, animated: animated)
   }
 }

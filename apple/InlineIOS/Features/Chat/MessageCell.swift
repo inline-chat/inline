@@ -403,6 +403,7 @@ class MessageCollectionViewCell: UICollectionViewCell, UIGestureRecognizerDelega
   }
 
   func prepareInsertionAnimation() {
+    if isPreparedForSendAnimationTarget { sendStatusView?.isInFlight = false }
     isPreparedForSendAnimationTarget = false
     alpha = 0
     contentView.alpha = 1
@@ -435,9 +436,21 @@ class MessageCollectionViewCell: UICollectionViewCell, UIGestureRecognizerDelega
     messageView?.animateInitialDeliveryAcknowledgementIfNeeded()
   }
 
+  private var sendStatusView: MessageDeliveryStatusView? {
+    if showsNextMessageView { return nextMessageView?.timeView.statusView }
+    guard let messageView else { return nil }
+    return messageView.shouldShowFloatingMetadata
+      ? messageView.floatingMetadataView.statusImageView
+      : messageView.metadataView.statusImageView
+  }
+
   private func setSendAnimationTargetPrepared(_ prepared: Bool) {
     SendMessageAnimationActions.performWithoutAnimation {
       clearSendAnimationTargetLayerAnimations()
+      // Ordinary visible cells also pass through here. Leave their lazy metadata views alone.
+      if prepared || isPreparedForSendAnimationTarget {
+        sendStatusView?.isInFlight = prepared
+      }
       isPreparedForSendAnimationTarget = prepared
       alpha = 1
       contentView.alpha = prepared ? 0 : 1
@@ -473,10 +486,9 @@ class MessageCollectionViewCell: UICollectionViewCell, UIGestureRecognizerDelega
       guard let messageView else { return nil }
 
       return withSendAnimationFittedTargetLayout { geometry in
-        let bubbleSnapshotView = SendMessageAnimationTargetSnapshotting.makeSnapshot(
-          from: messageView.bubbleView,
-          side: bubbleTailSide
-        )
+        let bubbleSnapshotView = sendStatusView?.withoutStatus {
+          SendMessageAnimationTargetSnapshotting.makeSnapshot(from: messageView.bubbleView, side: bubbleTailSide)
+        }
         guard let bubbleSnapshotView else {
           return nil
         }
@@ -741,6 +753,7 @@ class MessageCollectionViewCell: UICollectionViewCell, UIGestureRecognizerDelega
     contentView.alpha = 1
     contentView.transform = Self.contentTransform
     isPreparedForSendAnimationTarget = false
+    nextMessageView?.timeView.statusView.prepareForReuse()
 
     resetCell()
     panGesture?.isEnabled = true
