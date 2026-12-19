@@ -275,7 +275,8 @@ public actor InlineRTCSession {
     case let .audio(snapshot):
       let previous = latestAudioSnapshot
       latestAudioSnapshot = snapshot
-      if previous?.isPrepared != snapshot.isPrepared
+      if previous?.isConfigured != snapshot.isConfigured
+        || previous?.isPrepared != snapshot.isPrepared
         || previous?.microphonePermission != snapshot.microphonePermission {
         await rtc.audioAvailabilityChanged()
       }
