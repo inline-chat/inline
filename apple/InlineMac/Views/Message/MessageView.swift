@@ -1367,12 +1367,14 @@ class MessageViewAppKit: NSView {
     }
     view.configure(
       message,
+      surface: isTimeOverlay ? .overlay : usesOutgoingBubbleStyle ? .outgoingBubble : .plain,
       fallbackRTL: props.isRtl || userInterfaceLayoutDirection == .rightToLeft,
       action: currentAcknowledgementAction(),
       animated: animated
     )
   }
 
+  /// Right after the time, centered on it.
   private func layoutAcknowledgement() {
     guard hasAcknowledgement, let acknowledgementView else {
       if let acknowledgementView, !acknowledgementView.isAnimatingRemoval {
@@ -1383,12 +1385,24 @@ class MessageViewAppKit: NSView {
     acknowledgementView.isHidden = false
     let content = contentView.convert(contentView.bounds, to: self)
     let width = min(fullMessage.acknowledgementPillWidth, max(fullMessage.acknowledgementMinimumPillWidth, content.width))
-    let x = content.maxX - MessageSizeCalculator.acknowledgementTrailingInset - width
-    let targetRect = timeAndStateView.convert(timeAndStateView.bounds, to: self)
-    let y = isFlipped
-      ? targetRect.maxY - 16
-      : targetRect.minY
-    acknowledgementView.frame = CGRect(x: x, y: y, width: width, height: 16)
+    let inset = MessageSizeCalculator.acknowledgementTrailingInset
+    let x = placesAcknowledgementAtLeftEdge ? content.minX + inset : content.maxX - inset - width
+    let time = timeAndStateView.convert(timeAndStateView.bounds, to: self)
+    let height = MessageAcknowledgementView.height
+    acknowledgementView.openingSide = acknowledgementOpeningSide
+    acknowledgementView.place(CGRect(x: x, y: time.midY - height / 2, width: width, height: height))
+  }
+
+  /// In a right-to-left interface the text's only line starts at the right, so the time and the Ack end it at the left.
+  private var placesAcknowledgementAtLeftEdge: Bool {
+    props.layout.singleLine && userInterfaceLayoutDirection == .rightToLeft
+  }
+
+  /// An incoming bubble with room on its line grows to the right to hold the pill, so the pill opens from its left.
+  /// Any other bubble keeps its right edge and moves the time over instead.
+  private var acknowledgementOpeningSide: CGFloat {
+    let side: CGFloat = props.layout.singleLine && !outgoing ? 0 : 1
+    return placesAcknowledgementAtLeftEdge ? 1 - side : side
   }
 
   override func viewDidMoveToSuperview() {
@@ -2552,7 +2566,7 @@ class MessageViewAppKit: NSView {
       } else {
         bubbleBottom - time.spacing.bottom - time.size.height
       }
-      if hasAcknowledgement {
+      if hasAcknowledgement, !placesAcknowledgementAtLeftEdge {
         // On the bubble's right edge, left to right in either direction.
         let bubbleRight = mirrored ? size.width - bubbleX : bubbleX + bubbleSize.width
         place(

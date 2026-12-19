@@ -581,6 +581,11 @@ class MessageTimeAndState: NSView {
     return NSAttributedString(string: prefix, attributes: [.font: font]).size().width.rounded(.up)
   }
 
+  /// How far a centered time ends before its slot does. The slot fits the longest time.
+  static func trailingSlack(for date: Date) -> CGFloat {
+    max(0, (timeWidth - timeText(for: date).width) / 2).rounded(.down)
+  }
+
   // Must be called once
   static func precalculateTimeWidth() {
     widths.removeAll()
