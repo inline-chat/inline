@@ -233,11 +233,24 @@ final class MacGridAudioDeviceCatalog: @unchecked Sendable {
     }
   }
 
-  private lazy var listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+  private lazy var listener: AudioObjectPropertyListenerBlock = { [weak self] count, addresses in
     // Core Audio delivers this retained block on `queue`; the weak capture
     // remains safe even if a notification was already in flight when stop()
     // removed its registration.
-    self?.refreshOnQueue()
+    guard let self else { return }
+    let changed = UnsafeBufferPointer(start: addresses, count: Int(count)).map(\.mSelector)
+    if changed.contains(kAudioHardwarePropertyServiceRestarted) {
+      reinstallListenersAfterServiceRestart()
+    }
+    refreshOnQueue()
+  }
+
+  /// A restarted coreaudiod forgets every listener and may number the same devices differently.
+  private func reinstallListenersAfterServiceRestart() {
+    guard listening else { return }
+    removeDeviceListeners()
+    removeSystemListeners()
+    addSystemListeners()
   }
 
   private func refreshOnQueue() {
@@ -564,6 +577,7 @@ final class MacGridAudioDeviceCatalog: @unchecked Sendable {
     kAudioHardwarePropertyDevices,
     kAudioHardwarePropertyDefaultInputDevice,
     kAudioHardwarePropertyDefaultOutputDevice,
+    kAudioHardwarePropertyServiceRestarted,
   ]
 }
 

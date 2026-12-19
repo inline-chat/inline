@@ -219,6 +219,7 @@ struct AudioOutputRouteStateTests {
 
   private func fingerprint(sampleRate: Double) -> AudioOutputRouteFingerprint {
     AudioOutputRouteFingerprint(
+      deviceID: 1,
       sampleRate: sampleRate,
       channelCount: 2,
       bytesPerPacket: 4,

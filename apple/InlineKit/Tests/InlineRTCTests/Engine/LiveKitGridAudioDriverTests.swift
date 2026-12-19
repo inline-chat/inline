@@ -356,10 +356,21 @@ struct LiveKitGridAudioDriverTests {
     #expect(state.needsRouteTransaction)
   }
 
+  @Test("a device that comes back as a new Core Audio object is applied again")
+  func returningDeviceIsRebound() {
+    var state = AudioInputRouteState()
+    state.observe(inventory(["built-in"]))
+    state.routeTransactionSucceeded(state.desiredResolution!)
+    #expect(!state.needsRouteTransaction)
+    state.observe(inventory(["built-in"], epoch: 1, deviceID: 2))
+    #expect(state.needsRouteTransaction)
+  }
+
   private func inventory(
     _ ids: [String],
     epoch: UInt64 = 0,
-    sampleRate: Double = 48_000
+    sampleRate: Double = 48_000,
+    deviceID: UInt32 = 1
   ) -> AudioInputDeviceInventory {
     AudioInputDeviceInventory(
       automaticDeviceID: "built-in",
@@ -373,14 +384,15 @@ struct LiveKitGridAudioDriverTests {
         )
       },
       routeFingerprints: Dictionary(
-        uniqueKeysWithValues: ids.map { ($0, inputFingerprint(sampleRate: sampleRate)) }
+        uniqueKeysWithValues: ids.map { ($0, inputFingerprint(sampleRate: sampleRate, deviceID: deviceID)) }
       ),
       routeEpoch: epoch
     )
   }
 
-  private func inputFingerprint(sampleRate: Double) -> AudioInputRouteFingerprint {
+  private func inputFingerprint(sampleRate: Double, deviceID: UInt32 = 1) -> AudioInputRouteFingerprint {
     AudioInputRouteFingerprint(
+      deviceID: deviceID,
       sampleRate: sampleRate,
       channelCount: 1,
       bytesPerPacket: 2,

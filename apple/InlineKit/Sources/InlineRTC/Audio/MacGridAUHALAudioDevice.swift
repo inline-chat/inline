@@ -468,7 +468,7 @@ final class MacGridAUHALAudioDevice: CustomAudioDevice, @unchecked Sendable {
   }
 
   func configureInitialRoutes(
-    input: MacGridAudioDevice,
+    input: MacGridAudioDevice?,
     output: MacGridAudioDevice
   ) throws {
     try Self.validate(input: input, output: output)
@@ -482,14 +482,16 @@ final class MacGridAUHALAudioDevice: CustomAudioDevice, @unchecked Sendable {
         }
         state.selectedInput = input
         state.selectedOutput = output
-        inputLatencyNanoseconds.store(
-          Self.estimatedLatencyNanoseconds(
-            device: input,
-            direction: .input,
-            packetizationLatency: 0.010
-          ),
-          ordering: .relaxed
-        )
+        if let input {
+          inputLatencyNanoseconds.store(
+            Self.estimatedLatencyNanoseconds(
+              device: input,
+              direction: .input,
+              packetizationLatency: 0.010
+            ),
+            ordering: .relaxed
+          )
+        }
         outputLatencyNanoseconds.store(
           Self.estimatedLatencyNanoseconds(
             device: output,
@@ -687,6 +689,13 @@ private extension MacGridAUHALAudioDevice {
       // a healthy callback thread merely because the display name changed.
       state.selectedInput = device
       return
+    }
+    // A start that failed leaves the capture worker running with no microphone behind it, and a
+    // running worker refuses a new sample rate.
+    if state.input?.isRunning != true,
+       let bridge = state.delegate as? MacGridWebRTCAudioBridge,
+       bridge.snapshot().captureWorkerActive {
+      _ = bridge.setRecordingActive(false)
     }
     guard let previous = state.input, let delegate = state.delegate else {
       state.selectedInput = device
@@ -1078,10 +1087,10 @@ private extension MacGridAUHALAudioDevice {
   }
 
   static func validate(
-    input: MacGridAudioDevice,
+    input: MacGridAudioDevice?,
     output: MacGridAudioDevice
   ) throws {
-    guard MacGridAudioRouteTransitionPolicy.inputIsUsable(input) else {
+    if let input, !MacGridAudioRouteTransitionPolicy.inputIsUsable(input) {
       throw MacGridAUHALAudioDeviceError.inputRouteUnavailable
     }
     guard output.hasOutput,
