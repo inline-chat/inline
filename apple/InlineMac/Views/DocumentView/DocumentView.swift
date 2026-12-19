@@ -346,6 +346,19 @@ class DocumentView: NSView {
     fatalError("init(coder:) has not been implemented")
   }
 
+  // MARK: - Clicks
+
+  /// Whether a click on `hit`, found inside `container`, does something of its own: a file's name, icon, thumbnail
+  /// or a button. The rest of a row (its background, the size) is the message's, for double-click, hold and selection.
+  static func takesClick(_ hit: NSView, in container: NSView) -> Bool {
+    var current: NSView? = hit
+    while let view = current, view !== container {
+      if view is NSButton || !view.gestureRecognizers.isEmpty { return true }
+      current = view.superview
+    }
+    return false
+  }
+
   // MARK: - Setup
 
   private func setupView() {

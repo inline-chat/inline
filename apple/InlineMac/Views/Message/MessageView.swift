@@ -4483,7 +4483,7 @@ extension MessageViewAppKit: NSGestureRecognizerDelegate {
 
     if let messageActionRowsView {
       let pointInActions = messageActionRowsView.convert(point, from: self)
-      if let hit = messageActionRowsView.hitTest(pointInActions) {
+      if let hit = messageActionRowsView.interactiveHitTest(pointInActions) {
         MessageGestureTrace.trace(
           "MessageView.interactiveHitTest messageId=\(message.messageId) target=actions point=\(MessageGestureTrace.point(point)) local=\(MessageGestureTrace.point(pointInActions)) hit=\(type(of: hit))"
         )
@@ -4502,40 +4502,39 @@ extension MessageViewAppKit: NSGestureRecognizerDelegate {
     }
 
     if hasPhoto, photoView.superview != nil, !photoView.isHidden {
-      let pointInPhoto = photoView.convert(point, from: self)
-      if let hit = photoView.hitTest(pointInPhoto) {
+      if let hit = photoView.hitTest(point, from: self) {
         MessageGestureTrace.trace(
-          "MessageView.interactiveHitTest messageId=\(message.messageId) target=photo point=\(MessageGestureTrace.point(point)) local=\(MessageGestureTrace.point(pointInPhoto)) hit=\(type(of: hit))"
+          "MessageView.interactiveHitTest messageId=\(message.messageId) target=photo point=\(MessageGestureTrace.point(point)) hit=\(type(of: hit))"
         )
         return InteractiveHitResult(name: "photo", view: hit)
       }
     }
 
     if hasVideo, videoView.superview != nil, !videoView.isHidden {
-      let pointInVideo = videoView.convert(point, from: self)
-      if let hit = videoView.hitTest(pointInVideo) {
+      if let hit = videoView.hitTest(point, from: self) {
         MessageGestureTrace.trace(
-          "MessageView.interactiveHitTest messageId=\(message.messageId) target=video point=\(MessageGestureTrace.point(point)) local=\(MessageGestureTrace.point(pointInVideo)) hit=\(type(of: hit))"
+          "MessageView.interactiveHitTest messageId=\(message.messageId) target=video point=\(MessageGestureTrace.point(point)) hit=\(type(of: hit))"
         )
         return InteractiveHitResult(name: "video", view: hit)
       }
     }
 
     if hasDocument, documentContainerView.superview != nil, !documentContainerView.isHidden {
-      let pointInDocument = documentContainerView.convert(point, from: self)
-      if let hit = documentContainerView.hitTest(pointInDocument) {
+      if let hit = documentContainerView.hitTest(point, from: self),
+         // A voice message fills the same slot, and all of it plays or scrubs.
+         hasVoiceInDocumentSlot || DocumentView.takesClick(hit, in: documentContainerView)
+      {
         MessageGestureTrace.trace(
-          "MessageView.interactiveHitTest messageId=\(message.messageId) target=document point=\(MessageGestureTrace.point(point)) local=\(MessageGestureTrace.point(pointInDocument)) hit=\(type(of: hit))"
+          "MessageView.interactiveHitTest messageId=\(message.messageId) target=document point=\(MessageGestureTrace.point(point)) hit=\(type(of: hit))"
         )
         return InteractiveHitResult(name: "document", view: hit)
       }
     }
 
     if hasReply, replyView.superview != nil, !replyView.isHidden {
-      let pointInReply = replyView.convert(point, from: self)
-      if let hit = replyView.hitTest(pointInReply) {
+      if let hit = replyView.hitTest(point, from: self) {
         MessageGestureTrace.trace(
-          "MessageView.interactiveHitTest messageId=\(message.messageId) target=reply point=\(MessageGestureTrace.point(point)) local=\(MessageGestureTrace.point(pointInReply)) hit=\(type(of: hit))"
+          "MessageView.interactiveHitTest messageId=\(message.messageId) target=reply point=\(MessageGestureTrace.point(point)) hit=\(type(of: hit))"
         )
         return InteractiveHitResult(name: "reply", view: hit)
       }
@@ -4570,10 +4569,9 @@ extension MessageViewAppKit: NSGestureRecognizerDelegate {
     }
 
     if showsName, nameLabel.superview != nil {
-      let pointInName = nameLabel.convert(point, from: self)
-      if let hit = nameLabel.hitTest(pointInName) {
+      if let hit = nameLabel.hitTest(point, from: self) {
         MessageGestureTrace.trace(
-          "MessageView.interactiveHitTest messageId=\(message.messageId) target=name point=\(MessageGestureTrace.point(point)) local=\(MessageGestureTrace.point(pointInName)) hit=\(type(of: hit))"
+          "MessageView.interactiveHitTest messageId=\(message.messageId) target=name point=\(MessageGestureTrace.point(point)) hit=\(type(of: hit))"
         )
         return InteractiveHitResult(name: "name", view: hit)
       }

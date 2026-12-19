@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import InlineKit
+import InlineMacUI
 import Logger
 
 /// The attachments under a message, top to bottom at the plan's sizes and spacing, leading-aligned. Laid out by
@@ -178,20 +179,21 @@ class MessageAttachmentsView: NSView {
     }
   }
 
+  /// `point` is in this view's coordinates.
   func interactiveHitTest(_ point: NSPoint) -> NSView? {
     guard !isHidden, bounds.contains(point) else { return nil }
 
     for view in arrangedSubviews.reversed() where !view.isHidden {
       let pointInView = view.convert(point, from: self)
       guard view.bounds.contains(pointInView) else { continue }
-      return view.hitTest(pointInView) ?? view
+      return view.hitTest(point, from: self) ?? view
     }
 
     return nil
   }
 
   override func hitTest(_ point: NSPoint) -> NSView? {
-    interactiveHitTest(point)
+    interactiveHitTest(convert(point, from: superview))
   }
 
   private func apply(size: NSSize, to _: AttachmentView, id: Int64) {

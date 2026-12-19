@@ -828,7 +828,8 @@ final class URLPreviewAttachmentView: NSView, AttachmentView {
     setPressed(false)
   }
 
-  override func hitTest(_ point: NSPoint) -> NSView? {
+  override func hitTest(_ superviewPoint: NSPoint) -> NSView? {
+    let point = convert(superviewPoint, from: superview)
     guard !isHidden, bounds.contains(point) else {
       MessageGestureTrace.trace(
         "URLPreviewAttachmentView.hitTest point=\(MessageGestureTrace.point(point)) result=nil hidden=\(isHidden)"
