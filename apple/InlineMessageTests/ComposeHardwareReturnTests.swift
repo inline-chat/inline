@@ -2,6 +2,7 @@
 @testable import InlineKit
 @testable import TextProcessing
 import GRDB
+import struct InlineProtocol.UserSettings
 import Testing
 import UIKit
 
@@ -138,8 +139,8 @@ struct ComposeHardwareReturnTests {
     let settings = INUserSettings(
       userDefaults: defaults,
       currentUserID: { nil },
-      fetchNotificationSettings: { nil },
-      saveNotificationSettings: { _ in Issue.record("Unexpected server settings save") }
+      fetchUserSettings: { UserSettings() },
+      saveUserSettings: { _ in Issue.record("Unexpected server settings save") }
     )
     INUserSettings.current = settings
     if let enabled { settings.compose.sendWithReturnOnIPad = enabled }
