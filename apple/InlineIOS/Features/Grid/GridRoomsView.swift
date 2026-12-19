@@ -192,151 +192,6 @@ private struct GridSpacePicker: View {
   }
 }
 
-// MARK: - Call state
-
-/// The one call state every Grid surface on iPhone renders. Home, the rooms
-/// and the dock all derive it here, so they never disagree mid-transition.
-enum GridLocalCall: Equatable {
-  enum Claim: Equatable {
-    case join
-    case move
-    case resume
-  }
-
-  /// Browsing, or a leave is settling.
-  case none
-  /// This iPhone is claiming a room; `roomID` is nil while a new room is made.
-  case claiming(Claim, spaceID: Int64, roomID: Int64?)
-  case active(spaceID: Int64, roomID: Int64, link: GridCallLink)
-  /// Listed for this session without media here, e.g. after a relaunch.
-  case paused(GridCurrentCall)
-  /// Carried by another device.
-  case elsewhere(GridCurrentCall)
-
-  @MainActor
-  init(store: GridRoomService) {
-    switch store.pendingMembership {
-      case .leave:
-        self = .none
-        return
-      case let .create(spaceID):
-        self = .claiming(.join, spaceID: spaceID, roomID: nil)
-        return
-      case let .join(spaceID, roomID):
-        self = .claiming(.join, spaceID: spaceID, roomID: roomID)
-        return
-      case let .move(spaceID, roomID):
-        let isResume = store.currentCall?.ownedByCurrentSession == true
-        self = .claiming(isResume ? .resume : .move, spaceID: spaceID, roomID: roomID)
-        return
-      case nil:
-        break
-    }
-    guard let call = store.currentCall else {
-      self = .none
-      return
-    }
-    if call.ownedByCurrentSession {
-      self = store.hasLocalAdmission
-        ? .active(spaceID: call.spaceID, roomID: call.roomID, link: GridCallLink(store: store, call: call))
-        : .paused(call)
-    } else {
-      self = store.callTransferEnabled ? .elsewhere(call) : .none
-    }
-  }
-
-  var spaceID: Int64? {
-    switch self {
-      case .none: nil
-      case let .claiming(_, spaceID, _), let .active(spaceID, _, _): spaceID
-      case let .paused(call), let .elsewhere(call): call.spaceID
-    }
-  }
-
-  /// The room this iPhone is in or is joining.
-  var localRoomID: Int64? {
-    switch self {
-      case let .claiming(_, _, roomID): roomID
-      case let .active(_, roomID, _): roomID
-      case .none, .paused, .elsewhere: nil
-    }
-  }
-
-  /// Your microphone and Leave work from the tap on a room, not after the server answers.
-  var joiningOrActiveSpaceID: Int64? {
-    switch self {
-      case let .claiming(.join, spaceID, _), let .active(spaceID, _, _): spaceID
-      case .none, .claiming, .paused, .elsewhere: nil
-    }
-  }
-
-  /// Shown as the Mac's small pulsing dot, never as text.
-  var isPending: Bool {
-    switch self {
-      case .claiming: true
-      case let .active(_, _, link): link.isPending
-      case .none, .paused, .elsewhere: false
-    }
-  }
-}
-
-/// The local call's media link. Being alone in a room has no media session
-/// by design, so that is not a pending state.
-enum GridCallLink: Equatable {
-  case live
-  case alone
-  case connecting
-  case reconnecting
-  /// Nothing will retry; the dock says why and offers an action.
-  case failed
-
-  @MainActor
-  init(store: GridRoomService, call: GridCurrentCall) {
-    // Read alone from the room, not the transport: tearing down media after
-    // the last person leaves must not read as connecting.
-    let room = store.grid(spaceID: call.spaceID)?.rooms.first { $0.id == call.roomID }
-    if let room, room.avatars.count <= 1 {
-      self = .alone
-      return
-    }
-    switch store.media.connectionState {
-      case .connected: self = .live
-      // Someone is here and media has not started yet.
-      case .disconnected: self = .connecting
-      case .connecting: self = store.media.isReconnecting ? .reconnecting : .connecting
-      case .failed: self = .failed
-    }
-  }
-
-  var isPending: Bool {
-    self == .connecting || self == .reconnecting
-  }
-}
-
-/// The Mac's connecting indicator: a small pulsing accent dot on your face.
-struct GridConnectingDot: View {
-  @State private var isPulsing = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  var body: some View {
-    Circle()
-      .fill(Color.accentColor)
-      .frame(width: 7, height: 7)
-      .scaleEffect(isPulsing ? 1.2 : 0.85)
-      .opacity(isPulsing ? 1 : 0.55)
-      .padding(2)
-      .background(.regularMaterial, in: Circle())
-      .transition(.scale.combined(with: .opacity))
-      .onAppear {
-        guard !reduceMotion else { return }
-        withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-          isPulsing = true
-        }
-      }
-      .accessibilityLabel("Connecting")
-  }
-}
-
 // MARK: - Rooms
 
 enum GridRoomTitle {
@@ -439,10 +294,7 @@ private struct GridRoomCapsule: View {
   }
 
   private var holdsCallElsewhere: Bool {
-    switch call {
-      case let .paused(current), let .elsewhere(current): current.roomID == room.id
-      case .none, .claiming, .active: false
-    }
+    call.callToBringHere?.roomID == room.id
   }
 
   private var isDisabled: Bool {
@@ -457,7 +309,7 @@ private struct GridRoomCapsule: View {
       if isCurrent {
         surface
       } else {
-        Button(action: join) { surface }
+        Button { store.enter(roomID: room.id) } label: { surface }
           .buttonStyle(GridPressStyle())
           .disabled(isDisabled)
       }
@@ -542,14 +394,6 @@ private struct GridRoomCapsule: View {
     .animation(GridMotion.move, value: room.transcriptionIsRunning)
   }
 
-  private func join() {
-    if holdsCallElsewhere {
-      store.moveCallHere()
-    } else {
-      store.join(roomID: room.id)
-    }
-  }
-
   @ViewBuilder
   private var roomMenu: some View {
     if !room.avatars.isEmpty {
@@ -609,7 +453,7 @@ private struct GridRoomFace: View {
   }
 
   var body: some View {
-    if isYouHere, let spaceID = call.joiningOrActiveSpaceID {
+    if isYouHere, let spaceID = call.localSpaceID {
       GridMicrophoneToggle(store: store, spaceID: spaceID) { _ in face }
         .accessibilityHint("Mutes or unmutes your microphone")
     } else {
@@ -623,7 +467,8 @@ private struct GridRoomFace: View {
     let shares = isCurrentRoom ? store.screenShares(avatar: avatar) : []
     let user = InlineKit.User(from: avatar.user)
 
-    let showsConnecting = isYouHere && call.isPending
+    // The people you can't hear yet, never you.
+    let showsConnecting = isCurrentRoom && !avatar.ownedByCurrentSession && call.isPending
 
     return UserAvatar(user: user, size: GridRoomCapsule.faceSize - 4)
       .padding(2)
@@ -636,14 +481,20 @@ private struct GridRoomFace: View {
           )
           .animation(.easeOut(duration: 0.12), value: level)
       }
-      .overlay(alignment: .bottomTrailing) {
-        if showsConnecting {
-          GridConnectingDot()
+      // The screen share badge holds the trailing corner, so the dot moves over.
+      .overlay(alignment: shares.isEmpty ? .topTrailing : .topLeading) {
+        ZStack {
+          if showsConnecting {
+            GridConnectingDot(accent: .accentColor)
+              .transition(.gridBadge)
+          }
         }
+        .offset(x: shares.isEmpty ? 1 : -1, y: -1)
+        .animation(.smooth(duration: 0.2), value: showsConnecting)
       }
       .overlay(alignment: .bottomTrailing) {
         ZStack {
-          if !microphoneOpen, !showsConnecting {
+          if !microphoneOpen {
             GridMutedBadge(diameter: 18)
               .transition(.gridBadge)
           }
@@ -671,7 +522,6 @@ private struct GridRoomFace: View {
           .accessibilityLabel("View \(user.displayName)’s screen")
         }
       }
-      .animation(.smooth(duration: 0.2), value: call.isPending)
       .accessibilityLabel(user.displayName)
       .accessibilityValue(microphoneOpen ? String(localized: "Microphone on") : String(localized: "Muted"))
   }
@@ -688,17 +538,8 @@ struct GridCallDock: View {
     let call = GridLocalCall(store: store)
     Group {
       switch call {
-        case let .claiming(.join, spaceID, _), let .active(spaceID, _, _):
+        case let .joining(spaceID, _), let .active(spaceID, _, _):
           GridLocalCallControls(store: store, call: call, spaceID: spaceID)
-        case .claiming(.resume, _, _):
-          // Cancel withdraws this iPhone's claim rather than leaving the room.
-          GridDockNotice(text: String(localized: "Resuming…"), actionTitle: String(localized: "Cancel")) {
-            store.withdrawLocalAdmission()
-          }
-        case .claiming:
-          GridDockNotice(text: String(localized: "Moving call here…"), actionTitle: String(localized: "Cancel")) {
-            store.withdrawLocalAdmission()
-          }
         case .paused:
           GridDockNotice(text: String(localized: "Call paused"), actionTitle: String(localized: "Resume")) {
             store.moveCallHere()
@@ -843,7 +684,7 @@ struct GridMicrophoneToggle<Label: View>: View {
   private var isOn: Bool { store.media.isMicrophoneEnabled }
 
   private var isInCall: Bool {
-    GridLocalCall(store: store).joiningOrActiveSpaceID == spaceID
+    GridLocalCall(store: store).localSpaceID == spaceID
   }
 
   var body: some View {
