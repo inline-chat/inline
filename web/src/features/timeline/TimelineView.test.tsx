@@ -56,6 +56,7 @@ const stubSurface = (initial: StubItem[]) => {
     empty: signal(false),
     root: () => () => {},
     container: () => () => {},
+    subscribe: () => () => {},
   }
   return { surface: surface as unknown as TimelineSurface, items, flashing }
 }

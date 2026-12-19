@@ -19,6 +19,7 @@ import {
   type DomHost,
   type FrameSource,
   type Highlight,
+  type HostListener,
   type Insets,
   type ItemKey,
   type TimelineController,
@@ -73,6 +74,8 @@ export interface TimelineSurface {
   readonly container: (element: HTMLElement) => () => void
   /** The attached scroll container, or null. For labs and tests; the app uses `focus()`. */
   element(): HTMLElement | null
+  /** Listen to the scroll container's events (input, scroll, scroll end) while it is attached. */
+  subscribe(listener: HostListener): () => void
   /** Move keyboard focus to the list so Page Up/Down, Home/End, arrows and Space scroll it. True when focus landed. */
   focus(): boolean
   insets(): Insets
@@ -188,6 +191,7 @@ export const createTimelineSurface = (options: TimelineSurfaceOptions): Timeline
   let rootElement: HTMLElement | null = null
   let containerElement: HTMLElement | null = null
   let domHost: DomHost | null = null
+  const listeners = new Set<HostListener>()
 
   const writeInsetVars = (element: HTMLElement) => {
     element.style.setProperty(INSET_TOP_VAR, `${currentInsets.top}px`)
@@ -215,6 +219,10 @@ export const createTimelineSurface = (options: TimelineSurfaceOptions): Timeline
     containerElement = element
     domHost = host
     controller.attach(host)
+    // After the controller, so a listener reads the state the event led to. Ends with the host.
+    host.subscribe((event) => {
+      for (const listener of listeners) listener(event)
+    })
     return () => {
       if (domHost === host) {
         controller.detach()
@@ -252,6 +260,10 @@ export const createTimelineSurface = (options: TimelineSurfaceOptions): Timeline
     root,
     container,
     element: () => containerElement,
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => void listeners.delete(listener)
+    },
     focus,
     insets: () => currentInsets,
     setInsets,
