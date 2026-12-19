@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import InlineAvatarCore
 import InlineSharedSnapshot
 import SwiftUI
 import WidgetKit
@@ -57,20 +58,26 @@ struct WidgetAvatar: View {
     self.size = size
   }
 
-  var body: some View {
-    content
-      .frame(width: size, height: size)
-      .clipShape(clipShape)
-  }
-
   @ViewBuilder
-  private var content: some View {
+  var body: some View {
     if let image = WidgetAvatarImage.load(avatarURL, pointSize: size) {
+      let isCutout = AvatarPhotoShape(image) == .cutout
       Image(decorative: image, scale: 1)
         .resizable()
         .widgetAccentedRenderingModeIfAvailable()
-        .scaledToFill()
-    } else if let emoji, !emoji.isEmpty {
+        .aspectRatio(contentMode: isCutout ? .fit : .fill)
+        .frame(width: size, height: size)
+        .clipShape(isCutout ? AnyShape(Rectangle()) : clipShape)
+    } else {
+      placeholder
+        .frame(width: size, height: size)
+        .clipShape(clipShape)
+    }
+  }
+
+  @ViewBuilder
+  private var placeholder: some View {
+    if let emoji, !emoji.isEmpty {
       ZStack {
         Rectangle().fill(renderingMode == .fullColor ? AnyShapeStyle(Color.primary.opacity(0.08)) : AnyShapeStyle(.fill.tertiary))
         Text(emoji).font(.system(size: size * 0.52))

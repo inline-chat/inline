@@ -956,7 +956,7 @@ private actor AvatarAttachmentBuilder {
       removeCachedAttachment(forKey: source.cacheKey)
     }
 
-    guard let outputURL = makeCircularAvatarImage(from: source.image) else {
+    guard let outputURL = makeAvatarImage(from: source.image) else {
       log.error("Failed to create circular avatar image")
       return nil
     }
@@ -1150,7 +1150,7 @@ private actor AvatarAttachmentBuilder {
     return image
   }
 
-  private func makeCircularAvatarImage(from image: CGImage) -> URL? {
+  private func makeAvatarImage(from image: CGImage) -> URL? {
     let size = CGSize(width: avatarDiameter, height: avatarDiameter)
     let width = Int(size.width)
     let height = Int(size.height)
@@ -1168,15 +1168,7 @@ private actor AvatarAttachmentBuilder {
       return nil
     }
 
-    context.interpolationQuality = .high
-    context.addEllipse(in: CGRect(origin: .zero, size: size))
-    context.clip()
-
-    let drawRect = aspectFillRect(
-      for: CGSize(width: image.width, height: image.height),
-      in: CGRect(origin: .zero, size: size)
-    )
-    context.draw(image, in: drawRect)
+    AvatarPhoto.draw(image, in: context, bounds: CGRect(origin: .zero, size: size))
 
     guard let outputImage = context.makeImage() else {
       log.error("Failed to render avatar image")
@@ -1202,20 +1194,6 @@ private actor AvatarAttachmentBuilder {
     }
 
     return fileURL
-  }
-
-  private func aspectFillRect(for imageSize: CGSize, in bounds: CGRect) -> CGRect {
-    guard imageSize.width > 0, imageSize.height > 0 else {
-      return bounds
-    }
-
-    let scale = max(bounds.width / imageSize.width, bounds.height / imageSize.height)
-    let scaledSize = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
-    let origin = CGPoint(
-      x: bounds.midX - scaledSize.width / 2,
-      y: bounds.midY - scaledSize.height / 2
-    )
-    return CGRect(origin: origin, size: scaledSize)
   }
 
   private func cacheAttachment(_ url: URL, forKey key: String) {

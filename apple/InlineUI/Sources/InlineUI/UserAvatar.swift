@@ -19,6 +19,7 @@ public struct UserAvatar: View, Equatable {
       && lhs.localUrl == rhs.localUrl
       && lhs.prefersExplicitLocalSource == rhs.prefersExplicitLocalSource
       && lhs.profilePhotoId == rhs.profilePhotoId
+      && lhs.circleBorderColor == rhs.circleBorderColor
       && Self.avatarIdentity(
         stableAvatarIdentity: lhs.stableAvatarIdentity,
         remoteUrl: lhs.remoteUrl,
@@ -51,6 +52,7 @@ public struct UserAvatar: View, Equatable {
   var remoteUrl: URL?
   var localUrl: URL?
   private var prefersExplicitLocalSource = false
+  private var circleBorderColor: Color?
 
   let nameForInitials: String
   let showsPersonSymbol: Bool
@@ -210,6 +212,21 @@ public struct UserAvatar: View, Equatable {
     showsPersonSymbol = presentation.showsPersonSymbol
   }
 
+  /// A hairline just inside the avatar's circle, for avatars that overlap. A cutout photo has no
+  /// circle to line.
+  public func circleBorder(_ color: Color) -> UserAvatar {
+    var avatar = self
+    avatar.circleBorderColor = color
+    return avatar
+  }
+
+  @ViewBuilder
+  private var circleBorderLine: some View {
+    if let circleBorderColor {
+      Circle().strokeBorder(circleBorderColor, lineWidth: 1)
+    }
+  }
+
   /// The blurred stripped thumbnail when the photo has one, else a gray circle.
   @ViewBuilder
   public var placeholder: some View {
@@ -318,21 +335,28 @@ public struct UserAvatar: View, Equatable {
         .reducePriorityOnDisappear(true)
         .placeholder {
           placeholder
+            .background(backgroundGradient, in: Circle())
+            .overlay { circleBorderLine }
         }
+        .imageModifier(AvatarPhotoShapeRecorder(cacheKey: imageSource.cacheKey))
         .onSuccess { _ in
           cacheRemoteAvatarIfNeeded(source: imageSource)
         }
-        .resizable()
-        // For non-square profile photos.
-        .aspectRatio(contentMode: .fill)
+        .contentConfigure { image in
+          let shape = AvatarPhotoShapes.shape(for: imageSource.cacheKey)
+          return AvatarPhotoView(image: image, shape: shape, size: size)
+            .overlay {
+              if shape == .circle { circleBorderLine }
+            }
+        }
         .frame(width: size, height: size)
-        .background(backgroundGradient)
-        .clipShape(Circle())
         .fixedSize()
     } else if hasConfiguredPhoto {
       placeholder
+        .overlay { circleBorderLine }
     } else {
       initials
+        .overlay { circleBorderLine }
     }
   }
 

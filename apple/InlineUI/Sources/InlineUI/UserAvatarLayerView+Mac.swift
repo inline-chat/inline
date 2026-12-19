@@ -24,7 +24,8 @@ public final class UserAvatarLayerView: NSView {
     let scale: CGFloat
   }
 
-  /// The circle: everything but the agent badge, which sits on its edge.
+  /// The avatar: everything but the agent badge, which sits on its edge. A circle, unless the photo
+  /// is a cutout.
   private let contentLayer = CALayer()
   private let gradientLayer = CAGradientLayer()
   private let borderLayer = CAShapeLayer()
@@ -39,6 +40,8 @@ public final class UserAvatarLayerView: NSView {
   private var strippedTask: Task<Void, Never>?
   /// The photo replaced the blurred thumbnail, so a late thumbnail render must not cover it.
   private var hasLoadedPhoto = false
+  /// How the photo on screen is drawn; a circle until one loads.
+  private var photoShape = AvatarPhotoShape.circle
   private var initialsFont: NSFont = .systemFont(ofSize: 17)
 
   override public var isFlipped: Bool { true }
@@ -136,6 +139,7 @@ public final class UserAvatarLayerView: NSView {
     strippedTask?.cancel()
     strippedTask = nil
     imageLayer.contents = nil
+    setPhotoShape(.circle)
     // While a photo loads, a gray circle stands in, as in `UserAvatar`, under its blurred stripped
     // thumbnail when it has one.
     let placeholder = NSColor.gray.withAlphaComponent(0.5).cgColor
@@ -200,6 +204,20 @@ public final class UserAvatarLayerView: NSView {
     borderLayer.isHidden = !shows
   }
 
+  /// A cutout shows whole, with no circle or gradient around it.
+  private func setPhotoShape(_ shape: AvatarPhotoShape) {
+    photoShape = shape
+    let isCircle = shape == .circle
+    contentLayer.masksToBounds = isCircle
+    gradientLayer.isHidden = !isCircle
+    imageLayer.contentsGravity = isCircle ? .resizeAspectFill : .resizeAspect
+    updateCornerRadius()
+  }
+
+  private func updateCornerRadius() {
+    contentLayer.cornerRadius = photoShape == .circle ? min(bounds.width, bounds.height) / 2 : 0
+  }
+
   /// Shows the blurred thumbnail now if it is rendered, else once it renders, unless the photo
   /// loaded first.
   private func showStripped(_ bytes: Data, signature: Signature) {
@@ -245,8 +263,10 @@ public final class UserAvatarLayerView: NSView {
         CATransaction.setDisableActions(true)
         self.hasLoadedPhoto = true
         self.strippedTask?.cancel()
-        self.imageLayer.contents = value.image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let photo = value.image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        self.imageLayer.contents = photo
         self.imageLayer.backgroundColor = nil
+        self.setPhotoShape(photo.map { AvatarPhotoShape($0) } ?? .circle)
         CATransaction.commit()
         if case let .peerPhoto(_, photoID, _) = source.origin {
           UserAvatarMirror.shared.mirrorPeerPhoto(userId: userId, photoID: photoID, localURL: localURL)
@@ -285,7 +305,7 @@ public final class UserAvatarLayerView: NSView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     contentLayer.frame = bounds
-    contentLayer.cornerRadius = min(bounds.width, bounds.height) / 2
+    updateCornerRadius()
     gradientLayer.frame = bounds
     borderLayer.frame = bounds
     borderLayer.path = CGPath(ellipseIn: bounds, transform: nil)
