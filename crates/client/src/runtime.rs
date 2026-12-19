@@ -29,11 +29,11 @@ use crate::{
     DialogsPage, DialogsRequest, EditInteractiveMessageRequest, EditMessageRequest, HistoryPage,
     HistoryRequest, InMemoryBackend, InlineId, InvokeBotChatSettingsItemRequest, MessageMutation,
     OperationOutcome, PinMessageRequest, ReactRequest, ReadRequest, RemoveChatParticipantRequest,
-    RequestBotChatSettingsRequest, SearchUsersRequest, SendInteractiveTextRequest, SendTextOutcome,
-    SendTextRequest, SetDialogArchivedRequest, SetDialogPinnedRequest, SetMarkedUnreadRequest,
-    SpaceMembersPage, SpaceMembersRequest, TypingRequest, UpdateChatInfoRequest,
-    UpdateDialogFollowModeRequest, UpdateDialogNotificationsRequest, UploadRequest,
-    UploadThumbnail, UsersPage, UsersRequest,
+    ReplyThreadAnchorRequest, ReplyThreadAnchorResult, RequestBotChatSettingsRequest,
+    SearchUsersRequest, SendInteractiveTextRequest, SendTextOutcome, SendTextRequest,
+    SetDialogArchivedRequest, SetDialogPinnedRequest, SetMarkedUnreadRequest, SpaceMembersPage,
+    SpaceMembersRequest, TypingRequest, UpdateChatInfoRequest, UpdateDialogFollowModeRequest,
+    UpdateDialogNotificationsRequest, UploadRequest, UploadThumbnail, UsersPage, UsersRequest,
 };
 
 /// Default bounded command queue capacity.
@@ -619,6 +619,20 @@ impl InlineClient {
         {
             ClientResponse::CreatedChat(chat) => Ok(chat),
             other => unreachable!("create_reply_thread returned {other:?}"),
+        }
+    }
+
+    /// Finds the message a reply thread hangs off without opening the thread.
+    pub async fn reply_thread_anchor(
+        &self,
+        request: ReplyThreadAnchorRequest,
+    ) -> Result<ReplyThreadAnchorResult, ClientRequestError> {
+        match self
+            .request(ClientRequest::ReplyThreadAnchor(request))
+            .await?
+        {
+            ClientResponse::ReplyThreadAnchor(result) => Ok(result),
+            other => unreachable!("reply_thread_anchor returned {other:?}"),
         }
     }
 
@@ -1361,6 +1375,11 @@ impl ClientRunner {
                 .create_reply_thread(request)
                 .await
                 .map(ClientResponse::CreatedChat),
+            ClientRequest::ReplyThreadAnchor(request) => self
+                .backend
+                .reply_thread_anchor(request)
+                .await
+                .map(ClientResponse::ReplyThreadAnchor),
             ClientRequest::SendText(send) => {
                 let outcome = self.backend.send_text(send).await?;
                 Ok(ClientResponse::Message(
@@ -1677,6 +1696,10 @@ async fn handle_concurrent_request(
             .create_reply_thread(request)
             .await
             .map(ClientResponse::CreatedChat),
+        ClientRequest::ReplyThreadAnchor(request) => backend
+            .reply_thread_anchor(request)
+            .await
+            .map(ClientResponse::ReplyThreadAnchor),
         ClientRequest::SendText(request) => {
             let outcome = backend.send_text(request).await?;
             Ok(ClientResponse::Message(
@@ -1933,6 +1956,7 @@ enum ClientRequest {
     CreateDm(CreateDmRequest),
     CreateThread(CreateThreadRequest),
     CreateReplyThread(CreateReplyThreadRequest),
+    ReplyThreadAnchor(ReplyThreadAnchorRequest),
     SendText(SendTextRequest),
     SendInteractiveText(SendInteractiveTextRequest),
     SendMedia {
@@ -2012,6 +2036,7 @@ impl ClientRequest {
             Self::CreateDm(_) => "create_dm",
             Self::CreateThread(_) => "create_thread",
             Self::CreateReplyThread(_) => "create_reply_thread",
+            Self::ReplyThreadAnchor(_) => "reply_thread_anchor",
             Self::SendText(_) => "send_text",
             Self::SendInteractiveText(_) => "send_interactive_text",
             Self::SendMedia { .. } => "send_media",
@@ -2109,6 +2134,7 @@ enum ClientResponse {
     History(HistoryPage),
     ChatParticipants(ChatParticipantsPage),
     CreatedChat(CreatedChat),
+    ReplyThreadAnchor(ReplyThreadAnchorResult),
     Message(MessageMutation),
     BotCapabilities(Vec<BotCapability>),
     BotChatSettings(BotChatSettingsResponse),

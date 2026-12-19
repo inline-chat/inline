@@ -34,7 +34,8 @@ use serde_json::Value;
 use tokio::sync::{Mutex, Notify, OwnedRwLockReadGuard, RwLock};
 
 use crate::backend::{
-    retry_after_seconds_from_message, validate_action_toast, validate_message_actions,
+    reply_thread_anchor_from_dialog, retry_after_seconds_from_message, validate_action_toast,
+    validate_message_actions,
 };
 use crate::entities::{entities_to_proto, validate_entities};
 use crate::sync::{SyncBucketRepair, SyncHost, SyncManager};
@@ -53,7 +54,8 @@ use crate::{
     InvokeBotChatSettingsItemRequest, MediaKind, MessageActionKind, MessageActions, MessageContent,
     MessageMutation, MessageRecord, NotificationMode, OperationOutcome, PeerRef, PinMessageRequest,
     RandomId, ReactRequest, ReadRequest, RealtimeConnectRequest, RealtimeConnector,
-    RemoveChatParticipantRequest, RequestBotChatSettingsRequest, SendInteractiveTextRequest,
+    RemoveChatParticipantRequest, ReplyThreadAnchor, ReplyThreadAnchorRequest,
+    ReplyThreadAnchorResult, RequestBotChatSettingsRequest, SendInteractiveTextRequest,
     SendNotificationMode, SendTextOutcome, SendTextRequest, SetDialogArchivedRequest,
     SetDialogPinnedRequest, SetMarkedUnreadRequest, SpaceMemberRecord, SpaceMemberRole,
     SpaceRecord, StoreError, StoredReaction, StoredReadState, StoredSession, StoredTransaction,
@@ -79,6 +81,10 @@ const DEFAULT_REALTIME_URL: &str = "wss://api.inline.chat/realtime";
 /// Text of an urgent nudge, as the server reads it (messages.sendMessage).
 const URGENT_NUDGE_TEXT: &str = "🚨";
 const CHAT_REPAIR_MESSAGE_LIMIT: usize = 100;
+/// Largest page of incoming links the server returns.
+const REPLY_THREAD_ANCHOR_PAGE_LIMIT: i32 = 100;
+/// Bounds the search for a much-linked thread's own reply link.
+const REPLY_THREAD_ANCHOR_MAX_PAGES: usize = 10;
 const CLIENT_EVENT_DELIVERY_PAGE_LIMIT: usize = 256;
 const CLIENT_EVENT_DELIVERY_PAGE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -2458,6 +2464,64 @@ impl ClientBackend for SdkBackend {
                 )
                 .await?;
             Ok(created)
+        })
+    }
+
+    fn reply_thread_anchor(
+        &self,
+        request: ReplyThreadAnchorRequest,
+    ) -> BoxFuture<'static, BackendResult<ReplyThreadAnchorResult>> {
+        let backend = self.source_scope();
+        Box::pin(async move {
+            let chat_id = request.chat_id;
+            if chat_id.get() <= 0 {
+                return Err(BackendError::new(
+                    ClientErrorCategory::InvalidInput,
+                    "chat_id must be positive",
+                ));
+            }
+            let stored = backend
+                .store
+                .dialog(chat_id)
+                .await
+                .map_err(store_error_to_backend)?;
+            if let Some(dialog) = stored.filter(|dialog| dialog.structure_known) {
+                return Ok(ReplyThreadAnchorResult {
+                    anchor: reply_thread_anchor_from_dialog(&dialog),
+                });
+            }
+            // getChat would answer this too, but it gives the account a dialog
+            // for a thread it never opened. Incoming links only read.
+            let session = backend.require_session().await?;
+            let mut offset_id = None;
+            for _ in 0..REPLY_THREAD_ANCHOR_MAX_PAGES {
+                let result = backend
+                    .call_realtime(
+                        &session,
+                        proto::GetThreadReferencesInput {
+                            chat_id: chat_id.get(),
+                            offset_id,
+                            limit: Some(REPLY_THREAD_ANCHOR_PAGE_LIMIT),
+                        },
+                    )
+                    .await?;
+                if let Some(anchor) = result
+                    .items
+                    .iter()
+                    .find_map(|item| reply_thread_anchor_from_reference(chat_id, item))
+                {
+                    return Ok(ReplyThreadAnchorResult {
+                        anchor: Some(anchor),
+                    });
+                }
+                // Newest first, so the reply link can follow other links.
+                let next = result.items.last().map(|item| item.id);
+                if next.is_none() || next == offset_id {
+                    break;
+                }
+                offset_id = next;
+            }
+            Ok(ReplyThreadAnchorResult::default())
         })
     }
 
@@ -7053,6 +7117,36 @@ fn message_record_from_proto_message(
     }
 }
 
+fn reply_thread_anchor_from_reference(
+    chat_id: InlineId,
+    item: &proto::ThreadReferenceItem,
+) -> Option<ReplyThreadAnchor> {
+    let parent_message_id = item.from_message_id.filter(|id| *id > 0)?;
+    (item.kind == proto::ThreadReferenceKind::ReplyThread as i32
+        && item.to_chat_id == chat_id.get()
+        && item.from_chat_id > 0)
+        .then(|| ReplyThreadAnchor {
+            chat_id,
+            parent_chat_id: InlineId::new(item.from_chat_id),
+            parent_message_id: InlineId::new(parent_message_id),
+        })
+}
+
+/// `replies` is only set for a thread anchored to this message; a `subthread`
+/// card can also stand for a child chat that is a room of its own.
+fn message_reply_thread_from_proto(
+    message: &proto::Message,
+) -> Option<crate::MessageReplyThreadRecord> {
+    let replies = message
+        .replies
+        .as_ref()
+        .filter(|replies| replies.chat_id > 0)?;
+    Some(crate::MessageReplyThreadRecord {
+        chat_id: InlineId::new(replies.chat_id),
+        reply_count: u32::try_from(replies.reply_count).unwrap_or_default(),
+    })
+}
+
 fn message_metadata_from_proto(message: &proto::Message) -> crate::MessageMetadata {
     crate::MessageMetadata {
         extra: Default::default(),
@@ -7105,6 +7199,7 @@ fn message_metadata_from_proto(message: &proto::Message) -> crate::MessageMetada
         }),
         via: message.via.as_ref().map(message_via_from_proto),
         forward: message.fwd_from.as_ref().map(message_forward_from_proto),
+        reply_thread: message_reply_thread_from_proto(message),
         is_sticker: message.is_sticker == Some(true),
         silent: message.send_mode == Some(proto::MessageSendMode::ModeSilent as i32),
         nudge: match message
@@ -9061,6 +9156,183 @@ mod tests {
         .unwrap();
         assert!(deliveries.is_empty());
         server.await.unwrap();
+    }
+
+    #[test]
+    fn message_metadata_carries_only_an_anchored_reply_thread() {
+        let replies = |chat_id| proto::MessageReplies {
+            chat_id,
+            reply_count: 3,
+            ..Default::default()
+        };
+        let metadata = message_metadata_from_proto(&proto::Message {
+            replies: Some(replies(9)),
+            ..Default::default()
+        });
+        assert_eq!(
+            metadata.reply_thread,
+            Some(crate::MessageReplyThreadRecord {
+                chat_id: InlineId::new(9),
+                reply_count: 3,
+            })
+        );
+        // A card for a child chat that isn't anchored here is its own room.
+        let card = message_metadata_from_proto(&proto::Message {
+            subthread: Some(proto::MessageSubthread {
+                chat_id: 9,
+                kind: proto::message_subthread::Kind::Subthread as i32,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(card.reply_thread, None);
+        assert_eq!(
+            message_metadata_from_proto(&proto::Message {
+                replies: Some(replies(0)),
+                ..Default::default()
+            })
+            .reply_thread,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn reply_thread_anchor_reads_links_without_opening_the_thread() {
+        let link = |id, kind: proto::ThreadReferenceKind, from_chat_id, from_message_id| {
+            proto::ThreadReferenceItem {
+                id,
+                kind: kind as i32,
+                from_chat_id,
+                from_message_id,
+                to_chat_id: 9,
+                date: None,
+            }
+        };
+        let thread_link = proto::ThreadReferenceKind::ThreadLink;
+        let reply = proto::ThreadReferenceKind::ReplyThread;
+        for (pages, expected) in [
+            // The reply link is the oldest, so it can sit behind other links.
+            (
+                vec![
+                    vec![
+                        link(8, thread_link, 4, Some(2)),
+                        link(7, thread_link, 5, Some(3)),
+                    ],
+                    vec![link(1, reply, 5, Some(6))],
+                ],
+                Some((5, 6)),
+            ),
+            (vec![vec![link(8, thread_link, 4, Some(2))], vec![]], None),
+            // A child chat with no anchor message is not a reply thread.
+            (vec![vec![link(1, reply, 5, None)], vec![]], None),
+            (vec![vec![]], None),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = accept_async(stream).await.unwrap();
+                let _init = read_test_client_message(&mut ws).await;
+                send_test_server_message(
+                    &mut ws,
+                    proto::ServerProtocolMessage {
+                        id: 1,
+                        body: Some(proto::server_protocol_message::Body::ConnectionOpen(
+                            proto::ConnectionOpen::default(),
+                        )),
+                    },
+                )
+                .await;
+                let mut offset = None;
+                for (index, items) in pages.into_iter().enumerate() {
+                    let call = read_test_client_message(&mut ws).await;
+                    // Anything but this read would open the thread for the account.
+                    let Some(proto::client_message::Body::RpcCall(proto::RpcCall {
+                        input: Some(proto::rpc_call::Input::GetThreadReferences(input)),
+                        ..
+                    })) = &call.body
+                    else {
+                        panic!("unexpected call {:?}", call.body);
+                    };
+                    assert_eq!((input.chat_id, input.offset_id), (9, offset));
+                    offset = items.last().map(|item| item.id);
+                    send_test_server_message(
+                        &mut ws,
+                        rpc_result_message(
+                            index as u64 + 2,
+                            call.id,
+                            proto::rpc_result::Result::GetThreadReferences(
+                                proto::GetThreadReferencesResult {
+                                    items,
+                                    ..Default::default()
+                                },
+                            ),
+                        ),
+                    )
+                    .await;
+                }
+            });
+            let store = InMemoryStore::new();
+            store.save_session(connect_session()).await.unwrap();
+            // What a message from an unopened thread leaves behind.
+            store
+                .record_dialog(DialogRecord::new(InlineId::new(9)))
+                .await
+                .unwrap();
+            let backend = SdkBackend::builder()
+                .store(store)
+                .realtime_url(format!("ws://{addr}/realtime"))
+                .without_realtime_handshake()
+                .build()
+                .unwrap();
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                backend.reply_thread_anchor(ReplyThreadAnchorRequest {
+                    chat_id: InlineId::new(9),
+                }),
+            )
+            .await
+            .expect("anchor lookup should finish")
+            .unwrap();
+            assert_eq!(
+                result
+                    .anchor
+                    .map(|anchor| (anchor.parent_chat_id.get(), anchor.parent_message_id.get())),
+                expected
+            );
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn reply_thread_anchor_of_a_known_chat_needs_no_request() {
+        for (parent, expected) in [(Some((5, 6)), Some((5, 6))), (None, None)] {
+            let store = InMemoryStore::new();
+            store
+                .record_dialog(DialogRecord {
+                    structure_known: true,
+                    kind: ConversationKind::Chat,
+                    parent_chat_id: parent.map(|(chat, _)| InlineId::new(chat)),
+                    parent_message_id: parent.map(|(_, message)| InlineId::new(message)),
+                    ..DialogRecord::new(InlineId::new(9))
+                })
+                .await
+                .unwrap();
+            // No session: a request would fail.
+            let backend = SdkBackend::builder().store(store).build().unwrap();
+            let result = backend
+                .reply_thread_anchor(ReplyThreadAnchorRequest {
+                    chat_id: InlineId::new(9),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                result
+                    .anchor
+                    .map(|anchor| (anchor.parent_chat_id.get(), anchor.parent_message_id.get())),
+                expected
+            );
+        }
     }
 
     #[tokio::test]
