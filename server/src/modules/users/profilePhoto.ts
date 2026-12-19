@@ -51,23 +51,56 @@ export type RenderedProfilePhoto = {
 }
 
 /**
- * Center-crops the upright original to a square and renders every profile size smaller than
- * that square, largest first, each from the one before it. "a" is always rendered. Sizes never
- * upscale and never duplicate the original's side, except "a" for originals of 160 px or less.
+ * Whether part of the circle the photo would be cropped to is see-through, as it is for a character
+ * or a logo on a transparent background. The apps show these whole, without the circle. Same rule
+ * and numbers as `AvatarAlphaSample` in apple/InlineKit/Sources/InlineAvatarCore.
+ */
+async function isCutout(input: Uint8Array): Promise<boolean> {
+  const side = 32
+  const alpha = await sharp(input, { limitInputPixels: PHOTO_MAX_INPUT_PIXELS })
+    .rotate()
+    .resize({ width: side, height: side, fit: "cover", position: "centre" })
+    .extractChannel("alpha")
+    .raw()
+    .toBuffer()
+  let inCircle = 0
+  let holes = 0
+  for (let y = 0; y < side; y++) {
+    for (let x = 0; x < side; x++) {
+      if (Math.hypot(x + 0.5 - side / 2, y + 0.5 - side / 2) > side * 0.46) continue
+      inCircle += 1
+      if (alpha[y * side + x]! < 128) holes += 1
+    }
+  }
+  return holes >= inCircle * 0.01
+}
+
+/**
+ * Center-crops the upright original to a square, or pads a cutout into one, and renders every
+ * profile size smaller than that square, largest first, each from the one before it. "a" is always
+ * rendered. Sizes never upscale and never duplicate the original's side, except "a" for originals
+ * of 160 px or less.
  */
 export async function renderProfilePhoto(input: Uint8Array): Promise<RenderedProfilePhoto> {
   const header = await sharp(input, { limitInputPixels: PHOTO_MAX_INPUT_PIXELS }).metadata()
   const width = header.width ?? 0
   const height = header.height ?? 0
   if (width <= 0 || height <= 0) throw new Error("Profile photo has no dimensions")
-  const keepsAlpha = header.format === "png" && header.hasAlpha === true
+  const keepsAlpha = header.hasAlpha === true
   const mimeType = keepsAlpha ? "image/png" : "image/jpeg"
 
-  // Orientation swaps the edges, not the shorter edge.
-  const side = Math.min(width, height)
+  // Orientation swaps the edges, not which is shorter.
+  const pads = keepsAlpha && await isCutout(input)
+  const side = pads ? Math.max(width, height) : Math.min(width, height)
   const square = await sharp(input, { limitInputPixels: PHOTO_MAX_INPUT_PIXELS })
     .rotate()
-    .resize({ width: side, height: side, fit: "cover", position: "centre" })
+    .resize({
+      width: side,
+      height: side,
+      fit: pads ? "contain" : "cover",
+      position: "centre",
+      background: { r: 0, g: 0, b: 0, alpha: 0 },
+    })
     .keepIccProfile()
     .png({ compressionLevel: 0 })
     .toBuffer()
