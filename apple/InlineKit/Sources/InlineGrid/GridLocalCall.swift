@@ -29,7 +29,7 @@ public enum GridLocalCall: Equatable {
       case nil:
         break
     }
-    guard let call = store.currentCall ?? store.callWithoutTransfer else {
+    guard let call = store.knownCall else {
       self = .none
       return
     }
@@ -125,18 +125,21 @@ public extension GridRoomService {
 }
 
 extension GridRoomService {
-  /// A server without call transfer reports only which room you are in.
-  var callWithoutTransfer: GridCurrentCall? {
+  /// The call this session is in or could bring here.
+  var knownCall: GridCurrentCall? {
     #if os(macOS)
-    guard !callTransferEnabled, let room = currentSessionRoom else { return nil }
-    return GridCurrentCall.with {
-      $0.spaceID = room.spaceID
-      $0.roomID = room.id
-      $0.ownedByCurrentSession = true
+    // Without call transfer only the room says you are in it: the reported
+    // call is not updated by Leave. Grid on iPhone needs call transfer.
+    guard callTransferEnabled else {
+      return currentSessionRoom.map { room in
+        GridCurrentCall.with {
+          $0.spaceID = room.spaceID
+          $0.roomID = room.id
+          $0.ownedByCurrentSession = true
+        }
+      }
     }
-    #else
-    // Grid on iPhone needs call transfer.
-    return nil
     #endif
+    return currentCall
   }
 }

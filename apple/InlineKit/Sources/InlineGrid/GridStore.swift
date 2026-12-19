@@ -666,11 +666,8 @@ public final class GridRoomService {
       platformEffects.playSound?(.join)
     }
     // You are in the room from the tap, as with any join.
-    if let mutation = optimisticallyJoin(roomID: call.roomID) {
-      pendingMembershipMutations[mutation.revision] = mutation
-    } else {
-      membershipMutationRevision &+= 1
-    }
+    let mutation = optimisticallyMove(call)
+    pendingMembershipMutations[mutation.revision] = mutation
     membershipSync.submit(GridMembershipOperation(
       kind: .move(callID: call.callID, roomID: call.roomID),
       spaceID: call.spaceID,
@@ -765,7 +762,7 @@ public final class GridRoomService {
     let display: OptimisticMembershipMutation? = switch intent {
       case let .join(roomID): optimisticallyJoin(roomID: roomID)
       case let .create(spaceID): optimisticallyCreate(spaceID: spaceID)
-      case .move: currentCall.flatMap { optimisticallyJoin(roomID: $0.roomID) }
+      case .move: currentCall.map { optimisticallyMove($0) }
     }
     if let display {
       pendingMembershipMutations[display.revision] = display
@@ -1468,6 +1465,23 @@ public final class GridRoomService {
     return mutation
   }
 
+  /// A call can be brought here before its grid is loaded. The tap is then drawn
+  /// on that grid as soon as it arrives, like on any other fresh read.
+  private func optimisticallyMove(_ call: GridCurrentCall) -> OptimisticMembershipMutation {
+    if let mutation = optimisticallyJoin(roomID: call.roomID) {
+      return mutation
+    }
+    membershipRollbackBaseline.beginIfNeeded(with: grids)
+    membershipMutationRevision &+= 1
+    return OptimisticMembershipMutation(
+      roomID: call.roomID,
+      spaceID: call.spaceID,
+      revision: membershipMutationRevision,
+      previousGrids: grids,
+      intent: .join(fallbackAvatar: makeCurrentUserAvatar(), joinedAt: Int64(Date().timeIntervalSince1970))
+    )
+  }
+
   /// Puts the user in a stand-in room until the server makes the real one.
   private func optimisticallyCreate(spaceID: Int64) -> OptimisticMembershipMutation? {
     let fallbackAvatar = makeCurrentUserAvatar()
@@ -1754,6 +1768,10 @@ public final class GridRoomService {
             await prepareConnectionIfNeeded(grid: grid)
           }
         } else {
+          // Not in the room after all, and the reply may carry no grid to say so.
+          if !wasCancelled, let mutation {
+            rollbackMembershipMutation(mutation)
+          }
           clearLocalAdmission()
         }
         if wasCancelled, accessCurrent, response.moved,
@@ -1817,7 +1835,12 @@ public final class GridRoomService {
   }
 
   private func submitCancelledClaimCleanup(_ call: GridCurrentCall, accountToken: AuthAccountMutationToken) {
-    membershipMutationRevision &+= 1
+    // The reply put you back in the room you already left.
+    if let mutation = optimisticallyLeave(spaceID: call.spaceID) {
+      pendingMembershipMutations[mutation.revision] = mutation
+    } else {
+      membershipMutationRevision &+= 1
+    }
     membershipMutationInFlight = true
     submittedMembership = .leave(spaceID: call.spaceID)
     membershipSync.submit(GridMembershipOperation(
