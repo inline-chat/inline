@@ -194,7 +194,7 @@ private struct GridHomeInCallCapsule: View {
             .lineLimit(1)
             .contentTransition(.opacity)
           // Never "Connecting…" text, and nothing to wait for when no one else is there.
-          if call.isPending, room == nil || !others.isEmpty {
+          if call.isPending, !others.isEmpty {
             GridConnectingDot(accent: .accentColor)
               .transition(.gridBadge)
           }
