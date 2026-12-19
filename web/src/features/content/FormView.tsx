@@ -115,7 +115,7 @@ function Field(props: {
       <RichTextView text={props.field.label} ctx={props.ctx} />
       {props.field.required && (
         <span aria-hidden="true" {...stylex.attrs(styles.required)}>
-          {" *"}
+          *
         </span>
       )}
     </span>
@@ -403,7 +403,8 @@ const styles = stylex.create({
   title: { fontWeight: font.weightSemibold },
   field: { display: "flex", flexDirection: "column", gap: space.xs, minInlineSize: 0 },
   header: { fontSize: font.sizeCallout, fontWeight: font.weightSemibold, color: color.secondaryLabel },
-  label: { fontWeight: font.weightMedium },
+  // Flex: the label's text is a block, which would push the required mark to its own line.
+  label: { display: "flex", alignItems: "baseline", columnGap: "3px", fontWeight: font.weightMedium },
   required: { color: color.destructive },
   input: {
     minInlineSize: 0,
