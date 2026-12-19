@@ -1398,6 +1398,17 @@ pub struct MessageForwardRecord {
     pub from_message_id: Option<InlineId>,
 }
 
+/// A nudge: a tap on the shoulder that notifies even where plain messages
+/// would not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NudgeKind {
+    /// An ordinary nudge.
+    Normal,
+    /// An urgent nudge (🚨), which notifies even with notifications off.
+    Urgent,
+}
+
 /// Addressing and presentation metadata retained alongside message content.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageMetadata {
@@ -1442,6 +1453,15 @@ pub struct MessageMetadata {
     /// Whether the video is an animation (a GIF): looped and silent.
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_animated: bool,
+    /// Whether the sender sent it without a notification.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub silent: bool,
+    /// Nudge kind, when the message is a nudge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nudge: Option<NudgeKind>,
+    /// Album identity shared by media sent together, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grouped_id: Option<i64>,
     /// Voice waveform, one byte (0-255) per sample.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waveform: Option<Vec<u8>>,

@@ -76,6 +76,8 @@ const REALTIME_RETRY_COOLDOWN: std::time::Duration = std::time::Duration::from_s
 const REALTIME_CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
 const DEFAULT_API_BASE_URL: &str = "https://api.inline.chat/v1";
 const DEFAULT_REALTIME_URL: &str = "wss://api.inline.chat/realtime";
+/// Text of an urgent nudge, as the server reads it (messages.sendMessage).
+const URGENT_NUDGE_TEXT: &str = "🚨";
 const CHAT_REPAIR_MESSAGE_LIMIT: usize = 100;
 const CLIENT_EVENT_DELIVERY_PAGE_LIMIT: usize = 256;
 const CLIENT_EVENT_DELIVERY_PAGE_BYTES: usize = 8 * 1024 * 1024;
@@ -7104,6 +7106,22 @@ fn message_metadata_from_proto(message: &proto::Message) -> crate::MessageMetada
         via: message.via.as_ref().map(message_via_from_proto),
         forward: message.fwd_from.as_ref().map(message_forward_from_proto),
         is_sticker: message.is_sticker == Some(true),
+        silent: message.send_mode == Some(proto::MessageSendMode::ModeSilent as i32),
+        nudge: match message
+            .media
+            .as_ref()
+            .and_then(|media| media.media.as_ref())
+        {
+            Some(proto::message_media::Media::Nudge(_)) => Some(
+                if message.message.as_deref().map(str::trim) == Some(URGENT_NUDGE_TEXT) {
+                    crate::NudgeKind::Urgent
+                } else {
+                    crate::NudgeKind::Normal
+                },
+            ),
+            _ => None,
+        },
+        grouped_id: message.grouped_id,
         is_animated: matches!(
             message.media.as_ref().and_then(|media| media.media.as_ref()),
             Some(proto::message_media::Media::Video(video))
@@ -7712,6 +7730,46 @@ mod tests {
 
         let legacy: crate::MessageMetadata = serde_json::from_str("{}").unwrap();
         assert!(!legacy.is_service);
+    }
+
+    #[test]
+    fn message_projection_keeps_notification_facts() {
+        let plain = message_metadata_from_proto(&proto::Message::default());
+        assert!(!plain.silent);
+        assert_eq!(plain.nudge, None);
+        assert_eq!(plain.grouped_id, None);
+
+        let nudge = |text: &str| proto::Message {
+            message: Some(text.into()),
+            media: Some(proto::MessageMedia {
+                media: Some(proto::message_media::Media::Nudge(Default::default())),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            message_metadata_from_proto(&nudge("👋")).nudge,
+            Some(crate::NudgeKind::Normal)
+        );
+        assert_eq!(
+            message_metadata_from_proto(&nudge("🚨")).nudge,
+            Some(crate::NudgeKind::Urgent)
+        );
+
+        let album = proto::Message {
+            send_mode: Some(proto::MessageSendMode::ModeSilent as i32),
+            grouped_id: Some(77),
+            ..Default::default()
+        };
+        let metadata = message_metadata_from_proto(&album);
+        assert!(metadata.silent);
+        assert_eq!(metadata.grouped_id, Some(77));
+
+        // Older stored rows read as an ordinary message.
+        let legacy: crate::MessageMetadata = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.silent && legacy.nudge.is_none() && legacy.grouped_id.is_none());
+        let round_trip: crate::MessageMetadata =
+            serde_json::from_value(serde_json::to_value(&metadata).unwrap()).unwrap();
+        assert_eq!(round_trip, metadata);
     }
 
     #[test]
