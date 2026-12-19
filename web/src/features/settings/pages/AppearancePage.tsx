@@ -1,7 +1,7 @@
 /**
  * Appearance: the kit's controls in the Mac page's order and wording
- * (Appearance, Sidebar, Message Text, Badges). Message style, the compact
- * toolbar and centered chats are left out until the web views honor them.
+ * (Appearance, Sidebar, Message Text, Badges, Chat Layout). Message style and
+ * the compact toolbar are left out until the web views honor them.
  */
 
 import type { AppearanceController, UnreadBadgeStyle } from "@inline/ui/theme"
@@ -15,7 +15,7 @@ import {
   TextSizeStepper,
   ThemeSwatchGrid,
 } from "@inline/ui/solid"
-import { Row, Section } from "../Rows"
+import { Row, Section, SettingSwitch } from "../Rows"
 import type { SettingsModel } from "../settings-model"
 
 const BADGE_OPTIONS: readonly SegmentOption<UnreadBadgeStyle>[] = [
@@ -53,6 +53,17 @@ export function AppearancePage(props: { model: SettingsModel; appearance: Appear
               value={props.appearance.unreadBadgeStyle.get()}
               onChange={(value) => props.appearance.setUnreadBadgeStyle(value)}
             />
+          )}
+        />
+      </Section>
+
+      <Section title="Chat Layout">
+        <Row
+          model={props.model}
+          item="centeredChats"
+          description="Keep messages and the composer in a centered column. Turn off to use the full chat width."
+          control={(ids) => (
+            <SettingSwitch value={props.appearance.centeredChats} onChange={(on) => props.appearance.setCenteredChats(on)} ids={ids} />
           )}
         />
       </Section>

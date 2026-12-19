@@ -23,7 +23,7 @@ import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { shadow } from "@inline/ui/tokens/shadow.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { Badge, Button, IconButton, LazyMenuContent } from "@inline/ui/solid"
+import { Badge, Button, IconButton, LazyMenuContent, sx } from "@inline/ui/solid"
 import { LazyContextMenu } from "@inline/ui"
 import type { PaneId } from "@inline/view"
 import { actionHandle, advancePinnedBar, emptyPinnedBar, pinnedBarTitle, updatePinnedBar, type PinnedBarState } from "@inline/view/features"
@@ -429,6 +429,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
           <TimelineView
             surface={surface}
             renderItem={renderItem()}
+            centered={services.appearance.centeredChats.get()}
             stickyHeader={(section) => <DayPill floating label={dayLabel(section())} />}
             floating={
               <>
@@ -451,12 +452,14 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
           shell={shell}
           session={session}
           composer={
-            <ComposerView
-              model={composer.model}
-              spellcheck={services.preferences.spellCheck.get()}
-              {...(attachments ? { attachments } : {})}
-              trailing={emojiSlot ? <ComposerEmojiControl slot={emojiSlot} /> : undefined}
-            />
+            <div {...sx(styles.composerInset, services.appearance.centeredChats.get() && styles.composerCentered)}>
+              <ComposerView
+                model={composer.model}
+                spellcheck={services.preferences.spellCheck.get()}
+                {...(attachments ? { attachments } : {})}
+                trailing={emojiSlot ? <ComposerEmojiControl slot={emojiSlot} /> : undefined}
+              />
+            </div>
           }
         />
       </div>
@@ -832,6 +835,18 @@ const styles = stylex.create({
   },
   composer: {
     flexShrink: 0,
+  },
+  // Mac `GlassComposeLayout.sideControls`: its side buttons centered under the avatars, 14 pt off the window's edge.
+  composerInset: {
+    paddingInline: "15px",
+    paddingBlockEnd: "14px",
+  },
+  // The messages' column (`CHAT_COLUMN_WIDTH` in TimelineView), insets included.
+  composerCentered: {
+    boxSizing: "border-box",
+    inlineSize: "100%",
+    maxInlineSize: "850px",
+    marginInline: "auto",
   },
   activity: { position: "relative" },
   activityButton: {
