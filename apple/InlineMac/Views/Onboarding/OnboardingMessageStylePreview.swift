@@ -1,4 +1,5 @@
 import AppKit
+import InlineAvatarCore
 import InlineUI
 import MacTheme
 import SwiftUI
@@ -491,11 +492,7 @@ private struct PreviewAvatar: View {
   @ViewBuilder
   var body: some View {
     if let avatarImage = identity.avatarImage {
-      Image(nsImage: avatarImage)
-        .resizable()
-        .scaledToFill()
-        .frame(width: size, height: size)
-        .clipShape(Circle())
+      AvatarPhotoView(image: avatarImage, size: size)
     } else {
       InitialsCircle(name: identity.displayName, size: size)
     }

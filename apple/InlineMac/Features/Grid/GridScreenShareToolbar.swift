@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import InlineAvatarCore
 
 struct GridScreenShareToolbarIdentity: Equatable {
   let displayName: String
@@ -145,6 +146,7 @@ private final class GridScreenShareToolbarAvatarView: NSView {
     imageView.image = image
     initialsLabel.isHidden = true
     layer?.backgroundColor = NSColor.clear.cgColor
+    layer?.masksToBounds = AvatarPhotoShape(image) == .circle
   }
 
   private static func initials(for identity: GridScreenShareToolbarIdentity) -> String {

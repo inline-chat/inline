@@ -32,11 +32,7 @@ public struct ParticipantAvatarStack: View {
           user: participant.user,
           size: avatarSize
         )
-        .clipShape(Circle())
-        .overlay(
-          Circle()
-            .strokeBorder(Color.white.opacity(0.3), lineWidth: 1)
-        )
+        .circleBorder(Color.white.opacity(0.3))
         .shadow(color: .black.opacity(0.1), radius: 1, x: 0, y: 0.5)
         .zIndex(Double(participants.count - index))
       }

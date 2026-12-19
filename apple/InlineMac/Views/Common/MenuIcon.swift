@@ -1,4 +1,5 @@
 import AppKit
+import InlineAvatarCore
 import InlineKit
 import InlineUI
 import SwiftUI
@@ -50,7 +51,7 @@ enum MenuIcon {
         continue
       }
 
-      return circularImage(from: image, size: size)
+      return avatarImage(from: image, size: size)
     }
 
     return nil
@@ -82,46 +83,20 @@ enum MenuIcon {
     }
   }
 
-  private static func circularImage(from image: NSImage, size: CGFloat) -> NSImage? {
+  private static func avatarImage(from image: NSImage, size: CGFloat) -> NSImage? {
+    guard let photo = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
     let targetSize = NSSize(width: size, height: size)
     let output = NSImage(size: targetSize)
-    let targetRect = NSRect(origin: .zero, size: targetSize)
-    let sourceRect = aspectFillSourceRect(imageSize: image.size)
 
     output.lockFocus()
-    NSGraphicsContext.current?.imageInterpolation = .high
-    NSBezierPath(ovalIn: targetRect).addClip()
-    image.draw(in: targetRect, from: sourceRect, operation: .copy, fraction: 1)
+    if let context = NSGraphicsContext.current?.cgContext {
+      AvatarPhoto.draw(photo, in: context, bounds: NSRect(origin: .zero, size: targetSize))
+    }
     output.unlockFocus()
 
     output.size = targetSize
     output.isTemplate = false
     return output
-  }
-
-  private static func aspectFillSourceRect(imageSize: NSSize) -> NSRect {
-    guard imageSize.width > 0, imageSize.height > 0 else {
-      return .zero
-    }
-
-    let sourceAspect = imageSize.width / imageSize.height
-    if sourceAspect > 1 {
-      let width = imageSize.height
-      return NSRect(
-        x: (imageSize.width - width) / 2,
-        y: 0,
-        width: width,
-        height: imageSize.height
-      )
-    }
-
-    let height = imageSize.width
-    return NSRect(
-      x: 0,
-      y: (imageSize.height - height) / 2,
-      width: imageSize.width,
-      height: height
-    )
   }
 
   private static func render(peer: ChatIcon.PeerType, size: CGFloat, colorScheme: ColorScheme) -> NSImage? {
