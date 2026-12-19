@@ -429,7 +429,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
           <TimelineView
             surface={surface}
             renderItem={renderItem()}
-            stickyHeader={(section) => <DayPill label={dayLabel(section())} />}
+            stickyHeader={(section) => <DayPill floating label={dayLabel(section())} />}
             floating={
               <>
                 <ActivityButton activity={activity} kind="mention" />
