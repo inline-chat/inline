@@ -881,7 +881,7 @@ class UIMessageView: UIView {
 
   func updateAcknowledgement(to updatedMessage: FullMessage) {
     fullMessage = updatedMessage
-    acknowledgementView.configure(updatedMessage)
+    acknowledgementView.configure(updatedMessage, surface: acknowledgementSurface)
     acknowledgementWidthConstraint?.constant = updatedMessage.acknowledgementPillWidth
     setNeedsLayout()
   }
@@ -896,8 +896,15 @@ class UIMessageView: UIView {
       || abs(fullMessage.acknowledgementPillWidth - updatedMessage.acknowledgementPillWidth) <= 0.5
   }
 
+  private var acknowledgementSurface: MessageAcknowledgementView.Surface {
+    if shouldShowFloatingMetadata || shouldShowReactionsOutsideBubble || isEmojiOnlyMessage || isSticker {
+      return .overlay
+    }
+    return outgoing ? .outgoingBubble : .incomingBubble
+  }
+
   private func configureAcknowledgementView() {
-    acknowledgementView.configure(fullMessage)
+    acknowledgementView.configure(fullMessage, surface: acknowledgementSurface)
     acknowledgementView.translatesAutoresizingMaskIntoConstraints = false
     acknowledgementView.setContentHuggingPriority(.required, for: .horizontal)
     acknowledgementView.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -909,7 +916,7 @@ class UIMessageView: UIView {
     acknowledgementWidthConstraint = widthConstraint
     NSLayoutConstraint.activate([
       widthConstraint,
-      acknowledgementView.heightAnchor.constraint(equalToConstant: 16),
+      acknowledgementView.heightAnchor.constraint(equalToConstant: MessageAcknowledgementView.height),
     ])
   }
 
@@ -2468,7 +2475,6 @@ class UIMessageView: UIView {
     }
 
     updateMessageLabelText()
-    acknowledgementView.refreshAppearance(activeColor: theme.primary.uiColor)
     updateReactionBackgroundOverridesForCurrentMessage()
   }
 

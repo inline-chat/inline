@@ -1599,6 +1599,85 @@ struct NextMessageViewDeviceTests {
     #expect(failures.isEmpty, "\(failures.count) problems:\n\(failures.prefix(30).joined(separator: "\n"))")
   }
 
+  @Test("An Ack pops in where it belongs, holds its place while leaving, and never plays for a message just shown")
+  func acknowledgementMotion() async throws {
+    let width: CGFloat = 390
+    let shapes: [(String, String, Bool)] = [
+      ("in, one line", "Sounds good", false),
+      ("out, one line", "Sounds good", true),
+      ("out, wrapped", "On my way, but the train is running a little late. I'll message again when I'm close.", true),
+      ("in, full line", "Sounds good, see you tomorrow", false),
+      ("in, right to left text", "سلام! این پیام فارسی است.", false),
+      ("emoji", "😀", false),
+    ]
+    var failures: [String] = []
+    for (index, shape) in shapes.enumerated() {
+      let stage = try Stage()
+      defer { stage.close() }
+      let (name, text, outgoing) = shape
+      let plain = Self.message(9_400 + Int64(index), text, outgoing: outgoing, reactions: 0)
+      let view = MessageView()
+      stage.root.addSubview(view)
+      stage.apply(plain, to: view, width: width, motion: .immediate)
+      view.layoutIfNeeded()
+      try await Task.sleep(for: .milliseconds(50))
+
+      let layout = stage.apply(Self.acknowledged(plain, by: 1), to: view, width: width, motion: .standard)
+      let pill = try #require(view.subviews(of: MessageAcknowledgementView.self).first)
+      let planned = try #require(layout.frame(.acknowledgement))
+      pill.layoutIfNeeded()
+      if !pill.subviews.contains(where: { $0 is UserAvatarLayerView && !$0.isHidden }) { failures.append("\(name): no face") }
+      if pill.layer.animation(forKey: "ack.motion") == nil { failures.append("\(name): the pill did not pop") }
+      if pill.layer.animation(forKey: "ack.nod") == nil { failures.append("\(name): the pill did not nod") }
+      // While the bubble resizes under it, the pill stays where it will end, give or take its nod.
+      for _ in 0 ..< 8 {
+        try await Task.sleep(for: .milliseconds(16))
+        guard let shown = pill.layer.presentation(), let bubble = view.bubbleContentView.layer.presentation() else { continue }
+        let x = bubble.frame.minX + shown.position.x
+        if abs(x - planned.midX) > 0.6 { failures.append("\(name): pill at x \(x), planned \(planned.midX)") }
+      }
+      // Someone joining pops their face, not the pill.
+      let joined = stage.apply(Self.acknowledged(plain, by: 2), to: view, width: width, motion: .standard)
+      let faces = pill.subviews.filter { $0 is UserAvatarLayerView && !$0.isHidden }
+      if faces.count != 2 { failures.append("\(name): \(faces.count) faces for two people") }
+      try await Task.sleep(for: .milliseconds(900))
+      let settled = view.bubbleContentView.convert(pill.frame, to: view)
+      if !close(settled, joined.frame(.acknowledgement) ?? .zero, tolerance: 0.01) { failures.append("\(name): settled at \(settled)") }
+      // Core Animation drops finished animations with the next commit, and a still window makes none.
+      stage.root.layer.zPosition += 1
+      CATransaction.flush()
+      if let keys = pill.layer.animationKeys(), !keys.isEmpty { failures.append("\(name): still moving after it settled: \(keys)") }
+
+      // Taken back: it keeps its place in the row while the bubble closes, then is gone.
+      stage.apply(plain, to: view, width: width, motion: .standard)
+      if pill.isHidden || !pill.isLeaving { failures.append("\(name): the pill vanished instead of shrinking") }
+      let leaving = view.bubbleContentView.convert(pill.frame, to: view)
+      if abs(leaving.midX - settled.midX) > 0.6 { failures.append("\(name): the leaving pill moved from \(settled) to \(leaving)") }
+      try await Task.sleep(for: .milliseconds(500))
+      if !pill.isHidden || pill.isLeaving { failures.append("\(name): the pill stayed after leaving") }
+
+      // A row that starts showing an already acked message is still.
+      stage.apply(Self.acknowledged(Self.message(9_450, text, outgoing: outgoing, reactions: 0), by: 1), to: view, width: width, motion: .standard)
+      if pill.isHidden || pill.layer.animationKeys()?.isEmpty == false { failures.append("\(name): a message just shown played its Ack") }
+    }
+    #expect(failures.isEmpty, "\(failures.joined(separator: "\n"))")
+  }
+
+  /// `message` acked by the first `count` people.
+  static func acknowledged(_ message: FullMessage, by count: Int) -> FullMessage {
+    let names = [("Dena", "Moradi"), ("Vlad", "Petrov"), ("Ava", "Lane"), ("Noah", "Kim"), ("Mia", "Cole")]
+    var message = message
+    message.acknowledgements = (0 ..< count).map { index in
+      let id = 8_400 + Int64(index)
+      let name = names[index % names.count]
+      return FullAcknowledgement(
+        acknowledgement: Acknowledgement(chatId: message.message.chatId, userId: id, maxId: message.message.messageId),
+        userInfo: UserInfo(user: User(id: id, email: "p\(index)@example.com", firstName: name.0, lastName: name.1))
+      )
+    }
+    return message
+  }
+
   @Test("Rows own their layout: no stack views or constraints outside hosted blocks, and layout passes move nothing")
   func layoutOwnership() async throws {
     let entries = Self.everyKind()
