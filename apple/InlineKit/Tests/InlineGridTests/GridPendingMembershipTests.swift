@@ -528,6 +528,21 @@ struct GridPendingMembershipTests {
     await fixture.close()
   }
 
+  @Test("your face on a first join is the photo the server's answer will name")
+  func ownFaceCarriesItsPhoto() {
+    var user = InlineKit.User(id: 1, email: nil, firstName: "Mo", lastName: nil, username: "mo")
+    user.profileCdnUrl = "https://cdn.invalid/mo"
+    user.profileFileUniqueId = "unique"
+    user.profilePhotoId = 55
+    user.profileStrippedThumb = Data([1, 2, 3])
+    let face = InlineKit.User(from: GridRoomService.gridFace(of: user, id: 1))
+    #expect(face.firstName == "Mo")
+    #expect(face.profilePhotoId == 55)
+    #expect(face.profileStrippedThumb == Data([1, 2, 3]))
+    #expect(face.profileFileUniqueId == "unique")
+    #expect(!GridRoomService.gridFace(of: nil, id: 1).hasProfilePhoto)
+  }
+
   @Test("joining is a wait, being alone in a room is not")
   func aloneInARoomIsNotPending() async throws {
     let control = GridAuthorityMembershipControl()
