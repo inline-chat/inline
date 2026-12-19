@@ -578,6 +578,14 @@ class MessageViewAppKit: NSView {
     return albumItem(at: convert(window.mouseLocationOutsideOfEventStream, from: nil))
   }
 
+  /// The photo "Save Image" saves: the message's own, or the album tile the menu opened on.
+  private var photoViewForMenu: NewPhotoView? {
+    guard hasPhoto else { return nil }
+    guard props.album != nil else { return photoView }
+    guard let window, let albumGridView, albumGridView.superview != nil else { return nil }
+    return albumGridView.photoView(at: albumGridView.convert(window.mouseLocationOutsideOfEventStream, from: nil))
+  }
+
   /// Flashes the tile of the album item `messageId`, for a reply or link that leads to it. False
   /// when the message is not one of this album's photos or videos.
   @discardableResult
@@ -2189,7 +2197,7 @@ class MessageViewAppKit: NSView {
       "MessageView.performMessageGestureAction messageId=\(message.messageId) source=\(source) action=\(action.rawValue) point=\(MessageGestureTrace.point(location))"
     )
     if let result = interactiveHitTestResult(location),
-       blocksText || !(result.view is NSTextView)
+       blocksText || !(result.view is NSTextView || result.view is any MessageTextSurface)
     {
       MessageGestureTrace.debug(
         "MessageView.performMessageGestureAction messageId=\(message.messageId) source=\(source) blocked=interactive target=\(result.name)"
@@ -4823,7 +4831,7 @@ extension MessageViewAppKit: NSMenuDelegate {
     addSection(copyItems)
 
     // Media and files.
-    if hasPhoto {
+    if let photoView = photoViewForMenu {
       let saveItem = NSMenuItem(title: String(localized: "Save Image"), action: #selector(photoView.saveImage), keyEquivalent: "m")
       saveItem.target = photoView
       saveItem.isEnabled = true

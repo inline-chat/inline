@@ -763,16 +763,22 @@ final class RichBlockPromptChipsNodeView: RichBlockRenderableView {
 
   // Labels sit over the chips; clicks on them still post the prompt.
   override func hitTest(_ point: NSPoint) -> NSView? {
-    let local = convert(point, from: superview)
-    guard let node else { return super.hitTest(point) }
-    for (index, planned) in node.chips.enumerated() where index < chips.count && planned.frame.contains(local) {
+    chip(at: convert(point, from: superview)) ?? super.hitTest(point)
+  }
+
+  /// The chip under a point in this node's coordinates, its label included.
+  func chip(at point: NSPoint) -> NSView? {
+    guard let node else { return nil }
+    for (index, planned) in node.chips.enumerated() where index < chips.count && planned.frame.contains(point) {
       return chips[index]
     }
-    return super.hitTest(point)
+    return nil
   }
 
   @objc private func tap(_ sender: NSButton) {
     guard let node, node.chips.indices.contains(sender.tag) else { return }
+    // The composer appends each prompt, so a double-click must not add it twice.
+    if let event = NSApp.currentEvent, event.type == .leftMouseUp, event.clickCount > 1 { return }
     onCompose?(node.chips[sender.tag].text)
   }
 

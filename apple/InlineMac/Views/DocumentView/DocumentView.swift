@@ -941,9 +941,9 @@ class DocumentView: NSView {
   }
 
   private func toggleAudioPlayback() {
-    guard let message = fullMessage?.message,
-          let fileURL = currentLocalDocumentURL()
-    else {
+    guard let message = fullMessage?.message else { return }
+    guard let fileURL = currentLocalDocumentURL() else {
+      downloadRemovedFile(saveToDownloadsWhenFinished: false)
       return
     }
 
@@ -1089,12 +1089,28 @@ extension DocumentView: AppThemeRefreshable {
 
 //
 extension DocumentView {
+  /// The file was removed from disk while its row was on screen, such as by clearing the cache: the click fetches
+  /// it again, as it does on a file that was never here.
+  private func downloadRemovedFile(saveToDownloadsWhenFinished: Bool) {
+    locallyAvailableFileURL = nil
+    documentState = determineDocumentState(documentInfo)
+    switch documentState {
+    case .needsDownload:
+      downloadAction(saveToDownloadsWhenFinished: saveToDownloadsWhenFinished)
+    case .downloading:
+      // Another row of the same file already asked for it.
+      startMonitoringProgress()
+    case .locallyAvailable, .uploadProcessing, .uploading, .uploadFailed:
+      break
+    }
+  }
+
   private func openQuickLook() {
-    guard let sourceURL = currentLocalDocumentURL(),
-          let panel = QLPreviewPanel.shared()
-    else {
+    guard let sourceURL = currentLocalDocumentURL() else {
+      downloadRemovedFile(saveToDownloadsWhenFinished: false)
       return
     }
+    guard let panel = QLPreviewPanel.shared() else { return }
 
     locallyAvailableFileURL = sourceURL
     window?.makeFirstResponder(self)
@@ -1108,7 +1124,10 @@ extension DocumentView {
   }
 
   private func showInFinder() {
-    guard let sourceURL = currentLocalDocumentURL() else { return }
+    guard let sourceURL = currentLocalDocumentURL() else {
+      downloadRemovedFile(saveToDownloadsWhenFinished: true)
+      return
+    }
     let fileName = documentInfo.document.fileName ?? "Unknown File"
     Task { @MainActor in
       let result = await Task.detached(priority: .userInitiated) {

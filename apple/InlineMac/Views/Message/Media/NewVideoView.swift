@@ -1342,8 +1342,11 @@ final class NewVideoView: NSView {
   private func handleClickAction() {
     if suppressNextClick {
       suppressNextClick = false
-      MessageGestureTrace.debug("NewVideoView.handleClickAction result=suppressed")
-      return
+      // Only the second half of a double-click on ✕, which must not restart the transfer: a later click does.
+      if let event = NSApp.currentEvent, event.type == .leftMouseUp, event.clickCount > 1 {
+        MessageGestureTrace.debug("NewVideoView.handleClickAction result=suppressed")
+        return
+      }
     }
 
     // If the file already exists locally, open immediately.

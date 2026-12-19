@@ -523,6 +523,7 @@ final class RichBlockContentView: NSView {
       if let disclosure = view as? RichBlockDisclosureNodeView {
         return disclosure.interactiveHitTest(local)
       }
+      if let prompts = view as? RichBlockPromptChipsNodeView { return prompts.chip(at: local) }
       if let text = view as? NSTextView, text.isSelectable { return text }
       // Text drawn in a layer (`RichBlockLayerText`) answers for its text as the native view does.
       if let text = view as? CoreTextMessageView, text.surfaceText.length > 0 { return text }
