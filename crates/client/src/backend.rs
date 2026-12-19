@@ -30,7 +30,8 @@ use crate::{
     DialogsRequest, EditInteractiveMessageRequest, EditMessageRequest, HistoryPage, HistoryRequest,
     InlineId, InvokeBotChatSettingsItemRequest, MessageActionKind, MessageActions, MessageContent,
     MessageMutation, MessageRecord, PinMessageRequest, RandomId, ReactRequest, ReadRequest,
-    RemoveChatParticipantRequest, RequestBotChatSettingsRequest, SendInteractiveTextRequest,
+    RemoveChatParticipantRequest, ReplyThreadAnchor, ReplyThreadAnchorRequest,
+    ReplyThreadAnchorResult, RequestBotChatSettingsRequest, SendInteractiveTextRequest,
     SendTextRequest, SetDialogArchivedRequest, SetDialogPinnedRequest, SetMarkedUnreadRequest,
     TransactionEvent, TransactionId, TransactionIdentity, TransactionState, TypingRequest,
     UpdateChatInfoRequest, UpdateDialogFollowModeRequest, UpdateDialogNotificationsRequest,
@@ -366,6 +367,13 @@ pub trait ClientBackend: fmt::Debug + Send + Sync + 'static {
         request: CreateReplyThreadRequest,
     ) -> BoxFuture<'static, BackendResult<CreatedChat>>;
 
+    /// Finds the message a reply thread hangs off without opening the thread:
+    /// the account gets no dialog for it.
+    fn reply_thread_anchor(
+        &self,
+        request: ReplyThreadAnchorRequest,
+    ) -> BoxFuture<'static, BackendResult<ReplyThreadAnchorResult>>;
+
     /// Sends a text message.
     fn send_text(
         &self,
@@ -578,6 +586,15 @@ pub trait ClientBackend: fmt::Debug + Send + Sync + 'static {
     fn reset_event_delivery_claims(&self) -> BoxFuture<'static, BackendResult<()>> {
         Box::pin(async { Ok(()) })
     }
+}
+
+/// The anchor a known chat already records, if it is a reply thread.
+pub(crate) fn reply_thread_anchor_from_dialog(dialog: &DialogRecord) -> Option<ReplyThreadAnchor> {
+    Some(ReplyThreadAnchor {
+        chat_id: dialog.chat_id,
+        parent_chat_id: dialog.parent_chat_id?,
+        parent_message_id: dialog.parent_message_id?,
+    })
 }
 
 /// In-memory backend for client, bridge-adapter, and runtime tests.
@@ -1387,6 +1404,23 @@ impl ClientBackend for InMemoryBackend {
                 participants,
                 request.agent_context,
             )
+        })
+    }
+
+    fn reply_thread_anchor(
+        &self,
+        request: ReplyThreadAnchorRequest,
+    ) -> BoxFuture<'static, BackendResult<ReplyThreadAnchorResult>> {
+        let backend = self.clone();
+        Box::pin(async move {
+            let state = backend.state.lock().expect("in-memory backend poisoned");
+            Ok(ReplyThreadAnchorResult {
+                anchor: state
+                    .dialogs
+                    .iter()
+                    .find(|dialog| dialog.chat_id == request.chat_id)
+                    .and_then(reply_thread_anchor_from_dialog),
+            })
         })
     }
 

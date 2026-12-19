@@ -455,6 +455,33 @@ pub struct CreateReplyThreadRequest {
     pub agent_context: Option<AgentThreadContext>,
 }
 
+/// Request for the message an Inline reply thread hangs off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyThreadAnchorRequest {
+    /// The reply thread's own chat.
+    pub chat_id: InlineId,
+}
+
+/// The message an Inline reply thread hangs off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyThreadAnchor {
+    /// The reply thread's own chat.
+    pub chat_id: InlineId,
+    /// Chat that holds the anchor message.
+    pub parent_chat_id: InlineId,
+    /// Message the thread replies to.
+    pub parent_message_id: InlineId,
+}
+
+/// Answer to [`ReplyThreadAnchorRequest`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyThreadAnchorResult {
+    /// `None` when the chat isn't a reply thread, or its parent isn't visible
+    /// to this account.
+    #[serde(default)]
+    pub anchor: Option<ReplyThreadAnchor>,
+}
+
 /// Notification behavior for one outgoing message.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1409,6 +1436,16 @@ pub enum NudgeKind {
     Urgent,
 }
 
+/// Reply thread hanging off a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageReplyThreadRecord {
+    /// The reply thread's own chat.
+    pub chat_id: InlineId,
+    /// Messages in the thread when this record was sent.
+    #[serde(default)]
+    pub reply_count: u32,
+}
+
 /// Addressing and presentation metadata retained alongside message content.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageMetadata {
@@ -1447,6 +1484,9 @@ pub struct MessageMetadata {
     /// Where a forwarded message came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forward: Option<MessageForwardRecord>,
+    /// Reply thread hanging off this message, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_thread: Option<MessageReplyThreadRecord>,
     /// Whether the photo was sent as a sticker.
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_sticker: bool,
