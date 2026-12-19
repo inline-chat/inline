@@ -1,6 +1,7 @@
 import InlineGrid
 import InlineKit
 import InlineProtocol
+import InlineUI
 import SwiftUI
 
 struct GridView: View {
@@ -98,6 +99,7 @@ struct GridView: View {
           transcriptionNotice: admittedRoom.flatMap(visibleTranscriptionNotice(room:)),
           onRetryTranscription: retryTranscription
         )
+        .gridIgnoresDoubleTap()
         .padding(.bottom, 18)
         .transition(.move(edge: .bottom).combined(with: .opacity))
       } else if let waiting = call.callToBringHere, waiting.spaceID == spaceID {
