@@ -42,7 +42,7 @@ struct GridPresenceContinuityTests {
     do {
       try await fixture.seedAccount()
       listOwnedCall(control)
-      await fixture.service.handle(GridRoomLifecycleEvent.realtimeConnection(.connected))
+      try await fixture.goOnline()
       try await eventuallyGridAuthority { moves(control) == 1 }
       #expect(!fixture.service.media.isMicrophoneEnabled)
       #expect(fixture.defaults.bool(forKey: "grid.microphoneEnabled"))
@@ -79,7 +79,7 @@ struct GridPresenceContinuityTests {
     do {
       try await fixture.seedAccount()
       listOwnedCall(control)
-      await fixture.service.handle(GridRoomLifecycleEvent.realtimeConnection(.connected))
+      try await fixture.goOnline()
       try await Task.sleep(for: .milliseconds(100))
       #expect(moves(control) == 0)
 
@@ -101,7 +101,7 @@ struct GridPresenceContinuityTests {
       try await fixture.seedAccount()
       fixture.service.join(roomID: 999)
       listOwnedCall(control)
-      await fixture.service.handle(GridRoomLifecycleEvent.realtimeConnection(.connected))
+      try await fixture.goOnline()
       try await Task.sleep(for: .milliseconds(100))
       #expect(moves(control) == 0)
     } catch {
@@ -109,6 +109,17 @@ struct GridPresenceContinuityTests {
       throw error
     }
     await fixture.close()
+  }
+
+  @Test("a wrong clock cannot make a new token look expired, or an old one look valid", arguments: [
+    (serverSays: -600.0, believed: 60.0),
+    (serverSays: 240.0, believed: 240.0),
+    (serverSays: 3_600.0, believed: 300.0),
+  ])
+  func tokenExpirySurvivesAWrongClock(serverSays: Double, believed: Double) {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let expiry = GridRoomService.localExpiry(of: 1_800_000_000 + Int64(serverSays), receivedAt: now)
+    #expect(expiry.timeIntervalSince(now) == believed)
   }
 
   @Test("a connected call refreshes credentials before they expire without reconnecting", arguments: [
@@ -120,7 +131,12 @@ struct GridPresenceContinuityTests {
     let fixture = GridAuthorityTestFixture(control: control)
     do {
       let token = try await fixture.seedAccount()
+      // iOS joins only once the server says calls can move between devices.
       let base = fixture.claimResult(membershipID: "membership-a")
+      listOwnedCall(control)
+      control.setupHome?.currentCall = try #require(base.currentCall)
+      fixture.service.join(roomID: 999)
+      try await fixture.goOnline()
       var expiring = try #require(base.credentials)
       expiring.expiresAt = Int64(Date().addingTimeInterval(expiresIn).timeIntervalSince1970)
       let response = GridRoomMutationResult(grids: base.grids, credentials: expiring, currentCall: base.currentCall)
@@ -137,6 +153,7 @@ struct GridPresenceContinuityTests {
       control.setupConnection = fresh
       control.setupGrid = .with {
         $0.grid = response.grids[0]
+        $0.grid.callTransferEnabled = true
         if let call = response.currentCall {
           $0.currentCall = call
         }

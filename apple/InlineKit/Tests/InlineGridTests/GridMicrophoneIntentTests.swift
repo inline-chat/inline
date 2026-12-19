@@ -220,6 +220,78 @@ struct GridMicrophoneIntentTests {
     await fixture.close()
   }
   #endif
+
+  #if os(iOS)
+  enum PauseEnd: CaseIterable {
+    case unmute, anotherJoin
+  }
+
+  @Test("unmuting brings back audio that was paused while muted")
+  func unmutingResumesAudioPausedWhileMuted() async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control, holdsAudioWhileInRoom: true)
+    do {
+      let room = try await GridMicrophoneIntentRoom(fixture: fixture, control: control)
+      let service = fixture.service
+      await room.apply(occupants: 2, generation: 3)
+      #expect(!service.media.isMicrophoneEnabled)
+      try await eventuallyGridAuthority { await fixture.audio.runtimeHealth().isRecording }
+      await fixture.audio.pauseForSafety()
+      try await eventuallyGridAuthority { service.media.isAudioSafetyPaused }
+
+      service.toggleMicrophone(spaceID: 42)
+      try await eventuallyGridAuthority { await fixture.audio.runtimeHealth().isRecording }
+      try await eventuallyGridAuthority { await !fixture.rtc.microphoneMuted }
+      #expect(await fixture.audio.resumeCalls == 1)
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
+  /// Repeated because unmuting also starts the microphone, and the two can reach the device in either order.
+  @Test(
+    "a paused microphone shows as muted until the person unmutes or joins again",
+    arguments: PauseEnd.allCases, 1 ... 10
+  )
+  func safetyPauseEndsWithAChoice(end: PauseEnd, round _: Int) async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control, holdsAudioWhileInRoom: true)
+    do {
+      let room = try await GridMicrophoneIntentRoom(fixture: fixture, control: control)
+      let service = fixture.service
+      await room.apply(occupants: 2, generation: 3)
+      service.toggleMicrophone(spaceID: 42)
+      try await eventuallyGridAuthority { await !fixture.rtc.microphoneMuted }
+
+      await fixture.audio.pauseForSafety()
+      try await eventuallyGridAuthority { !service.media.isMicrophoneEnabled }
+      try await eventuallyGridAuthority { await fixture.rtc.microphoneMuted }
+
+      switch end {
+        case .unmute:
+          service.toggleMicrophone(spaceID: 42)
+          try await eventuallyGridAuthority { await fixture.audio.resumeCalls == 1 }
+        case .anotherJoin:
+          _ = await service.withdrawLocalAdmission().value
+          service.createAndJoin(spaceID: 42)
+          try await eventuallyGridAuthority { control.submissions.count == 1 }
+          let response = fixture.claimResult(membershipID: "membership-b", revision: 10)
+          control.setupHome?.currentCall = try #require(response.currentCall)
+          control.succeed(0, with: response)
+          try await eventuallyGridAuthority { service.media.connectionState == .connected }
+      }
+      #expect(service.media.isMicrophoneEnabled)
+      try await eventuallyGridAuthority { await !fixture.rtc.microphoneMuted }
+      try await eventuallyGridAuthority { await fixture.audio.runtimeHealth().isRecording }
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+  #endif
 }
 
 /// Drives one admitted room through occupancy and provider generation changes.

@@ -120,6 +120,37 @@ struct GridPendingMembershipTests {
     await fixture.close()
   }
 
+  @Test("leaving and picking the same room again while it is being joined ends in the room")
+  func pickingTheRoomAgainAfterLeaveIsSent() async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control)
+    do {
+      try await fixture.seedAccount()
+      try await fixture.admit(extraRoomIDs: [8])
+      try await fixture.enableTransferForPublicActions()
+
+      fixture.service.join(roomID: 8)
+      try await eventuallyGridAuthority { control.submissions.count == 1 }
+      fixture.service.leaveCurrentRoom(spaceID: 42)
+      fixture.service.join(roomID: 8)
+      #expect(ownedRoomID(fixture.service) == 8)
+
+      let landed = joined(fixture, roomID: 8, membershipID: "membership-b", revision: 2)
+      control.succeed(0, with: landed)
+      try await eventuallyGridAuthority { control.submissions.count == 2 }
+      #expect(control.submissions[1].method == .joinGridRoom)
+      #expect(control.submissions[1].expectedMembershipID == "membership-b")
+      control.succeed(1, with: landed)
+      try await eventuallyGridAuthority { fixture.service.hasLocalAdmission }
+      #expect(ownedRoomID(fixture.service) == 8)
+      #expect(control.submissions.count == 2)
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
   @Test("a new room shows as a stand-in with you in it, and a failure puts you back")
   func newRoomShowsAsStandIn() async throws {
     let control = GridAuthorityMembershipControl()
