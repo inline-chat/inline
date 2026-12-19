@@ -18,6 +18,7 @@ export {
 export { Button, type ButtonProps, type ButtonSize, type ButtonVariant, IconButton, type IconButtonProps, keepFocus } from "./Button"
 export { Combobox, Listbox, Tabs } from "./Collections"
 export { type PaneSpec, SplitView, Switch, ToastRegion, ToggleButton } from "./Controls"
+export { AvatarPhoto } from "./AvatarPhoto"
 export { Avatar, type AvatarSize, Badge, type BadgeTone, Kbd, Progress, ScrollArea, Separator } from "./Display"
 export { CheckIcon, ChevronDownIcon, ChevronIcon, CloseIcon, DotIcon } from "./icons"
 export { LazyMenuContent } from "./LazyMenu"
