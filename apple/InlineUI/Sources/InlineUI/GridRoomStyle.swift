@@ -7,7 +7,7 @@ import SwiftUI
 /// flying between rooms when you switch.
 public enum GridMotion {
   /// Faces moving between rooms and rooms reshaping: snappy, a touch of bounce.
-  public static let move = Animation.spring(response: 0.36, dampingFraction: 0.74)
+  public static let move = Animation.spring(response: 0.24, dampingFraction: 0.74)
   /// Rooms and faces arriving.
   public static let appear = Animation.spring(response: 0.42, dampingFraction: 0.62)
   /// Leaving is quick and quiet.
@@ -178,6 +178,35 @@ public struct GridMutedBadge: View {
       .background(Color.white, in: Circle())
       .shadow(color: .black.opacity(0.18), radius: 1.5, y: 0.5)
       .accessibilityHidden(true)
+  }
+}
+
+/// A small pulsing dot worn at the top corner of someone you can't hear yet,
+/// while your voice link to the room comes up or back.
+public struct GridConnectingDot: View {
+  let accent: Color
+  @State private var isPulsing = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  public init(accent: Color) {
+    self.accent = accent
+  }
+
+  public var body: some View {
+    Circle()
+      .fill(accent)
+      .frame(width: 8, height: 8)
+      .scaleEffect(isPulsing ? 1.2 : 0.85)
+      .opacity(isPulsing ? 1 : 0.55)
+      .frame(width: 14, height: 14)
+      .background(.regularMaterial, in: Circle())
+      .onAppear {
+        guard !reduceMotion else { return }
+        withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+          isPulsing = true
+        }
+      }
+      .accessibilityLabel("Connecting")
   }
 }
 
