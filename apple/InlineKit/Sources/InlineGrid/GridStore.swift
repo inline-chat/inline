@@ -639,13 +639,14 @@ public final class GridRoomService {
       queueMembership(.move)
       return
     }
-    moveCall()
+    moveCall(announce: true)
   }
 
   /// Both paths start listen-only and leave the saved microphone choice
   /// alone; the microphone never opens on its own, and the next explicit join
-  /// returns to the user's choice.
-  private func moveCall(isAutomatic: Bool = false) {
+  /// returns to the user's choice. Sending the same move again keeps a
+  /// microphone the user opened while waiting.
+  private func moveCall(announce: Bool = false, isAutomatic: Bool = false, isResend: Bool = false) {
     guard callTransferEnabled, let call = currentCall,
           !membershipMutationInFlight,
           let accountToken = try? auth.beginAccountMutation()
@@ -657,9 +658,19 @@ public final class GridRoomService {
     membershipMutationInFlight = true
     submittedMembership = .move(spaceID: call.spaceID, roomID: call.roomID)
     cancelPendingMembershipClaim = false
-    membershipMutationRevision &+= 1
     mediaCoordinator.prepareForExplicitJoin(restoringSavedMicrophone: false)
-    mediaCoordinator.setMicrophoneEnabled(false, persist: false)
+    if !isResend {
+      mediaCoordinator.setMicrophoneEnabled(false, persist: false)
+    }
+    if announce {
+      platformEffects.playSound?(.join)
+    }
+    // You are in the room from the tap, as with any join.
+    if let mutation = optimisticallyJoin(roomID: call.roomID) {
+      pendingMembershipMutations[mutation.revision] = mutation
+    } else {
+      membershipMutationRevision &+= 1
+    }
     membershipSync.submit(GridMembershipOperation(
       kind: .move(callID: call.callID, roomID: call.roomID),
       spaceID: call.spaceID,
@@ -680,6 +691,9 @@ public final class GridRoomService {
     membershipRetry = nil
     // A hanging claim must never make Leave or Cancel unable to stop locally.
     if membershipMutationInFlight {
+      if case .leave = submittedMembership {} else {
+        platformEffects.playSound?(.leave)
+      }
       submittedMembership = .leave(spaceID: spaceID)
       membershipRepair?.readFailures = 0
       withdrawLocalAdmission()
@@ -744,10 +758,14 @@ public final class GridRoomService {
     guard queuedMembership?.intent != intent else { return }
     // The newer pick's display replaces the held one.
     discardQueuedMembership(restoringDisplay: false)
+    if intent == .move {
+      mediaCoordinator.prepareForExplicitJoin(restoringSavedMicrophone: false)
+      mediaCoordinator.setMicrophoneEnabled(false, persist: false)
+    }
     let display: OptimisticMembershipMutation? = switch intent {
       case let .join(roomID): optimisticallyJoin(roomID: roomID)
       case let .create(spaceID): optimisticallyCreate(spaceID: spaceID)
-      case .move: nil
+      case .move: currentCall.flatMap { optimisticallyJoin(roomID: $0.roomID) }
     }
     if let display {
       pendingMembershipMutations[display.revision] = display
@@ -761,9 +779,7 @@ public final class GridRoomService {
       case let .join(roomID): .join(spaceID: spaceID, roomID: roomID)
       case .move: .move(spaceID: spaceID, roomID: currentCall?.roomID ?? 0)
     }
-    if intent != .move {
-      platformEffects.playSound?(.join)
-    }
+    platformEffects.playSound?(.join)
     log.debug("GRID_TRACE phase=membership_queued revision=\(membershipMutationRevision)")
   }
 
@@ -788,7 +804,7 @@ public final class GridRoomService {
     switch queued.intent {
       case let .join(roomID): claimRoom(roomID: roomID, announce: false)
       case let .create(spaceID): claimNewRoom(spaceID: spaceID, announce: false)
-      case .move: moveCall()
+      case .move: moveCall(isResend: true)
     }
     guard let displayRevision = queued.displayRevision,
           let display = pendingMembershipMutations.removeValue(forKey: displayRevision)
@@ -843,10 +859,9 @@ public final class GridRoomService {
       // The choice carries into the room once it is admitted.
       let enabled = mediaCoordinator.toggleMicrophone()
       playMicrophoneSound(enabled: enabled)
-      let roomID: Int64? = if case let .join(_, joinRoomID) = pending {
-        joinRoomID
-      } else {
-        grids[spaceID]?.rooms.first(where: \.isLocalPlaceholder)?.id
+      let roomID: Int64? = switch pending {
+        case let .join(_, roomID), let .move(_, roomID): roomID
+        case .create, .leave: grids[spaceID]?.rooms.first(where: \.isLocalPlaceholder)?.id
       }
       if let roomID {
         applyAvatarMicrophoneState(spaceID: spaceID, roomID: roomID, userID: nil, enabled: enabled)
@@ -1995,7 +2010,7 @@ public final class GridRoomService {
       switch intent {
         case let .join(roomID): claimRoom(roomID: roomID, announce: false)
         case let .create(spaceID): claimNewRoom(spaceID: spaceID, announce: false)
-        case .move: moveCall()
+        case .move: moveCall(isResend: true)
         case .leave: leaveOwnedCallAfterRepair()
       }
     }

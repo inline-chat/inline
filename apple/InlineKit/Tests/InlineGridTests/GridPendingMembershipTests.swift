@@ -179,6 +179,209 @@ struct GridPendingMembershipTests {
     }
     await fixture.close()
   }
+
+  @Test("bringing the call here puts you in the room from the tap, with the microphone and Leave")
+  func moveIsInTheRoomFromTheTap() async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control, defaultsValues: ["grid.microphoneEnabled": true])
+    let sounds = SoundLog()
+    fixture.service.configurePlatformEffects(sounds.effects)
+    do {
+      try await fixture.seedAccount()
+      try await carryCallOnPhone(fixture, control)
+      let phone = try #require(fixture.service.currentCall)
+      #expect(GridLocalCall(store: fixture.service) == .elsewhere(phone))
+
+      fixture.service.enter(roomID: 7)
+      #expect(GridLocalCall(store: fixture.service) == .joining(spaceID: 42, roomID: 7))
+      #expect(ownedRoomID(fixture.service) == 7)
+      #expect(fixture.service.currentSessionRoom?.id == 7)
+      // Your face stays where it was, shown once and muted.
+      #expect(roomUserIDs(fixture.service, roomID: 7) == [1, 2])
+      #expect(!fixture.service.media.isMicrophoneEnabled)
+      #expect(ownedMicrophone(fixture.service) == false)
+      #expect(sounds.played == [.join])
+
+      fixture.service.toggleMicrophone(spaceID: 42)
+      #expect(fixture.service.media.isMicrophoneEnabled)
+      #expect(ownedMicrophone(fixture.service) == true)
+
+      try await eventuallyGridAuthority { control.submissions.count == 1 }
+      #expect(control.submissions[0].method == .moveGridCallHere)
+      control.succeed(0, with: fixture.claimResult(membershipID: "membership-here", revision: 3, extraRoomIDs: [8]))
+      try await eventuallyGridAuthority { fixture.service.hasLocalAdmission }
+      // What you chose while waiting is what the room gets.
+      #expect(fixture.service.media.isMicrophoneEnabled)
+      #expect(ownedMicrophone(fixture.service) == true)
+      #expect(ownedRoomID(fixture.service) == 7)
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
+  @Test("leaving while the call is still on its way here leaves at once")
+  func leaveDuringMove() async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control)
+    let sounds = SoundLog()
+    fixture.service.configurePlatformEffects(sounds.effects)
+    do {
+      try await fixture.seedAccount()
+      try await carryCallOnPhone(fixture, control)
+
+      fixture.service.moveCallHere()
+      try await eventuallyGridAuthority { control.submissions.count == 1 }
+      fixture.service.leaveCurrentRoom(spaceID: 42)
+      fixture.service.leaveCurrentRoom(spaceID: 42)
+      #expect(GridLocalCall(store: fixture.service) == .none)
+      #expect(ownedRoomID(fixture.service) == nil)
+      #expect(sounds.played == [.join, .leave])
+
+      // The move landed anyway, so the call ends at the server too.
+      control.succeed(0, with: fixture.claimResult(membershipID: "membership-here", revision: 3, extraRoomIDs: [8]))
+      try await eventuallyGridAuthority { control.submissions.count == 2 }
+      #expect(control.submissions[1].method == .leaveGridRoom)
+      #expect(!fixture.service.hasLocalAdmission)
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
+  @Test("a refused move gives the call back to the device that has it")
+  func refusedMoveGivesCallBack() async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control)
+    do {
+      try await fixture.seedAccount()
+      try await carryCallOnPhone(fixture, control)
+      let phone = try #require(fixture.service.currentCall)
+
+      fixture.service.moveCallHere()
+      try await eventuallyGridAuthority { control.submissions.count == 1 }
+      control.fail(0)
+      try await eventuallyGridAuthority { !fixture.service.membershipMutationInFlight }
+      #expect(GridLocalCall(store: fixture.service) == .elsewhere(phone))
+      #expect(ownedRoomID(fixture.service) == nil)
+      #expect(roomUserIDs(fixture.service, roomID: 7) == [1, 2])
+      #expect(control.submissions.count == 1)
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
+  @Test("tapping the room you just left joins it again, whichever comes first")
+  func reenteringTheRoomJustLeft() async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control)
+    do {
+      try await fixture.seedAccount()
+      try await fixture.admit(extraRoomIDs: [8])
+      try await fixture.enableTransferForPublicActions()
+      let joined = try #require(fixture.service.grid(spaceID: 42))
+
+      fixture.service.leaveCurrentRoom(spaceID: 42)
+      try await eventuallyGridAuthority { control.submissions.count == 1 }
+      fixture.service.enter(roomID: 7)
+      #expect(GridLocalCall(store: fixture.service) == .joining(spaceID: 42, roomID: 7))
+      #expect(ownedRoomID(fixture.service) == 7)
+
+      var left = joined
+      left.clearCurrentRoomID()
+      left.revision += 1
+      left.rooms[0].avatars.removeAll(where: \.ownedByCurrentSession)
+      control.succeed(0, with: GridRoomMutationResult(grids: [left], credentials: nil, currentCall: nil))
+      try await eventuallyGridAuthority { control.submissions.count == 2 }
+      #expect(control.submissions[1].method == .joinGridRoom)
+      #expect(ownedRoomID(fixture.service) == 7)
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
+  @Test("the waiting dot is for people you can't hear yet, never for an empty room")
+  func pendingLinkNeedsSomeoneElse() async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control)
+    do {
+      try await fixture.seedAccount()
+      try await fixture.admit(extraRoomIDs: [8])
+      try await fixture.enableTransferForPublicActions()
+      #expect(GridLocalCall(store: fixture.service) == .active(spaceID: 42, roomID: 7, link: .live))
+      #expect(!GridLocalCall(store: fixture.service).isPending)
+
+      fixture.service.enter(roomID: 8)
+      #expect(GridLocalCall(store: fixture.service).isPending)
+      try await eventuallyGridAuthority { control.submissions.count == 1 }
+      control.succeed(0, with: joined(fixture, roomID: 8, membershipID: "membership-b", revision: 2))
+      try await eventuallyGridAuthority { fixture.service.hasLocalAdmission }
+      #expect(GridLocalCall(store: fixture.service) == .active(spaceID: 42, roomID: 8, link: .alone))
+      #expect(!GridLocalCall(store: fixture.service).isPending)
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+}
+
+@MainActor
+private final class SoundLog {
+  private(set) var played: [GridPlatformEffects.Sound] = []
+
+  var effects: GridPlatformEffects {
+    var effects = GridPlatformEffects()
+    effects.playSound = { [weak self] in self?.played.append($0) }
+    return effects
+  }
+}
+
+/// The user's phone carries the call in room 7, first in the row, and this
+/// device has read that.
+@MainActor
+private func carryCallOnPhone(
+  _ fixture: GridAuthorityTestFixture,
+  _ control: GridAuthorityMembershipControl
+) async throws {
+  let base = fixture.claimResult(membershipID: "membership-phone", revision: 2, extraRoomIDs: [8])
+  var call = base.currentCall!
+  call.ownedByCurrentSession = false
+  var grid = base.grids[0]
+  grid.callTransferEnabled = true
+  grid.rooms[0].avatars[0].ownedByCurrentSession = false
+  grid.clearCurrentRoomID()
+  control.setupHome = .with {
+    $0.spaces = [.with { $0.spaceID = 42
+      $0.activeAvatarCount = 2
+    }]
+    $0.currentCall = call
+    $0.callTransferEnabled = true
+  }
+  control.setupGrid = .with {
+    $0.grid = grid
+    $0.currentCall = call
+  }
+  try await fixture.goOnline()
+  await fixture.service.loadHome()
+  await fixture.service.load(spaceID: 42)
+  #expect(fixture.service.currentCall?.membershipID == "membership-phone")
+}
+
+@MainActor
+private func roomUserIDs(_ service: GridRoomService, roomID: Int64) -> [Int64] {
+  service.grid(spaceID: 42)?.rooms.first { $0.id == roomID }?.avatars.map(\.user.id) ?? []
+}
+
+@MainActor
+private func ownedMicrophone(_ service: GridRoomService) -> Bool? {
+  service.grid(spaceID: 42)?.rooms.lazy.flatMap(\.avatars).first(where: \.ownedByCurrentSession)?.microphoneEnabled
 }
 
 @MainActor
