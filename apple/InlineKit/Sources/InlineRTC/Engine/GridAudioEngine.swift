@@ -171,6 +171,7 @@ actor GridAudioEngine {
   private var inputRouteRetryTask: Task<Void, Never>?
   private var outputRouteRetryTask: Task<Void, Never>?
   private var lifetimeHealthTask: Task<Void, Never>?
+  private var playoutRecoveryTask: Task<Void, Never>?
   private var terminalCleanupTask: Task<Void, Never>?
   private var lifetimeHealthCheckCount = 0
   private var inputRoute = AudioInputRouteState()
@@ -197,9 +198,14 @@ actor GridAudioEngine {
   private var microphonePermission: InlineRTCMicrophonePermission = .notDetermined
   private var safetyPauseRevision: UInt64 = 0
   private var isSafetyPaused = false
-  /// Configuration/prepare failures require an explicit retry. Input-route
-  /// failures have their own narrower suspension and never block leave/stop.
+  /// The person asked for audio back while another operation held the driver. It runs next.
+  private var retryRequested = false
+  /// Set by a failed configure or prepare, which then retries a few times on its own before it
+  /// waits for the person. Input-route failures have their own narrower suspension and never
+  /// block leave/stop.
   private var engineReconcileSuspended = false
+  private var startRetryTask: Task<Void, Never>?
+  private var startRetryAttempt = 0
   /// A timed-out terminal caller must receive non-success immediately, but the
   /// runtime still owns an eventual local cleanup obligation. This flag keeps
   /// that obligation durable until both ADM directions are proven stopped.
@@ -258,7 +264,9 @@ actor GridAudioEngine {
     engineHealthCheckTask?.cancel()
     inputRouteRetryTask?.cancel()
     outputRouteRetryTask?.cancel()
+    startRetryTask?.cancel()
     lifetimeHealthTask?.cancel()
+    playoutRecoveryTask?.cancel()
     terminalCleanupTask?.cancel()
     snapshotContinuation.finish()
     deviceSnapshotContinuation.finish()
@@ -328,6 +336,7 @@ actor GridAudioEngine {
     engineRecoveryTask = nil
     engineRecoveryPending = false
     cancelInputRouteRetry(resetAttempt: true)
+    cancelStartRetry()
 
     guard appliedPrepared || currentDriverOperation == "prepare" else {
       captureEngineHealthy = false
@@ -351,6 +360,7 @@ actor GridAudioEngine {
   /// grace period, but logout must stop capture without waiting for cooldown.
   func shutdown() async -> GridAudioShutdownReceipt {
     terminalShutdownRequested = true
+    retryRequested = false
     if driver.preparationRequiresRTCTransport {
       rtcTransportGeneration &+= 1
       rtcTransportReady = false
@@ -370,6 +380,7 @@ actor GridAudioEngine {
     engineHealthCheckTask = nil
     cancelInputRouteRetry(resetAttempt: true)
     cancelOutputRouteRetry(resetAttempt: true)
+    cancelStartRetry()
     deviceReconcileTask?.cancel()
     deviceReconcileTask = nil
     engineRecoveryPending = false
@@ -497,7 +508,7 @@ actor GridAudioEngine {
     cancelInputRouteRetry(resetAttempt: true)
     inputRouteRetrySuspended = false
     lastInputRouteError = nil
-    deviceRouteGeneration &+= 1
+    restartPendingDeviceSettle()
     engineReconcileSuspended = false
     emitInputDeviceSnapshot()
     scheduleReconcile()
@@ -516,7 +527,7 @@ actor GridAudioEngine {
     cancelOutputRouteRetry(resetAttempt: true)
     outputRouteRetrySuspended = false
     lastOutputRouteError = nil
-    deviceRouteGeneration &+= 1
+    restartPendingDeviceSettle()
     engineReconcileSuspended = false
     emitOutputDeviceSnapshot()
     scheduleReconcile()
@@ -603,7 +614,7 @@ actor GridAudioEngine {
     } else {
       inputRoute.assumeCurrentRouteUnknown()
     }
-    deviceRouteGeneration &+= 1
+    restartPendingDeviceSettle()
     engineReconcileSuspended = false
     emitInputDeviceSnapshot()
     scheduleReconcile()
@@ -620,7 +631,7 @@ actor GridAudioEngine {
     } else {
       outputRoute.assumeCurrentRouteUnknown()
     }
-    deviceRouteGeneration &+= 1
+    restartPendingDeviceSettle()
     engineReconcileSuspended = false
     emitOutputDeviceSnapshot()
     scheduleReconcile()
@@ -681,16 +692,28 @@ actor GridAudioEngine {
   }
 
   func retry() async {
+    guard !driverMutationInFlight else {
+      retryRequested = true
+      return
+    }
+    await resumeAndRetry()
+  }
+
+  /// False when the device would not give audio back.
+  @discardableResult
+  private func resumeAndRetry() async -> Bool {
+    retryRequested = false
     let outputResume = await mutateDriver("resume-listening") { [driver] in
       try await driver.resumeListeningAfterSafetyPause()
     }
     if case let .failure(error) = outputResume {
       state = .failed(error.localizedDescription)
       emitSnapshot()
-      return
+      return false
     }
     microphonePermission = await permissionDriver.status()
     engineReconcileSuspended = false
+    cancelStartRetry()
     cancelInputRouteRetry(resetAttempt: true)
     cancelOutputRouteRetry(resetAttempt: true)
     if inputRouteRetrySuspended {
@@ -710,6 +733,7 @@ actor GridAudioEngine {
       requestEngineRecovery(immediate: true)
     }
     scheduleReconcile()
+    return true
   }
 
   /// Re-checks an established runtime after wake or network churn without
@@ -721,6 +745,7 @@ actor GridAudioEngine {
     guard appliedPrepared || driver.recordingStartsWithMicrophoneSender else { return }
     let health = await driver.runtimeHealth()
     observeRuntimeHealth(health)
+    recoverSilentPlayoutIfNeeded(health)
     if driver.recordingStartsWithMicrophoneSender {
       appliedPrepared = health.isRecording
     }
@@ -887,6 +912,23 @@ actor GridAudioEngine {
     return .reconstructRTCSession
   }
 
+  /// A dead output makes no sound to notice it by, and the next thing a person would miss is the
+  /// start of a sentence. Repairs the device only: the call itself is fine.
+  private func recoverSilentPlayoutIfNeeded(_ health: GridAudioRuntimeHealth) {
+    guard health.isPlaying, !health.isPlayoutHealthy,
+          hasOutputIntent, playoutRecoveryTask == nil, !terminalShutdownRequested
+    else { return }
+    log.warning("GRID_ENGINE phase=audio_physical_playout_missing source=health_check action=recover")
+    playoutRecoveryTask = Task { [weak self] in
+      _ = await self?.decodedRemoteAudioObserved()
+      await self?.playoutRecoveryFinished()
+    }
+  }
+
+  private func playoutRecoveryFinished() {
+    playoutRecoveryTask = nil
+  }
+
   private func mediaFlowMissing(direction: String) {
     guard appliedPrepared, !captureLeases.isEmpty else { return }
     captureEngineHealthy = false
@@ -908,12 +950,40 @@ actor GridAudioEngine {
 
   private func scheduleReconcile() {
     guard reconcileTask == nil,
-          !engineReconcileSuspended,
+          !engineReconcileSuspended || retryRequested,
           !terminalShutdownRequested
     else { return }
     reconcileTask = Task { [weak self] in
       await self?.runReconcileLoop()
     }
+  }
+
+  /// Another app, a device still connecting or an audio session in transition can spoil one start.
+  /// A few tries cover those. After that only a new call, a device change or the person retries.
+  private func scheduleStartRetry() {
+    guard startRetryTask == nil, startRetryAttempt < 4, !captureLeases.isEmpty else { return }
+    startRetryAttempt += 1
+    let delay = transientRouteRetryDelayOverride
+      ?? Self.engineRecoveryBackoff(after: startRetryAttempt)
+    startRetryTask = Task { [weak self] in
+      try? await Task.sleep(for: delay)
+      guard !Task.isCancelled else { return }
+      await self?.startRetryFired()
+    }
+  }
+
+  private func startRetryFired() {
+    startRetryTask = nil
+    guard engineReconcileSuspended, !captureLeases.isEmpty else { return }
+    log.info("GRID_ENGINE phase=audio_start_retry attempt=\(startRetryAttempt)")
+    engineReconcileSuspended = false
+    scheduleReconcile()
+  }
+
+  private func cancelStartRetry() {
+    startRetryTask?.cancel()
+    startRetryTask = nil
+    startRetryAttempt = 0
   }
 
   private func scheduleInputRouteRetry() {
@@ -994,16 +1064,16 @@ actor GridAudioEngine {
   private func runReconcileLoop() async {
     defer {
       reconcileTask = nil
-      if needsReconcile,
-         !engineReconcileSuspended,
-         !terminalShutdownRequested,
-         !driverMutationInFlight {
-        scheduleReconcile()
-      }
+      if needsReconcile, !driverMutationInFlight { scheduleReconcile() }
     }
 
     while !Task.isCancelled {
       guard !driverMutationInFlight else { return }
+
+      if retryRequested {
+        guard await resumeAndRetry() else { return }
+        continue
+      }
 
       if !configured {
         state = .configuring
@@ -1015,9 +1085,11 @@ actor GridAudioEngine {
         switch result {
         case .success:
           configured = true
+          cancelStartRetry()
         case let .failure(error):
           state = .failed(error.localizedDescription)
           engineReconcileSuspended = true
+          scheduleStartRetry()
           emitSnapshot()
           return
         }
@@ -1207,11 +1279,7 @@ actor GridAudioEngine {
         continue
       }
 
-      let hasPreparedCaptureDemand = rtcTransportReady
-        && hasInputIntent
-        && (!captureLeases.isEmpty || keepPreparedThroughCooldown)
-      let shouldBePrepared = hasPreparedCaptureDemand
-        && microphonePermission.permitsCapture
+      let shouldBePrepared = wantsPreparedCapture
       if hasPreparedCaptureDemand,
          !microphonePermission.permitsCapture,
          !appliedPrepared {
@@ -1252,6 +1320,7 @@ actor GridAudioEngine {
         captureEngineHealthy = isCaptureRuntimeHealthy(postMutationHealth)
         switch result {
         case .success:
+          cancelStartRetry()
           if shouldBePrepared {
             if !captureEngineHealthy, !captureLeases.isEmpty {
               requestEngineRecovery(immediate: false)
@@ -1266,8 +1335,11 @@ actor GridAudioEngine {
             engineHealthCheckTask = nil
           }
         case let .failure(error):
+          // A pause, or leaving for another room, cuts this short. Act on what the call wants now.
+          if wantsPreparedCapture != shouldBePrepared { continue }
           state = .failed(error.localizedDescription)
           engineReconcileSuspended = true
+          if shouldBePrepared { scheduleStartRetry() }
           emitSnapshot()
           return
         }
@@ -1281,6 +1353,7 @@ actor GridAudioEngine {
   }
 
   private var needsReconcile: Bool {
+    if retryRequested { return true }
     guard configured else { return true }
     if inputRoute.inventory == nil { return true }
     if outputRoute.inventory == nil { return true }
@@ -1297,11 +1370,6 @@ actor GridAudioEngine {
        inputRoute.needsRouteTransaction {
       return true
     }
-    let hasPreparedCaptureDemand = rtcTransportReady
-      && hasInputIntent
-      && (!captureLeases.isEmpty || keepPreparedThroughCooldown)
-    let shouldBePrepared = hasPreparedCaptureDemand
-      && microphonePermission.permitsCapture
     if driver.recordingStartsWithMicrophoneSender {
       // Sender attachment and detachment are the only events allowed to open
       // or close M144's native recording gate. Their driver events (plus the
@@ -1309,7 +1377,20 @@ actor GridAudioEngine {
       // prepared-state mismatch alone must not create a busy reconcile loop.
       return false
     }
-    return appliedPrepared != shouldBePrepared
+    return appliedPrepared != wantsPreparedCapture
+  }
+
+  /// The driver refuses to open the microphone during a safety pause, so a call that wants it waits
+  /// for listening to resume.
+  private var hasPreparedCaptureDemand: Bool {
+    rtcTransportReady
+      && hasInputIntent
+      && !isSafetyPaused
+      && (!captureLeases.isEmpty || keepPreparedThroughCooldown)
+  }
+
+  private var wantsPreparedCapture: Bool {
+    hasPreparedCaptureDemand && microphonePermission.permitsCapture
   }
 
   private var hasNativeAudioDemand: Bool {
@@ -1349,7 +1430,7 @@ actor GridAudioEngine {
         if operation != "shutdown", operation != "shutdown-eventual" {
           scheduleTerminalCleanup()
         }
-      } else if needsReconcile, !engineReconcileSuspended {
+      } else if needsReconcile {
         scheduleReconcile()
       }
     }
@@ -1422,6 +1503,15 @@ actor GridAudioEngine {
     )
   }
 
+  /// A choice made while devices settle outdates the samples taken so far, not the need to settle.
+  private func restartPendingDeviceSettle() {
+    if deviceReconcileTask == nil {
+      deviceRouteGeneration &+= 1
+    } else {
+      deviceListChanged()
+    }
+  }
+
   private func deviceListChanged() {
     log.debug("GRID_ENGINE phase=audio_devices_changed")
     deviceRouteGeneration &+= 1
@@ -1484,6 +1574,7 @@ actor GridAudioEngine {
     observeOutputInventory(outputInventory)
     outputRoute.commitResolvedMetadataIfRouteMatches()
     emitOutputDeviceSnapshot()
+    if !outputRoute.needsRouteTransaction { recoverSilentPlayoutIfNeeded(health) }
     if captureRecoveryIsDemanded(health), !captureEngineHealthy, !captureLeases.isEmpty {
       state = .warming
       if driverMutationInFlight {
@@ -1725,6 +1816,8 @@ actor GridAudioEngine {
     let wasHealthy = captureEngineHealthy
     let runtimeHealthChanged = latestRuntimeHealth != health
     observeRuntimeHealth(health)
+    guard !isSafetyPaused else { return true }
+    recoverSilentPlayoutIfNeeded(health)
     if driver.recordingStartsWithMicrophoneSender {
       appliedPrepared = health.isRecording
     }
@@ -1840,10 +1933,15 @@ actor GridAudioEngine {
   private func receive(_ event: GridAudioDriverEvent) async {
     switch event {
     case .devicesChanged:
+      if !configured, engineReconcileSuspended {
+        cancelStartRetry()
+        engineReconcileSuspended = false
+      }
       deviceListChanged()
     case .safetyPaused:
       isSafetyPaused = true
       safetyPauseRevision &+= 1
+      retryRequested = false
       captureLeases.removeAll()
       keepPreparedThroughCooldown = false
       cooldownGeneration &+= 1
@@ -1851,6 +1949,7 @@ actor GridAudioEngine {
       engineRecoveryTask?.cancel()
       engineRecoveryTask = nil
       engineRecoveryPending = false
+      cancelStartRetry()
       lifetimeHealthTask?.cancel()
       lifetimeHealthTask = nil
       engineReconcileSuspended = true
