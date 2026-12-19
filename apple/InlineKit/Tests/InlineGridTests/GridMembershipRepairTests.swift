@@ -277,6 +277,74 @@ struct GridMembershipRepairTests {
     await fixture.close()
   }
 
+  @Test("reads cut short by reconnects do not make the repair give up")
+  func reconnectsDoNotCountAsFailedReads() async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control)
+    do {
+      try await fixture.seedAccount()
+      try await fixture.admit(extraRoomIDs: [8])
+      try await fixture.enableTransferForPublicActions()
+      serve(fixture.claimResult(membershipID: "membership-a", extraRoomIDs: [8]), on: control)
+
+      fixture.service.join(roomID: 8)
+      try await eventuallyGridAuthority { control.submissions.count == 1 }
+      control.unansweredHomeReads = .max
+      control.loseReply(0)
+      // Each reconnect cancels the read before it and starts another.
+      for _ in 0 ..< 5 {
+        let reads = control.homeReads
+        try await eventually(fixture, control, "read started") { control.homeReads > reads || reads > 0 }
+        await fixture.service.handle(GridRoomLifecycleEvent.realtimeConnection(.connecting))
+        Task { await fixture.service.handle(GridRoomLifecycleEvent.realtimeConnection(.connected)) }
+        try await eventually(fixture, control, "read restarted") { control.homeReads > reads }
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      #expect(fixture.service.pendingMembership == .join(spaceID: 42, roomID: 8))
+      #expect(ownedRoomID(fixture.service) == 8)
+      #expect(fixture.service.lastError == nil)
+
+      control.unansweredHomeReads = 0
+      await fixture.service.handle(GridRoomLifecycleEvent.realtimeConnection(.connecting))
+      await fixture.service.handle(GridRoomLifecycleEvent.realtimeConnection(.connected))
+      try await eventually(fixture, control, "resend") { control.submissions.count == 2 }
+      #expect(control.submissions[1].method == .joinGridRoom)
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
+  @Test("a repair read that never answers is read again after the deadline")
+  func unansweredRepairReadIsRetried() async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control, membershipReplyDeadline: .milliseconds(200))
+    do {
+      try await fixture.seedAccount()
+      try await fixture.admit(extraRoomIDs: [8])
+      try await fixture.enableTransferForPublicActions()
+      serve(fixture.claimResult(membershipID: "membership-a", extraRoomIDs: [8]), on: control)
+
+      fixture.service.join(roomID: 8)
+      try await eventuallyGridAuthority { control.submissions.count == 1 }
+      let reads = control.homeReads
+      control.unansweredHomeReads = 1
+      control.loseReply(0)
+      try await eventually(fixture, control, "first read") { control.homeReads == reads + 1 }
+      // The connection stays up, so only the deadline can free the repair.
+      // The next read comes two seconds after it.
+      try await Task.sleep(for: .seconds(1))
+      try await eventually(fixture, control, "resend") { control.submissions.count >= 2 }
+      #expect(control.submissions[1].method == .joinGridRoom)
+      #expect(control.homeReads >= reads + 2)
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
   @Test("Move here asked for while another change is at the server is sent after it")
   func moveDuringChangeIsNeverDropped() async throws {
     let control = GridAuthorityMembershipControl()

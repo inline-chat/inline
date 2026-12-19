@@ -196,6 +196,11 @@ final class GridAuthorityMembershipControl {
   var setupHome: GetGridHomeResult?
   var setupGrid: GetGridResult?
   var setupConnection: GridConnectionCredentials?
+  /// Home reads left to get no answer. Like realtime, such a read ends only
+  /// when it is cancelled.
+  var unansweredHomeReads = 0
+  private(set) var homeReads = 0
+  private var isClosed = false
   private(set) var submissions: [Submission] = []
   private(set) var prepareConnectionCount = 0
   private(set) var completed = Set<Int>()
@@ -206,6 +211,14 @@ final class GridAuthorityMembershipControl {
   {
     switch transaction.method {
       case .getGridHome:
+        homeReads += 1
+        if unansweredHomeReads > 0 {
+          unansweredHomeReads -= 1
+          while !isClosed {
+            try await Task.sleep(for: .milliseconds(5))
+          }
+          throw CancellationError()
+        }
         guard let setupHome else { throw GridRoomAPIError.invalidResponse }
         return .getGridHome(setupHome)
       case .getGrid:
@@ -292,6 +305,7 @@ final class GridAuthorityMembershipControl {
   }
 
   func failAll() {
+    isClosed = true
     let continuations = Array(pending.values)
     pending.removeAll()
     continuations.forEach { $0.resume(throwing: CancellationError()) }
