@@ -2804,6 +2804,23 @@ extension InlineProtocol.UpdateMessageId {
       .fetchOne(db, key: ["fromId": currentUserId, "randomId": randomID])
 
     if var message {
+      // Sync can deliver the server's copy before this acknowledgement, usually when a reconnect
+      // replays the send. That copy already owns the id, so the pending row goes instead of
+      // being renamed onto it.
+      if message.messageId != messageID,
+         try Message.exists(db, key: ["messageId": messageID, "chatId": message.chatId])
+      {
+        let pendingId = message.messageId
+        let peer = message.peerId
+        try Message.deleteMessages(db, messageIds: [pendingId], chatId: message.chatId)
+        db.afterNextTransaction { _ in
+          Task { @MainActor in
+            MessagesPublisher.shared.messagesDeleted(messageIds: [pendingId], peer: peer)
+          }
+        }
+        return
+      }
+
       message.status = .sent
       message.messageId = messageID
       message.randomId = nil // should we do this?
