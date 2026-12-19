@@ -4504,7 +4504,7 @@ extension MinimalMessageViewAppKit {
   /// Clock while the message sends; the check when this row saw it go from sending to sent; else nothing.
   private func updateSendStatus(previous: FullMessage?) {
     let message = fullMessage.message
-    let isSameMessage = previous?.message.stableId == message.stableId
+    let isSameMessage = previous?.id == fullMessage.id
     let next: MinimalSendStatusView.State
     if message.out == true, message.status == .sending {
       next = .sending
@@ -4516,6 +4516,7 @@ extension MinimalMessageViewAppKit {
       next = .hidden
     }
     if let sendStatusView {
+      if !isSameMessage { sendStatusView.setState(.hidden) }
       sendStatusView.setState(next)
     } else if next != .hidden {
       let view = MinimalSendStatusView(frame: .zero)

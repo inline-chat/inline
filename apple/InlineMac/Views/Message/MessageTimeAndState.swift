@@ -1,6 +1,5 @@
 import AppKit
 import InlineKit
-import InlineMacUI
 import InlineUI
 import Logger
 import SwiftUI
@@ -29,7 +28,6 @@ class MessageTimeAndState: NSView {
   /// One generic sentence about the agent, shown in the tooltip.
   private var viaDetail: String?
   private var viaPrefixWidth: CGFloat = 0
-  private var currentState: MessageSendingStatus = .sent
   /// Registers the date tooltip. Each registered tooltip is a rect AppKit keeps in sync while
   /// rows scroll, so minimal rows that hide their time turn it off.
   var showsToolTip = true {
@@ -67,11 +65,6 @@ class MessageTimeAndState: NSView {
     fullMessage.message.out == true && (showsPendingStatus || isFailedMessage)
   }
 
-  /// The ticking clock stands in for the status symbol while the message sends.
-  private var showsClock: Bool {
-    hasSymbol && fullMessage.message.status == .sending
-  }
-
   private var isFailedMessage: Bool {
     fullMessage.message.status == .failed
   }
@@ -83,8 +76,6 @@ class MessageTimeAndState: NSView {
 
   // Key struct for proper cache identity
   fileprivate struct CacheKey: Hashable {
-    let status: MessageSendingStatus
-    let isFailed: Bool
     let scaleFactor: CGFloat
     let isOutgoing: Bool
     let isOverlay: Bool
@@ -95,19 +86,16 @@ class MessageTimeAndState: NSView {
   // MARK: - Layer Setup (Modified)
 
   private lazy var timeLayer: CATextLayer = createTextLayer()
-  private lazy var statusLayer: CALayer = createStatusLayer()
+  private var failureLayer: CALayer?
   private lazy var backgroundLayer: CALayer = createBackgroundLayer()
-  /// Built the first time this row shows a send: most rows never do.
-  private var clockLayer: SendingClockLayer?
+  private var sendGlyph: SendStatusGlyph?
 
-  private func makeClockLayer() -> SendingClockLayer {
-    let clock = SendingClockLayer()
-    clock.contentsScale = effectiveScaleFactor
-    clock.color = resolvedTextColor.cgColor
-    layer?.addSublayer(clock)
-    clockLayer = clock
-    needsLayout = true
-    return clock
+  private func makeSendGlyph() -> SendStatusGlyph {
+    let glyph = SendStatusGlyph()
+    glyph.setColor(resolvedTextColor.cgColor)
+    layer?.addSublayer(glyph.layer)
+    sendGlyph = glyph
+    return glyph
   }
 
   private func createTextLayer() -> CATextLayer {
@@ -121,7 +109,7 @@ class MessageTimeAndState: NSView {
     return layer
   }
 
-  private func createStatusLayer() -> CALayer {
+  private func makeFailureLayer() -> CALayer {
     let layer = CALayer()
     layer.contentsScale = effectiveScaleFactor
     layer.masksToBounds = true
@@ -130,6 +118,8 @@ class MessageTimeAndState: NSView {
     layer.magnificationFilter = .nearest
     layer.shouldRasterize = true
     layer.rasterizationScale = effectiveScaleFactor
+    self.layer?.addSublayer(layer)
+    failureLayer = layer
     return layer
   }
 
@@ -153,13 +143,10 @@ class MessageTimeAndState: NSView {
 
   // MARK: - Image Generation (Improved)
 
-  private func createStatusImage() -> CGImage? {
-    let status = fullMessage.message.status ?? .sent
+  private func createFailureImage() -> CGImage? {
     let color = resolvedTextColor
     let scale = effectiveScaleFactor
     let cacheKey = CacheKey(
-      status: status,
-      isFailed: isFailedMessage,
       scaleFactor: scale,
       isOutgoing: fullMessage.message.out ?? false,
       isOverlay: isOverlay,
@@ -171,12 +158,6 @@ class MessageTimeAndState: NSView {
       return cached
     }
 
-    let symbolName = switch status {
-      case .sent: "checkmark"
-      case .sending: "clock"
-      case .failed: "exclamationmark.triangle"
-    }
-
     let config = NSImage.SymbolConfiguration(
       pointSize: Self.symbolWidth * scale, // Scale the point size
       weight: .bold,
@@ -185,7 +166,7 @@ class MessageTimeAndState: NSView {
     .applying(.init(paletteColors: [color]))
 
     let symbolImage = NSImage(
-      systemSymbolName: symbolName,
+      systemSymbolName: "exclamationmark.triangle",
       accessibilityDescription: nil
     )?
       .withSymbolConfiguration(config)
@@ -244,10 +225,10 @@ class MessageTimeAndState: NSView {
     let scale = effectiveScaleFactor
     appliedScaleFactor = scale
     timeLayer.contentsScale = scale
-    statusLayer.contentsScale = scale
-    statusLayer.rasterizationScale = scale
-    statusLayer.contents = createStatusImage()
-    clockLayer?.contentsScale = scale
+    failureLayer?.contentsScale = scale
+    failureLayer?.rasterizationScale = scale
+    failureLayer?.contents = createFailureImage()
+    needsLayout = true
   }
 
   // MARK: - Initialization
@@ -285,8 +266,6 @@ class MessageTimeAndState: NSView {
     layer?.masksToBounds = true
     layer?.addSublayer(backgroundLayer)
     layer?.addSublayer(timeLayer)
-    layer?.addSublayer(statusLayer)
-    updateStatusVisibility()
     updateTooltip()
   }
 
@@ -362,24 +341,14 @@ class MessageTimeAndState: NSView {
     )
 
     if hasSymbol {
-      statusLayer.frame = CGRect(
+      let frame = CGRect(
         x: max(0, timeX) + timeWidth + 2,
         y: (bounds.height - symbolWidth + 2 + 1) / 2,
         width: symbolWidth - 2,
         height: symbolWidth - 2
       )
-      if let clockLayer {
-        // On whole pixels: the hands turn about the center, and a fractional one makes them wobble.
-        let scale = effectiveScaleFactor
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        clockLayer.bounds = CGRect(origin: .zero, size: statusLayer.bounds.size)
-        clockLayer.position = CGPoint(
-          x: (statusLayer.frame.midX * scale).rounded() / scale,
-          y: (statusLayer.frame.midY * scale).rounded() / scale
-        )
-        CATransaction.commit()
-      }
+      failureLayer?.frame = frame
+      sendGlyph?.layout(in: frame, scale: effectiveScaleFactor, isFlipped: isFlipped)
     }
   }
 
@@ -401,7 +370,7 @@ class MessageTimeAndState: NSView {
     }
 
     let oldStatus = self.fullMessage.message.status
-    let isSameMessage = self.fullMessage.message.stableId == fullMessage.message.stableId
+    let isSameMessage = self.fullMessage.id == fullMessage.id
     let oldDate = self.fullMessage.message.date
     let oldOut = self.fullMessage.message.out
     let oldIsOverlay = isOverlay
@@ -420,19 +389,15 @@ class MessageTimeAndState: NSView {
       updateTooltip()
     }
 
-    if fullMessage.message.status != oldStatus {
+    if fullMessage.message.status != oldStatus || fullMessage.message.out != oldOut || !isSameMessage {
       if (oldStatus == .failed) != isFailedMessage {
         updateTimeContent()
       }
       updateStatusContent(confirmsSend: isSameMessage && oldStatus == .sending && fullMessage.message.status == .sent)
-    } else if !isSameMessage {
-      // A reused row: a check still being drawn belongs to the message that left.
-      statusLayer.mask = nil
     }
 
     if fullMessage.message.out != oldOut {
       // A reused row can move between outgoing and incoming messages; only outgoing ones show status.
-      updateStatusVisibility()
       updateColorStyles()
     }
 
@@ -578,36 +543,32 @@ class MessageTimeAndState: NSView {
 
   /// `confirmsSend` when this row saw its message go from sending to sent: the clock leaves and the check is drawn.
   private func updateStatusContent(confirmsSend: Bool = false) {
-    let animated = confirmsSend && hasSymbol && window != nil
-      && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-    updateStatusVisibility(clockLeavesAnimated: animated)
-    guard hasSymbol, !showsClock else { return }
-    statusLayer.contents = createStatusImage()
-    if animated { SendStatusMotion.revealCheck(statusLayer) }
-  }
-
-  private func updateStatusVisibility(clockLeavesAnimated: Bool = false) {
-    let showsClock = showsClock
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    statusLayer.mask = nil
-    statusLayer.isHidden = !hasSymbol || showsClock
-    if showsClock {
-      let clock = clockLayer ?? makeClockLayer()
-      if !clock.isShown {
-        let moves = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        clock.show(animated: moves, ticking: moves)
+    defer { CATransaction.commit() }
+    failureLayer?.isHidden = true
+    guard hasSymbol, !isFailedMessage else {
+      sendGlyph?.reset()
+      if hasSymbol {
+        let failure = failureLayer ?? makeFailureLayer()
+        failure.contents = createFailureImage()
+        failure.isHidden = false
       }
-    } else {
-      clockLayer?.hide(animated: clockLeavesAnimated)
+      return
     }
-    CATransaction.commit()
+
+    let glyph = sendGlyph ?? makeSendGlyph()
+    if fullMessage.message.status == .sending {
+      glyph.showSending(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    } else {
+      glyph.showSent(animated: confirmsSend && window != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    }
   }
 
   private func updateColorStyles() {
     timeLayer.foregroundColor = resolvedTextColor.cgColor
-    statusLayer.contents = createStatusImage()
-    clockLayer?.color = resolvedTextColor.cgColor
+    failureLayer?.contents = createFailureImage()
+    sendGlyph?.setColor(resolvedTextColor.cgColor)
   }
 
   // MARK: - Image Generation

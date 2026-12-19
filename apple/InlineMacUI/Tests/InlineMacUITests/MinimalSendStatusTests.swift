@@ -12,24 +12,23 @@ import Testing
     return view
   }
 
-  @Test func showsTheClockThenTheCheckThenNothing() async throws {
+  @Test func showsTheClockThenTheCheckThenNothing() {
     let view = makeView()
     #expect(view.isHidden)
 
     view.setState(.sending)
     #expect(!view.isHidden)
-    #expect(view.clock.isShown)
-    #expect(view.checkHolder.isHidden)
+    #expect(view.glyph.layer.sublayers?.count == 1)
+    #expect(view.glyph.layer.path == nil)
 
     view.setState(.confirming)
-    #expect(!view.clock.isShown)
-    #expect(!view.checkHolder.isHidden)
-    #expect(view.checkHolder.animation(forKey: "fade") != nil)
+    #expect(view.glyph.layer.path != nil)
+    #expect(view.glyph.layer.animation(forKey: "fade") != nil)
 
     view.setState(.hidden)
     #expect(view.isHidden)
-    #expect(view.clock.isHidden)
-    #expect(view.checkHolder.animation(forKey: "fade") == nil)
+    #expect(view.glyph.layer.isHidden)
+    #expect(view.glyph.layer.animationKeys() == nil)
   }
 
   @Test func aRowReusedMidCheckStartsItsOwnClockClean() {
@@ -37,10 +36,10 @@ import Testing
     view.setState(.sending)
     view.setState(.confirming)
     view.setState(.sending)
-    #expect(view.clock.isShown)
-    #expect(!view.clock.isHidden)
-    #expect(view.checkHolder.isHidden)
-    #expect(view.check.animation(forKey: "draw") == nil)
+    #expect(!view.glyph.layer.isHidden)
+    #expect(view.glyph.layer.sublayers?.count == 1)
+    #expect(view.glyph.layer.path == nil)
+    #expect(view.glyph.layer.animationKeys() == nil)
   }
 
   @Test func hoverHidesWithoutLosingTheState() {
@@ -55,14 +54,13 @@ import Testing
     #expect(view.state == .confirming)
   }
 
-  /// The alpha belongs to the whole clock: translucent strokes would darken where the hands meet.
-  @Test func strokesAreOpaque() {
+  @Test func updatingTheSamePendingRowDoesNotRestartItsClock() throws {
     let view = makeView()
     view.setState(.sending)
-    for shape in [view.clock.face, view.clock.hourHand, view.clock.minuteHand, view.check] {
-      #expect(shape.strokeColor?.alpha == 1)
-    }
-    #expect(view.clock.opacity < 1)
+    let clock = try #require(view.glyph.layer.sublayers?.first)
+    view.setState(.sending)
+    #expect(view.glyph.layer.sublayers?.first === clock)
+    #expect(view.glyph.layer.opacity < 1)
   }
 }
 #endif
