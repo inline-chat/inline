@@ -92,7 +92,7 @@ struct GridContent: View {
   var body: some View {
     ScrollView {
       if let grid {
-        let travellers = travel.travellers(in: grid)
+        let travellers = travel.travellers(in: grid, slots: GridRoomAvatars.maximumVisibleAvatarCount)
         GridRoomFlowLayout(spacing: 12, lineSpacing: 12) {
           ForEach(grid.rooms.map { (roomIdentity($0.id), $0) }, id: \.0) { item in
             let room = item.1
@@ -166,7 +166,7 @@ private struct GridCreateRoomCard: View {
     .gridHoverLift()
     .help("Create and join a room")
     .accessibilityLabel("Create and join a Grid room")
-    .transition(.gridRoom)
+    .transition(.gridRoom())
   }
 }
 
@@ -246,12 +246,12 @@ private struct GridRoomCard: View {
         .transition(.scale(scale: 0.88).combined(with: .opacity))
       }
     }
-    // Your face crosses over other rooms on its way here.
-    .zIndex(isCurrent ? 1 : 0)
+    // A face crosses over other rooms on its way here.
+    .zIndex(room.isReceiving(travellers) ? 2 : isCurrent ? 1 : 0)
     .onHover { isHovered = $0 }
     .animation(.smoothSnappy, value: room.hasTitle ? room.title : "")
     .animation(.smoothSnappy, value: room.locked)
-    .transition(.gridRoom)
+    .transition(.gridRoom(isReceiving: room.isReceiving(travellers)))
     .alert("Name Room", isPresented: $isRenaming) {
       TextField("Room name", text: $titleDraft)
       Button("Cancel", role: .cancel) {}
