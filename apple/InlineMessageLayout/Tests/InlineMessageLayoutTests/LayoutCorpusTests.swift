@@ -216,6 +216,8 @@ struct LayoutCorpusTests {
       if frame.minX < body.minX - 0.51 || frame.maxX > body.maxX + 0.51 { fail("\(node) \(frame) wider than the bubble \(body)") }
     }
     let overMedia = layout.timePlacement == .overlay && !edgeNodes.isEmpty
+    // In a bubble the Ack pill hangs this far into the trailing padding.
+    let acknowledgementOutset = layout.bubble.isVisible ? m.acknowledgementOutset : 0
     var contentNodes: [(MessageLayoutNode, CGRect)] = []
     for (node, frame) in layout.frames {
       switch node {
@@ -225,7 +227,13 @@ struct LayoutCorpusTests {
         contentNodes.append((node, frame))
       }
       let isOnMedia = edgeNodes.contains(node) || overMedia && (node == .time || node == .acknowledgement)
-      if !(isOnMedia ? body : content).insetBy(dx: -0.51, dy: -0.51).contains(frame) {
+      var room = isOnMedia ? body : content
+      if node == .acknowledgement, !isOnMedia {
+        room.size.width += acknowledgementOutset
+        // Centered on an inline time, which can be shorter than the pill.
+        if layout.timePlacement == .inline { room.size.height += 2 }
+      }
+      if !room.insetBy(dx: -0.51, dy: -0.51).contains(frame) {
         fail("\(node) \(frame) outside \(isOnMedia ? "body" : "content") \(isOnMedia ? body : content)")
       }
     }
@@ -244,7 +252,9 @@ struct LayoutCorpusTests {
     if edge > 0.51 { fail("body not on its lane edge (off by \(edge))") }
 
     // Fit width: something reaches the content's trailing edge. Media sets its own width.
-    let reach = contentNodes.filter { !edgeNodes.contains($0.0) }.map(\.1.maxX).max() ?? content.maxX
+    let reach = contentNodes.filter { !edgeNodes.contains($0.0) }
+      .map { $0.1.maxX - ($0.0 == .acknowledgement ? acknowledgementOutset : 0) }
+      .max() ?? content.maxX
     if layout.bubble.isVisible, edgeNodes.isEmpty, abs(reach - content.maxX) > 1.01 {
       fail("bubble wider than its content: reach \(reach) vs \(content.maxX)")
     }

@@ -75,7 +75,7 @@ public struct MessageLayout: Sendable {
     if frames[.text] != nil { order.append(.text) }
     order += blocks.filter { (frames[$0]?.minY ?? 0) >= textY }
     order += reactionOrder.map(MessageLayoutNode.reaction)
-    for node in [MessageLayoutNode.acknowledgement, .time] where frames[node] != nil {
+    for node in [MessageLayoutNode.time, .acknowledgement] where frames[node] != nil {
       order.append(node)
     }
     return order
