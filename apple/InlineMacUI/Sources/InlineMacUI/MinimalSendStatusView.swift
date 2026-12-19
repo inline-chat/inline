@@ -1,7 +1,8 @@
 import AppKit
+import InlineUI
 import QuartzCore
 
-/// The send status at the trailing edge of a minimal message row: a ticking clock while the message
+/// The send status at the trailing edge of a minimal message row: a sweeping clock while the message
 /// sends, then a check that draws in and fades. Nothing stays once the message is sent.
 public final class MinimalSendStatusView: NSView {
   public enum State: Equatable {
@@ -24,10 +25,7 @@ public final class MinimalSendStatusView: NSView {
     }
   }
 
-  let clock = SendingClockLayer()
-  let check = CAShapeLayer()
-  /// Carries the check's fade and the color's alpha, apart from the stroke's own opacity while it draws.
-  let checkHolder = CALayer()
+  let glyph = SendStatusGlyph()
   /// Bumped on every state change, so a finished fade from an earlier confirmation hides nothing.
   private var generation = 0
 
@@ -35,14 +33,7 @@ public final class MinimalSendStatusView: NSView {
     super.init(frame: frameRect)
     wantsLayer = true
     layer?.masksToBounds = false
-    check.fillColor = nil
-    check.lineWidth = 1.25
-    check.lineCap = .round
-    check.lineJoin = .round
-    checkHolder.addSublayer(check)
-    checkHolder.isHidden = true
-    layer?.addSublayer(clock)
-    layer?.addSublayer(checkHolder)
+    layer?.addSublayer(glyph.layer)
     isHidden = true
     applyColor()
   }
@@ -57,29 +48,20 @@ public final class MinimalSendStatusView: NSView {
     guard next != state else { return }
     state = next
     generation += 1
-    let animated = animated && !Self.reduceMotion
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    checkHolder.removeAnimation(forKey: "fade")
-    SendStatusMotion.cancelCheck(check)
-    checkHolder.isHidden = next != .confirming
     switch next {
     case .hidden:
-      clock.hide(animated: false)
+      glyph.reset()
     case .sending:
-      clock.show(animated: animated, ticking: !Self.reduceMotion)
+      glyph.showSending(reduceMotion: Self.reduceMotion, delay: animated ? SendStatusGlyph.grace : 0)
     case .confirming:
-      clock.hide(animated: animated)
-      if animated { SendStatusMotion.drawCheck(check) }
+      glyph.showSent(animated: animated && !Self.reduceMotion)
       fadeCheck()
     }
-    CATransaction.commit()
     updateVisibility()
   }
 
   private func fadeCheck() {
     let generation = generation
-    let solid = SendStatusMotion.checkDelay + SendStatusMotion.checkDraw + SendStatusMotion.checkHold
     CATransaction.begin()
     CATransaction.setCompletionBlock { [weak self] in
       guard let self, self.generation == generation else { return }
@@ -87,13 +69,13 @@ public final class MinimalSendStatusView: NSView {
     }
     let fade = CABasicAnimation(keyPath: "opacity")
     fade.toValue = 0
-    fade.beginTime = checkHolder.convertTime(CACurrentMediaTime(), from: nil) + solid
-    fade.duration = SendStatusMotion.checkOut
+    fade.beginTime = glyph.layer.convertTime(CACurrentMediaTime(), from: nil) + 0.83
+    fade.duration = 0.295
     fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
     // Held at zero until the completion hides the view: no flash of a full check in between.
     fade.fillMode = .forwards
     fade.isRemovedOnCompletion = false
-    checkHolder.add(fade, forKey: "fade")
+    glyph.layer.add(fade, forKey: "fade")
     CATransaction.commit()
   }
 
@@ -103,19 +85,7 @@ public final class MinimalSendStatusView: NSView {
 
   override public func layout() {
     super.layout()
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    clock.bounds = bounds
-    clock.position = CGPoint(x: bounds.midX, y: bounds.midY)
-    checkHolder.frame = bounds
-    check.frame = checkHolder.bounds
-    let side = Self.side
-    let path = CGMutablePath()
-    path.move(to: CGPoint(x: side * 0.17, y: side * 0.46))
-    path.addLine(to: CGPoint(x: side * 0.4, y: side * 0.2))
-    path.addLine(to: CGPoint(x: side * 0.83, y: side * 0.8))
-    check.path = path
-    CATransaction.commit()
+    updateScale()
   }
 
   override public func viewDidMoveToWindow() {
@@ -129,9 +99,7 @@ public final class MinimalSendStatusView: NSView {
   }
 
   private func updateScale() {
-    guard let scale = window?.backingScaleFactor else { return }
-    clock.contentsScale = scale
-    check.contentsScale = scale
+    glyph.layout(in: bounds, scale: window?.backingScaleFactor ?? 2, isFlipped: isFlipped)
   }
 
   override public func viewDidChangeEffectiveAppearance() {
@@ -144,12 +112,7 @@ public final class MinimalSendStatusView: NSView {
     effectiveAppearance.performAsCurrentDrawingAppearance {
       color = NSColor.secondaryLabelColor.cgColor
     }
-    clock.color = color
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    check.strokeColor = color.copy(alpha: 1)
-    checkHolder.opacity = Float(color.alpha)
-    CATransaction.commit()
+    glyph.setColor(color)
   }
 
   private static var reduceMotion: Bool {
