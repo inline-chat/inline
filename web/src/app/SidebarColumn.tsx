@@ -49,6 +49,8 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
           actions={props.shell.session.actions.sidebarActionsFor}
           typingFor={props.shell.typingFor}
           handle={props.shell.sidebarHandle}
+          density={props.services.appearance.sidebarItemSize.get()}
+          unreadStyle={props.services.appearance.unreadBadgeStyle.get() === "numbered" ? "count" : "dot"}
           onOpened={(event) => {
             const shell = props.shell
             if (event.intent === "here") shell.showChatColumn()
