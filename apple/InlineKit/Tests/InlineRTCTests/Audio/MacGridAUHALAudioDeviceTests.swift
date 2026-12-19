@@ -189,6 +189,47 @@ struct MacGridAUHALAudioDeviceTests {
     #expect(snapshot.bridge?.captureNativeSampleRate == 44_100)
   }
 
+  @Test("a Mac without a microphone can listen, and takes one that is plugged in later")
+  func listeningNeedsNoMicrophone() throws {
+    let harness = DirectionHarness()
+    let device = MacGridAUHALAudioDevice(directionFactory: harness.factory)
+    try device.configureInitialRoutes(input: nil, output: outputDevice(uid: "speakers"))
+    #expect(device.initialize(delegate: DeviceDelegate(events: harness.events)))
+    #expect(device.initializePlayout())
+    #expect(device.startPlayout())
+    #expect(device.snapshot().output?.isStarted == true)
+    #expect(device.snapshot().selectedInputUID == nil)
+
+    try device.applyInputRoute(inputDevice(uid: "usb-input", sampleRate: 44_100))
+    #expect(device.initializeRecording())
+    #expect(device.startRecording())
+    #expect(device.snapshot().selectedInputUID == "usb-input")
+    #expect(device.snapshot().input?.isStarted == true)
+  }
+
+  @Test("a microphone that failed to start can be replaced by one with another sample rate")
+  func failedStartDoesNotPinTheSampleRate() throws {
+    let harness = DirectionHarness()
+    let device = MacGridAUHALAudioDevice(directionFactory: harness.factory)
+    try device.configureInitialRoutes(
+      input: inputDevice(uid: "built-in", sampleRate: 48_000),
+      output: outputDevice(uid: "speakers")
+    )
+    let delegate = DeviceDelegate(events: harness.events)
+    #expect(device.initialize(delegate: delegate))
+    #expect(device.initializeRecording())
+    harness.inputs[0].failNextStart()
+    #expect(device.startRecording())
+    #expect(device.snapshot().input?.isStarted == false)
+
+    try device.applyInputRoute(inputDevice(uid: "airpods", sampleRate: 24_000))
+    try device.startRecordingFromControlPlane()
+    let snapshot = device.snapshot()
+    #expect(snapshot.selectedInputUID == "airpods")
+    #expect(snapshot.input?.isStarted == true)
+    #expect(snapshot.bridge?.captureNativeSampleRate == 24_000)
+  }
+
   @Test("overlapping route requests retain one physical mutation owner")
   func routeMutationsAreSerialized() throws {
     let harness = DirectionHarness()

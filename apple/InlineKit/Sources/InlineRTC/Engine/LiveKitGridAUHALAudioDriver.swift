@@ -84,13 +84,14 @@ actor LiveKitGridAUHALAudioDriver: GridAudioDriver {
       throw LiveKitGridAUHALDriverError.customDeviceInstallFailed(bootstrapError)
     }
     log.debug("GRID_ENGINE phase=livekit_audio_configure_started backend=custom_auhal")
+    // Watch first: if no device is usable yet, the one that appears is what lets us try again.
+    startCatalogIfNeeded()
 
     let initialSettle = try await outputSettler.waitForCompatibleOutput()
     let initial = try initialSettle.requireCompatibleOutput()
-    guard let input = initial.defaultInput,
-          MacGridAudioRouteTransitionPolicy.inputIsUsable(input)
-    else {
-      throw MacGridAUHALAudioDeviceError.inputRouteUnavailable
+    // Listening needs no microphone. One that is plugged in later arrives as a route change.
+    let input = initial.defaultInput.flatMap {
+      MacGridAudioRouteTransitionPolicy.inputIsUsable($0) ? $0 : nil
     }
     guard let output = initial.defaultOutput,
           MacGridAudioRouteTransitionPolicy.outputIsUsable(in: initial)
@@ -98,8 +99,8 @@ actor LiveKitGridAUHALAudioDriver: GridAudioDriver {
       throw MacGridAUHALAudioDeviceError.outputRouteUnavailable
     }
     try audioDevice.configureInitialRoutes(input: input, output: output)
-    appliedInputTarget = .automatic
-    appliedInputDeviceUID = input.uid
+    appliedInputTarget = input == nil ? nil : .automatic
+    appliedInputDeviceUID = input?.uid
     latestCatalog = initial
     lastCatalogEventEpoch = initial.epoch
 
@@ -109,6 +110,13 @@ actor LiveKitGridAUHALAudioDriver: GridAudioDriver {
 
     configured = true
     terminalShutdownRequested = false
+    log.info(
+      "GRID_ENGINE phase=livekit_audio_configured backend=custom_auhal microphone=\(input != nil) inputs=\(initial.inputs.count) outputs=\(initial.outputs.count) software_aec=\(configuration.capture.echoCancellation) software_ns=\(configuration.capture.noiseSuppression)"
+    )
+  }
+
+  private func startCatalogIfNeeded() {
+    guard catalogTask == nil else { return }
     catalog.start()
     catalogTask = Task { [weak self, updates = catalog.updates] in
       for await snapshot in updates {
@@ -116,9 +124,6 @@ actor LiveKitGridAUHALAudioDriver: GridAudioDriver {
         await self?.catalogChanged(snapshot)
       }
     }
-    log.info(
-      "GRID_ENGINE phase=livekit_audio_configured backend=custom_auhal inputs=\(initial.inputs.count) outputs=\(initial.outputs.count) software_aec=\(configuration.capture.echoCancellation) software_ns=\(configuration.capture.noiseSuppression)"
-    )
   }
 
   func setPrepared(_ prepared: Bool) async throws {
@@ -616,11 +621,13 @@ actor LiveKitGridAUHALAudioDriver: GridAudioDriver {
         )
       },
       routeFingerprints: Dictionary(
-        uniqueKeysWithValues: snapshot.inputs.compactMap { device in
+        snapshot.inputs.compactMap { device in
           device.inputRouteSignature.map { signature in
             (device.uid, Self.inputFingerprint(signature))
           }
-        }
+        },
+        // Two devices can claim one UID while a driver restarts. Routing looks up the first.
+        uniquingKeysWith: { first, _ in first }
       ),
       routeEpoch: snapshot.epoch
     )
@@ -654,11 +661,12 @@ actor LiveKitGridAUHALAudioDriver: GridAudioDriver {
         )
       },
       routeFingerprints: Dictionary(
-        uniqueKeysWithValues: snapshot.outputs.compactMap { device in
+        snapshot.outputs.compactMap { device in
           device.outputRouteSignature.map { signature in
             (device.uid, Self.outputFingerprint(signature))
           }
-        }
+        },
+        uniquingKeysWith: { first, _ in first }
       ),
       routeEpoch: snapshot.epoch
     )
@@ -679,6 +687,7 @@ actor LiveKitGridAUHALAudioDriver: GridAudioDriver {
     _ signature: MacGridAudioOutputRouteSignature
   ) -> AudioOutputRouteFingerprint {
     AudioOutputRouteFingerprint(
+      deviceID: signature.deviceID,
       sampleRate: signature.sampleRate,
       channelCount: signature.channelCount,
       bytesPerPacket: signature.bytesPerPacket,
@@ -697,6 +706,7 @@ actor LiveKitGridAUHALAudioDriver: GridAudioDriver {
     _ signature: MacGridAudioInputRouteSignature
   ) -> AudioInputRouteFingerprint {
     AudioInputRouteFingerprint(
+      deviceID: signature.deviceID,
       sampleRate: signature.sampleRate,
       channelCount: signature.channelCount,
       bytesPerPacket: signature.bytesPerPacket,
