@@ -1570,33 +1570,31 @@ public final class GridRoomService {
   private func makeCurrentUserAvatar() -> GridAvatar? {
     guard let userID = auth.userId() else { return nil }
 
-    var protocolUser = InlineProtocol.User()
-    protocolUser.id = userID
-    if let user = ObjectCache.shared.getUser(id: userID)?.user {
-      if let firstName = user.firstName {
-        protocolUser.firstName = firstName
-      }
-      if let lastName = user.lastName {
-        protocolUser.lastName = lastName
-      }
-      if let username = user.username {
-        protocolUser.username = username
-      }
-      if let profileCdnURL = user.profileCdnUrl {
-        protocolUser.profilePhoto = .with {
-          $0.cdnURL = profileCdnURL
-          if let uniqueID = user.profileFileUniqueId {
-            $0.fileUniqueID = uniqueID
-          }
-        }
-      }
-    }
-
+    let user = ObjectCache.shared.getUser(id: userID)?.user
     return .with {
-      $0.user = protocolUser
+      $0.user = Self.gridFace(of: user, id: userID)
       $0.joinedAt = Int64(Date().timeIntervalSince1970)
       $0.ownedByCurrentSession = true
       $0.microphoneEnabled = mediaCoordinator.isMicrophoneEnabled
+    }
+  }
+
+  /// Your name and photo as the server's Grid sends them. The photo's ID matters:
+  /// without it your face would load a second copy when the answer arrives.
+  static func gridFace(of user: InlineKit.User?, id: Int64) -> InlineProtocol.User {
+    .with { face in
+      face.id = id
+      guard let user else { return }
+      if let firstName = user.firstName { face.firstName = firstName }
+      if let lastName = user.lastName { face.lastName = lastName }
+      if let username = user.username { face.username = username }
+      guard user.profilePhotoId != nil || user.profileCdnUrl != nil else { return }
+      face.profilePhoto = .with { photo in
+        if let cdnURL = user.profileCdnUrl { photo.cdnURL = cdnURL }
+        if let uniqueID = user.profileFileUniqueId { photo.fileUniqueID = uniqueID }
+        if let photoID = user.profilePhotoId { photo.photoID = photoID }
+        if let thumb = user.profileStrippedThumb { photo.strippedThumb = thumb }
+      }
     }
   }
 
