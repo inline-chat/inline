@@ -506,11 +506,11 @@ private struct MessageTextPreview: View {
     Group {
       switch renderStyle {
       case .bubble:
-        VStack(spacing: 4) {
+        VStack(spacing: Theme.messageBubbleGap) {
           bubble(incoming, time: "10:41", isOutgoing: false)
           bubble(showsOtherScripts ? otherScripts : followUp, time: "10:41", isOutgoing: false)
           bubble(outgoing, time: "10:43", isOutgoing: true)
-            .padding(.top, Theme.messageGroupSpacing - 4)
+            .padding(.top, Theme.messageGroupSpacing)
         }
       case .minimal:
         VStack(alignment: .leading, spacing: MessageSizeCalculator.minimalGroupSpacing) {
@@ -564,7 +564,7 @@ private struct MessageTextPreview: View {
       .padding(.vertical, Theme.messageTextOnlyVerticalInsets)
       .background(
         Color(nsColor: isOutgoing ? Theme.messageBubblePrimaryBgColor : Theme.messageBubbleSecondaryBgColor),
-        in: RoundedRectangle(cornerRadius: Theme.messageBubbleCornerRadius, style: .continuous)
+        in: RoundedRectangle(cornerRadius: Theme.messageBubbleCornerRadius(for: typography), style: .continuous)
       )
       .frame(maxWidth: 300, alignment: isOutgoing ? .trailing : .leading)
       .frame(maxWidth: .infinity, alignment: isOutgoing ? .trailing : .leading)

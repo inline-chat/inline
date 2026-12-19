@@ -219,6 +219,10 @@ public enum Theme {
 
   public static let messageMaxWidth: CGFloat = 420
   public static let messageOuterVerticalPadding: CGFloat = 1.0 // gap between consequetive messages
+  /// Gap between consecutive bubbles. A row keeps `messageOuterVerticalPadding` below its bubble
+  /// (the avatar rests on it) and puts the rest above.
+  public static let messageBubbleGap: CGFloat = 3
+  public static let messageBubbleOuterTopPadding: CGFloat = messageBubbleGap - messageOuterVerticalPadding
   public static let messageSidePadding: CGFloat = 16.0
   public static let messageAvatarSize: CGFloat = 28
   // between avatar and content
@@ -375,12 +379,27 @@ public enum Theme {
   /// used for bubbles diff to edge
   public static let messageRowSafeAreaInset: CGFloat = 50.0
   public static let messageBubbleContentHorizontalInset: CGFloat = 11.0
-  public static let messageSingleLineTextOnlyHeight: CGFloat = 28.0
-  public static let messageBubbleCornerRadius: CGFloat = 14.0
+  public static var messageBubbleCornerRadius: CGFloat { messageBubbleCornerRadius(for: .current) }
   public static let messageTimeHeight: CGFloat = 13.0
   public static let messageTextOnlyVerticalInsets: CGFloat = 6.0
   public static let messageTextAndPhotoSpacing: CGFloat = 10.0
   public static let messageTextAndTimeSpacing: CGFloat = 0.0
+
+  /// Just over half a one-line bubble's height (15 pt at the default size), so a one-line bubble
+  /// stays a pill at every text size. Whole points, for a crisp tail.
+  public static func messageBubbleCornerRadius(for typography: ChatTypography) -> CGFloat {
+    floor(messageSingleLineBubbleHeight(for: typography) / 2) + 1
+  }
+
+  /// 28 pt at the default size.
+  public static func messageSingleLineBubbleHeight(for typography: ChatTypography) -> CGFloat {
+    typography.singleLineHeight + 2 * messageTextOnlyVerticalInsets
+  }
+
+  /// Least height of a minimal message's text: one line and 6 pt around it (22 pt at the default size).
+  public static func messageMinimalTextMinHeight(for typography: ChatTypography) -> CGFloat {
+    typography.singleLineHeight + 6
+  }
 
   // MARK: - Chat View
 

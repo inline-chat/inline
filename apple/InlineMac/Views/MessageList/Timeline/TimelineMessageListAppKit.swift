@@ -3230,7 +3230,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
 
   /// Where a group's span begins in its first row: below the group gap and the sender's name.
   private func stickyAvatarSpanTop(_ id: RowID) -> CGFloat {
-    Theme.messageGroupSpacing + Theme.messageOuterVerticalPadding + Theme.messageNameLabelHeight
+    Theme.messageGroupSpacing + Theme.messageBubbleOuterTopPadding + Theme.messageNameLabelHeight
   }
 
   /// A click on a day pill: to the day's start, with its day row at the top. The day's first message is found first

@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import Foundation
 import Synchronization
 
@@ -94,6 +95,8 @@ public struct ChatTypography: @unchecked Sendable {
   }
 
   public let font: NSFont
+  /// Height of a one-line message in `font`, as message rows measure it (whole points).
+  public let singleLineHeight: CGFloat
   public let source: Source
   /// Line height as a multiple of the font size (em). Lines never get tighter
   /// than the font's natural line.
@@ -295,6 +298,17 @@ public struct ChatTypography: @unchecked Sendable {
     ceil(font.ascender - font.descender + font.leading)
   }
 
+  /// Rows take the taller of AppKit's line and Core Text's, which differ by a point at some sizes
+  /// and by more for fonts such as Geeza Pro. Font metrics alone match neither.
+  private static func singleLineHeight(of font: NSFont) -> CGFloat {
+    let line = NSAttributedString(string: "Ij", attributes: [.font: font])
+    let coreText = CTFramesetterSuggestFrameSizeWithConstraints(
+      CTFramesetterCreateWithAttributedString(line), CFRange(location: 0, length: line.length), nil,
+      CGSize(width: 1_000, height: CGFloat.greatestFiniteMagnitude), nil
+    ).height
+    return ceil(max(coreText, NSLayoutManager().defaultLineHeight(for: font)))
+  }
+
   /// Adds `lineSpacing` to every paragraph that does not already set one.
   /// Existing paragraph attributes (indents, direction, spacing) are kept.
   public static func applyLineSpacing(
@@ -351,6 +365,7 @@ public struct ChatTypography: @unchecked Sendable {
     revision: Int = 0
   ) {
     self.font = font
+    singleLineHeight = Self.singleLineHeight(of: font)
     self.source = source
     self.lineHeight = lineHeight
     self.systemDesign = systemDesign

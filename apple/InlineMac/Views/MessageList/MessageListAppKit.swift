@@ -1765,7 +1765,7 @@ class MessageListAppKit: NSViewController {
   }
 
   private var bubbleGroupStartInset: CGFloat {
-    Theme.messageGroupSpacing + Theme.messageOuterVerticalPadding
+    Theme.messageGroupSpacing + Theme.messageBubbleOuterTopPadding
   }
 
   private func avatarGroupShowsName(for message: FullMessage) -> Bool {

@@ -54,8 +54,8 @@ class MessageSizeCalculator {
   static let minimalInlineTimeVerticalOffset: CGFloat = 1
   static var minimalTextFontSize: Double { Double(ChatTypography.current.pointSize) }
   static let minimalMinTextWidth: CGFloat = 36
-  static let minimalTextOnlyMinHeight: CGFloat = 22
-  static let minimalFollowUpMinHeight: CGFloat = 22
+  static var minimalTextOnlyMinHeight: CGFloat { Theme.messageMinimalTextMinHeight(for: .current) }
+  static var minimalFollowUpMinHeight: CGFloat { minimalTextOnlyMinHeight }
   static let minimalMediaVerticalInset: CGFloat = 4
   static let minimalNameMediaSpacing: CGFloat = 4
   static let minimalReactionTopSpacing: CGFloat = 3
@@ -1809,7 +1809,7 @@ class MessageSizeCalculator {
 
     wrapperPlan.size = CGSize(width: wrapperWidth, height: wrapperHeight)
     wrapperPlan.spacing = .init(
-      top: wrapperTopSpacing + Theme.messageOuterVerticalPadding,
+      top: wrapperTopSpacing + Theme.messageBubbleOuterTopPadding,
       left: 0,
       bottom: Theme.messageOuterVerticalPadding,
       right: 0
