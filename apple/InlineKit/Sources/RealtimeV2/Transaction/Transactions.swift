@@ -764,6 +764,10 @@ actor Transactions {
     deleteFromDisk(transactionId: transactionId)
   }
 
+  func contains(where predicate: @Sendable (TransactionWrapper) -> Bool) -> Bool {
+    uniqueTransactions().contains(where: predicate)
+  }
+
   private func uniqueTransactions() -> [TransactionWrapper] {
     var seen = Set<TransactionId>()
     var wrappers: [TransactionWrapper] = []

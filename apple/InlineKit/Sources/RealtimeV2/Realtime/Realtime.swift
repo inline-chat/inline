@@ -2128,6 +2128,11 @@ public actor RealtimeV2 {
     }
   }
 
+  /// Whether a matching transaction is queued or running.
+  public func hasTransaction(where predicate: @Sendable (TransactionWrapper) -> Bool) async -> Bool {
+    await transactions.contains(where: predicate)
+  }
+
   public func updateSyncConfig(_ config: SyncConfig) {
     Task { await sync.updateConfig(config) }
   }

@@ -517,6 +517,12 @@ public struct TransactionSendMessage: Transaction {
       throw FileUploadError.failedToUpload
     }
 
+    // A thread opened on a reserved id may still be on its way to the server. If its creation
+    // failed, the server refuses the send and the message can be retried.
+    if case let .thread(threadId) = peerId {
+      _ = try await Chat.waitUntilCreated(chatId: threadId, in: .shared)
+    }
+
     // An album goes out in one call once every item is uploaded.
     if let groupedId, let inputMedia, AlbumSendCoordinator.shared.isRegistered(transactionId: id) {
       let item = InputMultiMediaItem.with {

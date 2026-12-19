@@ -497,7 +497,7 @@ public class DataManager: ObservableObject {
   }
 
   /// Deletes a thread only when it is untitled and has no messages.
-  /// - Parameter canDelete: Optional synchronous final check after the database read.
+  /// - Parameter canDelete: Optional synchronous final check right before the deletion.
   ///   A caller can cancel cleanup if the thread reopened while eligibility was
   ///   being read. Existing callers omit it. This does not indicate deletion success.
   /// - Returns: `true` when deletion was performed; otherwise `false`.
@@ -510,16 +510,21 @@ public class DataManager: ObservableObject {
     guard case let .thread(threadId) = peerId else { return false }
     let mutationToken = try suppliedMutationToken ?? beginAccountMutation()
 
-    let shouldDelete = try await database.reader.read { db in
-      guard let chat = try Chat.fetchOne(db, id: threadId), chat.type == .thread else { return false }
-      let trimmedTitle = chat.title?.trimmingCharacters(in: .whitespacesAndNewlines)
-      let isUntitled = chat.isUntitled == true || trimmedTitle == nil || trimmedTitle?.isEmpty == true
-      let hasNoMessages = chat.lastMsgId == nil || chat.lastMsgId == 0
-      return isUntitled && hasNoMessages
-    }
+    guard try await isUntitledAndEmpty(threadId: threadId) else { return false }
 
-    guard shouldDelete else { return false }
-    guard canDelete?() != false else { return false }
+    // This device may not have the thread's messages yet, and the server deletes a thread
+    // whether or not it has any. Only the server can say it is empty; without its answer, keep it.
+    do {
+      guard case let .getChat(response) = try await Api.realtime.send(
+        .getChat(peer: peerId), expectedAccount: mutationToken
+      ), !response.chat.hasLastMsgID || response.chat.lastMsgID == 0
+      else { return false }
+    } catch {
+      log.warning("Kept an untitled thread that could not be confirmed empty: \(error)")
+      return false
+    }
+    // Something may have been written or sent while waiting.
+    guard try await isUntitledAndEmpty(threadId: threadId), await canDelete?() != false else { return false }
 
     do {
       _ = try await Api.realtime.send(.deleteChat(peerId: peerId), expectedAccount: mutationToken)
@@ -536,6 +541,24 @@ public class DataManager: ObservableObject {
           throw error
       }
     }
+  }
+
+  private func isUntitledAndEmpty(threadId: Int64) async throws -> Bool {
+    let hasNoDraft = Drafts2.shared.load(peer: .thread(id: threadId))?.isEmpty ?? true
+    guard hasNoDraft else { return false }
+    return try await database.reader.read { db in try Self.isUntitledAndEmpty(db, threadId: threadId) }
+  }
+
+  /// Whether the thread has no title and holds nothing on this device: no message, sent or not,
+  /// and no draft.
+  nonisolated static func isUntitledAndEmpty(_ db: Database, threadId: Int64) throws -> Bool {
+    guard let chat = try Chat.fetchOne(db, id: threadId), chat.type == .thread else { return false }
+    let trimmedTitle = chat.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let isUntitled = chat.isUntitled == true || trimmedTitle == nil || trimmedTitle?.isEmpty == true
+    guard isUntitled, chat.lastMsgId == nil || chat.lastMsgId == 0 else { return false }
+    guard try Message.filter(Message.Columns.chatId == threadId).isEmpty(db) else { return false }
+    let draft = try Dialog.fetchOne(db, id: Dialog.getDialogId(peerThreadId: threadId))?.draftMessage
+    return draft?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
   }
 
   /// Fetches public profiles by ID and saves them. Returns the IDs the server had.
