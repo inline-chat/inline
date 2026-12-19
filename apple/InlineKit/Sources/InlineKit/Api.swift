@@ -32,11 +32,6 @@ public enum Api {
     }
 
     Task(priority: .utility) {
-      guard Auth.shared.handle.isLoggedIn(), AppDatabase.shared.isPersistent else { return }
-      await ReservedChatIDPool.shared.scheduleRefill(realtimeV2: realtime)
-    }
-
-    Task(priority: .utility) {
       // Keep consuming connection events while the import runs, so disconnect
       // cancels old work and rearms one attempt. Ordinary updating/connected
       // cycles must not rescan the database after every incoming message.
@@ -56,6 +51,10 @@ public enum Api {
           Task(priority: .utility) { await ReadStateSync.shared.resumePending() }
           guard importTask == nil else { continue }
           importTask = Task(priority: .utility) {
+            // Once per connection: ids expire on the server while an app stays open for days.
+            if Auth.shared.handle.isLoggedIn(), AppDatabase.shared.isPersistent {
+              await ReservedChatIDPool.shared.scheduleRefill(realtimeV2: realtime)
+            }
             await DialogTranslationMigration.importPending(realtime: realtime)
             await UnreadCountValidation.validateServiceCounts(realtime: realtime)
           }
