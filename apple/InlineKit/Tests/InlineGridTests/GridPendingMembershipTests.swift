@@ -354,6 +354,93 @@ struct GridPendingMembershipTests {
     await fixture.close()
   }
 
+  @Test(
+    "a room tapped again after the phone took the call is sent, whatever the first tap's late answer says",
+    arguments: [Int64(3), 5]
+  )
+  func tapAfterPhoneTookTheCallIsSent(answerRevision: Int64) async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control)
+    do {
+      try await fixture.seedAccount()
+      try await fixture.admit(extraRoomIDs: [8])
+      try await fixture.enableTransferForPublicActions()
+
+      fixture.service.enter(roomID: 8)
+      try await eventuallyGridAuthority { control.submissions.count == 1 }
+      // That join landed, and then the phone took the call.
+      servePhoneCall(fixture, control, membershipID: "membership-phone", revision: 5)
+      await readGrid(fixture)
+      fixture.service.enter(roomID: 7)
+      fixture.service.enter(roomID: 8)
+
+      // Its rooms were read either before the phone came in or after.
+      let claim = joined(fixture, roomID: 8, membershipID: "membership-b", revision: answerRevision)
+      let grids = answerRevision == 5 ? [try #require(control.setupGrid).grid] : claim.grids
+      control.succeed(0, with: GridRoomMutationResult(grids: grids, credentials: nil, currentCall: claim.currentCall))
+      try await eventuallyGridAuthority { control.submissions.count == 2 }
+      #expect(control.submissions[1].expectedMembershipID == "membership-phone")
+      #expect(ownedRoomID(fixture.service) == 8)
+      // The server no longer says the phone has it.
+      control.setupHome = nil
+      control.setupGrid = nil
+      control.succeed(1, with: joined(fixture, roomID: 8, membershipID: "membership-c", revision: 6))
+      try await eventuallyGridAuthority { fixture.service.hasLocalAdmission }
+      #expect(ownedRoomID(fixture.service) == 8)
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
+  @Test("a friend who walks in while your join is being answered is heard")
+  func friendWalkingInDuringJoinIsHeard() async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control)
+    do {
+      try await fixture.seedAccount()
+      try await fixture.admit(extraRoomIDs: [8])
+      try await fixture.enableTransferForPublicActions()
+
+      fixture.service.enter(roomID: 8)
+      try await eventuallyGridAuthority { control.submissions.count == 1 }
+      let alone = joined(fixture, roomID: 8, membershipID: "membership-b", revision: 2)
+      var grid = alone.grids[0]
+      grid.revision = 3
+      grid.callTransferEnabled = true
+      let index = try #require(grid.rooms.firstIndex { $0.id == 8 })
+      grid.rooms[index].avatars.append(.with {
+        $0.user = .with { $0.id = 5 }
+        $0.membershipID = "friend"
+      })
+      grid.rooms[index].connection = .with {
+        $0.roomID = 8
+        $0.generation = 1
+      }
+      control.setupGrid = .with {
+        $0.grid = grid
+        $0.currentCall = alone.currentCall!
+      }
+      // The server says it once, and that read is on its way when the answer arrives.
+      control.holdsNextGridRead = true
+      let news = Task { await readGrid(fixture) }
+      try await eventuallyGridAuthority { control.heldGridRead != nil }
+      control.succeed(0, with: alone)
+      try await eventuallyGridAuthority { fixture.service.hasLocalAdmission }
+      #expect(fixture.service.mediaSessionIdentity == nil)
+
+      control.releaseGridRead()
+      try await eventuallyGridAuthority { fixture.service.mediaSessionIdentity != nil }
+      #expect(roomUserIDs(fixture.service, roomID: 8) == [1, 5])
+      await news.value
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
   @Test("a microphone opened for one room stays shut if the call went to another", arguments: [Int64(7), 8])
   func microphoneIsForTheRoomItWasOpenedIn(phoneRoomID: Int64) async throws {
     let control = GridAuthorityMembershipControl()

@@ -132,6 +132,8 @@ public final class GridRoomService {
   @ObservationIgnored private var lastAcceptedSnapshotRevisions: [Int64: Int64] = [:]
   @ObservationIgnored private var spaceAccessRevisions: [Int64: Int] = [:]
   @ObservationIgnored private var homeLoadRevision = 0
+  /// Spaces being read again because a read of theirs was overtaken.
+  @ObservationIgnored private var repeatingGridReads: Set<Int64> = []
   @ObservationIgnored private(set) var lastRealtimeConnectionState: RealtimeConnectionState?
   @ObservationIgnored private var pendingCredentialTarget: GridMediaTarget?
   @ObservationIgnored private var credentialRetryTask: Task<Void, Never>?
@@ -359,16 +361,29 @@ public final class GridRoomService {
   }
 
   public func loadHome() async {
+    while await !readHome() {}
+  }
+
+  /// `loadHome` for the event loops: they never wait for a second round.
+  private func refreshHome() async {
+    if await !readHome() {
+      Task { [weak self] in await self?.loadHome() }
+    }
+  }
+
+  /// False when the read was overtaken on its way, as in `readGrid`.
+  private func readHome() async -> Bool {
     guard realtimeReady else {
       log.debug("GRID_TRACE phase=home_load_deferred reason=realtime_not_ready")
-      return
+      return true
     }
     homeLoadRevision &+= 1
     let revision = homeLoadRevision
     do {
-      guard let read = beginSelfRead() else { return }
+      guard let read = beginSelfRead() else { return true }
       let response = try await api.home(accountToken: read.accountToken)
-      guard revision == homeLoadRevision, isCurrent(read) else { return }
+      guard revision == homeLoadRevision, isSameAccount(read) else { return true }
+      guard isCurrent(read) else { return false }
       applySelfRead(response.currentCall, capability: response.callTransferEnabled, fence: read)
       let nextHomeSpaces = response.spaces
       let previouslyLoadedSpaceIDs = Set(grids.keys)
@@ -380,10 +395,10 @@ public final class GridRoomService {
       }
       lastError = nil
     } catch {
-      guard revision == homeLoadRevision else { return }
+      guard revision == homeLoadRevision else { return true }
       guard realtimeReady, networkAvailable else {
         log.debug("GRID_TRACE phase=home_load_deferred reason=connection_lost")
-        return
+        return true
       }
       lastError = String(describing: error)
       log.warning("GRID_TRACE phase=home_load_failed")
@@ -393,6 +408,7 @@ public final class GridRoomService {
         level: .warning
       )
     }
+    return true
   }
 
   public var orderedHomeSpaces: [GridHomeSpace] {
@@ -505,7 +521,7 @@ public final class GridRoomService {
         reconcileMediaDemand()
         return
       }
-      try await reloadGrid(spaceID: spaceID)
+      while try await !readGrid(spaceID: spaceID) {}
     } catch {
       guard accessRevision == spaceAccessRevisions[spaceID, default: 0] else { return }
       guard realtimeReady, networkAvailable else {
@@ -774,7 +790,10 @@ public final class GridRoomService {
       pendingMembershipMutations[display.revision] = display
     }
     let displayRevision = display?.revision
-    queuedMembership = QueuedMembership(intent: intent, displayRevision: displayRevision)
+    queuedMembership = QueuedMembership(
+      intent: intent, displayRevision: displayRevision,
+      knownAbsence: acceptedOwnedRoom?.spaceID == spaceID ? nil : lastAcceptedSnapshotRevisions[spaceID]
+    )
     // Reads that failed for the wish before it must not use up this one's tries.
     membershipRepair?.readFailures = 0
     submittedMembership = switch intent {
@@ -1116,18 +1135,34 @@ public final class GridRoomService {
   }
 
   private func reloadGrid(spaceID: Int64, renewingMembershipID: String? = nil) async throws {
+    guard try await !readGrid(spaceID: spaceID, renewingMembershipID: renewingMembershipID),
+          repeatingGridReads.insert(spaceID).inserted
+    else { return }
+    // The event loops must not wait for a second round.
+    Task { [weak self] in
+      while (try? await self?.readGrid(spaceID: spaceID)) == false {}
+      self?.repeatingGridReads.remove(spaceID)
+    }
+  }
+
+  /// False when a tap or newer news overtook the read on its way, so its answer
+  /// can't say where you are. It may still be the only read sent for something,
+  /// like a friend walking in, so it has to be asked again.
+  private func readGrid(spaceID: Int64, renewingMembershipID: String? = nil) async throws -> Bool {
     let accessRevision = spaceAccessRevisions[spaceID, default: 0]
-    guard let read = beginSelfRead() else { return }
+    guard let read = beginSelfRead() else { return true }
     let response = try await api.grid(
       spaceID: spaceID,
       expectedMembershipID: renewingMembershipID,
       accountToken: read.accountToken
     )
-    guard accessRevision == spaceAccessRevisions[spaceID, default: 0], isCurrent(read) else { return }
+    guard accessRevision == spaceAccessRevisions[spaceID, default: 0], isSameAccount(read) else { return true }
+    guard isCurrent(read) else { return false }
     applySnapshot([response.grid])
     applySelfRead(response.currentCall, capability: response.grid.callTransferEnabled, fence: read)
     syncMicrophoneStateIfNeeded(grid: response.grid)
     await prepareConnectionIfNeeded(grid: response.grid)
+    return true
   }
 
   private func apply(grids nextGrids: [InlineProtocol.Grid], credentials: GridConnectionCredentials? = nil) async {
@@ -1703,7 +1738,7 @@ public final class GridRoomService {
       if pendingMembershipMutations.isEmpty {
         membershipRollbackBaseline.clear()
       }
-      await loadHome()
+      await refreshHome()
       return
     }
 
@@ -1729,6 +1764,16 @@ public final class GridRoomService {
     }
     if !event.isFailure {
       membershipRetry = nil
+    }
+
+    if let queued, !wasCancelled, !queued.supersedes(operation, succeeded: !event.isFailure),
+       isOutdated(event, for: queued),
+       beginMembershipRepair(
+         operation: operation, mutation: mutation, queued: queued,
+         wasCancelled: false, rejection: nil, isResend: isRepairResend
+       )
+    {
+      return
     }
 
     if let queued {
@@ -1791,7 +1836,7 @@ public final class GridRoomService {
           }
           submitCancelledClaimCleanup(call, accountToken: operation.accountToken)
         } else {
-          await loadHome()
+          await refreshHome()
         }
       case let .left(_, response):
         applySnapshot(response.grids)
@@ -1801,7 +1846,7 @@ public final class GridRoomService {
         if callTransferEnabled {
           currentCall = response.currentCall
         }
-        await loadHome()
+        await refreshHome()
       case let .failed(_, failure):
         mediaInteractionStartedAt = nil
         if intentCurrent, let mutation {
@@ -1812,13 +1857,30 @@ public final class GridRoomService {
         clearLocalAdmission()
         mediaCoordinator.restoreAutomaticMicrophoneChangeIfCurrent(operation.automaticMicrophoneChange)
         lastError = failure.isUnknown ? Self.unreachableMessage : failure.message
-        await loadHome()
+        await refreshHome()
         if accessCurrent {
           try? await reloadGrid(spaceID: operation.spaceID)
         }
     }
     if pendingMembershipMutations.isEmpty {
       membershipRollbackBaseline.clear()
+    }
+  }
+
+  /// When the room was tapped again, the app had already read that this claim's
+  /// call was gone: the user's other device took it. The claim's late answer
+  /// can't stand in for that tap, so the app reads where the call is and sends it.
+  /// A call taken after the tap stays where it went.
+  private func isOutdated(_ event: GridMembershipSyncEvent, for queued: QueuedMembership) -> Bool {
+    switch event {
+      case let .created(operation, response), let .joined(operation, response), let .moved(operation, response):
+        guard let absence = queued.knownAbsence,
+              let revision = response.grids.first(where: { $0.spaceID == operation.spaceID })?.revision
+        else { return false }
+        // The same revision is the same content, so that answer doesn't have you in the room either.
+        return revision <= absence
+      case .left, .failed:
+        return false
     }
   }
 
@@ -2145,7 +2207,7 @@ public final class GridRoomService {
             await load(spaceID: spaceID)
           }
         }
-        await loadHome()
+        await refreshHome()
       case let .connectionReady(ready):
         guard ready.hasCredentials else { return }
         log.debug(
@@ -2455,7 +2517,7 @@ public final class GridRoomService {
           networkRefreshRevision &+= 1
           avatarStateSync.retryLatestFailure()
           mediaCoordinator.networkBecameAvailable()
-          await loadHome()
+          await refreshHome()
           await retryPendingConnectionLoads()
           await refreshOwnedPresence()
         }
@@ -2488,7 +2550,7 @@ public final class GridRoomService {
       networkRefreshRevision &+= 1
       avatarStateSync.retryLatestFailure()
       mediaCoordinator.networkBecameAvailable()
-      await loadHome()
+      await refreshHome()
       await retryPendingConnectionLoads()
       await refreshOwnedPresence()
     }
@@ -2505,7 +2567,7 @@ public final class GridRoomService {
   public func applicationDidWake() async {
     avatarStateSync.retryLatestFailure()
     mediaCoordinator.applicationDidWake()
-    await loadHome()
+    await refreshHome()
     await refreshOwnedPresence()
   }
 
@@ -2757,8 +2819,11 @@ public final class GridRoomService {
   }
 
   private func isCurrent(_ read: GridSelfReadFence) -> Bool {
-    read.epoch == selfReadEpoch
-      && (try? auth.validateAccountMutation(read.accountToken)) != nil
+    read.epoch == selfReadEpoch && isSameAccount(read)
+  }
+
+  private func isSameAccount(_ read: GridSelfReadFence) -> Bool {
+    (try? auth.validateAccountMutation(read.accountToken)) != nil
   }
 
   private func applySelfRead(_ call: GridCurrentCall?, capability: Bool, fence: GridSelfReadFence) {
@@ -2953,6 +3018,8 @@ private struct QueuedMembership {
   let intent: Intent
   /// The optimistic join shown while the pick waits, if any.
   let displayRevision: Int?
+  /// The newest snapshot of the space read when the room was picked, if it had you in no room.
+  let knownAbsence: Int64?
 
   /// False only when the pick is the room the settled claim already joined.
   func supersedes(_ operation: GridMembershipOperation, succeeded: Bool) -> Bool {
