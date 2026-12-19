@@ -165,10 +165,18 @@ final class GridMediaCoordinator {
     guard held != localAudioHeld else { return }
     localAudioHeld = held
     microphoneCapturePrepared = held
+    if held { endSafetyPause() }
     if held, presentation.microphonePermission == .notDetermined {
       engine.requestMicrophonePermission()
     }
     submitDemand()
+  }
+
+  /// A pause belongs to the call it happened in. Joining another one is a fresh choice.
+  private func endSafetyPause() {
+    guard microphoneSafetyPaused else { return }
+    microphoneSafetyPaused = false
+    presentationController.setMicrophoneEnabled(microphoneEnabled)
   }
 
   func setTarget(_ target: GridMediaTarget?) {
@@ -204,6 +212,9 @@ final class GridMediaCoordinator {
       && (credentials?.expiresAt.timeIntervalSinceNow ?? 0) > minimumRemaining
   }
 
+  /// Whether call audio is running or coming back, which is what keeps a backgrounded app alive.
+  var isAudioEligible: Bool { lastAudioEligibility }
+
   func isConnected(to target: GridMediaTarget) -> Bool {
     connectedTarget == target
   }
@@ -232,7 +243,11 @@ final class GridMediaCoordinator {
 
   func toggleMicrophone() -> Bool {
     // Toggle what the user sees: during a safety pause that is muted.
-    setMicrophoneEnabled(!isMicrophoneEnabled)
+    let enabled = setMicrophoneEnabled(!isMicrophoneEnabled)
+    // The microphone cannot open while audio is paused, so asking for it resumes audio too. Only a
+    // tap does this: a microphone that opens by itself must not bring sound back with it.
+    if enabled, presentation.isAudioSafetyPaused { engine.retryAudio() }
+    return enabled
   }
 
   /// Only the user's own choices are saved. `persist: false` changes this
@@ -530,7 +545,8 @@ final class GridMediaCoordinator {
     let demand = InlineRTCDemand(
       target: rtcTarget,
       credentials: credentials,
-      microphoneEnabled: microphoneEnabled,
+      // What we send is what the person sees: a paused microphone is a muted one.
+      microphoneEnabled: isMicrophoneEnabled,
       microphoneCapturePrepared: microphoneCapturePreparedForDemand,
       holdsLocalAudio: localAudioHeld,
       screenCaptureSource: screenCaptureSource,
