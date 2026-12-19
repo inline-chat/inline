@@ -3,6 +3,7 @@ import UIKit
 
 class FloatingMetadataView: UIView {
   private let metadataView: MessageTimeAndStatus
+  var statusImageView: MessageDeliveryStatusView { metadataView.statusImageView }
   private let materialBackgroundView = UIView()
 
   init(
