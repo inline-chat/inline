@@ -44,6 +44,28 @@ struct PendingSendRecoveryTests {
     #expect(plan.fail == [-2, -4, -5])
   }
 
+  @Test("recovery leaves realtime sends to their own queue until that queue's replay window ends")
+  @MainActor
+  func selectsInterruptedSends() throws {
+    typealias F = SendReconciliationOrderingTests
+    let queue = try F.makeDatabase()
+    let now = Date()
+    try queue.write { db in
+      try F.seed(db)
+      let rows: [(Int64, TimeInterval, String?)] = [(1, 3600, nil), (2, 25 * 3600, nil), (3, 60, "legacy")]
+      for (id, age, transactionId) in rows {
+        var message = InlineKit.Message(
+          messageId: -id, randomId: id, fromId: F.me, date: now.addingTimeInterval(-age), text: "hi",
+          peerUserId: nil, peerThreadId: F.chatId, chatId: F.chatId, out: true, status: .sending,
+          transactionId: transactionId
+        )
+        try message.save(db)
+      }
+      let found = try PendingSendRecovery.interruptedSends(db, userID: F.me, now: now)
+      #expect(Set(found.map(\.message.messageId)) == [-2, -3])
+    }
+  }
+
   @Test("sends that share a stored date resume in the order their rows were written")
   @MainActor
   func tiesResumeInInsertionOrder() {

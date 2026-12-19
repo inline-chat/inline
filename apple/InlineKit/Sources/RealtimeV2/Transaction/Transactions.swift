@@ -494,10 +494,8 @@ actor Transactions {
     signalQueue: Bool = true
   ) -> Bool {
     guard acceptsTransactions, owner == expectedOwner else { return false }
-    guard wrapper.rpcErrorRetryCount < maxRetries else {
-      deleteFromDisk(transactionId: wrapper.id)
-      return false
-    }
+    // The caller settles the transaction, then deletes its saved record.
+    guard wrapper.rpcErrorRetryCount < maxRetries else { return false }
 
     let retried = wrapper.incrementingRpcErrorRetryCount()
     _queue[retried.id] = retried

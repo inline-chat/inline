@@ -336,6 +336,12 @@ public struct SendMessageTransaction: Transaction2 {
     }
   }
 
+  /// Offers Retry instead of leaving the message sending forever. Retry keeps the random id, so a
+  /// send that did reach the server isn't posted twice.
+  public func commitOutcomeUnknown() async {
+    await failed(error: .commitOutcomeUnknownAfterReconnect)
+  }
+
   public func cancelled() async {
     log.debug("Cancelled send message")
 

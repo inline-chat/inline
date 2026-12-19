@@ -86,6 +86,56 @@ struct SendRetryPolicyTests {
     #expect(stored?.status == .sending)
   }
 
+  /// A realtime text send that reached the server, whose copy synced in while the row stayed stuck.
+  @Test("a stuck realtime send becomes one message after Retry", arguments: [true, false])
+  @MainActor
+  func stuckRealtimeSendHeals(accepted: Bool) async throws {
+    typealias F = SendReconciliationOrderingTests
+    let auth = Auth.mocked(authenticated: true)
+    let database = try AppDatabase(DatabaseQueue(configuration: AppDatabase.makeConfiguration(passphrase: "123")))
+    // The fixture's rows are from 1970: long past the realtime queue's replay window.
+    let interrupted = try await database.dbWriter.write { db in
+      try F.seed(db)
+      try F.optimistic(db)
+      try F.storeServerCopy(db, via: .catchup)
+      return try PendingSendRecovery.interruptedSends(db, userID: F.me, now: Date())
+    }
+    #expect(interrupted.map(\.message.messageId) == [-F.randomId])
+    #expect(PendingSendRecovery.plan(for: interrupted.map(\.message), now: Date()).fail == [-F.randomId])
+
+    var failed = try #require(interrupted.first)
+    failed.message.status = .failed
+    let row = failed.message
+    try await database.dbWriter.write { db in try row.update(db) }
+
+    var resumed: TransactionSendMessage?
+    try await FailedMessageResender.resend(
+      failed, database: database, auth: auth.handle,
+      resume: { resumed = $0; return accepted }
+    ) { _ in
+      Issue.record("posted under a new random id")
+      return false
+    }
+    #expect(resumed?.randomId == F.randomId)
+    #expect(resumed?.temporaryMessageId == -F.randomId)
+
+    let resumedId = resumed?.id
+    try await database.dbWriter.write { db in
+      let stored = try #require(try Message.fetchOne(db, key: ["messageId": -F.randomId, "chatId": F.chatId]))
+      #expect(stored.globalId == row.globalId)
+      #expect(stored.text == F.text)
+      // Relaunch recovery finds the resumed send by the id Retry gave it.
+      #expect(stored.transactionId == resumedId)
+      #expect(stored.status == (accepted ? .sending : .failed))
+      guard accepted else { return }
+      // The retried message is the chat's newest, not back where it first failed.
+      #expect(stored.date.timeIntervalSinceNow > -60)
+      #expect(try Chat.fetchOne(db, id: F.chatId)?.lastMsgId == -F.randomId)
+      try F.ack(db)
+      try F.expectConverged(db)
+    }
+  }
+
   @Test("a rejected resume leaves the row failed")
   @MainActor
   func rejectedResumeStaysFailed() async throws {

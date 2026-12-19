@@ -106,8 +106,10 @@ public enum FailedMessageResender {
     if let resume,
        let recovered = TransactionSendMessage(recovering: message, mediaItems: mediaItems(for: fullMessage))
     {
-      guard try await setStatus(of: message, from: .failed, to: .sending, database: database, auth: auth, account: account)
-      else { return }
+      guard try await setStatus(
+        of: message, from: .failed, to: .sending, resendingAs: recovered.id,
+        database: database, auth: auth, account: account
+      ) else { return }
       if !resume(recovered) {
         // Rejected admission (logout or reset): leave the row failed so Retry stays available.
         _ = try? await setStatus(of: message, from: .sending, to: .failed, database: database, auth: auth, account: account)
@@ -134,8 +136,10 @@ public enum FailedMessageResender {
     if deleted { MessagesPublisher.shared.messagesDeleted(messageIds: [message.messageId], peer: message.peerId) }
   }
 
+  /// `resendingAs` also records the new attempt's transaction id and dates the message now, so a
+  /// retried message is the chat's newest here as it will be for everyone else.
   private static func setStatus(
-    of message: Message, from: MessageSendingStatus, to: MessageSendingStatus,
+    of message: Message, from: MessageSendingStatus, to: MessageSendingStatus, resendingAs transactionId: String? = nil,
     database: AppDatabase, auth: AuthHandle, account: AuthAccountMutationToken
   ) async throws -> Bool {
     let updated = try await database.dbWriter.write { db -> Message? in
@@ -146,6 +150,13 @@ public enum FailedMessageResender {
         .filter(Column("fromId") == account.userID)
         .updateAll(db, Column("status").set(to: to.rawValue))
       guard changed > 0 else { return nil }
+      if let transactionId {
+        let date = try Chat.optimisticSendDate(db, chatId: message.chatId, proposed: Date())
+        try Message
+          .filter(Column("messageId") == message.messageId && Column("chatId") == message.chatId)
+          .updateAll(db, Column("transactionId").set(to: transactionId), Column("date").set(to: date))
+        try Chat.updateLastMsgId(db, chatId: message.chatId, lastMsgId: message.messageId, date: date)
+      }
       return try Message.fetchOne(db, key: ["messageId": message.messageId, "chatId": message.chatId])
     }
     guard let updated else { return false }
@@ -369,13 +380,13 @@ public struct TransactionSendMessage: Transaction {
     }
   }
 
-  /// Rebuilds the send for an outgoing row left in `.sending` by a terminated process.
-  /// Reuses the row's identity (transaction id, random id, temporary id) so the
+  /// Rebuilds the send for an outgoing row that failed or that a terminated process left in
+  /// `.sending`. Reuses the row's identity (transaction id, random id, temporary id) so the
   /// server's per-sender random-id dedupe makes the resend idempotent and the
-  /// existing optimistic row is reconciled instead of duplicated.
+  /// existing optimistic row is reconciled instead of duplicated. A RealtimeV2 row has no
+  /// transaction id, so it keeps the new one.
   init?(recovering message: Message, mediaItems: [FileMediaItem]) {
-    guard message.messageId < 0, let randomId = message.randomId,
-          let transactionId = message.transactionId, !transactionId.isEmpty else { return nil }
+    guard message.messageId < 0, let randomId = message.randomId else { return nil }
     self.init(
       text: message.text,
       peerId: message.peerId,
@@ -386,7 +397,7 @@ public struct TransactionSendMessage: Transaction {
       entities: message.entities,
       groupedId: message.groupedId
     )
-    id = transactionId
+    if let transactionId = message.transactionId, !transactionId.isEmpty { id = transactionId }
     date = message.date
     self.randomId = randomId
     temporaryMessageId = message.messageId
