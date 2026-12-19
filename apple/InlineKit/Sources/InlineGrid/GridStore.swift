@@ -644,8 +644,9 @@ public final class GridRoomService {
 
   /// Both paths start listen-only and leave the saved microphone choice
   /// alone; the microphone never opens on its own, and the next explicit join
-  /// returns to the user's choice. Sending the same move again keeps a
-  /// microphone the user opened while waiting.
+  /// returns to the user's choice. Sending the move again keeps a microphone
+  /// the user opened while waiting, unless the call has since changed rooms:
+  /// it was opened for the people in the other one.
   private func moveCall(announce: Bool = false, isAutomatic: Bool = false, isResend: Bool = false) {
     guard callTransferEnabled, let call = currentCall,
           !membershipMutationInFlight,
@@ -656,10 +657,12 @@ public final class GridRoomService {
     selfReadEpoch &+= 1
     clearLocalAdmission()
     membershipMutationInFlight = true
-    submittedMembership = .move(spaceID: call.spaceID, roomID: call.roomID)
+    let move = GridPendingMembership.move(spaceID: call.spaceID, roomID: call.roomID)
+    let keepsMicrophone = isResend && submittedMembership == move
+    submittedMembership = move
     cancelPendingMembershipClaim = false
     mediaCoordinator.prepareForExplicitJoin(restoringSavedMicrophone: false)
-    if !isResend {
+    if !keepsMicrophone {
       mediaCoordinator.setMicrophoneEnabled(false, persist: false)
     }
     if announce {
@@ -758,6 +761,9 @@ public final class GridRoomService {
     if intent == .move {
       mediaCoordinator.prepareForExplicitJoin(restoringSavedMicrophone: false)
       mediaCoordinator.setMicrophoneEnabled(false, persist: false)
+    } else {
+      // Show the microphone as this join will have it, not as a move before it left it.
+      mediaCoordinator.prepareForExplicitJoin()
     }
     let display: OptimisticMembershipMutation? = switch intent {
       case let .join(roomID): optimisticallyJoin(roomID: roomID)
@@ -1678,7 +1684,7 @@ public final class GridRoomService {
     // Reads concurrent with the claim may linearize before its transaction.
     // Their self projection must not be relabeled as a later ownership fact.
     selfReadEpoch &+= 1
-    let mutation = pendingMembershipMutations.removeValue(forKey: operation.revision)
+    var mutation = pendingMembershipMutations.removeValue(forKey: operation.revision)
     let accessCurrent = operation.accessRevision == spaceAccessRevisions[operation.spaceID, default: 0]
     let intentCurrent = operation.intentRevision == localIntentRevision
     let wasCancelled = cancelPendingMembershipClaim || !intentCurrent
@@ -1737,9 +1743,10 @@ public final class GridRoomService {
         }
         return
       }
-      // The last pick is the room this result already admits.
+      // The last pick is the room this result already admits. It is also what
+      // shows, so it is what comes off the screen if you aren't in after all.
       if let revision = queued.displayRevision {
-        pendingMembershipMutations.removeValue(forKey: revision)
+        mutation = pendingMembershipMutations.removeValue(forKey: revision) ?? mutation
       }
     }
 
@@ -2703,6 +2710,15 @@ public final class GridRoomService {
   }
 
   private func applyPendingMembershipIntent() {
+    // You left while a change was still at the server. A read that sees it
+    // land, before its answer does, must not bring you back.
+    if cancelPendingMembershipClaim, case .leave = submittedMembership {
+      for spaceID in Array(grids.keys) {
+        guard let change = GridOptimisticState.leaving(spaceID: spaceID, in: grids) else { continue }
+        grids.merge(change.nextGrids) { _, next in next }
+      }
+      return
+    }
     guard let mutation = pendingMembershipMutations[membershipMutationRevision],
           grids[mutation.spaceID] != nil
     else { return }

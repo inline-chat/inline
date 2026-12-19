@@ -86,7 +86,7 @@ public enum GridCallLink: Equatable {
   case alone
   case connecting
   case reconnecting
-  /// Nothing will retry; the controls say why and offer an action.
+  /// Nothing will retry on its own.
   case failed
 
   @MainActor

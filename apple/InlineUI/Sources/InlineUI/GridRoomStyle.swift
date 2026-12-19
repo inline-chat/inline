@@ -19,9 +19,10 @@ public enum GridMotion {
 
 public extension AnyTransition {
   /// A face pops in with a small bounce and leaves with the slightest shrink.
-  static var gridFace: AnyTransition {
+  /// One coming from another room stays whole and travels over instead.
+  static func gridFace(isTravelling: Bool = false) -> AnyTransition {
     .asymmetric(
-      insertion: .scale(scale: 0.6).combined(with: .opacity).animation(GridMotion.appear),
+      insertion: isTravelling ? .identity : .scale(scale: 0.6).combined(with: .opacity).animation(GridMotion.appear),
       removal: .scale(scale: 0.86).combined(with: .opacity).animation(GridMotion.disappear)
     )
   }
@@ -38,6 +39,35 @@ public extension InlineProtocol.Grid {
   /// Who is in which room. Animating on it moves faces between rooms together.
   var gridLayoutKey: [[Int64]] {
     rooms.map { [$0.id] + $0.avatars.map(\.user.id) }
+  }
+}
+
+/// Remembers who was in which room, to tell someone changing rooms from
+/// someone arriving.
+@MainActor
+public final class GridFaceTravel {
+  private var spaceID: Int64?
+  private var layoutKey: [[Int64]] = []
+  private var roomOfUser: [Int64: Int64] = [:]
+  private var travelling = Set<Int64>()
+
+  public init() {}
+
+  /// The people who changed rooms in the latest layout. Asking again with the
+  /// same layout gives the same answer.
+  public func travellers(in grid: InlineProtocol.Grid) -> Set<Int64> {
+    let key = grid.gridLayoutKey
+    if spaceID == grid.spaceID, layoutKey == key { return travelling }
+    var rooms: [Int64: Int64] = [:]
+    for room in grid.rooms {
+      for avatar in room.avatars { rooms[avatar.user.id] = room.id }
+    }
+    let previous = spaceID == grid.spaceID ? roomOfUser : [:]
+    travelling = Set(rooms.keys.filter { previous[$0] != nil && previous[$0] != rooms[$0] })
+    spaceID = grid.spaceID
+    layoutKey = key
+    roomOfUser = rooms
+    return travelling
   }
 }
 
@@ -71,10 +101,56 @@ public struct GridPressStyle: ButtonStyle {
   }
 
   public func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .scaleEffect(configuration.isPressed ? pressedScale : 1)
-      .brightness(configuration.isPressed ? -0.03 : 0)
-      .animation(configuration.isPressed ? GridMotion.press : GridMotion.release, value: configuration.isPressed)
+    configuration.label.modifier(GridPressLook(isPressed: configuration.isPressed, scale: pressedScale))
+  }
+}
+
+private struct GridPressLook: ViewModifier {
+  let isPressed: Bool
+  let scale: CGFloat
+
+  func body(content: Content) -> some View {
+    content
+      .scaleEffect(isPressed ? scale : 1)
+      .brightness(isPressed ? -0.03 : 0)
+      .animation(isPressed ? GridMotion.press : GridMotion.release, value: isPressed)
+  }
+}
+
+/// The button that joins a room lies over it instead of wrapping it. The room
+/// is then the same view before and after it becomes yours, so its faces hold
+/// still and only yours moves; swapping views made everyone fade out and back.
+private struct GridRoomButton<Target: View>: ViewModifier {
+  let label: String
+  let action: (() -> Void)?
+  let target: Target
+  @State private var isPressed = false
+
+  private struct Style: ButtonStyle {
+    @Binding var isPressed: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+      configuration.label.onChange(of: configuration.isPressed) { _, pressed in isPressed = pressed }
+    }
+  }
+
+  func body(content: Content) -> some View {
+    content
+      .modifier(GridPressLook(isPressed: isPressed && action != nil, scale: 0.94))
+      .overlay {
+        if let action {
+          Button(action: action) {
+            target
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
+              .contentShape(GridRoomShape.shape)
+          }
+          .buttonStyle(Style(isPressed: $isPressed))
+          .accessibilityLabel(label)
+          .transition(.identity)
+        }
+      }
+      // The button can go away before it reports the release.
+      .onChange(of: action == nil) { isPressed = false }
   }
 }
 
@@ -89,20 +165,62 @@ public extension View {
     modifier(GridRoomTagGlass())
   }
 
+  /// Makes the whole room a button while `action` is set. `target` is what the
+  /// pointer finds over the room, such as each person's name.
+  func gridRoomButton<Target: View>(
+    label: String, action: (() -> Void)?, @ViewBuilder target: () -> Target = { Color.clear }
+  ) -> some View {
+    modifier(GridRoomButton(label: label, action: action, target: target()))
+  }
+
+  /// For controls that take the place of what was just tapped, such as your
+  /// microphone and Leave after "Move here": the second half of a double tap
+  /// must not open your microphone or end the call. `isActive` is for views
+  /// that stay while turning into such a control.
+  func gridIgnoresDoubleTap(isActive: Bool = true) -> some View {
+    modifier(GridDoubleTapGuard(isActive: isActive))
+  }
+
   /// Rises barely under the pointer; the press is where the bounce lives.
-  func gridHoverLift() -> some View {
-    modifier(GridHoverLift())
+  func gridHoverLift(isActive: Bool = true) -> some View {
+    modifier(GridHoverLift(isActive: isActive))
+  }
+}
+
+private struct GridDoubleTapGuard: ViewModifier {
+  let isActive: Bool
+  @State private var isReady = false
+
+  func body(content: Content) -> some View {
+    content
+      .overlay {
+        if isActive, !isReady {
+          // Takes the tap rather than letting it fall through to a room below.
+          Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture {}
+            .accessibilityHidden(true)
+        }
+      }
+      .task(id: isActive) {
+        isReady = false
+        guard isActive else { return }
+        try? await Task.sleep(for: .milliseconds(350))
+        isReady = !Task.isCancelled
+      }
   }
 }
 
 private struct GridHoverLift: ViewModifier {
+  let isActive: Bool
   @Environment(\.isEnabled) private var isEnabled
   @State private var isHovered = false
 
   func body(content: Content) -> some View {
+    let isLifted = isHovered && isEnabled && isActive
     content
-      .scaleEffect(isHovered && isEnabled ? 1.01 : 1)
-      .animation(GridMotion.press, value: isHovered && isEnabled)
+      .scaleEffect(isLifted ? 1.01 : 1)
+      .animation(GridMotion.press, value: isLifted)
       .onHover { isHovered = $0 }
   }
 }
@@ -113,20 +231,25 @@ private struct GridRoomGlass: ViewModifier {
 
   func body(content: Content) -> some View {
     let shape = GridRoomShape.shape
-    Group {
-      if #available(iOS 26.0, macOS 26.0, *) {
-        content
-          .glassEffect(isCurrent ? .regular.tint(accent.opacity(0.24)) : .regular, in: shape)
-      } else {
-        content
-          .background(isCurrent ? accent.opacity(0.12) : Color.clear, in: shape)
-          .background(.regularMaterial, in: shape)
+    // The glass lies behind the faces: a face inside it would be cut off at
+    // the room's edge on its way to another room.
+    content
+      .background {
+        Group {
+          if #available(iOS 26.0, macOS 26.0, *) {
+            Color.clear
+              .glassEffect(isCurrent ? .regular.tint(accent.opacity(0.24)) : .regular, in: shape)
+          } else {
+            Color.clear
+              .background(isCurrent ? accent.opacity(0.12) : Color.clear, in: shape)
+              .background(.regularMaterial, in: shape)
+          }
+        }
+        .overlay {
+          shape.strokeBorder(isCurrent ? accent.opacity(0.5) : Color.primary.opacity(0.06), lineWidth: 1)
+        }
       }
-    }
-    .overlay {
-      shape.strokeBorder(isCurrent ? accent.opacity(0.5) : Color.primary.opacity(0.06), lineWidth: 1)
-    }
-    .contentShape(shape)
+      .contentShape(shape)
     .animation(GridMotion.move, value: isCurrent)
   }
 }
@@ -137,26 +260,6 @@ private struct GridRoomTagGlass: ViewModifier {
       content.glassEffect(.regular, in: Capsule())
     } else {
       content.background(.regularMaterial, in: Capsule())
-    }
-  }
-}
-
-/// Holds several glass rooms so they render as one layer of glass.
-public struct GridGlassGroup<Content: View>: View {
-  let spacing: CGFloat
-  @ViewBuilder let content: Content
-
-  public init(spacing: CGFloat, @ViewBuilder content: () -> Content) {
-    self.spacing = spacing
-    self.content = content()
-  }
-
-  public var body: some View {
-    if #available(iOS 26.0, macOS 26.0, *) {
-      // Below the gap between rooms, so neighbours never melt together.
-      GlassEffectContainer(spacing: spacing / 2) { content }
-    } else {
-      content
     }
   }
 }
