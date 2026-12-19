@@ -205,8 +205,11 @@ private struct GridHomeInCallCapsule: View {
       .buttonStyle(.plain)
       .accessibilityHint("Open Grid")
 
-      GridMicrophoneButton(store: store, spaceID: spaceID, style: .compact)
-      GridLeaveButton(store: store, spaceID: spaceID, style: .compact)
+      HStack(spacing: 6) {
+        GridMicrophoneButton(store: store, spaceID: spaceID, style: .compact)
+        GridLeaveButton(store: store, spaceID: spaceID, style: .compact)
+      }
+      .gridIgnoresDoubleTap()
     }
     .padding(.leading, 4)
     .padding(.trailing, 3)

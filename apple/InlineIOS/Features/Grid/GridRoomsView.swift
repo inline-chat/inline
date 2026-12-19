@@ -225,32 +225,34 @@ private struct GridRoomList: View {
 
   /// Your face is one view across rooms, so switching flies it over.
   @Namespace private var faces
+  @State private var travel = GridFaceTravel()
 
   var body: some View {
     let call = GridLocalCall(store: store)
     ScrollView {
       if let grid = store.grid(spaceID: spaceID) {
+        let travellers = travel.travellers(in: grid)
         // Rooms keep the server's order, as on the Mac: they never jump.
-        GridGlassGroup(spacing: 12) {
-          GridRoomFlowLayout(spacing: 12) {
-            ForEach(grid.rooms.map { (store.displayIdentity(roomID: $0.id), $0) }, id: \.0) { item in
-              GridRoomCapsule(store: store, call: call, room: item.1, faces: faces, onViewShare: onViewShare)
-                .transition(.gridRoom)
-            }
-            // A new room shows at once as a stand-in with you in it.
-            Button {
-              store.createAndJoin(spaceID: spaceID)
-            } label: {
-              Image(systemName: "plus")
-                .font(.title3.weight(.medium))
-                .foregroundStyle(.secondary)
-                .frame(width: GridRoomCapsule.roomSize, height: GridRoomCapsule.roomSize)
-                .gridRoomGlass(isCurrent: false, accent: .accentColor)
-            }
-            .buttonStyle(GridPressStyle(pressedScale: 0.9))
-            .disabled(!canCreateRoom)
-            .accessibilityLabel("Create and join a Grid room")
+        GridRoomFlowLayout(spacing: 12) {
+          ForEach(grid.rooms.map { (store.displayIdentity(roomID: $0.id), $0) }, id: \.0) { item in
+            GridRoomCapsule(
+              store: store, call: call, room: item.1, faces: faces, travellers: travellers, onViewShare: onViewShare
+            )
+            .transition(.gridRoom)
           }
+          // A new room shows at once as a stand-in with you in it.
+          Button {
+            store.createAndJoin(spaceID: spaceID)
+          } label: {
+            Image(systemName: "plus")
+              .font(.title3.weight(.medium))
+              .foregroundStyle(.secondary)
+              .frame(width: GridRoomCapsule.roomSize, height: GridRoomCapsule.roomSize)
+              .gridRoomGlass(isCurrent: false, accent: .accentColor)
+          }
+          .buttonStyle(GridPressStyle(pressedScale: 0.9))
+          .disabled(!canCreateRoom)
+          .accessibilityLabel("Create and join a Grid room")
         }
         // Room names sit on the top edge, as on the Mac.
         .padding(.horizontal, 16)
@@ -278,6 +280,7 @@ private struct GridRoomCapsule: View {
   let call: GridLocalCall
   let room: GridRoom
   let faces: Namespace.ID
+  let travellers: Set<Int64>
   let onViewShare: (GridAvatar, InlineRTCScreenShare) -> Void
   @State private var isRenaming = false
   @State private var draftTitle = ""
@@ -305,15 +308,9 @@ private struct GridRoomCapsule: View {
   }
 
   var body: some View {
-    Group {
-      if isCurrent {
-        surface
-      } else {
-        Button { store.enter(roomID: room.id) } label: { surface }
-          .buttonStyle(GridPressStyle())
-          .disabled(isDisabled)
-      }
-    }
+    surface
+      .gridRoomButton(label: accessibilityLabel, action: isCurrent ? nil : { store.enter(roomID: room.id) })
+      .disabled(!isCurrent && isDisabled)
     // A room still being made has nothing to name, lock or delete yet.
     .contextMenu {
       if !room.isLocalPlaceholder { roomMenu }
@@ -331,6 +328,8 @@ private struct GridRoomCapsule: View {
           .transition(.scale(scale: 0.88).combined(with: .opacity))
       }
     }
+    // Your face crosses over other rooms on its way here.
+    .zIndex(isCurrent ? 1 : 0)
     .sensoryFeedback(.impact(weight: .light), trigger: isCurrent) { _, isCurrent in isCurrent }
     .accessibilityElement(children: .contain)
     .accessibilityLabel(accessibilityLabel)
@@ -356,7 +355,7 @@ private struct GridRoomCapsule: View {
           onViewShare: onViewShare
         )
         .matchedGeometryEffect(id: avatar.user.id, in: faces)
-        .transition(.gridFace)
+        .transition(.gridFace(isTravelling: travellers.contains(avatar.user.id)))
       }
       if room.avatars.count > visible.count {
         // Takes a face's slot, so a full room reads as one more face, not a badge.
@@ -366,7 +365,7 @@ private struct GridRoomCapsule: View {
           .frame(width: Self.faceSize, height: Self.faceSize)
           .background(Color.primary.opacity(0.08), in: Circle())
           .contentTransition(.numericText())
-          .transition(.gridFace)
+          .transition(.gridFace())
       }
     }
     .padding(8)
@@ -453,11 +452,17 @@ private struct GridRoomFace: View {
   }
 
   var body: some View {
-    if isYouHere, let spaceID = call.localSpaceID {
-      GridMicrophoneToggle(store: store, spaceID: spaceID) { _ in face }
-        .accessibilityHint("Mutes or unmutes your microphone")
-    } else {
-      face
+    // Becoming a button changes nothing you can see, so it shouldn't fade. The
+    // stack keeps that apart from how the face itself arrives.
+    ZStack {
+      if isYouHere, let spaceID = call.localSpaceID {
+        GridMicrophoneToggle(store: store, spaceID: spaceID) { _ in face }
+          .accessibilityHint("Mutes or unmutes your microphone")
+          .gridIgnoresDoubleTap()
+          .transition(.identity)
+      } else {
+        face.transition(.identity)
+      }
     }
   }
 
@@ -540,6 +545,7 @@ struct GridCallDock: View {
       switch call {
         case let .joining(spaceID, _), let .active(spaceID, _, _):
           GridLocalCallControls(store: store, call: call, spaceID: spaceID)
+            .gridIgnoresDoubleTap()
         case .paused:
           GridDockNotice(text: String(localized: "Call paused"), actionTitle: String(localized: "Resume")) {
             store.moveCallHere()
