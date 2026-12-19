@@ -91,6 +91,27 @@ struct GridOptimisticStateTests {
     #expect(undone[1] == before)
   }
 
+  @Test("undoing a join puts you back alone in your named room, still locked")
+  func undoingJoinKeepsRoomLocked() throws {
+    var before = roomOnAnotherDevice()
+    before.rooms.append(.with { $0.id = 40
+      $0.title = "Focus"
+      $0.locked = true
+      $0.avatars = [.with { $0.user = .with { $0.id = 7 }
+        $0.ownedByCurrentSession = true
+      }]
+    })
+    before.rooms[1].avatars.removeAll { $0.user.id == 7 }
+    before.currentRoomID = 40
+    let change = try #require(GridOptimisticState.joining(
+      roomID: 10, in: [1: before], avatar: nil, microphoneEnabled: true, joinedAt: 900
+    ))
+    #expect(ownedRoomID(in: change.nextGrids[1]) == 10)
+
+    let undone = GridOptimisticState.rollingBackMembershipIntent(change, in: change.nextGrids)
+    #expect(undone[1] == before)
+  }
+
   private func person(_ id: Int64, joinedAt: Int64) -> GridAvatar {
     .with {
       $0.user = .with { $0.id = id

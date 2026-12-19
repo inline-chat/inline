@@ -224,7 +224,10 @@ public enum GridOptimisticState {
   ) -> MembershipChange? {
     guard placeholderRoomID < 0, var grid = grids[spaceID] else { return nil }
     if !grid.rooms.contains(where: { $0.id == placeholderRoomID }) {
-      grid.rooms.append(.with { $0.id = placeholderRoomID })
+      grid.rooms.append(.with {
+        $0.id = placeholderRoomID
+        $0.spaceID = spaceID
+      })
     }
     var withPlaceholder = grids
     withPlaceholder[spaceID] = grid
@@ -311,6 +314,8 @@ public enum GridOptimisticState {
         }
       }
       if let roomIndex = grid.rooms.firstIndex(where: { $0.id == previousRoom.id }) {
+        // Taking you out of an otherwise empty room unlocked it.
+        if grid.rooms[roomIndex].avatars.isEmpty { grid.rooms[roomIndex].locked = previousRoom.locked }
         let offset = previousRoom.avatars.firstIndex { $0.user.id == previousAvatar.user.id } ?? 0
         grid.rooms[roomIndex].avatars.insert(
           previousAvatar, at: min(offset, grid.rooms[roomIndex].avatars.count)
