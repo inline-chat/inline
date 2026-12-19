@@ -1,24 +1,26 @@
 import {
   DEFAULT_DESCRIPTION_LENGTH,
-  DEFAULT_MAX_HTML_BYTES,
-  DEFAULT_MAX_REDIRECTS,
   DEFAULT_SITE_NAME_LENGTH,
   DEFAULT_TIMEOUT_MS,
   DEFAULT_TITLE_LENGTH,
   DEFAULT_USER_AGENT,
 } from "../constants.js"
+import { previewErrorDiagnostic, reportPreviewDiagnostic } from "../diagnostics.js"
 import { UrlPreviewError } from "../errors.js"
-import { parseJsonObject } from "../json.js"
-import { defaultLookup, fetchWithRedirects, readResponseText, readResponseTextPrefix } from "../network.js"
+import { objectValue, parseJsonObject } from "../json.js"
+import { defaultLookup, fetchWithRedirects, readResponseText } from "../network.js"
 import { normalizeMetadataUrl } from "../normalize.js"
 import { asFiniteNumber, asString, cleanField, cleanMultilineField, stripTags } from "../text.js"
-import type { FetchUrlPreviewOptions, PreviewMedia, PreviewMediaType, UrlPreviewResult } from "../types.js"
+import type { FetchImpl, FetchUrlPreviewOptions, PreviewMedia, PreviewMediaType, UrlPreviewResult } from "../types.js"
 import { previewLayout, textCardLayout } from "../layout.js"
 import type { UrlPreviewProvider } from "./types.js"
+import { fetchXPage, parseXPage, xImageUrl, xPageDescription, xProfileImageUrl, xStatus } from "./xPage.js"
 
 const X_SYNDICATION_URL = "https://cdn.syndication.twimg.com/tweet-result"
 const X_SYNDICATION_TOKEN = "x"
 const X_NOTE_TWEET_TEXT_LIMIT = 4_000
+const X_OEMBED_URL = "https://publish.x.com/oembed"
+const syndicationRetryAt = new WeakMap<FetchImpl, number>()
 
 type XMediaPreview = {
   imageUrl?: string
@@ -35,51 +37,129 @@ type XArticlePreview = {
 export const xProvider: UrlPreviewProvider = {
   name: "x",
   canHandle: isXStatusUrl,
+  exclusive: true,
   fetch: fetchXPreview,
 }
 
 export function isXStatusUrl(url: string): boolean {
-  return xStatusId(url) != null
+  return xStatus(url) != null
 }
 
 async function fetchXPreview(
   url: string,
   options: FetchUrlPreviewOptions,
 ): Promise<UrlPreviewResult | null> {
-  const id = xStatusId(url)
-  if (!id) {
-    return null
+  const status = xStatus(url)
+  if (!status) return null
+  const { handle, id } = status
+  const fetchImpl = options.fetchImpl ?? fetch
+  const startedAt = Date.now()
+  // Keep the former upper bound of a provider attempt and a generic fetch.
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const deadline = startedAt + 2 * timeoutMs
+  const remaining = () => Math.min(timeoutMs, deadline - Date.now())
+  if (startedAt >= (syndicationRetryAt.get(fetchImpl) ?? 0)) {
+    try {
+      const endpoint = new URL(X_SYNDICATION_URL)
+      endpoint.searchParams.set("id", id)
+      endpoint.searchParams.set("token", X_SYNDICATION_TOKEN)
+      endpoint.searchParams.set("lang", "en")
+      const data = await fetchXJson(endpoint, options)
+      if (data?.["__typename"] === "TweetTombstone" || data?.["__typename"] === "TweetUnavailable") return null
+      if (data?.["__typename"] === "Tweet" && (data["id_str"] == null || data["id_str"] === id)) {
+        const preview = await syndicationPreview(url, id, data, options)
+        if (preview) return preview
+      }
+    } catch (error) {
+      if (error instanceof UrlPreviewError && error.code === "capacity") throw error
+      // When X stops serving syndication to this transport, use its public
+      // post pages directly for a while instead of paying for a 403 per link.
+      if (error instanceof UrlPreviewError && (error.status === 403 || error.status === 429)) {
+        syndicationRetryAt.set(fetchImpl, Date.now() + 5 * 60_000)
+      }
+      reportPreviewDiagnostic(options, {
+        stage: "provider",
+        provider: "x",
+        outcome: "error",
+        elapsedMs: Date.now() - startedAt,
+        ...previewErrorDiagnostic(error),
+      })
+    }
   }
 
-  const endpoint = new URL(X_SYNDICATION_URL)
-  endpoint.searchParams.set("id", id)
-  endpoint.searchParams.set("token", X_SYNDICATION_TOKEN)
-  endpoint.searchParams.set("lang", "en")
-
-  const response = await fetchXEndpoint(endpoint, options)
-  if (!response?.ok) {
-    return null
+  const pageStartedAt = Date.now()
+  try {
+    const html = await fetchXPage(handle, id, { ...options, timeoutMs: remaining() })
+    if (html) {
+      const preview = await parseXPage(html, url, id, { ...options, timeoutMs: remaining() })
+      if (preview === "unavailable") return null
+      if (preview) return preview
+    }
+  } catch (error) {
+    if (error instanceof UrlPreviewError && (error.status === 404 || error.status === 410)) return null
+    if (error instanceof UrlPreviewError && error.code === "capacity") throw error
+    reportPreviewDiagnostic(options, {
+      stage: "provider",
+      provider: "x",
+      outcome: "error",
+      elapsedMs: Date.now() - pageStartedAt,
+      ...previewErrorDiagnostic(error),
+    })
   }
+  if (remaining() <= 0) return null
+  return fetchXOEmbed(url, id, { ...options, timeoutMs: remaining() })
+}
 
-  const text = await readResponseText(response, 256 * 1024)
-  const data = text ? objectValue(parseJsonObject(text)) : null
-  if (!data || asString(data["__typename"]) !== "Tweet") {
-    return null
+async function fetchXOEmbed(
+  url: string,
+  id: string,
+  options: FetchUrlPreviewOptions,
+): Promise<UrlPreviewResult | null> {
+  const endpoint = new URL(X_OEMBED_URL)
+  endpoint.searchParams.set("url", `https://x.com/i/status/${id}`)
+  endpoint.searchParams.set("omit_script", "true")
+  endpoint.searchParams.set("hide_thread", "true")
+  const data = await fetchXJson(endpoint, options)
+  const post = xStatus(asString(data?.["url"]) ?? "")
+  const paragraph = asString(data?.["html"])?.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i)?.[1]
+  if (!post || post.id !== id || !paragraph) return null
+  const author = cleanField(asString(data?.["author_name"]), options.maxSiteNameLength ?? DEFAULT_SITE_NAME_LENGTH)
+  const description = cleanMultilineField(
+    htmlFragmentText(paragraph).replace(/\s*pic\.(?:twitter|x)\.com\/\w+\s*$/i, ""),
+    options.maxDescriptionLength ?? DEFAULT_DESCRIPTION_LENGTH,
+  )
+  if (!author || !description) return null
+  return {
+    url,
+    finalUrl: url,
+    siteName: "X",
+    provider: "x",
+    author,
+    title: cleanField(tweetTitle(author, post.handle), options.maxTitleLength ?? DEFAULT_TITLE_LENGTH) ?? undefined,
+    description,
+    layout: textCardLayout("x", true),
   }
+}
 
+async function syndicationPreview(
+  url: string,
+  id: string,
+  data: Record<string, unknown>,
+  options: FetchUrlPreviewOptions,
+): Promise<UrlPreviewResult | null> {
   const user = objectValue(data["user"])
   const author = cleanField(asString(user?.["name"]), options.maxSiteNameLength ?? DEFAULT_SITE_NAME_LENGTH)
   const screenName = cleanField(asString(user?.["screen_name"]), 80)
   const article = xArticle(data, options)
   const tweetText = article ? undefined : await resolvedTweetText(id, data, options)
-  const authorPhotoUrl = normalizeXProfileImageUrl(asString(user?.["profile_image_url_https"]))
+  const authorPhotoUrl = xProfileImageUrl(user?.["profile_image_url_https"])
   const media = tweetMedia(data)
   const title =
     article?.title ?? cleanField(tweetTitle(author, screenName), options.maxTitleLength ?? DEFAULT_TITLE_LENGTH)
   const description = article?.description ?? tweetText
   const layout = media.media ? previewLayout(media.media) : textCardLayout("x", article != null || Boolean(tweetText))
 
-  if (!title && !description && !authorPhotoUrl && !media.imageUrl) {
+  if (!article && !description && !media.imageUrl && !media.media) {
     return null
   }
 
@@ -129,7 +209,7 @@ function xArticle(data: Record<string, unknown>, options: FetchUrlPreviewOptions
     : null
 }
 
-async function fetchXEndpoint(endpoint: URL, options: FetchUrlPreviewOptions): Promise<Response> {
+async function fetchXJson(endpoint: URL, options: FetchUrlPreviewOptions): Promise<Record<string, unknown> | null> {
   const result = await fetchWithRedirects(endpoint.toString(), {
     fetchImpl: options.fetchImpl ?? fetch,
     lookup: options.lookup ?? defaultLookup,
@@ -139,13 +219,13 @@ async function fetchXEndpoint(endpoint: URL, options: FetchUrlPreviewOptions): P
     accept: "application/json",
     // The fixed X endpoint calls its public anti-scraping value a "token".
     // It is constructed above and must not weaken filtering for message URLs.
-    trustedProviderEndpoint: endpoint.toString(),
+    trustedProviderEndpoint: endpoint.origin + endpoint.pathname === X_SYNDICATION_URL ? endpoint.href : undefined,
   })
   if (!result.response.ok) {
     void result.response.body?.cancel().catch(() => undefined)
     throw new UrlPreviewError("X returned an error", "http_status", result.response.status)
   }
-  return result.response
+  return parseJsonObject(await readResponseText(result.response, 256 * 1024))
 }
 
 async function fetchXNoteTweetText(
@@ -158,7 +238,7 @@ async function fetchXNoteTweetText(
     return null
   }
 
-  const html = await fetchXStatusHtml(id, options)
+  const html = await fetchXPage("i", id, options).catch(() => null)
   if (!html) {
     return null
   }
@@ -168,39 +248,12 @@ async function fetchXNoteTweetText(
     return null
   }
 
-  const candidates = extractLoggedOutTweetTexts(html)
+  const candidates = [xPageDescription(html, id), ...extractLoggedOutTweetTexts(html)]
+    .filter((candidate): candidate is string => !!candidate)
     .filter((candidate) => textExtendsCompatibilityText(candidate, cleanedCompatibilityText))
     .sort((a, b) => b.length - a.length)
 
   return candidates[0] ?? null
-}
-
-async function fetchXStatusHtml(id: string, options: FetchUrlPreviewOptions): Promise<string | null> {
-  const statusUrl = `https://x.com/i/status/${id}`
-  try {
-    const response = await fetchWithRedirects(statusUrl, {
-      fetchImpl: options.fetchImpl ?? fetch,
-      lookup: options.lookup ?? defaultLookup,
-      timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-      maxRedirects: options.maxRedirects ?? DEFAULT_MAX_REDIRECTS,
-      userAgent: options.userAgent ?? DEFAULT_USER_AGENT,
-      accept: "text/html,application/xhtml+xml",
-    })
-
-    if (!response.response.ok || !isXStatusUrl(response.finalUrl)) {
-      return null
-    }
-
-    const contentType = response.response.headers.get("content-type")?.toLowerCase() ?? ""
-    if (contentType && !contentType.includes("text/html") && !contentType.includes("application/xhtml+xml")) {
-      await response.response.body?.cancel().catch(() => undefined)
-      return null
-    }
-
-    return await readResponseTextPrefix(response.response, options.maxHtmlBytes ?? DEFAULT_MAX_HTML_BYTES)
-  } catch {
-    return null
-  }
 }
 
 function extractLoggedOutTweetTexts(html: string): string[] {
@@ -258,24 +311,6 @@ function hasNoteTweet(data: Record<string, unknown>): boolean {
   return data["note_tweet"] != null
 }
 
-function xStatusId(value: string): string | null {
-  try {
-    const parsed = new URL(value)
-    const host = parsed.hostname.toLowerCase().replace(/^www\./, "")
-    if (!isXHost(host)) {
-      return null
-    }
-
-    return parsed.pathname.match(/^\/[^/]+\/status(?:es)?\/(\d+)/)?.[1] ?? null
-  } catch {
-    return null
-  }
-}
-
-function isXHost(host: string): boolean {
-  return host === "x.com" || host.endsWith(".x.com") || host === "twitter.com" || host.endsWith(".twitter.com")
-}
-
 function tweetTitle(author: string | null, screenName: string | null): string | null {
   if (author && screenName) {
     return `${author} (@${screenName}) on X`
@@ -296,7 +331,7 @@ function tweetMedia(data: Record<string, unknown>): XMediaPreview {
     return {}
   }
 
-  const imageUrl = normalizeMetadataUrl(asString(media["media_url_https"]), "https://x.com") ?? undefined
+  const imageUrl = xImageUrl(media["media_url_https"])
   const width = originalWidth(media)
   const height = originalHeight(media)
   const type = asString(media["type"])?.toLowerCase()
@@ -391,7 +426,8 @@ function xVideo(media: Record<string, unknown>): { url: string; mimeType?: strin
     const item = objectValue(value)
     const url = normalizeMetadataUrl(asString(item?.["url"]), "https://x.com")
     const mimeType = asString(item?.["content_type"])?.toLowerCase()
-    if (!url || !["video/mp4", "application/x-mpegurl", "application/vnd.apple.mpegurl"].includes(mimeType ?? "")) return []
+    if (!url?.startsWith("https://video.twimg.com/")) return []
+    if (!["video/mp4", "application/x-mpegurl", "application/vnd.apple.mpegurl"].includes(mimeType ?? "")) return []
     const dimensions = new URL(url).pathname.match(/\/(\d+)x(\d+)\//)
     const quality = asFiniteNumber(item?.["bitrate"]) ?? (dimensions ? Number(dimensions[1]) * Number(dimensions[2]) : 0)
     return [{ url, mimeType, quality }]
@@ -428,15 +464,6 @@ function originalWidth(media: Record<string, unknown>): number | undefined {
 
 function originalHeight(media: Record<string, unknown>): number | undefined {
   return asFiniteNumber(objectValue(media["original_info"])?.["height"]) ?? undefined
-}
-
-function normalizeXProfileImageUrl(value: string | undefined): string | undefined {
-  const url = normalizeMetadataUrl(value, "https://x.com")
-  return url?.replace(/_normal(\.[a-z0-9]+)(\?|$)/i, "_200x200$1$2")
-}
-
-function objectValue(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null
 }
 
 function arrayValue(value: unknown): unknown[] {

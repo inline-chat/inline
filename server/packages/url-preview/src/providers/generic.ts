@@ -142,14 +142,15 @@ function detectMedia(meta: ParsedHtml, finalUrl: string, imageUrl: string | unde
     finalUrl,
   )
   if (videoUrl) {
-    return {
-      kind: "external_video",
+    const video = {
       url: videoUrl,
-      mimeType: videoType ?? undefined,
       width: firstNumberMeta(meta, ["og:video:width", "twitter:player:width"]),
       height: firstNumberMeta(meta, ["og:video:height", "twitter:player:height"]),
       duration: firstNumberMeta(meta, ["og:video:duration", "video:duration", "duration"]),
     }
+    return videoType && baseContentType(videoType) === "text/html"
+      ? { kind: "embed", embedType: "iframe", ...video }
+      : { kind: "external_video", mimeType: videoType, ...video }
   }
 
   const playerUrl = normalizeMetadataUrl(firstMeta(meta, ["twitter:player"]), finalUrl)
@@ -291,7 +292,8 @@ function firstNumberMeta(meta: ParsedHtml, keys: readonly string[]): number | un
   }
 
   const parsed = Number.parseFloat(value)
-  return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : undefined
+  // Width, height and duration must fit the preview's integer columns.
+  return parsed >= 0 && parsed <= 2_147_483_647 ? Math.round(parsed) : undefined
 }
 
 function baseContentType(contentType: string): string {

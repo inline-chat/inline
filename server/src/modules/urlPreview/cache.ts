@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 
-import { normalizePreviewUrl, type UrlPreviewResult } from "@inline-chat/url-preview"
+import { normalizePreviewUrl, normalizeYouTubeUrl, type UrlPreviewResult } from "@inline-chat/url-preview"
 import { db } from "@in/server/db"
 import { urlPreviewCache, type DbUrlPreviewCache, type DbNewUrlPreviewCache } from "@in/server/db/schema"
 import { encryptMessage } from "@in/server/modules/encryption/encryptMessage"
@@ -26,10 +26,13 @@ export async function getFreshPreviewCache(url: string, now = new Date()): Promi
     return null
   }
 
+  // The YouTube provider stores a watch URL for short, embed and share links.
+  // Filter the original URL above before dropping any query parameters.
+  const cacheUrl = normalizeYouTubeUrl(normalized) ?? normalized
   const [cache] = await db
     .select()
     .from(urlPreviewCache)
-    .where(and(inArray(urlPreviewCache.urlHash, previewLookupHashes(normalized)), gt(urlPreviewCache.expiresAt, now)))
+    .where(and(inArray(urlPreviewCache.urlHash, previewLookupHashes(cacheUrl)), gt(urlPreviewCache.expiresAt, now)))
     .limit(1)
 
   return cache ?? null

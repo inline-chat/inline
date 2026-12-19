@@ -18,19 +18,22 @@ describe("authenticated preview deadlines", () => {
     })).rejects.toMatchObject({ code: "timeout" })
   })
 
-  it("cancels an unauthorized redirect before forwarding credentials", async () => {
-    let requests = 0
-    let cancelled = false
-    await expect(fetchProviderJson("https://api.notion.com/v1/pages/page", {
-      allowedHosts: ["api.notion.com"], headers: { Authorization: "Bearer synthetic-test-only" },
-      fetchImpl: async () => {
-        requests++
-        return new Response(new ReadableStream({ cancel() { cancelled = true } }), {
-          status: 302, headers: { location: "https://other.example/" },
-        })
-      },
-    })).rejects.toMatchObject({ code: "blocked_host" })
-    expect(requests).toBe(1)
-    expect(cancelled).toBe(true)
-  })
+  it.each(["https://other.example/", "https://api.notion.com:8443/unrelated"])(
+    "cancels a redirect to %s before forwarding credentials",
+    async (location) => {
+      let requests = 0
+      let cancelled = false
+      await expect(fetchProviderJson("https://api.notion.com/v1/pages/page", {
+        allowedHosts: ["api.notion.com"], headers: { Authorization: "Bearer synthetic-test-only" },
+        fetchImpl: async () => {
+          requests++
+          return new Response(new ReadableStream({ cancel() { cancelled = true } }), {
+            status: 302, headers: { location },
+          })
+        },
+      })).rejects.toMatchObject({ code: "blocked_host" })
+      expect(requests).toBe(1)
+      expect(cancelled).toBe(true)
+    },
+  )
 })

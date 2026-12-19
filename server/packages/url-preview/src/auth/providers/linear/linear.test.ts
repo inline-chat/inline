@@ -63,4 +63,15 @@ describe("linear authenticated preview provider", () => {
     })
     expect(result).toBeNull()
   })
+
+  test("does not substitute an identically numbered issue from another workspace", async () => {
+    const parsed = parseLinearUrl("https://linear.app/inline/issue/ENG-42")
+    if (!parsed) throw new Error("Missing Linear fixture")
+    const result = await fetchLinearPreview(parsed, token, {
+      fetchImpl: async () => Response.json({
+        data: { issue: { identifier: "ENG-42", title: "Other workspace", url: "https://linear.app/other/issue/ENG-42" } },
+      }),
+    })
+    expect(result).toBeNull()
+  })
 })

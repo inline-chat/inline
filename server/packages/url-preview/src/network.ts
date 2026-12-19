@@ -23,6 +23,8 @@ export type FetchWithRedirectsOptions = {
   userAgent: string
   accept: string
   headers?: Record<string, string>
+  /** Providers may further restrict redirect destinations before any DNS lookup. */
+  allowRedirect?: (destination: URL) => boolean
   /** Exact internally constructed provider endpoint with a public, non-credential query token.
    * Only this URL may bypass query filtering; redirects still use the ordinary policy.
    */
@@ -87,6 +89,19 @@ async function fetchBinaryContent(url: string, options: FetchBinaryOptions): Pro
 
   const contentType = baseContentType(response.response.headers.get("content-type"))
   const allowed = options.allowedContentTypes ?? ALLOWED_IMAGE_TYPES
+  // Some Loom posters arrive as generic binary data. Limit this exception to
+  // the actual CDN thumbnail path and verify JPEG markers before image decoding.
+  if (
+    contentType === "application/octet-stream" &&
+    allowed.includes("image/jpeg") &&
+    /^https:\/\/cdn\.loom\.com\/sessions\/thumbnails\/[\w-]+\.jpe?g(?:\?|$)/i.test(response.finalUrl)
+  ) {
+    const bytes = await readResponseBytes(response.response, options.maxBytes ?? DEFAULT_MAX_BINARY_BYTES)
+    if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff || bytes.at(-2) !== 0xff || bytes.at(-1) !== 0xd9) {
+      throw new UrlPreviewError("Invalid Loom thumbnail", "unsupported_content_type")
+    }
+    return { bytes, contentType: "image/jpeg", finalUrl: response.finalUrl }
+  }
   if (!contentType || !allowed.some((type) => contentType === type || contentType.startsWith(`${type};`))) {
     void response.response.body?.cancel().catch(() => {})
     throw new UrlPreviewError("Unsupported preview image type", "unsupported_content_type")
@@ -175,7 +190,11 @@ export async function fetchWithRedirects(
       const location = isRedirect(response.status) ? response.headers.get("location") : null
       if (!location) return { response: boundResponse(response, controller.signal, finish), finalUrl: currentUrl }
       void response.body?.cancel().catch(() => {})
-      currentUrl = new URL(location, currentUrl).toString()
+      const destination = new URL(location, currentUrl)
+      if (options.allowRedirect && !options.allowRedirect(destination)) {
+        throw new UrlPreviewError("Unexpected provider redirect", "invalid_url")
+      }
+      currentUrl = destination.toString()
     }
     throw new UrlPreviewError("Too many redirects", "too_many_redirects")
   } catch (error) {
