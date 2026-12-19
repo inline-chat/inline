@@ -2970,7 +2970,8 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
           translated: inputProps.translated,
           interactionMode: inputProps.interactionMode,
           replyThreadTitle: inputProps.replyThreadTitle,
-          usesAvatarOverlay: usesStickyAvatars,
+          // A thread's anchor is outside the list's own messages, so it has no sticky avatar.
+          usesAvatarOverlay: usesStickyAvatars && inputProps.interactionMode != .threadAnchor,
           album: inputProps.album,
           layout: shown.layout
         )
