@@ -75,10 +75,10 @@ private struct GridHomeEntryModifier: ViewModifier {
 /// What Home shows above the chat list, most specific first.
 @MainActor
 private enum GridHomeBarState {
-  /// This device is joining or carries the call: the room with its controls.
+  /// This iPhone carries the call or is on the way into it: the room with its controls.
   case inCall(GridLocalCall, spaceID: Int64, room: GridRoom?)
   /// The call is elsewhere (usually the Mac) or paused here: bring it here.
-  case elsewhere(GridCurrentCall, isMoving: Bool)
+  case elsewhere(GridCurrentCall)
   /// Others are talking and the user is not: show who and where.
   case live(GridHomeEntryProjection)
   case hidden
@@ -86,20 +86,14 @@ private enum GridHomeBarState {
   init(store: GridRoomService) {
     let call = GridLocalCall(store: store)
     switch call {
-      case let .claiming(.join, spaceID, roomID):
+      case let .joining(spaceID, roomID):
         self = .inCall(call, spaceID: spaceID, room: roomID.flatMap { Self.room($0, spaceID: spaceID, store: store) })
         return
       case let .active(spaceID, roomID, _):
         self = .inCall(call, spaceID: spaceID, room: Self.room(roomID, spaceID: spaceID, store: store))
         return
-      case .claiming:
-        // Moving or resuming keeps the capsule the user tapped, now busy.
-        if let current = store.currentCall {
-          self = .elsewhere(current, isMoving: true)
-          return
-        }
       case let .paused(current), let .elsewhere(current):
-        self = .elsewhere(current, isMoving: false)
+        self = .elsewhere(current)
         return
       case .none:
         break
@@ -125,8 +119,8 @@ private struct GridHomeBar: View {
       switch state {
         case let .inCall(call, spaceID, room):
           GridHomeInCallCapsule(store: store, call: call, spaceID: spaceID, room: room, onOpen: onOpen)
-        case let .elsewhere(call, isMoving):
-          GridHomeElsewhereCapsule(store: store, call: call, isMoving: isMoving, onOpen: onOpen)
+        case let .elsewhere(call):
+          GridHomeElsewhereCapsule(store: store, call: call, onOpen: onOpen)
         case let .live(projection):
           GridHomeLiveCapsule(projection: projection, onOpen: onOpen)
         case .hidden:
@@ -199,9 +193,10 @@ private struct GridHomeInCallCapsule: View {
             .font(.footnote.weight(.semibold))
             .lineLimit(1)
             .contentTransition(.opacity)
-          // The Mac's connecting indicator, never "Connecting…" text.
-          if call.isPending {
-            GridConnectingDot()
+          // Never "Connecting…" text, and nothing to wait for when no one else is there.
+          if call.isPending, !others.isEmpty {
+            GridConnectingDot(accent: .accentColor)
+              .transition(.gridBadge)
           }
         }
         .padding(.leading, others.isEmpty ? 6 : 0)
@@ -223,7 +218,6 @@ private struct GridHomeInCallCapsule: View {
 private struct GridHomeElsewhereCapsule: View {
   let store: GridRoomService
   let call: GridCurrentCall
-  let isMoving: Bool
   let onOpen: () -> Void
 
   /// Owned by this session but without local media, e.g. after a relaunch.
@@ -242,18 +236,12 @@ private struct GridHomeElsewhereCapsule: View {
       }
       .buttonStyle(.plain)
 
-      if isMoving {
-        ProgressView()
-          .controlSize(.small)
-          .accessibilityLabel(isPausedHere ? "Resuming" : "Moving call here")
-      } else {
-        Button(isPausedHere ? "Resume" : "Move here") { store.moveCallHere() }
-          .font(.footnote.weight(.semibold))
-          .foregroundStyle(Color.accentColor)
-          .buttonStyle(.plain)
-          .disabled(!store.callTransferEnabled)
-          .accessibilityHint("Move your Grid call to this iPhone")
-      }
+      Button(isPausedHere ? "Resume" : "Move here") { store.moveCallHere() }
+        .font(.footnote.weight(.semibold))
+        .foregroundStyle(Color.accentColor)
+        .buttonStyle(.plain)
+        .disabled(!store.callTransferEnabled)
+        .accessibilityHint("Move your Grid call to this iPhone")
     }
     .padding(.horizontal, 10)
     .gridHomeCapsuleChrome(tint: nil)

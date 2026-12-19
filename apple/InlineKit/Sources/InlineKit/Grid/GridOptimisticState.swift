@@ -162,6 +162,9 @@ public enum GridOptimisticState {
     let isSelf: (GridAvatar) -> Bool = { candidate in
       candidate.ownedByCurrentSession || (selfUserID != nil && candidate.user.id == selfUserID)
     }
+    // Already listed in that room, e.g. by the device the call comes from: keep that place.
+    let place = entry.value.rooms.first(where: { $0.id == roomID })?.avatars.enumerated()
+      .first(where: { isSelf($0.element) })
     var relevantSpaceIDs = Set([entry.key])
     for (spaceID, grid) in grids where grid.hasCurrentRoomID
       || grid.rooms.contains(where: { $0.avatars.contains(where: isSelf) }) {
@@ -191,11 +194,13 @@ public enum GridOptimisticState {
       return nil
     }
     if var avatar {
-      avatar.joinedAt = joinedAt
+      if let place { avatar.user = place.element.user }
+      avatar.joinedAt = place?.element.joinedAt ?? joinedAt
       avatar.ownedByCurrentSession = true
       avatar.microphoneEnabled = microphoneEnabled
       destinationGrid.rooms[roomIndex].avatars.removeAll { $0.user.id == avatar.user.id }
-      destinationGrid.rooms[roomIndex].avatars.append(avatar)
+      let end = destinationGrid.rooms[roomIndex].avatars.count
+      destinationGrid.rooms[roomIndex].avatars.insert(avatar, at: min(place?.offset ?? end, end))
     }
     destinationGrid.currentRoomID = roomID
     nextGrids[entry.key] = destinationGrid
@@ -219,7 +224,10 @@ public enum GridOptimisticState {
   ) -> MembershipChange? {
     guard placeholderRoomID < 0, var grid = grids[spaceID] else { return nil }
     if !grid.rooms.contains(where: { $0.id == placeholderRoomID }) {
-      grid.rooms.append(.with { $0.id = placeholderRoomID })
+      grid.rooms.append(.with {
+        $0.id = placeholderRoomID
+        $0.spaceID = spaceID
+      })
     }
     var withPlaceholder = grids
     withPlaceholder[spaceID] = grid
@@ -274,6 +282,8 @@ public enum GridOptimisticState {
     in grids: [Int64: InlineProtocol.Grid]
   ) -> [Int64: InlineProtocol.Grid] {
     var grids = grids
+    let selfUserIDs = Set(grids.values.lazy.flatMap(\.rooms).flatMap(\.avatars)
+      .filter(\.ownedByCurrentSession).map(\.user.id))
 
     // Remove only the local avatar projection. Remote avatars, room metadata,
     // connection generations, and rooms received while the RPC was pending
@@ -292,27 +302,51 @@ public enum GridOptimisticState {
     }
 
     for (spaceID, previousGrid) in change.previousGrids {
-      guard previousGrid.hasCurrentRoomID,
-            let previousRoom = previousGrid.rooms.first(where: { $0.id == previousGrid.currentRoomID }),
-            let previousAvatar = previousRoom.avatars.first(where: \.ownedByCurrentSession)
-      else { continue }
+      guard let (previousRoom, previousAvatar) = ownPlace(in: previousGrid, selfUserIDs: selfUserIDs) else { continue }
 
       var grid = grids[spaceID] ?? .with {
         $0.spaceID = spaceID
         $0.enabled = previousGrid.enabled
       }
-      if let roomIndex = grid.rooms.firstIndex(where: { $0.id == previousRoom.id }) {
-        grid.rooms[roomIndex].avatars.removeAll {
+      for index in grid.rooms.indices {
+        grid.rooms[index].avatars.removeAll {
           $0.ownedByCurrentSession || $0.user.id == previousAvatar.user.id
         }
-        grid.rooms[roomIndex].avatars.append(previousAvatar)
-      } else {
-        grid.rooms.append(previousRoom)
       }
-      grid.currentRoomID = previousRoom.id
+      if let roomIndex = grid.rooms.firstIndex(where: { $0.id == previousRoom.id }) {
+        // Taking you out of an otherwise empty room unlocked it.
+        if grid.rooms[roomIndex].avatars.isEmpty { grid.rooms[roomIndex].locked = previousRoom.locked }
+        let offset = previousRoom.avatars.firstIndex { $0.user.id == previousAvatar.user.id } ?? 0
+        grid.rooms[roomIndex].avatars.insert(
+          previousAvatar, at: min(offset, grid.rooms[roomIndex].avatars.count)
+        )
+      } else {
+        let offset = previousGrid.rooms.firstIndex { $0.id == previousRoom.id } ?? 0
+        grid.rooms.insert(previousRoom, at: min(offset, grid.rooms.count))
+      }
+      if previousAvatar.ownedByCurrentSession {
+        grid.currentRoomID = previousRoom.id
+      }
       grids[spaceID] = grid
     }
     return grids
+  }
+
+  /// Where the user was: in this session's room, or where another of their devices has the call.
+  private static func ownPlace(
+    in grid: InlineProtocol.Grid, selfUserIDs: Set<Int64>
+  ) -> (GridRoom, GridAvatar)? {
+    if grid.hasCurrentRoomID, let room = grid.rooms.first(where: { $0.id == grid.currentRoomID }),
+       let avatar = room.avatars.first(where: \.ownedByCurrentSession)
+    {
+      return (room, avatar)
+    }
+    for room in grid.rooms {
+      if let avatar = room.avatars.first(where: { !$0.ownedByCurrentSession && selfUserIDs.contains($0.user.id) }) {
+        return (room, avatar)
+      }
+    }
+    return nil
   }
 
   private static func applyRoomFields(

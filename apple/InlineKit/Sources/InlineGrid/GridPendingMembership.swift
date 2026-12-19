@@ -14,11 +14,11 @@ public enum GridPendingMembership: Equatable, Sendable {
     }
   }
 
-  /// Joining a room or making one, as opposed to moving a call or leaving.
+  /// On the way into a room: joining one, making one, or bringing the call here.
   public var isJoining: Bool {
     switch self {
-      case .create, .join: true
-      case .move, .leave: false
+      case .create, .join, .move: true
+      case .leave: false
     }
   }
 }
