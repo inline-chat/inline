@@ -63,7 +63,7 @@ struct AudioNowPlayingPill: View {
       } label: {
         Label("Save audio", systemImage: "square.and.arrow.down")
       }
-      .disabled(player.sourceURL == nil)
+      .disabled(player.item == nil)
     }
     // Lay out at the visible pill's size so it aligns with sibling pills; the
     // overhang spills into the surrounding spacing.
@@ -137,8 +137,11 @@ struct AudioNowPlayingPill: View {
   }
 
   private func saveCurrentAudio() {
-    guard let sourceURL = player.sourceURL else { return }
-    guard FileManager.default.fileExists(atPath: sourceURL.path) else {
+    guard player.item != nil else { return }
+    // Audio that plays while it downloads has a file once it is complete.
+    guard let sourceURL = SharedAudioPlayer.shared.currentLocalFileURL(),
+          FileManager.default.fileExists(atPath: sourceURL.path)
+    else {
       ToastCenter.shared.showError(String(localized: "Audio isn't downloaded yet"))
       return
     }
@@ -199,14 +202,21 @@ private struct AudioPillPlayPauseButton: View {
 
   var body: some View {
     Button(action: togglePlayback) {
-      Image(systemName: symbolName)
-        .font(.system(size: 11, weight: .semibold))
-        .symbolRenderingMode(.monochrome)
-        .contentTransition(.symbolEffect(.replace))
-        .foregroundStyle(foregroundColor)
-        .frame(width: 20, height: 20)
-        .contentShape(Circle())
-        .animation(.audioPillSnap, value: symbolName)
+      Group {
+        if player.isBuffering {
+          ProgressView()
+            .controlSize(.mini)
+        } else {
+          Image(systemName: symbolName)
+            .font(.system(size: 11, weight: .semibold))
+            .symbolRenderingMode(.monochrome)
+            .contentTransition(.symbolEffect(.replace))
+            .foregroundStyle(foregroundColor)
+        }
+      }
+      .frame(width: 20, height: 20)
+      .contentShape(Circle())
+      .animation(.audioPillSnap, value: symbolName)
     }
     .buttonStyle(AudioPillPressButtonStyle())
     .help(accessibilityLabel)
