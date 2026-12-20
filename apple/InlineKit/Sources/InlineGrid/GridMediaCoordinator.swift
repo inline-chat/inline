@@ -4,7 +4,6 @@ import InlineRTC
 
 enum GridMediaCoordinatorEvent: Sendable {
   case credentialsNeeded(GridMediaTarget)
-  case connected(GridMediaTarget, rtcConnectMilliseconds: Int?)
   case screenShareContextChanged
   /// The microphone's effective state changed without a user toggle (a
   /// safety pause, its resume, or lost permission); sync it to the room.
@@ -27,6 +26,7 @@ final class GridMediaCoordinator {
 
   private var platformEffects = GridPlatformEffects()
   private let engine: InlineRTCSession
+  private let health: GridHealth
   private let presentationController: GridMediaPresentationController
   private let inputPreferences: AudioInputPreferenceStore
   private let outputPreferences: AudioOutputPreferenceStore
@@ -79,9 +79,11 @@ final class GridMediaCoordinator {
     defaults: UserDefaults,
     inputPreferences: AudioInputPreferenceStore,
     outputPreferences: AudioOutputPreferenceStore,
+    health: GridHealth,
     holdsAudioWhileInRoom: Bool = GridMediaCoordinator.platformHoldsAudioWhileInRoom
   ) {
     self.engine = engine
+    self.health = health
     self.holdsAudioWhileInRoom = holdsAudioWhileInRoom
     self.defaults = defaults
     self.inputPreferences = inputPreferences
@@ -625,6 +627,14 @@ final class GridMediaCoordinator {
     } else {
       connectedTarget = nil
     }
+    health.mediaChanged(GridHealth.Media(
+      isConnected: connectedTarget != nil,
+      connectMilliseconds: snapshot.rtc.lastConnectMilliseconds,
+      reconnectCount: snapshot.rtc.reconnectCount,
+      isMicrophoneSilent: snapshot.rtc.localAudioFlowState == .missing,
+      isSomeoneSilent: snapshot.rtc.remoteAudioFlowStates.values.contains(.missing),
+      hasAudioFailed: snapshot.audio.state.isFailed
+    ))
     // Retain realtime while this call is live or recovering for its target,
     // not only while connected: a background iPhone needs it to renew
     // presence and fetch credentials during a rebuild. A terminal failure
@@ -655,7 +665,6 @@ final class GridMediaCoordinator {
       if playedConnectionSoundKeys.insert(soundKey).inserted {
         platformEffects.playSound?(.connected)
       }
-      broadcast(.connected(target, rtcConnectMilliseconds: snapshot.rtc.lastConnectMilliseconds))
     }
     if case let .waitingForCredentials(sessionID) = snapshot.rtc.state,
        let target,

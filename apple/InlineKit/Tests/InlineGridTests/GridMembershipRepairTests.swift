@@ -576,7 +576,7 @@ struct GridMembershipRepairTests {
 
 /// Serves `result` as the server's current state for Home and GetGrid reads.
 @MainActor
-private func serve(_ result: GridRoomMutationResult, on control: GridAuthorityMembershipControl) {
+func serve(_ result: GridRoomMutationResult, on control: GridAuthorityMembershipControl) {
   control.setupHome = .with {
     $0.spaces = [.with { $0.spaceID = 42
       $0.activeAvatarCount = 2
