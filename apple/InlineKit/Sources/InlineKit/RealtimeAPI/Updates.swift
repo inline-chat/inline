@@ -1755,8 +1755,9 @@ public actor UpdatesEngine: Sendable {
       // Enrichment has no User-bucket sequence, so a delayed Chat page must not undo newer
       // archive/read/open/folder state. Its count applies only at the same read frontier and
       // exact Chat sequence; an unpushed local read puts the cursor ahead, so its count stays.
+      // The server leaves `readMaxID` out for a chat that was never read, and it then reads as 0.
       guard dialog.hasUnreadCount, dialog.unreadCount >= 0,
-            dialog.hasReadMaxID, dialog.readMaxID >= 0,
+            dialog.readMaxID >= 0,
             dialog.readMaxID == max(0, existing.readInboxMaxId ?? 0),
             dialog.hasChatID, existing.chatId == dialog.chatID,
             let snapshot = chatSnapshots[dialog.chatID],

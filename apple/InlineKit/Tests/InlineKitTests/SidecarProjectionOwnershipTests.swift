@@ -112,6 +112,72 @@ struct SidecarProjectionOwnershipTests {
     }
   }
 
+  /// The server omits `readMaxID` for a chat that was never read.
+  @Test("a count without a read frontier applies only to a never-read chat", arguments: NeverReadScenario.allCases)
+  func countWithoutReadFrontier(_ scenario: NeverReadScenario) async throws {
+    let (queue, engine) = try makeEngine()
+    try await queue.write { (db: Database) throws in
+      try seedExistingProjection(db)
+      var dialog = try #require(try Dialog.get(peerId: .thread(id: chatID)).fetchOne(db))
+      dialog.readInboxMaxId = scenario.localReadMaxID
+      dialog.serverReadInboxMaxId = nil
+      try dialog.update(db)
+    }
+    var sidecars = makeSidecars(dialog: makeDialog())
+    sidecars.chats[0].seq = scenario.chatSnapshotSequence
+    sidecars.dialogs[0].clearReadMaxID()
+    sidecars.dialogs[0].unreadCount = 5
+    let result = await apply(sidecars: sidecars, engine: engine)
+
+    #expect(result.succeeded)
+    try await queue.read { (db: Database) throws in
+      let dialog = try #require(try Dialog.get(peerId: .thread(id: chatID)).fetchOne(db))
+      #expect(dialog.unreadCount == (scenario.isAdmitted ? 5 : 2))
+      #expect(dialog.readInboxMaxId == scenario.localReadMaxID)
+      #expect((dialog.serverReadInboxMaxId ?? 0) == 0)
+      #expect(dialog.unreadMark == true)
+      #expect(dialog.archived == true)
+    }
+  }
+
+  @Test("a read in the same User page outranks a count without a read frontier")
+  func userReadOutranksCountWithoutReadFrontier() async throws {
+    let (queue, engine) = try makeEngine()
+    try await queue.write { (db: Database) throws in
+      try seedExistingProjection(db)
+      var dialog = try #require(try Dialog.get(peerId: .thread(id: chatID)).fetchOne(db))
+      dialog.readInboxMaxId = nil
+      dialog.serverReadInboxMaxId = nil
+      try dialog.update(db)
+    }
+    var sidecars = makeSidecars(dialog: makeDialog())
+    sidecars.chats[0].seq = 7
+    sidecars.dialogs[0].clearReadMaxID()
+    sidecars.dialogs[0].unreadCount = 5
+    var update = InlineProtocol.Update()
+    update.seq = 1
+    update.date = 1
+    update.update = .updateReadMaxID(.with {
+      $0.peerID = chatPeer()
+      $0.readMaxID = 10
+      $0.unreadCount = 0
+    })
+    let result = await engine.applyBatch(
+      updates: [update], source: .syncCatchup,
+      sidecars: sidecars,
+      bucketCommit: UpdateBucketCommit(
+        key: .user, state: .init(date: 1, seq: 1), expectedStartState: .init(date: 0, seq: 0)
+      )
+    )
+
+    #expect(result.succeeded)
+    try await queue.read { (db: Database) throws in
+      let dialog = try #require(try Dialog.get(peerId: .thread(id: chatID)).fetchOne(db))
+      #expect(dialog.readInboxMaxId == 10)
+      #expect(dialog.unreadCount == 0)
+    }
+  }
+
   @Test(
     "User reducers recheck sidecar counts only at their resulting read and covered Chat frontiers",
     arguments: [10, 20], [7, 8]
@@ -1073,5 +1139,27 @@ struct SidecarProjectionOwnershipTests {
 
   enum CountAdmissionScenario: CaseIterable, Sendable {
     case olderChatSequence, newerChatSequence, missingChatSequence, differentPeer, differentChat, missingReadFrontier, differentReadFrontier
+  }
+
+  enum NeverReadScenario: CaseIterable, Sendable {
+    case noLocalRead, zeroLocalRead, unpushedLocalRead, olderChatSequence, newerChatSequence
+
+    var localReadMaxID: Int64? {
+      switch self {
+        case .zeroLocalRead: 0
+        case .unpushedLocalRead: 3
+        case .noLocalRead, .olderChatSequence, .newerChatSequence: nil
+      }
+    }
+
+    var chatSnapshotSequence: Int32 {
+      switch self {
+        case .olderChatSequence: 6
+        case .newerChatSequence: 9
+        case .noLocalRead, .zeroLocalRead, .unpushedLocalRead: 8
+      }
+    }
+
+    var isAdmitted: Bool { self == .noLocalRead || self == .zeroLocalRead }
   }
 }
