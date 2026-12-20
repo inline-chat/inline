@@ -186,6 +186,167 @@ struct NativeVideoStreamTests {
     stream.close()
   }
 
+  @Test func aStartOnlyDownloadFetchesTheHeadAndTailThenStopsAndKeepsItsBytes() async throws {
+    let directory = try streamDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let bytes = Data((0 ..< Int(part) * 8 + 100).map { UInt8($0 % 241) })
+    let mock = StreamPartMock(bytes: bytes)
+    let manager = NativeDownloadManager()
+    let destination = directory.appendingPathComponent("video.mp4")
+    let request = NativeDownloadManager.Request(
+      accountID: 1, fileUniqueID: "INP_start", message: messageLocation(), destination: destination, transport: mock
+    )
+    try await manager.downloadStart(request, byteCount: part * 2)
+    // The last part is 100 bytes, so the one before it counts as the file's end too.
+    #expect(Set(await mock.requested) == [0, part, part * 7, part * 8])
+    #expect(!FileManager.default.fileExists(atPath: destination.path))
+
+    // What it left is read without asking the server, even before another download starts.
+    let target = NativeDownloadManager.StreamTarget(accountID: 1, message: messageLocation(), directory: directory)
+    let reader = UUID()
+    await manager.loadSavedBytes(for: target, reader: reader)
+    let (source, total) = try await manager.streamBytes(target, reader: reader, offset: part, length: part)
+    #expect(total == UInt64(bytes.count))
+    guard case let .partial(body) = source else { Issue.record("expected the saved partial"); return }
+    let handle = try FileHandle(forReadingFrom: body)
+    try handle.seek(toOffset: part)
+    #expect(try handle.read(upToCount: Int(part)) == bytes.subdata(in: Int(part) ..< Int(part) * 2))
+    try handle.close()
+    await manager.endReading(reader)
+
+    // Asking again costs at most the one range that authorizes the file.
+    let before = await mock.requested.count
+    try await manager.downloadStart(request, byteCount: part * 2)
+    #expect(await mock.requested.count <= before + 1)
+
+    // A real download continues from there.
+    #expect(try await manager.download(request) == destination)
+    #expect(try Data(contentsOf: destination) == bytes)
+    let requested = await mock.requested
+    #expect(requested.filter { $0 == part }.count == 1 && requested.filter { $0 == part * 2 }.count == 1)
+  }
+
+  @Test func aPlayerAndAFullDownloadBothGetPastAStartOnlyDownload() async throws {
+    let directory = try streamDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let bytes = Data((0 ..< Int(part) * 10).map { UInt8($0 % 239) })
+    // The start cannot finish while its last part is held, so the transfer stays a start-only one.
+    let mock = StreamPartMock(bytes: bytes, gated: [part * 9])
+    let manager = NativeDownloadManager()
+    let destination = directory.appendingPathComponent("video.mp4")
+    let request = NativeDownloadManager.Request(
+      accountID: 1, fileUniqueID: "INP_mixed", message: messageLocation(), destination: destination, transport: mock
+    )
+    let start = Task { try await manager.downloadStart(request, byteCount: part) }
+    await mock.waitForRequest(part * 9)
+    #expect(Set(await mock.requested) == [0, part * 9])
+
+    let target = NativeDownloadManager.StreamTarget(accountID: 1, message: messageLocation(), directory: directory)
+    let reader = UUID()
+    _ = try await manager.streamBytes(target, reader: reader, offset: part * 5, length: 10)
+    #expect(Set(await mock.requested) == [0, part * 9, part * 5])
+
+    let full = Task { try await manager.download(request) }
+    await mock.waitForRequest(part * 4)
+    await mock.release(part * 9)
+    try await start.value
+    #expect(try await full.value == destination)
+    #expect(try Data(contentsOf: destination) == bytes)
+    #expect(await mock.requested.count == 10)
+    await manager.endReading(reader)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aPlayerKeepsItsBytesWhenAStartOnlyDownloadStopsUnderIt() async throws {
+    let directory = try streamDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let bytes = Data((0 ..< Int(part) * 10).map { UInt8($0 % 239) })
+    let mock = StreamPartMock(bytes: bytes, gated: [part * 9])
+    let manager = NativeDownloadManager()
+    let request = NativeDownloadManager.Request(
+      accountID: 1, fileUniqueID: "INP_preload", message: messageLocation(),
+      destination: directory.appendingPathComponent("video.mp4"), transport: mock
+    )
+    let start = Task { try await manager.downloadStart(request, byteCount: part) }
+    await mock.waitForRequest(part * 9)
+    let target = NativeDownloadManager.StreamTarget(accountID: 1, message: messageLocation(), directory: directory)
+    let reader = UUID()
+    _ = try await manager.streamBytes(target, reader: reader, offset: 0, length: 10)
+    await mock.release(part * 9)
+    try await start.value
+    // The transfer ends a moment after its caller is answered; no read may wait for another one.
+    for _ in 0 ..< 40 {
+      let (_, total) = try await manager.streamBytes(target, reader: reader, offset: part * 9, length: 10)
+      #expect(total == UInt64(bytes.count))
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    await manager.endReading(reader)
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aPlayerOpenedJustBeforeAStartOnlyDownloadStopsReadsWhatItLeft() async throws {
+    let directory = try streamDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let bytes = Data((0 ..< Int(part) * 10).map { UInt8($0 % 239) })
+    let mock = StreamPartMock(bytes: bytes, gated: [part * 9])
+    let manager = NativeDownloadManager()
+    let request = NativeDownloadManager.Request(
+      accountID: 1, fileUniqueID: "INP_race", message: messageLocation(),
+      destination: directory.appendingPathComponent("video.mp4"), transport: mock
+    )
+    let start = Task { try await manager.downloadStart(request, byteCount: part) }
+    await mock.waitForRequest(part * 9)
+    // The map on disk lists no parts yet, and the transfer ends before the player's first read.
+    let target = NativeDownloadManager.StreamTarget(accountID: 1, message: messageLocation(), directory: directory)
+    let reader = UUID()
+    await manager.loadSavedBytes(for: target, reader: reader)
+    await mock.release(part * 9)
+    try await start.value
+    while await manager.savedPartials(accountID: 1, in: [directory]).isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+    let (_, total) = try await manager.streamBytes(target, reader: reader, offset: part * 9, length: part)
+    #expect(total == UInt64(bytes.count))
+    #expect(Set(await mock.requested) == [0, part * 9])
+    await manager.endReading(reader)
+  }
+
+  @Test func leavingAStartOnlyDownloadDoesNotStopAFullOne() async throws {
+    let directory = try streamDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let bytes = Data((0 ..< Int(part) * 4).map { UInt8($0 % 233) })
+    let mock = StreamPartMock(bytes: bytes, gated: [part])
+    let manager = NativeDownloadManager()
+    let destination = directory.appendingPathComponent("video.mp4")
+    let request = NativeDownloadManager.Request(
+      accountID: 1, fileUniqueID: "INP_leave", message: messageLocation(), destination: destination, transport: mock
+    )
+    let full = Task { try await manager.download(request) }
+    await mock.waitForRequest(part)
+    let start = Task { try await manager.downloadStart(request, byteCount: part * 2) }
+    while await manager.startCallerCount == 0 { await Task.yield() }
+    start.cancel()
+    await #expect(throws: CancellationError.self) { try await start.value }
+    await mock.release(part)
+    #expect(try await full.value == destination)
+  }
+
+  @Test func aStreamPlaysBytesLeftByAnEarlierDownloadBeforeItsOwnBegins() async throws {
+    let directory = try streamDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let source = directory.appendingPathComponent("source.mp4")
+    try await writeTestVideo(to: source)
+    let bytes = try Data(contentsOf: source)
+    let manager = NativeDownloadManager()
+    try await manager.downloadStart(.init(
+      accountID: 1, fileUniqueID: "INP_saved", message: messageLocation(),
+      destination: directory.appendingPathComponent("video.mp4"), transport: StreamPartMock(bytes: bytes)
+    ), byteCount: part)
+    // No download runs now: only the saved head and tail can answer.
+    let stream = NativeVideoStream(
+      target: .init(accountID: 1, message: messageLocation(), directory: directory), manager: manager
+    )
+    let duration = try await stream.asset.load(.duration)
+    #expect(abs(duration.seconds - 2) < 0.1)
+    stream.close()
+  }
+
   private func streamDirectory() throws -> URL {
     let directory = FileManager.default.temporaryDirectory
       .appendingPathComponent("inline-video-stream-test-\(UUID().uuidString)", isDirectory: true)
