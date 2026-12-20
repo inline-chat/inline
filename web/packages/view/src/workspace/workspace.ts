@@ -82,6 +82,18 @@ export type WorkspaceChange = {
   readonly paneId: PaneId
 }
 
+/**
+ * Something was opened, by any entry point, also when the pane already showed
+ * it. Not a `WorkspaceChange`: with `changed` false there is nothing to mirror
+ * or save, but a window that hides its panes (the phone layout) shows them.
+ */
+export type WorkspaceOpened = {
+  readonly paneId: PaneId
+  readonly changed: boolean
+  /** Whether the open asked for the pane's focus. */
+  readonly focused: boolean
+}
+
 export type WorkspaceOptions = {
   /** The destination of the first pane when there is no restored state. */
   readonly initial?: Destination
@@ -125,6 +137,7 @@ export class Workspace {
   readonly #state
   readonly #opener: ExternalOpener | undefined
   readonly #listeners = new Set<(change: WorkspaceChange) => void>()
+  readonly #openedListeners = new Set<(opened: WorkspaceOpened) => void>()
 
   /** The whole model as one immutable value. */
   readonly state: ReadSignal<WorkspaceState>
@@ -199,6 +212,14 @@ export class Workspace {
     this.#listeners.add(listener)
     return () => {
       this.#listeners.delete(listener)
+    }
+  }
+
+  /** Listen for every open, after its change was announced. Returns an unsubscribe function. */
+  onOpened(listener: (opened: WorkspaceOpened) => void): () => void {
+    this.#openedListeners.add(listener)
+    return () => {
+      this.#openedListeners.delete(listener)
     }
   }
 
@@ -328,6 +349,7 @@ export class Workspace {
     const entry = currentEntry(pane)
     if (sameDestination(entry.destination, destination)) {
       if (focusChanged) this.focus(paneId)
+      this.#announceOpened({ paneId, changed: false, focused: focus })
       return { kind: "pane", paneId, entryId: entry.id, changed: false }
     }
     const id = batch(() => {
@@ -346,6 +368,7 @@ export class Workspace {
     })
     // One change even when focus moved too: the push lands in the now-focused pane.
     this.#emit({ kind: "push", paneId })
+    this.#announceOpened({ paneId, changed: true, focused: focus })
     return { kind: "pane", paneId, entryId: id, changed: true }
   }
 
@@ -363,6 +386,7 @@ export class Workspace {
     })
     // A new pane's first entry is a navigation like any other.
     this.#emit({ kind: "push", paneId })
+    this.#announceOpened({ paneId, changed: true, focused: focus })
     return { kind: "pane", paneId, entryId, changed: true }
   }
 
@@ -370,6 +394,10 @@ export class Workspace {
     this.#updatePane(paneId, (p) => ({ ...p, index }))
     this.#emit({ kind: "move", paneId })
     return true
+  }
+
+  #announceOpened(opened: WorkspaceOpened): void {
+    for (const listener of Array.from(this.#openedListeners)) listener(opened)
   }
 
   #emit(change: WorkspaceChange): void {

@@ -389,7 +389,10 @@ const styles = stylex.create({
     display: "flex",
     flexDirection: "column",
     gap: space.md,
-    minInlineSize: "220px",
+    minInlineSize: 0,
+    // 220px wide when there is room, narrower in a narrow bubble: this asks for the width without
+    // holding it, as a minimum would. Takes no height (the margin gives back the column's gap).
+    "::before": { content: "''", inlineSize: "220px", maxInlineSize: "100%", marginBlockEnd: `calc(-1 * ${space.md})` },
     margin: 0,
     paddingBlock: space.md,
     paddingInline: space.md,

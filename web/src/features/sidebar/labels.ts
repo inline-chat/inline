@@ -11,12 +11,12 @@ export const badgeText = (count: number): string => (count > 99 ? "99+" : String
 export const DRAFT_LABEL = "Draft:"
 
 export const modeLabels: Record<SidebarMode, string> = {
-  inbox: "Inbox",
-  all: "All",
-  archived: "Archived",
+  inbox: "Open Chats",
+  all: "All Chats",
+  archived: "Archive",
 }
 
-/** The modes the switch offers, in order. */
+/** The lists the view menu offers, in order. */
 export const switchModes: readonly SidebarMode[] = ["inbox", "all", "archived"]
 
 /**

@@ -32,7 +32,7 @@ const model = createModel(
 
 | Option | Required | What |
 | --- | --- | --- |
-| `send` | yes | Commit the message (`request.kind` is `send` or `edit`, with `replyTo` or `edit`). Resolve `{ status: "accepted" }` only after the intent, the optimistic row and the draft consumption are committed; anything else keeps the text and shows the reason. Pass the core's `IntentRejection` as `reason` (`storageFull`, `notSignedIn`, `invalid`, `unavailable`, ...). A throw counts as "outcome unknown". |
+| `send` | yes | Commit the message (`request.kind` is `send` or `edit`, with `replyTo` or `edit`). Resolve `{ status: "accepted" }` only after the intent, the optimistic row and the draft consumption are committed; anything else returns the text to the composer and shows the reason. Pass the core's `IntentRejection` as `reason` (`storageFull`, `notSignedIn`, `invalid`, `unavailable`, ...). A throw counts as "outcome unknown". |
 | `saveDraft` | no | Persist the draft after 300 ms without changes, on `visibilitychange`/`pagehide`, and on dispose. Never while editing a message. |
 | `safeUrl` | yes | The link allowlist for paste and links. |
 | `initial` | no | The stored draft, restored in the first frame. |
@@ -46,21 +46,21 @@ const model = createModel(
 | `clipboard` | no | The composer's own clipboard payloads. Default `appClipboard` (`clipboard-key.ts`): tagged with this browser's key, so a copy in one tab of the app pastes with its mentions and formatting in another. |
 | everything else | no | Passed to `createComposerController` (`clock`, `draftDebounceMs`, `history`, `onRequestLink`, `onFiles`, `hasAttachments`, `parseHtml`, `loadPaste`). |
 
-`ComposerView` props: `model`, `placeholder` (default "Message"; the Mac app says "Message {first name}" in a DM, "Reply" in a reply thread, "New thread"), `label` (accessible name, default the placeholder), `spellcheck` (default true), `showSendHint` (default true), `attachments`, `trailing` (controls before the send button, at a fixed size from the first frame: the chat pane's emoji button).
+`ComposerView` props: `model`, `placeholder` (default "Message"; the Mac app says "Message {first name}" in a DM, "Reply" in a reply thread, "New thread"), `label` (accessible name, default the placeholder), `spellcheck` (default true), `attachments`, `trailing` (controls before the send button, at a fixed size from the first frame: the chat pane's emoji button).
 
 ### What the pane calls
 
-`model.composer` is the composer controller (`setReply`, `startEdit`, `cancelEdit`, `setDraft`, `flushDraft`, `insertText`, ...). On the model itself: `focus()` (the "focus composer" command; no scroll, caret where the model has it; false before the surface is mounted), `send()`, `dismissBanner()`, and the signals `focused`, `empty`, `banner`, `errorText`, `sendHint`. `listenTypeAnywhere(document, () => activeModel)` installs type anywhere to focus once for the app.
+`model.composer` is the composer controller (`setReply`, `startEdit`, `cancelEdit`, `setDraft`, `flushDraft`, `insertText`, ...). On the model itself: `focus()` (the "focus composer" command; no scroll, caret where the model has it; false before the surface is mounted), `send()`, `dismissBanner()`, and the signals `focused`, `empty`, `banner`, `errorText`. `listenTypeAnywhere(document, () => activeModel)` installs type anywhere to focus once for the app.
 
 ## Behavior
 
 - **Surface.** One `div` handed to `attachComposer` through the model's `surface` part (`ref={attach(surface)}`); the view renders no children into it. Lines and atoms get StyleX class names through `ComposerClassNames`. It grows with its content from 34 px to 300 px and then scrolls; growth is plain CSS (min and max block size), with no measurement in the view.
 - **Placeholder.** An absolutely positioned sibling with `pointer-events: none` and `aria-hidden`, shown while the model is empty and no IME composition is running (a composition does not reach the model until it ends). The editor carries `aria-placeholder`.
 - **Send button.** Always rendered at a fixed size, so nothing shifts. `aria-disabled` (not `disabled`, which would drop keyboard focus mid-send) when nothing can be sent; a turning arc and `aria-busy` while the intent is being accepted; "Save" while editing. Pointer presses keep focus in the editor. `aria-keyshortcuts` follows the send key.
-- **Banners.** "Reply to {name}" or "Edit Message" (the Mac app's words) with a one-line preview and a dismiss button; dismissing an edit restores the stashed draft. Escape clears them first (the controller's rule).
-- **Errors.** A rejected send keeps the text and shows the reason in a `role=alert` line under the composer that the editor is described by; the next edit clears it.
+- **Banners.** "Reply to {name}" or "Edit Message" (the Mac app's words) with a one-line preview and a dismiss button; dismissing an edit restores the stashed draft. Escape clears them first (the controller's rule), except files attached after them.
+- **Errors.** The text leaves the composer with the send; a rejected send brings it back and shows the reason in a `role=alert` line under the composer that the editor is described by; the next edit clears it.
 - **Autocomplete.** A `popover="manual"` layer placed above the trigger character (flipping below without room) with the kit's positioning, re-placed before paint when the rows or the surface change. The list is the kit's `ListboxController` in passive form: focus stays in the editor, which points at the active row with `aria-activedescendant`; arrows move without wrapping, Enter or Tab accept, Escape dismisses, a click accepts, hover moves the cursor. Keys arrive through the composer controller's routing, which ignores keys during a composition. The popup hides while the editor is not focused and shows again on return, without losing the trigger. A new query puts the cursor on the first row; new rows for the same query keep it.
-- **Focus.** `focus()` uses `preventScroll` and writes the model's selection back. Escape in an empty composer (when nothing else took it) calls `onEscapeEmpty`. Type anywhere: a plain character key while focus is not in a field focuses the composer before the key is handled (Option and AltGr characters included; shortcuts, Space, navigation keys and compositions excluded).
+- **Focus.** `focus()` uses `preventScroll` and writes the model's selection back. Escape in an empty composer (when nothing else took it) calls `onEscapeEmpty`. Type anywhere: a plain character key while focus is not in a field focuses the composer before the key is handled (Option and AltGr characters included; shortcuts, Space, navigation keys and compositions excluded). A paste that no field or dialog would take goes the same way: `paste(data)` focuses the editor and hands it to the editor's own paste. Focus given back by code (a menu or dialog closed) restores the model's selection.
 - **Styling.** StyleX and the kit's tokens; composer metrics from the Mac glass composer in `composer.stylex.ts`. Logical properties throughout, so the chrome mirrors in right to left; each line is `dir="auto"` from the binding. No focus ring on the editor (as on Mac); the pill's border tints while focus is inside. Buttons keep the kit's `:focus-visible` ring. Transitions use the motion tokens; the pending arc stops under reduced motion.
 - **Render cost.** `ComposerView` reads no signal itself. The placeholder, send button, banner and error line each read their own signals, so typing renders nothing except when emptiness or sendability flips; moving the autocomplete cursor renders two rows.
 
@@ -102,6 +102,8 @@ const model = createComposerModel(withAttachments({ send, saveDraft, safeUrl, ..
 - **Upload activity.** `attachments.activity` (optional on the interface): the strongest kind of a *sent* attachment whose upload still runs (`uploadingVideo`, then `uploadingPhoto`, then `uploadingDocument`), null otherwise; attachments only sitting in the strip are not reported. A sent attachment keeps its media subscription until its upload ends, then lets go. The pane reports it with `followUploadActivity(attachments.activity, reporter)` (`reporter` is the chat's `createComposeReporter`; returns a dispose that ends a running activity). `LazyAttachments` forwards it as `activity: computed(() => this.#inner.get()?.activity?.get() ?? null)`.
 - **Retry** of a failed item hands the same file to the core under a new attachment ID and discards the old one.
 - **Drop target.** `DropTarget` (framework-free) on the chat pane's root shows `DropOverlay` while files are dragged over the pane (a depth counter through child crossings; text drags ignored) and adds dropped files; a drop the editor already took is not added twice.
+- **Escape** in the editor takes the last attachment off, also under text, as on the Mac. Between files and a reply or edit banner, the one that came last goes first; an open suggestion goes before both.
+- **When the messages appear**, `send` calls the request's `onShown`: the pane brings the list to them, as after a text send.
 - **While editing a message**, as on the Mac (`GlassComposeAppKit.handleAttachments` and `handleFileDrop` check only `canMutateDraft`, true while editing; `send()` with `editingMsgId` sends only the edit): a file pasted or dropped joins the strip, the Attach button stays enabled, Save sends only the edit, and the files go with the next message. The chat pane's drop target follows this too (`chatDropTarget` in `features/chat/chat-attachments.ts`, enabled whenever the chat has attachments).
 - The strip's controls: each chip has "Remove {name}", a failed one "Try {name} again".
 
@@ -118,8 +120,8 @@ const model = createComposerModel(withAttachments({ send, saveDraft, safeUrl, ..
 | `AttachmentStrip.tsx` | `AttachmentStrip`, `AttachButton`, `DropOverlay`. |
 | `model.ts` | `createComposerModel`: controller, autocomplete, banner, error text, focus, and the `surface` and `popup` parts. |
 | `autocomplete.ts` | `createComposerAutocomplete`: rows from `suggest`, `onAccept`, the cursor once its chunk is here (`cursor`, `chunk` signals), key handling, `loadAutocompleteChunk`. DOM-free. |
-| `text.ts` | Send hint, error words, the type-anywhere and Escape rules. Pure. |
-| `type-anywhere.ts` | The document listener for type anywhere. |
+| `text.ts` | The send shortcut, error words, the type-anywhere and Escape rules. Pure. |
+| `type-anywhere.ts` | The document listeners for typing and pasting anywhere. |
 | `dom.ts` | Browser glue: the rectangle of a model range (via `offsetToDomPoint`), editable-target check. |
 | `ComposerView.tsx`, `AutocompletePopup.tsx`, `icons.tsx` | Views. |
 | `composer.stylex.ts` | Composer metrics. |
@@ -141,7 +143,7 @@ Chromium, WebKit (Safari) and Firefox, in the lab, light and dark, both directio
 4. Autocomplete: opens above the `@` (below near the top of the window), aligned to the `@` in both directions and on a right-to-left line; follows when the composer grows or the window resizes; arrows, Enter, Tab, Escape, click and hover work while focus stays in the editor (check `document.activeElement`); a screen reader (VoiceOver, NVDA) announces the active row; Enter during a Japanese composition with the list open commits the composition and does not accept a row; the list hides on window blur and returns.
 5. Delayed mention source: the list appears when rows arrive, without a flash or wrong position in the first frame.
 6. Banners: reply and edit show and dismiss from the button and with Escape; focus returns to the editor; long names and right-to-left previews truncate at the inline end.
-7. Errors: "Reject: storage full" keeps the text and shows the line; typing clears it; "Uncertain" shows the unknown-outcome text; "Hold" lets you type during a pending send and keeps the new text after acceptance.
+7. Errors: "Reject: storage full" brings the text back and shows the line; typing clears it; "Uncertain" shows the unknown-outcome text; "Hold" lets you type during a pending send and keeps the new text after acceptance.
 8. Focus: "Focus composer" and type anywhere do not scroll the page (WebKit has been unreliable with `preventScroll`) and put the caret where it was; Escape in an empty composer moves focus to the message list; Option and AltGr characters typed outside the composer land in it.
 9. Reduced motion and forced colors: the pending arc stands still; the send button and the editor stay visible in forced colors.
 

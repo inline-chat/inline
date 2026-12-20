@@ -13,7 +13,7 @@
  * view-store rows and reuses a candidate while its rows keep their identity.
  */
 
-import { userDisplayName } from "@inline/chat-ui"
+import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
 import type { ChatRow, DialogRow, SpaceRow, UserRow } from "@inline/core-protocol"
 import type { ChatID, MessageID, SpaceID, UserID } from "@inline/ids"
 import { computed, type ReadSignal } from "@inline/reactive"
@@ -50,6 +50,8 @@ export type ChatCandidate = {
   readonly title: string
   readonly subtitle?: string
   readonly emoji?: string
+  /** The sidebar's avatar for the chat: its colour seed, and the person's photo. */
+  readonly avatar: { readonly seed: string; readonly photoUrl?: string }
   /** Set for a direct chat. */
   readonly peerUserId?: UserID
   readonly spaceId?: SpaceID
@@ -142,6 +144,10 @@ export const chatCandidate = (input: ChatCandidateInput): ChatCandidate => {
     title,
     ...(subtitle !== undefined ? { subtitle } : {}),
     ...(chat?.emoji ? { emoji: chat.emoji } : {}),
+    avatar:
+      peerUserId !== undefined
+        ? { seed: userAvatarSeed(peer), ...(peer?.photoUrl ? { photoUrl: peer.photoUrl } : {}) }
+        : { seed: trimmed(chat?.title) ?? "New thread" },
     ...(peerUserId !== undefined ? { peerUserId } : {}),
     ...(spaceId !== undefined ? { spaceId } : {}),
     ...(chat?.parentChatId !== undefined ? { parentChatId: chat.parentChatId } : {}),

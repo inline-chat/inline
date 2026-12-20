@@ -23,11 +23,13 @@ import type { VoiceMessage, VoiceMessageOptions } from "./voice-message"
 import type { VoiceControl } from "../composer/model"
 import type { PaneId } from "@inline/view"
 import { receivedMessageKey, type ComposerSendRequest } from "@inline/view/features"
+import type { AttachmentSendRequest } from "../composer/attachments"
 import type { SuggestFn } from "../composer/autocomplete"
 import { createComposerModel, type ComposerModel, type ComposerModelOptions, type MessagePreview } from "../composer/model"
 import type { ComposeReporter } from "../typing/outgoing"
 import { attachmentOptions, type LazyAttachments, type SessionAttachments } from "./chat-attachments"
 import type { SendKey } from "../settings/preferences"
+import type { UnsavedWork } from "../../app/unsaved-work"
 import { followDraft, type OpenChat } from "./chat-pane-model"
 
 export type ChatComposerDeps = {
@@ -39,7 +41,7 @@ export type ChatComposerDeps = {
     registerComposer(paneId: PaneId, composer: Pick<ComposerModel, "focus" | "focused">): () => void
   }
   /** Unsaved work (`UnsavedWork` fits). */
-  readonly unsaved: { register(source: () => boolean): () => void; onFlush(flush: () => void): () => void }
+  readonly unsaved: Pick<UnsavedWork, "register" | "onFlush" | "track">
   /** Escape in an empty composer: focus the message list. */
   readonly focusTimeline: () => void
   /** The send key preference (`preferences.sendKey`), followed live. Default Enter. */
@@ -159,9 +161,16 @@ const loadOutgoing = () =>
     throw error
   }))
 
+/** The composer that shows each chat now. A chat left while its send is pending may be open again when the answer comes. */
+const shown = new WeakMap<OpenChat["model"], ComposerModel["composer"]>()
+
 export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   // Fetch the send-time text processing while the chat opens.
-  void loadOutgoing()
+  let outgoingReady = false
+  void loadOutgoing().then(
+    () => (outgoingReady = true),
+    () => {},
+  )
   const { chat } = deps
   const initial = chat.initialDraft()
   const peekRow = deps.peekRow
@@ -184,6 +193,8 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   const base: ComposerModelOptions = {
     // Typed Markdown and plain links become entities on the way out (Mac `ProcessEntities`).
     send: async (request) => {
+      // The composer is empty already: until the send can commit, the draft holds the text. The send consumes it.
+      if (!outgoingReady && request.kind === "send") chat.saveDraft(request.text, request.entities, request.revision)
       // Loaded since the chat opened (not on the first frame); resolved by the first send.
       // Without the chunk (offline on a first visit) the text goes as typed, never lost.
       const outgoing = await loadOutgoing().then(
@@ -192,9 +203,11 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
       )
       return chat.send({ ...request, text: outgoing.text, entities: outgoing.entities })
     },
-    saveDraft: (text, entities, revision) => chat.saveDraft(text, entities, revision),
+    saveDraft: (text, entities, revision, unseen) => chat.saveDraft(text, entities, revision, unseen),
+    heir: () => shown.get(chat.model),
     safeUrl: deps.safeUrl,
     ...(initial ? { initial } : {}),
+    storedKnown: chat.model.draftKnown.peek(),
     ...(deps.sendKey ? { sendKey: deps.sendKey } : {}),
     ...(describeMessage ? { describeMessage } : {}),
     ...(deps.suggest ? { suggest: deps.suggest } : {}),
@@ -211,10 +224,18 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   // loads on the first click of the microphone.
   // The voice send takes the composer's reply; the model is made just below.
   let replyHolder: ComposerModel | undefined
+  const bringToLatest = () => {
+    if (!chat.disposed) chat.timeline.userSent()
+  }
   const voice =
     deps.voice && canRecordVoice()
       ? lazyVoice({
           ...deps.voice,
+          placeRow: (row) => {
+            // Once the row is in the list, in this same task: the list goes to it, as for text.
+            queueMicrotask(bringToLatest)
+            return deps.voice?.placeRow?.(row) ?? { row }
+          },
           chatId: chat.chatId,
           silent: () => silent.peek(),
           takeReply: () => {
@@ -232,13 +253,32 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
       // The message ends this user's typing at once (the Mac sends the stop with the message).
       if (request.kind === "send") reporter?.stopTyping()
       voice?.clearError()
-      const outcome = await withFiles.send(request.kind === "send" && silent.peek() ? { ...request, silent: true } : request)
-      if (outcome.status === "accepted" && request.kind === "send") onAccepted?.(request)
+      // Files are in the list only once the core took them, after this call: the attachments say when.
+      const outgoing: AttachmentSendRequest = {
+        ...request,
+        ...(request.kind === "send" && silent.peek() ? { silent: true } : {}),
+        onShown: bringToLatest,
+      }
+      // Counted from the key press: the composer is empty from here on, and a reload now would lose the message.
+      const outcome = await deps.unsaved.track(Promise.resolve(withFiles.send(outgoing)))
+      // Refused after the chat was left: nothing on screen holds the text.
+      if (outcome.status !== "accepted" && request.edit && closed) {
+        chat.model.keepUnfinishedEdit({ messageId: request.edit.messageId, text: request.text, entities: request.entities })
+      }
+      if (outcome.status === "accepted" && request.kind === "send") {
+        chat.model.draftSent(request.revision)
+        onAccepted?.(request)
+      }
       return outcome
     },
   })
+  let closed = false
   replyHolder = model
+  shown.set(chat.model, model.composer)
   const disposers: Dispose[] = [
+    () => {
+      if (shown.get(chat.model) === model.composer) shown.delete(chat.model)
+    },
     ...(voice ? [() => voice.dispose()] : []),
     followDraft(chat, model.composer),
     deps.shell.registerComposer(deps.paneId, model),
@@ -251,9 +291,18 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
       ? [attachments.session.followUploads(attachments.model.activity, { beginActivity: (kind) => reporter.beginActivity!(kind) })]
       : []),
   ]
+  const unfinished = chat.model.takeUnfinishedEdit()
+  if (unfinished) model.composer.startEdit({ messageId: unfinished.messageId }, unfinished)
   return {
     model,
     dispose: () => {
+      closed = true
+      const { editing, doc, sending } = model.composer
+      const edit = editing.peek()
+      if (edit && !sending.peek()) {
+        const { text, entities } = doc.peek()
+        chat.model.keepUnfinishedEdit({ messageId: edit.messageId, text, entities })
+      }
       for (const dispose of disposers.splice(0).reverse()) dispose()
       model.dispose()
     },

@@ -33,6 +33,9 @@ export const reconnectDisplayDelayMs = 1_000
 const displayable = (state: ConnectionState | undefined): state is DisplayedConnection =>
   state === "connecting" || state === "updating" || state === "waitingForNetwork"
 
+/** Requests can be made: connected, catching up or not. */
+export const isOnline = (state: ConnectionState | undefined): boolean => state === "connected" || state === "updating"
+
 export interface ConnectionDisplay {
   /** The connection state to show, or undefined when there is nothing to say. */
   readonly displayed: ReadSignal<DisplayedConnection | undefined>
@@ -76,7 +79,7 @@ export const createConnectionDisplay = (options: {
         }, wait)
       }
     }
-    if (state === "connected" || state === "updating") reachedConnected = true
+    if (isOnline(state)) reachedConnected = true
   }
 
   const stop: Dispose = effect(() => {

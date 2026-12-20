@@ -50,6 +50,7 @@ it("draws rows and unread marks as Settings says, and follows a change", () => {
   const services = {
     appearance: { sidebarItemSize, unreadBadgeStyle },
     update: signal({ status: "current" }),
+    notificationPrompt: signal(undefined),
   } as unknown as AppServices
   mounted = mount(() => <SidebarColumn services={services} shell={shell} />)
   const view = () => {

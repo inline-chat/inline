@@ -23,7 +23,7 @@ import type { DialogRow, Entity, MessageRow, RowKey } from "@inline/core-protoco
 import type { ChatID, MessageID } from "@inline/ids"
 import { computed, effect, signal, untracked, type ReadSignal } from "@inline/reactive"
 import type { AccountSession } from "@inline/view/features"
-import { actionHandle, type ActionHandle } from "@inline/view/features"
+import { actionHandle, isOnline, type ActionHandle } from "@inline/view/features"
 import { setChatTranslation } from "./chat-translation-lazy"
 import type { LanguageCheck } from "./translation-language"
 
@@ -98,7 +98,7 @@ export class ChatTranslation {
     this.#stop = effect(() => {
       const on = this.enabled.get()
       const keys = options.rowKeys.get()
-      const connected = options.session.coreResource.get()?.connection === "connected"
+      const connected = isOnline(options.session.coreResource.get()?.connection)
       if (on) {
         for (const key of keys) {
           const row = options.row(key).get()

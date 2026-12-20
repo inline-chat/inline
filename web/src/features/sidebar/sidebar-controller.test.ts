@@ -8,7 +8,7 @@
 import type { ChatRow, DialogRow, QueryDescriptor, Row, RowKey, SubId, UserRow } from "@inline/core-protocol"
 import { rowKeyOf } from "@inline/core-protocol"
 import type { ChatID, DialogID, UserID } from "@inline/ids"
-import { computed, createScheduler, createStoreClient, effect, manualTime, signal } from "@inline/reactive"
+import { computed, createScheduler, createStoreClient, effect, manualTime, signal, type ReadSignal } from "@inline/reactive"
 import { scriptedEndpoint } from "@inline/reactive/testing"
 import { ContextMenuController, createManualClock, Lazy, type MenuKitCore } from "@inline/ui"
 import { Workspace } from "@inline/view"
@@ -38,7 +38,7 @@ const chat = (n: number, extra: Partial<ChatRow> = {}): ChatRow => ({ kind: "cha
 const user = (n: number, firstName: string): UserRow => ({ kind: "user", id: uid(n), firstName })
 const upserts = (rows: Row[]) => rows.map((row) => ({ op: "upsert" as const, row }))
 
-const setup = (options: { ready?: boolean } = {}) => {
+const setup = (options: { ready?: boolean; failed?: ReadSignal<boolean> } = {}) => {
   const time = manualTime()
   const scheduler = createScheduler({ clock: time, frames: time.frames, idleSource: time.idleSource })
   const endpoint = scriptedEndpoint()
@@ -58,6 +58,7 @@ const setup = (options: { ready?: boolean } = {}) => {
     // The menu's code without its view: what the kit's chunk gives the controller.
     menuKit: new Lazy<MenuKitCore>(async () => ({ ContextMenuController })),
     ...(options.ready === undefined ? {} : { ready: computed(() => ready.get()) }),
+    ...(options.failed ? { failed: options.failed } : {}),
   })
   const sub = (match: (q: QueryDescriptor) => boolean): SubId => {
     let found: SubId | undefined
@@ -209,6 +210,18 @@ describe("SidebarController", () => {
     s.ready.set(true)
     expect(s.controller.displayKeys.peek()).toEqual(dialogs.slice(0, 2).map(rowKeyOf))
     expect(s.controller.busy.peek()).toBe(false)
+  })
+
+  it("says the chats could not be loaded, never that there are none", () => {
+    const failed = signal(false)
+    const s = setup({ ready: false, failed })
+    expect(s.controller.status.peek()).toBe("loading")
+    failed.set(true)
+    expect(s.controller.status.peek()).toBe("failed")
+    // Chats that arrive show, whatever failed before.
+    const { rows, dialogs } = seed(3)
+    s.deliver(rows, dialogs)
+    expect(s.controller.status.peek()).toBe("list")
   })
 
   it("is empty once the core answers with nothing", () => {

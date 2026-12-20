@@ -6,14 +6,14 @@
  * - `screen`: replaces the pane area (the data cannot be used): outdated,
  *   superseded, failed, signed out by the core, and signing out (the core
  *   reports `signingOut` while it erases: nothing in the shell may act).
- * - `banner`: a quiet strip above the panes: storage not kept, storage full.
- * - `header`: the chat header's subtitle (rule 15), never a banner:
- *   connecting, updating, waiting for network.
+ * - `banner`: a line above the sidebar's buttons: storage not kept, storage full.
+ * - `header`: connecting, updating, waiting for network. The same line, or the
+ *   chat header's subtitle while the sidebar is hidden (rule 15).
  * - `starting`: the shell renders as usual; the sidebar says it is starting.
  * - `none`: ready.
  */
 
-import type { SessionStatus } from "@inline/view/features"
+import type { DisplayedConnection, SessionHealth, SessionStatus } from "@inline/view/features"
 
 export type StatusScreenKind = "outdated" | "superseded" | "failed" | "signedOut" | "signingOut"
 export type StatusBannerKind = "storageNotKept" | "storageFull"
@@ -59,18 +59,41 @@ export const eraseIncompleteText = {
   body: "It will be removed the next time Inline starts.",
 } as const
 
-/** Words for each banner. */
-export const statusBannerText: Record<StatusBannerKind, string> = {
-  storageNotKept: "Messages aren't being kept on this device. They will load again next time.",
-  storageFull: "Storage on this device is full. New messages can't be saved until space is freed.",
+/** Words for each storage state, and the whole story for its tooltip. */
+const storageText: Record<StatusBannerKind, SidebarNotice> = {
+  storageNotKept: {
+    text: "Not saved on this device",
+    detail: "Messages aren't being kept on this device. They will load again next time.",
+  },
+  storageFull: {
+    text: "Storage is full",
+    detail: "Storage on this device is full. New messages can't be saved until space is freed.",
+  },
 }
 
 /** The composer's note while storage is full (the composer keeps any rejected text). */
 export const storageFullComposerNote = "Storage is full: messages can't be sent until space is freed."
 
-/** Words for the connection states shown in the chat header (rule 15). */
+/** Words for the connection states (rule 15). */
 export const connectionText = {
   connecting: "Connecting…",
   updating: "Updating…",
   waitingForNetwork: "Waiting for network…",
 } as const
+
+export type SidebarNotice = { readonly text: string; readonly detail?: string; readonly retry?: true }
+
+/** The line above the sidebar's buttons, if there is anything to say. */
+export const sidebarNotice = (
+  surface: StatusSurface,
+  connection: DisplayedConnection | undefined,
+  health: SessionHealth,
+): SidebarNotice | undefined => {
+  const storage = surface.kind === "banner" ? surface.banner : undefined
+  if (storage === "storageFull") return storageText.storageFull
+  if (connection) return { text: connectionText[connection] }
+  // Only what a retry may help: the rest needs a newer build, and the user can do nothing about it.
+  if (health.kind === "syncStalled" && health.retryable) return { text: "Some chats aren't up to date", retry: true }
+  // True for as long as the window is open: it gives way to anything that changes.
+  return storage && storageText[storage]
+}

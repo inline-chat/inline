@@ -80,7 +80,6 @@ const setup = async () => {
     dialog: computed(() => t.client.store.rowByKey(dialogKey).get() as DialogRow | undefined),
     intents: tracker,
     onOpenProfile: () => {},
-    copyText: () => {},
     clock: t.time,
   })
   const m = model

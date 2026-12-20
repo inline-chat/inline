@@ -79,29 +79,9 @@ function Header(props: { model: ChatInfoModel }) {
         {header().title}
       </h2>
       <p {...stylex.attrs(styles.subtitle)}>
-        {header().kindLabel}
-        {header().countText ? ` · ${header().countText}` : null}
+        {header().countPending ? null : [header().kindLabel, header().countText].filter(Boolean).join(" · ")}
       </p>
-      <ChatIdRow model={props.model} chatId={header().chatIdText} />
     </header>
-  )
-}
-
-function ChatIdRow(props: { model: ChatInfoModel; chatId: string }) {
-  const copyState = () => props.model.copyState.get()
-  return (
-    <div {...stylex.attrs(styles.idRow)}>
-      <span {...stylex.attrs(styles.idLabel)}>Chat ID</span>
-      <code {...stylex.attrs(styles.idValue)}>{props.chatId}</code>
-      <Show when={props.model.canCopy}>
-        <Button size="small" aria-label="Copy chat ID" onClick={() => props.model.copyChatId()}>
-          Copy
-        </Button>
-      </Show>
-      <span role="status" {...stylex.attrs(styles.idStatus)}>
-        {copyState() === "copied" ? "Copied" : copyState() === "failed" ? "Couldn't copy" : ""}
-      </span>
-    </div>
   )
 }
 
@@ -503,11 +483,7 @@ const styles = stylex.create({
     maxInlineSize: "100%",
     overflowWrap: "anywhere",
   },
-  subtitle: { margin: 0, color: color.secondaryLabel, fontSize: font.sizeCallout },
-  idRow: { display: "flex", alignItems: "center", gap: space.md, flexWrap: "wrap", justifyContent: "center", marginBlockStart: space.xs },
-  idLabel: { color: color.secondaryLabel, fontSize: font.sizeCallout },
-  idValue: { fontFamily: font.familyMono, color: color.secondaryLabel, userSelect: "all" },
-  idStatus: { minInlineSize: "6em", textAlign: "start", color: color.secondaryLabel, fontSize: font.sizeCallout },
+  subtitle: { margin: 0, minBlockSize: "1lh", color: color.secondaryLabel, fontSize: font.sizeCallout },
   panel: { display: "flex", flexDirection: "column", gap: space.sm, minInlineSize: 0 },
   panelBar: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: space.md },
   addPanel: {

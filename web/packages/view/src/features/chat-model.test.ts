@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest"
 import type { Intent, MessageRow } from "@inline/core-protocol"
 import { rowKey, sentMessageRowId } from "@inline/core-protocol"
+import type { ChatID } from "@inline/ids"
 import { message } from "@inline/reactive/testing"
 import { ChatModel, composerOutcome } from "./chat-model"
+import { DraftSaves } from "./drafts"
 import { chatRow, cid, dialogRow, draftRow, harness, keys, mid, uid, upserts, userRow, windowResource } from "./test-support"
 
 const me = uid(1)
@@ -10,11 +12,13 @@ const me = uid(1)
 const setup = (options: { anchor?: "latest" } = {}) => {
   const h = harness()
   let nextKey = 100
+  const drafts = new DraftSaves(h.client)
   const model = new ChatModel({
     client: h.client,
     chatId: cid(5),
     userId: me,
     clock: h.time,
+    drafts,
     now: () => 1_800_000_000_000,
     random: () => 0.5,
     newClientKey: () => String(nextKey++),
@@ -31,7 +35,7 @@ const setup = (options: { anchor?: "latest" } = {}) => {
     })
     await h.flush()
   }
-  return { ...h, model, release, windowSub, history, openWindow }
+  return { ...h, model, drafts, release, windowSub, history, openWindow }
 }
 
 const lastIntent = (s: ReturnType<typeof setup>) => {
@@ -40,6 +44,17 @@ const lastIntent = (s: ReturnType<typeof setup>) => {
 }
 
 describe("ChatModel", () => {
+  it("asks for the chat's people once, when they are first shown, and keeps them as long as the model", () => {
+    const s = setup()
+    const asked = () => s.openSubs().filter((query) => query.kind === "chatParticipants")
+    expect(asked()).toEqual([])
+    expect(s.model.roster).toBe(s.model.roster)
+    expect(asked()).toEqual([{ kind: "chatParticipants", chatId: cid(5) }])
+    s.release()
+    expect(asked()).toEqual([])
+    expect(s.model.roster.peek()).toEqual([])
+  })
+
   it("subscribes to the window at the unread line, the chat and the draft", () => {
     const s = setup()
     expect(s.openSubs()).toEqual([
@@ -222,6 +237,59 @@ describe("ChatModel", () => {
     s.endpoint.patch({ rows: upserts(draftRow(5, "draft text", 3)) })
     await s.flush()
     expect(s.model.draft.peek()).toMatchObject({ text: "draft text", revision: 3 })
+  })
+
+  it("gives an unfinished edit to the chat's next model, once", () => {
+    const s = setup()
+    const edit = { messageId: mid(2), text: "two, and", entities: [] }
+    s.model.keepUnfinishedEdit(edit)
+    expect(s.drafts.unsaved).toBe(true)
+    // The chat left the cache: a new model, the session's drafts.
+    const model = (chatId: ChatID) => new ChatModel({ client: s.client, chatId, userId: me, clock: s.time, drafts: s.drafts })
+    expect(model(cid(6)).takeUnfinishedEdit()).toBeUndefined()
+    expect(model(cid(5)).takeUnfinishedEdit()).toEqual(edit)
+    expect(s.model.takeUnfinishedEdit()).toBeUndefined()
+    expect(s.drafts.unsaved).toBe(false)
+  })
+
+  it("keeps a draft the core could not store as the chat's draft, until a save or a send of it commits", async () => {
+    const s = setup()
+    const refuse = async () => {
+      s.endpoint.patch({ settled: [{ tx: lastIntent(s).tx, status: "rejected", reason: "storageFull" }] })
+      await s.flush()
+    }
+    s.model.saveDraft("first", [], 3)
+    expect(s.model.draft.peek()).toBeUndefined()
+    await refuse()
+    expect(s.model.draft.peek()).toMatchObject({ text: "first", revision: 3 })
+    expect(s.drafts.unsaved).toBe(true)
+
+    // Emptied again: nothing is left to keep, stored or not.
+    s.model.saveDraft("", [], 4)
+    await refuse()
+    expect(s.model.draft.peek()).toBeUndefined()
+
+    s.model.saveDraft("second", [], 5)
+    await refuse()
+    s.model.saveDraft("second one", [], 6)
+    s.endpoint.patch({ settled: [{ tx: lastIntent(s).tx, status: "accepted" }], rows: upserts(draftRow(5, "second one", 6)) })
+    await s.flush()
+    expect(s.model.draft.peek()).toMatchObject({ text: "second one", revision: 6 })
+    expect(s.drafts.unsaved).toBe(false)
+
+    s.endpoint.patch({ rows: [{ op: "remove", kind: "draft", id: cid(5) }] })
+    s.model.saveDraft("third", [], 9)
+    await refuse()
+    s.model.draftSent(9)
+    expect(s.model.draft.peek()).toBeUndefined()
+    expect(s.drafts.unsaved).toBe(false)
+  })
+
+  it("saves a draft after its chat left the cache", () => {
+    const s = setup()
+    s.model.dispose()
+    s.model.saveDraft("refused late", [], 3)
+    expect(lastIntent(s).intent).toMatchObject({ kind: "saveDraft", text: "refused late" })
   })
 
   it("reads the unread state from the dialog it is given", async () => {

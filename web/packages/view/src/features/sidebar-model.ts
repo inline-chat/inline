@@ -134,6 +134,8 @@ export type SidebarModelOptions = {
   readonly mode?: SidebarMode
   readonly spaceId?: SpaceID
   readonly hooks?: SidebarHooks
+  /** Start loading a chat that is likely to be opened next. */
+  readonly warm?: (chatId: ChatID) => void
   /** Item computeds kept for keys no longer listed before the cache is pruned. Default 64. */
   readonly itemCacheSlack?: number
   /**
@@ -186,6 +188,7 @@ export class SidebarModel {
   readonly #workspace: Workspace
   readonly #hooks: SidebarHooks
   readonly #spaceId: SpaceID | undefined
+  readonly #warm: ((chatId: ChatID) => void) | undefined
   readonly #mode = signal<SidebarMode>("inbox")
   readonly #handle
   /** The list on screen while the current mode's subscription is unanswered. */
@@ -205,6 +208,7 @@ export class SidebarModel {
     this.#workspace = options.workspace
     this.#hooks = options.hooks ?? {}
     this.#spaceId = options.spaceId
+    this.#warm = options.warm
     this.#slack = options.itemCacheSlack ?? 64
     this.#subscribeQuery = options.subscribe ?? ((query) => options.client.subscribe(query))
     this.#hasCore = options.core !== undefined
@@ -328,6 +332,12 @@ export class SidebarModel {
     this.#workspace.open({ kind: "chat", chatId: dialog.chatId }, { intent })
   }
 
+  /** The pointer rests on this row: its chat is likely next. */
+  warm(key: RowKey): void {
+    const chatId = this.#chatIdOf(key)
+    if (chatId !== undefined) this.#warm?.(chatId)
+  }
+
   /**
    * Select the previous (-1) or next (1) chat in the sidebar's order (the
    * navigation commands). With nothing selected, next opens the first chat
@@ -347,6 +357,9 @@ export class SidebarModel {
     const chatId = this.#chatIdOf(key)
     if (chatId === undefined) return false
     this.#workspace.open({ kind: "chat", chatId })
+    // Stepping through the list: the one after it is likely next.
+    const after = keys[next + direction]
+    if (after !== undefined) this.warm(after)
     return true
   }
 

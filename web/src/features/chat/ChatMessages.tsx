@@ -21,6 +21,8 @@ import { signal, type ReadSignal, type ViewStore } from "@inline/reactive"
 import { receivedMessageRowId, type MessageRow, type MessageRowId, type ReactionSummary, type UserRow } from "@inline/core-protocol"
 import type { MessageID } from "@inline/ids"
 import { color } from "@inline/ui/tokens/color.stylex"
+import { font } from "@inline/ui/tokens/font.stylex"
+import { space } from "@inline/ui/tokens/space.stylex"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { sx } from "@inline/ui/solid"
@@ -39,6 +41,7 @@ import {
   type MessageActionsController,
   type MessageRowContext,
 } from "../message"
+import { displayFileName } from "../content/file-name"
 import type { ChatContent } from "./chat-content"
 import type { ShownTranslation } from "./chat-translation"
 import { opensEntity } from "./open-entity"
@@ -428,27 +431,73 @@ function AlbumPlaceholder(props: { rows: readonly MessageRow[] }) {
  * there yet; the preview's object URL is the one the content view reuses.
  */
 function MediaPlaceholder(props: { message: MessageRow; previews: ChatContent["previews"] }) {
-  const media = createMemo(() => {
-    const model = mediaModel(props.message)
-    return model && (model.kind === "photo" || model.kind === "video" || model.kind === "gif") ? model : undefined
-  })
+  const model = createMemo(() => mediaModel(props.message))
+  const media = () => {
+    const current = model()
+    return current && (current.kind === "photo" || current.kind === "video" || current.kind === "gif") ? current : undefined
+  }
+  const file = () => {
+    const current = model()
+    return current?.kind === "document" ? current : undefined
+  }
+  const voice = () => {
+    const current = model()
+    return current?.kind === "voice" ? current : undefined
+  }
   return (
-    <Show when={media()}>
-      {(model) => (
-        <div aria-hidden="true" {...stylex.attrs(styles.placeholder)}>
-          <div {...sx(styles.media, !model().sticker && styles.rounded, dynamic.box(model().box.width, model().box.height))}>
-            {/* Keyed by the preview, so the layer attaches to the preview it shows. */}
-            <Show when={"preview" in model() ? model().preview : undefined} keyed>
-              {(preview) => <span ref={attach<HTMLSpanElement>(props.previews.part(preview))} {...stylex.attrs(styles.preview)} />}
-            </Show>
+    <>
+      <Show when={voice()}>{(current) => <div {...sx(dynamic.box(current().width, current().height))} />}</Show>
+      {/* A file's name and size are in the row: its card reads before the chunk is here, at the size it keeps (`DocumentRow`). */}
+      <Show when={file()}>
+        {(current) => (
+          <div {...sx(styles.file, dynamic.file(current().height, current().minWidth))}>
+            <span aria-hidden="true" {...sx(styles.fileIcon, current().hasThumbnail && styles.fileThumbnail)} />
+            <span {...stylex.attrs(styles.fileText)}>
+              <span dir="auto" {...stylex.attrs(styles.fileName)}>
+                {displayFileName(current().name)}
+              </span>
+              <span {...stylex.attrs(styles.fileSize)}>{current().sizeText}</span>
+            </span>
           </div>
-        </div>
-      )}
-    </Show>
+        )}
+      </Show>
+      <Show when={media()}>
+        {(model) => (
+          <div aria-hidden="true" {...stylex.attrs(styles.placeholder)}>
+            <div {...sx(styles.media, !model().sticker && styles.rounded, dynamic.box(model().box.width, model().box.height))}>
+              {/* Keyed by the preview, so the layer attaches to the preview it shows. */}
+              <Show when={"preview" in model() ? model().preview : undefined} keyed>
+                {(preview) => <span ref={attach<HTMLSpanElement>(props.previews.part(preview))} {...stylex.attrs(styles.preview)} />}
+              </Show>
+            </div>
+          </div>
+        )}
+      </Show>
+    </>
   )
 }
 
 const styles = stylex.create({
+  // `DocumentRow`'s layout; the trailing space is its Download button's.
+  file: { display: "flex", alignItems: "center", gap: space.md, boxSizing: "border-box", maxInlineSize: "100%", paddingInlineEnd: "30px" },
+  fileIcon: {
+    flexShrink: 0,
+    inlineSize: "36px",
+    blockSize: "36px",
+    borderRadius: "9999px",
+    backgroundColor: "color-mix(in srgb, currentColor 12%, transparent)",
+  },
+  fileThumbnail: { inlineSize: "70px", blockSize: "70px", borderRadius: "8px" },
+  fileText: { display: "flex", flexDirection: "column", minInlineSize: 0, gap: "1px" },
+  fileName: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: font.sizeBody,
+    fontWeight: font.weightMedium,
+    lineHeight: "16px",
+  },
+  fileSize: { fontSize: font.sizeCallout, lineHeight: "15px", opacity: 0.6, fontVariantNumeric: "tabular-nums" },
   placeholder: { display: "flex", flexDirection: "column", alignItems: "flex-start", minInlineSize: 0, maxInlineSize: "100%" },
   media: {
     position: "relative",
@@ -475,5 +524,6 @@ const styles = stylex.create({
 })
 
 const dynamic = stylex.create({
+  file: (height: number, minWidth: number) => ({ blockSize: `${height}px`, minInlineSize: `${minWidth}px` }),
   box: (width: number, height: number) => ({ inlineSize: `${width}px`, aspectRatio: `${width} / ${height}` }),
 })

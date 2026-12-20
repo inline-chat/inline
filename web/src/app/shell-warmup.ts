@@ -66,6 +66,7 @@ export type ShellWarmSources = {
   readonly content: () => unknown
   readonly layers: () => unknown
   readonly quickSearch: () => unknown
+  readonly chatInfo: () => unknown
   readonly settings: () => unknown
   readonly accountPanes?: () => unknown
   readonly emoji?: {
@@ -85,6 +86,7 @@ export const shellWarmers = (sources: ShellWarmSources): ShellWarmers => ({
   emoji: () => sources.emoji?.loadServices(),
   emojiPickers: () => sources.emoji?.loadPickers(),
   quickSearch: sources.quickSearch,
+  chatInfo: sources.chatInfo,
   settings: sources.settings,
   accountPanes: () => sources.accountPanes?.(),
   emojiData: () => sources.emoji?.warmData(),

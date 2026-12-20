@@ -311,6 +311,15 @@ describe("the gate", () => {
     expectClosed(tab.cores[0]!)
   })
 
+  it("says the saved session couldn't be read, rather than looking signed out", async () => {
+    const saved = signedIn()
+    const refusing = () => Object.assign(saved.tab(), { load: async () => ({ status: "unavailable" as const }) })
+    const tab = openTab({ ...saved, tab: refusing })
+    await tab.settle()
+    expect(tab.phase()).toBe("signedOut")
+    expect(tab.runtime.signedOutReason.peek()).toBe("unreadable")
+  })
+
   it("a new sign-in clears the signed-out notice", async () => {
     const tab = openTab(signedIn())
     await tab.settle()
@@ -408,7 +417,10 @@ describe("per-session wiring", () => {
       focusRegion: (region) => void calls.push(`region:${region}`),
       typeToFocus: () => void calls.push("type"),
       restoreFocus: () => void calls.push("restore"),
+      unsaved: () => true,
     })
+    // A half-filled form: a hidden tab must not reload itself onto a new build.
+    expect(tab.runtime.unsavedWork.has()).toBe(true)
     tab.runtime.app.keyboard.handleKeyDown({
       key: "a",
       code: "KeyA",
@@ -421,6 +433,7 @@ describe("per-session wiring", () => {
     tab.runtime.restoreFocus()
     detach()
     tab.runtime.restoreFocus()
+    expect(tab.runtime.unsavedWork.has()).toBe(false)
     expect(calls).toEqual(["type", "restore"])
   })
 })
