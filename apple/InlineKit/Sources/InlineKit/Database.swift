@@ -2258,7 +2258,15 @@ public extension AppDatabase {
     lastError: (any Error)?
   ) -> PersistentStoreOpenFailure {
     if let keyFailure = persistentOpenFailure(for: keyAvailability) {
-      return keyFailure
+      // Keep what SQLite said about the legacy passphrases: lost-key recovery needs to know the file
+      // was read and rejected them, not that it was busy or could not be read.
+      let databaseError = lastError as? DatabaseError
+      return PersistentStoreOpenFailure(
+        reason: keyFailure.reason,
+        disposition: keyFailure.disposition,
+        sqliteCode: databaseError.map { Int32($0.resultCode.rawValue) },
+        sqliteExtendedCode: databaseError.map { Int32($0.extendedResultCode.rawValue) }
+      )
     }
     if let authoritativeKeyError {
       return persistentOpenFailure(for: authoritativeKeyError, duringMigration: true)
@@ -2381,7 +2389,7 @@ public extension AppDatabase {
         LegacyMediaCacheMigration.runIfNeeded(database: database)
         MediaCacheSweep.scheduleIfDue(database: database)
         #if os(iOS)
-        DatabaseDeviceModel.save()
+        LostDatabaseKeyRecovery.databaseDidOpen(directory: databaseUrl.deletingLastPathComponent())
         #endif
       }
       return database
@@ -2553,16 +2561,18 @@ public extension AppDatabase {
   internal func promoteToPersistentIfPossible(
     reopeningWith reopen: @escaping @Sendable () -> AppDatabase
   ) async -> Bool {
-    await Self.promoteToPersistentIfPossible(self, reopenStorage: {
-      let reopened = reopen()
-      switch reopened.persistentStoreAdmission {
-        case .ready:
-          return reopened.writerLock.withLock { reopened.storage }
-        case let .retryable(failure), let .terminal(failure):
-          self.recordPersistentOpenFailure(failure)
-          return nil
-      }
-    })
+    await Self.promoteToPersistentIfPossible(self, reopenStorage: { self.reopenedStorage(with: reopen) })
+  }
+
+  private func reopenedStorage(with reopen: () -> AppDatabase) -> Storage? {
+    let reopened = reopen()
+    switch reopened.persistentStoreAdmission {
+      case .ready:
+        return reopened.writerLock.withLock { reopened.storage }
+      case let .retryable(failure), let .terminal(failure):
+        recordPersistentOpenFailure(failure)
+        return nil
+    }
   }
 
   @discardableResult
@@ -2597,7 +2607,26 @@ public extension AppDatabase {
 
   @discardableResult
   static func promoteSharedToPersistentIfPossible() async -> Bool {
-    await shared.promoteToPersistentIfPossible(reopeningWith: makeShared)
+    let database = shared
+    guard !database.isPersistent else { return false }
+    #if os(iOS)
+    let app = await LostDatabaseKeyRecovery.AppState.current()
+    #endif
+    return await promoteToPersistentIfPossible(database, reopenStorage: {
+      if LostDatabaseKeyRecovery.isKeyStillMissing(after: database.persistentStoreAdmission) {
+        // Opening the same file again would fail the same way.
+        #if os(iOS)
+        guard LostDatabaseKeyRecovery.recover(
+          admission: database.persistentStoreAdmission,
+          directory: getDatabaseUrl().deletingLastPathComponent(),
+          app: app
+        ) else { return nil }
+        #else
+        return nil
+        #endif
+      }
+      return database.reopenedStorage(with: makeShared)
+    })
   }
 
   /// Shared in-memory DB used as the default SwiftUI environment fallback.

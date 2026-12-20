@@ -74,6 +74,26 @@ final class KeychainStore: KeychainClient, @unchecked Sendable {
     return lastResultCode == errSecSuccess
   }
 
+  /// Adds an item and never replaces one. `lastResultCode` is `errSecDuplicateItem` when the item is
+  /// already there, even if reading it just failed.
+  @discardableResult
+  func add(_ value: Data, forKey key: String, withAccess access: KeychainAccess) -> Bool {
+    precondition(!TestProcess.isRunning, "Tests must inject authentication; system Keychain access is forbidden")
+    lock.lock()
+    defer { lock.unlock() }
+
+    var query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrAccount as String: keyWithPrefix(key),
+      kSecValueData as String: value,
+      kSecAttrAccessible as String: access.value,
+    ]
+    addAccessGroup(to: &query)
+
+    lastResultCode = SecItemAdd(query as CFDictionary, nil)
+    return lastResultCode == errSecSuccess
+  }
+
   func getData(_ key: String) -> Data? {
     precondition(!TestProcess.isRunning, "Tests must inject authentication; system Keychain access is forbidden")
     lock.lock()
