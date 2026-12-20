@@ -1,3 +1,4 @@
+import { sahPoolNames } from "@inline/client/sqlite"
 import { trustedScriptUrl } from "../../sw/trusted-script-url"
 import labWorkerUrl from "./worker.ts?worker&url"
 
@@ -37,14 +38,24 @@ const check = (name: string, pass: boolean, detail: unknown) => {
   steps.push({ name, pass, detail: typeof detail === "string" ? detail : JSON.stringify(detail) })
 }
 
+/** What a first installation leaves when it is cut short after its first file. */
+const leaveOneFile = async (account: string) => {
+  let directory = await navigator.storage.getDirectory()
+  const path = sahPoolNames({ accountId: account, namespace: "storage-lab" }).directory.split("/")
+  for (const name of [...path, ".opaque"]) directory = await directory.getDirectoryHandle(name, { create: true })
+  await directory.getFileHandle("cut-short", { create: true })
+}
+
 const run = async () => {
   const account = "1001"
   const other = "1002"
+  const short = "1003"
 
   // Start from nothing.
   const cleaner = new LabWorker()
   await cleaner.call({ cmd: "erase", account })
   await cleaner.call({ cmd: "erase", account: other })
+  await cleaner.call({ cmd: "erase", account: short })
   cleaner.terminate()
 
   const a = new LabWorker()
@@ -103,6 +114,15 @@ const run = async () => {
 
   d.terminate()
   e.terminate()
+
+  await leaveOneFile(short)
+  const f = new LabWorker()
+  const openedShort = await f.call({ cmd: "open", account: short })
+  check("An account whose first start was cut short opens", openedShort.ok, openedShort)
+  await f.call({ cmd: "set", value: "after-a-short-start" })
+  const keptShort = await f.call({ cmd: "get" })
+  check("It keeps what is written", keptShort.ok && keptShort.value === "after-a-short-start", keptShort)
+  f.terminate()
 }
 
 const out = document.getElementById("out")
