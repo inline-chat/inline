@@ -148,6 +148,8 @@ class ShareState: ObservableObject {
   private nonisolated static let maxPhotoUploadDimension = 1280
   private nonisolated static let maxFileSizeBytes: Int64 = 100 * 1024 * 1024
   private nonisolated static let maxVideoFileSizeBytes: Int64 = maxFileSizeBytes
+  /// 720p. Decoding 1080p needs most of the 120 MB iOS gives an extension.
+  private nonisolated static let maxConvertedWebMPixels = 1_280 * 720
   private nonisolated static func maxFileSizeDisplay(for bytes: Int64) -> String {
     let gib: Int64 = 1024 * 1024 * 1024
     let mib: Int64 = 1024 * 1024
@@ -1289,6 +1291,9 @@ class ShareState: ObservableObject {
     if file.isAnimatedImage {
       return try await prepareAnimatedImageVideoForUpload(file)
     }
+    if VideoCompressor.systemCannotOpen(file.url) {
+      return try await prepareForeignVideoForUpload(file)
+    }
 
     // Always a new file: remuxed when already small H.264, otherwise re-encoded for its content.
     // Either way it carries no location or device details. A failure fails the share.
@@ -1318,6 +1323,39 @@ class ShareState: ObservableObject {
         domain: "ShareError",
         code: 12,
         userInfo: [NSLocalizedDescriptionKey: "Failed to prepare video for upload."]
+      )
+    }
+  }
+
+  /// WebM goes as an MP4 converted here. One that can't be converted, or is too large for the
+  /// little memory an extension gets, goes as a file, and so do MKV, FLV and WMV.
+  private nonisolated func prepareForeignVideoForUpload(_ file: PreparedSharedFile) async throws -> PreparedSharedFile {
+    do {
+      let url = try await VideoCompressor.shared.convertWebM(at: file.url, maxSourcePixels: Self.maxConvertedWebMPixels)
+      let baseName = (file.fileName as NSString).deletingPathExtension
+      return PreparedSharedFile(
+        url: url,
+        fileName: baseName.isEmpty ? "video.mp4" : "\(baseName).mp4",
+        mimeType: MIMEType(text: "video/mp4"),
+        fileType: .video,
+        fileSize: fileSize(for: url) ?? 0,
+        isAnimatedImage: false,
+        videoMetadata: nil,
+        cleanupURLs: file.cleanupURLs + [url]
+      )
+    } catch {
+      try Task.checkCancellation()
+      log.warning(tagged("Couldn't convert video; sending as document (\(file.mimeType.text)) error=\(error)"))
+      ExtensionHealth.record("app.fallback", ["fallback_kind": "webm_as_file"])
+      return PreparedSharedFile(
+        url: file.url,
+        fileName: file.fileName,
+        mimeType: file.mimeType,
+        fileType: .document,
+        fileSize: file.fileSize,
+        isAnimatedImage: false,
+        videoMetadata: nil,
+        cleanupURLs: file.cleanupURLs
       )
     }
   }

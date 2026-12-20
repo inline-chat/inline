@@ -292,10 +292,10 @@ struct ComposeFilesAttachmentTests {
     }
     return compose.stageVideoAttachment(fileURL, loadVideo: { url, _ in
       _ = try await gate.load(url)
-      return VideoInfo(video: Video(
+      return .video(VideoInfo(video: Video(
         id: 9_100_137, videoId: 9_100_137, date: .init(timeIntervalSince1970: 0),
         localPath: "inline-test-video.mov"
-      ))
+      )))
     }, isCurrentDestination: isCurrentDestination)
   }
 
