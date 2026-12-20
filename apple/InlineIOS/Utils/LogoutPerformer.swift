@@ -52,6 +52,7 @@ enum LogoutPerformer {
 
     // Fence playback and pending download intent before the first suspension.
     SharedAudioPlayer.shared.stop()
+    VideoPictureInPicture.shared.end()
     // Close media admission before logout's first suspension. Account fencing
     // alone does not stop a sender already running in the RTC engine.
     if let grid = GridRuntime.existing {
@@ -98,6 +99,7 @@ enum LogoutPerformer {
       AgentWorkStateStore.shared.removeAll()
       AgentGrantStore.shared.removeAll()
       MessageFormDraftStore.shared.reset()
+      MediaPlaybackPositionStore.shared.reset()
       PeerBotCommandsStore.shared.clear()
     }
 
