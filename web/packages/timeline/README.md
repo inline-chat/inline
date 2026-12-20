@@ -85,7 +85,6 @@ All in `src/constants.ts`, each with its source comment.
 | `TRIM_ABOVE_ROWS`, `TRIM_TO_ROWS` | 300, 200 | Guide start values; the Mac table does not trim |
 | `UNREAD_WINDOW_SIDE_ROWS` | 44 | Mac `ChatUnreadOpening.windowLimit` = 88 |
 | `UNREAD_SPINNER_DELAY_MS` | 250 | Mac `beginUnreadFetchIfNeeded` |
-| `REVEAL_FADE_MS` | 200 | Mac `revealListAfterLayout` (for the view's fade) |
 | `FAR_JUMP_VIEWPORTS` | 2 | Mac `scrollToMessage` |
 | `FAR_JUMP_PHASE1_MS`, `FAR_JUMP_PHASE2_MS`, `NEAR_JUMP_MS` | 300, 400, 400 | Mac `scrollToMessage` (easeIn, easeOut, easeInEaseOut) |
 | `GROUP_MAX_GAP_SECONDS` | 300 | Mac `canGroup` |

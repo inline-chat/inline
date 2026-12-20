@@ -1,12 +1,14 @@
 /** Views for Listbox, Combobox and Tabs. */
 
 import * as stylex from "@stylexjs/stylex"
-import { attach } from "@inline/reactive/solid"
+import { attach, createModel } from "@inline/reactive/solid"
 import type { JSX } from "@solidjs/web"
 import { createMemo, For, Show } from "solid-js"
 import type { ComboboxController } from "../combobox/controller"
 import type { ListboxController, ListboxOption } from "../listbox/controller"
+import { KeyboardRing } from "../listbox/keyboard-ring"
 import type { TabsController } from "../tabs/controller"
+import { revealSelectedTab } from "../tabs/reveal-selected"
 import { color } from "../tokens/color.stylex"
 import { font } from "../tokens/font.stylex"
 import { radius } from "../tokens/radius.stylex"
@@ -24,27 +26,45 @@ const OptionRows = (props: {
   options: readonly ListboxOption[]
   render?: (option: ListboxOption) => JSX.Element
   inPopup?: boolean
+  /** The list has keyboard focus: the active row draws the ring. */
+  ring?: boolean
 }) => {
   const byId = createMemo(() => new Map(props.options.map((option) => [option.id, option])))
   return (
     <For each={props.options.map((option) => option.id)}>
       {(id) => (
         <Show when={byId().get(id)}>
-          {(option) => <OptionRow controller={props.controller} id={id} option={option()} render={props.render} inPopup={props.inPopup} />}
+          {(option) => <OptionRow controller={props.controller} id={id} option={option()} render={props.render} inPopup={props.inPopup} ring={props.ring} />}
         </Show>
       )}
     </For>
   )
 }
 
-/** A focusable listbox. Rows read their own state, so a selection change updates only the rows it touches. */
+/**
+ * A focusable listbox. With keyboard focus the active row draws the one
+ * focus ring, inside its edge (an empty list draws its own). Rows read their own state, so a
+ * selection change updates only the rows it touches.
+ */
 export function Listbox(props: { controller: ListboxController; style?: stylex.StyleXStyles; renderOption?: (option: ListboxOption) => JSX.Element }) {
+  const ring = createModel(() => new KeyboardRing())
   return (
-    <div ref={attach(props.controller.root)} {...stylex.attrs(styles.listbox, shared.focusRing, props.style)}>
-      <OptionRows controller={props.controller} options={props.controller.items.get()} render={props.renderOption} />
+    <div
+      ref={both(attach(props.controller.root), attach(ring.part))}
+      {...sx(styles.listbox, ring.visible.get() && props.controller.activeId.get() === null && styles.ringInside, props.style)}
+    >
+      <OptionRows controller={props.controller} options={props.controller.items.get()} render={props.renderOption} ring={ring.visible.get()} />
     </div>
   )
 }
+
+/** One ref for two controllers. */
+const both =
+  (first: (element: HTMLElement) => void, second: (element: HTMLElement) => void) =>
+  (element: HTMLElement): void => {
+    first(element)
+    second(element)
+  }
 
 function OptionRow(props: {
   controller: ListboxController
@@ -53,6 +73,7 @@ function OptionRow(props: {
   option: ListboxOption
   render?: (option: ListboxOption) => JSX.Element
   inPopup?: boolean
+  ring?: boolean
 }) {
   const active = () => props.controller.isActive(props.id).get()
   const selected = () => props.controller.isSelected(props.id).get()
@@ -62,7 +83,7 @@ function OptionRow(props: {
       {...sx(
         styles.option,
         selected() && !props.inPopup && styles.selected,
-        active() && (props.inPopup ? styles.popupActive : styles.active),
+        active() && (props.inPopup ? styles.popupActive : !!props.ring && styles.ringInside),
         !!props.option.disabled && styles.disabled,
       )}
     >
@@ -125,7 +146,7 @@ export function Tabs(props: {
   const label = (id: string) => props.tabs.find((tab) => tab.id === id)?.label ?? ""
   return (
     <div {...stylex.attrs(styles.tabs)}>
-      <div ref={attach(props.controller.list)} {...stylex.attrs(styles.tabList)}>
+      <div ref={both(attach(props.controller.list), attach(revealSelectedTab(props.controller)))} {...stylex.attrs(styles.tabList)}>
         <For each={ids()}>{(id) => <Tab controller={props.controller} id={id} label={label(id)} />}</For>
       </div>
       <For each={ids()}>
@@ -145,7 +166,7 @@ function Tab(props: { controller: TabsController; id: string; label: string }) {
     <button
       type="button"
       ref={attach(props.controller.tab(props.id))}
-      {...sx(styles.tab, shared.focusRing, props.controller.isSelected(props.id).get() && styles.tabSelected)}
+      {...sx(styles.tab, shared.focusRing, styles.tabRing, props.controller.isSelected(props.id).get() && styles.tabSelected)}
     >
       {props.label}
     </button>
@@ -172,6 +193,7 @@ const styles = stylex.create({
     borderWidth: "1px",
     borderStyle: "solid",
     borderColor: color.controlBorder,
+    outline: "none",
   },
   option: {
     display: "flex",
@@ -187,9 +209,10 @@ const styles = stylex.create({
   selected: {
     backgroundColor: color.unemphasizedSelectedContentBackground,
   },
-  active: {
-    outline: `1px solid ${color.focusRing}`,
-    outlineOffset: "-1px",
+  /** A focus ring drawn inside the edge, so a scrolling container never cuts it. */
+  ringInside: {
+    outline: `${size.focusRingWidth} solid ${color.focusRing}`,
+    outlineOffset: `calc(-1 * ${size.focusRingWidth})`,
   },
   popupActive: {
     backgroundColor: color.selectedMenuItem,
@@ -216,16 +239,25 @@ const styles = stylex.create({
   popup: { width: "var(--ui-anchor-width, auto)", minWidth: "var(--ui-anchor-width, 180px)" },
   status: { paddingInline: space.md, paddingBlock: space.sm, color: color.secondaryLabel, fontSize: font.sizeCallout },
   error: { color: color.red },
-  tabs: { display: "flex", flexDirection: "column", gap: space.md },
+  tabs: { display: "flex", flexDirection: "column", gap: space.md, minInlineSize: 0 },
+  // Narrower than its tabs, the strip scrolls sideways (`revealSelectedTab` keeps the selected one in view).
   tabList: {
     display: "inline-flex",
     alignSelf: "flex-start",
+    boxSizing: "border-box",
+    maxInlineSize: "100%",
+    overflowX: "auto",
+    overscrollBehaviorX: "contain",
+    scrollbarWidth: "none",
+    "::-webkit-scrollbar": { display: "none" },
     gap: space.xxs,
     padding: space.xxs,
     borderRadius: radius.control,
     backgroundColor: color.controlTrack,
   },
   tab: {
+    flexShrink: 0,
+    whiteSpace: "nowrap",
     height: size.controlSmall,
     paddingInline: space.lg,
     borderStyle: "none",
@@ -236,6 +268,8 @@ const styles = stylex.create({
     fontSize: font.sizeBody,
     cursor: "default",
   },
+  // Inside the edge: the strip scrolls, so it would cut a ring around the tab.
+  tabRing: { outlineOffset: `calc(-1 * ${size.focusRingWidth})` },
   tabSelected: {
     backgroundColor: { default: color.control, ":hover": color.control },
     boxShadow: `0 0.5px 1px ${color.controlBorder}`,

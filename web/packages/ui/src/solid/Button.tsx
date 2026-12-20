@@ -66,7 +66,10 @@ export type IconButtonProps = Omit<ButtonProps, "children" | "icon" | "variant" 
   keyshortcuts?: string
 }
 
-/** A square icon-only button with a tooltip that is its accessible name. */
+/** A mouse press that leaves focus where it is, as a toolbar button does on the Mac: the caret stays in the composer. */
+export const keepFocus = (event: MouseEvent): void => event.preventDefault()
+
+/** A square icon-only button with a tooltip that is its accessible name. A mouse press leaves focus alone. */
 export function IconButton(props: IconButtonProps) {
   const rest = omit(props, "label", "icon", "part", "pressed", "shortcut", "keyshortcuts", "size", "style", "ref")
   const tooltip = createModel(() => new TooltipController())
@@ -78,6 +81,7 @@ export function IconButton(props: IconButtonProps) {
         aria-label={props.label}
         aria-pressed={props.pressed === undefined ? undefined : props.pressed ? "true" : "false"}
         aria-keyshortcuts={props.keyshortcuts}
+        onMouseDown={keepFocus}
         {...rest}
         ref={[attach(trigger), props.ref]}
         {...stylex.attrs(
