@@ -1,5 +1,6 @@
 import Foundation
 import InlineAudioPlayback
+import UniformTypeIdentifiers
 
 /// The document-audio formats verified against Inline's local AVAudioPlayer engine.
 public enum AudioDocumentSupport {
@@ -37,6 +38,28 @@ public enum AudioDocumentSupport {
     }
     let fileExtension = URL(fileURLWithPath: fileName).pathExtension.lowercased()
     return supportedFileExtensions.contains(fileExtension)
+  }
+
+  /// What to call this audio when streaming it to AVFoundation, which does not sniff streamed
+  /// bytes. Nil for a document that is not playable audio.
+  static func contentType(document: DocumentInfo) -> UTType? {
+    contentType(mimeType: document.document.mimeType, fileName: document.document.fileName)
+  }
+
+  static func contentType(mimeType: String?, fileName: String?) -> UTType? {
+    guard isPlayableAudio(mimeType: mimeType, fileName: fileName) else { return nil }
+    switch normalizedMimeType(mimeType) {
+      case "audio/mpeg", "audio/mp3": return .mp3
+      case "audio/mp4", "audio/x-m4a": return UTType("com.apple.m4a-audio")
+      case "audio/wav", "audio/x-wav": return .wav
+      default: break
+    }
+    switch fileName.map({ URL(fileURLWithPath: $0).pathExtension.lowercased() }) {
+      case "mp3": return .mp3
+      case "m4a": return UTType("com.apple.m4a-audio")
+      case "wav": return .wav
+      default: return nil
+    }
   }
 
   public static func localURL(for document: DocumentInfo) -> URL? {
