@@ -1905,6 +1905,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     updateAffordance(force: false)
     updateDatePill()
     readPass(force: false)
+    InlineVideoPlayback.shared.setNeedsUpdate()
   }
 
   private func scrollEnded() {
@@ -2288,6 +2289,12 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     return presentMediaGallery(anchor: anchor, sourceImage: sourceImage)
   }
 
+  var mediaViewport: CGRect {
+    guard !isPreview else { return .zero }
+    let top = max(0, lastNavigationInset + pinnedHeaderHeight - 10)
+    return bounds.inset(by: UIEdgeInsets(top: top, left: 0, bottom: composeBottomInset, right: 0))
+  }
+
   /// Every photo and video in the chat, paged from cache and server, starting at `anchor`, with the
   /// collection view's actions: show in chat, forward, delete.
   @discardableResult
@@ -2304,6 +2311,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
       else { return }
       menuActions.presentForwardSheet(fullMessage)
     }
+    actions.isAvailable = { [weak self] in self?.window != nil }
     // The server's rule: anyone in a DM, in a space your own messages or any as an admin.
     let canDeleteMessage = MessageDeletePolicy.checker(peer: peer)
     actions.canDelete = { item in item.message.map(canDeleteMessage) ?? false }

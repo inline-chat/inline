@@ -400,6 +400,8 @@ final class MessagesCollectionView: UICollectionView {
     coordinator.syncDateSeparatorFloating()
     reconcileScrollAffordance()
     syncVisibleBubbleGradients()
+    // Scrolling, new content and new insets all pass here.
+    InlineVideoPlayback.shared.setNeedsUpdate()
   }
 
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -1295,6 +1297,10 @@ final class MessagesCollectionView: UICollectionView {
   /// Opens the chat media gallery from a video bubble.
   func presentMediaGallery(for message: FullMessage, sourceImage: UIImage?) -> Bool {
     coordinator.presentMediaGallery(for: message, sourceImage: sourceImage)
+  }
+
+  var mediaViewport: CGRect {
+    isPreview ? .zero : bounds.inset(by: adjustedContentInset)
   }
 
   private func safeScrollToTop(animated: Bool = true) {
@@ -4814,6 +4820,7 @@ private extension MessagesCollectionView {
         else { return }
         presentForwardSheet(fullMessage)
       }
+      actions.isAvailable = { [weak collectionView] in collectionView?.window != nil }
       // The server's rule: anyone in a DM, in a space your own messages or any as an admin.
       let canDeleteMessage = MessageDeletePolicy.checker(peer: peerId)
       actions.canDelete = { item in item.message.map(canDeleteMessage) ?? false }

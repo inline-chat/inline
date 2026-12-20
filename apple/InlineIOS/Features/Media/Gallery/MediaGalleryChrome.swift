@@ -1,3 +1,5 @@
+import AVKit
+import InlineKit
 import Nuke
 import UIKit
 
@@ -421,12 +423,15 @@ final class MediaGalleryBottomBar: MediaGalleryPassthroughView {
 
 // MARK: - Video controls
 
-/// Play or pause, elapsed time, a seek slider, duration, and mute, on a glass capsule.
+/// Play or pause, elapsed time, a seek slider, duration, mute, and Picture in Picture, on a glass
+/// capsule. A frame preview can show above the slider's thumb.
 final class MediaGalleryVideoControls: UIView {
   let playButton = UIButton(type: .system)
   let muteButton = UIButton(type: .system)
+  let pictureInPictureButton = UIButton(type: .system)
   let slider = UISlider()
   private let panel = MediaGalleryChromeStyle.glassPanel(cornerRadius: 24)
+  private let scrubPreview = MediaGalleryScrubPreviewView()
   private let elapsedLabel = UILabel()
   private let durationLabel = UILabel()
   private(set) var isScrubbing = false
@@ -449,17 +454,26 @@ final class MediaGalleryVideoControls: UIView {
     playButton.setContentHuggingPriority(.required, for: .horizontal)
     muteButton.tintColor = .label
     muteButton.setContentHuggingPriority(.required, for: .horizontal)
+    pictureInPictureButton.setImage(AVPictureInPictureController.pictureInPictureButtonStartImage, for: .normal)
+    pictureInPictureButton.tintColor = .label
+    pictureInPictureButton.setContentHuggingPriority(.required, for: .horizontal)
+    pictureInPictureButton.accessibilityLabel = String(localized: "Picture in Picture")
+    pictureInPictureButton.isHidden = !VideoPictureInPicture.isSupported
+    pictureInPictureButton.isEnabled = false
     slider.minimumTrackTintColor = .label
     slider.maximumTrackTintColor = .tertiaryLabel
     slider.addTarget(self, action: #selector(sliderBegan), for: .touchDown)
     slider.addTarget(self, action: #selector(sliderChanged), for: .valueChanged)
     slider.addTarget(self, action: #selector(sliderEnded), for: [.touchUpInside, .touchUpOutside, .touchCancel])
 
-    let stack = UIStackView(arrangedSubviews: [playButton, elapsedLabel, slider, durationLabel, muteButton])
+    let stack = UIStackView(arrangedSubviews: [
+      playButton, elapsedLabel, slider, durationLabel, muteButton, pictureInPictureButton,
+    ])
     stack.spacing = 10
     stack.alignment = .center
     stack.translatesAutoresizingMaskIntoConstraints = false
     addSubview(panel)
+    addSubview(scrubPreview)
     panel.contentView.addSubview(stack)
     NSLayoutConstraint.activate([
       panel.topAnchor.constraint(equalTo: topAnchor),
@@ -471,8 +485,9 @@ final class MediaGalleryVideoControls: UIView {
       stack.centerYAnchor.constraint(equalTo: panel.contentView.centerYAnchor),
       playButton.widthAnchor.constraint(equalToConstant: 28),
       muteButton.widthAnchor.constraint(equalToConstant: 28),
+      pictureInPictureButton.widthAnchor.constraint(equalToConstant: 28),
     ])
-    update(elapsed: 0, duration: 0, isPlaying: false, isMuted: MediaGalleryVideoPlayer.prefersMuted)
+    update(elapsed: 0, duration: 0, isPlaying: false, isMuted: MediaVideoPlayer.prefersMuted)
   }
 
   @available(*, unavailable)
@@ -509,6 +524,30 @@ final class MediaGalleryVideoControls: UIView {
     }
   }
 
+  /// Shows a frame above the thumb for as long as the scrub lasts.
+  func showScrubPreview(_ image: UIImage) {
+    guard isScrubbing else { return }
+    scrubPreview.image = image
+    placeScrubPreview()
+    scrubPreview.show()
+  }
+
+  private func placeScrubPreview() {
+    guard let size = scrubPreview.image?.size, size.width > 0, size.height > 0 else { return }
+    let limit = MediaGalleryScrubFrames.maximumSize
+    let scale = min(limit.width / size.width, limit.height / size.height)
+    let fitted = CGSize(width: size.width * scale, height: size.height * scale)
+    let track = slider.trackRect(forBounds: slider.bounds)
+    let thumb = slider.thumbRect(forBounds: slider.bounds, trackRect: track, value: slider.value)
+    let x = slider.convert(CGPoint(x: thumb.midX, y: thumb.midY), to: self).x - fitted.width / 2
+    let frame = CGRect(
+      x: max(panel.frame.minX, min(x, panel.frame.maxX - fitted.width)), y: -fitted.height - 8,
+      width: fitted.width, height: fitted.height
+    )
+    // The thumb moves inside no animation; neither does the frame that follows it.
+    UIView.performWithoutAnimation { scrubPreview.frame = frame }
+  }
+
   static func format(_ seconds: Double) -> String {
     let total = max(0, Int(seconds.rounded(.down)))
     let hours = total / 3600
@@ -526,11 +565,13 @@ final class MediaGalleryVideoControls: UIView {
 
   @objc private func sliderChanged() {
     elapsedLabel.text = Self.format(Double(slider.value) * duration)
+    placeScrubPreview()
     onSeek?(Double(slider.value), false)
   }
 
   @objc private func sliderEnded() {
     isScrubbing = false
+    scrubPreview.hide()
     onSeek?(Double(slider.value), true)
     onScrubChange?(false)
   }

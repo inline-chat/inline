@@ -229,6 +229,11 @@ final class MessageAlbumView: UIView, UIScrollViewDelegate {
     return scroll
   }
 
+  /// Moving sideways brings another tile's video into view; the chat list does not see it.
+  func scrollViewDidScroll(_: UIScrollView) {
+    InlineVideoPlayback.shared.setNeedsUpdate()
+  }
+
   /// Cards stop one at a time, wherever the finger let go.
   func scrollViewWillEndDragging(
     _ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>
