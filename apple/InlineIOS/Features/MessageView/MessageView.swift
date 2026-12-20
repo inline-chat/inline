@@ -708,11 +708,13 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     return (background.resizableImage(withCapInsets: insets, resizingMode: .stretch), content)
   }
 
-  /// Whether a pan at `point` belongs to a code block or table that scrolls sideways.
+  /// Whether a pan at `point` belongs to a code block or table that scrolls sideways, or to the
+  /// waveform of the voice message that is playing.
   func scrollsHorizontally(at point: CGPoint) -> Bool {
     var view = hitTest(point, with: nil)
     while let current = view, current !== self {
       if let scroll = current as? UIScrollView, scroll.contentSize.width > scroll.bounds.width + 0.5 { return true }
+      if let voice = current as? VoiceMessageView, voice.scrubs(at: convert(point, to: voice)) { return true }
       view = current.superview
     }
     return false

@@ -366,7 +366,7 @@ class UIMessageView: UIView {
   lazy var videoView = createVideoView()
   lazy var floatingMetadataView = createFloatingMetadataView()
   lazy var documentView = createDocumentView()
-  lazy var voiceMessageViewController = createVoiceMessageViewController()
+  lazy var voiceMessageView = createVoiceMessageView()
   lazy var messageAttachmentEmbed = createMessageAttachmentEmbed()
   lazy var metadataView = createMessageTimeAndStatus()
   lazy var messageActionsContainer = createMessageActionsContainer()
@@ -1405,7 +1405,7 @@ class UIMessageView: UIView {
     guard fullMessage.documentInfo != nil || shouldShowVoiceMessage else { return }
 
     if shouldShowVoiceMessage {
-      containerStack.addArrangedSubview(voiceMessageViewController.view)
+      containerStack.addArrangedSubview(voiceMessageView)
       return
     }
 
