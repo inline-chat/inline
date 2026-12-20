@@ -139,8 +139,14 @@ public enum AttachmentMediaMaterializer {
   ) async throws -> FileMediaItem {
     // Off this thread: drafts nobody sent may have left originals behind.
     Task.detached(priority: .utility) { OriginalMediaStore.sweep() }
+    let hasAccess = url.startAccessingSecurityScopedResource()
+    defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
     return try await withBareFileFallback {
-      let video = FileMediaItem.video(try await FileCache.saveVideo(url: url, thumbnail: thumbnail))
+      // Apple's frameworks and the server take no WebM: it goes as an MP4 converted here, and
+      // Send as Original sends the WebM.
+      let converted = VideoCompressor.isWebM(url) ? try await convertedWebM(url) : nil
+      defer { if let converted { try? FileManager.default.removeItem(at: converted) } }
+      let video = FileMediaItem.video(try await FileCache.saveVideo(url: converted ?? url, thumbnail: thumbnail))
       do {
         try OriginalMediaStore.retain(copyOf: url, fileName: originalFileName, for: video)
       } catch {
@@ -149,11 +155,25 @@ public enum AttachmentMediaMaterializer {
       return video
     } fallback: {
       // Nobody chose Send as Original: a file that may carry camera, place or time details
-      // doesn't go as it is.
-      guard !(await OriginalMediaStore.videoMayCarryIdentifyingMetadata(url)) else {
+      // doesn't go as it is, unless it's a format no Apple device can open or clean.
+      if !VideoContainer.isUnsupportedBySystem(url),
+         await OriginalMediaStore.videoMayCarryIdentifyingMetadata(url)
+      {
         throw MaterializationError.videoNotPrepared
       }
       return .document(try await FileCache.saveDocumentWithThumbnail(url: url))
+    }
+  }
+
+  private static func convertedWebM(_ url: URL) async throws -> URL {
+    do {
+      return try await VideoCompressor.shared.convertWebM(at: url)
+    } catch {
+      if !Task.isCancelled {
+        Log.shared.warning("Couldn't convert a WebM video, sending it as a file: \(error)")
+        PerformanceTrace.healthEvent("app.fallback", data: ["fallback_kind": "webm_as_file"])
+      }
+      throw error
     }
   }
 

@@ -201,7 +201,7 @@ public enum PerformanceTrace {
     "send_outcome": ["sent", "failed", "commit_unknown", "canceled"],
     "fallback_kind": [
       "video_transcode_export_preset", "share_photo_heic_as_document", "share_photo_mime_as_document",
-      "create_thread_direct",
+      "create_thread_direct", "webm_as_file",
     ],
     // `plaintext` and `sync` come from extension builds before Apple filtering code was removed.
     "notification_outcome": [
