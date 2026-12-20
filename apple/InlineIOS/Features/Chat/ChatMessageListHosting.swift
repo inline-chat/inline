@@ -51,6 +51,10 @@ extension MessagesCollectionView: SendMessageAnimationListGate {
 protocol ChatMediaGalleryPresenting: UIView {
   /// Opens the gallery at `message`. False when it can't open now.
   func presentMediaGallery(for message: FullMessage, sourceImage: UIImage?) -> Bool
+
+  /// The part of the list between the navigation bar and the composer or keyboard, in the list's
+  /// own coordinates: where a video counts as seen. Empty in a preview, where nothing plays.
+  var mediaViewport: CGRect { get }
 }
 
 extension MessagesCollectionView: ChatMediaGalleryPresenting {}

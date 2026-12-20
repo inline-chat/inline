@@ -87,6 +87,7 @@ struct MediaTabView: View {
       MessageViewActions.sendDeleteMessage(messageId: message.messageId, peerId: message.peerId, chatId: message.chatId)
     }
     let registry = model.registry
+    actions.isAvailable = { [weak registry] in registry != nil }
     let viewer = MediaGalleryViewController(
       source: ChatMediaGallerySource(chatId: media.message.chatId, peer: media.message.peerId, anchor: anchor),
       initialItemID: anchor.id,

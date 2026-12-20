@@ -20,6 +20,8 @@ final class MediaGalleryViewController: UIViewController {
     /// Deletes the item's message. The gallery confirms first.
     var delete: ((MediaGalleryItem) -> Void)?
     var canDelete: (MediaGalleryItem) -> Bool = { $0.message?.out == true }
+    /// False once the screen these act on is gone, for a video that returns from Picture in Picture.
+    var isAvailable: () -> Bool = { true }
   }
 
   // MARK: - State
@@ -43,15 +45,19 @@ final class MediaGalleryViewController: UIViewController {
   private var needsSourceApply = false
   private var didFinish = false
 
-  private var player: MediaGalleryVideoPlayer?
-  private var playerItemID: Int64?
+  private var video: MediaGalleryVideo?
+  private var player: MediaVideoPlayer? { video?.player }
+  private var playerItemID: Int64? { video?.item.id }
+  /// The moment the opening video was playing at in the chat; it continues from there.
+  private var openingVideoTime: Double?
+  /// Chat videos wait while the gallery is open.
+  private var inlinePause: InlineVideoPause?
+  private var scrubFrames: MediaGalleryScrubFrames?
   private var resumeAfterScrub = false
   private var wasPlaying = false
   /// The rate to return to when a press-and-hold speed-up ends.
   private var rateBeforeHold: Float?
   private var chromeHideWork: DispatchWorkItem?
-  /// Where long videos were left, by message, for the rest of the app session.
-  private static var videoPositions: [Int64: Double] = [:]
 
   private weak var suppressedSourceView: UIView?
   private var suppressedSourceAlpha: CGFloat = 1
@@ -138,6 +144,26 @@ final class MediaGalleryViewController: UIViewController {
     )
   }
 
+  /// A video coming back from Picture in Picture, still playing.
+  convenience init(restoring video: MediaGalleryVideo) {
+    let item = video.item
+    let source: MediaGallerySource = if let message = item.message {
+      ChatMediaGallerySource(chatId: message.chatId, peer: message.peerId, anchor: item)
+    } else {
+      StaticMediaGallerySource(items: [item])
+    }
+    self.init(
+      source: source,
+      initialItemID: item.id,
+      sourceImage: nil,
+      sourceCornerRadius: video.origin.sourceCornerRadius,
+      // Without its chat on screen, the menu keeps only what works anywhere.
+      actions: video.origin.actions.isAvailable() ? video.origin.actions : Actions(),
+      sourceViewProvider: video.origin.sourceViewProvider
+    )
+    show(video)
+  }
+
   @available(*, unavailable)
   required init?(coder: NSCoder) {
     fatalError("init(coder:) has not been implemented")
@@ -168,6 +194,9 @@ final class MediaGalleryViewController: UIViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = .clear
+    // Read before the pages are made and before the chat's videos pause.
+    openingVideoTime = currentItem.flatMap { MediaGalleryVideo.key(for: $0) }
+      .flatMap { InlineVideoPlayback.shared.currentTime(for: $0) }
 
     backgroundView.backgroundColor = backgroundColor
     backgroundView.alpha = 0
@@ -315,8 +344,9 @@ final class MediaGalleryViewController: UIViewController {
     super.viewIsAppearing(animated)
     guard !didAnimateIn else { return }
     didAnimateIn = true
+    inlinePause = InlineVideoPause(.viewer)
     view.layoutIfNeeded()
-    animateIn()
+    if video != nil { appearWithVideo() } else { animateIn() }
   }
 
   override func viewDidDisappear(_ animated: Bool) {
@@ -334,6 +364,7 @@ final class MediaGalleryViewController: UIViewController {
     prefetcher.stopPrefetching()
     source.stop()
     restoreSuppressedSource()
+    inlinePause = nil
     onDismiss?()
   }
 
@@ -437,6 +468,15 @@ final class MediaGalleryViewController: UIViewController {
     }
     backdropAnimator = backdrop
     backdrop.startAnimation()
+  }
+
+  /// Picture in Picture flies back into the page itself, so everything is in place at once.
+  private func appearWithVideo() {
+    pager.layoutIfNeeded()
+    pager.isHidden = false
+    backgroundView.alpha = 1
+    applyChromeAlpha()
+    didFinishAppearing()
   }
 
   private static let openDuration: TimeInterval = 0.32
@@ -558,6 +598,38 @@ final class MediaGalleryViewController: UIViewController {
     animateOut()
   }
 
+  /// The video plays on in its own window; the gallery fades away without it.
+  func pictureInPictureDidStart() {
+    guard !isDismissing else { return }
+    isDismissing = true
+    isTransitioning = true
+    resignFirstResponder()
+    if openingAnimator?.state == .active { openingAnimator?.stopAnimation(true) }
+    openingAnimator = nil
+    if backdropAnimator?.state == .active { backdropAnimator?.stopAnimation(true) }
+    backdropAnimator = nil
+    stopVideo()
+    restoreSuppressedSource()
+    let finish = {
+      // From the presenter, so a share sheet or menu over the gallery goes with it.
+      (self.presentingViewController ?? self).dismiss(animated: false) { self.cleanUp() }
+    }
+    // Leaving the app starts it too, with nobody there to see a fade.
+    guard UIApplication.shared.applicationState == .active else {
+      finish()
+      return
+    }
+    UIView.animate(withDuration: 0.2) {
+      self.view.alpha = 0
+    } completion: { _ in
+      finish()
+    }
+  }
+
+  func pictureInPictureAvailabilityDidChange() {
+    updateVideoControls()
+  }
+
   // MARK: - Source thumbnail visibility
 
   /// Hides the thumbnail behind the current item so it doesn't show twice while dragging.
@@ -644,8 +716,8 @@ final class MediaGalleryViewController: UIViewController {
       let wasPlaying = player.isPlaying
       stopVideo()
       startVideoIfNeeded(autoplay: wasPlaying)
-    } else if let player {
-      currentCell?.attach(player: player)
+    } else if let video {
+      currentCell?.attach(video)
     }
     updateChrome()
     prefetchNeighbors()
@@ -813,7 +885,7 @@ final class MediaGalleryViewController: UIViewController {
   }
 
   /// The player, when it belongs to the page on screen.
-  private var currentPlayer: MediaGalleryVideoPlayer? {
+  private var currentPlayer: MediaVideoPlayer? {
     guard let player, playerItemID == currentItem?.id else { return nil }
     return player
   }
@@ -901,7 +973,7 @@ final class MediaGalleryViewController: UIViewController {
     if let player = currentPlayer {
       player.rate = rate
     } else {
-      MediaGalleryVideoPlayer.preferredRate = rate
+      MediaVideoPlayer.preferredRate = rate
     }
     if let item = currentItem {
       topBar.menuButton.menu = makeMenu(for: item)
@@ -913,7 +985,7 @@ final class MediaGalleryViewController: UIViewController {
     if let player = currentPlayer {
       player.isMuted.toggle()
     } else {
-      MediaGalleryVideoPlayer.prefersMuted.toggle()
+      MediaVideoPlayer.prefersMuted.toggle()
     }
     updateVideoControls()
   }
@@ -921,8 +993,8 @@ final class MediaGalleryViewController: UIViewController {
   private func makeMenu(for item: MediaGalleryItem) -> UIMenu {
     var children: [UIMenuElement] = []
     if item.kind == .video {
-      let current = currentPlayer?.rate ?? MediaGalleryVideoPlayer.preferredRate
-      let speeds = MediaGalleryVideoPlayer.rates.map { rate in
+      let current = currentPlayer?.rate ?? MediaVideoPlayer.preferredRate
+      let speeds = MediaVideoPlayer.rates.map { rate in
         UIAction(title: Self.rateTitle(rate), state: rate == current ? .on : .off) { [weak self] _ in
           self?.setRate(rate)
         }
@@ -986,15 +1058,25 @@ final class MediaGalleryViewController: UIViewController {
     let controls = bottomBar.videoControls
     controls.playButton.addAction(UIAction { [weak self] _ in self?.toggleVideoPlayback() }, for: .touchUpInside)
     controls.muteButton.addAction(UIAction { [weak self] _ in self?.toggleMute() }, for: .touchUpInside)
-    controls.onSeek = { [weak self] fraction, exact in self?.player?.seek(to: fraction, exact: exact) }
+    controls.pictureInPictureButton.addAction(UIAction { [weak self] _ in
+      self?.video?.startPictureInPicture()
+    }, for: .touchUpInside)
+    controls.onSeek = { [weak self] fraction, exact in
+      guard let self, let player else { return }
+      player.seek(to: fraction, exact: exact)
+      if !exact { scrubFrames?.request(seconds: fraction * knownDuration(of: player)) }
+    }
     controls.onScrubChange = { [weak self] scrubbing in
       guard let self, let player else { return }
       if scrubbing {
         chromeHideWork?.cancel()
         resumeAfterScrub = player.isPlaying
         player.pause()
-      } else if resumeAfterScrub {
-        player.play()
+        beginScrubPreview()
+      } else {
+        scrubFrames?.cancel()
+        // Let go at the very end, the video stays there instead of starting over.
+        if resumeAfterScrub, !player.isAtEnd { player.play() }
       }
     }
   }
@@ -1253,12 +1335,18 @@ final class MediaGalleryViewController: UIViewController {
 
   private func startVideoIfNeeded(autoplay: Bool) {
     guard !isDismissing, let item = currentItem, item.kind == .video else { return }
-    if let player, playerItemID == item.id {
-      currentCell?.attach(player: player)
+    if let video, video.item.id == item.id {
+      currentCell?.attach(video)
       return
     }
     guard let url = Self.playableURL(for: item) else { return }
     stopVideo()
+    let key = MediaGalleryVideo.key(for: item)
+    // Taking over from the chat or from Picture in Picture continues at the moment shown there.
+    let startTime = key.flatMap { VideoPictureInPicture.shared.currentTime(for: $0) }
+      ?? (item.id == openingItemID ? openingVideoTime : nil)
+    openingVideoTime = nil
+    VideoPictureInPicture.shared.end()
     // A video that is not on disk plays from its native download, which the chat then keeps,
     // instead of streaming a second copy from the CDN.
     var stream: NativeVideoStream?
@@ -1266,21 +1354,54 @@ final class MediaGalleryViewController: UIViewController {
       stream = FileDownloader.shared.videoStream(video: video, for: message)
     }
     let knownDuration = Double(item.duration ?? 0)
-    let player = MediaGalleryVideoPlayer(url: url, stream: stream, fallbackDuration: knownDuration)
-    player.onUpdate = { [weak self] in self?.updateVideoControls() }
-    // Short clips loop, as in Telegram; long videos pick up where they were left.
-    player.loops = knownDuration > 0 && knownDuration <= Self.loopingDuration
-    if item.message != nil, let position = Self.videoPositions[item.id] {
-      player.seek(toSeconds: position)
+    let player = MediaVideoPlayer(
+      url: url, stream: stream, fallbackDuration: knownDuration, hasAudio: item.video?.video.hasAudio,
+      position: key, startTime: startTime
+    )
+    player.onAudioDenied = { error in
+      ToastManager.shared.showToast(
+        error.localizedDescription,
+        type: .error,
+        systemImage: "exclamationmark.triangle.fill"
+      )
     }
-    self.player = player
-    playerItemID = item.id
-    wasPlaying = false
-    currentCell?.attach(player: player)
+    // Short clips loop, as in Telegram; long videos pick up where they were left.
+    player.loops = knownDuration > 0 && knownDuration <= MediaVideoPlayer.loopingDuration
+    let started = MediaGalleryVideo(
+      item: item, player: player,
+      origin: .init(actions: actions, sourceCornerRadius: sourceCornerRadius, sourceViewProvider: sourceViewProvider)
+    )
+    started.scene = view.window?.windowScene
+    show(started)
+    currentCell?.attach(started)
     if autoplay {
       player.play()
     }
     updateVideoControls()
+  }
+
+  private func show(_ video: MediaGalleryVideo) {
+    self.video = video
+    video.gallery = self
+    video.player.onUpdate = { [weak self] in self?.updateVideoControls() }
+    wasPlaying = false
+  }
+
+  private func knownDuration(of player: MediaVideoPlayer) -> Double {
+    player.duration > 0 ? player.duration : Double(currentItem?.duration ?? 0)
+  }
+
+  /// Frames come only from a video on this device: reading a streamed one would fetch its parts
+  /// out of order.
+  private func beginScrubPreview() {
+    guard let url = Self.existingFile(currentItem?.mediaURL) else {
+      scrubFrames = nil
+      return
+    }
+    let frames = scrubFrames.flatMap { $0.url == url ? $0 : nil }
+      ?? MediaGalleryScrubFrames(url: url, scale: displayScale)
+    frames.onFrame = { [weak self] image in self?.bottomBar.videoControls.showScrubPreview(image) }
+    scrubFrames = frames
   }
 
   /// The current page's player, for device tests.
@@ -1310,19 +1431,18 @@ final class MediaGalleryViewController: UIViewController {
     return item.fallbackURL
   }
 
-  /// Clips up to this long loop.
-  private static let loopingDuration: Double = 30
   /// Videos at least this long skip from a double tap; shorter ones zoom.
   private static let skippableDuration: Double = 30
-  /// Videos at least this long remember where they were left.
-  private static let resumableDuration: Double = 20
 
   private func stopVideo() {
-    guard let player else { return }
-    rememberPosition(of: player)
-    player.stop()
-    self.player = nil
-    playerItemID = nil
+    guard let video else { return }
+    self.video = nil
+    video.gallery = nil
+    video.player.onUpdate = nil
+    // One in Picture in Picture plays on there.
+    if !VideoPictureInPicture.shared.holds(video) { video.player.stop() }
+    scrubFrames?.cancel()
+    scrubFrames = nil
     rateBeforeHold = nil
     wasPlaying = false
     chromeHideWork?.cancel()
@@ -1331,19 +1451,7 @@ final class MediaGalleryViewController: UIViewController {
     }
   }
 
-  /// Keeps a long video's position when it's left mid-way; near either end, it starts over.
-  private func rememberPosition(of player: MediaGalleryVideoPlayer) {
-    guard let id = playerItemID, items.first(where: { $0.id == id })?.message != nil else { return }
-    let duration = player.duration
-    let time = player.currentTime
-    if duration >= Self.resumableDuration, time > 5, time < duration - 5 {
-      Self.videoPositions[id] = time
-    } else {
-      Self.videoPositions[id] = nil
-    }
-  }
-
-  private func videoState(of player: MediaGalleryVideoPlayer) -> MediaGalleryPageCell.VideoState {
+  private func videoState(of player: MediaVideoPlayer) -> MediaGalleryPageCell.VideoState {
     MediaGalleryPageCell.VideoState(
       isPlaying: player.isPlaying,
       isBuffering: player.isBuffering,
@@ -1370,7 +1478,9 @@ final class MediaGalleryViewController: UIViewController {
         isPlaying: player.isPlaying,
         isMuted: player.isMuted
       )
+      bottomBar.videoControls.pictureInPictureButton.isEnabled = video?.canStartPictureInPicture == true
       currentCell?.setVideoState(videoState(of: player))
+      currentCell?.updatePicture()
       let isPlaying = player.isPlaying && !player.isBuffering
       if isPlaying != wasPlaying {
         wasPlaying = isPlaying
@@ -1381,8 +1491,9 @@ final class MediaGalleryViewController: UIViewController {
         elapsed: 0,
         duration: Double(item.duration ?? 0),
         isPlaying: false,
-        isMuted: MediaGalleryVideoPlayer.prefersMuted
+        isMuted: MediaVideoPlayer.prefersMuted
       )
+      bottomBar.videoControls.pictureInPictureButton.isEnabled = false
     }
   }
 
@@ -1464,6 +1575,7 @@ extension MediaGalleryViewController: UICollectionViewDataSource, UICollectionVi
     cell.configure(
       item: item,
       placeholder: item.id == openingItemID ? openingImage : nil,
+      isCurrentFrame: item.id == openingItemID && openingVideoTime != nil,
       pageGap: pageGap,
       displayScale: displayScale
     )
@@ -1513,9 +1625,9 @@ extension MediaGalleryViewController: UICollectionViewDataSource, UICollectionVi
       if player.player.timeControlStatus != .paused { player.player.rate = previous }
       return true
     }
-    if let player, playerItemID == item.id {
-      cell.attach(player: player)
-      cell.setVideoState(videoState(of: player))
+    if let video, video.item.id == item.id {
+      cell.attach(video)
+      cell.setVideoState(videoState(of: video.player))
     }
     return cell
   }

@@ -1645,6 +1645,22 @@ public extension AppDatabase {
       }
     }
 
+    migrator.registerMigration("media playback positions") { db in
+      // Where the user stopped a long video, voice message or audio file, so it continues there.
+      // Local to this device; never synced. Keyed by account, as reading places are. `mediaId`
+      // tells a replaced file from the one the position was for.
+      try db.create(table: "mediaPlaybackPosition") { table in
+        table.column("userId", .integer).notNull()
+        table.column("chatId", .integer).notNull()
+        table.column("messageId", .integer).notNull()
+        table.column("mediaId", .integer).notNull()
+        table.column("position", .double).notNull()
+        table.column("duration", .double).notNull()
+        table.column("updatedAt", .datetime).notNull()
+        table.primaryKey(["userId", "chatId", "messageId"])
+      }
+    }
+
     return migrator
   }
 }

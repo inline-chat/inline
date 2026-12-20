@@ -135,7 +135,9 @@ extension MessageBlock {
       blocks.append(MessageBlock(kind: .document, input: .init(
         id: "document",
         position: .aboveText,
-        width: .fixed(DocumentView.preferredWidth(fileName: document.fileName, size: document.size)),
+        width: .fixed(DocumentView.preferredWidth(
+          fileName: document.fileName, size: document.size, mimeType: document.mimeType
+        )),
         height: DocumentView.preferredHeight
       )))
     } else if model.hasVoice {

@@ -54,6 +54,7 @@ struct DocumentThumbnailGeneratorTests {
         table.column("photoId", .integer).unique()
         table.column("date", .datetime).notNull()
         table.column("format", .text).notNull()
+        table.column("transparent", .boolean)
       }
       try db.create(table: "photoSize") { table in
         table.autoIncrementedPrimaryKey("id")

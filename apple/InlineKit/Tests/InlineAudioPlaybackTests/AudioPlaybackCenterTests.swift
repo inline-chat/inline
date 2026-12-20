@@ -154,7 +154,9 @@ struct AudioPlaybackCenterTests {
   @Test("play exposes now-playing presentation")
   func playExposesNowPlayingPresentation() async throws {
     let engine = TestAudioPlaybackEngine(duration: 42)
-    let center = AudioPlaybackCenter(engine: engine, userDefaults: makeUserDefaults())
+    let center = AudioPlaybackCenter(
+      engine: engine, userDefaults: makeUserDefaults(), audioSession: InlineAudioSession(deactivate: {})
+    )
     let item = makeItem()
     let presentation = makePresentation()
     let fileURL = makeFileURL()
@@ -176,7 +178,9 @@ struct AudioPlaybackCenterTests {
   @Test("toggle or play reloads current item when source URL changes")
   func toggleOrPlayReloadsCurrentItemWhenSourceURLChanges() async throws {
     let engine = TestAudioPlaybackEngine(duration: 42)
-    let center = AudioPlaybackCenter(engine: engine, userDefaults: makeUserDefaults())
+    let center = AudioPlaybackCenter(
+      engine: engine, userDefaults: makeUserDefaults(), audioSession: InlineAudioSession(deactivate: {})
+    )
     let item = makeItem()
     let presentation = makePresentation()
     let firstURL = makeFileURL()
@@ -231,7 +235,9 @@ struct AudioPlaybackCenterTests {
   @Test("finish closes now-playing while preserving controls")
   func finishClosesNowPlayingWhilePreservingControls() async throws {
     let engine = TestAudioPlaybackEngine(duration: 9)
-    let center = AudioPlaybackCenter(engine: engine, userDefaults: makeUserDefaults())
+    let center = AudioPlaybackCenter(
+      engine: engine, userDefaults: makeUserDefaults(), audioSession: InlineAudioSession(deactivate: {})
+    )
 
     center.setPlaybackRate(1.5)
     center.setVolume(0.6)

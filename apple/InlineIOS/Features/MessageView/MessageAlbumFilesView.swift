@@ -17,7 +17,8 @@ final class MessageAlbumFilesView: UIView {
   /// The width the widest row asks for.
   static func preferredWidth(for items: [FullMessage]) -> CGFloat {
     items.map { item in
-      DocumentView.preferredWidth(fileName: item.documentInfo?.document.fileName, size: item.documentInfo?.document.size)
+      let document = item.documentInfo?.document
+      return DocumentView.preferredWidth(fileName: document?.fileName, size: document?.size, mimeType: document?.mimeType)
     }.max() ?? 0
   }
 

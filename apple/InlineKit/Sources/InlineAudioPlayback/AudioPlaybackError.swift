@@ -25,4 +25,16 @@ public enum AudioPlaybackError: LocalizedError, Sendable {
       message
     }
   }
+
+  /// What to tell the person who tried to play a voice message or a file.
+  public static func message(for error: any Error, kind: AudioPlaybackItem.Kind) -> String {
+    switch error as? AudioPlaybackError {
+    case nil, .playbackUnavailable?, .preparationFailed?:
+      kind == .voice
+        ? "Couldn't play this voice message. Try again."
+        : String(localized: "Couldn't play this audio. Try again.")
+    case let error?:
+      error.localizedDescription
+    }
+  }
 }

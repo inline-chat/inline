@@ -88,6 +88,17 @@ public enum AutoDownloadPolicy {
     }
     return true
   }
+
+  /// Whether to fetch the start of a video that is too large to download on its own. Off when
+  /// the user turned media auto-download off, and wherever it would wait for Wi-Fi.
+  @MainActor
+  public static func shouldPreloadVideoStart(sizeBytes: Int64?) -> Bool {
+    let settings = INUserSettings.current.autoDownload
+    guard let sizeBytes, sizeBytes > 0, settings.maxMegabytes(for: .media) > 0,
+          !settings.shouldDownload(kind: .media, sizeBytes: sizeBytes)
+    else { return false }
+    return AutoDownloadNetwork.allowsCellular || !AutoDownloadNetwork.isMetered
+  }
 }
 
 /// Whether auto-download may use cellular data on this device. Low Data Mode counts as cellular.

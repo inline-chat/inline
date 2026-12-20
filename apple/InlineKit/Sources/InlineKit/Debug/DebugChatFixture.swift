@@ -101,6 +101,8 @@ public final class DebugChatFixture {
       }
       // With a bridge manifest, the newest messages are the agent's, as the bridge rendered them.
       let firstBridge = messageCount - (bridge?.messages.count ?? 0) + 1
+      // With `--playback-harness`, the newest messages are media that really plays.
+      let firstPlayback = PlaybackDebugFixture.isRequested ? messageCount - PlaybackDebugFixture.messageCount + 1 : .max
       for index in Int(floor) ... messageCount {
         if let bridge, index >= firstBridge {
           let item = bridge.messages[index - firstBridge]
@@ -111,6 +113,11 @@ public final class DebugChatFixture {
             blockContentPayload: item.blocks, entities: item.entities
           )
           try message.saveMessage(db)
+        } else if index >= firstPlayback {
+          try PlaybackDebugFixture.insert(
+            db, number: index - firstPlayback + 1, messageId: Int64(index), chatId: chatId, me: 1, other: 2,
+            date: start.addingTimeInterval(Double(index) * step)
+          )
         } else {
           try Self.seed(db, index: index, chatId: chatId, start: start, step: step, now: now, run: run)
         }

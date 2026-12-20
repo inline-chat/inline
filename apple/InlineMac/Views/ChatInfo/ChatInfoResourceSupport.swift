@@ -235,29 +235,6 @@ enum ChatInfoResourceFiles {
     return await FileCache.shared.downloadAndWait(photo: photo, reloadMessageOnFinish: message)
   }
 
-  static func ensureVideo(
-    _ video: VideoInfo,
-    message: Message,
-    progress: @escaping @MainActor (Double) -> Void
-  ) async throws -> URL {
-    let recorded = localURL(.videos, path: video.video.localPath)
-    if await fileExists(recorded), let recorded { return recorded }
-
-    progress(0)
-    let subscription = FileDownloader.shared.videoProgressPublisher(videoId: video.id)
-      .receive(on: DispatchQueue.main)
-      .sink { value in
-        guard value.error == nil, value.totalBytes > 0 else { return }
-        MainActor.assumeIsolated { progress(value.progress) }
-      }
-    defer { subscription.cancel() }
-    return try await withCheckedThrowingContinuation { continuation in
-      FileDownloader.shared.downloadVideo(video: video, for: message, priority: .userInitiated) {
-        continuation.resume(with: $0)
-      }
-    }
-  }
-
   static func ensureDocument(_ document: DocumentInfo, message: Message) async throws -> URL {
     let recorded = recordedURL(for: document)
     if await fileExists(recorded), let recorded { return recorded }

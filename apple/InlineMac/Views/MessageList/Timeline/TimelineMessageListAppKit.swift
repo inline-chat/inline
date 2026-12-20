@@ -1102,6 +1102,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     list.onLayout = { [weak self] _ in
       // Widgets mount into rows that show once the list rests (it has no NSScrollView to tell them).
       MessageWidgetHost.shared.listLaidOut()
+      InlineVideoPlayback.shared.setNeedsUpdate()
       self?.updateUnreadIfNeeded()
       self?.reportPlace()
       self?.updateScrollToBottomButton()
@@ -1110,6 +1111,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     }
     list.onScrollEnded = { [weak self] in
       MessageWidgetHost.shared.listScrollEnded()
+      InlineVideoPlayback.shared.setNeedsUpdate()
       self?.updateCellScrollState(.idle)
       self?.updateUnreadIfNeeded()
       self?.saveReadingPlace()
@@ -4058,3 +4060,14 @@ enum TimelineGestureLog {
   }
 }
 #endif
+
+extension TimelineListView: InlineVideoViewport {
+  func inlineVideoVisibility(of view: NSView) -> InlineVideoVisibility? {
+    guard let picture = presentedFrame(of: view) else { return nil }
+    var viewport = bounds
+    // Flipped: the toolbar's inset is at the small y.
+    viewport.origin.y += topInset
+    viewport.size.height = max(0, viewport.height - topInset - bottomInset)
+    return InlineVideoVisibility(picture: picture, viewport: viewport)
+  }
+}

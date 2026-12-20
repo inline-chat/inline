@@ -14,7 +14,11 @@ final class ComposeVoiceRecorder: NSObject, AVAudioRecorderDelegate {
   private var capturedDuration: TimeInterval = 0
   private var lastProgressAt: TimeInterval = 0
   private var lastMeteredAt: TimeInterval = 0
-  private var sessionToken: InlineAudioSession.Token?
+  private var sessionToken: InlineAudioSession.Token? {
+    didSet { videoPause = sessionToken == nil ? nil : videoPause ?? InlineVideoPause(.covered) }
+  }
+  /// Chat videos wait for as long as the recorder has the audio session.
+  private var videoPause: InlineVideoPause?
 
   var onUpdate: ((TimeInterval, [UInt8]) -> Void)?
   var onUnexpectedStop: ((ComposeVoiceRecorderError) -> Void)?

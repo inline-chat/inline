@@ -3,7 +3,8 @@ import InlineKit
 import SwiftUI
 import UIKit
 
-/// The compact playback surface shared by chat headers and navigation roots.
+/// The compact playback surface shared by chat headers and navigation roots, for voice messages
+/// and audio files.
 public struct VoicePlaybackPill: View {
   public static let height: CGFloat = 52
   public static func preferredHeight(compatibleWith traits: UITraitCollection) -> CGFloat {
@@ -90,7 +91,7 @@ public struct VoicePlaybackPill: View {
       }
     } label: {
       VStack(alignment: .leading, spacing: 2) {
-        Text(content.display?.senderName ?? String(localized: "Voice message"))
+        Text(title)
           .font(.system(size: titleFontSize, weight: .medium))
           .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
           .foregroundStyle(.primary)
@@ -122,14 +123,8 @@ public struct VoicePlaybackPill: View {
     }
     .buttonStyle(PillControlButtonStyle(pressedScale: 1))
     .disabled(content.openTarget == nil)
-    .accessibilityLabel(
-      "Voice message from \(content.display?.senderName ?? "Unknown sender") in \(content.display?.parentTitle ?? "chat")"
-    )
-    .accessibilityValue(
-      content.isLoading
-        ? "Downloading"
-        : "\(timeLabel(content.currentTime)) of \(timeLabel(content.duration))"
-    )
+    .accessibilityLabel(accessibilityTitle)
+    .accessibilityValue(accessibilityProgress)
     .accessibilityHint("Opens the original message")
   }
 
@@ -180,7 +175,7 @@ public struct VoicePlaybackPill: View {
         .contentShape(.rect)
     }
     .buttonStyle(PillControlButtonStyle())
-    .accessibilityLabel("Close voice playback")
+    .accessibilityLabel(isVoice ? "Close voice playback" : "Close audio")
   }
 
   private var capsuleHeight: CGFloat {
@@ -226,30 +221,45 @@ public struct VoicePlaybackPill: View {
         .accessibilityLabel("Downloading voice message")
       } else {
         Button { player.toggleCurrentPlayback() } label: {
-          Image(systemName: content.isPlaying ? "pause.fill" : "play.fill")
-            .font(.system(size: 18, weight: .semibold))
-            .contentTransition(
-              reduceMotion ? .identity : .symbolEffect(.replace.magic(fallback: .downUp.byLayer), options: .speed(1.4))
-            )
-            .frame(width: 44, height: 44)
-            .contentShape(.rect)
+          Group {
+            if content.isBuffering {
+              ProgressView()
+            } else {
+              Image(systemName: content.isPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .contentTransition(
+                  reduceMotion
+                    ? .identity
+                    : .symbolEffect(.replace.magic(fallback: .downUp.byLayer), options: .speed(1.4))
+                )
+            }
+          }
+          .frame(width: 44, height: 44)
+          .contentShape(.rect)
         }
         .buttonStyle(PillControlButtonStyle())
         .transition(.scale(scale: 0.6).combined(with: .opacity))
-        .accessibilityLabel(content.isPlaying ? "Pause voice message" : "Play voice message")
+        .accessibilityLabel(
+          isVoice
+            ? (content.isPlaying ? "Pause voice message" : "Play voice message")
+            : (content.isPlaying ? "Pause audio" : "Play audio")
+        )
       }
     }
     .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: content.isLoading)
     .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: content.isPlaying)
+    .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: content.isBuffering)
   }
 
-  /// Everything the pill renders for the selected voice message.
+  /// Everything the pill renders for the selected audio.
   private struct Snapshot: Equatable {
+    var kind = AudioPlaybackItem.Kind.voice
     var display: AudioPlaybackDisplay?
     var openTarget: AudioPlaybackOpenTarget?
     var isLoading = false
     var loadingProgress: Double?
     var isPlaying = false
+    var isBuffering = false
     var currentTime: TimeInterval = 0
     var duration: TimeInterval = 0
   }
@@ -264,11 +274,13 @@ public struct VoicePlaybackPill: View {
       )
     }
     let state = player.state
-    guard state.item?.kind == .voice else { return nil }
+    guard let item = state.item else { return nil }
     return Snapshot(
+      kind: item.kind,
       display: state.display,
       openTarget: state.openTarget,
       isPlaying: state.isPlaying || player.isStartingPlayback,
+      isBuffering: state.isBuffering,
       currentTime: state.currentTime,
       duration: state.duration
     )
@@ -276,6 +288,32 @@ public struct VoicePlaybackPill: View {
 
   private var content: Snapshot {
     liveContent ?? lastContent ?? Snapshot()
+  }
+
+  private var isVoice: Bool { content.kind == .voice }
+
+  /// Who spoke, or the file's name.
+  private var title: String {
+    let display = content.display
+    return isVoice
+      ? display?.senderName ?? String(localized: "Voice message")
+      : display?.title ?? String(localized: "Audio")
+  }
+
+  private var accessibilityTitle: Text {
+    let display = content.display
+    let chat = display?.parentTitle ?? "chat"
+    return isVoice
+      ? Text("Voice message from \(display?.senderName ?? "Unknown sender") in \(chat)")
+      : Text("\(title) in \(chat)")
+  }
+
+  private var accessibilityProgress: Text {
+    let content = content
+    if content.isLoading { return Text("Downloading") }
+    let time = AudioPlaybackTime.label(content.currentTime)
+    guard content.duration > 0 else { return Text(verbatim: time) }
+    return Text("\(time) of \(AudioPlaybackTime.label(content.duration))")
   }
 
   private var context: String? {
@@ -298,16 +336,11 @@ public struct VoicePlaybackPill: View {
       }
       return String(localized: "Downloading…")
     }
-    return "\(timeLabel(content.currentTime)) / \(timeLabel(content.duration))"
+    return AudioPlaybackTime.progressLabel(content.currentTime, duration: content.duration)
   }
 
   private func rateLabel(_ rate: Float) -> String {
     rate == rate.rounded() ? "\(Int(rate))×" : "\(rate)×"
-  }
-
-  private func timeLabel(_ seconds: TimeInterval) -> String {
-    let wholeSeconds = Int(max(seconds.isFinite ? seconds : 0, 0))
-    return String(format: "%d:%02d", wholeSeconds / 60, wholeSeconds % 60)
   }
 }
 
