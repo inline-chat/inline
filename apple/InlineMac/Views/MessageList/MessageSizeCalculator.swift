@@ -146,11 +146,11 @@ class MessageSizeCalculator {
     style: RenderStyle,
     emojiMessage: Bool,
     isSticker: Bool,
-    isPngPhotoWithoutCaption: Bool = false
+    isTransparentPhotoWithoutCaption: Bool = false
   ) -> Bool {
     switch style {
     case .bubble:
-      return !emojiMessage && !isSticker && !isPngPhotoWithoutCaption
+      return !emojiMessage && !isSticker && !isTransparentPhotoWithoutCaption
     case .minimal:
       return false
     }
@@ -161,7 +161,12 @@ class MessageSizeCalculator {
     return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
   }
 
-  private func isPNGPhotoMessage(_ message: FullMessage) -> Bool {
+  /// A photo that shows without a bubble, so its see-through parts aren't filled with the bubble's
+  /// color. A PNG the server hasn't checked is taken to be transparent.
+  private func isTransparentPhotoMessage(_ message: FullMessage) -> Bool {
+    if let transparent = message.photoInfo?.photo.transparent {
+      return transparent
+    }
     if message.photoInfo?.photo.format == .png {
       return true
     }
@@ -896,12 +901,12 @@ class MessageSizeCalculator {
     let emojiMessage =
       !hasReply && !hasForwardHeader && !hasReplyThreadSummary && isTextOnly &&
       emojiInfo.isAllEmojis && emojiInfo.count > 0
-    let isPngPhotoWithoutCaption = isPNGPhotoMessage(message) && !hasNonEmptyCaption(message)
+    let isTransparentPhotoWithoutCaption = isTransparentPhotoMessage(message) && !hasNonEmptyCaption(message)
     let hasBubbleColor = hasBubbleColor(
       style: .bubble,
       emojiMessage: emojiMessage,
       isSticker: isSticker,
-      isPngPhotoWithoutCaption: isPngPhotoWithoutCaption
+      isTransparentPhotoWithoutCaption: isTransparentPhotoWithoutCaption
     )
     let usesOutgoingBubbleStyle = isOutgoing && hasBubbleColor
     // The gap to the Ack pill counts from where the time ends, or from its backdrop over media and bare emoji.
