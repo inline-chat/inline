@@ -502,7 +502,7 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
                       onClick={() => props.session.workspace.open({ kind: "user", userId: member().userId })}
                       {...stylex.attrs(styles.memberRow)}
                     >
-                      <Avatar name={name()} seed={user() ? userAvatarSeed(user()!) : member().userId} src={user()?.photoUrl} size="small" />
+                      <Avatar name={name()} seed={user() ? userAvatarSeed(user()!) : member().userId} src={user()?.photoUrl} transparent={user()?.photoTransparent} size="small" />
                       <span dir="auto" {...stylex.attrs(styles.memberName)}>
                         {name()}
                       </span>
@@ -615,7 +615,7 @@ export function UserPane(props: Common & { userId: UserID; onChatOpened?: () => 
     <Page title="">
       <div {...stylex.attrs(styles.profile)}>
         <Show when={user()}>
-          {(user) => <Avatar name={name()} seed={userAvatarSeed(user())} src={user().photoUrl} size="large" label={`${name()}'s photo`} />}
+          {(user) => <Avatar name={name()} seed={userAvatarSeed(user())} src={user().photoUrl} transparent={user().photoTransparent} size="large" label={`${name()}'s photo`} />}
         </Show>
         <h1 dir="auto" {...stylex.attrs(styles.title)}>
           {name()}
@@ -975,6 +975,7 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
                             name={name()}
                             seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
                             src={entry().user?.photoUrl}
+                            transparent={entry().user?.photoTransparent}
                             size="small"
                           />
                           <span dir="auto" {...stylex.attrs(styles.memberName)}>
@@ -1104,6 +1105,7 @@ function PrivateMembersForm(props: { model: ThreadPlacement; spaceId: SpaceID; m
                     name={name()}
                     seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
                     src={entry().user?.photoUrl}
+                    transparent={entry().user?.photoTransparent}
                     size="small"
                   />
                   <span dir="auto" {...stylex.attrs(styles.memberName)}>
@@ -1309,7 +1311,7 @@ export function BotsSection(props: Common) {
 function BotAvatar(props: { session: AccountSession; userId: UserID; name: string }) {
   // Bot rows are keyed by user ID, so the bot is fixed for this avatar's life.
   const user = createModel(() => new SubscribedUser(props.session, props.userId))
-  return <Avatar name={props.name} seed={props.userId} src={user.row.get()?.photoUrl} size="small" />
+  return <Avatar name={props.name} seed={props.userId} src={user.row.get()?.photoUrl} transparent={user.row.get()?.photoTransparent} size="small" />
 }
 
 /** One user's row, kept on the page while a view shows it. */

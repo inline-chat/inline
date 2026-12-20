@@ -229,6 +229,8 @@ export type InlineUploadPublication = {
       format: "jpeg" | "png"
       width: number
       height: number
+      /** Null when it could not be read. */
+      transparent: boolean | null
       stripped: Buffer | null
       strippedIv: Buffer | null
       strippedTag: Buffer | null
@@ -1215,6 +1217,7 @@ export class InlineUploadRepository {
               format: publication.media.format,
               width: publication.media.width,
               height: publication.media.height,
+              transparent: publication.media.transparent,
               stripped: publication.media.stripped,
               strippedIv: publication.media.strippedIv,
               strippedTag: publication.media.strippedTag,

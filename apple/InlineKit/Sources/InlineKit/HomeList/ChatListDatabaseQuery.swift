@@ -124,6 +124,7 @@ public enum ChatListDatabaseQuery {
         "peerUser"."profileLocalPath" AS "profileLocalPath",
         "peerUser"."profilePhotoId" AS "profilePhotoID",
         "peerUser"."profileStrippedThumb" AS "profileStrippedThumb",
+        "peerUser"."profilePhotoTransparent" AS "profilePhotoTransparent",
 
         "lastMessage"."messageId" AS "lastMessageID",
         "lastMessage"."date" AS "lastMessageDate",
@@ -151,6 +152,7 @@ public enum ChatListDatabaseQuery {
         "lastSender"."profileLocalPath" AS "senderProfileLocalPath",
         "lastSender"."profilePhotoId" AS "senderProfilePhotoID",
         "lastSender"."profileStrippedThumb" AS "senderProfileStrippedThumb",
+        "lastSender"."profilePhotoTransparent" AS "senderProfilePhotoTransparent",
 
         "draft2"."text" AS "draftText",
         "draft2"."revision" AS "draftRevision",
@@ -268,6 +270,7 @@ public enum ChatListDatabaseQuery {
         profileLocalPath: profileLocalPath,
         profilePhotoID: row[.profilePhotoID],
         profileStrippedThumb: row[.profileStrippedThumb],
+        profilePhotoTransparent: row[.profilePhotoTransparent],
         remoteURL: profileCDNURL.flatMap(URL.init(string:)),
         localURL: preparedAvatarLocalURL(
           path: profileLocalPath,
@@ -385,6 +388,7 @@ public enum ChatListDatabaseQuery {
       profileLocalPath: profileLocalPath,
       profilePhotoID: row[.senderProfilePhotoID],
       profileStrippedThumb: row[.senderProfileStrippedThumb],
+      profilePhotoTransparent: row[.senderProfilePhotoTransparent],
       remoteURL: profileCDNURL.flatMap(URL.init(string:)),
       localURL: preparedAvatarLocalURL(
         path: profileLocalPath,

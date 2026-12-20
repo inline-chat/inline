@@ -19,7 +19,7 @@
  *   layer the content uses.
  */
 
-import { unavailableActionText, userDisplayName, userShortName, type ButtonModel, type SafeLink } from "@inline/chat-ui"
+import { type ButtonModel, personPhoto, type SafeLink, unavailableActionText, userDisplayName, userShortName } from "@inline/chat-ui"
 import { rowKey, type ActionAnswer, type ChatRow, type MediaContent, type MessageRowId, type UserRow } from "@inline/core-protocol"
 import type { UserID } from "@inline/ids"
 import type { Destination } from "@inline/view"
@@ -54,7 +54,7 @@ export const contentNames = (peekRow: ChatContentOptions["peekRow"]): ContentNam
     user: (id) => {
       const row = user(id)
       if (!row) return undefined
-      return { name: userDisplayName(row), seed: id, ...(row.photoUrl ? { photoUrl: row.photoUrl } : {}) }
+      return { name: userDisplayName(row), seed: id, ...personPhoto(row) }
     },
     forwardTitle: (forward) => {
       const peer = forward.fromPeer

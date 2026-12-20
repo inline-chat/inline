@@ -57,6 +57,8 @@ public struct ChatListUserAvatarDescriptor: Codable, Hashable, Sendable {
   public let profilePhotoID: Int64?
   /// The photo's stripped thumbnail, drawn blurred until a size loads.
   public let profileStrippedThumb: Data?
+  /// Some part of the photo is see-through; nil when the server hasn't checked.
+  public let profilePhotoTransparent: Bool?
   public let remoteURL: URL?
   public let localURL: URL?
   /// A bot that is online now; drives the avatar's online dot.
@@ -73,6 +75,7 @@ public struct ChatListUserAvatarDescriptor: Codable, Hashable, Sendable {
     profileLocalPath: String? = nil,
     profilePhotoID: Int64? = nil,
     profileStrippedThumb: Data? = nil,
+    profilePhotoTransparent: Bool? = nil,
     remoteURL: URL? = nil,
     localURL: URL? = nil,
     isBotOnline: Bool = false
@@ -85,6 +88,7 @@ public struct ChatListUserAvatarDescriptor: Codable, Hashable, Sendable {
     self.username = username
     self.profilePhotoID = profilePhotoID
     self.profileStrippedThumb = profilePhotoID == nil ? nil : profileStrippedThumb
+    self.profilePhotoTransparent = profilePhotoTransparent
     // Matches User.stableAvatarIdentity.
     if let profilePhotoID {
       stableAvatarIdentity = "photo:\(profilePhotoID)"

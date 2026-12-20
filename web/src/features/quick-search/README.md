@@ -49,7 +49,7 @@ Mount the palette once, anywhere in the shell: it is a `<dialog>` shown with `sh
 - `open()` (no-op when open or disposed), `close()`, `toggle()`.
 - `activate(item?, intent?)`: the model records usage and closes (the palette restores focus synchronously on close), then the outcome is performed. Returns the outcome.
 - `perform(outcome)`: `open` → `workspace.open(destination, { intent })`; `openUser` → the person's direct chat if one is listed, else `options.openUser`, else the `user` destination; `openSpace` → `options.openSpace`, else the space's members page; `runCommand` → `registry.run(id, { source: "palette" })`; `createThread` → `options.createThread(spaceId, title)`, else the `newThread` destination; `none` → nothing. Returns false for `none` and for a command that did not run.
-- `photoUrl(userId)`, `clearUsage()`, `dispose()` (cancels searches, unsubscribes, saves usage).
+- `photo(userId)`, `clearUsage()`, `dispose()` (cancels searches, unsubscribes, saves usage).
 
 What it reads:
 

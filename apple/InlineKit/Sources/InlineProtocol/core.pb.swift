@@ -4044,6 +4044,16 @@ public nonisolated struct UserProfilePhoto: Sendable {
   /// Clears the value of `fileUniqueID`. Subsequent reads from it will return its default value.
   public mutating func clearFileUniqueID() {self._fileUniqueID = nil}
 
+  /// Copy of Photo.transparent, so drawing the photo needs no extra fetch.
+  public var transparent: Bool {
+    get {_transparent ?? false}
+    set {_transparent = newValue}
+  }
+  /// Returns true if `transparent` has been explicitly set.
+  public var hasTransparent: Bool {self._transparent != nil}
+  /// Clears the value of `transparent`. Subsequent reads from it will return its default value.
+  public mutating func clearTransparent() {self._transparent = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -4052,6 +4062,7 @@ public nonisolated struct UserProfilePhoto: Sendable {
   fileprivate var _strippedThumb: Data? = nil
   fileprivate var _cdnURL: String? = nil
   fileprivate var _fileUniqueID: String? = nil
+  fileprivate var _transparent: Bool? = nil
 }
 
 public nonisolated struct Dialog: @unchecked Sendable {
@@ -11896,6 +11907,17 @@ public nonisolated struct Photo: Sendable {
   /// Format of the photo
   public var format: Photo.Format = .unspecified
 
+  /// Any of the photo is see-through, such as the background of a logo. False for a PNG that only
+  /// has an opaque alpha channel. Unset: not known, as for photos from before this field.
+  public var transparent: Bool {
+    get {_transparent ?? false}
+    set {_transparent = newValue}
+  }
+  /// Returns true if `transparent` has been explicitly set.
+  public var hasTransparent: Bool {self._transparent != nil}
+  /// Clears the value of `transparent`. Subsequent reads from it will return its default value.
+  public mutating func clearTransparent() {self._transparent = nil}
+
   /// Unique identifier of the file
   public var fileUniqueID: String {
     get {_fileUniqueID ?? String()}
@@ -11948,6 +11970,7 @@ public nonisolated struct Photo: Sendable {
 
   public init() {}
 
+  fileprivate var _transparent: Bool? = nil
   fileprivate var _fileUniqueID: String? = nil
 }
 
@@ -29618,73 +29641,60 @@ public nonisolated struct CreateUploadInput: Sendable {
   fileprivate var _uploadID: Data? = nil
 }
 
-public nonisolated struct CreateUploadResult: @unchecked Sendable {
+public nonisolated struct CreateUploadResult: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var uploadID: Data {
-    get {_storage._uploadID}
-    set {_uniqueStorage()._uploadID = newValue}
-  }
+  public var uploadID: Data = Data()
 
-  public var partSize: UInt32 {
-    get {_storage._partSize}
-    set {_uniqueStorage()._partSize = newValue}
-  }
+  public var partSize: UInt32 = 0
 
-  public var partCount: UInt32 {
-    get {_storage._partCount}
-    set {_uniqueStorage()._partCount = newValue}
-  }
+  public var partCount: UInt32 = 0
 
-  public var expiresAt: Int64 {
-    get {_storage._expiresAt}
-    set {_uniqueStorage()._expiresAt = newValue}
-  }
+  public var expiresAt: Int64 = 0
 
-  public var acceptedParts: [UInt32] {
-    get {_storage._acceptedParts}
-    set {_uniqueStorage()._acceptedParts = newValue}
-  }
+  public var acceptedParts: [UInt32] = []
 
   /// Set when inline_data finalized the upload in this call.
   public var complete: UploadComplete {
-    get {_storage._complete ?? UploadComplete()}
-    set {_uniqueStorage()._complete = newValue}
+    get {_complete ?? UploadComplete()}
+    set {_complete = newValue}
   }
   /// Returns true if `complete` has been explicitly set.
-  public var hasComplete: Bool {_storage._complete != nil}
+  public var hasComplete: Bool {self._complete != nil}
   /// Clears the value of `complete`. Subsequent reads from it will return its default value.
-  public mutating func clearComplete() {_uniqueStorage()._complete = nil}
+  public mutating func clearComplete() {self._complete = nil}
 
   /// Set by servers that accept a part in pieces (SaveUploadPartInput.offset). A piece starts at a
   /// multiple of this many bytes and is a multiple of it long, except the piece that ends its part.
   /// Clients send whole parts when it is unset.
   public var pieceGranularity: UInt32 {
-    get {_storage._pieceGranularity ?? 0}
-    set {_uniqueStorage()._pieceGranularity = newValue}
+    get {_pieceGranularity ?? 0}
+    set {_pieceGranularity = newValue}
   }
   /// Returns true if `pieceGranularity` has been explicitly set.
-  public var hasPieceGranularity: Bool {_storage._pieceGranularity != nil}
+  public var hasPieceGranularity: Bool {self._pieceGranularity != nil}
   /// Clears the value of `pieceGranularity`. Subsequent reads from it will return its default value.
-  public mutating func clearPieceGranularity() {_uniqueStorage()._pieceGranularity = nil}
+  public mutating func clearPieceGranularity() {self._pieceGranularity = nil}
 
   /// Set by servers that take byte_count 0 and an empty sha256 at create, with the size at finish.
   public var sizeAtFinish: Bool {
-    get {_storage._sizeAtFinish ?? false}
-    set {_uniqueStorage()._sizeAtFinish = newValue}
+    get {_sizeAtFinish ?? false}
+    set {_sizeAtFinish = newValue}
   }
   /// Returns true if `sizeAtFinish` has been explicitly set.
-  public var hasSizeAtFinish: Bool {_storage._sizeAtFinish != nil}
+  public var hasSizeAtFinish: Bool {self._sizeAtFinish != nil}
   /// Clears the value of `sizeAtFinish`. Subsequent reads from it will return its default value.
-  public mutating func clearSizeAtFinish() {_uniqueStorage()._sizeAtFinish = nil}
+  public mutating func clearSizeAtFinish() {self._sizeAtFinish = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _storage = _StorageClass.defaultInstance
+  fileprivate var _complete: UploadComplete? = nil
+  fileprivate var _pieceGranularity: UInt32? = nil
+  fileprivate var _sizeAtFinish: Bool? = nil
 }
 
 public nonisolated struct SaveUploadPartInput: Sendable {
@@ -29743,45 +29753,51 @@ public nonisolated struct GetUploadStateInput: Sendable {
   public init() {}
 }
 
-public nonisolated struct UploadComplete: Sendable {
+public nonisolated struct UploadComplete: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var fileUniqueID: String = String()
+  public var fileUniqueID: String {
+    get {_storage._fileUniqueID}
+    set {_uniqueStorage()._fileUniqueID = newValue}
+  }
 
-  public var media: UploadComplete.OneOf_Media? = nil
+  public var media: OneOf_Media? {
+    get {return _storage._media}
+    set {_uniqueStorage()._media = newValue}
+  }
 
   public var photo: Photo {
     get {
-      if case .photo(let v)? = media {return v}
+      if case .photo(let v)? = _storage._media {return v}
       return Photo()
     }
-    set {media = .photo(newValue)}
+    set {_uniqueStorage()._media = .photo(newValue)}
   }
 
   public var video: Video {
     get {
-      if case .video(let v)? = media {return v}
+      if case .video(let v)? = _storage._media {return v}
       return Video()
     }
-    set {media = .video(newValue)}
+    set {_uniqueStorage()._media = .video(newValue)}
   }
 
   public var document: Document {
     get {
-      if case .document(let v)? = media {return v}
+      if case .document(let v)? = _storage._media {return v}
       return Document()
     }
-    set {media = .document(newValue)}
+    set {_uniqueStorage()._media = .document(newValue)}
   }
 
   public var voice: Voice {
     get {
-      if case .voice(let v)? = media {return v}
+      if case .voice(let v)? = _storage._media {return v}
       return Voice()
     }
-    set {media = .voice(newValue)}
+    set {_uniqueStorage()._media = .voice(newValue)}
   }
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -29795,6 +29811,8 @@ public nonisolated struct UploadComplete: Sendable {
   }
 
   public init() {}
+
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 public nonisolated struct UploadFailure: Sendable {
@@ -29857,44 +29875,39 @@ public nonisolated struct UploadFailure: Sendable {
   public init() {}
 }
 
-public nonisolated struct GetUploadStateResult: @unchecked Sendable {
+public nonisolated struct GetUploadStateResult: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var status: UploadStatus {
-    get {_storage._status}
-    set {_uniqueStorage()._status = newValue}
-  }
+  public var status: UploadStatus = .unspecified
 
-  public var acceptedParts: [UInt32] {
-    get {_storage._acceptedParts}
-    set {_uniqueStorage()._acceptedParts = newValue}
-  }
+  public var acceptedParts: [UInt32] = []
 
   public var complete: UploadComplete {
-    get {_storage._complete ?? UploadComplete()}
-    set {_uniqueStorage()._complete = newValue}
+    get {_complete ?? UploadComplete()}
+    set {_complete = newValue}
   }
   /// Returns true if `complete` has been explicitly set.
-  public var hasComplete: Bool {_storage._complete != nil}
+  public var hasComplete: Bool {self._complete != nil}
   /// Clears the value of `complete`. Subsequent reads from it will return its default value.
-  public mutating func clearComplete() {_uniqueStorage()._complete = nil}
+  public mutating func clearComplete() {self._complete = nil}
 
   public var failure: UploadFailure {
-    get {_storage._failure ?? UploadFailure()}
-    set {_uniqueStorage()._failure = newValue}
+    get {_failure ?? UploadFailure()}
+    set {_failure = newValue}
   }
   /// Returns true if `failure` has been explicitly set.
-  public var hasFailure: Bool {_storage._failure != nil}
+  public var hasFailure: Bool {self._failure != nil}
   /// Clears the value of `failure`. Subsequent reads from it will return its default value.
-  public mutating func clearFailure() {_uniqueStorage()._failure = nil}
+  public mutating func clearFailure() {self._failure = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _storage = _StorageClass.defaultInstance
+  fileprivate var _complete: UploadComplete? = nil
+  fileprivate var _failure: UploadFailure? = nil
 }
 
 public nonisolated struct FinishUploadInput: Sendable {
@@ -32455,7 +32468,7 @@ nonisolated extension BotInfo: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
 
 nonisolated extension UserProfilePhoto: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "UserProfilePhoto"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}photo_id\0\u{3}stripped_thumb\0\u{3}cdn_url\0\u{3}file_unique_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}photo_id\0\u{3}stripped_thumb\0\u{3}cdn_url\0\u{3}file_unique_id\0\u{1}transparent\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -32467,6 +32480,7 @@ nonisolated extension UserProfilePhoto: SwiftProtobuf.Message, SwiftProtobuf._Me
       case 2: try { try decoder.decodeSingularBytesField(value: &self._strippedThumb) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self._cdnURL) }()
       case 4: try { try decoder.decodeSingularStringField(value: &self._fileUniqueID) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self._transparent) }()
       default: break
       }
     }
@@ -32489,6 +32503,9 @@ nonisolated extension UserProfilePhoto: SwiftProtobuf.Message, SwiftProtobuf._Me
     try { if let v = self._fileUniqueID {
       try visitor.visitSingularStringField(value: v, fieldNumber: 4)
     } }()
+    try { if let v = self._transparent {
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 5)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -32497,6 +32514,7 @@ nonisolated extension UserProfilePhoto: SwiftProtobuf.Message, SwiftProtobuf._Me
     if lhs._strippedThumb != rhs._strippedThumb {return false}
     if lhs._cdnURL != rhs._cdnURL {return false}
     if lhs._fileUniqueID != rhs._fileUniqueID {return false}
+    if lhs._transparent != rhs._transparent {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -42364,7 +42382,7 @@ nonisolated extension Voice: SwiftProtobuf.Message, SwiftProtobuf._MessageImplem
 
 nonisolated extension Photo: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "Photo"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}date\0\u{1}sizes\0\u{1}format\0\u{4}`\u{1}file_unique_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}date\0\u{1}sizes\0\u{1}format\0\u{1}transparent\0\u{4}_\u{1}file_unique_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -42376,6 +42394,7 @@ nonisolated extension Photo: SwiftProtobuf.Message, SwiftProtobuf._MessageImplem
       case 2: try { try decoder.decodeSingularInt64Field(value: &self.date) }()
       case 3: try { try decoder.decodeRepeatedMessageField(value: &self.sizes) }()
       case 4: try { try decoder.decodeSingularEnumField(value: &self.format) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self._transparent) }()
       case 100: try { try decoder.decodeSingularStringField(value: &self._fileUniqueID) }()
       default: break
       }
@@ -42399,6 +42418,9 @@ nonisolated extension Photo: SwiftProtobuf.Message, SwiftProtobuf._MessageImplem
     if self.format != .unspecified {
       try visitor.visitSingularEnumField(value: self.format, fieldNumber: 4)
     }
+    try { if let v = self._transparent {
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 5)
+    } }()
     try { if let v = self._fileUniqueID {
       try visitor.visitSingularStringField(value: v, fieldNumber: 100)
     } }()
@@ -42410,6 +42432,7 @@ nonisolated extension Photo: SwiftProtobuf.Message, SwiftProtobuf._MessageImplem
     if lhs.date != rhs.date {return false}
     if lhs.sizes != rhs.sizes {return false}
     if lhs.format != rhs.format {return false}
+    if lhs._transparent != rhs._transparent {return false}
     if lhs._fileUniqueID != rhs._fileUniqueID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
@@ -69752,116 +69775,66 @@ nonisolated extension CreateUploadResult: SwiftProtobuf.Message, SwiftProtobuf._
   public static let protoMessageName: String = "CreateUploadResult"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}upload_id\0\u{3}part_size\0\u{3}part_count\0\u{3}expires_at\0\u{3}accepted_parts\0\u{1}complete\0\u{3}piece_granularity\0\u{3}size_at_finish\0")
 
-  fileprivate class _StorageClass {
-    var _uploadID: Data = Data()
-    var _partSize: UInt32 = 0
-    var _partCount: UInt32 = 0
-    var _expiresAt: Int64 = 0
-    var _acceptedParts: [UInt32] = []
-    var _complete: UploadComplete? = nil
-    var _pieceGranularity: UInt32? = nil
-    var _sizeAtFinish: Bool? = nil
-
-      // This property is used as the initial default value for new instances of the type.
-      // The type itself is protecting the reference to its storage via CoW semantics.
-      // This will force a copy to be made of this reference when the first mutation occurs;
-      // hence, it is safe to mark this as `nonisolated(unsafe)`.
-      static nonisolated(unsafe) let defaultInstance = _StorageClass()
-
-    private init() {}
-
-    init(copying source: _StorageClass) {
-      _uploadID = source._uploadID
-      _partSize = source._partSize
-      _partCount = source._partCount
-      _expiresAt = source._expiresAt
-      _acceptedParts = source._acceptedParts
-      _complete = source._complete
-      _pieceGranularity = source._pieceGranularity
-      _sizeAtFinish = source._sizeAtFinish
-    }
-  }
-
-  fileprivate mutating func _uniqueStorage() -> _StorageClass {
-    if !isKnownUniquelyReferenced(&_storage) {
-      _storage = _StorageClass(copying: _storage)
-    }
-    return _storage
-  }
-
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    _ = _uniqueStorage()
-    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
-      while let fieldNumber = try decoder.nextFieldNumber() {
-        // The use of inline closures is to circumvent an issue where the compiler
-        // allocates stack space for every case branch when no optimizations are
-        // enabled. https://github.com/apple/swift-protobuf/issues/1034
-        switch fieldNumber {
-        case 1: try { try decoder.decodeSingularBytesField(value: &_storage._uploadID) }()
-        case 2: try { try decoder.decodeSingularUInt32Field(value: &_storage._partSize) }()
-        case 3: try { try decoder.decodeSingularUInt32Field(value: &_storage._partCount) }()
-        case 4: try { try decoder.decodeSingularInt64Field(value: &_storage._expiresAt) }()
-        case 5: try { try decoder.decodeRepeatedUInt32Field(value: &_storage._acceptedParts) }()
-        case 6: try { try decoder.decodeSingularMessageField(value: &_storage._complete) }()
-        case 7: try { try decoder.decodeSingularUInt32Field(value: &_storage._pieceGranularity) }()
-        case 8: try { try decoder.decodeSingularBoolField(value: &_storage._sizeAtFinish) }()
-        default: break
-        }
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBytesField(value: &self.uploadID) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.partSize) }()
+      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.partCount) }()
+      case 4: try { try decoder.decodeSingularInt64Field(value: &self.expiresAt) }()
+      case 5: try { try decoder.decodeRepeatedUInt32Field(value: &self.acceptedParts) }()
+      case 6: try { try decoder.decodeSingularMessageField(value: &self._complete) }()
+      case 7: try { try decoder.decodeSingularUInt32Field(value: &self._pieceGranularity) }()
+      case 8: try { try decoder.decodeSingularBoolField(value: &self._sizeAtFinish) }()
+      default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every if/case branch local when no optimizations
-      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-      // https://github.com/apple/swift-protobuf/issues/1182
-      if !_storage._uploadID.isEmpty {
-        try visitor.visitSingularBytesField(value: _storage._uploadID, fieldNumber: 1)
-      }
-      if _storage._partSize != 0 {
-        try visitor.visitSingularUInt32Field(value: _storage._partSize, fieldNumber: 2)
-      }
-      if _storage._partCount != 0 {
-        try visitor.visitSingularUInt32Field(value: _storage._partCount, fieldNumber: 3)
-      }
-      if _storage._expiresAt != 0 {
-        try visitor.visitSingularInt64Field(value: _storage._expiresAt, fieldNumber: 4)
-      }
-      if !_storage._acceptedParts.isEmpty {
-        try visitor.visitPackedUInt32Field(value: _storage._acceptedParts, fieldNumber: 5)
-      }
-      try { if let v = _storage._complete {
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
-      } }()
-      try { if let v = _storage._pieceGranularity {
-        try visitor.visitSingularUInt32Field(value: v, fieldNumber: 7)
-      } }()
-      try { if let v = _storage._sizeAtFinish {
-        try visitor.visitSingularBoolField(value: v, fieldNumber: 8)
-      } }()
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.uploadID.isEmpty {
+      try visitor.visitSingularBytesField(value: self.uploadID, fieldNumber: 1)
     }
+    if self.partSize != 0 {
+      try visitor.visitSingularUInt32Field(value: self.partSize, fieldNumber: 2)
+    }
+    if self.partCount != 0 {
+      try visitor.visitSingularUInt32Field(value: self.partCount, fieldNumber: 3)
+    }
+    if self.expiresAt != 0 {
+      try visitor.visitSingularInt64Field(value: self.expiresAt, fieldNumber: 4)
+    }
+    if !self.acceptedParts.isEmpty {
+      try visitor.visitPackedUInt32Field(value: self.acceptedParts, fieldNumber: 5)
+    }
+    try { if let v = self._complete {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+    } }()
+    try { if let v = self._pieceGranularity {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 7)
+    } }()
+    try { if let v = self._sizeAtFinish {
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 8)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: CreateUploadResult, rhs: CreateUploadResult) -> Bool {
-    if lhs._storage !== rhs._storage {
-      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
-        let _storage = _args.0
-        let rhs_storage = _args.1
-        if _storage._uploadID != rhs_storage._uploadID {return false}
-        if _storage._partSize != rhs_storage._partSize {return false}
-        if _storage._partCount != rhs_storage._partCount {return false}
-        if _storage._expiresAt != rhs_storage._expiresAt {return false}
-        if _storage._acceptedParts != rhs_storage._acceptedParts {return false}
-        if _storage._complete != rhs_storage._complete {return false}
-        if _storage._pieceGranularity != rhs_storage._pieceGranularity {return false}
-        if _storage._sizeAtFinish != rhs_storage._sizeAtFinish {return false}
-        return true
-      }
-      if !storagesAreEqual {return false}
-    }
+    if lhs.uploadID != rhs.uploadID {return false}
+    if lhs.partSize != rhs.partSize {return false}
+    if lhs.partCount != rhs.partCount {return false}
+    if lhs.expiresAt != rhs.expiresAt {return false}
+    if lhs.acceptedParts != rhs.acceptedParts {return false}
+    if lhs._complete != rhs._complete {return false}
+    if lhs._pieceGranularity != rhs._pieceGranularity {return false}
+    if lhs._sizeAtFinish != rhs._sizeAtFinish {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -69980,103 +69953,141 @@ nonisolated extension UploadComplete: SwiftProtobuf.Message, SwiftProtobuf._Mess
   public static let protoMessageName: String = "UploadComplete"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}file_unique_id\0\u{1}photo\0\u{1}video\0\u{1}document\0\u{1}voice\0")
 
+  fileprivate class _StorageClass {
+    var _fileUniqueID: String = String()
+    var _media: UploadComplete.OneOf_Media?
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _fileUniqueID = source._fileUniqueID
+      _media = source._media
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularStringField(value: &self.fileUniqueID) }()
-      case 2: try {
-        var v: Photo?
-        var hadOneofValue = false
-        if let current = self.media {
-          hadOneofValue = true
-          if case .photo(let m) = current {v = m}
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularStringField(value: &_storage._fileUniqueID) }()
+        case 2: try {
+          var v: Photo?
+          var hadOneofValue = false
+          if let current = _storage._media {
+            hadOneofValue = true
+            if case .photo(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._media = .photo(v)
+          }
+        }()
+        case 3: try {
+          var v: Video?
+          var hadOneofValue = false
+          if let current = _storage._media {
+            hadOneofValue = true
+            if case .video(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._media = .video(v)
+          }
+        }()
+        case 4: try {
+          var v: Document?
+          var hadOneofValue = false
+          if let current = _storage._media {
+            hadOneofValue = true
+            if case .document(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._media = .document(v)
+          }
+        }()
+        case 5: try {
+          var v: Voice?
+          var hadOneofValue = false
+          if let current = _storage._media {
+            hadOneofValue = true
+            if case .voice(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._media = .voice(v)
+          }
+        }()
+        default: break
         }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.media = .photo(v)
-        }
-      }()
-      case 3: try {
-        var v: Video?
-        var hadOneofValue = false
-        if let current = self.media {
-          hadOneofValue = true
-          if case .video(let m) = current {v = m}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.media = .video(v)
-        }
-      }()
-      case 4: try {
-        var v: Document?
-        var hadOneofValue = false
-        if let current = self.media {
-          hadOneofValue = true
-          if case .document(let m) = current {v = m}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.media = .document(v)
-        }
-      }()
-      case 5: try {
-        var v: Voice?
-        var hadOneofValue = false
-        if let current = self.media {
-          hadOneofValue = true
-          if case .voice(let m) = current {v = m}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.media = .voice(v)
-        }
-      }()
-      default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    if !self.fileUniqueID.isEmpty {
-      try visitor.visitSingularStringField(value: self.fileUniqueID, fieldNumber: 1)
-    }
-    switch self.media {
-    case .photo?: try {
-      guard case .photo(let v)? = self.media else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
-    }()
-    case .video?: try {
-      guard case .video(let v)? = self.media else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
-    }()
-    case .document?: try {
-      guard case .document(let v)? = self.media else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
-    }()
-    case .voice?: try {
-      guard case .voice(let v)? = self.media else { preconditionFailure() }
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
-    }()
-    case nil: break
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if !_storage._fileUniqueID.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._fileUniqueID, fieldNumber: 1)
+      }
+      switch _storage._media {
+      case .photo?: try {
+        guard case .photo(let v)? = _storage._media else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+      }()
+      case .video?: try {
+        guard case .video(let v)? = _storage._media else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+      }()
+      case .document?: try {
+        guard case .document(let v)? = _storage._media else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+      }()
+      case .voice?: try {
+        guard case .voice(let v)? = _storage._media else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+      }()
+      case nil: break
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: UploadComplete, rhs: UploadComplete) -> Bool {
-    if lhs.fileUniqueID != rhs.fileUniqueID {return false}
-    if lhs.media != rhs.media {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._fileUniqueID != rhs_storage._fileUniqueID {return false}
+        if _storage._media != rhs_storage._media {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -70125,88 +70136,46 @@ nonisolated extension GetUploadStateResult: SwiftProtobuf.Message, SwiftProtobuf
   public static let protoMessageName: String = "GetUploadStateResult"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}status\0\u{3}accepted_parts\0\u{1}complete\0\u{1}failure\0")
 
-  fileprivate class _StorageClass {
-    var _status: UploadStatus = .unspecified
-    var _acceptedParts: [UInt32] = []
-    var _complete: UploadComplete? = nil
-    var _failure: UploadFailure? = nil
-
-      // This property is used as the initial default value for new instances of the type.
-      // The type itself is protecting the reference to its storage via CoW semantics.
-      // This will force a copy to be made of this reference when the first mutation occurs;
-      // hence, it is safe to mark this as `nonisolated(unsafe)`.
-      static nonisolated(unsafe) let defaultInstance = _StorageClass()
-
-    private init() {}
-
-    init(copying source: _StorageClass) {
-      _status = source._status
-      _acceptedParts = source._acceptedParts
-      _complete = source._complete
-      _failure = source._failure
-    }
-  }
-
-  fileprivate mutating func _uniqueStorage() -> _StorageClass {
-    if !isKnownUniquelyReferenced(&_storage) {
-      _storage = _StorageClass(copying: _storage)
-    }
-    return _storage
-  }
-
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    _ = _uniqueStorage()
-    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
-      while let fieldNumber = try decoder.nextFieldNumber() {
-        // The use of inline closures is to circumvent an issue where the compiler
-        // allocates stack space for every case branch when no optimizations are
-        // enabled. https://github.com/apple/swift-protobuf/issues/1034
-        switch fieldNumber {
-        case 1: try { try decoder.decodeSingularEnumField(value: &_storage._status) }()
-        case 2: try { try decoder.decodeRepeatedUInt32Field(value: &_storage._acceptedParts) }()
-        case 3: try { try decoder.decodeSingularMessageField(value: &_storage._complete) }()
-        case 4: try { try decoder.decodeSingularMessageField(value: &_storage._failure) }()
-        default: break
-        }
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.status) }()
+      case 2: try { try decoder.decodeRepeatedUInt32Field(value: &self.acceptedParts) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._complete) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._failure) }()
+      default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every if/case branch local when no optimizations
-      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-      // https://github.com/apple/swift-protobuf/issues/1182
-      if _storage._status != .unspecified {
-        try visitor.visitSingularEnumField(value: _storage._status, fieldNumber: 1)
-      }
-      if !_storage._acceptedParts.isEmpty {
-        try visitor.visitPackedUInt32Field(value: _storage._acceptedParts, fieldNumber: 2)
-      }
-      try { if let v = _storage._complete {
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
-      } }()
-      try { if let v = _storage._failure {
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
-      } }()
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.status != .unspecified {
+      try visitor.visitSingularEnumField(value: self.status, fieldNumber: 1)
     }
+    if !self.acceptedParts.isEmpty {
+      try visitor.visitPackedUInt32Field(value: self.acceptedParts, fieldNumber: 2)
+    }
+    try { if let v = self._complete {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    } }()
+    try { if let v = self._failure {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: GetUploadStateResult, rhs: GetUploadStateResult) -> Bool {
-    if lhs._storage !== rhs._storage {
-      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
-        let _storage = _args.0
-        let rhs_storage = _args.1
-        if _storage._status != rhs_storage._status {return false}
-        if _storage._acceptedParts != rhs_storage._acceptedParts {return false}
-        if _storage._complete != rhs_storage._complete {return false}
-        if _storage._failure != rhs_storage._failure {return false}
-        return true
-      }
-      if !storagesAreEqual {return false}
-    }
+    if lhs.status != rhs.status {return false}
+    if lhs.acceptedParts != rhs.acceptedParts {return false}
+    if lhs._complete != rhs._complete {return false}
+    if lhs._failure != rhs._failure {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

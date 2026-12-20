@@ -20,24 +20,29 @@ public struct Photo: Codable, Equatable, Hashable, Sendable, Identifiable, Fetch
 
   public var date: Date
   public var format: ImageFormat
+  /// Some part of the photo is see-through; nil when not known.
+  public var transparent: Bool?
 
   public enum Columns {
     public  static let id = Column(CodingKeys.id)
     public  static let photoId = Column(CodingKeys.photoId)
     public  static let date = Column(CodingKeys.date)
     public  static let format = Column(CodingKeys.format)
+    public  static let transparent = Column(CodingKeys.transparent)
   }
 
   public init(
     id: Int64? = nil,
     photoId: Int64,
     date: Date = Date(),
-    format: ImageFormat
+    format: ImageFormat,
+    transparent: Bool? = nil
   ) {
     self.id = id
     self.photoId = photoId
     self.date = date
     self.format = format
+    self.transparent = transparent
   }
 }
 
@@ -245,7 +250,8 @@ public extension Photo {
     Photo(
       photoId: proto.id,
       date: Date(timeIntervalSince1970: TimeInterval(proto.date)),
-      format: proto.format.toImageFormat()
+      format: proto.format.toImageFormat(),
+      transparent: proto.hasTransparent ? proto.transparent : nil
     )
   }
 
@@ -659,6 +665,7 @@ public extension Photo {
   static func createLocalPhoto(
     _ db: Database,
     format: ImageFormat = .jpeg,
+    transparent: Bool? = nil,
     localPath: String? = nil,
     fileSize: Int? = nil,
     width: Int? = nil,
@@ -671,7 +678,8 @@ public extension Photo {
     var photo_ = Photo(
       photoId: tempId,
       date: Date(),
-      format: format
+      format: format,
+      transparent: transparent
     )
     let photo = try photo_.insertAndFetch(db)
 
@@ -821,7 +829,8 @@ public extension Photo {
         id: existingPhoto.id,
         photoId: protoPhoto.id,
         date: Date(timeIntervalSince1970: TimeInterval(protoPhoto.date)),
-        format: protoPhoto.format.toImageFormat()
+        format: protoPhoto.format.toImageFormat(),
+        transparent: protoPhoto.hasTransparent ? protoPhoto.transparent : existingPhoto.transparent
       )
 
       // REPLACE would cascade-delete photoSize rows, including cached localPath values.

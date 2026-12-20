@@ -40,8 +40,16 @@ export type AvatarSize = "small" | "regular" | "large"
 /**
  * A person or chat image, falling back to initials on the Apple apps'
  * color for `seed` (see avatarSeed). The image reserves its box before it loads.
+ * `transparent` says whether the photo is see-through, when that is known.
  */
-export function Avatar(props: { name: string; seed?: string; src?: string; size?: AvatarSize; label?: string }) {
+export function Avatar(props: {
+  name: string
+  seed?: string
+  src?: string
+  transparent?: boolean
+  size?: AvatarSize
+  label?: string
+}) {
   const palette = () => avatarStyle(props.seed ?? props.name)
   return (
     <span
@@ -55,7 +63,7 @@ export function Avatar(props: { name: string; seed?: string; src?: string; size?
       )}
     >
       <Show when={props.src} fallback={<span aria-hidden="true">{initials(props.name)}</span>}>
-        {(src) => <AvatarPhoto src={src()} />}
+        {(src) => <AvatarPhoto src={src()} transparent={props.transparent} />}
       </Show>
     </span>
   )

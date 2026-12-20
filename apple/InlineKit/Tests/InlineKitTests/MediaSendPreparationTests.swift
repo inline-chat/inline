@@ -98,6 +98,7 @@ struct MediaSendPreparationTests {
 
     #expect(prepared.content == .graphic)
     #expect(prepared.format == .jpeg)
+    #expect(!prepared.transparent)
     #expect(prepared.width == 2560)
     #expect(prepared.height == 1655)
   }
@@ -109,6 +110,7 @@ struct MediaSendPreparationTests {
     let prepared = try MediaSendPreparation.preparePhoto(.data(source))
 
     #expect(prepared.format == .png)
+    #expect(prepared.transparent)
     #expect(prepared.width == 400)
   }
 

@@ -87,7 +87,10 @@ public final class AgentThreadToolbarModel: ObservableObject {
   /// shows, so its first frame has the photo identity and stripped thumb a full read would give.
   nonisolated static func botRequest() -> QueryInterfaceRequest<User> {
     ChatDestinationUserQuery.request()
-      .annotated(with: User.Columns.profilePhotoId, User.Columns.profileStrippedThumb, User.Columns.badge)
+      .annotated(
+        with: User.Columns.profilePhotoId, User.Columns.profileStrippedThumb,
+        User.Columns.profilePhotoTransparent, User.Columns.badge
+      )
   }
 
   nonisolated static func fetchSnapshot(_ db: Database, chatID: Int64) throws -> Snapshot {

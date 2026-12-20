@@ -35,6 +35,7 @@ struct SidebarNativeRowConfiguration {
     let stableAvatarIdentity: String?
     let profilePhotoID: Int64?
     let profileStrippedThumb: Data?
+    let profilePhotoTransparent: Bool?
     let remoteURL: URL?
     let localURL: URL?
 
@@ -47,6 +48,7 @@ struct SidebarNativeRowConfiguration {
       stableAvatarIdentity = descriptor.stableAvatarIdentity
       profilePhotoID = descriptor.profilePhotoID
       profileStrippedThumb = descriptor.profileStrippedThumb
+      profilePhotoTransparent = descriptor.profilePhotoTransparent
       remoteURL = descriptor.remoteURL
       localURL = descriptor.localURL
     }
@@ -60,6 +62,7 @@ struct SidebarNativeRowConfiguration {
       stableAvatarIdentity = user.stableAvatarIdentity
       profilePhotoID = user.profilePhotoId
       profileStrippedThumb = user.profileStrippedThumb
+      profilePhotoTransparent = user.profilePhotoTransparent
       remoteURL = user.getRemoteURL()
       localURL = user.getLocalURL()
     }
@@ -3899,6 +3902,7 @@ private final class SidebarNativeIdentityView: NSView {
         stableAvatarIdentity: user.stableAvatarIdentity,
         profilePhotoID: user.profilePhotoID,
         strippedThumb: user.profileStrippedThumb,
+        photoTransparent: user.profilePhotoTransparent,
         remoteURL: user.remoteURL,
         localURL: user.localURL,
         size: size

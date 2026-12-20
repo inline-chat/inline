@@ -15,6 +15,7 @@
  *   current row in view, and asks the model for the next page near its end.
  */
 
+import type { PersonPhoto } from "@inline/chat-ui"
 import type { MessageID, UserID } from "@inline/ids"
 import { computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import type { Platform } from "@inline/view"
@@ -25,8 +26,7 @@ export type FindSender = {
   readonly name: string
   /** Avatar color seed (`avatarSeed`); defaults to the name. */
   readonly seed?: string
-  readonly photoUrl?: string
-}
+} & PersonPhoto
 
 export type FindBarControllerOptions = {
   readonly model: FindInChatModel

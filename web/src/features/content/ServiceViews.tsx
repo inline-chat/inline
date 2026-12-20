@@ -138,6 +138,7 @@ export function RepliesSummary(props: { model: RepliesSummaryModel; ctx: RowCont
                       name={person()?.name ?? "User"}
                       seed={person()?.seed ?? userId}
                       src={person()?.photoUrl}
+                      transparent={person()?.photoTransparent}
                       size="small"
                     />
                   </span>

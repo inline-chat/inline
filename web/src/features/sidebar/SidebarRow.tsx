@@ -251,6 +251,7 @@ function ActivityIndicator(props: { kind: SidebarActivityStatus["kind"] }) {
 export function SidebarAvatar(props: { avatar: AvatarInput; title: string; compact: boolean }) {
   const sizeStyle = () => (props.compact ? styles.avatarCompact : styles.avatarStandard)
   const photoUrl = () => (props.avatar.kind === "user" ? props.avatar.photoUrl : undefined)
+  const photoTransparent = () => (props.avatar.kind === "user" ? props.avatar.photoTransparent : undefined)
   const emoji = () => (props.avatar.kind === "chat" ? props.avatar.emoji : undefined)
   const face = () => avatarFace(props.title, props.avatar.seed)
   return (
@@ -267,7 +268,7 @@ export function SidebarAvatar(props: { avatar: AvatarInput; title: string; compa
       <Match when={photoUrl()}>
         {(url) => (
           <span aria-hidden="true" {...sx(styles.avatar, sizeStyle(), styles.avatarPhoto)}>
-            <AvatarPhoto src={url()} loading="lazy" />
+            <AvatarPhoto src={url()} transparent={photoTransparent()} loading="lazy" />
           </span>
         )}
       </Match>

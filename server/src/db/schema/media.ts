@@ -10,6 +10,9 @@ export const photos = pgTable("photos", {
   width: integer("width"),
   height: integer("height"),
 
+  /** Any of the photo is see-through (`isPhotoTransparent`). Null: not known, as for older photos. */
+  transparent: boolean("transparent"),
+
   /** stripped photo */
   stripped: bytea("stripped"),
   strippedIv: bytea("stripped_iv"),

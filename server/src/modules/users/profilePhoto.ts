@@ -7,6 +7,7 @@ import { decrypt, encryptBinary } from "@in/server/modules/encryption/encryption
 import { PHOTO_MAX_INPUT_PIXELS } from "@in/server/modules/files/metadata"
 import { FILES_PATH_PREFIX } from "@in/server/modules/files/path"
 import { readFileBytes } from "@in/server/modules/files/readFileBytes"
+import { isPhotoTransparent } from "@in/server/modules/files/photoTransparency"
 import { generateStrippedThumbnail } from "@in/server/modules/files/strippedThumbnail"
 import { FileTypes } from "@in/server/modules/files/types"
 import { createFileObjectIdentity, uploadFileObject } from "@in/server/modules/files/uploadAFile"
@@ -48,38 +49,15 @@ export type RenderedProfilePhoto = {
   stripped: Buffer | null
   /** Format the sizes share: PNG only when the original has transparency. */
   format: "jpeg" | "png"
+  /** Any of the photo is see-through. */
+  transparent: boolean
 }
 
 /**
- * Whether part of the circle the photo would be cropped to is see-through, as it is for a character
- * or a logo on a transparent background. The apps show these whole, without the circle. Same rule
- * and numbers as `AvatarAlphaSample` in apple/InlineKit/Sources/InlineAvatarCore.
- */
-async function isCutout(input: Uint8Array): Promise<boolean> {
-  const side = 32
-  const alpha = await sharp(input, { limitInputPixels: PHOTO_MAX_INPUT_PIXELS })
-    .rotate()
-    .resize({ width: side, height: side, fit: "cover", position: "centre" })
-    .extractChannel("alpha")
-    .raw()
-    .toBuffer()
-  let inCircle = 0
-  let holes = 0
-  for (let y = 0; y < side; y++) {
-    for (let x = 0; x < side; x++) {
-      if (Math.hypot(x + 0.5 - side / 2, y + 0.5 - side / 2) > side * 0.46) continue
-      inCircle += 1
-      if (alpha[y * side + x]! < 128) holes += 1
-    }
-  }
-  return holes >= inCircle * 0.01
-}
-
-/**
- * Center-crops the upright original to a square, or pads a cutout into one, and renders every
- * profile size smaller than that square, largest first, each from the one before it. "a" is always
- * rendered. Sizes never upscale and never duplicate the original's side, except "a" for originals
- * of 160 px or less.
+ * Center-crops the upright original to a square, or pads a transparent one into it, since the apps
+ * show those whole instead of in a circle, and renders every profile size smaller than that square,
+ * largest first, each from the one before it. "a" is always rendered. Sizes never upscale and never
+ * duplicate the original's side, except "a" for originals of 160 px or less.
  */
 export async function renderProfilePhoto(input: Uint8Array): Promise<RenderedProfilePhoto> {
   const header = await sharp(input, { limitInputPixels: PHOTO_MAX_INPUT_PIXELS }).metadata()
@@ -90,14 +68,14 @@ export async function renderProfilePhoto(input: Uint8Array): Promise<RenderedPro
   const mimeType = keepsAlpha ? "image/png" : "image/jpeg"
 
   // Orientation swaps the edges, not which is shorter.
-  const pads = keepsAlpha && await isCutout(input)
-  const side = pads ? Math.max(width, height) : Math.min(width, height)
+  const transparent = keepsAlpha && await isPhotoTransparent(input)
+  const side = transparent ? Math.max(width, height) : Math.min(width, height)
   const square = await sharp(input, { limitInputPixels: PHOTO_MAX_INPUT_PIXELS })
     .rotate()
     .resize({
       width: side,
       height: side,
-      fit: pads ? "contain" : "cover",
+      fit: transparent ? "contain" : "cover",
       position: "centre",
       background: { r: 0, g: 0, b: 0, alpha: 0 },
     })
@@ -130,13 +108,14 @@ export async function renderProfilePhoto(input: Uint8Array): Promise<RenderedPro
       return null
     })
 
-  return { sizes, stripped, format: keepsAlpha ? "png" : "jpeg" }
+  return { sizes, stripped, format: keepsAlpha ? "png" : "jpeg", transparent }
 }
 
 /** What every user object carries from the photo graph, copied onto the users row. */
 export type BuiltProfilePhoto = {
   photoId: number
   stripped: Buffer | null
+  transparent: boolean
 }
 
 /** Reads the original's bytes from storage. */
@@ -192,6 +171,7 @@ export async function buildProfilePhoto(
       format: rendered.format,
       width: original.width,
       height: original.height,
+      transparent: rendered.transparent,
       stripped: encryptedStripped?.encrypted ?? null,
       strippedIv: encryptedStripped?.iv ?? null,
       strippedTag: encryptedStripped?.authTag ?? null,
@@ -217,7 +197,7 @@ export async function buildProfilePhoto(
   }
   const photoId = deps.tx ? await writeGraph(deps.tx) : await db.transaction(writeGraph)
 
-  return { photoId, stripped: rendered.stripped }
+  return { photoId, stripped: rendered.stripped, transparent: rendered.transparent }
 }
 
 /**
@@ -228,11 +208,12 @@ export async function buildProfilePhoto(
 export function profilePhotoColumns(
   original: DbFile | null,
   built: BuiltProfilePhoto | null,
-): Pick<DbNewUser, "photoFileId" | "photoId" | "photoStripped"> {
+): Pick<DbNewUser, "photoFileId" | "photoId" | "photoStripped" | "photoTransparent"> {
   return {
     photoFileId: original?.id ?? null,
     photoId: original && built ? built.photoId : null,
     photoStripped: original && built ? built.stripped : null,
+    photoTransparent: original && built ? built.transparent : null,
   }
 }
 

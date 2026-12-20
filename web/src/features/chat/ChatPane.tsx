@@ -14,7 +14,7 @@
  */
 
 import { receivedMessageRowId, rowKey, type ChatRow, type MessageRow, type UserRow } from "@inline/core-protocol"
-import { userAvatarSeed, userDisplayName, userShortName } from "@inline/chat-ui"
+import { personPhoto, userAvatarSeed, userDisplayName, userShortName } from "@inline/chat-ui"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { browserClock, computed, effect, signal, untracked, type ReadSignal, type ViewStore } from "@inline/reactive"
 import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
@@ -761,7 +761,7 @@ function FindLayer(props: { find: ChatFind; services: AppServices; shell: ShellM
     if (out) return { name: "You" }
     const user = props.shell.session.client.store.peekRow(rowKey("user", fromId)) as UserRow | undefined
     if (!user) return { name: "Unknown" }
-    return { name: userDisplayName(user), seed: userAvatarSeed(user), ...(user.photoUrl ? { photoUrl: user.photoUrl } : {}) }
+    return { name: userDisplayName(user), seed: userAvatarSeed(user), ...personPhoto(user) }
   }
   // Keyed on the bar's model and code: a new find model gets a new bar.
   return (

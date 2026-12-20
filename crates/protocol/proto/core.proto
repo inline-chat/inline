@@ -277,6 +277,9 @@ message UserProfilePhoto {
 
   // Legacy: identity of the original, paired with cdn_url.
   optional string file_unique_id = 4;
+
+  // Copy of Photo.transparent, so drawing the photo needs no extra fetch.
+  optional bool transparent = 5;
 }
 
 message Dialog {
@@ -2504,6 +2507,10 @@ message Photo {
 
   // Format of the photo
   Format format = 4;
+
+  // Any of the photo is see-through, such as the background of a logo. False for a PNG that only
+  // has an opaque alpha channel. Unset: not known, as for photos from before this field.
+  optional bool transparent = 5;
 
   // Unique identifier of the file
   optional string file_unique_id = 100;

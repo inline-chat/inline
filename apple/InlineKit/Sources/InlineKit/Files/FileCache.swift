@@ -826,6 +826,7 @@ public actor FileCache: Sendable {
         try Photo.createLocalPhoto(
           db,
           format: prepared.format,
+          transparent: prepared.transparent,
           localPath: localPath,
           fileSize: prepared.data.count,
           width: prepared.width,

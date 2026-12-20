@@ -223,7 +223,7 @@ export function MessageRowView(props: MessageRowViewProps) {
             {(sender) => (
               // The timeline keeps it in sight while the rest of its group is (`timeline/sticky.ts`).
               <div {...{ [PIN_ATTRIBUTE]: "" }} {...stylex.attrs(styles.avatarPin)}>
-                <Avatar name={sender().fullName} seed={sender().seed} src={sender().photoUrl} size="regular" />
+                <Avatar name={sender().fullName} seed={sender().seed} src={sender().photoUrl} transparent={sender().photoTransparent} size="regular" />
               </div>
             )}
           </Show>

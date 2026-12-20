@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import InlineAvatarCore
 import UniformTypeIdentifiers
 
 #if canImport(UIKit)
@@ -65,6 +66,8 @@ public enum MediaSendPreparation {
   public struct PreparedPhoto: Sendable {
     public let data: Data
     public let format: ImageFormat
+    /// Some part of the photo is see-through, as the server will find it.
+    public let transparent: Bool
     public let width: Int
     public let height: Int
     public let content: PhotoContent
@@ -386,7 +389,14 @@ public enum MediaSendPreparation {
         }
       }
     }
-    return PreparedPhoto(data: encoded, format: format, width: image.width, height: image.height, content: content)
+    return PreparedPhoto(
+      data: encoded,
+      format: format,
+      transparent: format == .png && AvatarPhoto.isTransparent(image),
+      width: image.width,
+      height: image.height,
+      content: content
+    )
   }
 
   /// The largest body that uploads as one part, inline with its create.

@@ -20,12 +20,13 @@ public final class UserAvatarLayerView: NSView {
     let showsPersonSymbol: Bool
     let hasConfiguredPhoto: Bool
     let imageCacheKey: String?
+    let photoTransparent: Bool?
     let size: CGFloat
     let scale: CGFloat
   }
 
   /// The avatar: everything but the agent badge, which sits on its edge. A circle, unless the photo
-  /// is a cutout.
+  /// is transparent.
   private let contentLayer = CALayer()
   private let gradientLayer = CAGradientLayer()
   private let borderLayer = CAShapeLayer()
@@ -40,7 +41,7 @@ public final class UserAvatarLayerView: NSView {
   private var strippedTask: Task<Void, Never>?
   /// The photo replaced the blurred thumbnail, so a late thumbnail render must not cover it.
   private var hasLoadedPhoto = false
-  /// How the photo on screen is drawn; a circle until one loads.
+  /// How the photo is drawn; a circle until it loads, unless the server said it is transparent.
   private var photoShape = AvatarPhotoShape.circle
   private var initialsFont: NSFont = .systemFont(ofSize: 17)
 
@@ -110,6 +111,7 @@ public final class UserAvatarLayerView: NSView {
       showsPersonSymbol: presentation.showsPersonSymbol,
       hasConfiguredPhoto: identity != nil || user.profilePhotoId != nil || remoteURL != nil || localURL != nil,
       imageCacheKey: source?.cacheKey,
+      photoTransparent: user.profilePhotoTransparent,
       size: size,
       scale: scale
     )
@@ -139,15 +141,16 @@ public final class UserAvatarLayerView: NSView {
     strippedTask?.cancel()
     strippedTask = nil
     imageLayer.contents = nil
-    setPhotoShape(.circle)
     // While a photo loads, a gray circle stands in, as in `UserAvatar`, under its blurred stripped
-    // thumbnail when it has one.
-    let placeholder = NSColor.gray.withAlphaComponent(0.5).cgColor
+    // thumbnail when it has one; nothing for a transparent photo.
+    let isTransparent = user.profilePhotoTransparent == true
+    setPhotoShape(AvatarPhotoShape(transparent: isTransparent))
+    let placeholder = isTransparent ? nil : NSColor.gray.withAlphaComponent(0.5).cgColor
     if let source {
       showInitials(false)
       imageLayer.isHidden = false
       imageLayer.backgroundColor = placeholder
-      if let strippedThumb = user.profilePhotoId == nil ? nil : user.profileStrippedThumb {
+      if !isTransparent, let strippedThumb = user.profilePhotoId == nil ? nil : user.profileStrippedThumb {
         showStripped(strippedThumb, signature: signature)
       }
       loadImage(source, signature: signature, userId: user.id, identity: identity, localURL: localURL)
@@ -156,6 +159,7 @@ public final class UserAvatarLayerView: NSView {
       imageLayer.isHidden = false
       imageLayer.backgroundColor = placeholder
     } else {
+      setPhotoShape(.circle)
       showInitials(true)
       initialsLayer.isHidden = presentation.showsPersonSymbol
       symbolLayer.isHidden = !presentation.showsPersonSymbol
@@ -204,7 +208,7 @@ public final class UserAvatarLayerView: NSView {
     borderLayer.isHidden = !shows
   }
 
-  /// A cutout shows whole, with no circle or gradient around it.
+  /// A transparent photo shows whole, with no circle or gradient around it.
   private func setPhotoShape(_ shape: AvatarPhotoShape) {
     photoShape = shape
     let isCircle = shape == .circle
@@ -266,7 +270,10 @@ public final class UserAvatarLayerView: NSView {
         let photo = value.image.cgImage(forProposedRect: nil, context: nil, hints: nil)
         self.imageLayer.contents = photo
         self.imageLayer.backgroundColor = nil
-        self.setPhotoShape(photo.map { AvatarPhotoShape($0) } ?? .circle)
+        self.setPhotoShape(
+          signature.photoTransparent.map { AvatarPhotoShape(transparent: $0) }
+            ?? photo.map { AvatarPhotoShape($0) } ?? .circle
+        )
         CATransaction.commit()
         if case let .peerPhoto(_, photoID, _) = source.origin {
           UserAvatarMirror.shared.mirrorPeerPhoto(userId: userId, photoID: photoID, localURL: localURL)

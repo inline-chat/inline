@@ -196,6 +196,7 @@ export async function clonePhotoById(photoId: number, newOwnerId: number): Promi
       format: photo.format,
       width: photo.width,
       height: photo.height,
+      transparent: photo.transparent,
       stripped: photo.stripped,
       strippedIv: photo.strippedIv,
       strippedTag: photo.strippedTag,

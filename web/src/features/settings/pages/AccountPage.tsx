@@ -39,7 +39,7 @@ export function AccountPage(props: { model: SettingsModel; account: SettingsAcco
           <Show when={me()} fallback={<Note>Loading your account…</Note>}>
             {(me) => (
               <div {...stylex.attrs(styles.profile)}>
-                <Avatar name={name()} seed={userAvatarSeed(me())} src={me().photoUrl} size="large" label={`${name()}'s photo`} />
+                <Avatar name={name()} seed={userAvatarSeed(me())} src={me().photoUrl} transparent={me().photoTransparent} size="large" label={`${name()}'s photo`} />
                 <div {...stylex.attrs(styles.names)}>
                   <span dir="auto" {...stylex.attrs(styles.name)}>
                     {name()}

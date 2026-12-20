@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { hasHoleInCircle, PHOTO_SAMPLE_SIDE } from "./photo-shape"
+import { isTransparentSample, PHOTO_SAMPLE_SIDE } from "./photo-shape"
 
 /** A sample that is opaque where `isOpaque` says so; x and y run 0 to 1 from the top left. */
 const sample = (isOpaque: (x: number, y: number) => boolean) => {
@@ -12,21 +12,22 @@ const sample = (isOpaque: (x: number, y: number) => boolean) => {
   return rgba
 }
 
-describe("avatar photo shape", () => {
-  it("keeps the circle for photos that fill it", () => {
-    expect(hasHoleInCircle(sample(() => true))).toBe(false)
-    expect(hasHoleInCircle(sample((x, y) => Math.hypot(x - 0.5, y - 0.5) <= 0.5))).toBe(false)
+describe("avatar photo transparency", () => {
+  it("is false for a photo that fills its box", () => {
+    expect(isTransparentSample(sample(() => true))).toBe(false)
   })
 
-  it("shows a character or a logo whole", () => {
-    // A triangle, point up, and a logo in two separate parts.
-    expect(hasHoleInCircle(sample((x, y) => Math.abs(x - 0.5) <= y / 2))).toBe(true)
-    expect(hasHoleInCircle(sample((x) => x < 0.3 || x > 0.7))).toBe(true)
+  it("is true for a character, a logo, a circle and a rounded icon", () => {
+    expect(isTransparentSample(sample((x, y) => Math.abs(x - 0.5) <= y / 2))).toBe(true)
+    expect(isTransparentSample(sample((x) => x < 0.3 || x > 0.7))).toBe(true)
+    expect(isTransparentSample(sample((x, y) => Math.hypot(x - 0.5, y - 0.5) <= 0.5))).toBe(true)
+    const beyondCorner = (v: number) => Math.max(0, Math.abs(v - 0.5) - 0.28)
+    expect(isTransparentSample(sample((x, y) => Math.hypot(beyondCorner(x), beyondCorner(y)) <= 0.22))).toBe(true)
   })
 
-  it("ignores a stray see-through pixel", () => {
+  it("ignores a cell a hairline edge or stray pixels only dim", () => {
     const rgba = sample(() => true)
-    rgba[(16 * PHOTO_SAMPLE_SIDE + 16) * 4 + 3] = 0
-    expect(hasHoleInCircle(rgba)).toBe(false)
+    for (let x = 0; x < PHOTO_SAMPLE_SIDE; x++) rgba[x * 4 + 3] = 220
+    expect(isTransparentSample(rgba)).toBe(false)
   })
 })
