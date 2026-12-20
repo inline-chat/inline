@@ -542,9 +542,9 @@ struct GridAudioEngineTests {
         && !health.isRecording
         && !health.isPlaying
     }
-    let eventualSnapshot = await engine.currentSnapshot()
-    #expect(eventualSnapshot.state == .cold)
-    #expect(!eventualSnapshot.isPrepared)
+    // The engine settles a moment after the driver has stopped.
+    try await eventually { await engine.currentSnapshot().state == .cold }
+    #expect(await !engine.currentSnapshot().isPrepared)
 
     let confirmedReceipt = await engine.shutdown()
     #expect(confirmedReceipt.isQuiescent)
@@ -610,9 +610,9 @@ struct GridAudioEngineTests {
         && !health.isRecording
         && !health.isPlaying
     }
-    let eventualSnapshot = await engine.currentSnapshot()
-    #expect(eventualSnapshot.state == .cold)
-    #expect(!eventualSnapshot.isPrepared)
+    // The engine settles a moment after the driver has stopped.
+    try await eventually { await engine.currentSnapshot().state == .cold }
+    #expect(await !engine.currentSnapshot().isPrepared)
   }
 
   @Test("a failed terminal stop remains durable beyond the initial retry window")
@@ -1673,12 +1673,11 @@ struct GridAudioEngineTests {
         && snapshot.input?.activeDeviceID == "built-in"
         && snapshot.input?.isFallingBackToAutomatic == true
     }
-    try await eventually {
-      await driver.operations().filter { $0 == "input:usb" }.count == 2
-    }
+    // The engine shows the new route a moment after the driver was asked for it.
+    try await eventually { await engine.currentSnapshot().input?.isFallingBackToAutomatic == false }
     let recovered = await engine.currentSnapshot()
     #expect(recovered.input?.selection == preferred)
-    #expect(recovered.input?.isFallingBackToAutomatic == false)
+    #expect(await driver.operations().filter { $0 == "input:usb" }.count == 2)
   }
 
   @Test("muted sender-owned capture is healthy idle and does not recover")
@@ -2120,13 +2119,12 @@ struct GridAudioEngineTests {
         && snapshot.output?.activeDeviceID == "built-in-output"
         && snapshot.output?.isFallingBackToAutomatic == true
     }
-    try await eventually {
-      await driver.operations().filter { $0 == "output:airpods" }.count == 2
-    }
+    // The engine shows the new route a moment after the driver was asked for it.
+    try await eventually { await engine.currentSnapshot().output?.activeDeviceID == "airpods" }
     let recovered = await engine.currentSnapshot()
     #expect(recovered.output?.selection == preferred)
-    #expect(recovered.output?.activeDeviceID == "airpods")
     #expect(recovered.output?.isFallingBackToAutomatic == false)
+    #expect(await driver.operations().filter { $0 == "output:airpods" }.count == 2)
   }
 
   @Test("a settled AirPods profile resumes failed Auto output without restarting capture",
