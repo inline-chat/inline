@@ -65,9 +65,10 @@ struct UserProfilePhotoGraphTests {
   @Test("saves whether the photo is transparent, with its own photo only")
   func transparency() async throws {
     let database = AppDatabase.empty()
-    try await database.dbWriter.write { db in
+    // Every `try` here is inside `#expect` or `save`, so the closure has to say it throws.
+    try await database.dbWriter.write { (db: Database) throws in
       func save(_ user: InlineProtocol.User) throws -> Bool? {
-        try User.save(db, user: user)
+        _ = try User.save(db, user: user)
         return try User.fetchOne(db, id: 1)?.profilePhotoTransparent
       }
       #expect(try save(protocolUser(photoID: 7, transparent: true)) == true)
