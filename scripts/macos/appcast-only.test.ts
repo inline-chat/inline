@@ -28,6 +28,9 @@ describe("standalone appcast floor", () => {
     expect(source).toContain('APPCAST_EXPECTED_ETAG="${APPCAST_EXPECTED_ETAG}"');
     expect(source).toContain('RELEASE_CHANNEL_LOCK_TOKEN="${LOCK_TOKEN}"');
     expect(source).toContain("--create-new-appcast");
+    expect(source.indexOf("check-pair")).toBeGreaterThan(0);
+    expect(source.indexOf("check-pair")).toBeLessThan(source.indexOf("bin/sign_update"));
+    expect(source).toContain('--require-signature "${UPDATE_SIGNATURE}"');
     expect(source).toContain('status --porcelain');
   });
 

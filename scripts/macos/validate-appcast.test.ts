@@ -88,6 +88,12 @@ describe("appcast selected-build validation", () => {
     expect(new TextDecoder().decode(result.stderr)).toContain("for build 4766");
   });
 
+  test("accepts only the signature that was verified against the DMG", () => {
+    const xml = appcast([{ build: "4766", url: "https://updates.invalid/4766/Inline.dmg", minimum: "15.2", hardware: "arm64" }]);
+    expect(validate(xml, [...exactArgs, "--require-signature", "fixture"]).exitCode).toBe(0);
+    expect(validate(xml, [...exactArgs, "--require-signature", "other"]).exitCode).toBe(1);
+  });
+
   test("rejects selected-build short version and length mismatches", () => {
     for (const overrides of [{ shortVersion: "1.2.2" }, { length: "122" }]) {
       const result = validate(appcast([{

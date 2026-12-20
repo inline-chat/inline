@@ -205,6 +205,8 @@ bun run "${ROOT_DIR}/scripts/macos/app-release-metadata.ts" \
   --verify-dmg "${DMG_PATH}" \
   --expect-build "${SOURCE_BUILD}" \
   --expect-commit "${SOURCE_COMMIT_SHORT}"
+SPARKLE_PRIVATE_KEY="${SPARKLE_PRIVATE_KEY}" bun run "${ROOT_DIR}/scripts/macos/sparkle-keys.ts" check-pair \
+  --app-path "${APP_PATH}"
 APP_EXECUTABLE_SHA256=$(shasum -a 256 "${APP_PATH}/Contents/MacOS/Inline" | awk '{print $1}')
 DMG_SHA256=$(shasum -a 256 "${DMG_PATH}" | awk '{print $1}')
 DMG_SIZE=$(stat -f %z "${DMG_PATH}")
@@ -254,6 +256,11 @@ DMG_LENGTH="${DMG_SIZE}"
 
 echo "${SPARKLE_PRIVATE_KEY}" > "${SIGNING_KEY_PATH}"
 "${SPARKLE_DIR}/bin/sign_update" -f "${SIGNING_KEY_PATH}" "${DMG_PATH}" > "${SIGN_UPDATE_PATH}"
+rm -f "${SIGNING_KEY_PATH}"
+UPDATE_SIGNATURE=$(bun run "${ROOT_DIR}/scripts/macos/sparkle-keys.ts" verify-update \
+  --app-path "${APP_PATH}" \
+  --dmg-path "${DMG_PATH}" \
+  --sign-update "${SIGN_UPDATE_PATH}")
 
 set +e
 HTTP_STATUS=$(curl -sS -L -D "${APPCAST_HEADERS_PATH}" -o "${APPCAST_PATH}" -w "%{http_code}" "${APPCAST_URL}")
@@ -304,6 +311,7 @@ python3 "${ROOT_DIR}/scripts/macos/validate_appcast.py" \
   --require-short-version "${VERSION}" \
   --require-url "${DMG_URL}" \
   --require-length "${DMG_LENGTH}" \
+  --require-signature "${UPDATE_SIGNATURE}" \
   --require-hardware arm64 \
   --require-minimum-system-version "${MINIMUM_SYSTEM_VERSION}"
 

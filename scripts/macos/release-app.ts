@@ -5,6 +5,7 @@ import { basename, dirname, resolve } from "path";
 import { createInterface } from "node:readline";
 import { readBuiltAppMetadata, readDmgAppMetadata, metadataMismatches, type BuiltAppMetadata } from "./app-release-metadata";
 import { getR2Context } from "./release-direct";
+import { assertSparkleKeyInUse, assertSparkleKeyPair, sparklePublicKey, sparkleVersion, verifiedUpdateSignature } from "./sparkle-keys";
 import {
   macosReleaseSourceStatusLines,
   macosSourceSnapshotPathsFromManifest,
@@ -13,7 +14,6 @@ import {
   stageMacosSourceSnapshot,
 } from "./macos-source-snapshot";
 
-const sparkleVersion = "2.9.3";
 const macosReleaseArch = "arm64";
 type ReleaseChannel = "stable" | "beta" | "tip";
 
@@ -79,6 +79,7 @@ type ReleaseContext = ReleaseOptions & {
   tempDir: string;
   signingKeyPath: string;
   signUpdatePath: string;
+  updateSignature: string;
   appcastPath: string;
   appcastHeadersPath: string;
   appcastOutputPath: string;
@@ -456,6 +457,11 @@ function requireEnv(name: string): string {
   return value;
 }
 
+/** Accepts the CI-style alias. */
+function sparklePrivateKey(): string {
+  return (process.env.SPARKLE_PRIVATE_KEY || process.env.MACOS_SPARKLE_PRIVATE_KEY || requireEnv("SPARKLE_PRIVATE_KEY")).trim();
+}
+
 /** The DMG step loads appdmg from the global npm create-dmg package. */
 function createDmgPackageLoads(): boolean {
   const script = `const dir = process.env.CREATE_DMG_DIR || require("path").join(require("child_process").execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim(), "create-dmg"); require("module").createRequire(require("path").join(dir, "package.json"))("appdmg");`;
@@ -732,6 +738,9 @@ function verifyArtifactIdentity(ctx: ReleaseContext, ui: Ui): BuiltAppMetadata {
   if (mismatches.length) {
     throw new Error(`DMG app does not match ${ctx.appPath}:\n- ${mismatches.join("\n- ")}`);
   }
+  // Checked on the built app because build-direct.sh reads its own env file.
+  if (taskEnabled(ctx, "gen-appcast")) assertSparkleKeyPair(sparklePrivateKey(), appMetadata.sparklePublicKey);
+  else assertSparkleKeyInUse(appMetadata.sparklePublicKey);
   const stat = Bun.file(ctx.dmgPath);
   ctx.dmgSize = stat.size;
   ctx.dmgSha256 = sha256File(ctx.dmgPath);
@@ -1364,6 +1373,7 @@ async function main() {
     tempDir,
     signingKeyPath: resolve(tempDir, "signing.key"),
     signUpdatePath: resolve(tempDir, "sign_update.txt"),
+    updateSignature: "",
     appcastPath: resolve(tempDir, "appcast.xml"),
     appcastHeadersPath: resolve(tempDir, "appcast.headers"),
     appcastOutputPath: resolve(tempDir, "appcast_new.xml"),
@@ -1554,6 +1564,18 @@ async function main() {
       } else {
         await runStreaming(ui, command, { cwd: sourceRoot });
         ui.detail("LiveKit pin", "verified");
+      }
+    }
+    if (!ctx.rollback && !ctx.dropBuild && taskEnabled(ctx, "gen-appcast")) {
+      // Catch a half-finished key swap before the build, not after notarization.
+      try {
+        const privateKey = sparklePrivateKey();
+        const publicKey = (process.env.SPARKLE_PUBLIC_KEY || process.env.MACOS_SPARKLE_PUBLIC_KEY || "").trim();
+        assertSparkleKeyPair(privateKey, buildWillRun(ctx) && publicKey ? publicKey : sparklePublicKey(privateKey));
+        ui.detail("Sparkle signing key", "verified");
+      } catch (error) {
+        if (!ctx.dryRun) throw error;
+        ui.info(`Warning: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
     if (!ctx.rollback && !ctx.dropBuild && buildWillRun(opts)) {
@@ -2081,12 +2103,6 @@ async function main() {
       if (!existsSync(ctx.dmgPath)) throw new Error(`DMG not found at ${ctx.dmgPath}`);
       if (!existsSync(ctx.appPath)) throw new Error(`App not found at ${ctx.appPath}`);
 
-      // Sparkle keys: accept CI-style aliases.
-      if (!process.env.SPARKLE_PRIVATE_KEY && process.env.MACOS_SPARKLE_PRIVATE_KEY) {
-        process.env.SPARKLE_PRIVATE_KEY = process.env.MACOS_SPARKLE_PRIVATE_KEY;
-      }
-      const sparklePrivateKey = requireEnv("SPARKLE_PRIVATE_KEY");
-
       const signUpdateBin = resolve(ctx.sparkleDir, "bin/sign_update");
       if (!existsSync(signUpdateBin)) {
         throw new Error(`Sparkle tool not found: ${signUpdateBin}\nExpected Sparkle tools under --sparkle-dir (default: <root>/.action/sparkle/${sparkleVersion}).`);
@@ -2096,13 +2112,11 @@ async function main() {
       if (!ctx.dmgUrl || !ctx.appcastUrl) {
         ctx.baseUrl = ctx.baseUrl || trimTrailingSlash(requireEnv("PUBLIC_RELEASES_R2_PUBLIC_BASE_URL"));
         ctx.appcastUrl = `${ctx.baseUrl}/mac/${ctx.channel}/appcast.xml`;
-        verifyArtifactIdentity(ctx, ui);
-        ctx.dmgUrl = `${ctx.baseUrl}/mac/${ctx.channel}/${ctx.buildNumber}/Inline.dmg`;
-      } else {
-        verifyArtifactIdentity(ctx, ui);
       }
+      const { sparklePublicKey: appPublicKey } = verifyArtifactIdentity(ctx, ui);
+      ctx.dmgUrl = ctx.dmgUrl || `${ctx.baseUrl}/mac/${ctx.channel}/${ctx.buildNumber}/Inline.dmg`;
 
-      writeFileSync(ctx.signingKeyPath, sparklePrivateKey);
+      writeFileSync(ctx.signingKeyPath, sparklePrivateKey(), { mode: 0o600 });
 
       try {
         // sign_update writes to stdout; use tee so the operator sees output while
@@ -2125,6 +2139,8 @@ async function main() {
         }
       }
       ui.info(`Wrote ${basename(ctx.signUpdatePath)} to ${ctx.signUpdatePath}`);
+      ctx.updateSignature = verifiedUpdateSignature(readFileSync(ctx.signUpdatePath, "utf8"), readFileSync(ctx.dmgPath), appPublicKey);
+      ui.detail("Update signature", "verified with the app's public key");
 
       fetchExistingAppcast(ctx, ui);
 
@@ -2156,7 +2172,7 @@ async function main() {
     skipReason: taskEnabled(opts, "validate-appcast") ? undefined : "operator requested",
     dryRun: (ctx, ui) => {
       ui.info("Would run:");
-      ui.info("  python3 scripts/macos/validate_appcast.py --appcast <temp>/appcast_new.xml --require-build <build> --require-short-version <version> --require-url <dmg-url> --require-length <bytes> --require-hardware arm64 --require-minimum-system-version <app floor>");
+      ui.info("  python3 scripts/macos/validate_appcast.py --appcast <temp>/appcast_new.xml --require-build <build> --require-short-version <version> --require-url <dmg-url> --require-length <bytes> --require-signature <verified> --require-hardware arm64 --require-minimum-system-version <app floor>");
     },
     run: async (ctx, ui) => {
       if (!ctx.buildNumber || !ctx.dmgUrl) {
@@ -2166,7 +2182,7 @@ async function main() {
         ctx.dmgUrl = `${ctx.baseUrl}/mac/${ctx.channel}/${ctx.buildNumber}/Inline.dmg`;
       }
 
-      await runStreaming(ui, ["python3", resolve(ctx.rootDir, "scripts/macos/validate_appcast.py"), "--appcast", ctx.appcastOutputPath, "--require-build", ctx.buildNumber, "--require-short-version", ctx.version, "--require-url", ctx.dmgUrl, "--require-length", String(ctx.dmgSize), "--require-hardware", macosReleaseArch, "--require-minimum-system-version", ctx.minimumSystemVersion], {
+      await runStreaming(ui, ["python3", resolve(ctx.rootDir, "scripts/macos/validate_appcast.py"), "--appcast", ctx.appcastOutputPath, "--require-build", ctx.buildNumber, "--require-short-version", ctx.version, "--require-url", ctx.dmgUrl, "--require-length", String(ctx.dmgSize), "--require-signature", ctx.updateSignature, "--require-hardware", macosReleaseArch, "--require-minimum-system-version", ctx.minimumSystemVersion], {
         cwd: ctx.rootDir,
       });
     },
