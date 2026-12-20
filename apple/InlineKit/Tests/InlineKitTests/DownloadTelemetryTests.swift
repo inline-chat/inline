@@ -113,7 +113,7 @@ struct DownloadTelemetryTests {
     }
     for kind in [
       "video_transcode_export_preset", "share_photo_heic_as_document", "share_photo_mime_as_document",
-      "create_thread_direct",
+      "create_thread_direct", "webm_as_file",
     ] {
       #expect(PerformanceTrace.isAllowedEnumValue(kind, for: "fallback_kind"))
     }
