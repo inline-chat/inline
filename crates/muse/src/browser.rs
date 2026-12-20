@@ -58,6 +58,8 @@ const UNAVAILABLE_HINT: &str = "muse.ai did not load (Muse may not be available 
 /// The bridge service only writes `inline::bridge*` targets to its log.
 const LOG: &str = "inline::bridge::muse";
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long one Chrome DevTools call may take.
+const DEVTOOLS_CALL_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long muse.ai may take to accept a TCP connection before it counts as
 /// unreachable.
 const REACH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -201,6 +203,11 @@ fn in_container() -> bool {
 pub fn chrome_log(profile: &Path) -> PathBuf {
     profile.with_file_name("chrome.log")
 }
+
+/// A copy of Chrome's output from the last start that stopped answering
+/// DevTools, next to `chrome.log`. The next start truncates `chrome.log`, and
+/// the relay retries within seconds, so without the copy it would be lost.
+const CHROME_STUCK_LOG: &str = "chrome-stuck.log";
 
 /// [`CredentialSource`] backed by a short-lived headless Chrome on the bridge
 /// profile.
@@ -671,6 +678,8 @@ pub fn credentials_from_socket_url(url: &str) -> Option<Credentials> {
 struct Chrome {
     child: Child,
     log: PathBuf,
+    launched: Instant,
+    call_timeout: Duration,
     tx: pipe::Sender,
     rx: pipe::Receiver,
     buf: Vec<u8>,
@@ -774,6 +783,8 @@ impl Chrome {
         Ok(Chrome {
             child,
             log,
+            launched: Instant::now(),
+            call_timeout: DEVTOOLS_CALL_TIMEOUT,
             tx,
             rx,
             buf: Vec::new(),
@@ -902,13 +913,15 @@ impl Chrome {
 
     async fn call_on(&mut self, method: &str, params: Value, on_page: bool) -> MuseResult<Value> {
         let id = self.send(method, params, on_page).await?;
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + self.call_timeout;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
+                self.note_stuck(method);
                 return Err(MuseError::Timeout("Chrome DevTools"));
             }
             let Some(msg) = self.read(remaining).await? else {
+                self.note_stuck(method);
                 return Err(MuseError::Timeout("Chrome DevTools"));
             };
             if msg.get("id").and_then(Value::as_u64) == Some(id) {
@@ -921,6 +934,26 @@ impl Chrome {
                 self.backlog.push_back(msg);
             }
         }
+    }
+
+    /// Logs which call Chrome didn't answer, how long after it started and
+    /// whether it is still running, and keeps its output from this start.
+    fn note_stuck(&mut self, method: &str) {
+        let state = if self.exited() {
+            "exited"
+        } else {
+            "still running"
+        };
+        let saved = self.log.with_file_name(CHROME_STUCK_LOG);
+        let output = match std::fs::copy(&self.log, &saved) {
+            Ok(_) => format!("its output is saved in {}", saved.display()),
+            Err(_) => format!("its output is in {}", self.log.display()),
+        };
+        log::warn!(target: LOG,
+            "muse: Chrome didn't answer {method} within {}s, {:.1}s after it started ({state}); {output}",
+            self.call_timeout.as_secs(),
+            self.launched.elapsed().as_secs_f32(),
+        );
     }
 
     /// Next event from the attached page.
@@ -1208,6 +1241,42 @@ mod tests {
             PageState::Loading
         );
         assert_eq!(PageState::from_value(&Value::Null), PageState::Loading);
+    }
+
+    #[tokio::test]
+    async fn a_chrome_that_stops_answering_keeps_its_output() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("inline-muse-stuck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Starts, writes to its output, then never reads DevTools.
+        let fake = dir.join("fake-chrome");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\necho 'fake chrome started' >&2\nexec sleep 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let profile = dir.join("chrome-profile");
+        let config = BrowserConfig {
+            chrome: fake,
+            profile_dir: profile.clone(),
+            socks5: None,
+            reuse_for: Duration::ZERO,
+        };
+        let mut chrome = Chrome::launch(&config, true, "about:blank").await.unwrap();
+        chrome.call_timeout = Duration::from_millis(500);
+        let error = chrome
+            .call_browser("Target.getTargets", json!({}))
+            .await
+            .err()
+            .unwrap();
+        // The error is the same as before; only the log and the copy are new.
+        assert!(matches!(error, MuseError::Timeout("Chrome DevTools")));
+        let kept = std::fs::read_to_string(dir.join(CHROME_STUCK_LOG)).unwrap();
+        assert!(kept.contains("fake chrome started"));
+        let _ = chrome.child.kill().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
