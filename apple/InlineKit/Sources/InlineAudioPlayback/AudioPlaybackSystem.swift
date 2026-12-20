@@ -1,79 +1,80 @@
+import Foundation
+import ImageIO
+import MediaPlayer
 #if os(iOS)
 import AVFAudio
 import Combine
-import ImageIO
-import MediaPlayer
 import UIKit
+#else
+import AppKit
+#endif
 
-/// Process-lifetime system adapter. Updates are event driven; iOS extrapolates elapsed time.
+/// Publishes the playing audio to the system (the Lock Screen, Control Center and media keys) and
+/// takes its commands. Updates are event driven; the system extrapolates the elapsed time.
 @MainActor
-final class IOSVoicePlaybackSystem {
+final class AudioPlaybackSystem {
+  /// Long enough that a jump of `skipInterval` is worth a button.
+  private static let skippableDuration: TimeInterval = 60
+  private static let skipInterval: TimeInterval = 15
+  private static let playbackRates: [Float] = [0.75, 1, 1.25, 1.5, 2]
+
   private weak var center: AudioPlaybackCenter?
-  private var cancellables: Set<AnyCancellable> = []
   private var commandTargets: [(MPRemoteCommand, Any)] = []
   private var publishedItem: AudioPlaybackItem?
   private var artwork: (url: URL, image: MPMediaItemArtwork?)?
   private var artworkTask: Task<Void, Never>?
   private let admission = AudioPlaybackCommandAdmission()
+  #if os(iOS)
+  private var cancellables: Set<AnyCancellable> = []
+  #endif
 
   init(center: AudioPlaybackCenter) {
     self.center = center
-    let commands = MPRemoteCommandCenter.shared()
-    install(commands.playCommand, command: .play)
-    install(commands.pauseCommand, command: .pause)
-    install(commands.togglePlayPauseCommand, command: .toggle)
-    install(commands.stopCommand, command: .stop)
-    let admission = self.admission
-    let seekTarget = commands.changePlaybackPositionCommand.addTarget { [weak center, admission] event in
-      guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-      let time = event.positionTime
-      return admission.receive(unavailable: .noSuchContent) { identity in
-        Self.onPlaybackActor {
-          guard let center else { return .noSuchContent }
-          return center.handleRemoteCommand(.seek(time), expectedIdentity: identity) ? .success : .commandFailed
-        }
-      }
-    }
-    commandTargets.append((commands.changePlaybackPositionCommand, seekTarget))
-    commands.nextTrackCommand.isEnabled = false
-    commands.previousTrackCommand.isEnabled = false
-    commands.skipForwardCommand.isEnabled = false
-    commands.skipBackwardCommand.isEnabled = false
-    commands.changePlaybackRateCommand.isEnabled = false
-    commands.likeCommand.isEnabled = false
-    commands.dislikeCommand.isEnabled = false
-    commands.bookmarkCommand.isEnabled = false
-    setCommandsEnabled(false)
+    #if os(iOS)
     observeSystemEvents()
     refreshVisibility()
+    #endif
   }
 
   func update(eligible: Bool) {
     admission.publish(eligible ? center?.remoteCommandIdentity : nil)
     guard let center, eligible, let item = center.item else {
-      // Only clear a publication this adapter owns.
-      if publishedItem != nil { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
+      // The video viewers publish their own; only clear what came from here.
+      guard publishedItem != nil else { return }
       publishedItem = nil
       artworkTask?.cancel()
       artwork = nil
-      setCommandsEnabled(false)
+      removeCommands()
+      let info = MPNowPlayingInfoCenter.default()
+      info.nowPlayingInfo = nil
+      #if os(macOS)
+      info.playbackState = .stopped
+      #endif
       return
     }
-    setCommandsEnabled(true)
+    installCommandsIfNeeded()
+    enableCommands(for: center.duration)
     publishedItem = item
     loadArtworkIfNeeded(center.display?.artworkURL)
+    let display = center.display
+    let advances = center.isPlaying && !center.isBuffering
     var info: [String: Any] = [
-      MPMediaItemPropertyTitle: center.display?.title ?? "Voice message",
-      MPMediaItemPropertyArtist: center.display?.parentTitle ?? "Inline",
-      MPMediaItemPropertyPlaybackDuration: center.duration,
+      MPMediaItemPropertyTitle: display?.title ?? (item.kind == .voice ? "Voice message" : "Audio"),
+      MPMediaItemPropertyArtist: display?.parentTitle ?? display?.senderName ?? "Inline",
       MPNowPlayingInfoPropertyElapsedPlaybackTime: center.currentTime,
-      MPNowPlayingInfoPropertyPlaybackRate: center.isPlaying ? center.playbackRate : 0,
+      MPNowPlayingInfoPropertyPlaybackRate: advances ? center.playbackRate : 0,
       MPNowPlayingInfoPropertyDefaultPlaybackRate: center.playbackRate,
       MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
       MPNowPlayingInfoPropertyIsLiveStream: false,
     ]
+    if center.duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = center.duration }
     if let image = artwork?.image { info[MPMediaItemPropertyArtwork] = image }
-    MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    let infoCenter = MPNowPlayingInfoCenter.default()
+    infoCenter.nowPlayingInfo = info
+    #if os(macOS)
+    // macOS has no audio session to tell playing from paused.
+    infoCenter.playbackState = center.isPlaying ? .playing : .paused
+    #endif
   }
 
   /// Decodes the sender photo off the main actor, then republishes with it.
@@ -102,21 +103,86 @@ final class IOSVoicePlaybackSystem {
 
   /// Nonisolated so the system can call the artwork handler from its own queue.
   private nonisolated static func makeArtwork(_ thumbnail: CGImage) -> MPMediaItemArtwork {
+    #if os(macOS)
+    let image = NSImage(cgImage: thumbnail, size: .zero)
+    #else
     let image = UIImage(cgImage: thumbnail)
+    #endif
     return MPMediaItemArtwork(boundsSize: image.size) { _ in image }
   }
 
-  private func install(_ remote: MPRemoteCommand, command: AudioPlaybackCenter.RemoteCommand) {
-    let admission = self.admission
-    let target = remote.addTarget { [weak center, admission] _ in
-      admission.receive(unavailable: .noSuchContent) { identity in
-        Self.onPlaybackActor {
+  // MARK: - Commands
+
+  /// Only while audio is published: the command center is shared with the video viewers.
+  private func installCommandsIfNeeded() {
+    guard commandTargets.isEmpty else { return }
+    let commands = MPRemoteCommandCenter.shared()
+    register(commands.playCommand) { _ in .play }
+    register(commands.pauseCommand) { _ in .pause }
+    register(commands.togglePlayPauseCommand) { _ in .toggle }
+    register(commands.stopCommand) { _ in .stop }
+    register(commands.changePlaybackPositionCommand) { event in
+      guard let event = event as? MPChangePlaybackPositionCommandEvent else { return nil }
+      return .seek(event.positionTime)
+    }
+    let skipInterval = Self.skipInterval
+    commands.skipForwardCommand.preferredIntervals = [NSNumber(value: skipInterval)]
+    register(commands.skipForwardCommand) { event in
+      .skip((event as? MPSkipIntervalCommandEvent)?.interval ?? skipInterval)
+    }
+    commands.skipBackwardCommand.preferredIntervals = [NSNumber(value: skipInterval)]
+    register(commands.skipBackwardCommand) { event in
+      .skip(-((event as? MPSkipIntervalCommandEvent)?.interval ?? skipInterval))
+    }
+    commands.changePlaybackRateCommand.supportedPlaybackRates = Self.playbackRates.map { NSNumber(value: $0) }
+    register(commands.changePlaybackRateCommand) { event in
+      guard let event = event as? MPChangePlaybackRateCommandEvent else { return nil }
+      return .rate(event.playbackRate)
+    }
+    for command in Self.unsupportedCommands { command.isEnabled = false }
+  }
+
+  private func removeCommands() {
+    for (command, target) in commandTargets {
+      command.removeTarget(target)
+      command.isEnabled = true
+    }
+    commandTargets = []
+    for command in Self.unsupportedCommands { command.isEnabled = true }
+  }
+
+  private static var unsupportedCommands: [MPRemoteCommand] {
+    let commands = MPRemoteCommandCenter.shared()
+    return [
+      commands.nextTrackCommand, commands.previousTrackCommand,
+      commands.likeCommand, commands.dislikeCommand, commands.bookmarkCommand,
+    ]
+  }
+
+  private func register(
+    _ remote: MPRemoteCommand,
+    _ command: @escaping @Sendable (MPRemoteCommandEvent) -> AudioPlaybackCenter.RemoteCommand?
+  ) {
+    guard let center else { return }
+    let target = remote.addTarget(handler: Self.handler(center: center, admission: admission, makeCommand: command))
+    commandTargets.append((remote, target))
+  }
+
+  /// Nonisolated because the system calls the handler from its own queue.
+  private nonisolated static func handler(
+    center: AudioPlaybackCenter,
+    admission: AudioPlaybackCommandAdmission,
+    makeCommand: @escaping @Sendable (MPRemoteCommandEvent) -> AudioPlaybackCenter.RemoteCommand?
+  ) -> (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus {
+    { [weak center] event in
+      guard let command = makeCommand(event) else { return .commandFailed }
+      return admission.receive(unavailable: .noSuchContent) { identity in
+        onPlaybackActor {
           guard let center else { return .noSuchContent }
           return center.handleRemoteCommand(command, expectedIdentity: identity) ? .success : .commandFailed
         }
       }
     }
-    commandTargets.append((remote, target))
   }
 
   private nonisolated static func onPlaybackActor(
@@ -126,14 +192,15 @@ final class IOSVoicePlaybackSystem {
     return DispatchQueue.main.sync { MainActor.assumeIsolated { body() } }
   }
 
-  private func setCommandsEnabled(_ enabled: Bool) {
+  private func enableCommands(for duration: TimeInterval) {
     let commands = MPRemoteCommandCenter.shared()
-    commands.playCommand.isEnabled = enabled
-    commands.pauseCommand.isEnabled = enabled
-    commands.togglePlayPauseCommand.isEnabled = enabled
-    commands.stopCommand.isEnabled = enabled
-    commands.changePlaybackPositionCommand.isEnabled = enabled
+    commands.changePlaybackPositionCommand.isEnabled = duration > 0
+    commands.skipForwardCommand.isEnabled = duration >= Self.skippableDuration
+    commands.skipBackwardCommand.isEnabled = duration >= Self.skippableDuration
   }
+
+  #if os(iOS)
+  // MARK: - System events
 
   private func observeSystemEvents() {
     let notifications = NotificationCenter.default
@@ -200,5 +267,5 @@ final class IOSVoicePlaybackSystem {
   private func refreshVisibility() {
     center?.setProgressVisible(UIApplication.shared.connectedScenes.contains { $0.activationState == .foregroundActive })
   }
+  #endif
 }
-#endif

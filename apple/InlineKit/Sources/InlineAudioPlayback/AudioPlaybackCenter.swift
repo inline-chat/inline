@@ -9,12 +9,18 @@ public final class AudioPlaybackCenter {
   public static let shared = AudioPlaybackCenter(usesSystemIntegration: true)
 
   public private(set) var item: AudioPlaybackItem?
+  /// The local file being played; nil for audio that plays while it downloads.
   public private(set) var sourceURL: URL?
+  /// The current audio plays while it downloads, and keeps doing so once the file is complete.
+  public private(set) var isStreaming = false
   public private(set) var display: AudioPlaybackDisplay?
   public private(set) var openTarget: AudioPlaybackOpenTarget?
   public private(set) var isPlaying = false
   public private(set) var isStarting = false
+  /// Playing, but waiting for more of the audio to arrive.
+  public private(set) var isBuffering = false
   public private(set) var currentTime: TimeInterval = 0
+  /// 0 until it is known: streamed audio loads it after playback was asked for.
   public private(set) var duration: TimeInterval = 0
   public private(set) var playbackRate: Float
   public private(set) var volume: Float
@@ -23,19 +29,27 @@ public final class AudioPlaybackCenter {
   @ObservationIgnored public var canResume: () -> Bool = { true }
   @ObservationIgnored public var onUserIntent: (() -> Void)?
   @ObservationIgnored public var onAudioTakeover: ((InlineAudioSession.Owner) -> Void)?
-  @ObservationIgnored private let engine: AudioPlaybackEngine
+  /// Called with where the current audio is: while it plays, when it pauses, before it is
+  /// replaced or closed, and at its end.
+  @ObservationIgnored public var onPosition: ((AudioPlaybackItem, _ time: TimeInterval, _ duration: TimeInterval) -> Void)?
+  @ObservationIgnored public var positionReportInterval: TimeInterval = 2
+  /// Called when audio that was admitted fails by itself later, which no caller is waiting on.
+  @ObservationIgnored public var onFailure: ((AudioPlaybackItem, _ message: String) -> Void)?
+  @ObservationIgnored private let fileEngine: any AudioPlaybackEngine
+  @ObservationIgnored private let streamEngine: any AudioStreamPlaybackEngine
+  /// The engine holding the current audio.
+  @ObservationIgnored private var engine: any AudioPlaybackEngine
   @ObservationIgnored private let userDefaults: UserDefaults
   @ObservationIgnored private let audioSession: InlineAudioSession
   @ObservationIgnored private var sessionToken: InlineAudioSession.Token?
   @ObservationIgnored private var progressTimer: Timer?
+  @ObservationIgnored private var positionTimer: Timer?
   @ObservationIgnored private var progressVisible = true
   @ObservationIgnored private var revision: UInt64 = 0
   @ObservationIgnored private var interruptionIntent: (item: AudioPlaybackItem, revision: UInt64)?
   @ObservationIgnored private var hasPlayed = false
   @ObservationIgnored private var permitsSystemControls = false
-  #if os(iOS)
-  @ObservationIgnored private var systemIntegration: IOSVoicePlaybackSystem?
-  #endif
+  @ObservationIgnored private var systemIntegration: AudioPlaybackSystem?
 
   private static let playbackRateDefaultsKey = "inline.sharedAudioPlayer.playbackRate"
   private static let volumeDefaultsKey = "inline.sharedAudioPlayer.volume"
@@ -43,15 +57,19 @@ public final class AudioPlaybackCenter {
   public var state: AudioPlaybackState {
     AudioPlaybackState(item: item, sourceURL: sourceURL, display: display, openTarget: openTarget,
                        isPlaying: isPlaying, currentTime: currentTime, duration: duration,
-                       playbackRate: playbackRate, volume: volume)
+                       playbackRate: playbackRate, volume: volume,
+                       isBuffering: isBuffering, isStreaming: isStreaming)
   }
 
   public init(
-    engine: AudioPlaybackEngine = AVAudioPlayerPlaybackEngine(),
+    engine: any AudioPlaybackEngine = AVAudioPlayerPlaybackEngine(),
+    streamEngine: any AudioStreamPlaybackEngine = AVPlayerPlaybackEngine(),
     userDefaults: UserDefaults = .standard,
     audioSession: InlineAudioSession = .shared,
     usesSystemIntegration: Bool = false
   ) {
+    fileEngine = engine
+    self.streamEngine = streamEngine
     self.engine = engine
     self.userDefaults = userDefaults
     self.audioSession = audioSession
@@ -61,44 +79,68 @@ public final class AudioPlaybackCenter {
     #else
     volume = Self.storedVolume(userDefaults: userDefaults)
     #endif
-    engine.onFinish = { [weak self] _ in self?.close() }
-    engine.onFailure = { [weak self] in
-      self?.close()
-      self?.playbackError = AudioPlaybackError.preparationFailed.localizedDescription
-    }
+    observe(engine)
+    observe(streamEngine)
+    streamEngine.onUpdate = { [weak self] in self?.streamUpdated() }
+    guard usesSystemIntegration else { return }
+    systemIntegration = AudioPlaybackSystem(center: self)
     #if os(iOS)
-    if usesSystemIntegration {
-      systemIntegration = IOSVoicePlaybackSystem(center: self)
-      audioSession.willAcquire = { [weak self] owner in
-        guard let self, owner != .voice else { return }
-        if owner == .recording { close() } else { pause() }
-        permitsSystemControls = false
-        updateSystemPresentation()
-        onAudioTakeover?(owner)
-      }
+    audioSession.willAcquire = { [weak self] owner in
+      guard let self, owner != .voice else { return }
+      if owner == .recording { close() } else { pause() }
+      yieldSystemControls()
+      onAudioTakeover?(owner)
     }
     #endif
+  }
+
+  private func observe(_ observed: any AudioPlaybackEngine) {
+    observed.onFinish = { [weak self, weak observed] duration in
+      guard let self, engine === observed else { return }
+      finish(duration: duration)
+    }
+    observed.onFailure = { [weak self, weak observed] in
+      guard let self, engine === observed else { return }
+      fail()
+    }
   }
 
   public typealias Completion = @MainActor (Result<Void, Error>) -> Void
 
   /// Returns after admission. On iOS, completion reports the actual asynchronous start.
+  /// Playback begins at `startTime`, where the audio was left.
   public func play(fileURL: URL, item: AudioPlaybackItem, presentation: AudioPlaybackPresentation,
-                   completion: Completion? = nil) throws {
-    try loadAudio(fileURL: fileURL, item: item, presentation: presentation)
+                   startTime: TimeInterval = 0, completion: Completion? = nil) throws {
+    try loadAudio(.file(fileURL), item: item, presentation: presentation, startTime: startTime)
+    try resume(completion: completion)
+  }
+
+  /// Plays audio while it downloads. The stream belongs to the center from here on: it is kept
+  /// alive while it is current, and closed when playback stops or moves to something else.
+  public func play(stream: AudioPlaybackStream, item: AudioPlaybackItem, presentation: AudioPlaybackPresentation,
+                   startTime: TimeInterval = 0, completion: Completion? = nil) throws {
+    try loadAudio(.stream(stream), item: item, presentation: presentation, startTime: startTime)
     try resume(completion: completion)
   }
 
   public func toggleOrPlay(fileURL: URL, item: AudioPlaybackItem, presentation: AudioPlaybackPresentation,
-                           completion: Completion? = nil) throws {
-    if self.item == item, sourceURL == fileURL { try toggleCurrentPlayback(completion: completion) }
-    else { try play(fileURL: fileURL, item: item, presentation: presentation, completion: completion) }
+                           startTime: TimeInterval = 0, completion: Completion? = nil) throws {
+    if isLoaded(item, from: fileURL) { try toggleCurrentPlayback(completion: completion) }
+    else {
+      try play(fileURL: fileURL, item: item, presentation: presentation, startTime: startTime, completion: completion)
+    }
   }
 
   /// Loads a paused selection without preparing playback hardware or acquiring the audio session.
-  public func prepare(fileURL: URL, item: AudioPlaybackItem, presentation: AudioPlaybackPresentation) throws {
-    guard self.item != item || sourceURL != fileURL else { return }
-    try loadAudio(fileURL: fileURL, item: item, presentation: presentation)
+  public func prepare(fileURL: URL, item: AudioPlaybackItem, presentation: AudioPlaybackPresentation,
+                      startTime: TimeInterval = 0) throws {
+    guard !isLoaded(item, from: fileURL) else { return }
+    try loadAudio(.file(fileURL), item: item, presentation: presentation, startTime: startTime)
+  }
+
+  /// A stream goes on as it is once its file is complete, so the new file is not another source.
+  private func isLoaded(_ item: AudioPlaybackItem, from fileURL: URL) -> Bool {
+    self.item == item && (isStreaming || sourceURL == fileURL)
   }
 
   public func pause() {
@@ -107,15 +149,45 @@ public final class AudioPlaybackCenter {
   }
 
   public func close() {
+    reportPosition()
+    unload()
+  }
+
+  /// Another player in the app takes the media keys and Now Playing, as a video viewer does.
+  /// Resuming the audio takes them back.
+  public func yieldSystemControls() {
+    guard permitsSystemControls else { return }
+    permitsSystemControls = false
+    updateSystemPresentation()
+  }
+
+  private func finish(duration: TimeInterval) {
+    // The player may already have gone back to the beginning.
+    if let item { onPosition?(item, duration, duration) }
+    unload()
+  }
+
+  /// Reports no position: a failed player no longer knows where it was.
+  private func fail() {
+    guard let item else { return }
+    unload()
+    setPlaybackError(AudioPlaybackError.preparationFailed, kind: item.kind)
+    if let playbackError { onFailure?(item, playbackError) }
+  }
+
+  private func unload() {
     registerIntent()
     stopProgressTimer()
+    stopPositionTimer()
     engine.stop()
     item = nil
     sourceURL = nil
+    isStreaming = false
     display = nil
     openTarget = nil
     isPlaying = false
     isStarting = false
+    isBuffering = false
     currentTime = 0
     duration = 0
     hasPlayed = false
@@ -133,14 +205,21 @@ public final class AudioPlaybackCenter {
 
   @discardableResult
   public func seek(toTime time: TimeInterval) -> Bool {
-    guard item != nil, time.isFinite, engine.duration.isFinite, engine.duration > 0 else { return false }
+    guard item != nil, time.isFinite, engine.duration.isFinite, engine.duration > 0 || isStreaming else { return false }
     registerIntent()
     let wasPlaying = isPlaying
-    engine.currentTime = min(max(time, 0), engine.duration)
+    let end = engine.duration > 0 ? engine.duration : .infinity
+    engine.currentTime = min(max(time, 0), end)
     syncPlaybackState()
-    if wasPlaying, currentTime >= duration { close() }
+    if wasPlaying, duration > 0, currentTime >= duration { close() }
     else { updateSystemPresentation() }
     return true
+  }
+
+  /// Jumps by `seconds` from where playback is, staying inside the audio.
+  @discardableResult
+  public func skip(by seconds: TimeInterval) -> Bool {
+    seek(toTime: engine.currentTime + seconds)
   }
 
   public func toggleCurrentPlayback(completion: Completion? = nil) throws {
@@ -156,7 +235,7 @@ public final class AudioPlaybackCenter {
     guard item != nil, canResume() else { throw AudioPlaybackError.playbackUnavailable }
     #if os(iOS)
     if let denial = audioSession.voiceDenial {
-      playbackError = denial.localizedDescription
+      setPlaybackError(denial, kind: item?.kind ?? .voice)
       throw denial
     }
     #endif
@@ -224,6 +303,7 @@ public final class AudioPlaybackCenter {
     permitsSystemControls = true
     syncPlaybackState()
     if progressVisible { startProgressTimer() }
+    startPositionTimer()
     updateSystemPresentation()
   }
 
@@ -231,9 +311,9 @@ public final class AudioPlaybackCenter {
     engine.pause()
     isStarting = false
     isPlaying = false
+    isBuffering = false
     releaseSession()
-    playbackError = (error as? AudioPlaybackError)?.localizedDescription
-      ?? "Couldn't play this voice message. Try again."
+    setPlaybackError(error, kind: item?.kind ?? .voice)
     updateSystemPresentation()
   }
 
@@ -281,16 +361,18 @@ public final class AudioPlaybackCenter {
     } else { stopProgressTimer() }
   }
 
-  public enum RemoteCommand: Sendable { case play, pause, toggle, seek(TimeInterval), stop }
+  public enum RemoteCommand: Sendable {
+    case play, pause, toggle, seek(TimeInterval), skip(TimeInterval), rate(Float), stop
+  }
 
   public var remoteCommandIdentity: AudioPlaybackCommandIdentity? {
-    guard let item, item.kind == .voice, hasPlayed, permitsSystemControls else { return nil }
+    guard let item, hasPlayed, permitsSystemControls else { return nil }
     return AudioPlaybackCommandIdentity(item: item, revision: revision)
   }
 
   @discardableResult
   public func handleRemoteCommand(_ command: RemoteCommand, expectedIdentity: AudioPlaybackCommandIdentity) -> Bool {
-    guard remoteCommandIdentity == expectedIdentity, item?.kind == .voice, hasPlayed, permitsSystemControls, canResume(),
+    guard remoteCommandIdentity == expectedIdentity, canResume(),
           audioSession.voiceDenial == nil else { return false }
     do {
       switch command {
@@ -299,6 +381,8 @@ public final class AudioPlaybackCenter {
       case .pause: pause()
       case .toggle: try toggleCurrentPlayback()
       case let .seek(time): return seek(toTime: time)
+      case let .skip(seconds): return skip(by: seconds)
+      case let .rate(rate): setPlaybackRate(rate)
       case .stop: close()
       }
       return true
@@ -327,28 +411,67 @@ public final class AudioPlaybackCenter {
   public func outputWasRemoved() { pause() }
 
   public func mediaServicesWereReset() {
-    close()
+    // The players are gone, and with them the position; the last report stands.
+    unload()
     audioSession.invalidate()
   }
 
-  private func loadAudio(fileURL: URL, item: AudioPlaybackItem, presentation: AudioPlaybackPresentation) throws {
+  private enum Source {
+    case file(URL)
+    case stream(AudioPlaybackStream)
+  }
+
+  private func loadAudio(
+    _ source: Source, item: AudioPlaybackItem, presentation: AudioPlaybackPresentation, startTime: TimeInterval
+  ) throws {
     close()
     playbackError = nil
-    do {
-      try engine.load(contentsOf: fileURL)
-      applyStoredPlaybackControls()
-      guard engine.duration.isFinite, engine.duration > 0 else { throw AudioPlaybackError.preparationFailed }
-    } catch {
-      engine.stop()
-      playbackError = "Couldn't play this voice message. Try again."
-      throw error
+    switch source {
+    case let .file(fileURL):
+      engine = fileEngine
+      do {
+        try engine.load(contentsOf: fileURL)
+        guard engine.duration.isFinite, engine.duration > 0 else { throw AudioPlaybackError.preparationFailed }
+      } catch {
+        engine.stop()
+        setPlaybackError(AudioPlaybackError.preparationFailed, kind: item.kind)
+        throw error
+      }
+      sourceURL = fileURL
+    case let .stream(stream):
+      // Its duration arrives once the first bytes do, and a failure comes through the engine.
+      engine = streamEngine
+      streamEngine.load(stream)
+      isStreaming = true
+    }
+    applyStoredPlaybackControls()
+    if startTime > 0, startTime.isFinite, engine.duration <= 0 || startTime < engine.duration {
+      engine.currentTime = startTime
     }
     // A valid loaded item exists even if session activation, preparation or play will fail.
     self.item = item
-    sourceURL = fileURL
     display = presentation.display
     openTarget = presentation.openTarget
     syncPlaybackState()
+  }
+
+  /// The stream loaded, learned its duration, or started or stopped waiting for data.
+  private func streamUpdated() {
+    guard item != nil, isStreaming else { return }
+    let wasBuffering = isBuffering
+    let oldDuration = duration
+    syncPlaybackState()
+    // The system extrapolates the elapsed time, so it has to know when playback waits.
+    if isBuffering != wasBuffering || duration != oldDuration { updateSystemPresentation() }
+  }
+
+  private func reportPosition() {
+    guard let item, engine.duration.isFinite, engine.duration > 0 else { return }
+    onPosition?(item, engine.currentTime, engine.duration)
+  }
+
+  private func setPlaybackError(_ error: any Error, kind: AudioPlaybackItem.Kind) {
+    playbackError = AudioPlaybackError.message(for: error, kind: kind)
   }
 
   private func registerIntent(notifyAdapter: Bool = true) {
@@ -364,8 +487,10 @@ public final class AudioPlaybackCenter {
   private func pauseEngine() {
     engine.pause()
     stopProgressTimer()
+    stopPositionTimer()
     syncPlaybackState()
     isPlaying = false
+    reportPosition()
     releaseSession()
     updateSystemPresentation()
   }
@@ -385,10 +510,27 @@ public final class AudioPlaybackCenter {
 
   private func stopProgressTimer() { progressTimer?.invalidate(); progressTimer = nil }
 
+  /// Separate from the progress timer, which stops while no UI is visible.
+  private func startPositionTimer() {
+    stopPositionTimer()
+    let timer = Timer.scheduledTimer(withTimeInterval: positionReportInterval, repeats: true) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        guard let self, isPlaying else { return }
+        reportPosition()
+      }
+    }
+    timer.tolerance = positionReportInterval / 4
+    positionTimer = timer
+  }
+
+  private func stopPositionTimer() { positionTimer?.invalidate(); positionTimer = nil }
+
   private func syncPlaybackState() {
     guard item != nil else { return }
     currentTime = engine.currentTime
-    duration = engine.duration
+    if duration != engine.duration { duration = engine.duration }
+    let buffers = isPlaying && engine.isBuffering
+    if isBuffering != buffers { isBuffering = buffers }
     // Transport events own this flag. The OS can stop AVAudioPlayer before its
     // interruption notification, so a clock sample must not erase resume intent.
   }
@@ -401,9 +543,7 @@ public final class AudioPlaybackCenter {
   }
 
   private func updateSystemPresentation() {
-    #if os(iOS)
-    systemIntegration?.update(eligible: item?.kind == .voice && hasPlayed && permitsSystemControls)
-    #endif
+    systemIntegration?.update(eligible: item != nil && hasPlayed && permitsSystemControls)
   }
 
   private static func storedPlaybackRate(userDefaults: UserDefaults) -> Float {
