@@ -1979,6 +1979,11 @@ class MessageViewAppKit: NSView {
 
   // MARK: - Reactions UI
 
+  func sparkNewestReaction() {
+    guard let reactionsView, !reactionsView.isHidden else { return }
+    reactionsView.playLanding()
+  }
+
   private func setupReactions(animate: Bool) {
     if let oldView = reactionsView {
       oldView.removeFromSuperview()
@@ -2027,8 +2032,9 @@ class MessageViewAppKit: NSView {
   }
 
   private func updateReactions(prev: FullMessage, next: FullMessage, props: MessageViewProps) {
-    // A reused row showing another message takes its reactions as they are; only the same message animates.
-    let animates = prev.id == next.id
+    // A reused row showing another message takes its reactions as they are; only the same message animates, and only
+    // on screen: a row scrolled back to shows what came meanwhile without playing it.
+    let animates = prev.id == next.id && window != nil
     if let reactionsView, next.reactions.count == 0 {
       if animates {
         log.trace("Removing reactions view")

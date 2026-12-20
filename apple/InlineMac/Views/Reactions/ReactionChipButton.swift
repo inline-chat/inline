@@ -93,6 +93,9 @@ final class ReactionChipButton: NSButton {
     setButtonType(.momentaryChange)
     focusRingType = .none
 
+    // Their own layers from the start: a new reaction springs open before AppKit would make them.
+    emojiLabel.wantsLayer = true
+    countLabel.wantsLayer = true
     addSubview(emojiLabel)
     addSubview(countLabel)
 
@@ -224,6 +227,79 @@ final class ReactionChipButton: NSButton {
   private var weReacted: Bool {
     guard let group, let currentUserId else { return false }
     return group.reactions.contains { $0.reaction.userId == currentUserId }
+  }
+
+  // MARK: Motion
+
+  enum Arrival {
+    /// The first of its emoji on the message.
+    case new
+    /// These people joined a reaction that was there.
+    case joined(Set<Int64>)
+    /// The reader jumped to it.
+    case landed
+  }
+
+  private static let motionKey = "reaction.motion"
+
+  /// The emoji's middle, where a spark starts.
+  var emojiCenter: CGPoint { CGPoint(x: emojiLabel.frame.midX, y: bounds.midY) }
+
+  /// On a bubble in the accent color, where an emoji's own colors are hard to see.
+  var sitsOnOutgoingBubble: Bool {
+    isOutgoing && !forceIncomingStyle && !neutralStyle && backgroundOverride == nil
+  }
+
+  /// A new reaction springs open around its emoji and its face follows. A reaction someone joins bumps its emoji and
+  /// pops only what changed.
+  func playArrival(_ arrival: Arrival, reduceMotion: Bool) {
+    guard let layer, let emojiLayer = emojiLabel.layer else { return }
+    let changed: [CALayer] = switch arrival {
+    case .new: countLabel.isHidden ? avatarViews.compactMap(\.layer) : [countLabel.layer].compactMap(\.self)
+    case let .joined(users): changedLayers(users)
+    case .landed: []
+    }
+
+    guard !reduceMotion else {
+      let targets: [CALayer] = if case .new = arrival { [layer] } else { changed }
+      for target in targets {
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.duration = 0.16
+        target.add(fade, forKey: Self.motionKey)
+      }
+      return
+    }
+
+    if case .new = arrival {
+      // The bubble makes room first.
+      let side = bounds.width > 0 ? emojiCenter.x / bounds.width : 0.5
+      SpringPop.add(to: layer, from: 0.01, side: side, spring: .pill, delay: 0.05, key: Self.motionKey)
+      SpringPop.add(to: emojiLayer, from: 0.2, spring: .face, delay: 0.08, key: Self.motionKey)
+      for target in changed { SpringPop.add(to: target, from: 0.01, spring: .face, delay: 0.14, key: Self.motionKey) }
+      return
+    }
+
+    let bump = CAKeyframeAnimation(keyPath: "transform")
+    bump.values = [1, 0.82, 1.28, 0.96, 1].map { NSValue(caTransform3D: SpringPop.transform($0, of: emojiLayer)) }
+    bump.keyTimes = [0, 0.18, 0.48, 0.76, 1]
+    bump.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+    bump.duration = 0.38
+    emojiLayer.add(bump, forKey: Self.motionKey)
+    for target in changed { SpringPop.add(to: target, from: 0.01, spring: .face, delay: 0.06, key: Self.motionKey) }
+  }
+
+  func stopMotion() {
+    for target in [layer, emojiLabel.layer, countLabel.layer] + avatarViews.map(\.layer) {
+      target?.removeAnimation(forKey: Self.motionKey)
+    }
+  }
+
+  private func changedLayers(_ users: Set<Int64>) -> [CALayer] {
+    guard countLabel.isHidden else { return [countLabel.layer].compactMap(\.self) }
+    return zip(group?.reactions ?? [], avatarViews).compactMap { reaction, avatar in
+      users.contains(reaction.reaction.userId) ? avatar.layer : nil
+    }
   }
 
   private func setPressed(_ pressed: Bool) {

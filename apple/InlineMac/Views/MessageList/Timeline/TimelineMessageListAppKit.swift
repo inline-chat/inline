@@ -454,7 +454,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     guard let navigator = activityNavigator else { return }
     Task { @MainActor [weak self] in
       guard let messageId = await navigator.nextReactionMessageId(), let self, !isDisposed else { return }
-      focus(ScrollToMessageRequest(messageId: messageId, reason: .mention))
+      focus(ScrollToMessageRequest(messageId: messageId, reason: .reaction))
     }
   }
 
@@ -1465,6 +1465,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       }
     }
     cell.highlight(quote: request.quote, flashesRow: flashesRow, messageId: request.messageId)
+    if request.reason == .reaction { cell.sparkNewestReaction() }
   }
 
   // MARK: - Uncached unread line

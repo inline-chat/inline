@@ -1390,7 +1390,7 @@ class MessageListAppKit: NSViewController {
     guard let navigator = activityNavigator else { return }
     Task { @MainActor [weak self] in
       guard let messageId = await navigator.nextReactionMessageId(), let self, !self.isDisposed else { return }
-      self.scrollToMsgAndHighlight(ScrollToMessageRequest(messageId: messageId, reason: .mention))
+      self.scrollToMsgAndHighlight(ScrollToMessageRequest(messageId: messageId, reason: .reaction))
     }
   }
 
@@ -5007,7 +5007,8 @@ extension MessageListAppKit {
         request.messageId,
         shouldHighlight: true,
         quote: request.quote,
-        flashesRow: request.reason == .search
+        flashesRow: request.reason == .search,
+        sparksReaction: request.reason == .reaction
       )
       return
     }
@@ -5055,7 +5056,8 @@ extension MessageListAppKit {
           displayedMessageID,
           shouldHighlight: displayedMessageID == request.messageId,
           quote: request.quote,
-          flashesRow: request.reason == .search
+          flashesRow: request.reason == .search,
+          sparksReaction: request.reason == .reaction
         )
         // Landing on the newest row below the target is the ordinary latest
         // view, not a detour worth announcing.
@@ -5092,7 +5094,8 @@ extension MessageListAppKit {
     _ msgId: Int64,
     shouldHighlight: Bool,
     quote: String? = nil,
-    flashesRow: Bool = false
+    flashesRow: Bool = false,
+    sparksReaction: Bool = false
   ) {
     let revision = targetScrollRevision
     guard let messageIndex = messages.firstIndex(where: { $0.message.messageId == msgId }) else {
@@ -5161,7 +5164,9 @@ extension MessageListAppKit {
           if shouldHighlight,
              let currentRow = chatRows.rowIndex(forMessageStableId: stableId)
           {
-            highlightMessage(at: currentRow, quote: quote, flashesRow: flashesRow, messageId: msgId)
+            highlightMessage(
+              at: currentRow, quote: quote, flashesRow: flashesRow, messageId: msgId, sparksReaction: sparksReaction
+            )
           }
         }
       }
@@ -5180,13 +5185,17 @@ extension MessageListAppKit {
         if shouldHighlight,
            let currentRow = chatRows.rowIndex(forMessageStableId: stableId)
         {
-          highlightMessage(at: currentRow, quote: quote, flashesRow: flashesRow, messageId: msgId)
+          highlightMessage(
+            at: currentRow, quote: quote, flashesRow: flashesRow, messageId: msgId, sparksReaction: sparksReaction
+          )
         }
       }
     }
   }
 
-  private func highlightMessage(at row: Int, quote: String? = nil, flashesRow: Bool = false, messageId: Int64? = nil) {
+  private func highlightMessage(
+    at row: Int, quote: String? = nil, flashesRow: Bool = false, messageId: Int64? = nil, sparksReaction: Bool = false
+  ) {
     // Verify row is still valid (tableView state may have changed during animation)
     guard row >= 0, row < tableView.numberOfRows else {
       log.trace("Cannot highlight message at row \(row) - tableView has \(tableView.numberOfRows) rows")
@@ -5215,6 +5224,7 @@ extension MessageListAppKit {
       return
     }
     cell.highlight(quote: quote, flashesRow: flashesRow, messageId: messageId)
+    if sparksReaction { cell.sparkNewestReaction() }
   }
 
   /// The part of the list not covered by the header and compose bar, in table coordinates.
