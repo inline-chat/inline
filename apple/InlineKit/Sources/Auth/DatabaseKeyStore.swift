@@ -8,6 +8,13 @@ public enum DatabaseKeyAvailability: Sendable, Equatable {
   case error(status: Int32)
 }
 
+public enum DatabaseKeyCreation: Sendable, Equatable {
+  case created
+  case alreadyExists
+  case locked
+  case error(status: Int32)
+}
+
 public enum DatabaseKeyStore {
   // Public so InlineKit can use the same key name if needed for diagnostics.
   public static let keychainKey = "dbKey_v1"
@@ -63,13 +70,11 @@ public enum DatabaseKeyStore {
     // Create new key if keychain is available.
     let primary = AuthKeychainConfig.makePrimaryKeychain(mocked: mocked, namespace: namespace)
 
-    var bytes = [UInt8](repeating: 0, count: 32)
-    let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-    guard status == errSecSuccess else {
-      return .error(status: status)
+    let key: String
+    switch makeKey() {
+    case .success(let value): key = value
+    case .failure(let error): return .error(status: error.status)
     }
-
-    let key = Data(bytes).base64EncodedString()
 
     if mocked {
       AuthKeychainConfig.mockSet(key, forKey: keychainKey, namespace: namespace)
@@ -102,6 +107,46 @@ public enum DatabaseKeyStore {
     }
 
     return .error(status: writeStatus)
+  }
+
+  /// Creates a key only when there is none. Unlike `getOrCreate`, which updates first, this can never
+  /// overwrite a key the last read failed to find.
+  public static func createIfAbsent(mocked: Bool = false, namespace: String? = nil) -> DatabaseKeyCreation {
+    let key: String
+    switch makeKey() {
+    case .success(let value): key = value
+    case .failure(let error): return .error(status: error.status)
+    }
+
+    if mocked {
+      guard AuthKeychainConfig.mockGetData(keychainKey, namespace: namespace) == nil else { return .alreadyExists }
+      AuthKeychainConfig.mockSet(key, forKey: keychainKey, namespace: namespace)
+      return .created
+    }
+
+    let primary = AuthKeychainConfig.makePrimaryKeychain(mocked: mocked, namespace: namespace)
+    primary.add(Data(key.utf8), forKey: keychainKey, withAccess: .accessibleAfterFirstUnlock)
+    return creation(for: primary.lastResultCode)
+  }
+
+  static func creation(for status: OSStatus) -> DatabaseKeyCreation {
+    switch status {
+    case errSecSuccess: .created
+    case errSecDuplicateItem: .alreadyExists
+    case errSecInteractionNotAllowed, errSecNotAvailable: .locked
+    default: .error(status: status)
+    }
+  }
+
+  private struct RandomKeyError: Error {
+    let status: OSStatus
+  }
+
+  private static func makeKey() -> Result<String, RandomKeyError> {
+    var bytes = [UInt8](repeating: 0, count: 32)
+    let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+    guard status == errSecSuccess else { return .failure(RandomKeyError(status: status)) }
+    return .success(Data(bytes).base64EncodedString())
   }
 
   public static func delete(mocked: Bool = false, namespace: String? = nil) {
