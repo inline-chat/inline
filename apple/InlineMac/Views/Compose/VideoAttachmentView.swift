@@ -1,4 +1,5 @@
 import AppKit
+import InlineMacUI
 import Quartz
 
 final class VideoAttachmentView: NSView, QLPreviewItem {
@@ -206,9 +207,8 @@ final class VideoAttachmentView: NSView, QLPreviewItem {
 
   private func showQuickLookPreview() {
     guard let videoURL else { return }
-    if let panel = QLPreviewPanel.shared(), acceptsPreviewPanelControl(panel) {
-      beginPreviewPanelControl(panel)
-      panel.makeKeyAndOrderFront(nil)
+    if let panel = QLPreviewPanel.shared() {
+      panel.show(self)
     } else {
       NSWorkspace.shared.open(videoURL)
     }
@@ -227,6 +227,7 @@ extension VideoAttachmentView: QLPreviewPanelDataSource, QLPreviewPanelDelegate 
   override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
     panel.dataSource = self
     panel.delegate = self
+    panel.reloadData()
   }
 
   override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {

@@ -1115,6 +1115,7 @@ extension DocumentView {
     locallyAvailableFileURL = sourceURL
     window?.makeFirstResponder(self)
     panel.updateController()
+    if panel.isVisible, !panel.isShowing(self) { beginPreviewPanelControl(panel) }
     panel.reloadData()
     if !panel.isVisible {
       panel.makeKeyAndOrderFront(nil)

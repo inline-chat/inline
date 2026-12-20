@@ -3,6 +3,7 @@ import AVFoundation
 import Combine
 import GRDB
 import InlineKit
+import InlineMacUI
 import InlineUI
 import Logger
 #if canImport(QuickLookUI)
@@ -1372,15 +1373,13 @@ final class NewVideoView: NSView {
     }
 
     if let local = videoLocalUrl(), FileManager.default.fileExists(atPath: local.path) {
-      if panel.isVisible {
+      if panel.isShowing(self) {
         MessageGestureTrace.debug("NewVideoView.openQuickLook action=close")
         panel.orderOut(nil)
         isShowingPreview = false
       } else {
         MessageGestureTrace.debug("NewVideoView.openQuickLook action=open local=\(MessageGestureTrace.url(local))")
-        window?.makeFirstResponder(self)
-        panel.updateController()
-        panel.makeKeyAndOrderFront(nil)
+        panel.show(self)
         isShowingPreview = true
       }
       updateOverlay()
