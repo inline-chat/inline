@@ -873,6 +873,18 @@ actor AuthStore {
     legacyProtocolUpgradeKey,
   ]
 
+  /// True only when the keychain says every login item does not exist. A locked keychain or any other
+  /// error is not proof.
+  static func isStoredAuthorityProvenAbsent(
+    primary: any KeychainClient,
+    fallback: (any KeychainClient)?
+  ) -> Bool {
+    authorityKeys.allSatisfy { key in
+      if case .notFound = AuthKeychainConfig.readData(key, primary: primary, fallback: fallback) { return true }
+      return false
+    }
+  }
+
   private func persistCredentialAuthority(
     snapshot: AuthSnapshot,
     loginAttempt: AuthLoginAttempt?,
