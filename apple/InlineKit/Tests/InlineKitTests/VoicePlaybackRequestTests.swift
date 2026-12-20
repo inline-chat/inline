@@ -160,7 +160,7 @@ struct VoicePlaybackRequestTests {
     fixture.engine.finishNaturally()
     #expect(fixture.player.state.item?.mediaId == 101)
     #expect(fixture.center.item == nil)
-    // VoiceMessageBubble.handleSeek uses this exact caller sequence. No actor yield
+    // VoiceMessageModel.seek uses this exact caller sequence. No actor yield
     // permits the facade's delayed projection to repair the selection decision.
     if !fixture.player.isCurrentVoice(message) {
       try fixture.player.prepareVoice(for: message, fileURLOverride: url)
