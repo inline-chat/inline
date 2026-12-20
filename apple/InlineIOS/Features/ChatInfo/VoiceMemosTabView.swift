@@ -7,9 +7,8 @@ import SwiftUI
 
 /// The Voice tab: month cards of voice messages, newest first.
 ///
-/// Rows are static until played. `VoiceMessageBubble` observes the shared player, which
-/// publishes on every playback tick and checks the file on disk in `body`, so only the
-/// selected message gets one; every other row is two lines of text and a play glyph.
+/// Rows are static until played: only the selected message gets a `VoiceMessageBubble`, which
+/// follows the shared player; every other row is two lines of text and a play glyph.
 /// Tapping a row plays it inline, downloading first when needed.
 struct VoiceMemosTabView: View {
   @ObservedObject var voiceMemosViewModel: ChatVoiceMemosViewModel
@@ -131,8 +130,10 @@ private struct ChatInfoResourceVoiceRow: View, Equatable {
         // The bubble owns play, pause, seek and download here; no row button around it.
         VStack(alignment: .leading, spacing: 6) {
           header(symbol: "waveform")
-          VoiceMessageBubble(message: voiceMemo.message, outgoing: false, mode: .minimal, accentColor: accent)
-            .padding(.leading, ChatInfoResourceMetrics.tileSize + ChatInfoResourceMetrics.tileSpacing)
+          VoiceMessageBubble(
+            message: voiceMemo.message, outgoing: false, accentColor: ThemeManager.shared.selected.accent
+          )
+          .padding(.leading, ChatInfoResourceMetrics.tileSize + ChatInfoResourceMetrics.tileSpacing)
         }
         .padding(.horizontal, ChatInfoResourceMetrics.rowHorizontalPadding)
         .padding(.vertical, ChatInfoResourceMetrics.rowVerticalPadding)

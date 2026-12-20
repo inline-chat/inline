@@ -485,7 +485,7 @@ struct NextMessageViewDeviceTests {
       message.message.text = index.isMultiple(of: 4) ? nil : "Voice note with a caption"
     }
     defer { fixture.close() }
-    // The first frame the list ever shows, before SwiftUI's hosted content reports its size.
+    // The first frame the list ever shows.
     fixture.list.layoutIfNeeded()
     CATransaction.flush()
     func widths() -> [Int64: CGFloat] {
@@ -499,15 +499,16 @@ struct NextMessageViewDeviceTests {
     let first = widths()
     try await fixture.settle(milliseconds: 800)
     var failures: [String] = []
-    // Playback and download state make the hosted SwiftUI view report a new size; the row must
-    // re-solve to the same width, so its width must not hinge on a priority tie.
+    var preferred: [Int64: CGFloat] = [:]
+    // Solving the row again must give the same width, so it must not hinge on a priority tie.
     for cell in fixture.visibleCells where cell.message?.message.hasVoice == true {
-      guard let hosted = cell.messageView?.voiceMessageViewController.view else { continue }
-      hosted.invalidateIntrinsicContentSize()
+      guard let message = cell.message, let voice = cell.messageView?.voiceMessageView else { continue }
+      preferred[message.id] = VoiceMessageView.preferredWidth(duration: message.message.voiceContent?.duration ?? 0)
+      voice.invalidateIntrinsicContentSize()
       cell.setNeedsLayout()
       cell.layoutIfNeeded()
-      if hosted.hasAmbiguousLayout {
-        failures.append("voice \(cell.message?.id ?? 0): ambiguous width (intrinsic \(hosted.intrinsicContentSize))")
+      if voice.hasAmbiguousLayout {
+        failures.append("voice \(cell.message?.id ?? 0): ambiguous width (intrinsic \(voice.intrinsicContentSize))")
       }
     }
     try await fixture.settle(milliseconds: 300)
@@ -516,7 +517,9 @@ struct NextMessageViewDeviceTests {
     for (id, width) in first {
       guard let after = settled[id] else { continue }
       if abs(after - width) > 0.5 { failures.append("voice \(id): \(width) → \(after)") }
-      if after < 200 { failures.append("voice \(id) settled at \(after), narrower than its 240 pt surface") }
+      if let preferred = preferred[id], after < preferred {
+        failures.append("voice \(id) settled at \(after), narrower than the \(preferred) pt its length asks for")
+      }
     }
     Attachment.record("first \(first)\nsettled \(settled)", named: "voice-width.txt")
     #expect(failures.isEmpty, "\(failures.joined(separator: "\n"))")

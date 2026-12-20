@@ -2,7 +2,6 @@ import InlineKit
 import InlineMessageLayout
 import InlineTheme
 import InlineUI
-import SwiftUI
 import UIKit
 
 /// Content the next view stacks with the text: the forward header, a quoted reply, media, a
@@ -145,10 +144,10 @@ extension MessageBlock {
         id: "voice",
         position: .aboveText,
         width: .flexible(
-          preferred: VoiceMessageBubble.preferredBubbleWidth(duration: model.voiceContent?.duration ?? 0),
+          preferred: VoiceMessageView.preferredWidth(duration: model.voiceContent?.duration ?? 0),
           minimum: 120
         ),
-        height: VoiceMessageBubble.bubbleHeight
+        height: VoiceMessageView.rowHeight
       )))
     }
 
@@ -253,7 +252,6 @@ final class MessageBlockHostView: UIView {
   let kind: MessageBlock.Kind
   private(set) var contentView: UIView?
   private var textView: MessageTextView?
-  private var voiceController: UIHostingController<VoiceMessageBubble>?
   private var message: FullMessage?
 
   var onPhotoTap: ((FullMessage, UIView, UIImage?, URL) -> Void)?
@@ -408,16 +406,8 @@ final class MessageBlockHostView: UIView {
       view.configure(message: message.message, excluding: block.hiddenActionIDs)
 
     case .voice:
-      let root = VoiceMessageBubble(message: message.message, outgoing: outgoing)
-      if let voiceController {
-        voiceController.rootView = root
-      } else {
-        let controller = UIHostingController(rootView: root)
-        controller.safeAreaRegions = []
-        controller.view.backgroundColor = .clear
-        voiceController = controller
-        install(controller.view, fills: true)
-      }
+      let voice = contentView as? VoiceMessageView ?? install(VoiceMessageView(), fills: true)
+      voice.configure(message: message.message, outgoing: outgoing)
     }
   }
 
