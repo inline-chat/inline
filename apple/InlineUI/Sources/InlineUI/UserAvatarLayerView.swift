@@ -2,7 +2,6 @@
 import InlineAvatarCore
 import InlineKit
 import Kingfisher
-import SwiftUI
 import UIKit
 
 /// `UserAvatar` drawn with plain views: the same initials, gradient, border and cached photo,
@@ -25,8 +24,7 @@ public final class UserAvatarLayerView: UIView {
   /// The avatar: everything but the agent badge, which sits on its edge. A circle, unless the photo
   /// is transparent.
   private let contentView = UIView()
-  private var badgeHost: UIHostingController<AnyView>?
-  private var badgeMark: MessageViaPresentation.Mark?
+  private var badgeView: MessageViaBadgeView?
   private let gradientLayer = CAGradientLayer()
   private let borderLayer = CAShapeLayer()
   private let initialsLabel = UILabel()
@@ -72,7 +70,8 @@ public final class UserAvatarLayerView: UIView {
   public var displayedImage: UIImage? { imageView.image }
 
   public func configure(with userInfo: UserInfo, size: CGFloat, viaMark: MessageViaPresentation.Mark? = nil) {
-    setBadge(viaMark, size: size)
+    let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UITraitCollection.current.displayScale
+    setBadge(viaMark, size: size, scale: scale)
     let user = userInfo.user
     let presentation = InlineAvatarPresentation.user(identity: .init(
       firstName: user.firstName,
@@ -87,7 +86,6 @@ public final class UserAvatarLayerView: UIView {
       !url.isFileURL || FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
     let identity = userInfo.stableAvatarIdentity
-    let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UITraitCollection.current.displayScale
     let source = UserAvatarImageSource(
       userID: user.id,
       photoID: user.profilePhotoId,
@@ -162,29 +160,21 @@ public final class UserAvatarLayerView: UIView {
     setNeedsLayout()
   }
 
-  private func setBadge(_ mark: MessageViaPresentation.Mark?, size: CGFloat) {
+  private func setBadge(_ mark: MessageViaPresentation.Mark?, size: CGFloat, scale: CGFloat) {
     let shown = mark.flatMap { MessageViaAgentIcon.hasBadge($0) ? $0 : nil }
-    guard shown != badgeMark || (shown != nil && badgeHost == nil) else { return }
-    badgeMark = shown
     guard let shown else {
-      badgeHost?.view.removeFromSuperview()
-      badgeHost = nil
+      badgeView?.removeFromSuperview()
+      badgeView = nil
       contentView.layer.mask = nil
       return
     }
-    let badge = AnyView(MessageViaBadge(mark: shown, size: MessageViaBadge.diameter(forAvatar: size)))
-    if let badgeHost {
-      badgeHost.rootView = badge
-    } else {
-      let host = UIHostingController(rootView: badge)
-      // Near the screen's edges a safe area would push the badge off its corner.
-      host.safeAreaRegions = []
-      host.view.backgroundColor = .clear
-      host.view.isUserInteractionEnabled = false
-      addSubview(host.view)
-      badgeHost = host
+    let badge = badgeView ?? MessageViaBadgeView()
+    if badgeView == nil {
+      badgeView = badge
+      addSubview(badge)
+      setNeedsLayout()
     }
-    setNeedsLayout()
+    badge.configure(mark: shown, size: MessageViaBadge.diameter(forAvatar: size), scale: scale)
   }
 
   /// As in `UserAvatar`: the photo's blurred stripped thumbnail, else a gray circle, on the gradient.
@@ -279,11 +269,11 @@ public final class UserAvatarLayerView: UIView {
     updateCornerRadius()
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    if let badgeHost {
+    if let badgeView {
       // In the avatar's bottom-right corner, inside its square, cut out of the avatar,
       // as `MessageViaAvatar` draws it.
       let side = min(bounds.width, bounds.height)
-      badgeHost.view.frame = MessageViaBadge.frame(inAvatar: side)
+      badgeView.frame = MessageViaBadge.frame(inAvatar: side)
       let mask = contentView.layer.mask as? CAShapeLayer ?? CAShapeLayer()
       mask.fillRule = .evenOdd
       mask.frame = contentView.bounds
