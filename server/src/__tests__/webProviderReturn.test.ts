@@ -109,4 +109,16 @@ describe("provider sign-in from the web app", () => {
     const back = handOffUrl(await page.text())
     expect(back.toString()).toBe(`https://alpha.inline.chat/?error=cancelled&code_challenge=${challenge}`)
   })
+
+  it("explains a sign-in link that is expired or already used", async () => {
+    const callbackUrl = new URL("http://localhost/v1/auth/provider/callback/google")
+    callbackUrl.searchParams.set("state", "no-such-attempt")
+    callbackUrl.searchParams.set("code", "code")
+    const page = await handleProviderCallback(
+      "google", new Request(callbackUrl), undefined, "203.0.113.42", new InMemoryRateLimiter(),
+    )
+
+    expect(page.status).toBe(400)
+    expect(await page.text()).toContain("This sign-in link is no longer active")
+  })
 })
