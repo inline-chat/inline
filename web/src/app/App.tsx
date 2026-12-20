@@ -135,10 +135,17 @@ function SignInGate(props: { services: AppServices; signIn: LazySignIn }) {
                   ? "This session was ended. Sign in again to continue."
                   : reason() === "elsewhere"
                     ? "You were signed out in another tab or window."
-                    : null}
+                    : reason() === "unreadable"
+                      ? "Inline couldn't read your saved session. Reload to try again before signing in."
+                      : null}
                 {reason() && eraseIncomplete() ? " " : null}
                 {eraseIncomplete() ? `${eraseIncompleteText.title} ${eraseIncompleteText.body}` : null}
               </span>
+              <Show when={reason() === "unreadable"}>
+                <Button size="small" onClick={() => props.services.reload()}>
+                  Reload
+                </Button>
+              </Show>
               <Button variant="plain" size="small" onClick={() => props.services.runtime.dismissSignedOutReason()}>
                 Dismiss
               </Button>

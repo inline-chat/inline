@@ -1,8 +1,8 @@
 @testable import InlineIOS
 @testable import InlineKit
-import InlineProtocol
 @testable import TextProcessing
 import GRDB
+import struct InlineProtocol.UserSettings
 import Testing
 import UIKit
 
@@ -139,7 +139,7 @@ struct ComposeHardwareReturnTests {
     let settings = INUserSettings(
       userDefaults: defaults,
       currentUserID: { nil },
-      fetchUserSettings: { InlineProtocol.UserSettings() },
+      fetchUserSettings: { UserSettings() },
       saveUserSettings: { _ in Issue.record("Unexpected server settings save") }
     )
     INUserSettings.current = settings

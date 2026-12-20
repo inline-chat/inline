@@ -20,7 +20,6 @@ export {
   type ChatSettings,
   type ControlId,
   type ControlState,
-  type CopyState,
   type NotificationChoice,
 } from "./chat-info-model"
 export { AddPeopleBody, ChatInfoPane } from "./ChatInfoPane"

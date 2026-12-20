@@ -15,7 +15,7 @@ export {
   ThemeScope,
   ThemeSwatchGrid,
 } from "./Appearance"
-export { Button, type ButtonProps, type ButtonSize, type ButtonVariant, IconButton, type IconButtonProps } from "./Button"
+export { Button, type ButtonProps, type ButtonSize, type ButtonVariant, IconButton, type IconButtonProps, keepFocus } from "./Button"
 export { Combobox, Listbox, Tabs } from "./Collections"
 export { type PaneSpec, SplitView, Switch, ToastRegion, ToggleButton } from "./Controls"
 export { Avatar, type AvatarSize, Badge, type BadgeTone, Kbd, Progress, ScrollArea, Separator } from "./Display"

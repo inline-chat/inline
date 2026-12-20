@@ -67,6 +67,10 @@ class MessageSizeCalculator {
   static var acknowledgementTrailingInset: CGFloat { ChatTypography.current.scaled(6) }
   static var timeBottomSpacing: CGFloat { ChatTypography.current.scaled(5) }
   static let acknowledgementStandaloneFooterHeight: CGFloat = 20
+  /// Room kept between a minimal row's last line and the Ack pill at its trailing edge.
+  static let minimalAcknowledgementLineGap: CGFloat = 8
+  /// Gap between the time and the bubble's edge when they share the text's only line.
+  static var singleLineTimeTrailingSpacing: CGFloat { ChatTypography.current.scaled(9) }
 
   /// Minimal rows close an agent's run with a "Sent via …" footer line.
   static func showsMinimalViaFooter(for message: FullMessage, props: MessageViewInputProps) -> Bool {
@@ -289,6 +293,17 @@ class MessageSizeCalculator {
   }
 
   private func getAvailableWidth(tableWidth width: CGFloat, style: RenderStyle) -> CGFloat {
+    let availableWidth = uncappedAvailableWidth(tableWidth: width, style: style)
+    switch style {
+    case .bubble:
+      return min(availableWidth, Self.maxMessageWidth)
+    case .minimal:
+      return AppSettings.shared.centeredChats ? availableWidth : min(availableWidth, Self.minimalMaxMessageWidth)
+    }
+  }
+
+  /// The row's width less its leading and trailing safe areas, before any width cap.
+  private func uncappedAvailableWidth(tableWidth width: CGFloat, style: RenderStyle) -> CGFloat {
     let ceiledWidth = ceil(width)
     let avatarWidth: CGFloat = switch style {
     case .bubble:
@@ -311,13 +326,7 @@ class MessageSizeCalculator {
     // Bubbles keep their width cap in both layouts (the centered column alone let them grow to ~680 pt). Minimal
     // messages in a centered chat use the column as their outer limit; full width keeps their cap.
     let reservedWidth = leadingSafeWidth + trailingSafeWidth + Self.extraSafeWidth
-    let availableWidth = max(0, ceiledWidth - reservedWidth)
-    switch style {
-    case .bubble:
-      return min(availableWidth, Self.maxMessageWidth)
-    case .minimal:
-      return AppSettings.shared.centeredChats ? availableWidth : min(availableWidth, Self.minimalMaxMessageWidth)
-    }
+    return max(0, ceiledWidth - reservedWidth)
   }
 
   func getTextWidthIfSingleLine(_ fullMessage: FullMessage, availableWidth: CGFloat) -> CGFloat? {
@@ -410,6 +419,9 @@ class MessageSizeCalculator {
     var reactionsOutsideBubbleTopInset: CGFloat
     var timeInContentFlow: Bool
     var hasAcknowledgement: Bool
+    /// Minimal rows: how far the Ack pill's bottom sits above the bubble's when it shares the last line. Nil when
+    /// it doesn't: the pill is then on the reactions' row or on a row of its own.
+    var acknowledgementLineInset: CGFloat?
 
     /// time can be beside text or below it. it doesn't define vertical spacing.
     var time: LayoutPlan?
@@ -892,6 +904,10 @@ class MessageSizeCalculator {
       isPngPhotoWithoutCaption: isPngPhotoWithoutCaption
     )
     let usesOutgoingBubbleStyle = isOutgoing && hasBubbleColor
+    // The gap to the Ack pill counts from where the time ends, or from its backdrop over media and bare emoji.
+    let timeHasBackdrop = emojiMessage || (!hasText && !hasDocument)
+    let acknowledgementTimeSpacing = Self.acknowledgementFooterSpacing
+      - (timeHasBackdrop ? 0 : MessageTimeAndState.trailingSlack(for: message.message.date))
     // Media sit inside a thin band of the bubble's color (as on iOS), when the bubble has one,
     // so they are sized for the width less that band.
     let mediaInset: CGFloat = hasBubbleColor ? Self.mediaFrameInset : 0
@@ -1180,13 +1196,21 @@ class MessageSizeCalculator {
       documentWidth = max(currentDocumentWidth, min(parentAvailableWidth, textWidthWithPadding))
     }
 
+    // The Ack pill follows the time on the text's only line, and widens the bubble by this much.
+    let acknowledgementInlineWidth = hasAcknowledgement
+      ? acknowledgementWidth + acknowledgementTimeSpacing + Self.acknowledgementTrailingInset
+        - Self.singleLineTimeTrailingSpacing
+      : 0
+
     // Re-evaluate if we are single line based on space left after the text width
-    if isSingleLine, textWidth > availableWidth - MessageTimeAndState.timeWidth - timeViaPrefixWidth {
+    if isSingleLine,
+       textWidth > availableWidth - MessageTimeAndState.timeWidth - timeViaPrefixWidth - acknowledgementInlineWidth
+    {
       isSingleLine = false
     }
 
     let textWasSingleLine = isSingleLine
-    if isSingleLine, hasAcknowledgement || hasActionRows {
+    if isSingleLine, hasActionRows {
       isSingleLine = false
     }
 
@@ -1460,7 +1484,7 @@ class MessageSizeCalculator {
 
       let reactionsSpacing = 6.0
       let acknowledgementClusterWidth = hasAcknowledgement
-        ? timeWidth + Self.acknowledgementFooterSpacing + acknowledgementWidth
+        ? timeWidth + acknowledgementTimeSpacing + acknowledgementWidth
           + Self.acknowledgementTrailingInset
         : 0
       let reactionLineWidth = max(
@@ -1529,7 +1553,12 @@ class MessageSizeCalculator {
     )
 
     if isSingleLine {
-      timePlan!.spacing = .init(top: 0, left: 0, bottom: Self.timeBottomSpacing, right: ChatTypography.current.scaled(9))
+      timePlan!.spacing = .init(
+        top: 0,
+        left: 0,
+        bottom: Self.timeBottomSpacing,
+        right: Self.singleLineTimeTrailingSpacing
+      )
     } else {
       timePlan!.spacing = .init(
         top: 1.0,
@@ -1540,7 +1569,7 @@ class MessageSizeCalculator {
     }
     if hasAcknowledgement {
       timePlan!.spacing.right = acknowledgementWidth
-        + Self.acknowledgementFooterSpacing
+        + acknowledgementTimeSpacing
         + Self.acknowledgementTrailingInset
     }
 
@@ -1579,7 +1608,6 @@ class MessageSizeCalculator {
       let timePlan,
       !trailing.isRTL,
       !hasReactions,
-      !hasAcknowledgement,
       !hasAttachments,
       !hasReplyThreadSummary
     {
@@ -1600,7 +1628,10 @@ class MessageSizeCalculator {
       bubbleWidth = max(bubbleWidth, textPlan.size.width + textPlan.spacing.horizontalTotal)
 
       if isSingleLine, let timePlan {
-        bubbleWidth = max(bubbleWidth, textPlan.size.width + textPlan.spacing.horizontalTotal + timePlan.size.width)
+        bubbleWidth = max(
+          bubbleWidth,
+          textPlan.size.width + textPlan.spacing.horizontalTotal + timePlan.size.width + acknowledgementInlineWidth
+        )
       }
     }
     if let forwardHeaderPlan {
@@ -1628,7 +1659,10 @@ class MessageSizeCalculator {
     if singleMediaMaxWidth != nil, let textPlan {
       bubbleWidth = max(bubbleWidth, textPlan.size.width + textPlan.spacing.horizontalTotal)
       if isSingleLine, let timePlan {
-        bubbleWidth = max(bubbleWidth, textPlan.size.width + textPlan.spacing.horizontalTotal + timePlan.size.width)
+        bubbleWidth = max(
+          bubbleWidth,
+          textPlan.size.width + textPlan.spacing.horizontalTotal + timePlan.size.width + acknowledgementInlineWidth
+        )
       }
     }
     if let documentPlan {
@@ -2504,8 +2538,19 @@ class MessageSizeCalculator {
     plan.bubble.size.height += plan.topMostContentTopSpacing
     plan.wrapper.size.height += plan.topMostContentTopSpacing
 
-    // The standalone Ack pill and "Sent via …" share one footer row.
-    if (hasAcknowledgement && !hasReactions) || Self.showsMinimalViaFooter(for: message, props: props) {
+    let showsViaFooter = Self.showsMinimalViaFooter(for: message, props: props)
+    if hasAcknowledgement, !hasReactions, !showsViaFooter {
+      plan.acknowledgementLineInset = minimalAcknowledgementLineInset(
+        plan,
+        acknowledgementWidth: acknowledgementWidth,
+        rowWidth: uncappedAvailableWidth(tableWidth: width, style: .minimal),
+        text: attributedString,
+        textAvailableWidth: textAvailableWidth,
+        isRtl: props.isRtl
+      )
+    }
+    // An Ack with no room on the last line and "Sent via …" share one footer row.
+    if (hasAcknowledgement && !hasReactions && plan.acknowledgementLineInset == nil) || showsViaFooter {
       plan.wrapper.size.height += Self.acknowledgementStandaloneFooterHeight
     }
     let size = NSSize(width: plan.totalWidth, height: plan.totalHeight)
@@ -2515,6 +2560,52 @@ class MessageSizeCalculator {
     lastHeightForRow.setObject(NSValue(size: size), forKey: NSString(string: "\(message.id)"))
 
     return (size, textSize ?? NSSize.zero, photoSize, plan)
+  }
+
+  /// Where the Ack pill sits on a minimal row's last line, or nil when that line reaches the trailing edge.
+  private func minimalAcknowledgementLineInset(
+    _ plan: LayoutPlans,
+    acknowledgementWidth: CGFloat,
+    rowWidth: CGFloat,
+    text: NSAttributedString,
+    textAvailableWidth: CGFloat,
+    isRtl: Bool
+  ) -> CGFloat? {
+    guard !plan.hasActionsRows else { return nil }
+    let room = rowWidth - acknowledgementWidth - Self.minimalAcknowledgementLineGap
+    let pillHeight = MessageAcknowledgementView.height
+
+    // Only text has a line to share; anything else under or instead of it is as wide as it is.
+    guard let textPlan = plan.text, !plan.hasAttachments, !plan.hasReplyThreadSummary else {
+      guard plan.bubble.size.width <= room else { return nil }
+      guard !plan.hasAttachments, !plan.hasReplyThreadSummary else { return 0 }
+      let contentBottom: CGFloat? = if let document = plan.document {
+        plan.documentContentViewTop + document.size.height
+      } else if let photo = plan.photo {
+        plan.photoContentViewTop + photo.size.height
+      } else if let video = plan.video {
+        plan.videoContentViewTop + video.size.height
+      } else {
+        nil
+      }
+      return contentBottom.map { max(0, plan.bubble.size.height - $0) } ?? 0
+    }
+    let belowText = plan.bubble.size.height - plan.textContentViewTop - textPlan.size.height
+    let trailing = plan.richBlockContent?.trailingTextLine
+    let lineHeight = plan.emojiMessage ? pillHeight : trailing?.height ?? heightForSingleLineText()
+    let inset = max(0, belowText + (lineHeight - pillHeight) / 2)
+
+    // Right-to-left lines start at the trailing edge, where the pill goes.
+    guard !isRtl else { return nil }
+    if textPlan.size.width <= room { return inset }
+    if plan.richBlockContent != nil {
+      guard let trailing, !trailing.isRTL else { return nil }
+      return trailing.usedWidth <= room ? inset : nil
+    }
+    guard CoreTextMessageText.isEnabled, CoreTextMessageText.supports(text),
+          let line = CoreTextMessageText.layout(text, isRtl: isRtl, width: textAvailableWidth).lines.last
+    else { return nil }
+    return line.frame.maxX <= room ? inset : nil
   }
 
   func cachedSize(messageStableId: Int64) -> CGSize? {

@@ -1,6 +1,7 @@
 import InlineGrid
 import InlineKit
 import InlineProtocol
+import InlineUI
 import SwiftUI
 
 struct GridView: View {
@@ -13,6 +14,9 @@ struct GridView: View {
 
   var body: some View {
     let title = pageTitle
+    let call = GridLocalCall(store: store)
+    // A tapped room is yours at once, before the server confirms it.
+    let localRoomID = call.localSpaceID == spaceID ? call.localRoomID : nil
 
     GridContent(
       grid: store.grid(spaceID: spaceID),
@@ -24,17 +28,10 @@ struct GridView: View {
       // another device: the newest tap wins and takes the call here.
       audioLevel: store.audioLevel,
       isScreenSharing: { store.isScreenSharing(avatar: $0) },
-      connectionState: isJoiningInSpace || store.connectionRecoveryAttempt > 0
-        ? .connecting : store.media.connectionState,
+      isConnecting: call.isPending,
       onCreate: { store.createAndJoin(spaceID: spaceID) },
       onRetry: { Task { await store.load(spaceID: spaceID) } },
-      onJoin: { roomID in
-        if store.callTransferEnabled, store.currentCall?.roomID == roomID {
-          store.moveCallHere()
-        } else {
-          store.join(roomID: roomID)
-        }
-      },
+      onJoin: { store.enter(roomID: $0) },
       onLeave: { store.leaveCurrentRoom(spaceID: spaceID) },
       onToggleMicrophone: { store.toggleMicrophone(spaceID: spaceID) },
       onOpenScreenShare: { store.openScreenShare(for: $0) },
@@ -79,12 +76,10 @@ struct GridView: View {
       }
     }
     .safeAreaInset(edge: .bottom) {
-      // Leaving is instant; while it settles there is nothing to resume.
-      if case .leave = store.pendingMembership {
-        EmptyView()
-      } else if isJoiningInSpace || (currentRoom != nil && hasLocalAdmissionInSpace) {
-        // Joining or switching keeps the controls: you are in the room from
-        // the first tap, and Leave stops a join that is still settling.
+      // You are in the room from the tap, so the same controls show until you
+      // leave, and Leave also stops a join that is still settling. A call in
+      // another space has the floating pill.
+      if call.localSpaceID == spaceID {
         GridControlPill(
           media: store.media,
           onToggleMicrophone: { store.toggleMicrophone(spaceID: spaceID) },
@@ -104,33 +99,14 @@ struct GridView: View {
           transcriptionNotice: admittedRoom.flatMap(visibleTranscriptionNotice(room:)),
           onRetryTranscription: retryTranscription
         )
+        .gridIgnoresDoubleTap()
         .padding(.bottom, 18)
         .transition(.move(edge: .bottom).combined(with: .opacity))
-      } else if store.pendingMembership?.isJoining == true {
-        // Joining in another space; a room switch is not a paused call to resume.
-        Button("Cancel") { store.withdrawLocalAdmission() }
-          .padding(.bottom, 18)
-      } else if store.callTransferEnabled, let call = store.currentCall, call.spaceID == spaceID {
-        HStack(spacing: 12) {
-          Button(call.ownedByCurrentSession ? "Resume here" : "Move here", systemImage: "arrow.down.to.line") {
-            store.moveCallHere()
-          }
-          if store.membershipMutationInFlight {
-            Button("Cancel") { store.withdrawLocalAdmission() }
-          }
+      } else if let waiting = call.callToBringHere, waiting.spaceID == spaceID {
+        Button(waiting.ownedByCurrentSession ? "Resume here" : "Move here", systemImage: "arrow.down.to.line") {
+          store.enter(roomID: waiting.roomID)
         }
         .padding(.bottom, 18)
-      } else if let room = currentRoom {
-        HStack(spacing: 12) {
-          Button("Resume here", systemImage: "arrow.down.to.line") { store.join(roomID: room.id) }
-          if store.membershipMutationInFlight {
-            Button("Cancel") { store.withdrawLocalAdmission() }
-          }
-        }
-        .padding(.bottom, 18)
-      } else if store.membershipMutationInFlight {
-        Button("Cancel") { store.withdrawLocalAdmission() }
-          .padding(.bottom, 18)
       }
     }
     .animation(.smoothSnappy, value: currentRoom?.id)
@@ -156,22 +132,6 @@ struct GridView: View {
     }
     guard grid.hasCurrentRoomID else { return nil }
     return grid.rooms.first { $0.id == grid.currentRoomID }
-  }
-
-  /// The room this Mac is in or is joining. A tapped room is yours at once,
-  /// before the server confirms it.
-  private var localRoomID: Int64? {
-    if let pending = store.pendingMembership {
-      guard pending.spaceID == spaceID, case let .join(_, roomID) = pending else { return nil }
-      return roomID
-    }
-    guard hasLocalAdmissionInSpace, let grid = store.grid(spaceID: spaceID), grid.hasCurrentRoomID else { return nil }
-    return grid.currentRoomID
-  }
-
-  private var isJoiningInSpace: Bool {
-    guard let pending = store.pendingMembership else { return false }
-    return pending.isJoining && pending.spaceID == spaceID
   }
 
   /// Room-level controls such as transcription wait for the admitted call.

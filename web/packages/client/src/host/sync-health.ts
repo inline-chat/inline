@@ -33,6 +33,7 @@ export type HostSyncEngineOptions = {
   }
   logger: Log
   onDelivered: (updates: readonly Update[]) => void
+  /** The stalled buckets, or whether the engine is catching up (`catchingUp`), changed. */
   onStallsChanged: () => void
 }
 
@@ -53,6 +54,7 @@ export class HostSyncEngine extends SyncEngine {
       },
       logger: options.logger,
       onBucketStalled: () => options.onStallsChanged(),
+      onCatchUpChanged: () => options.onStallsChanged(),
     })
     this.hooks = options
   }

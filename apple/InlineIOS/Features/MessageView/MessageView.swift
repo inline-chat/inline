@@ -134,14 +134,19 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     // A tail change swaps the bubble's mask; animating the frame across it stretches the body into
     // the old tail area. Grouping changes apply in place instead.
     let tailChanged = self.layout.map { $0.bubble.tail != layout.bubble.tail } ?? false
+    // An Ack that comes or goes while the message is on screen shows it, with or without the row moving.
+    let animatesAcknowledgement = isSameMessage && motion != .immediate
     let motion = isSameMessage && !tailChanged
       ? motion.resolved(reduceMotion: UIAccessibility.isReduceMotionEnabled)
       : .immediate
     let animated = motion != .immediate
     let previousText = self.layout?.text
+    let previousLayout = isSameMessage ? self.layout : nil
     // Reactions sit on the bubble's bottom edge, so pills that come and go follow that edge while
     // the bubble resizes instead of the top they are placed from (in the bubble's coordinates).
     let bottomShift = isSameMessage ? layout.bubble.frame.height - (self.layout?.bubble.frame.height ?? 0) : 0
+    // The Ack pill keeps its place in the row while the bubble's leading edge moves under it.
+    let leadingShift = previousLayout.map { layout.bubble.frame.minX - $0.bubble.frame.minX } ?? 0
     self.content = content
     self.layout = layout
     scheduleExpiry()
@@ -275,18 +280,20 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
         )
       }
 
-      if content.showsAcknowledgement {
+      if content.showsAcknowledgement, let frame = local(layout.frame(.acknowledgement)) {
         let view = acknowledgementView ?? makeAcknowledgementView()
-        if acknowledgementView == nil, let frame = local(layout.frame(.acknowledgement)) {
-          view.frame = frame
-          if animated { view.alpha = 0 }
-          appearing.append(view)
-        }
         acknowledgementView = view
-        view.configure(content.message)
-        view.refreshAppearance(activeColor: content.context.theme.primary.uiColor)
-      } else {
-        acknowledgementView?.isHidden = true
+        if view.isHidden || view.isLeaving {
+          view.frame = animated ? frame.offsetBy(dx: leadingShift, dy: -bottomShift) : frame
+          view.openingSide = acknowledgementSide(from: previousLayout, to: layout)
+          view.waitsForNewRow = bottomShift > 0
+        }
+        view.configure(content.message, surface: acknowledgementSurface, animated: animatesAcknowledgement)
+      } else if let acknowledgementView, !acknowledgementView.isHidden {
+        if !acknowledgementView.isLeaving {
+          acknowledgementView.openingSide = acknowledgementSide(from: previousLayout, to: layout)
+        }
+        acknowledgementView.hide(animated: animatesAcknowledgement)
       }
 
       if let frame = layout.frame(.avatar), let sender = content.message.senderInfo {
@@ -360,9 +367,12 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
       for view in appearingViews {
         view.alpha = 1
       }
-      if let acknowledgementView, content.showsAcknowledgement {
-        acknowledgementView.frame = local(layout.frame(.acknowledgement)) ?? acknowledgementView.frame
-        acknowledgementView.isHidden = false
+      if let acknowledgementView {
+        if acknowledgementView.isLeaving {
+          acknowledgementView.frame = acknowledgementView.frame.offsetBy(dx: -leadingShift, dy: bottomShift)
+        } else if let frame = local(layout.frame(.acknowledgement)) {
+          acknowledgementView.frame = frame
+        }
       }
       if let avatarView, let frame = layout.frame(.avatar) {
         avatarView.untransformedFrame = frame
@@ -378,6 +388,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
         view.removeFinishedTransitions()
       }
     })
+    acknowledgementView?.playArrival()
     if animated {
       // Telegram's pill fade: in, or out while shrinking to nothing, in 0.2 s.
       MessageReactionPillView.fade({
@@ -393,6 +404,22 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
         self?.removeLeavingReactions(leavingViews)
       })
     }
+  }
+
+  private var acknowledgementSurface: MessageAcknowledgementView.Surface {
+    if layout?.timePlacement == .overlay { return .overlay }
+    return content?.isOutgoing == true ? .outgoingBubble : .incomingBubble
+  }
+
+  /// The Ack pill opens from the time when the time stays and the bubble grows past it, and from the bubble's edge when
+  /// the time moves over to make room.
+  private func acknowledgementSide(from old: MessageLayout?, to new: MessageLayout) -> CGFloat {
+    let timeStays = if let before = old?.frame(.time), let after = new.frame(.time) {
+      abs(before.minX - after.minX) < 1
+    } else {
+      false
+    }
+    return timeStays == (content?.context.isRightToLeft == true) ? 1 : 0
   }
 
   /// A sending photo's upload bar sits in the gap under the last bubble of its group, so it

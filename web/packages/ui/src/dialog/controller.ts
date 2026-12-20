@@ -10,7 +10,7 @@
  */
 
 import { effect, type ReadSignal, type Signal, signal, untracked } from "@inline/reactive"
-import { type DismissLayer, pushDismissLayer } from "../foundations/dismiss"
+import { type DismissLayer, pushDismissLayer, swallowPress } from "../foundations/dismiss"
 import { type Dispose, disposeAll, listen, setAttr } from "../foundations/dom"
 import { activateFocusScope, type FocusScope, type FocusTarget } from "../foundations/focus"
 import { createId } from "../foundations/id"
@@ -72,7 +72,10 @@ export class DialogController {
           elements: () => [this.#surface ?? this.#dialog],
           outsidePress: backdrop,
           escape: this.#options.closeOnEscape ?? true,
-          onDismiss: (reason) => this.close(reason === "escape" ? "escape" : "backdrop"),
+          onDismiss: (reason) => {
+            if (reason === "outside-press" && (this.#options.modal ?? true)) swallowPress(doc)
+            this.close(reason === "escape" ? "escape" : "backdrop")
+          },
         })
       : null
     this.#isOpen.set(true)

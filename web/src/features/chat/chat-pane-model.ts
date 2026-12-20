@@ -22,7 +22,7 @@
  *   `onStage` marks each hand-off (`ChatPaneStage`).
  */
 
-import { rowKeyOf, type MessageRow, type RowKey, type WindowAnchor } from "@inline/core-protocol"
+import { rowKeyOf, type MessageRow, type RowKey, type UnseenDraft, type WindowAnchor } from "@inline/core-protocol"
 import type { ChatID, MessageID } from "@inline/ids"
 import { computed, effect, scope, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import {
@@ -108,14 +108,14 @@ export type ChatPaneHooks = {
   readonly onRowsShown?: () => void
   /** A switch to another chat started. */
   readonly onSwitch?: () => void
-  /** A send started; resolves when it settles. */
-  readonly trackSend?: (work: Promise<unknown>) => void
   /** The pane shows another chat (undefined: none, or the pane closed). */
   readonly onChat?: (chat: OpenChat | undefined) => void
 }
 
 export type ChatPaneOptions = {
   readonly session: ChatPaneSession
+  /** The connection state to show in the header, while nothing else on screen shows it. Default the session's. */
+  readonly connection?: ReadSignal<DisplayedConnection | undefined>
   /** IANA time zone for day separators. */
   readonly timeZone: string
   readonly clock: TimelineClock
@@ -145,6 +145,8 @@ const toTimelineWindow = (window: ChatWindowState): TimelineWindow => ({
   atLatest: window.atLatest,
   loading: window.loading,
   ...(window.certifiedThrough !== undefined ? { contiguousThrough: window.certifiedThrough } : {}),
+  ...(window.failed ? { failed: true } : {}),
+  ...(window.failedEdge ? { failedEdge: window.failedEdge } : {}),
 })
 
 /** One chat shown in a pane: its model lease, its timeline controller and the composer's inputs. */
@@ -193,7 +195,7 @@ export class OpenChat {
     this.header = model.header
     this.opened = { get: () => this.#opened.get(), peek: () => this.#opened.peek() }
     this.source = { get: () => this.#source.get(), peek: () => this.#source.peek() }
-    const connection: ReadSignal<DisplayedConnection | undefined> = options.session.connection
+    const connection: ReadSignal<DisplayedConnection | undefined> = options.connection ?? options.session.connection
     const isDirect = computed(() => model.header.get().isDirect)
     this.#typing = createChatTyping({ client: options.session.client, chatId: target.chatId, isDirect })
     this.activity = this.#typing.status
@@ -217,7 +219,9 @@ export class OpenChat {
         a.hasNewer === b.hasNewer &&
         a.atLatest === b.atLatest &&
         a.loading === b.loading &&
-        a.contiguousThrough === b.contiguousThrough,
+        a.contiguousThrough === b.contiguousThrough &&
+        a.failed === b.failed &&
+        a.failedEdge === b.failedEdge,
     })
 
     const viewerId = options.session.userId
@@ -300,9 +304,9 @@ export class OpenChat {
           model.trimToRows(kept)
         })
       })
-      // An unread line still loading falls back to latest when the connection drops.
+      // An unread line still loading falls back to latest when the connection drops, whatever the header shows of it.
       effect(() => {
-        if (connection.get() === "waitingForNetwork") untracked(() => this.timeline.connectionLost())
+        if (options.session.connection.get() === "waitingForNetwork") untracked(() => this.timeline.connectionLost())
       })
     })
     constructing = false
@@ -325,17 +329,16 @@ export class OpenChat {
     }
   }
 
-  /** The composer's `send`. The timeline follows the sent message; the send is tracked until it settles. */
+  /** The composer's `send`. The timeline follows the sent message. */
   send = (request: ComposerSendRequest): Promise<ComposerSendOutcome> => {
     const work = this.model.sendFromComposer(request)
-    this.#options.hooks?.trackSend?.(work)
     if (request.kind === "send") this.timeline.userSent()
     return work
   }
 
   /** The composer's `saveDraft`. */
-  saveDraft = (text: string, entities: ComposerSendRequest["entities"] | undefined, revision: number): void => {
-    this.model.saveDraft(text, entities, revision)
+  saveDraft = (text: string, entities: ComposerSendRequest["entities"] | undefined, revision: number, unseen?: UnseenDraft): void => {
+    this.model.saveDraft(text, entities, revision, unseen)
   }
 
   /** The draft to start the composer from, read synchronously (a resident chat has it). */
@@ -433,30 +436,23 @@ export class ChatPaneModel {
 
 /** The structural part of the composer controller that `followDraft` drives. */
 export type DraftFollower = {
-  readonly doc: ReadSignal<{ readonly text: string; readonly revision: number }>
-  setDraft(draft: { text: string; entities?: ComposerSendRequest["entities"]; revision: number }): void
-  raiseRevision(floor: number): void
+  followStored(draft: { text: string; entities?: ComposerSendRequest["entities"]; revision: number } | null): void
 }
 
 /**
- * A chat opened cold has no draft row until the core answers. When it
- * arrives, put it in the composer, unless the user already typed: then what
- * they typed wins, and the composer's revision moves past the stored one so
- * its saves replace it (the store keeps the higher revision) and a send
- * consumes it.
+ * Keep the composer on the chat's stored draft: one that arrives after the
+ * chat opened cold (or replaces the boot snapshot's copy), and one another
+ * tab with the same chat saves, sends or clears. Nothing is said before the
+ * core has answered. The composer decides (`followStored`): unsaved typing here wins.
  * Call inside an owner (`createModel`'s scope); returns the disposer.
  */
 export const followDraft = (chat: OpenChat, composer: DraftFollower): Dispose =>
   effect(() => {
+    if (!chat.model.draftKnown.get()) return
     const draft = chat.model.draft.get()
-    if (!draft) return
-    untracked(() => {
-      const doc = composer.doc.peek()
-      if (doc.revision >= draft.revision) return
-      if (doc.text.length > 0) {
-        composer.raiseRevision(draft.revision)
-        return
-      }
-      composer.setDraft({ text: draft.text, ...(draft.entities ? { entities: draft.entities } : {}), revision: draft.revision })
-    })
+    untracked(() =>
+      composer.followStored(
+        draft ? { text: draft.text, ...(draft.entities ? { entities: draft.entities } : {}), revision: draft.revision } : null,
+      ),
+    )
   })

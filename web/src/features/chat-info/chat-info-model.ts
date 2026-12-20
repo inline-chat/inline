@@ -85,8 +85,9 @@ export type ChatInfoHeader = {
   readonly kindLabel: string
   /** "8 participants", "3 participants, 1 group", "120 members"; absent until the list is complete. */
   readonly countText?: string
+  /** This device has not answered yet whether it has the list. The view waits for it, so the line appears whole. */
+  readonly countPending?: boolean
   readonly avatar: AvatarInput
-  readonly chatIdText: string
 }
 
 export type ChatSettings = {
@@ -118,7 +119,6 @@ export type ControlState =
 
 export const WAITING_TEXT = "Saved on this device. Inline will sync it when you're back online."
 
-export type CopyState = "idle" | "copied" | "failed"
 
 export type ChatInfoModelOptions = {
   readonly client: StoreClient
@@ -136,8 +136,6 @@ export type ChatInfoModelOptions = {
   readonly onTabChange?: (tab: ChatInfoTab | undefined) => void
   /** Open a person's profile (`{ kind: "user", userId }` destination). */
   readonly onOpenProfile: (userId: UserID) => void
-  /** Write text to the clipboard. Without it, the copy control is hidden. */
-  readonly copyText?: (text: string) => Promise<void> | void
   readonly clock?: Clock
   /** Share a participants model (with the chat's mention suggestions). Default: the model creates and owns one. */
   readonly participants?: ParticipantsModel
@@ -187,15 +185,11 @@ export type ChatInfoModel = {
   markUnread(): void
   /** Forget a control's message (the user dismissed it). */
   dismiss(id: ControlId): void
-  readonly canCopy: boolean
-  readonly copyState: ReadSignal<CopyState>
-  copyChatId(): void
   /** Open the participant's profile; groups have none. */
   openParticipant(key: string): void
   dispose(): void
 }
 
-const COPIED_MS = 2_000
 
 const kindLabel = (chat: ChatRow | undefined, peer: UserRow | undefined): string => {
   if (!chat) return "Chat"
@@ -244,8 +238,8 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
         title: chatTitle(row, user, row?.peerUserId),
         kindLabel: kindLabel(row, user),
         ...(countText ? { countText } : {}),
+        ...(isThread.get() && participants.status.get() === "pending" ? { countPending: true } : {}),
         avatar: chatAvatar(chatId, row, user, row?.peerUserId),
-        chatIdText: chatId,
       }
     },
     { equals: plainEqual },
@@ -476,9 +470,6 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
   const pinSwitch = toggle(setPinned)
   const archiveSwitch = toggle(setArchived)
 
-  const copyState = signal<CopyState>("idle")
-  let copyTimer: unknown
-
   const openParticipant = (key: string) => {
     const item = participants.member(key as never).peek()
     if (item?.kind === "user") options.onOpenProfile(item.userId)
@@ -555,35 +546,11 @@ export const createChatInfoModel = (options: ChatInfoModelOptions): ChatInfoMode
       generations.set(id, (generations.get(id) ?? 0) + 1)
       stateOf(id).set(idle)
     },
-    canCopy: options.copyText !== undefined,
-    copyState,
-    copyChatId: () => {
-      const copy = options.copyText
-      if (!copy) return
-      if (copyTimer !== undefined) clock.clearTimeout(copyTimer)
-      const settle = (state: CopyState) => {
-        if (disposed) return
-        copyState.set(state)
-        copyTimer = clock.setTimeout(() => {
-          copyTimer = undefined
-          copyState.set("idle")
-        }, COPIED_MS)
-      }
-      try {
-        Promise.resolve(copy(chatId)).then(
-          () => settle("copied"),
-          () => settle("failed"),
-        )
-      } catch {
-        settle("failed")
-      }
-    },
     openParticipant,
     dispose: () => {
       disposed = true
       stopScope()
       peerSub?.unsubscribe()
-      if (copyTimer !== undefined) clock.clearTimeout(copyTimer)
       members.dispose()
       addPeople.dispose()
       visibility?.dispose()

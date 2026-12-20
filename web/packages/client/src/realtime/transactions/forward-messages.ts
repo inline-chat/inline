@@ -7,7 +7,7 @@ import type {
 import { Method } from "@inline-chat/protocol/core"
 import { protocolId, type ChatID, type MessageID } from "@inline/ids"
 import type { Db } from "../../database"
-import { applyUpdates } from "../updates"
+import { applySentUpdates } from "../updates"
 import { Mutation, type Transaction } from "./transaction"
 
 export type ForwardMessagesContext = {
@@ -57,7 +57,7 @@ export class ForwardMessagesTransaction
     if (!result || result.oneofKind !== "forwardMessages") {
       throw new Error("invalid")
     }
-    applyUpdates(db, result.forwardMessages.updates)
+    applySentUpdates(db, result.forwardMessages.updates)
   }
 }
 

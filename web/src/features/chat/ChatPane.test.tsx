@@ -8,7 +8,7 @@
 import type { ChatRow, QueryDescriptor, UserRow } from "@inline/core-protocol"
 import { chatId as toChatId, userId as toUserId, type ChatID } from "@inline/ids"
 import { signal, type ReadSignal } from "@inline/reactive"
-import { mount, type Mounted } from "@inline/reactive/solid/testing"
+import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { createManualClock, ToastQueue } from "@inline/ui"
 import { AccountSession } from "@inline/view/features"
 import { flush } from "solid-js"
@@ -94,7 +94,9 @@ const setup = async () => {
     nextFrame: (fn) => void fn(),
   })
   const openChats = new Map<string, unknown>()
+  const centeredChats = signal(true)
   const services = {
+    appearance: { centeredChats },
     runtime: {
       metrics: { chatSwitchStarted: () => {}, markAfterPaint: () => {}, chatSwitchPainted: () => {}, stage: () => {} },
       unsavedWork: new UnsavedWork(),
@@ -121,7 +123,7 @@ const setup = async () => {
     session.workspace.open({ kind: "chat", chatId })
     await flushAll(t)
   }
-  return { h: t, open, openChats, container: mounted.container }
+  return { h: t, open, openChats, centeredChats, container: mounted.container }
 }
 
 const title = (container: HTMLElement) => container.querySelector("h1")?.textContent?.trim()
@@ -138,8 +140,22 @@ describe("ChatPane", () => {
     await s.open(direct.id)
     expect(title(s.container)).toBe("Ada Lovelace")
     expect(s.container.querySelectorAll("[data-timeline-scroller]").length).toBe(1)
-    // The thread's view went with it: its roster subscription ended.
-    expect(live(s.h, "chatParticipants")).toEqual([])
+    // The thread's view is gone. Its people stay with its resident chat, so coming back shows them in the first frame.
     expect([...s.openChats.values()].length).toBe(1)
+    expect(live(s.h, "chatParticipants")).toHaveLength(1)
+    await s.open(thread.id)
+    expect(live(s.h, "chatParticipants")).toEqual([{ kind: "chatParticipants", chatId: thread.id }])
+  })
+
+  it("keeps the messages and the composer in one column while Centered Chats is on", async () => {
+    const s = await setup()
+    await s.open(thread.id)
+    const column = () => [
+      s.container.querySelector("[data-timeline-scroller]")!.parentElement!.classList.contains("centered"),
+      s.container.querySelector(".composerInset")!.classList.contains("composerCentered"),
+    ]
+    expect(column()).toEqual([true, true])
+    update(() => s.centeredChats.set(false))
+    expect(column()).toEqual([false, false])
   })
 })

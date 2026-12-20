@@ -21,7 +21,7 @@ Two terms used below. A chat is **resident** when its window of rows is held in 
 - Trim only rows far from the viewport, never while the user is scrolling, and compensate the offset in the same frame.
 - Load older when the top of the window is within one viewport of the scroll position, and newer within one viewport of the end, and only in response to user movement.
 - While connected, a window shows only contiguous certified history (see `core.md`). Never stitch cached rows across a hole; an earlier version did and showed a gap in the middle of a conversation.
-- Keep a few recent chats resident so switching back paints in the next frame. Never release a chat that is on screen.
+- Keep a few recent chats resident so switching back paints in the next frame. Never release a chat that is on screen. One more chat may be warm, loading because it is likely next (the pointer rests on its row, or it is next in the direction of Alt+Up and Alt+Down); it never takes a resident chat's place.
 
 ### Anchor model
 
@@ -114,8 +114,12 @@ One owner. Only the timeline controller writes the scroll offset.
 ### Durability
 
 - Draft changes are saved through the core with a short debounce (start: 300 to 400 ms) and flushed on `visibilitychange` and `pagehide`. A draft restores synchronously with the chat.
-- Sending commits the intent, the optimistic row and the consumption of that draft revision in one transaction. The composer clears only after that commit, and only if the draft is still the revision that was sent.
-- If storage cannot accept the intent, the composer keeps the text and says why.
+- The composer works before the core is ready. It starts from the boot snapshot's copy of the draft, and the core's first answer replaces nothing: text typed meanwhile continues the stored draft, or goes on a line after one that could not be shown. Nothing is saved over the stored draft before that answer.
+- A message sent or a draft typed before the core could take it is kept when the page goes away (`src/app/kept-text.ts`) and sent again at the next start. A message keeps its client key, so it cannot arrive twice.
+- Sending commits the intent, the optimistic row and the consumption of that draft revision in one transaction. The text leaves the composer in the frame of the send, before that commit: a composer that still shows sent text reads as a send that did not happen. The stored draft is dropped only by that commit, so nothing is lost if the page goes away first. A refused send puts the text back, above anything typed since.
+- If storage cannot accept the intent, the composer has the text again and says why. After the chat was left, it goes to the composer that shows the chat now, or else becomes the chat's draft.
+- A draft that storage refuses stays the chat's draft in this window until a later save or send commits, and counts as unsaved work (no automatic reload).
+- Two tabs on one chat share the stored draft. Each tab counts its own draft revisions, so they compare only while a draft is stored: once it is gone, the next draft from any tab is taken whatever its revision.
 - Attachments that are not yet sent are durable obligations with their source bytes kept. They are never part of an evictable cache.
 
 ### Feel

@@ -37,8 +37,6 @@ export type ComposerViewProps = {
   label?: string
   /** The user's spell check setting. Default true. */
   spellcheck?: boolean
-  /** Show which keys send in an empty composer. Default true. */
-  showSendHint?: boolean
   /**
    * The chat's attachments (`createComposerAttachments`, wired into the model
    * with `withAttachments`): the strip above the editor and the "Attach
@@ -56,8 +54,6 @@ export type ComposerViewProps = {
 type DivMouseEvent = MouseEvent & { currentTarget: HTMLDivElement; target: Element }
 type ButtonMouseEvent = MouseEvent & { currentTarget: HTMLButtonElement; target: Element }
 
-const keepFocus = (event: MouseEvent) => event.preventDefault()
-
 export function ComposerView(props: ComposerViewProps) {
   // The surface belongs to one model: a new model builds a new composer.
   return <Show when={props.model} keyed>{(model) => <Composer {...props} model={model} />}</Show>
@@ -67,7 +63,14 @@ function Composer(props: ComposerViewProps) {
   const placeholder = () => props.placeholder ?? "Message"
   const errorId = createUniqueId()
   // `spellcheck` is read once here (the surface's initial value); the attribute below follows the prop.
-  const surface = createModel(() => props.model.surface({ classNames: editorClassNames, spellcheck: props.spellcheck ?? true }))
+  // `attachments` belongs to the model's chat, as the model does.
+  const surface = createModel(() =>
+    props.model.surface({
+      classNames: editorClassNames,
+      spellcheck: props.spellcheck ?? true,
+      ...(props.attachments ? { attachments: props.attachments } : {}),
+    }),
+  )
 
   /** A press on the pill's own padding puts the caret in the editor instead of doing nothing. */
   const focusFromChrome = (event: DivMouseEvent) => {
@@ -92,7 +95,7 @@ function Composer(props: ComposerViewProps) {
               spellcheck={props.spellcheck ?? true}
               {...stylex.attrs(styles.editor)}
             />
-            <Placeholder model={props.model} text={placeholder()} showHint={props.showSendHint ?? true} />
+            <Placeholder model={props.model} text={placeholder()} />
           </div>
           {props.trailing}
           <SendOrVoice model={props.model} />
@@ -127,14 +130,11 @@ function AttachControl(props: { model: ComposerModel; attachments: ComposerAttac
   return <AttachButton attachments={props.attachments} />
 }
 
-function Placeholder(props: { model: ComposerModel; text: string; showHint: boolean }) {
+function Placeholder(props: { model: ComposerModel; text: string }) {
   return (
     <Show when={props.model.empty.get()}>
       <div aria-hidden="true" {...stylex.attrs(styles.placeholder)}>
         <span {...stylex.attrs(styles.placeholderText)}>{props.text}</span>
-        <Show when={props.showHint}>
-          <span {...stylex.attrs(styles.hint)}>{props.model.sendHint.get()}</span>
-        </Show>
       </div>
     </Show>
   )
@@ -160,7 +160,6 @@ function SendOrVoice(props: { model: ComposerModel }) {
           <IconButton
             label="Record Voice Message"
             icon={<MicIcon />}
-            onMouseDown={keepFocus}
             onClick={() => void voice().start()}
             style={[styles.send, styles.mic]}
           />
@@ -205,7 +204,6 @@ function RecordingControls(props: { voice: NonNullable<ComposerModel["voice"]>; 
         label="Send Voice Message"
         icon={<SendIcon />}
         disabled={!props.recording}
-        onMouseDown={keepFocus}
         onClick={() => {
           void props.voice.send()
           props.onDone()
@@ -249,14 +247,12 @@ function SendButton(props: { model: ComposerModel }) {
         onContextMenu={(event: ButtonMouseEvent) => {
           if (!menu) return
           event.preventDefault()
-          menu.openAt({ x: event.clientX, y: event.clientY, width: 0, height: 0 }, { keyboard: false, returnFocus: event.currentTarget })
+          menu.openAt({ x: event.clientX, y: event.clientY, width: 0, height: 0 }, { keyboard: false })
         }}
         // aria-disabled, not disabled: a disabled button drops keyboard focus mid-send.
         aria-disabled={canSend() ? "false" : "true"}
         aria-busy={sending() ? "true" : undefined}
         aria-keyshortcuts={sendShortcut(props.model.sendKey.get(), props.model.platform)}
-        // Keep focus (and the caret) in the editor when the button is pressed with a pointer.
-        onMouseDown={keepFocus}
         onClick={() => {
           if (canSend()) props.model.send()
         }}
@@ -297,7 +293,6 @@ function Banner(props: { model: ComposerModel }) {
             size="small"
             label={banner().kind === "edit" ? "Cancel edit" : "Cancel reply"}
             icon={<CloseIcon size={12} />}
-            onMouseDown={keepFocus}
             onClick={() => {
               props.model.dismissBanner()
               props.model.focus()
@@ -375,13 +370,8 @@ const styles = stylex.create({
     backgroundColor: color.textBackground,
     borderWidth: "1px",
     borderStyle: "solid",
-    borderColor: {
-      default: color.composeOutline,
-      ":focus-within": `color-mix(in srgb, ${color.accent} 35%, ${color.composeOutline})`,
-    },
+    borderColor: color.composeOutline,
     borderRadius: composerSize.pillRadius,
-    transitionProperty: "border-color",
-    transitionDuration: motion.durationFast,
     cursor: "text",
   },
   row: {
@@ -401,6 +391,8 @@ const styles = stylex.create({
     overflowY: "auto",
     overscrollBehavior: "contain",
     paddingBlock: composerSize.textPaddingBlock,
+    // Scrolling to the caret keeps the padding: the last line never sits on the edge.
+    scrollPaddingBlock: composerSize.textPaddingBlock,
     paddingInlineStart: composerSize.textPaddingInline,
     paddingInlineEnd: space.sm,
     lineHeight: composerSize.lineHeight,
@@ -408,7 +400,7 @@ const styles = stylex.create({
     overflowWrap: "anywhere",
     textAlign: "start",
     caretColor: color.accent,
-    // The Mac composer has no focus ring; the pill's border tints instead.
+    // The Mac composer has no focus ring: the caret says it.
     outline: "none",
     cursor: "text",
   },
@@ -430,14 +422,6 @@ const styles = stylex.create({
     overflow: "hidden",
   },
   placeholderText: { flexShrink: 0 },
-  hint: {
-    marginInlineStart: "auto",
-    minInlineSize: 0,
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    fontSize: font.sizeCallout,
-    color: color.tertiaryLabel,
-  },
   send: {
     flexShrink: 0,
     inlineSize: composerSize.sendButton,
@@ -466,7 +450,7 @@ const styles = stylex.create({
     color: color.onAccent,
   },
   sendIdle: {
-    backgroundColor: { default: color.controlTrack, ":hover": color.controlTrack, ":active": color.controlTrack },
+    backgroundColor: { default: "transparent", ":hover": "transparent", ":active": "transparent" },
     color: color.tertiaryLabel,
     cursor: "default",
   },

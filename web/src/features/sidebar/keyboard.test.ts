@@ -46,6 +46,13 @@ describe("listKeyAction", () => {
     expect(listKeyAction({ key: " " }, mac)).toEqual({ kind: "open", intent: "here" })
   })
 
+  it("closes with a plain Backspace or Delete only", () => {
+    expect(listKeyAction({ key: "Backspace" }, mac)).toEqual({ kind: "close" })
+    expect(listKeyAction({ key: "Delete" }, win)).toEqual({ kind: "close" })
+    expect(listKeyAction({ key: "Backspace", metaKey: true }, mac)).toBeUndefined()
+    expect(listKeyAction({ key: "Delete", shiftKey: true }, win)).toBeUndefined()
+  })
+
   it("types characters, and Space while a search is running", () => {
     expect(listKeyAction({ key: "a" }, mac)).toEqual({ kind: "type", char: "a" })
     expect(listKeyAction({ key: "ل" }, mac)).toEqual({ kind: "type", char: "ل" })

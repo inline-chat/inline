@@ -81,7 +81,7 @@ import { PARTICIPANT_INTENTS, runParticipantIntent, type ParticipantIntent } fro
 import { SEND_TX_RECORD, newHostRecordId, writeHostRecord } from "./durable"
 import { runSettingsIntent, SETTINGS_INTENTS, type SettingsIntent } from "./settings-intents"
 import { ACCOUNT_ACTION_INTENTS, runAccountAction, type AccountActionIntent } from "./account-actions"
-import { hasErrorNamed } from "./errors"
+import { rejectionReason } from "./errors"
 import type { MessageIdentity } from "./message-identity"
 import type { PendingOverlay } from "./overlay"
 import { inputPeerForChat } from "./peers"
@@ -384,7 +384,8 @@ const runSaveDraft = async (
   if (
     typeof intent.text !== "string" ||
     !Number.isSafeInteger(intent.revision) ||
-    (intent.entities != null && !isValidEntityList(intent.entities))
+    (intent.entities != null && !isValidEntityList(intent.entities)) ||
+    (intent.unseen != null && (typeof intent.unseen.from !== "string" || typeof (intent.unseen.saved ?? "") !== "string"))
   ) {
     report(result(tx, "rejected", { reason: "invalid" }))
     return
@@ -397,6 +398,7 @@ const runSaveDraft = async (
         text: intent.text,
         revision: intent.revision,
         ...(intent.entities ? { entities: intent.entities } : {}),
+        ...(intent.unseen ? { unseen: intent.unseen } : {}),
       },
       now,
     )
@@ -917,18 +919,8 @@ const cancelSend = async (
 
 // ---------------------------------------------------------------------------
 
-const rejectionFor = (tx: TxId, error: unknown): IntentResult => {
-  if (hasErrorNamed(error, "QuotaExceededError")) {
-    return result(tx, "rejected", { reason: "storageFull" })
-  }
-  if (error instanceof TransactionFailure && error.kind === "stopped") {
-    return result(tx, "rejected", { reason: "unavailable" })
-  }
-  if (error instanceof TransactionFailure && error.kind === "not-connected") {
-    return result(tx, "rejected", { reason: "offline" })
-  }
-  return result(tx, "rejected", { reason: "invalid" })
-}
+const rejectionFor = (tx: TxId, error: unknown): IntentResult =>
+  result(tx, "rejected", { reason: rejectionReason(error) })
 
 /** The resident local send with this random ID (stored under its temporary key until it lands). */
 const localSend = (db: Db, randomId: bigint): Message | undefined =>

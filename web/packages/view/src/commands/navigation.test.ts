@@ -57,6 +57,14 @@ describe("navigation commands", () => {
     expect(workspace.focusedDestination.peek()).toEqual(chat("2"))
   })
 
+  test("new thread and new space open their pages", () => {
+    const { workspace, registry } = setup()
+    registry.run(ids.newThread)
+    expect(workspace.focusedDestination.peek()).toEqual({ kind: "newThread" })
+    registry.run(ids.createSpace)
+    expect(workspace.focusedDestination.peek()).toEqual({ kind: "createSpace" })
+  })
+
   test("with a history binding, back moves the browser too", () => {
     const { workspace, registry, memory } = setup({ history: true })
     workspace.open(chat("2"))

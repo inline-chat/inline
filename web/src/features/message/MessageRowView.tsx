@@ -565,6 +565,8 @@ const styles = stylex.create({
   nameClickable: { cursor: "pointer" },
   bubble: {
     position: "relative",
+    // Holds the tail's negative z-index: above the bubble's background, under its content.
+    isolation: "isolate",
     display: "flex",
     flexDirection: "column",
     inlineSize: "fit-content",
@@ -726,6 +728,9 @@ const styles = stylex.create({
   chipOutgoingMine: { backgroundColor: "#ffffff", color: color.accent },
   tail: {
     position: "absolute",
+    // The tail reaches 14px into the bubble and the content starts at 11px: painted over it, it cut
+    // the first letter of a short message, and the corners of code blocks and reaction chips.
+    zIndex: -1,
     insetBlockEnd: "-1px",
     pointerEvents: "none",
     display: { default: "block", "@media (forced-colors: active)": "none" },

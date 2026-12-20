@@ -6,7 +6,8 @@
  * what the address bar and Back follow.
  */
 
-import { Button, sx } from "@inline/ui/solid"
+import { attach } from "@inline/reactive/solid"
+import { Button } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
@@ -17,10 +18,12 @@ import { For, Match, Show, Switch, type Component } from "solid-js"
 import { ChatPane } from "../features/chat"
 import type { AccountPanesChunk } from "./account-panes-chunk"
 import { ChunkPane } from "./ChunkPane"
+import { focusWithoutScroll } from "./focus"
+import { InlineMark } from "./icons"
 import { destinationDescription, destinationTitle, paneViewKind, type PaneViewKind } from "./pane-registry"
 import type { AppServices } from "./services"
-import type { ShellModel } from "./shell-model"
-import { SidebarToggle } from "./SidebarColumn"
+import { isPage, type ShellModel } from "./shell-model"
+import { PageBack, SidebarToggle } from "./SidebarColumn"
 import { StripTitle, TitleStrip } from "./TitleStrip"
 
 /** What every pane view receives. */
@@ -30,7 +33,7 @@ export type PaneViewProps = {
   readonly paneId: PaneId
   /** The pane's current destination; changes while the view stays when the new one maps to the same view. */
   readonly destination: Destination
-  /** Controls for the leading edge of the pane's title strip (the sidebar toggle while it is hidden). */
+  /** Controls for the leading edge of the pane's title strip (the sidebar toggle while it is hidden, a page's Back). */
   readonly leading: JSX.Element
 }
 
@@ -50,15 +53,22 @@ function EmptyPane(props: PaneViewProps) {
     <div {...stylex.attrs(styles.pane)}>
       <TitleStrip leading={props.leading} />
       <div {...stylex.attrs(styles.centered, styles.column)}>
-        <p {...sx(styles.text, fresh() && styles.welcome)}>{fresh() ? "Welcome to Inline" : "No chat selected"}</p>
-        <Show when={fresh()}>
+        <Show
+          when={fresh()}
+          fallback={
+            <span {...stylex.attrs(styles.mark)}>
+              <InlineMark />
+            </span>
+          }
+        >
+          <p {...stylex.attrs(styles.text, styles.welcome)}>Welcome to Inline</p>
           <p {...stylex.attrs(styles.text)}>Start a thread, message someone, or bring your team into a space.</p>
+          <div {...stylex.attrs(styles.quickActions)}>
+            <Button onClick={() => void workspace().open({ kind: "newThread" })}>New Thread</Button>
+            <Button onClick={() => props.shell.openQuickSearch()}>New Message</Button>
+            <Button onClick={() => void workspace().open({ kind: "createSpace" })}>Create or Join a Space</Button>
+          </div>
         </Show>
-        <div {...stylex.attrs(styles.quickActions)}>
-          <Button onClick={() => void workspace().open({ kind: "newThread" })}>New Thread</Button>
-          <Button onClick={() => props.shell.openQuickSearch()}>New Message</Button>
-          <Button onClick={() => void workspace().open({ kind: "createSpace" })}>Create or Join a Space</Button>
-        </div>
       </div>
     </div>
   )
@@ -160,18 +170,27 @@ function AccountPaneView(props: PaneViewProps) {
 
 function AccountPaneBody(props: { chunk: AccountPanesChunk; services: AppServices; shell: ShellModel; destination: Destination }) {
   const session = () => props.shell.session
+  const forms = () => props.shell.pageForms(() => new props.chunk.PageForms(session()))
   const copyText = (text: string) => {
     void Promise.resolve(props.services.copyText(text)).then((copied) => {
       if (copied !== false) props.shell.toasts.show({ title: "Copied" })
     })
   }
+  const focusChat = () => props.shell.focusComposerWhenReady()
   return (
     <Switch>
       <Match when={destinationOf(props.destination, "newThread")}>
-        {(destination) => <props.chunk.NewThreadPane session={session()} spaceId={destination().spaceId} />}
+        {(destination) => (
+          <props.chunk.NewThreadPane
+            session={session()}
+            form={forms().newThread}
+            spaceId={destination().spaceId}
+            onChatOpened={focusChat}
+          />
+        )}
       </Match>
       <Match when={destinationOf(props.destination, "createSpace")}>
-        <props.chunk.CreateSpacePane session={session()} />
+        <props.chunk.CreateSpacePane session={session()} form={forms().createSpace} />
       </Match>
       <Match when={destinationOf(props.destination, "invite")}>
         {(destination) => <props.chunk.InvitePane session={session()} token={destination().token} />}
@@ -183,7 +202,7 @@ function AccountPaneBody(props: { chunk: AccountPanesChunk; services: AppService
         {(destination) => <props.chunk.SpacePane session={session()} spaceId={destination().spaceId} copyText={copyText} />}
       </Match>
       <Match when={destinationOf(props.destination, "user")}>
-        {(destination) => <props.chunk.UserPane session={session()} userId={destination().userId} />}
+        {(destination) => <props.chunk.UserPane session={session()} userId={destination().userId} onChatOpened={focusChat} />}
       </Match>
     </Switch>
   )
@@ -224,15 +243,23 @@ const onCapture =
   (element: HTMLElement): void =>
     element.addEventListener(type, listener, true)
 
+/** Focus something a click must not focus: it can hold focus only this once. */
+const focusOnce = (element: HTMLElement): boolean => {
+  element.tabIndex = -1
+  element.addEventListener("blur", () => element.removeAttribute("tabindex"), { once: true })
+  return focusWithoutScroll(element)
+}
+
 function PaneFrame(props: { services: AppServices; shell: ShellModel; pane: PaneState; separated: boolean; showToggle: boolean }) {
   const destination = () => props.pane.entries[props.pane.index]?.destination ?? emptyDestination
+  const showBack = () => !props.shell.narrow.get() && isPage(destination())
   const focus = () => {
     const workspace = props.shell.session.workspace
     if (workspace.focusedPaneId.peek() !== props.pane.id) workspace.focus(props.pane.id)
   }
   return (
     <section
-      ref={[onCapture("focusin", focus), onCapture("pointerdown", focus)]}
+      ref={[onCapture("focusin", focus), onCapture("pointerdown", focus), attach((element) => props.shell.registerPane(props.pane.id, () => focusOnce(element)))]}
       aria-label={destinationTitle(destination())}
       {...stylex.attrs(styles.frame, props.separated && styles.separated)}
     >
@@ -243,7 +270,18 @@ function PaneFrame(props: { services: AppServices; shell: ShellModel; pane: Pane
         shell={props.shell}
         paneId={props.pane.id}
         destination={destination()}
-        leading={props.showToggle ? <SidebarToggle shell={props.shell} /> : null}
+        leading={
+          props.showToggle || showBack() ? (
+            <>
+              <Show when={props.showToggle}>
+                <SidebarToggle shell={props.shell} />
+              </Show>
+              <Show when={showBack()}>
+                <PageBack shell={props.shell} paneId={props.pane.id} />
+              </Show>
+            </>
+          ) : null
+        }
       />
     </section>
   )
@@ -264,6 +302,8 @@ const styles = stylex.create({
     minInlineSize: 0,
     minBlockSize: 0,
     backgroundColor: color.windowBackground,
+    // Focus rests here when nothing inside has it (`focusOnce`); the pane is not a control.
+    outline: "none",
   },
   separated: {
     borderInlineStartWidth: 1,
@@ -299,6 +339,8 @@ const styles = stylex.create({
     fontSize: font.sizeTitle2,
     fontWeight: font.weightSemibold,
   },
+  // Mac: the mark alone, barely there.
+  mark: { color: color.label, opacity: 0.07 },
   quickActions: {
     display: "flex",
     flexWrap: "wrap",

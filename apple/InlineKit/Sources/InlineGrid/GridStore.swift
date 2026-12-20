@@ -132,6 +132,8 @@ public final class GridRoomService {
   @ObservationIgnored private var lastAcceptedSnapshotRevisions: [Int64: Int64] = [:]
   @ObservationIgnored private var spaceAccessRevisions: [Int64: Int] = [:]
   @ObservationIgnored private var homeLoadRevision = 0
+  /// Spaces being read again because a read of theirs was overtaken.
+  @ObservationIgnored private var repeatingGridReads: Set<Int64> = []
   @ObservationIgnored private(set) var lastRealtimeConnectionState: RealtimeConnectionState?
   @ObservationIgnored private var pendingCredentialTarget: GridMediaTarget?
   @ObservationIgnored private var credentialRetryTask: Task<Void, Never>?
@@ -359,16 +361,29 @@ public final class GridRoomService {
   }
 
   public func loadHome() async {
+    while await !readHome() {}
+  }
+
+  /// `loadHome` for the event loops: they never wait for a second round.
+  private func refreshHome() async {
+    if await !readHome() {
+      Task { [weak self] in await self?.loadHome() }
+    }
+  }
+
+  /// False when the read was overtaken on its way, as in `readGrid`.
+  private func readHome() async -> Bool {
     guard realtimeReady else {
       log.debug("GRID_TRACE phase=home_load_deferred reason=realtime_not_ready")
-      return
+      return true
     }
     homeLoadRevision &+= 1
     let revision = homeLoadRevision
     do {
-      guard let read = beginSelfRead() else { return }
+      guard let read = beginSelfRead() else { return true }
       let response = try await api.home(accountToken: read.accountToken)
-      guard revision == homeLoadRevision, isCurrent(read) else { return }
+      guard revision == homeLoadRevision, isSameAccount(read) else { return true }
+      guard isCurrent(read) else { return false }
       applySelfRead(response.currentCall, capability: response.callTransferEnabled, fence: read)
       let nextHomeSpaces = response.spaces
       let previouslyLoadedSpaceIDs = Set(grids.keys)
@@ -380,10 +395,10 @@ public final class GridRoomService {
       }
       lastError = nil
     } catch {
-      guard revision == homeLoadRevision else { return }
+      guard revision == homeLoadRevision else { return true }
       guard realtimeReady, networkAvailable else {
         log.debug("GRID_TRACE phase=home_load_deferred reason=connection_lost")
-        return
+        return true
       }
       lastError = String(describing: error)
       log.warning("GRID_TRACE phase=home_load_failed")
@@ -393,6 +408,7 @@ public final class GridRoomService {
         level: .warning
       )
     }
+    return true
   }
 
   public var orderedHomeSpaces: [GridHomeSpace] {
@@ -505,7 +521,7 @@ public final class GridRoomService {
         reconcileMediaDemand()
         return
       }
-      try await reloadGrid(spaceID: spaceID)
+      while try await !readGrid(spaceID: spaceID) {}
     } catch {
       guard accessRevision == spaceAccessRevisions[spaceID, default: 0] else { return }
       guard realtimeReady, networkAvailable else {
@@ -639,13 +655,15 @@ public final class GridRoomService {
       queueMembership(.move)
       return
     }
-    moveCall()
+    moveCall(announce: true)
   }
 
   /// Both paths start listen-only and leave the saved microphone choice
   /// alone; the microphone never opens on its own, and the next explicit join
-  /// returns to the user's choice.
-  private func moveCall(isAutomatic: Bool = false) {
+  /// returns to the user's choice. Sending the move again keeps a microphone
+  /// the user opened while waiting, unless the call has since changed rooms:
+  /// it was opened for the people in the other one.
+  private func moveCall(announce: Bool = false, isAutomatic: Bool = false, isResend: Bool = false) {
     guard callTransferEnabled, let call = currentCall,
           !membershipMutationInFlight,
           let accountToken = try? auth.beginAccountMutation()
@@ -655,11 +673,20 @@ public final class GridRoomService {
     selfReadEpoch &+= 1
     clearLocalAdmission()
     membershipMutationInFlight = true
-    submittedMembership = .move(spaceID: call.spaceID, roomID: call.roomID)
+    let move = GridPendingMembership.move(spaceID: call.spaceID, roomID: call.roomID)
+    let keepsMicrophone = isResend && submittedMembership == move
+    submittedMembership = move
     cancelPendingMembershipClaim = false
-    membershipMutationRevision &+= 1
     mediaCoordinator.prepareForExplicitJoin(restoringSavedMicrophone: false)
-    mediaCoordinator.setMicrophoneEnabled(false, persist: false)
+    if !keepsMicrophone {
+      mediaCoordinator.setMicrophoneEnabled(false, persist: false)
+    }
+    if announce {
+      platformEffects.playSound?(.join)
+    }
+    // You are in the room from the tap, as with any join.
+    let mutation = optimisticallyMove(call)
+    pendingMembershipMutations[mutation.revision] = mutation
     membershipSync.submit(GridMembershipOperation(
       kind: .move(callID: call.callID, roomID: call.roomID),
       spaceID: call.spaceID,
@@ -680,6 +707,9 @@ public final class GridRoomService {
     membershipRetry = nil
     // A hanging claim must never make Leave or Cancel unable to stop locally.
     if membershipMutationInFlight {
+      if case .leave = submittedMembership {} else {
+        platformEffects.playSound?(.leave)
+      }
       submittedMembership = .leave(spaceID: spaceID)
       membershipRepair?.readFailures = 0
       withdrawLocalAdmission()
@@ -744,16 +774,26 @@ public final class GridRoomService {
     guard queuedMembership?.intent != intent else { return }
     // The newer pick's display replaces the held one.
     discardQueuedMembership(restoringDisplay: false)
+    if intent == .move {
+      mediaCoordinator.prepareForExplicitJoin(restoringSavedMicrophone: false)
+      mediaCoordinator.setMicrophoneEnabled(false, persist: false)
+    } else {
+      // Show the microphone as this join will have it, not as a move before it left it.
+      mediaCoordinator.prepareForExplicitJoin()
+    }
     let display: OptimisticMembershipMutation? = switch intent {
       case let .join(roomID): optimisticallyJoin(roomID: roomID)
       case let .create(spaceID): optimisticallyCreate(spaceID: spaceID)
-      case .move: nil
+      case .move: currentCall.map { optimisticallyMove($0) }
     }
     if let display {
       pendingMembershipMutations[display.revision] = display
     }
     let displayRevision = display?.revision
-    queuedMembership = QueuedMembership(intent: intent, displayRevision: displayRevision)
+    queuedMembership = QueuedMembership(
+      intent: intent, displayRevision: displayRevision,
+      knownAbsence: acceptedOwnedRoom?.spaceID == spaceID ? nil : lastAcceptedSnapshotRevisions[spaceID]
+    )
     // Reads that failed for the wish before it must not use up this one's tries.
     membershipRepair?.readFailures = 0
     submittedMembership = switch intent {
@@ -761,9 +801,7 @@ public final class GridRoomService {
       case let .join(roomID): .join(spaceID: spaceID, roomID: roomID)
       case .move: .move(spaceID: spaceID, roomID: currentCall?.roomID ?? 0)
     }
-    if intent != .move {
-      platformEffects.playSound?(.join)
-    }
+    platformEffects.playSound?(.join)
     log.debug("GRID_TRACE phase=membership_queued revision=\(membershipMutationRevision)")
   }
 
@@ -788,7 +826,7 @@ public final class GridRoomService {
     switch queued.intent {
       case let .join(roomID): claimRoom(roomID: roomID, announce: false)
       case let .create(spaceID): claimNewRoom(spaceID: spaceID, announce: false)
-      case .move: moveCall()
+      case .move: moveCall(isResend: true)
     }
     guard let displayRevision = queued.displayRevision,
           let display = pendingMembershipMutations.removeValue(forKey: displayRevision)
@@ -843,10 +881,9 @@ public final class GridRoomService {
       // The choice carries into the room once it is admitted.
       let enabled = mediaCoordinator.toggleMicrophone()
       playMicrophoneSound(enabled: enabled)
-      let roomID: Int64? = if case let .join(_, joinRoomID) = pending {
-        joinRoomID
-      } else {
-        grids[spaceID]?.rooms.first(where: \.isLocalPlaceholder)?.id
+      let roomID: Int64? = switch pending {
+        case let .join(_, roomID), let .move(_, roomID): roomID
+        case .create, .leave: grids[spaceID]?.rooms.first(where: \.isLocalPlaceholder)?.id
       }
       if let roomID {
         applyAvatarMicrophoneState(spaceID: spaceID, roomID: roomID, userID: nil, enabled: enabled)
@@ -1098,18 +1135,34 @@ public final class GridRoomService {
   }
 
   private func reloadGrid(spaceID: Int64, renewingMembershipID: String? = nil) async throws {
+    guard try await !readGrid(spaceID: spaceID, renewingMembershipID: renewingMembershipID),
+          repeatingGridReads.insert(spaceID).inserted
+    else { return }
+    // The event loops must not wait for a second round.
+    Task { [weak self] in
+      while (try? await self?.readGrid(spaceID: spaceID)) == false {}
+      self?.repeatingGridReads.remove(spaceID)
+    }
+  }
+
+  /// False when a tap or newer news overtook the read on its way, so its answer
+  /// can't say where you are. It may still be the only read sent for something,
+  /// like a friend walking in, so it has to be asked again.
+  private func readGrid(spaceID: Int64, renewingMembershipID: String? = nil) async throws -> Bool {
     let accessRevision = spaceAccessRevisions[spaceID, default: 0]
-    guard let read = beginSelfRead() else { return }
+    guard let read = beginSelfRead() else { return true }
     let response = try await api.grid(
       spaceID: spaceID,
       expectedMembershipID: renewingMembershipID,
       accountToken: read.accountToken
     )
-    guard accessRevision == spaceAccessRevisions[spaceID, default: 0], isCurrent(read) else { return }
+    guard accessRevision == spaceAccessRevisions[spaceID, default: 0], isSameAccount(read) else { return true }
+    guard isCurrent(read) else { return false }
     applySnapshot([response.grid])
     applySelfRead(response.currentCall, capability: response.grid.callTransferEnabled, fence: read)
     syncMicrophoneStateIfNeeded(grid: response.grid)
     await prepareConnectionIfNeeded(grid: response.grid)
+    return true
   }
 
   private func apply(grids nextGrids: [InlineProtocol.Grid], credentials: GridConnectionCredentials? = nil) async {
@@ -1453,6 +1506,23 @@ public final class GridRoomService {
     return mutation
   }
 
+  /// A call can be brought here before its grid is loaded. The tap is then drawn
+  /// on that grid as soon as it arrives, like on any other fresh read.
+  private func optimisticallyMove(_ call: GridCurrentCall) -> OptimisticMembershipMutation {
+    if let mutation = optimisticallyJoin(roomID: call.roomID) {
+      return mutation
+    }
+    membershipRollbackBaseline.beginIfNeeded(with: grids)
+    membershipMutationRevision &+= 1
+    return OptimisticMembershipMutation(
+      roomID: call.roomID,
+      spaceID: call.spaceID,
+      revision: membershipMutationRevision,
+      previousGrids: grids,
+      intent: .join(fallbackAvatar: makeCurrentUserAvatar(), joinedAt: Int64(Date().timeIntervalSince1970))
+    )
+  }
+
   /// Puts the user in a stand-in room until the server makes the real one.
   private func optimisticallyCreate(spaceID: Int64) -> OptimisticMembershipMutation? {
     let fallbackAvatar = makeCurrentUserAvatar()
@@ -1535,33 +1605,31 @@ public final class GridRoomService {
   private func makeCurrentUserAvatar() -> GridAvatar? {
     guard let userID = auth.userId() else { return nil }
 
-    var protocolUser = InlineProtocol.User()
-    protocolUser.id = userID
-    if let user = ObjectCache.shared.getUser(id: userID)?.user {
-      if let firstName = user.firstName {
-        protocolUser.firstName = firstName
-      }
-      if let lastName = user.lastName {
-        protocolUser.lastName = lastName
-      }
-      if let username = user.username {
-        protocolUser.username = username
-      }
-      if let profileCdnURL = user.profileCdnUrl {
-        protocolUser.profilePhoto = .with {
-          $0.cdnURL = profileCdnURL
-          if let uniqueID = user.profileFileUniqueId {
-            $0.fileUniqueID = uniqueID
-          }
-        }
-      }
-    }
-
+    let user = ObjectCache.shared.getUser(id: userID)?.user
     return .with {
-      $0.user = protocolUser
+      $0.user = Self.gridFace(of: user, id: userID)
       $0.joinedAt = Int64(Date().timeIntervalSince1970)
       $0.ownedByCurrentSession = true
       $0.microphoneEnabled = mediaCoordinator.isMicrophoneEnabled
+    }
+  }
+
+  /// Your name and photo as the server's Grid sends them. The photo's ID matters:
+  /// without it your face would load a second copy when the answer arrives.
+  static func gridFace(of user: InlineKit.User?, id: Int64) -> InlineProtocol.User {
+    .with { face in
+      face.id = id
+      guard let user else { return }
+      if let firstName = user.firstName { face.firstName = firstName }
+      if let lastName = user.lastName { face.lastName = lastName }
+      if let username = user.username { face.username = username }
+      guard user.profilePhotoId != nil || user.profileCdnUrl != nil else { return }
+      face.profilePhoto = .with { photo in
+        if let cdnURL = user.profileCdnUrl { photo.cdnURL = cdnURL }
+        if let uniqueID = user.profileFileUniqueId { photo.fileUniqueID = uniqueID }
+        if let photoID = user.profilePhotoId { photo.photoID = photoID }
+        if let thumb = user.profileStrippedThumb { photo.strippedThumb = thumb }
+      }
     }
   }
 
@@ -1649,7 +1717,7 @@ public final class GridRoomService {
     // Reads concurrent with the claim may linearize before its transaction.
     // Their self projection must not be relabeled as a later ownership fact.
     selfReadEpoch &+= 1
-    let mutation = pendingMembershipMutations.removeValue(forKey: operation.revision)
+    var mutation = pendingMembershipMutations.removeValue(forKey: operation.revision)
     let accessCurrent = operation.accessRevision == spaceAccessRevisions[operation.spaceID, default: 0]
     let intentCurrent = operation.intentRevision == localIntentRevision
     let wasCancelled = cancelPendingMembershipClaim || !intentCurrent
@@ -1670,7 +1738,7 @@ public final class GridRoomService {
       if pendingMembershipMutations.isEmpty {
         membershipRollbackBaseline.clear()
       }
-      await loadHome()
+      await refreshHome()
       return
     }
 
@@ -1698,6 +1766,16 @@ public final class GridRoomService {
       membershipRetry = nil
     }
 
+    if let queued, !wasCancelled, !queued.supersedes(operation, succeeded: !event.isFailure),
+       isOutdated(event, for: queued),
+       beginMembershipRepair(
+         operation: operation, mutation: mutation, queued: queued,
+         wasCancelled: false, rejection: nil, isResend: isRepairResend
+       )
+    {
+      return
+    }
+
     if let queued {
       // After Leave this result admits nothing, so even a pick of the same room has to be sent.
       if wasCancelled || queued.supersedes(operation, succeeded: !event.isFailure) {
@@ -1708,9 +1786,10 @@ public final class GridRoomService {
         }
         return
       }
-      // The last pick is the room this result already admits.
+      // The last pick is the room this result already admits. It is also what
+      // shows, so it is what comes off the screen if you aren't in after all.
       if let revision = queued.displayRevision {
-        pendingMembershipMutations.removeValue(forKey: revision)
+        mutation = pendingMembershipMutations.removeValue(forKey: revision) ?? mutation
       }
     }
 
@@ -1739,6 +1818,10 @@ public final class GridRoomService {
             await prepareConnectionIfNeeded(grid: grid)
           }
         } else {
+          // Not in the room after all, and the reply may carry no grid to say so.
+          if !wasCancelled, let mutation {
+            rollbackMembershipMutation(mutation)
+          }
           clearLocalAdmission()
         }
         if wasCancelled, accessCurrent, response.moved,
@@ -1753,7 +1836,7 @@ public final class GridRoomService {
           }
           submitCancelledClaimCleanup(call, accountToken: operation.accountToken)
         } else {
-          await loadHome()
+          await refreshHome()
         }
       case let .left(_, response):
         applySnapshot(response.grids)
@@ -1763,7 +1846,7 @@ public final class GridRoomService {
         if callTransferEnabled {
           currentCall = response.currentCall
         }
-        await loadHome()
+        await refreshHome()
       case let .failed(_, failure):
         mediaInteractionStartedAt = nil
         if intentCurrent, let mutation {
@@ -1774,13 +1857,30 @@ public final class GridRoomService {
         clearLocalAdmission()
         mediaCoordinator.restoreAutomaticMicrophoneChangeIfCurrent(operation.automaticMicrophoneChange)
         lastError = failure.isUnknown ? Self.unreachableMessage : failure.message
-        await loadHome()
+        await refreshHome()
         if accessCurrent {
           try? await reloadGrid(spaceID: operation.spaceID)
         }
     }
     if pendingMembershipMutations.isEmpty {
       membershipRollbackBaseline.clear()
+    }
+  }
+
+  /// When the room was tapped again, the app had already read that this claim's
+  /// call was gone: the user's other device took it. The claim's late answer
+  /// can't stand in for that tap, so the app reads where the call is and sends it.
+  /// A call taken after the tap stays where it went.
+  private func isOutdated(_ event: GridMembershipSyncEvent, for queued: QueuedMembership) -> Bool {
+    switch event {
+      case let .created(operation, response), let .joined(operation, response), let .moved(operation, response):
+        guard let absence = queued.knownAbsence,
+              let revision = response.grids.first(where: { $0.spaceID == operation.spaceID })?.revision
+        else { return false }
+        // The same revision is the same content, so that answer doesn't have you in the room either.
+        return revision <= absence
+      case .left, .failed:
+        return false
     }
   }
 
@@ -1802,7 +1902,12 @@ public final class GridRoomService {
   }
 
   private func submitCancelledClaimCleanup(_ call: GridCurrentCall, accountToken: AuthAccountMutationToken) {
-    membershipMutationRevision &+= 1
+    // The reply put you back in the room you already left.
+    if let mutation = optimisticallyLeave(spaceID: call.spaceID) {
+      pendingMembershipMutations[mutation.revision] = mutation
+    } else {
+      membershipMutationRevision &+= 1
+    }
     membershipMutationInFlight = true
     submittedMembership = .leave(spaceID: call.spaceID)
     membershipSync.submit(GridMembershipOperation(
@@ -1995,7 +2100,7 @@ public final class GridRoomService {
       switch intent {
         case let .join(roomID): claimRoom(roomID: roomID, announce: false)
         case let .create(spaceID): claimNewRoom(spaceID: spaceID, announce: false)
-        case .move: moveCall()
+        case .move: moveCall(isResend: true)
         case .leave: leaveOwnedCallAfterRepair()
       }
     }
@@ -2102,7 +2207,7 @@ public final class GridRoomService {
             await load(spaceID: spaceID)
           }
         }
-        await loadHome()
+        await refreshHome()
       case let .connectionReady(ready):
         guard ready.hasCredentials else { return }
         log.debug(
@@ -2412,7 +2517,7 @@ public final class GridRoomService {
           networkRefreshRevision &+= 1
           avatarStateSync.retryLatestFailure()
           mediaCoordinator.networkBecameAvailable()
-          await loadHome()
+          await refreshHome()
           await retryPendingConnectionLoads()
           await refreshOwnedPresence()
         }
@@ -2445,7 +2550,7 @@ public final class GridRoomService {
       networkRefreshRevision &+= 1
       avatarStateSync.retryLatestFailure()
       mediaCoordinator.networkBecameAvailable()
-      await loadHome()
+      await refreshHome()
       await retryPendingConnectionLoads()
       await refreshOwnedPresence()
     }
@@ -2462,7 +2567,7 @@ public final class GridRoomService {
   public func applicationDidWake() async {
     avatarStateSync.retryLatestFailure()
     mediaCoordinator.applicationDidWake()
-    await loadHome()
+    await refreshHome()
     await refreshOwnedPresence()
   }
 
@@ -2665,6 +2770,17 @@ public final class GridRoomService {
   }
 
   private func applyPendingMembershipIntent() {
+    // You left while a change was still at the server. A read that sees it
+    // land must not bring you back, whether its answer is late or lost.
+    if cancelPendingMembershipClaim || membershipRepair?.intent == .leave,
+       case .leave = submittedMembership
+    {
+      for spaceID in Array(grids.keys) {
+        guard let change = GridOptimisticState.leaving(spaceID: spaceID, in: grids) else { continue }
+        grids.merge(change.nextGrids) { _, next in next }
+      }
+      return
+    }
     guard let mutation = pendingMembershipMutations[membershipMutationRevision],
           grids[mutation.spaceID] != nil
     else { return }
@@ -2703,8 +2819,11 @@ public final class GridRoomService {
   }
 
   private func isCurrent(_ read: GridSelfReadFence) -> Bool {
-    read.epoch == selfReadEpoch
-      && (try? auth.validateAccountMutation(read.accountToken)) != nil
+    read.epoch == selfReadEpoch && isSameAccount(read)
+  }
+
+  private func isSameAccount(_ read: GridSelfReadFence) -> Bool {
+    (try? auth.validateAccountMutation(read.accountToken)) != nil
   }
 
   private func applySelfRead(_ call: GridCurrentCall?, capability: Bool, fence: GridSelfReadFence) {
@@ -2899,6 +3018,8 @@ private struct QueuedMembership {
   let intent: Intent
   /// The optimistic join shown while the pick waits, if any.
   let displayRevision: Int?
+  /// The newest snapshot of the space read when the room was picked, if it had you in no room.
+  let knownAbsence: Int64?
 
   /// False only when the pick is the room the settled claim already joined.
   func supersedes(_ operation: GridMembershipOperation, succeeded: Bool) -> Bool {

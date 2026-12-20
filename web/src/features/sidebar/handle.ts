@@ -15,7 +15,7 @@ export type SidebarHandleTarget = {
 
 export type SidebarSnapshot = {
   readonly count: number
-  readonly status: "loading" | "empty" | "list"
+  readonly status: "loading" | "failed" | "empty" | "list"
   readonly range: { readonly first: number; readonly last: number }
   readonly rendered: number
   readonly currentKey: string | undefined

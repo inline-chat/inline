@@ -214,7 +214,7 @@ struct MessageViewContent {
     let reactions = reactionModels(message, outgoing: outgoing, isEmoji: isEmoji, textColor: textColor, context: context)
     let showsAcknowledgement = !context.isThreadAnchor && !message.acknowledgementActors.isEmpty
     let acknowledgementSize = showsAcknowledgement
-      ? CGSize(width: message.acknowledgementPillWidth, height: 16)
+      ? CGSize(width: message.acknowledgementPillWidth, height: MessageAcknowledgementView.height)
       : nil
 
     var metrics = MessageLayoutMetrics()

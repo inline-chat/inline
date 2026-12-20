@@ -106,7 +106,7 @@ const result = (tx: TxId, status: IntentResult["status"], extra: Partial<IntentR
 const rejection = (tx: TxId, error: unknown): IntentResult =>
   hasErrorNamed(error, "QuotaExceededError")
     ? result(tx, "rejected", { reason: "storageFull" })
-    : result(tx, "rejected", { reason: "invalid" })
+    : result(tx, "rejected", { reason: hasErrorNamed(error, "InlineSqliteIoError") ? "unavailable" : "invalid" })
 
 /** The `InputMedia` an upload's completion names. */
 export const inputMediaFor = (complete: UploadComplete): InputMedia | undefined => {

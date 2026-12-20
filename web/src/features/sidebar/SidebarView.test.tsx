@@ -13,9 +13,9 @@ import { createScheduler, createStoreClient, manualTime, signal } from "@inline/
 import { createRenderCounter, mount, update, type Mounted, type RenderCounter } from "@inline/reactive/solid/testing"
 import { scriptedEndpoint } from "@inline/reactive/testing"
 import { Workspace } from "@inline/view"
-import { SidebarModel } from "@inline/view/features"
+import { SidebarModel, type SidebarItem } from "@inline/view/features"
 import { createSignal, flush } from "solid-js"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { SidebarActivity } from "./activity"
 import type { SidebarDensity } from "./geometry"
 import { SidebarHandle } from "./handle"
@@ -187,6 +187,97 @@ describe("SidebarView", () => {
     expect(two?.getAttribute("aria-posinset")).toBe("1")
   })
 
+  it("loads the chat the pointer rests on, not the ones it crosses, and nothing for a finger", () => {
+    vi.useFakeTimers()
+    try {
+      const warm = vi.spyOn(model, "warm")
+      const over = (n: number, pointerType = "mouse") =>
+        rowOf(n)!.dispatchEvent(Object.assign(new MouseEvent("pointerover", { bubbles: true }), { pointerType }))
+      over(1)
+      vi.advanceTimersByTime(20)
+      over(2)
+      vi.advanceTimersByTime(30)
+      // Moving within the row does not start over.
+      over(2)
+      vi.advanceTimersByTime(10)
+      expect(warm.mock.calls).toEqual([[keyOf(2)]])
+      over(3)
+      mounted.container.querySelector('[role="listbox"]')!.dispatchEvent(new MouseEvent("pointerleave"))
+      over(4, "touch")
+      vi.advanceTimersByTime(1000)
+      expect(warm).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("opens a chat as the mouse goes down, once, and leaves presses with a modifier to the click", () => {
+    const opened = () => workspace.focusedDestination.peek()
+    const mouse = (type: string, n: number, init: MouseEventInit = {}) =>
+      update(() => rowOf(n)!.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, detail: 1, ...init })))
+
+    mouse("mousedown", 2)
+    expect(opened()).toMatchObject({ kind: "chat", chatId: cid(2) })
+    // The rest of the same click does nothing: the user may already be elsewhere.
+    update(() => workspace.open({ kind: "chat", chatId: cid(7) }))
+    mouse("click", 2)
+    expect(opened()).toMatchObject({ chatId: cid(7) })
+
+    // Control-press is the Mac's secondary click; a screen reader's click has no press.
+    mouse("mousedown", 3, { ctrlKey: true })
+    expect(opened()).toMatchObject({ chatId: cid(7) })
+    mouse("click", 4, { detail: 0 })
+    expect(opened()).toMatchObject({ chatId: cid(4) })
+    // Cmd-click opens a new tab from the click, not the press.
+    mouse("mousedown", 5, { metaKey: true })
+    expect(opened()).toMatchObject({ chatId: cid(4) })
+  })
+
+  it("leaves the caret where it is for a press that asks for the row's menu", () => {
+    const press = (init: MouseEventInit) => {
+      const event = new MouseEvent("mousedown", { bubbles: true, cancelable: true, ...init })
+      update(() => rowOf(2)!.dispatchEvent(event))
+      return event.defaultPrevented
+    }
+    expect(press({ button: 2 })).toBe(true)
+    expect(press({ button: 0, ctrlKey: true })).toBe(true)
+    expect(workspace.focusedDestination.peek()).toEqual({ kind: "empty" })
+  })
+
+  it("closes an unpinned open chat from its button or with Delete, without opening it", () => {
+    mounted.unmount()
+    const closed: ChatID[] = []
+    const actions = (item: SidebarItem) => [{ id: "close", label: "Close from Sidebar", run: () => void closed.push(item.chatId) }]
+    mounted = mount(() => <SidebarView model={model} os="mac" handle={handle} actions={actions} />)
+    update(() => time.frame())
+    const button = (n: number) => rowOf(n)!.querySelector<HTMLElement>("[data-row-close]")
+    const mouse = (target: HTMLElement, type: string) =>
+      update(() => target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, detail: 1 })))
+
+    mouse(button(2)!, "mousedown")
+    expect(closed).toEqual([])
+    mouse(button(2)!, "click")
+    expect(closed).toEqual([cid(2)])
+    // Let go beside the button: nothing closes, and the row does not open.
+    mouse(button(3)!, "mousedown")
+    mouse(rowOf(3)!, "click")
+    expect(closed).toEqual([cid(2)])
+    expect(workspace.focusedDestination.peek()).toEqual({ kind: "empty" })
+
+    const press = (n: number) =>
+      update(() => {
+        rowOf(n)!.focus()
+        rowOf(n)!.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }))
+      })
+    press(4)
+    expect(closed).toEqual([cid(2), cid(4)])
+    // A pinned chat is kept on purpose: unpin it first (the Mac's rule).
+    deliver([dialog(4, { pinned: true })])
+    expect(button(4)).toBeNull()
+    press(4)
+    expect(closed).toEqual([cid(2), cid(4)])
+  })
+
   it("selecting a chat updates the two rows involved and runs no component", () => {
     update(() => workspace.open({ kind: "chat", chatId: cid(2) }))
     expect(rowOf(2)?.getAttribute("aria-selected")).toBe("true")
@@ -241,9 +332,10 @@ describe("SidebarView", () => {
     expect(counter.counts()).toEqual(handle.snapshot()!.slots > slots ? { "sidebar:row": handle.snapshot()!.slots - slots } : {})
     counter.reset()
     // Settles 120 ms after the last fast scroll, then fills in a few rows per frame.
-    await new Promise((resolve) => setTimeout(resolve, 400))
-    update(() => {})
-    expect(handle.snapshot()!.lite).toBe(0)
+    await vi.waitFor(() => {
+      update(() => {})
+      expect(handle.snapshot()!.lite).toBe(0)
+    }, 5_000)
     expect(rowOf(42)).toBe(row)
     expect(row.getAttribute("aria-label")).toBe("Chat 42, 1 unread")
     // Initials, title, badge.
@@ -289,6 +381,28 @@ describe("SidebarView", () => {
     expect(rowOf(1)).not.toBe(before)
     expect(before?.isConnected).toBe(false)
     expect(handle.attached).toBe(true)
+  })
+
+  it("follows a density read from one of our signals, as the app passes it", () => {
+    mounted.unmount()
+    const density = signal<SidebarDensity>("compact")
+    mounted = mount(() => <SidebarView model={model} os="mac" handle={handle} density={density.get()} />)
+    const slots = handle.snapshot()!.slots
+    update(() => density.set("standard"))
+    // Taller rows: fewer fit.
+    expect(handle.snapshot()!.slots).toBeLessThan(slots)
+  })
+
+  it("keeps keyboard focus in the list when the focused chat closes", async () => {
+    update(() => rowOf(4)!.focus())
+    dialogs = dialogs.filter((row) => row.id !== did(4))
+    update(() => {
+      deliver([dialog(4, { open: false })], dialogs)
+      // A browser drops focus from the emptied row's element as soon as it is hidden.
+      ;(document.activeElement as HTMLElement).blur()
+    })
+    await Promise.resolve()
+    expect(document.activeElement).toBe(rowOf(5))
   })
 
   it("lets go of the handle when unmounted", () => {

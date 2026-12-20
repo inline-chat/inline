@@ -5,7 +5,7 @@
  *
  * Mac: `TimelineDayRowView` (34 pt, its pill 7 pt below the top; the
  * timeline's floating header carries the same pill, `TimelineDatePill`: 20 pt
- * tall, a 13 pt medium title, a soft gray capsule) and
+ * tall, a 13 pt medium title, with a capsule only where it floats) and
  * `UnreadSeparatorTableCell.swift` (a 24 pt band with 9 pt above and below,
  * "Unread messages").
  */
@@ -32,10 +32,18 @@ export function DaySeparatorRow(props: DaySeparatorRowProps) {
   )
 }
 
-/** A day's title as a capsule: in its day row, and floating over the list as the timeline's sticky header. */
-export function DayPill(props: { readonly label: string }) {
+/**
+ * A day's title. In its day row only the title shows: a capsule on every day
+ * reads as noise. Floating over the list, as the timeline's sticky header, it
+ * gets a capsule in the chat's own color, so it reads over messages.
+ */
+export function DayPill(props: { readonly label: string; readonly floating?: boolean }) {
   return (
-    <span aria-hidden="true" {...{ [DAY_PILL_ATTRIBUTE]: "" }} {...stylex.attrs(styles.dayPill)}>
+    <span
+      aria-hidden="true"
+      {...{ [DAY_PILL_ATTRIBUTE]: "" }}
+      {...stylex.attrs(styles.dayPill, props.floating ? styles.dayPillFloating : null)}
+    >
       {props.label}
     </span>
   )
@@ -93,21 +101,24 @@ const styles = stylex.create({
     paddingInline: "9px",
     boxSizing: "border-box",
     borderRadius: "10px",
-    borderWidth: "0.5px",
-    borderStyle: "solid",
-    borderColor: "light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.07))",
-    // Nearly opaque, so text under the floating one does not show through.
-    backgroundColor: "light-dark(rgb(241 241 241 / 0.98), rgb(51 51 51 / 0.97))",
-    boxShadow: "0 1px 2px light-dark(rgb(0 0 0 / 0.05), transparent)",
     fontFamily: font.familySystem,
     fontSize: "13px",
     fontWeight: 500,
-    lineHeight: "19px",
-    color: color.secondaryLabel,
+    lineHeight: "20px",
+    color: {
+      default: `light-dark(#8d8e93, ${color.secondaryLabel})`,
+      "@media (prefers-contrast: more)": color.secondaryLabel,
+    },
     whiteSpace: "nowrap",
     overflow: "hidden",
     textOverflow: "ellipsis",
     userSelect: "none",
+  },
+  dayPillFloating: {
+    backgroundColor: {
+      default: `color-mix(in srgb, ${color.windowBackground} 80%, transparent)`,
+      "@media (prefers-reduced-transparency: reduce)": color.windowBackground,
+    },
   },
   unread: {
     paddingBlock: "9px",

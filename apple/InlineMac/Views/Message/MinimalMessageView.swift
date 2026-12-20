@@ -1285,6 +1285,7 @@ class MinimalMessageViewAppKit: NSView {
     }
     view.configure(
       message,
+      surface: .plain,
       fallbackRTL: props.isRtl || userInterfaceLayoutDirection == .rightToLeft,
       action: currentAcknowledgementAction(),
       animated: animated
@@ -1311,10 +1312,15 @@ class MinimalMessageViewAppKit: NSView {
       let reactions = reactionsView.convert(reactionsView.bounds, to: self)
       y = isFlipped ? reactions.maxY - 6 - 16 : reactions.minY + 6
     } else {
-      let top = props.layout.wrapper.spacing.top + props.layout.wrapper.size.height - 16
-      y = isFlipped ? top : bounds.height - top - 16
+      let height = MessageAcknowledgementView.height
+      let bottom = if let inset = props.layout.acknowledgementLineInset {
+        props.layout.bubbleTopOffset + props.layout.bubble.size.height - inset
+      } else {
+        props.layout.wrapper.spacing.top + props.layout.wrapper.size.height
+      }
+      y = isFlipped ? bottom - height : bounds.height - bottom
     }
-    acknowledgementView.frame = CGRect(x: x, y: y, width: width, height: 16)
+    acknowledgementView.place(CGRect(x: x, y: y, width: width, height: MessageAcknowledgementView.height))
   }
 
   override func viewDidMoveToSuperview() {

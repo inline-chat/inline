@@ -250,7 +250,7 @@ const styles = stylex.create({
     inset: "auto",
     insetBlockEnd: "var(--ui-toast-inset-block-end, 16px)",
     insetInlineEnd: "var(--ui-toast-inset-inline-end, 16px)",
-    background: "transparent",
+    backgroundColor: "transparent",
     overflow: "visible",
   },
   // Newest last, nearest the corner, as on the Mac.

@@ -347,6 +347,29 @@ describe("sidebar row actions", () => {
     expect(s.lastIntent().intent).toEqual({ kind: "setDialogOpen", chatId: cid(5), open: true })
   })
 
+  it("closing the chat on screen leaves it, or it would stay in the list as a temporary row", async () => {
+    const s = await setup()
+    const opened: unknown[] = []
+    s.session.attachActions({ ...s.hooks, open: (destination) => void opened.push(destination) })
+    const close = (signal: ReturnType<typeof item>) => {
+      const action = s.session.actions.sidebarActionsFor({ ...signal.peek()!, selected: true }).find((a) => a.id === "close")!
+      if (action.kind === undefined || action.kind === "action") action.run()
+    }
+    const open = item(s, {})
+    await s.flush()
+    close(open)
+    expect(opened).toEqual([{ kind: "empty" }])
+    expect(s.lastIntent().intent).toEqual({ kind: "setDialogOpen", chatId: cid(5), open: false })
+
+    // A temporary row is there only because it is on screen: leaving is all there is to do.
+    const temporary = item(s, { open: false })
+    await s.flush()
+    const before = s.lastIntent()
+    close(temporary)
+    expect(opened).toEqual([{ kind: "empty" }, { kind: "empty" }])
+    expect(s.lastIntent()).toBe(before)
+  })
+
   it("reports a refused dialog intent", async () => {
     const s = await setup()
     s.session.attachActions(s.hooks)
@@ -427,7 +450,7 @@ describe("chat dialogs and the window's trim through the session", () => {
   it("sends the trim command on the chat window's subscription", async () => {
     const s = await setup()
     expect(s.lease.model.trimWindow({ from: mid(2), to: mid(2) })).toBe(true)
-    expect(s.endpoint.commands("trimWindow")).toEqual([{ kind: "trimWindow", sub: s.windowSub, keep: { from: mid(2), to: mid(2) } }])
+    expect(s.endpoint.commands("trimWindow")).toEqual([{ kind: "trimWindow", sub: s.windowSub, keep: { from: mid(2) } }])
   })
 })
 

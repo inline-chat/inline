@@ -82,7 +82,8 @@ struct GridRoomServiceStressTests {
           && service.media.connectionState == .connected && !service.membershipMutationInFlight
           && service.mediaSessionIdentity?.isEmpty == false
       }
-      #expect(joined, "seed \(seed): \(summary(service, server))\n\(history)\n\(server.recentRequests)")
+      let engine = joined ? "" : await engineSummary(fixture.engine)
+      #expect(joined, "seed \(seed): \(summary(service, server))\n\(engine)\n\(history)\n\(server.recentRequests)")
       let identity = await fixture.rtc.connectedIdentities.last
       #expect(identity == server.ownIdentity, "seed \(seed): the call must use the membership the server knows")
 
@@ -103,8 +104,20 @@ struct GridRoomServiceStressTests {
   private func summary(_ service: GridRoomService, _ server: GridStressServer) -> String {
     """
     server room=\(server.ownRoom.map(String.init) ?? "none") shown=\(service.currentSessionRoom.map { String($0.id) } ?? "none") \
-    admitted=\(service.hasLocalAdmission) media=\(service.media.connectionState) busy=\(service.membershipMutationInFlight) \
+    admitted=\(service.hasLocalAdmission) asking=\(service.mediaSessionIdentity ?? "nothing") \
+    media=\(service.media.connectionState) busy=\(service.membershipMutationInFlight) \
     call=\(service.currentCall.map { "\($0.roomID) here=\($0.ownedByCurrentSession)" } ?? "none") error=\(service.lastError ?? "none")
+    """
+  }
+
+  private func engineSummary(_ engine: InlineRTCSession) async -> String {
+    let report = await engine.diagnosticsReport()
+    guard let state = report.state else { return "engine: no state yet" }
+    return """
+    engine rtc=\(state.rtc.state) error=\(state.rtc.lastError ?? "none") retiring=\(state.rtc.retiringRoomCount) \
+    abandoned=\(state.rtc.abandonedProviderOperationCount) audio=\(state.audio.state) configured=\(state.audio.isConfigured) \
+    prepared=\(state.audio.isPrepared) doing=\(state.audio.currentMutationKind ?? "nothing")
+    \(report.events.suffix(12).map { String(describing: $0) }.joined(separator: "\n"))
     """
   }
 

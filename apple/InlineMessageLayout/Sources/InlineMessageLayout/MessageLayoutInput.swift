@@ -107,7 +107,7 @@ public struct MessageLayoutInput: Hashable, Sendable {
   public var reactions: [Reaction]
   /// In order; above-text blocks come before the text, below-text blocks after it.
   public var blocks: [Block]
-  /// Acknowledgement pill shown before the time.
+  /// Acknowledgement pill shown after the time.
   public var acknowledgementSize: CGSize?
   public var metrics: MessageLayoutMetrics
   public var richMetrics = RichLayoutMetrics()
@@ -196,7 +196,11 @@ public struct MessageLayoutMetrics: Hashable, Sendable {
   /// Gap between text and a time on its own row.
   public var timeRowSpacing: CGFloat = 4
   public var timeStatusSpacing: CGFloat = 2
-  public var acknowledgementSpacing: CGFloat = 6
+  /// Gap between the time and the Ack pill after it.
+  public var acknowledgementSpacing: CGFloat = 5
+  /// How far the Ack pill reaches into the bubble's trailing padding, so it sits as near the
+  /// bubble's side as its bottom.
+  public var acknowledgementOutset: CGFloat = 4
   public var reactionsTopSpacing: CGFloat = 6
   public var reactionSpacing: CGFloat = 4
   public var reactionRowSpacing: CGFloat = 4

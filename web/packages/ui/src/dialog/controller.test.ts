@@ -68,6 +68,34 @@ describe("dialog", () => {
     expect(controller.isOpen.peek()).toBe(false)
   })
 
+  test("the press that closes a dialog is not also a press on the page under it", () => {
+    const dialog = new DialogController()
+    const { opener, dialog: element, outside } = setup(dialog)
+    const seen: string[] = []
+    for (const type of ["mousedown", "mouseup", "click"]) outside.addEventListener(type, () => seen.push(type))
+    const mouse = (type: string) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, detail: 1 })
+      outside.dispatchEvent(event)
+      return event
+    }
+    opener.focus()
+    dialog.open()
+    pointer(element, "pointerdown")
+    expect(dialog.isOpen.peek()).toBe(false)
+    // Prevented, so the browser leaves focus where the dialog put it back.
+    expect(mouse("mousedown").defaultPrevented).toBe(true)
+    mouse("mouseup")
+    mouse("click")
+    expect(seen).toEqual([])
+    expect(document.activeElement).toBe(opener)
+
+    // The next press is the page's.
+    pointer(outside, "pointerdown")
+    mouse("mousedown")
+    mouse("click")
+    expect(seen).toEqual(["mousedown", "click"])
+  })
+
   test("a backdrop press closes a dialog but not a sheet or an alert dialog", () => {
     const dialog = new DialogController()
     const first = setup(dialog)

@@ -39,9 +39,11 @@ import { decodeSettingsRecord } from "./settings-intents"
 import { decodeParticipantRecord } from "./participants"
 import { HostChatMedia } from "./chat-media"
 import { HostRemoteSearch } from "./remote-search"
+import { HistoryPrefetch } from "./prefetch"
 import type {
   ComposeActionKind,
   ComposeActivity,
+  CoreResource,
   MessageRow,
   QueryDescriptor,
   ResourceValue,
@@ -80,6 +82,8 @@ import { hasErrorNamed } from "./errors"
 const INACTIVE_CHAT_PRUNE_AFTER = 100
 /** Rows a pruned chat keeps besides its last message, pins, local sends and pending reactions. */
 const INACTIVE_CHAT_KEEP = 50
+/** Tries of the chat catalog on one connection before the first load counts as failed. */
+const MAX_CATALOG_ATTEMPTS = 4
 
 /** The account's storage, opened by whoever knows the platform (worker, Node test). */
 export type HostStorage = {
@@ -179,6 +183,7 @@ export class AccountCore implements QueryAccount {
   readonly auth: AuthStore
   readonly realtime: RealtimeClient
   readonly windows: ChatWindows
+  private readonly prefetch: HistoryPrefetch
   readonly storage: HostStorage
   /** Media: the core, what subscriptions show, and attachment sends. Set once started. */
   media: HostMedia | undefined
@@ -239,7 +244,10 @@ export class AccountCore implements QueryAccount {
               this.feed.noteDelivered(updates)
               this.compose.observe(updates)
             },
-            onStallsChanged: () => options.onState(),
+            onStallsChanged: () => {
+              options.onState()
+              this.prefetchHistory()
+            },
           })
         : undefined
     this.realtime = new RealtimeClient({
@@ -292,6 +300,13 @@ export class AccountCore implements QueryAccount {
       onChange: options.onWindowChange,
       track: options.track,
     })
+    this.prefetch = new HistoryPrefetch({
+      db: this.db,
+      view: this.committed,
+      realtime: this.realtime,
+      pageSize: options.pageSize,
+      onError: (error) => options.logger.debug("history.prefetch.failed", { error }),
+    })
   }
 
   /** Open storage, hydrate, start realtime. Throws `OutdatedReplicaError` for a newer replica. */
@@ -341,6 +356,8 @@ export class AccountCore implements QueryAccount {
       throw error
     }
     await db.hydrate()
+    this.startedEmpty =
+      options.sessionCatalog !== false && this.committed.all(DbObjectKind.Dialog).length === 0
     this.search = new HostSearch({
       db,
       view: this.committed,
@@ -357,11 +374,14 @@ export class AccountCore implements QueryAccount {
     this.detach.push(
       realtime.onConnectionState((state) => {
         if (state === "connected") {
+          this.catalogAttempts = 0
           this.ensureCatalog()
+          this.windows.retryFailed()
           this.drainWaitingFetches()
           // A new account's name may still be on its way (see followPendingSetup).
           if (this.catalogState === "done") this.followPendingSetup()
         }
+        if (state !== "connected") this.prefetch.reset()
         this.media?.setOnline(state === "connected")
         this.chatMedia.setOnline(state === "connected")
         if (state !== "connected") this.compose.clearIncoming()
@@ -621,7 +641,15 @@ export class AccountCore implements QueryAccount {
     )
   }
 
+  /** Once caught up and with the chat list here (the host syncs and fetches its own catalog). */
+  private prefetchHistory() {
+    if (this.stopping || this.catalogState !== "done" || !this.hostSync || this.hostSync.catchingUp) return
+    void this.options.track(this.prefetch.run())
+  }
+
   private catalogState: "idle" | "loading" | "done" = "idle"
+  /** The replica held no chats when this session started. */
+  private startedEmpty = false
   private catalogAttempts = 0
 
   /**
@@ -638,6 +666,8 @@ export class AccountCore implements QueryAccount {
       Promise.all([this.realtime.execute(getChats({ fill: true })), this.realtime.execute(getMe())]).then(
         () => {
           this.catalogState = "done"
+          this.options.onState()
+          this.prefetchHistory()
           this.followPendingSetup()
           if (this.catalogRefreshQueued) {
             this.catalogRefreshQueued = false
@@ -647,9 +677,10 @@ export class AccountCore implements QueryAccount {
         (error: unknown) => {
           this.catalogState = "idle"
           this.options.logger.warn("catalog.fetch.failed", { error, attempt: this.catalogAttempts })
-          if (this.catalogAttempts < 4 && !this.stopping) {
+          if (this.stopping) return
+          if (this.catalogAttempts < MAX_CATALOG_ATTEMPTS) {
             setTimeout(() => this.ensureCatalog(), 1_000 * 2 ** this.catalogAttempts)
-          }
+          } else this.options.onState()
         },
       ),
     )
@@ -935,9 +966,13 @@ export class AccountCore implements QueryAccount {
     return stalls.length > 0 ? stalledSync(stalls, this.committed) : undefined
   }
 
-  /** Retry stalled sync scopes now. */
+  /** Retry stalled sync scopes, and a first catalog that failed, now. */
   retrySync() {
     this.realtime.sync?.retryStalledBuckets()
+    if (this.firstLoad() === "failed") {
+      this.catalogAttempts = 0
+      this.ensureCatalog()
+    }
     this.options.onState()
   }
 
@@ -995,7 +1030,17 @@ export class AccountCore implements QueryAccount {
     if (state !== "connected" && !this.realtime.connection.constraints.networkAvailable) {
       return "waitingForNetwork"
     }
-    return state
+    const sync: SyncEngine | undefined = this.realtime.sync
+    return state === "connected" && sync?.catchingUp ? "updating" : state
+  }
+
+  /**
+   * The state of the first chat catalog while this device has none of the
+   * account's chats: an empty sidebar then says nothing about the account.
+   */
+  firstLoad(): CoreResource["firstLoad"] {
+    if (!this.startedEmpty || this.catalogState === "done") return undefined
+    return this.catalogState === "idle" && this.catalogAttempts >= MAX_CATALOG_ATTEMPTS ? "failed" : "loading"
   }
 
   clientKeyFor(message: Message) {
@@ -1030,6 +1075,7 @@ export class AccountCore implements QueryAccount {
     }
     if (this.stopping) return
     this.stopping = true
+    this.prefetch.stop()
     this.feed.stop()
     this.compose.stop()
     this.chatMedia.stop()

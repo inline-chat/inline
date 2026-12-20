@@ -2,21 +2,24 @@
  * The media viewer: a modal `<dialog>` in the top layer over the window,
  * showing one photo at fit size (or a video with the browser's controls),
  * with Previous and Next for the media of the loaded window, the position,
- * and Close. Left and Right step (mirrored in right to left), Escape and a
- * press on the backdrop close, focus returns to what opened it (the kit's
+ * and Close. A photo the chat already shows is drawn from that image until
+ * its large size arrives. Left and Right step (mirrored in right to left),
+ * Escape and a click beside the media close, focus returns to what opened it (the kit's
  * `DialogController`). No zoom yet. Part of the viewer's chunk.
  */
 
-import { attach } from "@inline/reactive/solid"
-import { ChevronIcon, CloseIcon, IconButton, Progress } from "@inline/ui/solid"
+import { attach, createDerivedModel } from "@inline/reactive/solid"
+import { ChevronIcon, CloseIcon, IconButton, Progress, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
-import { Match, Show, Switch } from "solid-js"
+import { createMemo, Show, untrack } from "solid-js"
+import { RevealController } from "../content/reveal"
+import { shownPhotoUrl } from "../content/shown-photos"
 import type { MediaSource } from "../content/sources"
-import type { MediaViewerModel } from "./media-viewer"
+import type { MediaViewerModel, ViewerItem } from "./media-viewer"
 
 const directionOf = (element: Element): "ltr" | "rtl" =>
   element.closest("[dir]")?.getAttribute("dir") === "rtl" ||
@@ -24,14 +27,35 @@ const directionOf = (element: Element): "ltr" | "rtl" =>
     ? "rtl"
     : "ltr"
 
+/** Not the empty stage: a press on these never closes the viewer. */
+const CONTENT = "[data-viewer-content], button"
+const onStage = (event: Event) => event.target instanceof Element && event.target.closest(CONTENT) === null
+
 export function MediaViewer(props: { model: MediaViewerModel }) {
   const onKeyDown = (event: KeyboardEvent & { currentTarget: HTMLDialogElement }) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     if (props.model.key(event.key, directionOf(event.currentTarget))) event.preventDefault()
   }
+  // The frame fills the window, so the dialog never sees a press outside its surface. A click closes
+  // when it both starts and ends beside the media: letting go of a drag that began on it does not.
+  let pressedStage = false
   return (
     <dialog ref={attach(props.model.dialog.content)} onKeyDown={onKeyDown} {...stylex.attrs(styles.dialog)}>
-      <div ref={attach(props.model.dialog.surface)} {...stylex.attrs(styles.frame)}>
+      <div
+        ref={attach(props.model.dialog.surface)}
+        onPointerDown={(event) => {
+          pressedStage = onStage(event)
+        }}
+        onPointerUp={(event) => {
+          // A drag that ends on the media still clicks the stage, which holds both.
+          if (!onStage(event)) pressedStage = false
+        }}
+        onClick={(event) => {
+          if (pressedStage && onStage(event)) props.model.close()
+          pressedStage = false
+        }}
+        {...stylex.attrs(styles.frame)}
+      >
         <div {...stylex.attrs(styles.bar)}>
           <Position model={props.model} />
           <IconButton label="Close" icon={<CloseIcon />} onClick={() => props.model.close()} style={styles.button} />
@@ -48,7 +72,7 @@ export function MediaViewer(props: { model: MediaViewerModel }) {
 
 function Position(props: { model: MediaViewerModel }) {
   return (
-    <p aria-live="polite" {...stylex.attrs(styles.position)}>
+    <p aria-live="polite" data-viewer-content="" {...stylex.attrs(styles.position)}>
       {props.model.position.get() ?? ""}
     </p>
   )
@@ -75,56 +99,84 @@ function Current(props: { model: MediaViewerModel }) {
   // Keyed by the item, so stepping to another one starts its view afresh (a video from the start).
   return (
     <Show when={item() && source() ? item()!.key : undefined} keyed fallback={<div {...stylex.attrs(styles.media)} />}>
-      {(_key) => <MediaView source={source()!} kind={item()!.kind} label={item()!.kind === "video" ? "Video" : "Photo"} />}
+      {(_key) => <MediaView source={source()!} item={item()!} />}
     </Show>
   )
 }
 
-function MediaView(props: { source: MediaSource; kind: "photo" | "video"; label: string }) {
-  const state = () => props.source.state.get()
-  const ready = () => {
-    const current = state()
-    return current.status === "ready" ? current : undefined
-  }
+function MediaView(props: { source: MediaSource; item: ViewerItem }) {
+  const label = () => (props.item.kind === "video" ? "Video" : "Photo")
+  const url = createMemo(() => {
+    const state = props.source.state.get()
+    return state.status === "ready" ? state.url : undefined
+  })
   const pending = () => {
-    const current = state()
-    return current.status === "pending" ? current : undefined
+    const state = props.source.state.get()
+    return state.status === "pending" ? state : undefined
+  }
+  // The photo as the chat shows it now, drawn at the final size until the large one has decoded.
+  const placeholder = untrack(() => (props.item.kind === "photo" ? shownPhotoUrl(props.item.photo?.id) : undefined))
+  const reveal = createDerivedModel(() => {
+    const next = url()
+    return untrack(() => new RevealController({ url: props.item.kind === "photo" ? next : undefined }))
+  })
+  const failed = () => props.source.state.get().status === "failed" || reveal().status.get() === "failed"
+  const retry = () => {
+    props.source.retry()
+    reveal().retry()
   }
   return (
     <div {...stylex.attrs(styles.media)}>
-      <Switch
+      <Show
+        when={!failed()}
         fallback={
-          <div {...stylex.attrs(styles.failed)}>
-            <p {...stylex.attrs(styles.failedText)}>{`This ${props.label.toLowerCase()} couldn't be loaded.`}</p>
-            <button type="button" onClick={() => props.source.retry()} {...stylex.attrs(styles.retry)}>
+          <div data-viewer-content="" {...stylex.attrs(styles.failed)}>
+            <p {...stylex.attrs(styles.failedText)}>{`This ${label().toLowerCase()} couldn't be loaded.`}</p>
+            <button type="button" onClick={retry} {...stylex.attrs(styles.retry)}>
               Try Again
             </button>
           </div>
         }
       >
-        <Match when={ready()}>
-          {(current) => (
-            <Show
-              when={props.kind === "video"}
-              fallback={<img src={current().url} alt={props.label} decoding="async" {...stylex.attrs(styles.fit)} />}
-            >
-              <video src={current().url} controls autoplay playsinline aria-label={props.label} {...stylex.attrs(styles.fit)} />
-            </Show>
-          )}
-        </Match>
-        <Match when={pending()}>
-          {(current) => (
-            <Progress
-              variant="spinner"
-              label={`Loading ${props.label.toLowerCase()}`}
-              {...(current().progress !== undefined ? { value: current().progress } : {})}
-            />
-          )}
-        </Match>
-      </Switch>
+        <div
+          data-viewer-content=""
+          {...sx(styles.box, props.item.width > 0 && props.item.height > 0 && dynamic.box(props.item.width, props.item.height))}
+        >
+          <Show when={placeholder !== undefined && reveal().status.get() !== "loaded"}>
+            <img src={placeholder} alt="" aria-hidden="true" decoding="sync" {...stylex.attrs(styles.layer)} />
+          </Show>
+          <Show when={reveal().url !== undefined ? reveal() : undefined} keyed>
+            {(reveal) => (
+              <img
+                ref={attach<HTMLImageElement>(reveal.part)}
+                alt={label()}
+                // Shown only once decoded, and then in the same frame the placeholder goes.
+                decoding="sync"
+                {...sx(styles.layer, reveal.status.get() !== "loaded" && styles.waiting)}
+              />
+            )}
+          </Show>
+          <Show when={props.item.kind === "video" ? url() : undefined}>
+            {(url) => <video src={url()} controls autoplay playsinline aria-label={label()} {...stylex.attrs(styles.layer)} />}
+          </Show>
+          <Show when={pending()}>
+            {(current) => (
+              <span {...stylex.attrs(styles.progress, placeholder !== undefined && styles.progressLate)}>
+                <Progress
+                  variant="spinner"
+                  label={`Loading ${label().toLowerCase()}`}
+                  {...(current().progress !== undefined ? { value: current().progress } : {})}
+                />
+              </span>
+            )}
+          </Show>
+        </div>
+      </Show>
     </div>
   )
 }
+
+const appear = stylex.keyframes({ from: { opacity: 0 }, to: { opacity: 1 } })
 
 const styles = stylex.create({
   dialog: {
@@ -191,13 +243,15 @@ const styles = stylex.create({
     flexGrow: 1,
     minInlineSize: 0,
     blockSize: "100%",
+    containerType: "size",
   },
-  fit: {
-    display: "block",
-    maxInlineSize: "100%",
-    maxBlockSize: "100%",
-    objectFit: "contain",
-  },
+  // Sized from the item (`dynamic.box`), so nothing moves when the media arrives.
+  box: { position: "relative", flexShrink: 0, inlineSize: "100%", blockSize: "100%" },
+  layer: { position: "absolute", inset: 0, inlineSize: "100%", blockSize: "100%", objectFit: "contain" },
+  waiting: { opacity: 0 },
+  progress: { position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center" },
+  // Over a photo already on screen only a slow load says so; a quick one would flash it.
+  progressLate: { animationName: appear, animationDuration: "1ms", animationDelay: "500ms", animationFillMode: "backwards" },
   failed: {
     display: "flex",
     flexDirection: "column",
@@ -220,4 +274,13 @@ const styles = stylex.create({
     fontSize: font.sizeBody,
     cursor: "pointer",
   },
+})
+
+const dynamic = stylex.create({
+  /** The media's own size, or the largest that fits the stage at its ratio. */
+  box: (width: number, height: number) => ({
+    inlineSize: `min(${width}px, 100cqw, calc(100cqh * ${width / height}))`,
+    blockSize: "auto",
+    aspectRatio: `${width} / ${height}`,
+  }),
 })

@@ -127,6 +127,10 @@ const bootGroup = (id: string, graph: ModuleGraph): string | null =>
  * storage sweep, notifications) stays where automatic chunking puts it, so
  * signing out never downloads or runs the shell. That set is closed under
  * imports, so the group never forms a cycle with it.
+ *
+ * Nor the kit's controllers only a later screen creates (`laterControllers`):
+ * the shell reaches them through the kit's index file and runs none of them.
+ * Should it start to, the import stays static and `bun run size` counts it.
  */
 const shellEntry = new URL("./src/app/Shell.tsx", import.meta.url).pathname
 const withoutShell = [
@@ -136,6 +140,33 @@ const withoutShell = [
   "./src/core/account-storage-sweep.ts",
   "./src/app/notifications-chunk.ts",
 ].map((path) => new URL(path, import.meta.url).pathname)
+
+const laterControllers = [
+  ...["dialog", "listbox", "popover", "tabs", "toggle"].map((name) => `${name}/controller`),
+  // The listbox's and menus' own parts.
+  "listbox/selection",
+  "foundations/collection",
+  // The focus trap of dialogs and popovers.
+  "foundations/focus",
+].map((path) => new URL(`./packages/ui/src/${path}.ts`, import.meta.url).pathname)
+
+/**
+ * Modules the shell runs before its first paint that `withoutShell` reaches
+ * only on paper: the sign-in screen and the notifications import the kit's,
+ * chat-ui's and view's index files, and use none of these. Left to automatic
+ * chunking they were eight small files, each gzipped alone and all loaded
+ * before the shell's first paint anyway; in the shell's file they cost less.
+ * Should a signed-out screen start to use one, it would load the shell:
+ * the signed-out size (`bun run size`) nearly doubles. Take it off the list then.
+ */
+const shellOnly = [
+  ...["solid/Controls.tsx", "solid/LazyMenu.tsx", "solid/icons.tsx"].map((path) => `ui/src/${path}`),
+  ...["context-menu/kit.ts", "context-menu/trigger.ts", "foundations/lazy.ts", "foundations/typeahead.ts"].map((path) => `ui/src/${path}`),
+  ...["direction", "local-time", "format/time", "service/headers"].map((path) => `chat-ui/src/${path}.ts`),
+  ...["build", "highlight", "reuse", "types"].map((name) => `chat-ui/src/text/${name}.ts`),
+  ...["files", "layout", "model", "mosaic", "stripped", "variants"].map((name) => `chat-ui/src/media/${name}.ts`),
+  "view/src/features/pinned-bar.ts",
+].map((path) => new URL(`./packages/${path}`, import.meta.url).pathname)
 
 type FullModuleGraph = {
   getModuleInfo(
@@ -167,7 +198,8 @@ const shellGraph = (() => {
     if (cache?.key !== key) {
       const outside = graphFrom(graph, withoutShell, true)
       const ids = graphFrom(graph, [shellEntry], false)
-      for (const id of outside) ids.delete(id)
+      for (const id of [...outside, ...laterControllers]) ids.delete(id)
+      for (const id of shellOnly) ids.add(id)
       cache = { key, ids }
     }
     return cache.ids
@@ -232,6 +264,8 @@ export default defineConfig({
     exclude: ["@sqlite.org/sqlite-wasm"],
   },
   build: {
+    // Every supported browser (`browserslist`) preloads modules itself; the polyfill would only check that and stop.
+    modulePreload: { polyfill: false },
     rolldownOptions: {
       ...(process.env.SHELLENTRY ? { input: { index: new URL("./index.html", import.meta.url).pathname, Shell: shellEntry } } : {}),
       output: {

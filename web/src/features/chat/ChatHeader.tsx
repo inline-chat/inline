@@ -1,9 +1,8 @@
 /**
- * The chat's title area: the title and one subtitle line. The subtitle is
- * `chatSubtitle` from the session (rule 15): the connection state while it is
- * worth showing (connecting, updating, waiting for network), then typing,
- * then "bot" for a direct message with a bot. Connection states live here,
- * never in a banner. Typing and other compose activity (rule 15's second
+ * The chat's title area: its picture, the title and one subtitle line. The
+ * subtitle is `chatSubtitle` from the session (rule 15): typing, then "bot"
+ * for a direct message with a bot. While the sidebar is hidden the connection
+ * state comes first (the sidebar's status line has it otherwise). Typing and other compose activity (rule 15's second
  * place) draws as `TypingLine`: the accent color with the Mac's dots.
  */
 
@@ -18,6 +17,7 @@ import * as stylex from "@stylexjs/stylex"
 import { sx } from "@inline/ui/solid"
 import { Show } from "solid-js"
 import { connectionText } from "../../app/status"
+import { SidebarAvatar } from "../sidebar/SidebarRow"
 import { TypingLine } from "../typing/TypingLine"
 import type { OpenChat } from "./chat-pane-model"
 
@@ -44,29 +44,30 @@ export function ChatHeader(props: { chat: OpenChat; onOpenInfo?: () => void; loc
   // A direct chat's quiet line: the peer's local time when it differs (Mac toolbar title).
   const text = () =>
     subtitleText(subtitle()) ?? (header().isDirect && !header().peerIsBot ? (props.localTime ?? noTime).get() : undefined)
-  const title = () => (
-    <span dir="auto">
-      {header().emoji ? `${header().emoji} ` : ""}
-      {header().title}
-    </span>
-  )
+  const title = () => <span dir="auto">{header().title}</span>
   return (
-    <div {...stylex.attrs(styles.header)}>
-      {/* The lines follow the interface's direction (start-aligned); only the title's own text picks its direction. */}
-      <h1 {...stylex.attrs(styles.title)}>
-        <Show when={props.onOpenInfo} fallback={title()}>
-          <button type="button" aria-label={`${header().title}, Chat Info`} onClick={() => props.onOpenInfo?.()} {...stylex.attrs(styles.titleButton)}>
-            {title()}
-          </button>
-        </Show>
-      </h1>
-      <Show when={text()}>
-        <p role="status" {...sx(styles.subtitle, subtitle().kind === "connection" && styles.connection)}>
-          <Show when={subtitle().kind === "typing"} fallback={<span dir="auto">{text()}</span>}>
-            <ActivityLine chat={props.chat} />
+    <div {...stylex.attrs(styles.row)}>
+      {/* A second way to what the title opens: pointer only, the title is its control. */}
+      <span {...stylex.attrs(styles.picture)} onClick={() => props.onOpenInfo?.()}>
+        <SidebarAvatar avatar={header().avatar} title={header().title} compact={false} />
+      </span>
+      <div {...stylex.attrs(styles.header)}>
+        {/* The lines follow the interface's direction (start-aligned); only the title's own text picks its direction. */}
+        <h1 {...stylex.attrs(styles.title)}>
+          <Show when={props.onOpenInfo} fallback={title()}>
+            <button type="button" aria-label={`${header().title}, Chat Info`} onClick={() => props.onOpenInfo?.()} {...stylex.attrs(styles.titleButton)}>
+              {title()}
+            </button>
           </Show>
-        </p>
-      </Show>
+        </h1>
+        <Show when={text()}>
+          <p role="status" {...sx(styles.subtitle, subtitle().kind === "connection" && styles.connection)}>
+            <Show when={subtitle().kind === "typing"} fallback={<span dir="auto">{text()}</span>}>
+              <ActivityLine chat={props.chat} />
+            </Show>
+          </p>
+        </Show>
+      </div>
     </div>
   )
 }
@@ -99,6 +100,9 @@ function ActivityLine(props: { chat: OpenChat }) {
 }
 
 const styles = stylex.create({
+  // Mac toolbar title: a 30 pt picture, 8 pt, then the text.
+  row: { display: "flex", alignItems: "center", gap: "8px", minInlineSize: 0 },
+  picture: { display: "inline-flex", flexShrink: 0 },
   header: {
     display: "flex",
     flexDirection: "column",

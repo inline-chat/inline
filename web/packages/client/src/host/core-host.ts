@@ -57,6 +57,7 @@ import {
   clearEraseMarker,
   defaultByteStore,
   eraseMediaFiles,
+  eraseUnopenedStorage,
   finishPendingErase,
   writeEraseMarker,
   type AccountFiles,
@@ -179,6 +180,7 @@ export class CoreHost implements CoreEndpoint {
   private connection: ConnectionState = "idle"
   private storage: StorageState = "persistent"
   private stalledSync: SyncStall[] | undefined
+  private firstLoad: CoreResource["firstLoad"]
   private searchIndex: SearchIndexState | undefined
   /** A sign-out is erasing the account's data: intents are refused. */
   private signingOut = false
@@ -272,6 +274,7 @@ export class CoreHost implements CoreEndpoint {
       ...(this.userId ? { userId: this.userId } : {}),
       ...(this.failure ? { failure: this.failure } : {}),
       ...(this.stalledSync ? { stalledSync: this.stalledSync } : {}),
+      ...(this.firstLoad ? { firstLoad: this.firstLoad } : {}),
       ...(this.searchIndex ? { searchIndex: this.searchIndex } : {}),
       ...(this.signingOut ? { signingOut: true as const } : {}),
       ...(this.phase === "signedOut" && this.erased ? { erased: this.erased } : {}),
@@ -665,6 +668,8 @@ export class CoreHost implements CoreEndpoint {
     if (options.erase) {
       try {
         if (storage) await storage.erase()
+        // The start failed before the replica opened; its files may still be there.
+        else if (userId) await eraseUnopenedStorage({ ...this.options, userId })
         if (files) await eraseMediaFiles(files)
       } catch (error) {
         this.log.error("session.erase.failed", { error })
@@ -682,6 +687,7 @@ export class CoreHost implements CoreEndpoint {
     this.failure = undefined
     this.connection = options.revoked ? "sessionRevoked" : "idle"
     this.stalledSync = undefined
+    this.firstLoad = undefined
     this.searchIndex = undefined
     this.userId = undefined
     this.setSubscriptionsReady(true)
@@ -695,11 +701,13 @@ export class CoreHost implements CoreEndpoint {
     const connection = account.connectionState()
     const storage = account.storageState()
     const stalledSync = account.syncStalls()
+    const firstLoad = account.firstLoad()
     const searchIndex = account.search?.indexState()
     if (
       connection === this.connection &&
       storage === this.storage &&
       plainEqual(stalledSync, this.stalledSync) &&
+      firstLoad === this.firstLoad &&
       plainEqual(searchIndex, this.searchIndex)
     ) {
       return
@@ -708,6 +716,7 @@ export class CoreHost implements CoreEndpoint {
     this.connection = connection
     this.storage = storage
     this.stalledSync = stalledSync
+    this.firstLoad = firstLoad
     this.coreChanged()
   }
 
@@ -892,10 +901,12 @@ export class CoreHost implements CoreEndpoint {
     if (query?.kind !== "chatWindow" || !account || this.phase !== "ready") return
     if (!this.leases.get(this.leaseKey(context, sub))?.opened) return
     const range = keep as { from?: unknown; to?: unknown } | null
-    if (!range || !isPositiveId(range.from) || !isPositiveId(range.to)) return
+    if (!range) return
+    const { from, to } = range
+    if ((from !== undefined && !isPositiveId(from)) || (to !== undefined && !isPositiveId(to))) return
     account.windows.trim(query.chatId, {
-      from: range.from as MessageID,
-      to: range.to as MessageID,
+      ...(from !== undefined ? { from: from as MessageID } : {}),
+      ...(to !== undefined ? { to: to as MessageID } : {}),
     })
   }
 

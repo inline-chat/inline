@@ -39,6 +39,7 @@ import type { GifPlaybackController } from "./gif-playback"
 import { DownloadIcon, FileKindIcon, ImageOffIcon, PauseIcon, PlayIcon, RetryIcon } from "./icons"
 import { RevealController, type RevealStatus } from "./reveal"
 import type { RowContent } from "./row-content"
+import { listShownPhoto } from "./shown-photos"
 import {
   constantSource,
   type ElementPart,
@@ -127,11 +128,12 @@ function createRevealedImage(input: () => RevealInput): RevealedImage {
     const next = url()
     // Built from the URL alone; the rest is read once per URL.
     return untrack(() => {
-      const { ctx, mediaKey } = input()
+      const { ctx, mediaKey, photo, box } = input()
       const debug = ctx.env.debug?.onMediaStatus
       return new RevealController({
         url: next,
         loaded: ctx.env.loaded,
+        ...(photo ? { key: `photo:${photo.id}`, onShown: (shown: string) => listShownPhoto(photo.id, shown, box.width) } : {}),
         ...(debug ? { onStatus: (status: RevealStatus) => debug(ctx.rowId, mediaKey, status) } : {}),
       })
     })
@@ -177,13 +179,14 @@ function ImageLayers(props: {
             ref={attach<HTMLImageElement>(reveal.part)}
             alt={props.label ?? ""}
             draggable="false"
-            decoding="async"
+            // A photo already loaded is in the first frame; decoding it aside would leave its box empty for one or more.
+            decoding={reveal.instant ? "sync" : "async"}
             {...stylex.attrs(
               styles.layer,
               props.fit === "contain" ? styles.contain : styles.cover,
               styles.image,
               props.status === "loaded" && styles.shown,
-              reveal.instant && styles.instant,
+              reveal.unfaded && styles.instant,
             )}
           />
         )}

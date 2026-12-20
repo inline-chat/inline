@@ -41,7 +41,7 @@ The row has one slot, above the text. `MessageContent` draws its sections in a f
 | --- | --- | --- |
 | `sources: MediaSources` | `cdnMediaSources()` | `photo(photo, box)`, `video(video)`, `voice(voice)` return a `MediaSource`: a `state` signal (`pending`, `ready` with a URL, `failed`) and `retry()`. Called while rendering: cheap, and the same source for the same input. The default uses the rows' signed `cdnUrl` after the link allowlist and never refreshes; the media scheduler replaces it. |
 | `previews: PreviewUrls` | new | Object URLs for blurred previews, ref-counted by bytes identity, revoked after the last user (a same-task remount keeps the URL). Call `dispose()` on sign-out. |
-| `loaded: LoadedMedia` | new (512) | URLs already revealed this session: a row that comes back shows its image without the fade. |
+| `loaded: LoadedMedia` | one per `sources` (512) | URLs and photos already revealed this session: a row that comes back, or a pane built again over the same media layer, shows its image without the fade. |
 | `playback: PlaybackGroup` | new | One voice note plays at a time. |
 | `gif: GifPlaybackController` | new | GIFs play muted and looped while visible, the page is visible and motion is allowed. |
 | `handlers: ContentHandlers` | `{}` | See below. A missing handler disables its control. |

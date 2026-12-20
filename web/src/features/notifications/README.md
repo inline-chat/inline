@@ -18,7 +18,7 @@ const notifications = attachNotifications({
   storage: localStorage,      // remembers "Turn on notifications" was dismissed
   channel: new BroadcastChannel(`inline-notify/${apiOrigin}/${session.userId}`),
 })
-// while signed in: notifications.prompt (for the banner and Settings)
+// while signed in: notifications.prompt (for the sidebar's bell and Settings)
 // on sign-out:
 notifications()               // same as notifications.dispose(); also closes the channel
 ```

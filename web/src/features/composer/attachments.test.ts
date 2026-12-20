@@ -200,6 +200,26 @@ describe("composer attachments: sending", () => {
     expect(core.intents("discardAttachment")).toHaveLength(0)
   })
 
+  it("says when the messages are in the list: once, with every row there, before the core answers, and never when nothing is sent", async () => {
+    const { core, attachments, stage, request, ids } = setup()
+    const shown: number[] = []
+    const onShown = () => {
+      const keys = ["101", "102"].map((key) => rowKey("message", sentMessageRowId(chat, key)))
+      shown.push(keys.filter((key) => core.client.store.peekRow(key)).length)
+    }
+    expect(await attachments.send({ ...request(""), onShown })).toMatchObject({ status: "rejected" })
+    attachments.add([file("a.jpg", "image/jpeg"), file("b.pdf", "application/pdf")])
+    const outcome = attachments.send({ ...request(""), onShown })
+    await core.flush()
+    expect(shown).toEqual([])
+    for (const id of ids()) await stage(id)
+    await core.flush()
+    expect(shown).toEqual([2])
+    for (const { tx } of core.intents("sendMedia")) core.settle(tx, "accepted")
+    expect(await outcome).toEqual({ status: "accepted" })
+    expect(shown).toEqual([2])
+  })
+
   it("sends three attachments as three messages, in order, the text and reply on the first only", async () => {
     const { core, attachments, stage, request, ids } = setup()
     attachments.add([file("a.jpg", "image/jpeg"), file("b.jpg", "image/jpeg"), file("c.pdf", "application/pdf")])

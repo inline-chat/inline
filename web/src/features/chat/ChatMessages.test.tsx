@@ -9,6 +9,8 @@ import { signal, ViewStore } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import type { MessageItem, TimelineItem } from "@inline/timeline"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { PreviewUrls } from "../content/preview-urls"
+import type { ChatContent } from "./chat-content"
 import { checkCalendarDay, createRenderItem } from "./ChatMessages"
 
 // StyleX is compiled by the app's build, not by Vitest: a stand-in whose classes name the styles applied.
@@ -52,8 +54,9 @@ afterEach(() => {
   expect(reports).toEqual([])
 })
 
-const renderItem = () =>
+const renderItem = (extra: { content?: ChatContent } = {}) =>
   createRenderItem({
+    ...extra,
     store: new ViewStore(),
     timeZone: "UTC",
     isDM: true,
@@ -73,6 +76,21 @@ describe("createRenderItem", () => {
     expect(element?.textContent).toContain("Hello, edited")
     update(() => item.set(messageItem("Hello, edited", false)))
     expect(mounted.container.querySelector("[data-message-row]")).toBe(element)
+  })
+
+  it("draws a file's card before the content chunk is here, its name cleaned", () => {
+    const message = {
+      ...row(""),
+      media: { kind: "document", document: { id: "5", fileName: "invoice\u202Efdp.exe", mimeType: "application/pdf", size: 2_048 } },
+    } as unknown as MessageRow
+    const none = { get: () => undefined, peek: () => undefined }
+    const content = { env: none, chunk: none, previews: new PreviewUrls() } as unknown as ChatContent
+    const render = renderItem({ content })
+    mounted = mount(() => render(() => ({ ...messageItem(""), row: message })))
+    const element = mounted.container.querySelector("[data-message-row]")
+    expect(element?.textContent).toContain("invoicefdp.exe")
+    expect(element?.textContent).toContain("2 KB")
+    expect(mounted.container.querySelector(".file .fileIcon")).not.toBeNull()
   })
 
   it("renders a day separator with its label", () => {

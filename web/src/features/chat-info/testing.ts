@@ -34,6 +34,7 @@ import type {
   TxId,
   UserGroupRow,
   UserRow,
+  SpaceRow,
 } from "@inline/core-protocol"
 import { memberRowId, rowKey, rowKeyOf } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
@@ -82,6 +83,7 @@ export class FakeChatCore {
   readonly #participants = new Map<ChatID, { userIds: UserID[]; groupIds: string[]; roster: RosterState }>()
   readonly #members = new Map<SpaceID, { members: SpaceMemberInput[]; roster: RosterState }>()
   readonly #groups = new Map<string, UserGroupRow>()
+  #spaces: readonly SpaceRow[] = []
   #compose: ComposeActivity[] = []
   readonly #chatMedia = new Map<string, { rows: MessageRow[]; resource: Omit<ChatMediaResource, "kind"> }>()
   /** `ensure` commands, in order. */
@@ -162,6 +164,12 @@ export class FakeChatCore {
       members: [...members],
       roster: { complete: options.complete ?? true, loading: options.loading ?? false, ...(options.failed ? { failed: true } : {}) },
     })
+    this.publish()
+  }
+
+  /** The account's spaces, all of them. */
+  setSpaces(rows: readonly SpaceRow[]): void {
+    this.#spaces = rows
     this.publish()
   }
 
@@ -272,6 +280,8 @@ export class FakeChatCore {
         return this.#chatParticipants(query.chatId)
       case "spaceMembers":
         return this.#spaceMembers(query.spaceId)
+      case "spaces":
+        return { keys: this.#spaces.map(rowKeyOf), rows: [...this.#spaces] }
       case "userGroups": {
         const groups = [...this.#groups.values()]
           .filter((group) => group.spaceId === query.spaceId)

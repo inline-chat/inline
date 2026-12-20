@@ -16,14 +16,14 @@
 import { receivedMessageRowId, rowKey, type ChatRow, type MessageRow, type UserRow } from "@inline/core-protocol"
 import { userAvatarSeed, userDisplayName, userShortName } from "@inline/chat-ui"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
-import { browserClock, effect, signal, untracked, type ReadSignal, type ViewStore } from "@inline/reactive"
+import { browserClock, computed, effect, signal, untracked, type ReadSignal, type ViewStore } from "@inline/reactive"
 import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { shadow } from "@inline/ui/tokens/shadow.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { Badge, Button, IconButton, LazyMenuContent } from "@inline/ui/solid"
+import { Badge, Button, IconButton, LazyMenuContent, sx } from "@inline/ui/solid"
 import { LazyContextMenu } from "@inline/ui"
 import type { PaneId } from "@inline/view"
 import { actionHandle, advancePinnedBar, emptyPinnedBar, pinnedBarTitle, updatePinnedBar, type PinnedBarState } from "@inline/view/features"
@@ -87,9 +87,11 @@ export function ChatPane(props: ChatPaneProps) {
   const shell = props.shell
   const paneId = props.paneId
   const pane = createModel(() => {
-    const { metrics, unsavedWork } = services.runtime
+    const { metrics } = services.runtime
     const model = new ChatPaneModel({
       session: shell.session,
+      // The sidebar's status line has it while the sidebar shows.
+      connection: computed(() => (shell.sidebarCollapsed.get() ? shell.session.connection.get() : undefined)),
       timeZone: services.timeZone,
       clock: services.timelineClock,
       frames: services.frames,
@@ -99,7 +101,6 @@ export function ChatPane(props: ChatPaneProps) {
           metrics.markAfterPaint("chatRows")
           metrics.chatSwitchPainted()
         },
-        trackSend: (work) => void unsavedWork.track(work),
         onStage: (stage, chatId) => metrics.stage(stage, { chatId }),
         onChat: (chat) => {
           if (chat) services.runtime.openChats.set(paneId, chat)
@@ -374,6 +375,11 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       translation,
     }),
   )
+  // "Message Dena" in a direct chat, as on the Mac.
+  const placeholder = () => {
+    const peer = isDM() ? (session.client.store.row("user", peerUserId() ?? "").get() as UserRow | undefined) : undefined
+    return peer?.firstName ? `Message ${peer.firstName}` : "Message"
+  }
   const dayLabel = createDayLabels(services.timeZone)
   const storageFull = () => {
     const surfaceState = shell.surface.get()
@@ -386,7 +392,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
         trailing={
           <ChatToolbar
             session={session}
-            chatId={chat.chatId}
+            chat={chat.model}
             isDirect={isDM()}
             onOpenPeople={() => void session.workspace.openInPane(paneId, { kind: "chatInfo", chatId: chat.chatId })}
             copy={(text, what) =>
@@ -429,7 +435,9 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
           <TimelineView
             surface={surface}
             renderItem={renderItem()}
-            stickyHeader={(section) => <DayPill label={dayLabel(section())} />}
+            centered={services.appearance.centeredChats.get()}
+            onRetry={(range) => chat.model.request(range)}
+            stickyHeader={(section) => <DayPill floating label={dayLabel(section())} />}
             floating={
               <>
                 <ActivityButton activity={activity} kind="mention" />
@@ -451,12 +459,15 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
           shell={shell}
           session={session}
           composer={
-            <ComposerView
-              model={composer.model}
-              spellcheck={services.preferences.spellCheck.get()}
-              {...(attachments ? { attachments } : {})}
-              trailing={emojiSlot ? <ComposerEmojiControl slot={emojiSlot} /> : undefined}
-            />
+            <div {...sx(styles.composerInset, services.appearance.centeredChats.get() && styles.composerCentered)}>
+              <ComposerView
+                model={composer.model}
+                spellcheck={services.preferences.spellCheck.get()}
+                placeholder={placeholder()}
+                {...(attachments ? { attachments } : {})}
+                trailing={emojiSlot ? <ComposerEmojiControl slot={emojiSlot} /> : undefined}
+              />
+            </div>
           }
         />
       </div>
@@ -823,6 +834,17 @@ const styles = stylex.create({
     flexDirection: "column",
     flexGrow: 1,
     minBlockSize: 0,
+    // Messages fade out under the title strip, which has no line of its own.
+    "::before": {
+      content: "''",
+      position: "absolute",
+      insetBlockStart: 0,
+      insetInline: 0,
+      zIndex: 1,
+      blockSize: "12px",
+      backgroundImage: `linear-gradient(${color.windowBackground}, transparent)`,
+      pointerEvents: "none",
+    },
   },
   rows: {
     display: "flex",
@@ -832,6 +854,18 @@ const styles = stylex.create({
   },
   composer: {
     flexShrink: 0,
+  },
+  // Mac `GlassComposeLayout.sideControls`: its side buttons centered under the avatars, 14 pt off the window's edge.
+  composerInset: {
+    paddingInline: "15px",
+    paddingBlockEnd: "14px",
+  },
+  // The messages' column (`CHAT_COLUMN_WIDTH` in TimelineView), insets included.
+  composerCentered: {
+    boxSizing: "border-box",
+    inlineSize: "100%",
+    maxInlineSize: "850px",
+    marginInline: "auto",
   },
   activity: { position: "relative" },
   activityButton: {

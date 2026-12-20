@@ -32,6 +32,7 @@ import {
 } from "../message-window"
 import { migrateInlineSqlite } from "./schema"
 import { MessageSearchIndexWriter } from "../../search/index-writer"
+import { vfsQuotaErrorCount, writeFailure } from "./write-errors"
 
 export type OpenInlineSqliteDatabase = () => Promise<Database>
 
@@ -923,21 +924,36 @@ export class SQLitePersistenceStore implements InlinePersistenceStore {
   /** Resolves when the transaction open on the connection ends. */
   private openTransaction: Promise<void> | null = null
 
-  /**
-   * One write transaction with the crash checkpoints. Reads that must not
-   * see uncommitted rows wait on `openTransaction` (`readSearchIndex`).
-   */
+  /** `runTransaction`, with SQLite's I/O codes told apart: a full disk or a failed one (`write-errors.ts`). */
   private async inTransaction<T>(
     db: Database,
     operationCount: number,
     body: () => T,
   ): Promise<T> {
+    const quotaErrors = vfsQuotaErrorCount()
+    try {
+      return await this.runTransaction(db, operationCount, body)
+    } catch (error) {
+      throw await writeFailure(error, quotaErrors)
+    }
+  }
+
+  /**
+   * One write transaction with the crash checkpoints. Reads that must not
+   * see uncommitted rows wait on `openTransaction` (`readSearchIndex`).
+   */
+  private async runTransaction<T>(
+    db: Database,
+    operationCount: number,
+    body: () => T,
+  ): Promise<T> {
+    // First: when it fails there is no transaction for the readers to wait on.
+    db.exec("BEGIN IMMEDIATE")
     let settle!: () => void
     this.openTransaction = new Promise<void>((resolve) => {
       settle = resolve
     })
     let committed = false
-    db.exec("BEGIN IMMEDIATE")
     try {
       await this.options.onWriteCheckpoint?.({
         phase: "after-begin",

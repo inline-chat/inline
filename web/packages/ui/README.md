@@ -61,7 +61,7 @@ Key exports, by primitive:
 - `computePosition(input)`: placement (logical sides `inline-start` and `inline-end`, and `start` and `end` alignment that follow direction), offset, flip, `flipAlign`, shift, size (`maxWidth`, `maxHeight`) and arrow. A pure function of rectangles.
 - `placeLayer(el, options)` and `trackLayer(el, options)`: measure, compute, and write `left` and `top`, `data-side`, `data-align`, and the CSS variables `--ui-available-width`, `--ui-available-height`, `--ui-arrow-x`, `--ui-arrow-y`; tracking re-places on scroll, resize and content resize.
 - `showLayer`, `hideLayer`, `raiseLayer`: the Popover API with `popover="manual"`. `LAYER_ATTRIBUTE` (`data-ui-layer`) marks our layers.
-- `pushDismissLayer(document, options)`: the dismissal stack (outside press, Escape, focus leaving) with nesting.
+- `pushDismissLayer(document, options)`: the dismissal stack (outside press, Escape, focus leaving) with nesting. `swallowPress(document)`: keep the rest of the current press from the page.
 - `activateFocusScope(container, { trap, initialFocus, restoreFocus, finalFocus })`, `getTabbables`, `RovingTabIndex`.
 - `createModalityTracker`, `acquireModality`: keyboard, pointer or touch, for behavior (focus rings use `:focus-visible`).
 - `Typeahead`, `findTypeaheadMatch`; `navigate` over keyed collections; `HoverIntent` and `safePolygon` for submenus; `createId`, `childId`; `hasCommandModifier` (Cmd on Mac, Ctrl elsewhere). Shortcut matching is `@inline/view`'s.
@@ -79,6 +79,8 @@ Menus are not on the first frame. The menu kit chunk (`@inline/ui/menu-kit`, sou
 
 - **No portals.** Layers render where they are declared and go to the top layer through the Popover API (`popover="manual"`) or `<dialog>.showModal()`. A submenu's content renders inside its parent menu's content, as a sibling of its item, not inside the item.
 - **One owner for dismissal.** Platform light dismiss is never used. The dismiss stack decides: Escape closes the topmost layer only; an outside press closes layers from the top until it reaches the layer that contains the press (a press in a menu closes its submenu only); a press on a layer's trigger (or an ancestor's trigger) is left to the trigger's own handler.
+- **A mouse press on an `IconButton` leaves focus alone** (`keepFocus`), as a toolbar button does on the Mac, so the caret stays in the composer and a menu it opens gives focus back there.
+- **The press that closes a modal dialog ends there** (`swallowPress`): it is not also a press on the page under it.
 - **Focus returns** to where it was when a menu, popover or dialog closes, unless the user already moved focus elsewhere. Activating a menu item closes the menu (restoring focus) before running the handler, so a dialog it opens returns focus to the menu's trigger.
 - **Menus are keyboard complete**: arrows (no wrap, like macOS; `loop: true` to wrap), Home, End, PageUp, PageDown, typeahead (Space is a character mid-search), Enter and Space activate, the inline-end arrow opens a submenu, the inline-start arrow and Escape close one level, Tab closes all and moves on.
 - **Hover intent**: a submenu opens after 100ms of hover; while the pointer travels from its item toward it inside the safe triangle and keeps moving, crossing other items changes nothing; resting for 300ms or leaving the triangle applies the item under the pointer.

@@ -134,7 +134,6 @@ export class ChatInfoLab {
   readonly narrow = signal(false)
   readonly completeDelayMs = signal(1_500)
   readonly opened = signal<readonly UserID[]>([])
-  readonly copied = signal<readonly string[]>([])
   readonly events = signal<readonly string[]>([])
   /** Notices the pane's model reported (the app shows them as toasts). */
   readonly notices = signal<readonly string[]>([])
@@ -322,10 +321,6 @@ export class ChatInfoLab {
         this.opened.set([...this.opened.peek(), userId])
         this.#log(`open profile ${userId}`)
       },
-      copyText: async (text) => {
-        this.copied.set([...this.copied.peek(), text])
-        await globalThis.navigator?.clipboard?.writeText(text)
-      },
       clock: this.clock,
       media: {
         sources: cdnMediaSources(),
@@ -493,7 +488,6 @@ export class ChatInfoLab {
       this.intentMode.get()
       this.dir.get()
       models.typing.status.get()
-      models.info.copyState.get()
       models.info.tabsController.selectedId.get()
       models.info.list.activeId.get()
       models.composer.composer.autocomplete.get()
@@ -539,7 +533,6 @@ export class ChatInfoLab {
       },
       settings: info.settings.peek(),
       controls: Object.fromEntries((["notifications", "follow", "pin", "archive", "unread"] as const).map((id) => [id, info.control(id).peek()])),
-      copyState: info.copyState.peek(),
       mentionQuery: query,
       suggestions: query === null ? [] : mentions.rows(query).map((row) => ({ id: row.id, title: row.title, label: row.item.kind === "mention" ? row.item.label : null })),
       typing: typing.status.peek() ?? null,
@@ -551,7 +544,6 @@ export class ChatInfoLab {
       intentMode: this.intentMode.peek(),
       offline: this.offline.peek(),
       opened: this.opened.peek(),
-      copied: this.copied.peek(),
       events: this.events.peek(),
       dir: this.dir.peek(),
       members: {

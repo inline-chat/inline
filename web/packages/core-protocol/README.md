@@ -90,6 +90,7 @@ Each addition, and the feature that asked for it:
 | Queries `searchServerMessages` and `searchUsers`; `ServerMessageSearchRequest`, `UserSearchRequest`, `ServerMessageHit`, `RemoteSearchResource` | `features/find` (second source for find in chat), `features/quick-search` (remote source: people) |
 | `PhotoInfo.preview` (a complete tiny JPEG); `localMedia` puts the attachment's preview on a sending photo and, as `thumbnail.preview`, on a sending video | `features/media` (the box is not blank while sending) |
 | `attachFile.preview` (a poster frame the UI made, at most `ATTACHMENT_PREVIEW_MAX_BYTES`); a video's `width`, `height` and `duration` now reach the server with the upload, so the sent message keeps the sending row's size | `features/media` |
+| `saveDraft.unseen` (`from`: the text the composer started with; `saved`: what it saved before): the stored draft was not known yet, so the core joins this text to it instead of comparing revisions (`joinUnseenDraft`). An older core ignores it and compares revisions | composer, `view/features` |
 | `sendText.draftRevision` and `sendMedia.draftRevision` (`mediaSendIntents({ draftRevision })` puts it on the first send): the draft is deleted in the send's own commit when its revision is at most this | `features/media`, `view/features` (`sendText` cannot consume the draft) |
 | `CoreResource.signingOut?: true` (intents refused, erase in progress) and `CoreResource.erased?: "complete" \| "failed"` on the `signedOut` that follows a sign-out or revocation: the page closes only after `signedOut` | security review (sign-out could leave the replica on disk) |
 | `MessageRow.tx`: the UI's transaction ID on a send still in the outbox, kept durably across reloads and handoffs; `optimisticMessageRow(..., tx?)` and `optimisticMediaRow(..., tx?)` build the identical row | `view/features`, `reactive` store (match an optimistic row to its outbox row after a reload or handoff) |
@@ -121,7 +122,7 @@ Version skew: an older core refuses the new intents with `unsupported` and keeps
 
 - `MessageRow` adds `media`, `groupedId`, `attachments`, `forward`, `replyQuote`, `replies`, `via`, `service`, `actions`, `blocks` and their types (`content.ts`); `hasUnsupportedContent` narrows to what is still not represented.
 - `WindowResource.certifiedThrough?`.
-- `Command` adds `trimWindow`.
+- `Command` adds `trimWindow`. Either end of `keep` may be left out: that end is open.
 
 - `Intent.sendText.date?`: the UI's date for the overlay row.
 - `Snapshot.settled?`.

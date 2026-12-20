@@ -8,6 +8,7 @@ import { combinedSuggest, type EmojiModules } from "../../app/emoji-session"
 import { wireSessionQuickSearch } from "../../app/quick-search-session"
 import { ShellModel } from "../../app/shell-model"
 import { memoryStorage } from "../../app/test-fixtures"
+import { UnsavedWork } from "../../app/unsaved-work"
 import { testHarness, type TestHarness } from "../chat-info/testing"
 import * as emojiLight from "../emoji"
 import type { EmojiChunk } from "../emoji"
@@ -360,7 +361,7 @@ describe("mentions in the composer", () => {
       paneId: s.paneId,
       safeUrl: (url) => url,
       shell: s.shell,
-      unsaved: { register: () => () => {}, onFlush: () => () => {} },
+      unsaved: new UnsavedWork(),
       focusTimeline: () => {},
       ...extra,
     })
@@ -568,7 +569,7 @@ describe("emoji in the pane", () => {
       paneId: s.paneId,
       safeUrl: (url) => url,
       shell,
-      unsaved: { register: () => () => {}, onFlush: () => () => {} },
+      unsaved: new UnsavedWork(),
       focusTimeline: () => {},
       suggest: combinedSuggest(mentions.suggest, shell.emoji),
     })
@@ -630,7 +631,7 @@ describe("emoji in the pane", () => {
       paneId: s.paneId,
       safeUrl: (url) => url,
       shell,
-      unsaved: { register: () => () => {}, onFlush: () => () => {} },
+      unsaved: new UnsavedWork(),
       focusTimeline: () => {},
     })
     const slot = new ComposerEmojiSlot({
@@ -730,7 +731,7 @@ describe("typing", () => {
       paneId: s.paneId,
       safeUrl: (url) => url,
       shell: s.shell,
-      unsaved: { register: () => () => {}, onFlush: () => () => {} },
+      unsaved: new UnsavedWork(),
       focusTimeline: () => {},
       reporter,
     })

@@ -19,13 +19,14 @@ import {
   type DomHost,
   type FrameSource,
   type Highlight,
+  type HostListener,
   type Insets,
   type ItemKey,
   type TimelineController,
   type TimelineItem,
   type TimelineWindow,
 } from "@inline/timeline"
-import { isEmpty, newerEdge, olderEdge, type EdgeInput, type NewerEdge, type OlderEdge } from "./chrome"
+import { isEmpty, isFailed, isLoadingFirst, newerEdge, olderEdge, type EdgeInput, type NewerEdge, type OlderEdge } from "./chrome"
 
 /** Marks the element whose direct children are the rows (the DOM host's `content`). */
 export const CONTENT_ATTRIBUTE = "data-timeline-content"
@@ -67,12 +68,18 @@ export interface TimelineSurface {
   readonly olderEdge: ReadSignal<OlderEdge>
   readonly newerEdge: ReadSignal<NewerEdge>
   readonly empty: ReadSignal<boolean>
+  /** The first page is on its way and nothing is loaded yet. */
+  readonly loadingFirst: ReadSignal<boolean>
+  /** The first page was refused: offer to try again. */
+  readonly failed: ReadSignal<boolean>
   /** Part for the view's root element (positions the chrome by the insets). */
   readonly root: (element: HTMLElement) => () => void
   /** Part for the scroll container. Creates the DOM host and attaches the controller. */
   readonly container: (element: HTMLElement) => () => void
   /** The attached scroll container, or null. For labs and tests; the app uses `focus()`. */
   element(): HTMLElement | null
+  /** Listen to the scroll container's events (input, scroll, scroll end) while it is attached. */
+  subscribe(listener: HostListener): () => void
   /** Move keyboard focus to the list so Page Up/Down, Home/End, arrows and Space scroll it. True when focus landed. */
   focus(): boolean
   insets(): Insets
@@ -188,6 +195,7 @@ export const createTimelineSurface = (options: TimelineSurfaceOptions): Timeline
   let rootElement: HTMLElement | null = null
   let containerElement: HTMLElement | null = null
   let domHost: DomHost | null = null
+  const listeners = new Set<HostListener>()
 
   const writeInsetVars = (element: HTMLElement) => {
     element.style.setProperty(INSET_TOP_VAR, `${currentInsets.top}px`)
@@ -215,6 +223,10 @@ export const createTimelineSurface = (options: TimelineSurfaceOptions): Timeline
     containerElement = element
     domHost = host
     controller.attach(host)
+    // After the controller, so a listener reads the state the event led to. Ends with the host.
+    host.subscribe((event) => {
+      for (const listener of listeners) listener(event)
+    })
     return () => {
       if (domHost === host) {
         controller.detach()
@@ -249,9 +261,15 @@ export const createTimelineSurface = (options: TimelineSurfaceOptions): Timeline
     olderEdge: computed(() => olderEdge(edgeInput())),
     newerEdge: computed(() => newerEdge(edgeInput())),
     empty: computed(() => isEmpty(edgeInput())),
+    loadingFirst: computed(() => isLoadingFirst(edgeInput())),
+    failed: computed(() => isFailed(edgeInput())),
     root,
     container,
     element: () => containerElement,
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => void listeners.delete(listener)
+    },
     focus,
     insets: () => currentInsets,
     setInsets,

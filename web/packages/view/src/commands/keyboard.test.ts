@@ -1,6 +1,6 @@
 import { signal } from "@inline/reactive"
 import { describe, expect, test } from "vitest"
-import { canBeTyping, isTextInputTarget, KeyboardDispatcher } from "./keyboard"
+import { canBeTyping, isTextInputTarget, KeyboardDispatcher, isEmptyField } from "./keyboard"
 import type { Platform } from "./platform"
 import { CommandRegistry, type CommandSpec } from "./registry"
 import { parseCombo, type KeyEventLike } from "./shortcut"
@@ -225,6 +225,19 @@ describe("text fields", () => {
       dispatcher.handleKeyDown(press("Escape", { target }))
       expect(ran).toEqual([])
     }
+  })
+
+  test("a command can say which fields it fires in: an empty one, not one with text, an editor or a menu", () => {
+    const { dispatcher, ran } = setup(mac, [{ id: "close", shortcuts: { default: "Escape" }, whileTyping: isEmptyField }])
+    for (const target of [{ tagName: "INPUT", value: "a" }, { tagName: "TEXTAREA", value: " " }, { tagName: "SELECT", value: "" }, editor]) {
+      const event = press("Escape", { target })
+      expect(dispatcher.handleKeyDown(event).kind).toBe("none")
+      expect(event.prevented).toBe(false)
+    }
+    expect(ran).toEqual([])
+    dispatcher.handleKeyDown(press("Escape", { target: { tagName: "INPUT", value: "" } }))
+    dispatcher.handleKeyDown(press("Escape", { target: button }))
+    expect(ran).toEqual(["close", "close"])
   })
 
   test("the same letters outside a field are shortcuts", () => {

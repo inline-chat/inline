@@ -59,6 +59,7 @@ import {
   type SaveResult,
 } from "./boot-snapshot"
 import type { BootMetrics } from "./perf"
+import { KeptTextStore, eraseKeptText } from "./kept-text"
 import { UnsavedWork } from "./unsaved-work"
 
 /** The platform capabilities the runtime uses (`Platform` from `@inline/platform` fits). */
@@ -106,8 +107,11 @@ export type OpenChatInfo = {
   readonly source: ReadSignal<string | undefined>
 }
 
-/** Why the last account ended, for the sign-in screen. Undefined when the user signed out here. */
-export type SignedOutReason = "elsewhere" | "revoked"
+/**
+ * Why there is no account, for the sign-in screen. Undefined when the user signed out here, or never signed in.
+ * `unreadable`: the browser refused to read the saved session, which may be fine after a reload.
+ */
+export type SignedOutReason = "elsewhere" | "revoked" | "unreadable"
 
 /** What the shell gives the runtime while it is mounted. */
 export type ShellHooks = {
@@ -116,6 +120,8 @@ export type ShellHooks = {
   readonly typeToFocus: () => void
   /** Focus left a removed element (a closed layer, a swapped chat): put it somewhere useful. */
   readonly restoreFocus: () => void
+  /** Whether a form the shell holds has something only this window has. */
+  readonly unsaved?: () => boolean
 }
 
 export type AppRuntimeOptions<S extends SignInModelLike> = {
@@ -238,6 +244,8 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
     const known = options.authStore.getState()
     if (initial && known.hasHydrated && !(known.token && known.currentUserId === initial.user)) {
       eraseBootSnapshot(options.storage)
+      // A session that cannot be read right now may be back at the next start.
+      if (known.status !== "storageUnavailable") eraseKeptText(options.storage)
       this.#bootSnapshot.set("discarded")
     } else if (initial) {
       this.#pendingSnapshot = initial
@@ -281,6 +289,7 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
             const previous = this.#lastSignIn.peek()
             if (previous && previous !== phase.signIn) hold?.release(previous)
             this.#lastSignIn.set(phase.signIn)
+            if (options.authStore.getState().status === "storageUnavailable") this.#signedOutReason.set("unreadable")
           } else if (phase.kind === "signingOut") {
             // The account ended before its setup finished: let the sign-in go.
             const previous = this.#lastSignIn.peek()
@@ -336,7 +345,9 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
   /** The shell attaches its focus hooks while mounted. Returns the detach function. */
   attachShell(hooks: ShellHooks): () => void {
     this.#shell = hooks
+    const settled = hooks.unsaved && this.unsavedWork.register(hooks.unsaved)
     return () => {
+      settled?.()
       if (this.#shell === hooks) this.#shell = undefined
     }
   }
@@ -487,6 +498,7 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
     // The app model got the same answer first and has ended the session.
     this.#bootSnapshot.set("discarded")
     eraseBootSnapshot(this.#options.storage)
+    if (state.status !== "storageUnavailable") eraseKeptText(this.#options.storage)
   }
 
   async #erase(userId: UserID): Promise<void> {
@@ -497,12 +509,13 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
     }
     // Message text, names and the sidebar: erased on every end of an account.
     eraseBootSnapshot(this.#options.storage)
+    eraseKeptText(this.#options.storage)
     await this.#options.eraseAccountData?.(userId)
   }
 
   #wireSession(session: AccountSession): Dispose {
     const { platform, metrics, log } = { platform: this.#options.platform, metrics: this.metrics, log: this.#options.log }
-    const disposers: (() => void)[] = []
+    const disposers: (() => void)[] = [this.unsavedWork.register(() => session.drafts.unsaved)]
     log?.info("session started")
 
     const provisional = this.#provisional
@@ -511,6 +524,9 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
       // An auth store that had already answered (the demo) confirms now.
       this.#confirmProvisional()
     }
+    const keptText = new KeptTextStore(session, this.#options.storage)
+    const resumed = keptText.resume()
+    if (resumed > 0) log?.info("kept text sent again", { items: resumed })
 
     const history = this.#options.history?.()
     if (history) {
@@ -551,12 +567,21 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
       }),
     )
 
-    disposers.push(
-      platform.lifecycle.onPageHide(() => {
-        this.unsavedWork.flush()
-        session.flush()
-      }),
-    )
+    // Before the boot snapshot's saver, which takes the drafts saved here. Hidden too: a phone may end a hidden page with no `pagehide`.
+    const saveAll = () => {
+      this.unsavedWork.flush()
+      session.flush()
+      keptText.keep()
+    }
+    disposers.push(platform.lifecycle.onPageHide(saveAll))
+    const visible = platform.lifecycle.visible
+    if (visible) {
+      disposers.push(
+        effect(() => {
+          if (!visible.get()) untracked(saveAll)
+        }),
+      )
+    }
 
     const boot = this.#options.bootSnapshot
     const buildId = this.#options.buildId

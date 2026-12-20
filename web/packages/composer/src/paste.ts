@@ -72,20 +72,27 @@ export type PasteOptions = {
 
 const MAX_HTML = 512 * 1024
 
+/** `Document.parseHTML` (the HTML Sanitizer API), which TypeScript's DOM types do not have yet. */
+type SafeParser = { parseHTML?: (html: string, options: { sanitizer: object }) => Document }
+
 /**
- * `DOMParser` in the page. Under the production policy
- * (`require-trusted-types-for 'script'`, with `inline-script-url` and
- * `inline-template` the only policy names allowed and no `default` policy), engines that enforce Trusted
- * Types refuse a plain string here and this returns `null`, so paste falls
- * back to plain text. The app can pass a parser that goes through a Trusted
- * Types policy instead (see README); that needs its name added to the
- * content policy, a reviewed change.
+ * The page's own HTML parsers, into an inert document.
+ *
+ * `Document.parseHTML` first: it always drops scripts, event handlers and
+ * `javascript:` links, so the production policy
+ * (`require-trusted-types-for 'script'`) lets it take a plain string. The
+ * empty `sanitizer` keeps the rest (inline styles carry the formatting).
+ *
+ * `DOMParser` where a browser lacks it. Engines that enforce Trusted Types
+ * refuse it a plain string and this returns `null`, so paste falls back to
+ * plain text there. No policy is made for it: that would widen the content
+ * policy.
  */
 export const defaultHtmlParser: HtmlParser = (html) => {
-  const Parser = (globalThis as { DOMParser?: typeof DOMParser }).DOMParser
-  if (!Parser) return null
+  const page = globalThis as { Document?: SafeParser; DOMParser?: typeof DOMParser }
   try {
-    return new Parser().parseFromString(html, "text/html")
+    if (page.Document?.parseHTML) return page.Document.parseHTML(html, { sanitizer: {} })
+    return page.DOMParser ? new page.DOMParser().parseFromString(html, "text/html") : null
   } catch {
     return null
   }

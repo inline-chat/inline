@@ -175,8 +175,6 @@ export type QuickSearchOptions = {
   readonly now?: () => number
   readonly local?: QuickSearchLocalSource
   readonly commands?: CommandRegistry
-  /** Extra words a command is found by (the Mac's `keywords`). */
-  readonly commandKeywords?: (command: Command) => readonly string[]
   /** Commands never listed. Defaults to `app.quickSearch`. */
   readonly excludeCommands?: readonly string[]
   readonly messages?: QuickSearchMessageSource
@@ -595,7 +593,7 @@ export class QuickSearchModel {
   #fieldsOf(command: Command): readonly PreparedField[] {
     let fields = this.#commandFields.get(command)
     if (!fields) {
-      const keywords = this.#options.commandKeywords?.(command) ?? []
+      const keywords = command.keywords ?? []
       const p = fieldPriority.command
       fields = prepareFields([
         { text: command.title, priority: p.title },

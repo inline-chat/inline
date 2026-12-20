@@ -74,6 +74,8 @@ export interface StoreClient {
    * they are readable before this returns; then the command is posted.
    */
   intent(intent: Intent, optimistic?: readonly OptimisticRow[]): IntentHandle
+  /** The intents the core has reported nothing for yet, in the order they were sent. */
+  unanswered(): readonly { readonly tx: TxId; readonly intent: Intent }[]
   /** True between a detected gap and the snapshot that answers the resync. */
   resyncing(): boolean
   exportSubscriptions(handles: readonly SubscriptionHandle[], options?: ExportOptions): ClientSnapshotData
@@ -100,6 +102,7 @@ export const createStoreClient = (options: StoreClientOptions): StoreClient => {
   const store = options.store ?? new ViewStore()
   const newTxId = options.newTxId ?? txIdAllocator()
   const handles = new Map<SubId, SubscriptionHandle>()
+  const unanswered = new Map<TxId, Intent>()
   let nextSub = 1
   let inbox: CoreMessage[] = []
   let resyncing = false
@@ -197,12 +200,16 @@ export const createStoreClient = (options: StoreClientOptions): StoreClient => {
     intent: (intent, optimistic) => {
       const tx = newTxId()
       const settled = store.waitFor(tx)
+      const answered = () => unanswered.delete(tx)
+      unanswered.set(tx, intent)
+      settled.then(answered, answered)
       if (optimistic && optimistic.length > 0) {
         scheduler.sync(() => store.addOverlay(tx, optimistic))
       }
       endpoint.post({ kind: "intent", tx, intent })
       return Object.assign(settled, { tx })
     },
+    unanswered: () => Array.from(unanswered, ([tx, intent]) => ({ tx, intent })),
     resyncing: () => resyncing,
     exportSubscriptions: (list, exportOptions) => ({
       format: 1,
