@@ -898,10 +898,13 @@ actor GridRTCEngine {
     let elapsed = elapsedMilliseconds(since: startedAt)
     let error = GridRTCInitialConnectError.timedOut(milliseconds: elapsed)
     lastError = error.localizedDescription
-    log.error(
-      "GRID_ENGINE phase=rtc_initial_connect_watchdog session=\(target.rawValue) elapsed_ms=\(elapsed)",
-      error: error
-    )
+    let message = "GRID_ENGINE phase=rtc_initial_connect_watchdog session=\(target.rawValue) elapsed_ms=\(elapsed)"
+    // A network that blocks calls would otherwise report every retry for as long as you stay.
+    if recoveryAttempt == 1 {
+      log.error(message, error: error)
+    } else {
+      log.warning(message)
+    }
     PerformanceTrace.breadcrumb(
       "Grid RTC initial connection watchdog fired",
       category: "Grid.RTC",
@@ -2324,8 +2327,10 @@ actor GridRTCEngine {
   }
 }
 
-private enum GridRTCInitialConnectError: LocalizedError {
+private enum GridRTCInitialConnectError: LocalizedError, PrivacySafeErrorCategoryProviding {
   case timedOut(milliseconds: Int)
+
+  var privacySafeErrorCategory: String { "grid_rtc:initial_connect_timeout" }
 
   var errorDescription: String? {
     switch self {
@@ -2348,8 +2353,14 @@ private struct GridScreenShareRepublishExpectation {
   var sawPublicationGap = false
 }
 
-private enum GridRTCProviderOperationError: LocalizedError {
+private enum GridRTCProviderOperationError: LocalizedError, PrivacySafeErrorCategoryProviding {
   case timedOut(operation: GridRTCProviderOperation, milliseconds: Int)
+
+  var privacySafeErrorCategory: String {
+    switch self {
+    case let .timedOut(operation, _): "grid_rtc:\(operation.rawValue)_timeout"
+    }
+  }
 
   var errorDescription: String? {
     switch self {
@@ -2391,12 +2402,16 @@ private enum GridRTCLocalQuiescenceError: LocalizedError {
   }
 }
 
-private enum GridRTCLocalAudioFlowError: Error {
+private enum GridRTCLocalAudioFlowError: Error, PrivacySafeErrorCategoryProviding {
   case missing
+
+  var privacySafeErrorCategory: String { "grid_rtc:microphone_silent" }
 }
 
-private enum GridRTCRemoteAudioFlowError: Error {
+private enum GridRTCRemoteAudioFlowError: Error, PrivacySafeErrorCategoryProviding {
   case missing
+
+  var privacySafeErrorCategory: String { "grid_rtc:incoming_audio_silent" }
 }
 
 /// A one-shot latch for racing a provider call against a deadline.

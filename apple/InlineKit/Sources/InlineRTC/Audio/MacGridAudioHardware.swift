@@ -1,6 +1,7 @@
 #if os(macOS)
 import CoreAudio
 import Foundation
+import Logger
 
 struct MacGridAudioStreamFormat: Equatable, Sendable {
   let sampleRate: Double
@@ -131,9 +132,16 @@ enum MacGridAudioProcessDeviceExpansion {
   }
 }
 
-enum MacGridCoreAudioError: LocalizedError, Sendable {
+enum MacGridCoreAudioError: LocalizedError, PrivacySafeErrorCategoryProviding, Sendable {
   case status(OSStatus, operation: String)
   case unavailable(String)
+
+  var privacySafeErrorCategory: String {
+    switch self {
+    case let .status(status, _): "grid_audio:core_audio:\(status)"
+    case .unavailable: "grid_audio:core_audio_unavailable"
+    }
+  }
 
   var errorDescription: String? {
     switch self {

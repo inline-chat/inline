@@ -1,6 +1,7 @@
 #if os(macOS)
 import CoreAudio
 import Foundation
+import Logger
 
 struct MacGridAudioOutputRouteSignature: Equatable {
   let deviceID: AudioDeviceID
@@ -291,8 +292,10 @@ struct MacGridAudioOutputSettleResult {
   }
 }
 
-enum MacGridAudioOutputSettleError: LocalizedError {
+enum MacGridAudioOutputSettleError: LocalizedError, PrivacySafeErrorCategoryProviding {
   case incompatibleOutputTimedOut
+
+  var privacySafeErrorCategory: String { "grid_audio:output_settle_timeout" }
 
   var errorDescription: String? {
     "The output route did not converge to a compatible format before the route transaction deadline."
