@@ -566,7 +566,7 @@ private final class IOSGridAudioCallbackProbe: NSObject, AudioRenderer, @uncheck
   }
 }
 
-private enum IOSGridAudioError: LocalizedError {
+private enum IOSGridAudioError: LocalizedError, GridAudioInterruption, PrivacySafeErrorCategoryProviding {
   case bootstrap(String)
   case notConfigured
   case explicitRoute
@@ -581,6 +581,24 @@ private enum IOSGridAudioError: LocalizedError {
     case .superseded: "Audio preparation was superseded by a safety or call change."
     case .safetyPaused: "Resume audio before unmuting."
     case .interrupted: "Audio is interrupted. Try again when the interruption ends."
+    }
+  }
+
+  var isExpectedInterruption: Bool {
+    switch self {
+    case .superseded, .safetyPaused, .interrupted: true
+    case .bootstrap, .notConfigured, .explicitRoute: false
+    }
+  }
+
+  var privacySafeErrorCategory: String {
+    switch self {
+    case .bootstrap: "grid_audio:bootstrap"
+    case .notConfigured: "grid_audio:not_configured"
+    case .explicitRoute: "grid_audio:explicit_route"
+    case .superseded: "grid_audio:superseded"
+    case .safetyPaused: "grid_audio:safety_paused"
+    case .interrupted: "grid_audio:interrupted"
     }
   }
 }
