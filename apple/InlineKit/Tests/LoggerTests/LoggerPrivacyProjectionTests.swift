@@ -90,6 +90,24 @@ struct LoggerPrivacyProjectionTests {
     #expect(scrubbed.contains("chat 12345"))
   }
 
+  @Test("scrubber keeps plain words and still removes long keys")
+  func scrubberKeepsPlainWords() {
+    let words = "GRID_ENGINE phase=audio_driver_operation_failed operation=prepare"
+    #expect(LogScrubber.scrub(words) == words)
+
+    for secret in [
+      "aGVsbG8gd29ybGQgdGhpcyBpcyBhIHNlY3JldA==",
+      "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b",
+      "abcdefghijklmnopqrstuvwxyzabcdefghijkl",
+      "key_live_abcdefghijklmnopqrstuvwxyzabcdef",
+      "sk_live_4eC39HqLyjWDarjtT1zdp7dc_extra_words",
+      "audio_driver_operation_failed_4eC39HqLyjWDar",
+    ] {
+      let scrubbed = LogScrubber.scrub("value \(secret) end")
+      #expect(scrubbed == "value <redacted> end")
+    }
+  }
+
   @Test("scrubber bounds message length")
   func scrubberBoundsLength() {
     let scrubbed = LogScrubber.scrub(String(repeating: "word ", count: 1_000))
