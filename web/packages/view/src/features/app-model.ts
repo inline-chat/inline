@@ -29,6 +29,8 @@ export type AuthStateLike = {
   readonly token: string | null
   readonly currentUserId: UserID | null
   readonly hasHydrated: boolean
+  /** The store's own word for its state; `storageUnavailable`: the saved session could not be read (it may well be there). */
+  readonly status?: string
 }
 
 export type AuthStoreLike = {

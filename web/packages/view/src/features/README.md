@@ -79,6 +79,8 @@ A connector may return `provisional` (a `ClientSnapshotData` from `exportProvisi
 
 `chats.open(chatId, anchor?)` creates or reuses a `ChatModel` and returns a lease. Chats shown in a pane (their current destination) and leased chats are never released and do not count against the capacity; of the others the `capacity` most recent (default 5) stay subscribed, so switching back paints from memory. A released model whose send is still in flight stays alive until the send's first result. Opening a resident chat at `{ around }` moves its window there.
 
+`chats.warm(chatId)` starts loading a chat that is likely to be opened next, so its first frame has its messages. One chat is warm at a time, outside the capacity: the next one asked for replaces it, and opening it makes it an ordinary resident chat. `ChatModel.roster` (the people with access) is asked for on first read and kept as long as the model.
+
 ## SidebarModel (`sidebar-model.ts`)
 
 The `sidebar` query carries every row an item reads (chat, peer, last message and its sender, draft, space, parent chat), so every item has its preview from the first result, open window or not.
@@ -89,7 +91,7 @@ The `sidebar` query carries every row an item reads (chat, peer, last message an
 - `preview`: `{ kind: "draft", text }` before `{ kind: "message", text, outgoing, sender? }`, else `none`. The last message is `ChatRow.lastMessageRowId` (a send from this device by client key), else `lastMessageId`. `sender` is the sender's short name for threads (render "Grace: text", Mac `HomeChatListItemSnapshot.preview`), absent in DMs. Text without text: a document's "📄 name", else "Photo", "Video", "Sticker", "Voice message", "Nudge", "Message" (`messagePreviewSource`).
 - `prominentUnread` (`{ keys, indices }`, indices into `items`), `prominentUnreadKeys`, `prominentUnreadCount`: the items with prominent unread, from each dialog and chat only, never the selection, so a chat switch recomputes nothing here. The badge reads the count; "unread below" reads `indices` (or keys) without peeking every item.
 - `subscription`: the current mode's subscription (exported by the boot snapshot). Option `subscribe` replaces `client.subscribe`.
-- `open(key, intent?)`, `selectAdjacent(-1 | 1)` (stops at the ends; with nothing selected, next is the first and previous the last), `setMode(mode)`, `canSelectAdjacent`, `selectedChatId`, `dialogFor(chatId)`.
+- `open(key, intent?)`, `warm(key)` (the chat is likely next: the pointer rests on its row), `selectAdjacent(-1 | 1)` (stops at the ends; with nothing selected, next is the first and previous the last; warms the chat after it), `setMode(mode)`, `canSelectAdjacent`, `selectedChatId`, `dialogFor(chatId)`.
 - Prominence (rule 9): a DM, or `DialogRow.followMode === "following"`. `hooks.isFollowing({ dialog, chat })` can add more.
 
 ## ChatModel (`chat-model.ts`)
@@ -100,14 +102,15 @@ The `sidebar` query carries every row an item reads (chat, peer, last message an
 | `row(key)` | The row signal of one message. Each row view observes its own row |
 | `window` | `{ ready, hasOlder, hasNewer, atLatest, loading, unreadBoundary?, certifiedThrough? }`; `ready` is false until the core answers (`loading: "initial"` then). Pass `certifiedThrough` to the timeline controller's window as `contiguousThrough` |
 | `chat`, `peer`, `header` | Header inputs: `title`, `emoji`, `avatar`, `isDirect`, `peerUserId`, `peerIsBot`, `spaceId`, `parentChatId` |
-| `draft` | The saved draft row, for the composer's `initial` and `setDraft` |
+| `draft` | The saved draft row, for the composer's `initial` and `setDraft`; at start the boot snapshot's copy |
+| `draftKnown` | Whether the core has answered for `draft`: no row before that is not "no draft" |
 | `readState` | `{ unreadCount, readMaxId }` from the chat's dialog, for the timeline's `setReadState` |
 | `ensureOlder/Newer/Latest/Around`, `request(range)` | Window paging; `request` is the timeline controller's `request` option |
 | `send(text, entities?, replyTo?, { draftRevision? })` | Builds `sendText` with a fresh client key, the wall-clock date and `draftRevision` (the core deletes the draft in the send's own commit), installs `optimisticMessageRow` with the intent's `tx` (the same row the core shows while the send is in the outbox) in the overlay (appended to the window only when it is at latest; otherwise the window moves to latest), and returns a `SendHandle`: a promise of `SendResult` with `tx`, `rowKey` and `clientKey` readable at once |
 | `sendFromComposer` | The composer's `send` option: maps `SendResult` to `{ status: "accepted" }` or `{ status: "rejected", reason }` (`uncertain` is a rejection with reason `uncertain`: keep the text) |
 | `saveDraft(text, entities, revision)` | The composer's `saveDraft` option |
 | `markRead(maxId)` | The timeline's `markRead` option. One frontier in flight, higher ones coalesced, never lower than one sent; retryable failures back off 0.5 s → 8 s with ±20% jitter (Mac `UnreadManager`). Clamped to `window.certifiedThrough` when the core gave it |
-| `trimWindow({ from, to })` | The timeline trimmed its rendered range: posts `trimWindow` on the window's subscription so the core releases rows outside it (inclusive message IDs). Not sent when it would release nothing, or when it repeats the last range before the window moved (any `request`/`ensure*` resets that). Returns whether it posted. Needs option `post` (the session passes the endpoint's) |
+| `trimWindow({ from, to })` | The timeline trimmed its rendered range: posts `trimWindow` on the window's subscription so the core releases rows outside it (inclusive message IDs; an end that keeps the last row known here is left open, since the core may already have rows past it). Not sent while the window is on its way to latest, when it would release nothing, or when it repeats the last range before the window moved (any `request`/`ensure*` resets that). Returns whether it posted. Needs option `post` (the session passes the endpoint's) |
 | `trimToRows(keys)` | `trimWindow` for the row keys the timeline keeps (its rendered slice of `rowKeys`): from the oldest to the newest of them with a server ID. Wiring: when the controller's `range` shrinks, call `model.trimToRows(rowKeys.slice(range.start, range.end))` (map timeline item keys to message row keys first) |
 | `edit(messageId, text, entities?)` | `editText`. The new text shows in the same task (UI overlay, see below) |
 | `delete(messageIds, { clientKeys? })`, `deleteRows(rowKeys)` | `deleteMessages`. `deleteRows` names each row by server ID, or by client key for a send from this device without one; deleting a message still sending cancels it. Rows go with the core's patch (no UI prediction: the overlay cannot remove rows) |

@@ -1,5 +1,11 @@
 /** Icons for the window chrome. Inline SVG with `currentColor`; decorative (the button carries the name). */
 
+import * as stylex from "@stylexjs/stylex"
+
+const styles = stylex.create({
+  directional: { transform: { default: null, ":dir(rtl)": "scaleX(-1)" } },
+})
+
 export function SidebarIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -42,13 +48,63 @@ export function PlusIcon() {
 export function GearIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <circle cx="8" cy="8" r="2.1" stroke="currentColor" stroke-width="1.3" />
+      <circle cx="8" cy="8" r="1.9" stroke="currentColor" stroke-width="1.3" />
+      <circle cx="8" cy="8" r="4.7" stroke="currentColor" stroke-width="1.3" />
+      {/* Eight teeth. */}
+      <circle cx="8" cy="8" r="6.1" stroke="currentColor" stroke-width="1.7" stroke-dasharray="2.2 2.59" stroke-dashoffset="1.1" />
+    </svg>
+  )
+}
+
+/** The footer's Search button (a magnifying glass). */
+export function SearchIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.4" />
+      <path d="m10.4 10.4 3.1 3.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+    </svg>
+  )
+}
+
+/** The footer's Notifications button (a bell; with a stroke through it while they are off). */
+export function BellIcon(props: { off?: boolean }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path
-        d="M8 1.75v1.6M8 12.65v1.6M14.25 8h-1.6M3.35 8h-1.6M12.42 3.58l-1.13 1.13M4.71 11.29l-1.13 1.13M12.42 12.42l-1.13-1.13M4.71 4.71 3.58 3.58"
+        d={`M8 2.2c-2.2 0-3.7 1.6-3.7 3.8 0 2.9-1.3 3.7-1.3 4.9h10c0-1.2-1.3-2-1.3-4.9 0-2.2-1.5-3.8-3.7-3.8ZM6.7 13.2c.3.4.8.6 1.3.6s1-.2 1.3-.6${props.off ? "M2.5 2.5l11 11" : ""}`}
         stroke="currentColor"
         stroke-width="1.3"
         stroke-linecap="round"
+        stroke-linejoin="round"
       />
+    </svg>
+  )
+}
+
+/** Back to the list at phone width; points the other way in a right-to-left interface. */
+export function BackIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" {...stylex.attrs(styles.directional)}>
+      <path d="M10 3 5 8l5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  )
+}
+
+/** A menu's chevron beside its title. */
+export function ChevronIcon() {
+  return (
+    <svg width="8" height="8" viewBox="0 0 8 8" fill="none" aria-hidden="true">
+      <path d="M1.5 2.8 4 5.3l2.5-2.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  )
+}
+
+/** Inline's mark, for an empty window. */
+export function InlineMark() {
+  return (
+    <svg width="44" height="44" viewBox="0 0 54 54" fill="none" aria-hidden="true">
+      <rect x="5" y="5" width="44" height="44" rx="16" stroke="currentColor" stroke-width="10" />
+      <rect x="17" y="17" width="10" height="20" rx="4" fill="currentColor" />
     </svg>
   )
 }

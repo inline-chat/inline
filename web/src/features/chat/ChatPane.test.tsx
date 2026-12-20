@@ -140,9 +140,11 @@ describe("ChatPane", () => {
     await s.open(direct.id)
     expect(title(s.container)).toBe("Ada Lovelace")
     expect(s.container.querySelectorAll("[data-timeline-scroller]").length).toBe(1)
-    // The thread's view went with it: its roster subscription ended.
-    expect(live(s.h, "chatParticipants")).toEqual([])
+    // The thread's view is gone. Its people stay with its resident chat, so coming back shows them in the first frame.
     expect([...s.openChats.values()].length).toBe(1)
+    expect(live(s.h, "chatParticipants")).toHaveLength(1)
+    await s.open(thread.id)
+    expect(live(s.h, "chatParticipants")).toEqual([{ kind: "chatParticipants", chatId: thread.id }])
   })
 
   it("keeps the messages and the composer in one column while Centered Chats is on", async () => {

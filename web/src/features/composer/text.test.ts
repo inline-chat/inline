@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { escapeLeavesComposer, isTypingKey, sendErrorText, sendHint, sendShortcut, shouldFocusForKey, type KeyFacts } from "./text"
+import { escapeLeavesComposer, isTypingKey, sendErrorText, sendShortcut, shouldFocusForKey, type KeyFacts } from "./text"
 
 const key = (k: string, mods: Partial<KeyFacts & { shiftKey: boolean }> = {}) => ({
   key: k,
@@ -10,12 +10,8 @@ const key = (k: string, mods: Partial<KeyFacts & { shiftKey: boolean }> = {}) =>
   ...mods,
 })
 
-describe("send key hint", () => {
+describe("send shortcut", () => {
   it("names the keys for each preference and platform", () => {
-    expect(sendHint("enter", "mac")).toBe("↩ to send, ⇧↩ for a new line")
-    expect(sendHint("modEnter", "mac")).toBe("⌘↩ to send")
-    expect(sendHint("enter", "other")).toBe("Enter to send, Shift+Enter for a new line")
-    expect(sendHint("modEnter", "other")).toBe("Ctrl+Enter to send")
     expect(sendShortcut("enter", "mac")).toBe("Enter")
     expect(sendShortcut("modEnter", "mac")).toBe("Meta+Enter")
     expect(sendShortcut("modEnter", "other")).toBe("Control+Enter")

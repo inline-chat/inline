@@ -17,7 +17,15 @@
 
 import { computed, signal, type Dispose, type ReadSignal } from "@inline/reactive"
 import { SplitViewController, ToastQueue, type SplitViewState } from "@inline/ui"
-import type { FocusRegion, PaneId } from "@inline/view"
+import {
+  closePageCommand,
+  isEmptyField,
+  navigationCommandIds,
+  type Destination,
+  type DestinationKind,
+  type FocusRegion,
+  type PaneId,
+} from "@inline/view"
 import type { AccountSession, MessageTarget } from "@inline/view/features"
 import { toPngBlob, writeClipboardImage, type ClipboardImageEnv } from "@inline/platform"
 import { SessionAttachments, type AttachmentsChunkSource } from "../features/chat/chat-attachments"
@@ -32,10 +40,12 @@ import type { QuickSearchWiring } from "../features/quick-search/wiring"
 import type { ChatCandidate } from "@inline/view/quick-search"
 import { SidebarHandle } from "../features/sidebar/handle"
 import type { SidebarTypingSource } from "../features/sidebar/activity"
+import type { SidebarOpenEvent } from "../features/sidebar/sidebar-controller"
 import type { EmojiEngine } from "../features/emoji"
 import { createComposeActivityIndex, type ComposeActivityIndex } from "../features/typing/typing-model"
 import { SessionEmoji, type EmojiModules } from "./emoji-session"
-import { focusWithoutScroll } from "./focus"
+import { focusWithoutScroll, regionOf } from "./focus"
+import { paneViewKind } from "./pane-registry"
 import { layoutStorageKey, type AppRuntime } from "./runtime"
 import { statusSurface, type StatusSurface } from "./status"
 
@@ -55,6 +65,25 @@ export const sidebarPaneSpec = {
   collapsible: true,
   label: "Resize sidebar",
 } as const
+
+/**
+ * Pages opened over what the user was doing: Escape and the strip's Back leave
+ * them, and leaving loses nothing. A space's page is not one: an invitation's
+ * address or a group being edited is only in the page.
+ */
+const pageKinds: ReadonlySet<DestinationKind> = new Set([
+  "chatInfo",
+  "settings",
+  "newThread",
+  "createSpace",
+  "user",
+  "invite",
+  "joinSpace",
+])
+export const isPage = (destination: Destination): boolean => pageKinds.has(destination.kind)
+
+/** Pages that keep their form for the session (`page-forms.ts`): Escape leaves them from a field with text too. */
+const keptFormKinds: ReadonlySet<DestinationKind> = new Set(["newThread", "createSpace"])
 
 const layoutVersion = 1
 
@@ -137,8 +166,10 @@ export class ShellModel {
   readonly sidebarHandle = new SidebarHandle()
   /** Message actions for the session: the hooks, the row actions, the reaction picker and delete confirmation. */
   readonly messageActions: MessageActions
-  /** True once the sidebar can say "no chats" rather than "loading" (`SidebarModel.ready`). */
+  /** True once the sidebar can say "no chats" rather than "loading": the list is answered, and the account's chats have reached this device. */
   readonly sidebarReady: ReadSignal<boolean>
+  /** The account's chats could not be loaded and this device has none. `session.retrySync()` asks again. */
+  readonly sidebarFailed: ReadSignal<boolean>
   /** The focused pane's find in chat, while it shows a chat: what Mod+F, Mod+G and Mod+Shift+G act on. */
   readonly findTarget: ReadSignal<ChatFind | undefined>
   /** Attachments for the session's composers (the model loads on the first file). */
@@ -157,12 +188,16 @@ export class ShellModel {
   readonly #options: ShellModelOptions
   readonly #composers = new Map<PaneId, ShellComposer>()
   readonly #timelines = new Map<PaneId, FocusTarget>()
+  readonly #paneFrames = new Map<PaneId, FocusTarget>()
   readonly #detach: (() => void)[] = []
   readonly #quickSearch = signal<QuickSearchWiring | undefined>(undefined)
   readonly #finds = signal<ReadonlyMap<PaneId, PaneFind>>(new Map())
   #media: { dispose(): void } | undefined
+  #pageForms: { readonly unsaved: boolean; dispose(): void } | undefined
   #quickSearchLoad: Promise<QuickSearchWiring | undefined> | undefined
   #sidebar: HTMLElement | null = null
+  /** Focus was last in a composer: the user was typing a message. */
+  #wasInComposer = false
   #disposed = false
 
   constructor(options: ShellModelOptions) {
@@ -195,7 +230,9 @@ export class ShellModel {
     this.toasts = options.toasts ?? new ToastQueue({ label: "Notifications", offset: TOAST_OFFSET })
     this.quickSearch = { get: () => this.#quickSearch.get(), peek: () => this.#quickSearch.peek() }
     this.surface = computed(() => statusSurface(this.session.status.get(), this.session.coreResource.get()))
-    this.sidebarReady = this.session.sidebar.ready
+    const { sidebar, coreResource } = this.session
+    this.sidebarReady = computed(() => sidebar.ready.get() && (!coreResource.get()?.firstLoad || sidebar.items.get().length > 0))
+    this.sidebarFailed = computed(() => coreResource.get()?.firstLoad === "failed")
     this.emoji = options.emoji
       ? new SessionEmoji({ userId: options.session.userId, storage: options.runtime.storage, modules: options.emoji })
       : undefined
@@ -292,6 +329,20 @@ export class ShellModel {
         const empty = options.session.workspace.focusedDestination.peek().kind === "empty"
         this.narrowShowsList.set(empty)
       }),
+      // Opening what the pane already shows changes nothing, but on a phone the list may cover it.
+      options.session.workspace.onOpened((opened) => {
+        if (opened.focused) this.narrowShowsList.set(options.session.workspace.focusedDestination.peek().kind === "empty")
+      }),
+      options.session.registry.register(
+        closePageCommand({
+          enabled: computed(
+            () => isPage(options.session.workspace.focusedDestination.get()) && !(this.narrow.get() && this.narrowShowsList.get()),
+          ),
+          leavesField: (field) => this.#escapeLeavesField(field),
+          run: () => this.#escapePage(),
+        }),
+      ),
+      ...(doc ? [this.#watchComposerFocus(doc)] : []),
       ...(doc?.defaultView?.matchMedia ? [this.#watchWidth(doc.defaultView)] : []),
       options.runtime.attachShell({
         focusRegion: (region) => this.focusRegion(region),
@@ -299,8 +350,41 @@ export class ShellModel {
           this.focusComposer()
         },
         restoreFocus: () => this.restoreFocus(),
+        unsaved: () => this.#pageForms?.unsaved ?? false,
       }),
     )
+  }
+
+  #watchComposerFocus(doc: Document): () => void {
+    const onFocusIn = (event: FocusEvent) => {
+      this.#wasInComposer = regionOf(event.target) === "composer"
+    }
+    doc.addEventListener("focusin", onFocusIn)
+    return () => doc.removeEventListener("focusin", onFocusIn)
+  }
+
+  /** Escape on the focused pane's page. */
+  #escapePage(): void {
+    // A dialog that does not close with Escape still covers the page.
+    if (this.#options.document?.querySelector("dialog[open]")) return
+    this.leavePage()
+  }
+
+  /** A field with text keeps Escape (it may clear or cancel), except on a page that keeps its form; a search field always does. */
+  #escapeLeavesField(field: unknown): boolean {
+    if (isEmptyField(field)) return true
+    if ((field as { type?: unknown } | null)?.type === "search") return false
+    return keptFormKinds.has(this.session.workspace.focusedDestination.peek().kind)
+  }
+
+  /** Leave a pane's page: back to what the pane showed before it, or the empty view when it showed nothing. */
+  leavePage(paneId: PaneId = this.session.workspace.focusedPaneId.peek()): void {
+    const { workspace, registry } = this.session
+    workspace.focus(paneId)
+    // The Back command keeps the browser's history in step.
+    if (!registry.run(navigationCommandIds.back)) workspace.replace({ kind: "empty" }, paneId)
+    // A chat takes typing at once, as when it is opened.
+    if (paneViewKind(workspace.focusedDestination.peek()) === "chat") this.focusComposerWhenReady()
   }
 
   #watchWidth(view: Window): () => void {
@@ -378,11 +462,29 @@ export class ShellModel {
     return this.#media as T
   }
 
+  /**
+   * The forms of New Thread and Create a Space (`PageForms`, from the account
+   * panes' chunk), made when one first opens: they outlive their panes, and
+   * end with the session.
+   */
+  pageForms<T extends { readonly unsaved: boolean; dispose(): void }>(create: () => T): T {
+    if (!this.#pageForms) this.#pageForms = create()
+    return this.#pageForms as T
+  }
+
   /** A pane's message list registers how to focus it while mounted. */
   registerTimeline(paneId: PaneId, focus: FocusTarget): () => void {
     this.#timelines.set(paneId, focus)
     return () => {
       if (this.#timelines.get(paneId) === focus) this.#timelines.delete(paneId)
+    }
+  }
+
+  /** A pane registers how to focus the pane itself while mounted. */
+  registerPane(paneId: PaneId, focus: FocusTarget): () => void {
+    this.#paneFrames.set(paneId, focus)
+    return () => {
+      if (this.#paneFrames.get(paneId) === focus) this.#paneFrames.delete(paneId)
     }
   }
 
@@ -416,6 +518,12 @@ export class ShellModel {
     }, 1_000)
   }
 
+  /** The sidebar opened a chat: after a click its composer takes typing, in this pane or one beside it. */
+  openedFromSidebar(event: Pick<SidebarOpenEvent, "intent" | "via">): void {
+    if (event.via !== "pointer" || event.intent === "newTab" || event.intent === "newWindow") return
+    this.focusComposerWhenReady()
+  }
+
   /** Focus the focused pane's composer. False when that pane has none. */
   focusComposer(): boolean {
     return this.activeComposer()?.focus() ?? false
@@ -436,11 +544,6 @@ export class ShellModel {
   readonly narrow = signal(false)
   /** In the narrow layout: the list shows (else the chat). */
   readonly narrowShowsList = signal(true)
-
-  /** The narrow layout's chat column, after a chat was picked in the list. */
-  showChatColumn(): void {
-    if (this.narrow.peek()) this.narrowShowsList.set(false)
-  }
 
   toggleSidebar(): void {
     if (this.narrow.peek()) {
@@ -507,11 +610,18 @@ export class ShellModel {
     })
   }
 
-  /** Focus fell to the page after its element went away: composer, else message list, else sidebar. */
+  /**
+   * Focus fell to the page after its element went away: composer, else message
+   * list, else the pane (Settings, say), else, with nothing open, the sidebar.
+   * On a phone the composer only when the user was typing in it: focusing it
+   * opens the keyboard over the chat.
+   */
   restoreFocus(): void {
-    if (this.focusComposer()) return
-    const paneId = this.session.workspace.focusedPaneId.peek()
+    if ((!this.narrow.peek() || this.#wasInComposer) && this.focusComposer()) return
+    const { focusedPaneId, focusedDestination } = this.session.workspace
+    const paneId = focusedPaneId.peek()
     if (this.#timelines.get(paneId)?.()) return
+    if (focusedDestination.peek().kind !== "empty" && this.#paneFrames.get(paneId)?.()) return
     if (!this.sidebarCollapsed.peek()) this.#focusSidebarNow()
   }
 
@@ -528,10 +638,13 @@ export class ShellModel {
     this.attachments?.dispose()
     this.#media?.dispose()
     this.#media = undefined
+    this.#pageForms?.dispose()
+    this.#pageForms = undefined
     this.#finds.set(new Map())
     this.toasts.dispose()
     this.#composers.clear()
     this.#timelines.clear()
+    this.#paneFrames.clear()
   }
 
   #focusSidebarNow(): boolean {

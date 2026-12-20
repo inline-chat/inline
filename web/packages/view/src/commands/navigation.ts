@@ -18,9 +18,12 @@ export const navigationCommandIds = {
   focusSidebar: "focus.sidebar",
   focusComposer: "focus.composer",
   quickSearch: "app.quickSearch",
+  newThread: "app.newThread",
+  createSpace: "app.createSpace",
   toggleSidebar: "view.toggleSidebar",
   settings: "app.settings",
   closePane: "window.closePane",
+  closePage: "navigation.closePage",
 } as const
 
 export type FocusRegion = "sidebar" | "composer"
@@ -116,6 +119,22 @@ export const navigationCommands = (deps: NavigationCommandDeps): readonly Comman
       run: () => deps.openQuickSearch(),
     },
     {
+      id: navigationCommandIds.newThread,
+      title: "New Thread",
+      category: "app",
+      keywords: ["chat", "message", "conversation", "create", "compose"],
+      // Mac app: Cmd+N. A browser owns it (new window).
+      shortcuts: { default: "Mod+N", browser: { default: [] } },
+      run: () => void workspace.open({ kind: "newThread" }),
+    },
+    {
+      id: navigationCommandIds.createSpace,
+      title: "Create or Join a Space",
+      category: "app",
+      keywords: ["new", "workspace", "team"],
+      run: () => void workspace.open({ kind: "createSpace" }),
+    },
+    {
       id: navigationCommandIds.toggleSidebar,
       title: "Toggle Sidebar",
       category: "view",
@@ -127,6 +146,7 @@ export const navigationCommands = (deps: NavigationCommandDeps): readonly Comman
       id: navigationCommandIds.settings,
       title: "Settings…",
       category: "app",
+      keywords: ["preferences", "prefs", "config", "configuration", "appearance", "theme"],
       // Mac app: Cmd+,. Safari and Chrome on Mac open their own settings with it.
       shortcuts: { default: "Mod+,", browser: { mac: [] } },
       run: () => {
@@ -149,6 +169,27 @@ export const navigationCommands = (deps: NavigationCommandDeps): readonly Comman
     },
   ]
 }
+
+/**
+ * Escape on a page (Settings, Chat Info): the Mac's root Escape handler. The
+ * shell registers it, since only it knows what is on screen. Menus, dialogs
+ * and popovers take Escape before the dispatcher sees it. `leavesField` says
+ * which text fields it fires in; the others keep Escape.
+ */
+export const closePageCommand = (deps: {
+  readonly enabled: ReadSignal<boolean>
+  readonly leavesField: (field: unknown) => boolean
+  readonly run: () => void
+}): CommandSpec => ({
+  id: navigationCommandIds.closePage,
+  title: "Close Page",
+  category: "navigation",
+  shortcuts: { default: "Escape" },
+  whileTyping: deps.leavesField,
+  inPalette: false,
+  enabled: deps.enabled,
+  run: () => deps.run(),
+})
 
 /** Register the navigation commands. Returns a function that unregisters them all. */
 export const registerNavigationCommands = (registry: CommandRegistry, deps: NavigationCommandDeps): (() => void) => {

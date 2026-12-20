@@ -44,7 +44,6 @@ export function ChatInfoBody(props: {
         paneId: props.paneId,
         chatId: props.chatId,
         ...(props.tab ? { tab: props.tab } : {}),
-        copyText: services.copyText,
         toast,
         model: () => made,
         media: {

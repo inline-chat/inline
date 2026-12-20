@@ -2,9 +2,9 @@ import type { DraftRow, MessageRow, MessageRowId, QueryDescriptor, WindowResourc
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { manualTime, signal } from "@inline/reactive"
 import { AccountSession } from "@inline/view/features"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { coreHarness, microtasks } from "../../app/test-fixtures"
-import { ChatPaneModel, followDraft, paneDestination } from "./chat-pane-model"
+import { ChatPaneModel, followDraft, paneDestination, type ChatPaneOptions } from "./chat-pane-model"
 
 const cid = (n: number) => String(n) as ChatID
 const mid = (n: number) => String(n) as MessageID
@@ -31,7 +31,7 @@ const windowResource = (extra: Partial<WindowResource> = {}): WindowResource => 
   ...extra,
 })
 
-const setup = () => {
+const setup = (extra: Partial<ChatPaneOptions> = {}) => {
   const time = manualTime()
   const core = coreHarness(time)
   const session = new AccountSession({ userId: me, token: "t", connect: () => core.connection, clock: time })
@@ -45,8 +45,8 @@ const setup = () => {
     hooks: {
       onSwitch: () => events.push("switch"),
       onRowsShown: () => events.push("rows"),
-      trackSend: () => events.push("send"),
     },
+    ...extra,
   })
   pane.follow(paneDestination(session.workspace, paneId))
   const isWindow = (chat: number) => (query: QueryDescriptor) => query.kind === "chatWindow" && query.chatId === cid(chat)
@@ -135,48 +135,58 @@ describe("ChatPaneModel", () => {
     expect(s.pane.current.peek()).toBeUndefined()
   })
 
-  it("restores the draft synchronously for a resident chat, and follows one that arrives later", async () => {
+  it("restores the draft synchronously for a resident chat, and follows every change of the stored one", async () => {
     const s = setup()
     s.open(5)
     const chat = s.pane.current.peek()!
     expect(chat.initialDraft()).toBeUndefined()
-    const doc = signal({ text: "", revision: 0 })
-    const set: string[] = []
-    const raised: number[] = []
-    const stop = followDraft(chat, {
-      doc,
-      setDraft: (draft) => {
-        set.push(draft.text)
-        doc.set({ text: draft.text, revision: draft.revision })
-      },
-      raiseRevision: (floor) => {
-        raised.push(floor)
-        doc.set({ ...doc.peek(), revision: floor + 1 })
-      },
-    })
+    const followed: unknown[] = []
+    const stop = followDraft(chat, { followStored: (draft) => followed.push(draft) })
+    // Not known yet, which is not the same as no draft.
+    expect(followed).toEqual([])
+    const draftSub = s.core.sub((query) => query.kind === "draft")
+    s.core.endpoint.patch({ lists: [{ sub: draftSub, op: "replace", keys: [] }] })
+    await s.flush()
+    expect(followed).toEqual([null])
     const draft: DraftRow = { kind: "draft", id: cid(5), text: "hello", revision: 3 }
     s.core.endpoint.patch({ rows: [{ op: "upsert", row: draft }] })
     await s.flush()
-    expect(set).toEqual(["hello"])
     expect(chat.initialDraft()).toEqual({ text: "hello", revision: 3 })
-    // Typed text wins over a draft that arrives after it.
-    doc.set({ text: "typed", revision: 4 })
-    s.core.endpoint.patch({ rows: [{ op: "upsert", row: { ...draft, text: "older", revision: 5 } }] })
+    s.core.endpoint.patch({ rows: [{ op: "remove", kind: "draft", id: cid(5) }] })
     await s.flush()
-    expect(set).toEqual(["hello"])
-    // ...and its revision moves past the stored one, so its saves replace it and a send consumes it.
-    expect(raised).toEqual([5])
-    expect(doc.peek()).toEqual({ text: "typed", revision: 6 })
+    expect(followed).toEqual([null, { text: "hello", revision: 3 }, null])
     stop()
   })
 
-  it("tracks sends and keeps the reader following them", async () => {
+  it("tells the timeline that the first page was refused, and again when it is not", async () => {
+    const s = setup()
+    s.open(5)
+    const chat = s.pane.current.peek()!
+    await s.answer(5, [], { hasOlder: true })
+    expect(chat.timelineWindow.peek().failed).toBeUndefined()
+    await s.answer(5, [], { hasOlder: true, failed: true })
+    expect(chat.timelineWindow.peek().failed).toBe(true)
+    await s.answer(5, [], { hasOlder: true })
+    expect(chat.timelineWindow.peek().failed).toBeUndefined()
+  })
+
+  it("tells the timeline the connection is gone, also while the header leaves that to the sidebar", async () => {
+    const s = setup({ connection: signal(undefined) })
+    s.open(5)
+    const chat = s.pane.current.peek()!
+    const lost = vi.spyOn(chat.timeline, "connectionLost")
+    s.core.core({ connection: "waitingForNetwork" })
+    await s.flush()
+    expect(lost).toHaveBeenCalledOnce()
+    expect(chat.subtitle.peek()).toEqual({ kind: "none" })
+  })
+
+  it("keeps the reader following what they send", async () => {
     const s = setup()
     s.open(5)
     await s.answer(5, [message(5, 1)])
     const chat = s.pane.current.peek()!
     void chat.send({ kind: "send", text: "hi", entities: [], revision: 1 })
-    expect(s.events.at(-1)).toBe("send")
     expect(s.core.endpoint.commands("intent").at(-1)).toMatchObject({ intent: { kind: "sendText", text: "hi" } })
     // The optimistic row is in the window in the same task.
     expect(chat.model.rowKeys.peek()).toHaveLength(2)

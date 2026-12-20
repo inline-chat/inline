@@ -54,6 +54,8 @@ const stubSurface = (initial: StubItem[]) => {
     olderEdge: signal<OlderEdge>("idle" as OlderEdge),
     newerEdge: signal<NewerEdge>("none" as NewerEdge),
     empty: signal(false),
+    loadingFirst: signal(false),
+    failed: signal(false),
     root: () => () => {},
     container: () => () => {},
     subscribe: () => () => {},
@@ -98,6 +100,27 @@ afterEach(() => {
 })
 
 describe("TimelineView", () => {
+  it("offers Try Again in the reserve of the end whose page never came, and asks for that end", () => {
+    const asked: string[] = []
+    mounted.unmount()
+    mounted = mount(() => <TimelineView surface={stub.surface} renderItem={renderItem} onRetry={(range) => void asked.push(range)} />)
+    const button = () => [...mounted.container.querySelectorAll("button")].find((element) => element.textContent?.trim() === "Try Again")
+    const edges = stub.surface as unknown as { olderEdge: { set(value: OlderEdge): void }; newerEdge: { set(value: NewerEdge): void } }
+    expect(button()).toBeUndefined()
+
+    update(() => edges.olderEdge.set("failed"))
+    expect(mounted.container.textContent).toContain("Couldn't load older messages")
+    update(() => button()!.click())
+    update(() => edges.olderEdge.set("loading"))
+    expect(button()).toBeUndefined()
+    update(() => edges.olderEdge.set("more"))
+
+    update(() => edges.newerEdge.set("failed"))
+    expect(mounted.container.textContent).toContain("Couldn't load newer messages")
+    update(() => button()!.click())
+    expect(asked).toEqual(["older", "newer"])
+  })
+
   it("a new item for one row updates that row in place and runs no component", () => {
     const row = mounted.container.querySelector('[data-timeline-key="m2"]')
     update(() => stub.items.set([item(1), item(2, "edited"), item(3)]))

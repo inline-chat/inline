@@ -14,6 +14,7 @@ import { Avatar, Button, Dialog, PopoverContent, sx, TextField } from "@inline/u
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
+import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
 import type { MessageTarget } from "@inline/view/features"
@@ -90,7 +91,7 @@ function ForwardPicker(props: {
           {(chat) => (
             <li>
               <button type="button" onClick={() => pick(chat)} {...stylex.attrs(styles.chatRow)}>
-                <Avatar name={chat.title} seed={chat.chatId} size="small" />
+                <Avatar name={chat.title} seed={chat.avatar.seed} src={chat.avatar.photoUrl} size="small" />
                 <span dir="auto" {...stylex.attrs(styles.chatTitle)}>
                   {chat.emoji ? `${chat.emoji} ` : ""}
                   {chat.title}
@@ -227,9 +228,14 @@ const styles = stylex.create({
       ":focus-visible": color.controlHover,
     },
     color: color.label,
+    // Buttons do not take the page's font by themselves.
+    fontFamily: "inherit",
     fontSize: font.sizeBody,
     textAlign: "start",
     cursor: "pointer",
+    // Inside the row: the list scrolls and would cut a ring around it.
+    outline: { default: "none", ":focus-visible": `${size.focusRingWidth} solid ${color.focusRing}` },
+    outlineOffset: `calc(-1 * ${size.focusRingWidth})`,
   },
   chatTitle: {
     minInlineSize: 0,

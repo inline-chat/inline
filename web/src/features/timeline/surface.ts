@@ -26,7 +26,7 @@ import {
   type TimelineItem,
   type TimelineWindow,
 } from "@inline/timeline"
-import { isEmpty, newerEdge, olderEdge, type EdgeInput, type NewerEdge, type OlderEdge } from "./chrome"
+import { isEmpty, isFailed, isLoadingFirst, newerEdge, olderEdge, type EdgeInput, type NewerEdge, type OlderEdge } from "./chrome"
 
 /** Marks the element whose direct children are the rows (the DOM host's `content`). */
 export const CONTENT_ATTRIBUTE = "data-timeline-content"
@@ -68,6 +68,10 @@ export interface TimelineSurface {
   readonly olderEdge: ReadSignal<OlderEdge>
   readonly newerEdge: ReadSignal<NewerEdge>
   readonly empty: ReadSignal<boolean>
+  /** The first page is on its way and nothing is loaded yet. */
+  readonly loadingFirst: ReadSignal<boolean>
+  /** The first page was refused: offer to try again. */
+  readonly failed: ReadSignal<boolean>
   /** Part for the view's root element (positions the chrome by the insets). */
   readonly root: (element: HTMLElement) => () => void
   /** Part for the scroll container. Creates the DOM host and attaches the controller. */
@@ -257,6 +261,8 @@ export const createTimelineSurface = (options: TimelineSurfaceOptions): Timeline
     olderEdge: computed(() => olderEdge(edgeInput())),
     newerEdge: computed(() => newerEdge(edgeInput())),
     empty: computed(() => isEmpty(edgeInput())),
+    loadingFirst: computed(() => isLoadingFirst(edgeInput())),
+    failed: computed(() => isFailed(edgeInput())),
     root,
     container,
     element: () => containerElement,

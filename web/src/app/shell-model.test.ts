@@ -1,4 +1,4 @@
-import type { UserID } from "@inline/ids"
+import { chatId as toChatId, messageId as toMessageId, type UserID } from "@inline/ids"
 import { manualTime, signal } from "@inline/reactive"
 import { createManualClock, ToastQueue } from "@inline/ui"
 import { navigationCommandIds } from "@inline/view"
@@ -96,6 +96,25 @@ describe("ShellModel", () => {
     expect(calls).toEqual(["first", "first", "timeline"])
   })
 
+  it("focus goes to a pane without a composer or message list (Settings), not to a chat in the sidebar", () => {
+    const s = setup()
+    const pane = s.session.workspace.focusedPaneId.peek()
+    const calls: string[] = []
+    const unregister = s.shell.registerPane(pane, () => {
+      calls.push("pane")
+      return true
+    })
+    // Nothing is open: the list of chats is where to go on.
+    s.hooks()?.restoreFocus()
+    expect(calls).toEqual([])
+    s.session.workspace.open({ kind: "settings" })
+    s.hooks()?.restoreFocus()
+    expect(calls).toEqual(["pane"])
+    unregister()
+    s.hooks()?.restoreFocus()
+    expect(calls).toEqual(["pane"])
+  })
+
   it("shows a collapsed sidebar before focusing it", () => {
     const s = setup()
     s.shell.toggleSidebar()
@@ -184,6 +203,37 @@ describe("ShellModel", () => {
     await microtasks()
     expect(wired).toBe(false)
     expect(s.shell.quickSearch.peek()).toBeUndefined()
+  })
+
+  it("on a phone, opening what is already open shows it, whoever asks", () => {
+    const s = setup()
+    const { workspace, registry } = s.session
+    s.shell.narrow.set(true)
+    const message = { kind: "message", chatId: toChatId("5"), messageId: toMessageId("9") } as const
+    const entryPoints: [string, () => void][] = [
+      ["the Settings button", () => void workspace.open({ kind: "settings" })],
+      ["the Settings command", () => void registry.run(navigationCommandIds.settings)],
+      ["the New Thread command", () => void registry.run(navigationCommandIds.newThread)],
+      ["the Create a Space command", () => void registry.run(navigationCommandIds.createSpace)],
+      ["a search result or a notification", () => void workspace.open(message)],
+      ["a pane's own link", () => void workspace.openInPane(workspace.focusedPaneId.peek(), message)],
+    ]
+    for (const [name, open] of entryPoints) {
+      open()
+      expect(s.shell.narrowShowsList.peek(), name).toBe(false)
+      s.shell.toggleSidebar()
+      expect(s.shell.narrowShowsList.peek(), name).toBe(true)
+      open()
+      expect(s.shell.narrowShowsList.peek(), `${name}, again`).toBe(false)
+    }
+    // Behind the list: not something the user asked to see.
+    s.shell.toggleSidebar()
+    workspace.open(message, { focus: false })
+    expect(s.shell.narrowShowsList.peek()).toBe(true)
+    // The shell lets go of the workspace with everything else.
+    s.shell.dispose()
+    workspace.open(message)
+    expect(s.shell.narrowShowsList.peek()).toBe(true)
   })
 
   it("detaches its hooks on dispose", () => {

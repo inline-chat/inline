@@ -572,7 +572,15 @@ export class SessionActions {
     const chatId = item.chatId
     const actions: SidebarRowAction[] = []
     const intent = (what: string, value: Intent) => () => void this.#dialogIntent(value, what)
-    const close = { id: "close", label: "Close from Sidebar", run: intent("close the chat", { kind: "setDialogOpen", chatId, open: false }) }
+    const close = {
+      id: "close",
+      label: "Close from Sidebar",
+      run: () => {
+        // Leave the chat first when it is on screen (the Mac does): selected, it would stay in the list as a temporary row.
+        if (item.selected) this.#hooks.peek().open?.({ kind: "empty" })
+        if (item.temporary !== true) void this.#dialogIntent({ kind: "setDialogOpen", chatId, open: false }, "close the chat")
+      },
+    }
     if (item.temporary === true) {
       actions.push(close)
       actions.push({ kind: "separator", id: "temporary" })

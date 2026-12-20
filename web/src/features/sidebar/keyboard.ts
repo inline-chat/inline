@@ -56,6 +56,7 @@ export type MoveTarget = "previous" | "next" | "first" | "last" | "pageUp" | "pa
 export type ListKeyAction =
   | { readonly kind: "move"; readonly to: MoveTarget }
   | { readonly kind: "open"; readonly intent: OpenIntent }
+  | { readonly kind: "close" }
   | { readonly kind: "type"; readonly char: string }
 
 const moves: Record<string, MoveTarget> = {
@@ -94,6 +95,7 @@ export const listKeyAction = (
     if (context.typeaheadActive && plain) return { kind: "type", char: " " }
     return event.shiftKey ? undefined : { kind: "open", intent: map(event, context.os) }
   }
+  if (event.key === "Backspace" || event.key === "Delete") return plain && !event.shiftKey ? { kind: "close" } : undefined
   if (plain && isCharacter(event.key)) return { kind: "type", char: event.key }
   return undefined
 }

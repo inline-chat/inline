@@ -238,7 +238,6 @@ const styles = stylex.create({
     minBlockSize: 0,
     paddingBlock: space.lg,
     paddingInline: space.md,
-    backgroundColor: color.sidebarBackground,
     borderInlineEndWidth: { default: "1px", [NARROW]: "0" },
     borderInlineEndStyle: "solid",
     borderInlineEndColor: color.separator,
@@ -246,7 +245,7 @@ const styles = stylex.create({
   hideWhenNarrow: { display: { default: "flex", [NARROW]: "none" } },
   listFrame: { display: "flex", flexDirection: "column", flexGrow: 1, minBlockSize: 0, overflowY: "auto" },
   list: { borderStyle: "none", backgroundColor: "transparent", padding: 0 },
-  option: { display: "inline-flex", alignItems: "center", gap: space.md, minInlineSize: 0, color: "inherit" },
+  option: { display: "flex", alignItems: "center", gap: space.md, minInlineSize: 0, color: "inherit" },
   optionLabel: { overflow: "hidden", textOverflow: "ellipsis" },
   results: { display: "flex", flexDirection: "column", gap: space.xxs, outline: "none" },
   result: {
@@ -280,9 +279,6 @@ const styles = stylex.create({
     gap: space.md,
     paddingBlock: space.lg,
     paddingInline: space.xxl,
-    borderBlockEndWidth: "1px",
-    borderBlockEndStyle: "solid",
-    borderBlockEndColor: color.separator,
   },
   back: { display: { default: "none", [NARROW]: "inline-flex" } },
   // The chevron points back in either direction.

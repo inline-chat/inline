@@ -1,6 +1,6 @@
 # Sidebar
 
-`SidebarView` renders the session's `SidebarModel` (`web/packages/view/src/features/`): a header slot, the Inbox / All chats switch, the chat list, the "unread below" button and a footer slot. The model owns the data and its order; `SidebarController` (framework-free) owns windowing, keyboard, focus, row positions, the context menu target and the unread-below state; the `.tsx` files only render. Lab: `web/lab-sidebar.html` (source in `web/src/lab/sidebar/`).
+`SidebarView` renders the session's `SidebarModel` (`web/packages/view/src/features/`): a header slot, the chat list, the "unread below" button and a footer slot. The model owns the data and its order; `SidebarController` (framework-free) owns windowing, keyboard, focus, row positions, the context menu target and the unread-below state; the `.tsx` files only render. Lab: `web/lab-sidebar.html` (source in `web/src/lab/sidebar/`).
 
 ## Mounting
 
@@ -37,8 +37,8 @@ The view fills its container (`block-size: 100%`) and paints `color.sidebarBackg
 | `openIntent` | `openIntentFor` | Replace the modifier-to-intent map. |
 | `handle` | none | A `SidebarHandle`: `focus()`, `revealSelected()`, `snapshot()`. |
 | `os` | detected | Which modifier is "command" (Cmd on Mac, Ctrl elsewhere). |
-| `header`, `footer` | none | Slots. The footer gets a top separator. |
-| `showModeSwitch` | `true` | The Inbox / All chats switch, bound to `model.mode` and `model.setMode`. |
+| `header`, `footer` | none | Slots. |
+| `failed`, `onRetry` | none | The chats could not be loaded and there are none to show: "Couldn't load your chats" with Try Again. |
 | `label` | `"Chats"` | The listbox's accessible name. |
 
 `actions`, `typingFor`, `onOpened` and `openIntent` are read from the props when they fire (`typingFor` when a row first shows an item), so inline functions are fine. `ready`, `handle`, `os`, `label`, `density` and `model` rebuild the controller when they change (the list below it is created anew): keep them stable.
@@ -98,7 +98,7 @@ The "after" run is the coordinator's: `__sidebarLabControl.scrollTest()` (fling)
 
 | File | What |
 | --- | --- |
-| `SidebarView.tsx` | The region: slots, mode switch, scroller and listbox, first-load and empty states, unread-below button, context menu content. |
+| `SidebarView.tsx` | The region: slots, scroller and listbox, first-load and empty states, unread-below button, context menu content. |
 | `SidebarRow.tsx` | `SidebarRow` (a recycled slot, created once: empty, lite or full) and `SidebarAvatar`. |
 | `icons.tsx` | Pin and down-arrow glyphs. |
 | `sidebar-controller.ts` | `SidebarController`: window, slots, fast-scroll lite rows, roving focus, keys, typeahead, pointer, context menu target, row placement, unread below. |

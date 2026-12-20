@@ -2,7 +2,7 @@ import { chatId, messageId } from "@inline/ids"
 import { effect } from "@inline/reactive"
 import { describe, expect, test } from "vitest"
 import type { Destination } from "./destination"
-import { Workspace, type WorkspaceChange } from "./workspace"
+import { Workspace, type WorkspaceChange, type WorkspaceOpened } from "./workspace"
 
 const chat = (id: string): Destination => ({ kind: "chat", chatId: chatId(id) })
 
@@ -53,6 +53,26 @@ describe("one pane", () => {
     expect(result).toMatchObject({ kind: "pane", changed: false })
     expect(changes).toEqual([])
     expect(workspace.canGoBack.peek()).toBe(false)
+  })
+
+  test("every open is announced, also of what is already shown, apart from changes", () => {
+    const { workspace, changes } = make({ initial: chat("1") })
+    const opened: WorkspaceOpened[] = []
+    const stop = workspace.onOpened((event) => opened.push(event))
+    workspace.open(chat("1"))
+    expect(opened).toEqual([{ paneId: "p1", changed: false, focused: true }])
+    // Nothing for the address bar or the saved workspace to do.
+    expect(changes).toEqual([])
+    workspace.openInPane("p1", chat("2"))
+    workspace.open(chat("3"), { intent: "newPane", focus: false })
+    expect(opened.slice(1)).toEqual([
+      { paneId: "p1", changed: true, focused: true },
+      { paneId: expect.any(String), changed: true, focused: false },
+    ])
+    workspace.back("p1")
+    stop()
+    workspace.open(chat("1"))
+    expect(opened).toHaveLength(3)
   })
 
   test("a message in the shown chat is a new entry", () => {

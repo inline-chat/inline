@@ -52,6 +52,26 @@ describe("ChatCache", () => {
     expect(s.windows()).toEqual([cid(1), cid(3)])
   })
 
+  it("keeps one chat warm, in no resident chat's place, until it is opened", () => {
+    const s = setup(1)
+    s.cache.open(cid(1)).release()
+    s.cache.warm(cid(2))
+    s.cache.warm(cid(2))
+    expect(s.windows()).toEqual([cid(1), cid(2)])
+    // Another one takes over; the resident chat stays.
+    s.cache.warm(cid(3))
+    expect(s.windows()).toEqual([cid(1), cid(3)])
+    // One that is resident already is left as it is.
+    s.cache.warm(cid(1))
+    expect(s.cache.resident.peek()).toEqual([cid(1), cid(3)])
+    const opened = s.cache.open(cid(3))
+    s.cache.warm(cid(4))
+    expect(s.created).toEqual([cid(1), cid(2), cid(3), cid(4)])
+    expect(s.windows()).toEqual([cid(1), cid(3), cid(4)])
+    opened.release()
+    expect(s.windows()).toEqual([cid(3), cid(4)])
+  })
+
   it("never releases a chat that is open in a pane, and releases it once the pane moves on", () => {
     const s = setup(1)
     s.pinned.add(cid(1))

@@ -19,13 +19,13 @@ type Deferred = { resolve: (outcome: SendOutcome) => void; reject: (error: unkno
 /** A controller with a virtual clock, a recording draft store and a send the test settles by hand. */
 const setup = (overrides: Partial<ComposerOptions> = {}) => {
   const time: ManualTime = manualTime()
-  const saves: { text: string; revision: number; entities: unknown[] }[] = []
+  const saves: { text: string; revision: number; entities: unknown[]; unseen?: unknown }[] = []
   const sent: SendRequest[] = []
   const pending: Deferred[] = []
   const controller = createComposerController({
     clock: time,
     safeUrl,
-    saveDraft: (text, entities, revision) => saves.push({ text, entities, revision }),
+    saveDraft: (text, entities, revision, unseen) => saves.push({ text, entities, revision, ...(unseen ? { unseen } : {}) }),
     send: (request) => {
       sent.push(request)
       return new Promise<SendOutcome>((resolve, reject) => pending.push({ resolve, reject }))
@@ -93,16 +93,185 @@ describe("draft persistence", () => {
     expect(saves[0]?.entities).toEqual([{ type: "bold", offset: 0, length: 4 }])
   })
 
-  it("raises its revision past a stored draft that lost to typed text, and saves over it", () => {
+  it("takes a stored draft that arrives while it is empty, without saving it back", () => {
+    const { time, saves, controller } = setup()
+    controller.followStored(null)
+    controller.followStored({ text: "stored", entities: [{ type: "bold", offset: 0, length: 6 }], revision: 7 })
+    expect(controller.doc.peek()).toMatchObject({ text: "stored", revision: 7 })
+    expect(controller.doc.peek().entities).toEqual([{ type: "bold", offset: 0, length: 6 }])
+    time.advance(1000)
+    expect(saves).toEqual([])
+  })
+
+  it("keeps typed text over a stored draft that arrives after it, and saves over that draft", () => {
     const { time, saves, controller } = setup()
     controller.insertText("typed first")
-    controller.raiseRevision(40)
+    controller.followStored({ text: "stored", revision: 40 })
     expect(controller.doc.peek()).toMatchObject({ text: "typed first", revision: 41 })
     time.advance(300)
     expect(saves).toEqual([{ text: "typed first", entities: [], revision: 41 }])
-    // Already past it: nothing moves.
-    controller.raiseRevision(10)
+    // An older row arriving late moves nothing.
+    controller.followStored({ text: "stored", revision: 40 })
     expect(controller.doc.peek().revision).toBe(41)
+  })
+
+  describe("before the store has answered", () => {
+    const starting = (initial?: { text: string; revision: number }) => setup({ storedKnown: false, ...(initial ? { initial } : {}) })
+
+    it("joins what was typed to a stored draft it had not seen, and saves both", () => {
+      const { time, saves, controller } = starting()
+      controller.insertText("typed first")
+      time.advance(1000)
+      // A save now could replace the draft nobody has seen here.
+      expect(saves).toEqual([])
+      controller.followStored({ text: "stored", entities: [{ type: "bold", offset: 0, length: 6 }], revision: 40 })
+      expect(controller.doc.peek()).toMatchObject({
+        text: "stored\ntyped first",
+        entities: [{ type: "bold", offset: 0, length: 6 }],
+        selection: collapsed("stored\ntyped first".length),
+      })
+      expect(controller.doc.peek().revision).toBeGreaterThan(40)
+      time.advance(300)
+      expect(saves.map((save) => save.text)).toEqual(["stored\ntyped first"])
+    })
+
+    it("keeps typing that continued an older copy of the draft", () => {
+      const { time, saves, controller } = starting({ text: "half a", revision: 6 })
+      controller.setSelection(collapsed(6))
+      controller.insertText(" more")
+      controller.followStored({ text: "half a thought", revision: 14 })
+      expect(controller.doc.peek().text).toBe("half a thought more")
+      time.advance(300)
+      expect(saves.map((save) => save.text)).toEqual(["half a thought more"])
+      expect(saves[0]!.revision).toBeGreaterThan(14)
+    })
+
+    it("keeps an edit inside an older copy of the draft over the stored one", () => {
+      const { time, saves, controller } = starting({ text: "half a", revision: 6 })
+      controller.setSelection({ anchor: 0, focus: 4 })
+      controller.insertText("whole")
+      controller.followStored({ text: "half a thought", revision: 14 })
+      time.advance(300)
+      expect(saves.map((save) => save.text)).toEqual(["whole a"])
+      expect(saves[0]!.revision).toBeGreaterThan(14)
+    })
+
+    it("shows the stored draft when nothing was typed, and empties when there is none", () => {
+      const newer = starting({ text: "half a", revision: 6 })
+      newer.controller.followStored({ text: "half a thought", revision: 14 })
+      expect(newer.controller.doc.peek().text).toBe("half a thought")
+      const gone = starting({ text: "sent since", revision: 6 })
+      gone.controller.followStored(null)
+      expect(gone.controller.doc.peek().text).toBe("")
+      for (const tab of [newer, gone]) {
+        tab.time.advance(1000)
+        expect(tab.saves).toEqual([])
+      }
+    })
+
+    it("saves what was typed once the store says there is no draft, and at once when the page hides", () => {
+      const answered = starting()
+      answered.controller.insertText("hello")
+      answered.controller.followStored(null)
+      answered.time.advance(300)
+      expect(answered.saves.map((save) => save.text)).toEqual(["hello"])
+      const hidden = starting()
+      hidden.controller.insertText("hello")
+      hidden.controller.flushDraft()
+      expect(hidden.saves.map((save) => save.text)).toEqual(["hello"])
+      // The page came back: what is typed on top is saved once the first save shows.
+      hidden.controller.insertText(" again")
+      hidden.controller.followStored({ text: "hello", revision: hidden.saves[0]!.revision })
+      hidden.time.advance(300)
+      expect(hidden.saves.map((save) => save.text)).toEqual(["hello", "hello again"])
+    })
+
+    it("says so on a save made when the chat is left, so it is joined to the stored draft and not dropped for it", () => {
+      const empty = starting()
+      empty.controller.insertText("hello")
+      empty.controller.dispose()
+      expect(empty.saves).toMatchObject([{ text: "hello", unseen: { from: "" } }])
+      const older = starting({ text: "half a", revision: 6 })
+      older.controller.setSelection(collapsed(6))
+      older.controller.insertText(" more")
+      older.controller.dispose()
+      expect(older.saves).toMatchObject([{ text: "half a more", unseen: { from: "half a" } }])
+      const known = setup()
+      known.controller.insertText("hello")
+      known.controller.dispose()
+      expect(known.saves[0]).not.toHaveProperty("unseen")
+    })
+
+    it("joins once when the page hid and came back before the store answered", () => {
+      const { time, saves, controller } = starting()
+      controller.insertText("hello")
+      controller.flushDraft()
+      controller.insertText(" again")
+      controller.flushDraft()
+      expect(saves.map((save) => save.unseen)).toEqual([{ from: "" }, { from: "", saved: "hello" }])
+      // The core joined it to the draft it had.
+      controller.followStored({ text: "stored\nhello again", revision: 41 })
+      expect(controller.doc.peek().text).toBe("stored\nhello again")
+      controller.insertText("!")
+      time.advance(300)
+      expect(saves.at(-1)).toMatchObject({ text: "stored\nhello again!" })
+      expect(saves.at(-1)).not.toHaveProperty("unseen")
+    })
+
+    it("shows the stored draft when what was typed was deleted again", () => {
+      const { controller } = starting()
+      controller.insertText("a")
+      controller.deleteBackward()
+      controller.followStored({ text: "stored", revision: 40 })
+      expect(controller.doc.peek().text).toBe("stored")
+    })
+
+    it("shows the stored draft after a message was sent", async () => {
+      const { controller, settle } = starting()
+      controller.insertText("sent early")
+      const sending = controller.send()
+      controller.followStored({ text: "stored", revision: 40 })
+      expect(controller.doc.peek().text).toBe("stored")
+      await settle({ status: "accepted" })
+      await sending
+      expect(controller.doc.peek().text).toBe("stored")
+    })
+  })
+
+  it("saves again over an older draft that kept a save from landing", () => {
+    const { time, saves, controller } = setup()
+    controller.insertText("typed")
+    time.advance(300)
+    // The core refused that save: it had a draft of a higher revision, which nobody here had seen.
+    controller.followStored({ text: "stored", revision: 40 })
+    expect(controller.doc.peek().text).toBe("typed")
+    time.advance(300)
+    expect(saves.at(-1)).toEqual({ text: "typed", entities: [], revision: 41 })
+  })
+
+  it("empties when the draft it shows is gone, and not when an older one goes after new typing was saved", () => {
+    const { time, controller } = setup()
+    controller.followStored({ text: "shared", revision: 3 })
+    controller.followStored(null)
+    expect(controller.doc.peek().text).toBe("")
+    // A row that comes back (the core changed) is shown again.
+    controller.followStored({ text: "shared", revision: 3 })
+    expect(controller.doc.peek().text).toBe("shared")
+    controller.insertText(" and more")
+    time.advance(300)
+    // The store reports the old row gone before it reports the save.
+    controller.followStored(null)
+    expect(controller.doc.peek().text).toBe("shared and more")
+  })
+
+  it("updates the draft waiting behind an edit", () => {
+    const { controller } = setup()
+    controller.followStored({ text: "draft", revision: 3 })
+    controller.startEdit({ messageId: msg("9") }, { text: "message" })
+    controller.followStored({ text: "draft from the other tab", revision: 5 })
+    expect(controller.doc.peek().text).toBe("message")
+    controller.cancelEdit()
+    expect(controller.doc.peek().text).toBe("draft from the other tab")
   })
 
   it("saves the pending draft on dispose", () => {
@@ -113,21 +282,132 @@ describe("draft persistence", () => {
   })
 })
 
+/** Two composers on one chat over one stored draft, as two tabs of the app have it. */
+describe("two tabs on one chat", () => {
+  const twoTabs = () => {
+    const time = manualTime()
+    let row: { text: string; revision: number } | null = null
+    let writes = 0
+    const publish = () => {
+      for (const tab of [one, two]) tab.followStored(row)
+    }
+    const tab = () =>
+      createComposerController({
+        clock: time,
+        safeUrl,
+        // The core's rules (`saveDraft` and `consumeDraft` in client/src/host/drafts.ts).
+        saveDraft: (text, _entities, revision) => {
+          writes++
+          if (row && row.revision > revision) return
+          row = text.trim() ? { text, revision } : null
+          publish()
+        },
+        send: async (request) => {
+          if (row && row.revision <= request.revision) row = null
+          publish()
+          return { status: "accepted" }
+        },
+      })
+    const one = tab()
+    const two = tab()
+    publish()
+    return { time, one, two, row: () => row, writes: () => writes }
+  }
+
+  it("shows the other tab's draft after a message that was sent before any draft of it was saved", async () => {
+    const t = twoTabs()
+    t.one.insertText("hello")
+    await t.one.send()
+    // The other tab counts its revisions from the start again: lower than the sent message's.
+    t.two.insertText("hi")
+    t.time.advance(300)
+    expect(t.one.doc.peek().text).toBe("hi")
+    t.one.insertText("!")
+    t.time.advance(300)
+    expect(t.row()?.text).toBe("hi!")
+    expect(t.two.doc.peek().text).toBe("hi!")
+  })
+
+  it("shows the other tab's draft after text was typed and deleted here", () => {
+    for (const pause of [0, 300]) {
+      const t = twoTabs()
+      for (const char of "abc") t.one.insertText(char)
+      t.time.advance(pause)
+      t.one.setSelection({ anchor: 0, focus: 3 })
+      t.one.deleteBackward()
+      t.time.advance(300)
+      t.two.insertText("hi")
+      t.time.advance(300)
+      expect(t.one.doc.peek().text).toBe("hi")
+    }
+  })
+
+  it("shows what the other tab types, and neither writes when nobody types", () => {
+    const t = twoTabs()
+    t.one.insertText("Hel")
+    t.time.advance(300)
+    expect(t.two.doc.peek().text).toBe("Hel")
+    t.one.insertText("lo there")
+    t.time.advance(300)
+    expect(t.two.doc.peek().text).toBe("Hello there")
+    expect(t.one.doc.peek().text).toBe("Hello there")
+    expect(t.writes()).toBe(2)
+    t.time.advance(10_000)
+    expect(t.writes()).toBe(2)
+  })
+
+  it("settles on the last typing when both type", () => {
+    const t = twoTabs()
+    t.one.insertText("from one")
+    t.time.advance(100)
+    t.two.insertText("from two")
+    t.time.advance(10_000)
+    const settled = t.writes()
+    expect(t.row()?.text).toBe("from two")
+    expect(t.one.doc.peek().text).toBe("from two")
+    expect(t.two.doc.peek().text).toBe("from two")
+    t.time.advance(10_000)
+    expect(t.writes()).toBe(settled)
+  })
+
+  it("empties both when one sends, and leaves no draft behind", async () => {
+    const t = twoTabs()
+    t.one.insertText("Hello")
+    t.time.advance(300)
+    await t.one.send()
+    expect(t.one.doc.peek().text).toBe("")
+    expect(t.two.doc.peek().text).toBe("")
+    t.time.advance(10_000)
+    expect(t.row()).toBeNull()
+  })
+
+  it("keeps what the other tab has not saved yet when one sends", async () => {
+    const t = twoTabs()
+    t.one.insertText("Hello")
+    t.time.advance(300)
+    t.two.insertText(" world")
+    await t.one.send()
+    t.time.advance(10_000)
+    expect(t.two.doc.peek().text).toBe("Hello world")
+    expect(t.row()?.text).toBe("Hello world")
+  })
+})
+
 describe("send", () => {
-  it("sends trimmed text with entities and the reply, and clears after acceptance", async () => {
+  it("sends trimmed text with entities and the reply, and is empty at once", async () => {
     const { time, saves, sent, controller, settle } = setup()
     controller.setReply({ messageId: msg("5") })
     controller.insertText("  hello  ")
     const revision = controller.doc.peek().revision
     void controller.send()
     expect(sent).toEqual([{ kind: "send", text: "hello", entities: [], revision, replyTo: { messageId: msg("5") } }])
-    expect(controller.doc.peek().text).toBe("  hello  ")
-    expect(controller.canSend.peek()).toBe(false)
-    await settle({ status: "accepted" })
     expect(controller.doc.peek().text).toBe("")
     expect(controller.doc.peek().revision).toBeGreaterThan(revision)
     expect(controller.reply.peek()).toBeNull()
     expect(controller.canUndo.peek()).toBe(false)
+    expect(controller.sending.peek()).toBe(false)
+    await settle({ status: "accepted" })
+    expect(controller.doc.peek().text).toBe("")
     // The pending save of the sent text was cancelled, and clearing saves nothing.
     time.advance(1000)
     controller.flushDraft()
@@ -145,23 +425,66 @@ describe("send", () => {
     expect(saves).toEqual([])
   })
 
-  it("a send rejected after an in-flight flush still saves the draft", async () => {
-    const { time, saves, controller, settle } = setup()
+  it("a send refused after the chat was left is saved as the draft", async () => {
+    const { saves, controller, settle } = setup()
     controller.insertText("retry me")
     void controller.send()
-    controller.flushDraft()
+    controller.dispose()
     expect(saves).toEqual([])
     await settle({ status: "rejected", reason: "failed" })
-    time.advance(300)
     expect(saves.map((s) => s.text)).toEqual(["retry me"])
   })
 
-  it("keeps the text when the intent is rejected, says why, and saves the draft", async () => {
+  it("keeps every refused message of a chat that was left, in order", async () => {
+    const { saves, controller, settle } = setup()
+    controller.insertText("first")
+    void controller.send()
+    controller.insertText("second")
+    void controller.send()
+    controller.insertText("typing")
+    controller.dispose()
+    await settle({ status: "rejected", reason: "storageFull" })
+    await settle({ status: "rejected", reason: "storageFull" })
+    expect(saves.at(-1)!.text).toBe("first\nsecond\ntyping")
+    const revisions = saves.map((save) => save.revision)
+    expect(revisions).toEqual([...new Set(revisions)].sort((a, b) => a - b))
+  })
+
+  it("puts a message refused after the chat was left into the composer that shows the chat now", async () => {
+    const next = setup()
+    const { saves, controller, settle } = setup({ heir: () => next.controller })
+    controller.insertText("unsent")
+    void controller.send()
+    controller.dispose()
+    next.controller.insertText("typing")
+    await settle({ status: "rejected", reason: "storageFull" })
+    expect(next.controller.doc.peek().text).toBe("unsent\ntyping")
+    expect(next.controller.error.peek()).toBe("storageFull")
+    // The composer that has it saves it; an older save from here would only lose to that one.
+    expect(saves).toEqual([])
+  })
+
+  it("with files, a message refused after the chat was left is saved as the draft", async () => {
+    const { saves, controller, settle } = setup({ hasAttachments: signal(true) })
+    controller.insertText("caption")
+    void controller.send()
+    controller.dispose()
+    expect(saves).toEqual([])
+    await settle({ status: "rejected", reason: "storageFull" })
+    expect(saves.map((save) => save.text)).toEqual(["caption"])
+  })
+
+  it("puts the text, its formatting and the reply back when the intent is refused, says why, and saves the draft", async () => {
     const { time, saves, controller, settle } = setup()
+    controller.setReply({ messageId: msg("5") })
+    controller.toggleMark("bold")
     controller.insertText("keep me")
+    const before = controller.doc.peek()
     void controller.send()
     await settle({ status: "rejected", reason: "storageFull" })
-    expect(controller.doc.peek().text).toBe("keep me")
+    expect(controller.doc.peek()).toMatchObject({ text: "keep me", entities: before.entities, selection: before.selection })
+    expect(before.entities).toHaveLength(1)
+    expect(controller.reply.peek()).toEqual({ messageId: msg("5") })
     expect(controller.error.peek()).toBe("storageFull")
     expect(controller.canSend.peek()).toBe(true)
     time.advance(300)
@@ -181,11 +504,58 @@ describe("send", () => {
     expect(controller.error.peek()).toBe("failed")
   })
 
-  it("keeps only what was typed after the sent text while the intent was committed", async () => {
+  it("takes the next message while the one before it is being committed", async () => {
     const { time, saves, sent, controller, settle } = setup()
+    controller.insertText("first")
+    void controller.send()
+    controller.insertText("second")
+    expect(controller.canSend.peek()).toBe(true)
+    void controller.send()
+    controller.insertText("third")
+    expect(sent.map((s) => s.text)).toEqual(["first", "second"])
+    expect(sent[1]!.revision).toBeGreaterThan(sent[0]!.revision)
+    await settle({ status: "accepted" })
+    await settle({ status: "accepted" })
+    expect(controller.doc.peek().text).toBe("third")
+    time.advance(300)
+    expect(saves.map((s) => s.text)).toEqual(["third"])
+  })
+
+  it("puts refused messages back in order, before what was typed since, and leaves the caret with the typing", async () => {
+    const { controller, settle } = setup()
+    controller.insertText("first")
+    void controller.send()
+    controller.insertText("second")
+    void controller.send()
+    controller.insertText("typing")
+    controller.setSelection(collapsed(3))
+    await settle({ status: "rejected", reason: "storageFull" })
+    expect(controller.doc.peek().text).toBe("first\ntyping")
+    await settle({ status: "rejected", reason: "storageFull" })
+    const doc = controller.doc.peek()
+    expect(doc.text).toBe("first\nsecond\ntyping")
+    expect(doc.text.slice(doc.selection.focus)).toBe("ing")
+  })
+
+  it("puts a refused message with the draft behind an edit, not into the edit", async () => {
+    const { saves, controller, settle } = setup()
+    controller.insertText("unsent")
+    void controller.send()
+    controller.startEdit({ messageId: msg("9") }, { text: "message" })
+    await settle({ status: "rejected", reason: "storageFull" })
+    expect(controller.doc.peek().text).toBe("message")
+    expect(saves.map((s) => s.text)).toEqual(["unsent"])
+    controller.cancelEdit()
+    expect(controller.doc.peek().text).toBe("unsent")
+  })
+
+  it("with files, keeps the text until the core has the message, and only what was typed after it", async () => {
+    const { time, saves, sent, controller, settle } = setup({ hasAttachments: signal(true) })
     controller.setReply({ messageId: msg("5") })
     controller.insertText("first")
     void controller.send()
+    expect(controller.doc.peek().text).toBe("first")
+    expect(controller.canSend.peek()).toBe(false)
     controller.insertText(" more")
     await settle({ status: "accepted" })
     // The sent text is gone, so Return does not send it twice.
@@ -198,8 +568,8 @@ describe("send", () => {
     await settle({ status: "accepted" })
   })
 
-  it("keeps everything when the sent text itself changed while the intent was committed", async () => {
-    const { time, saves, controller, settle } = setup()
+  it("with files, keeps everything when the sent text itself changed while the intent was committed", async () => {
+    const { time, saves, controller, settle } = setup({ hasAttachments: signal(true) })
     controller.insertText("first")
     void controller.send()
     controller.selectAll()
@@ -210,7 +580,7 @@ describe("send", () => {
     expect(saves.map((s) => s.text)).toEqual(["other"])
   })
 
-  it("does not send twice while a send is pending, or send whitespace", async () => {
+  it("does not send the same text twice, or send whitespace", async () => {
     const { sent, controller, settle } = setup()
     controller.insertText(" \n ")
     expect(controller.canSend.peek()).toBe(false)

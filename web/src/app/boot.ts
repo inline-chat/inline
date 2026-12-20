@@ -40,6 +40,7 @@ import { createPermissionPrompt, type PermissionPrompt } from "../features/notif
 import { broadcastPreferencesChannel, PreferencesStore, webPreferencesStorage } from "../features/settings/preferences"
 import type { ServiceWorkerController } from "../sw/register"
 import { readBootSnapshot } from "./boot-snapshot"
+import { eraseKeptText } from "./kept-text"
 import { buildDiagnostics } from "./diagnostics"
 import { eraseAccountEmoji } from "./emoji-storage"
 import { bindFocusGuard, bindWindowKeyboard } from "./focus"
@@ -104,9 +105,17 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
       return undefined
     }
   })()
+  const signedOut = (() => {
+    try {
+      return browserStorage?.getItem(`${AUTH_STORAGE_KEY}:logout-pending`) === "1"
+    } catch {
+      return false
+    }
+  })()
+  if (signedOut) eraseKeptText(browserStorage)
   const snapshotRead = readBootSnapshot(browserStorage, {
     buildId: BUILD_ID,
-    signedOut: () => browserStorage?.getItem(`${AUTH_STORAGE_KEY}:logout-pending`) === "1",
+    signedOut: () => signedOut,
     now: () => performance.now(),
   })
   log.info("boot snapshot", {
@@ -269,7 +278,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     keyboardPlatform: detectPlatform({ navigator, desktop: false }),
     clock: browserClock(),
     metrics,
-    storage: localStorage,
+    ...(browserStorage ? { storage: browserStorage } : {}),
     buildId: BUILD_ID,
     protocol: CORE_PROTOCOL_VERSION,
     history: () => history,
@@ -300,7 +309,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     attachSession: {
       ownsBadge: true,
       attach: (session, current) => {
-        notificationPrompt.set(createPermissionPrompt({ notifications: platform.notifications, storage: localStorage }))
+        notificationPrompt.set(createPermissionPrompt({ notifications: platform.notifications, ...(browserStorage ? { storage: browserStorage } : {}) }))
         let ended = false
         let detach: (() => void) | undefined
         warmup.add(async () => {

@@ -14,7 +14,7 @@ import { signal } from "@inline/reactive"
 import { attach } from "@inline/reactive/solid"
 import { countRender } from "@inline/reactive/solid/testing"
 import type { ItemKey, TimelineItem } from "@inline/timeline"
-import { Badge, ChevronDownIcon, IconButton, Progress, sx } from "@inline/ui/solid"
+import { Badge, Button, ChevronDownIcon, IconButton, Progress, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
@@ -25,6 +25,7 @@ import { space } from "@inline/ui/tokens/space.stylex"
 import { Dynamic, type JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { children, For, Match, Show, Switch, type Accessor } from "solid-js"
+import type { NewerEdge as NewerEdgeState, OlderEdge as OlderEdgeState } from "./chrome"
 import { formatLatestCount, latestButtonLabel } from "./format"
 import type { TimelineSurface } from "./surface"
 
@@ -49,6 +50,8 @@ export type TimelineViewProps = {
   label?: string
   /** Shown when the chat has no messages. */
   empty?: JSX.Element
+  /** Ask again for a page that never came ("Try Again"): the first one (`latest`), or the one at an end. */
+  onRetry?: (range: "latest" | "older" | "newer") => void
   /** Floating buttons stacked above jump-to-latest (the chat's unread mentions and reactions). */
   floating?: JSX.Element
   /**
@@ -69,11 +72,11 @@ export function TimelineView(props: TimelineViewProps) {
   const floating = children(() => props.floating)
   return (
     <div ref={attach(props.surface.root)} {...stylex.attrs(styles.root, props.centered ? styles.centered : null, props.style)}>
-      <TimelineScroller surface={props.surface} renderItem={props.renderItem} label={props.label ?? "Messages"} />
+      <TimelineScroller surface={props.surface} renderItem={props.renderItem} label={props.label ?? "Messages"} onRetry={props.onRetry} />
       <Show when={stickyModule.get()}>
         {(sticky) => <Dynamic component={sticky().StickyLayer} surface={props.surface} render={props.stickyHeader} />}
       </Show>
-      <TimelineStatus surface={props.surface} empty={props.empty} />
+      <TimelineStatus surface={props.surface} empty={props.empty} onRetry={props.onRetry} />
       <LatestButton surface={props.surface} />
       <Show when={floating()}>
         <div {...stylex.attrs(styles.floating)}>{floating()}</div>
@@ -85,7 +88,12 @@ export function TimelineView(props: TimelineViewProps) {
 // ---------------------------------------------------------------------------
 // Scroll container and rows
 
-function TimelineScroller(props: { surface: TimelineSurface; renderItem: RenderTimelineItem; label: string }) {
+function TimelineScroller(props: {
+  surface: TimelineSurface
+  renderItem: RenderTimelineItem
+  label: string
+  onRetry: TimelineViewProps["onRetry"]
+}) {
   countRender("timeline:scroller")
   const hidden = () => props.surface.controller.hidden.get()
   return (
@@ -102,9 +110,9 @@ function TimelineScroller(props: { surface: TimelineSurface; renderItem: RenderT
     >
       {/* data-timeline-content is CONTENT_ATTRIBUTE: the DOM host's rows are this element's keyed children. */}
       <div data-timeline-content="" {...stylex.attrs(styles.content)}>
-        <OlderEdge surface={props.surface} />
+        <OlderEdge surface={props.surface} onRetry={props.onRetry} />
         <TimelineRows surface={props.surface} renderItem={props.renderItem} />
-        <NewerEdge surface={props.surface} />
+        <NewerEdge surface={props.surface} onRetry={props.onRetry} />
       </div>
     </div>
   )
@@ -149,42 +157,73 @@ function TimelineRow(props: { surface: TimelineSurface; itemKey: ItemKey; render
   )
 }
 
+type EdgeProps = { surface: TimelineSurface; onRetry: TimelineViewProps["onRetry"] }
+
 /** Fixed-height reserve above the first row; its height never changes (see chrome.ts). */
-function OlderEdge(props: { surface: TimelineSurface }) {
-  const loading = () => props.surface.olderEdge.get() === "loading"
-  return (
-    <div aria-hidden={loading() ? "false" : "true"} {...stylex.attrs(styles.edge)}>
-      <Show when={loading()}>
-        <Progress variant="spinner" label="Loading older messages" />
-      </Show>
-    </div>
-  )
+function OlderEdge(props: EdgeProps) {
+  const state = () => props.surface.olderEdge.get()
+  return <EdgeReserve state={state()} range="older" onRetry={props.onRetry} />
 }
 
 /** Fixed-height placeholder below the last row while the rendered rows stop short of the live end. */
-function NewerEdge(props: { surface: TimelineSurface }) {
+function NewerEdge(props: EdgeProps) {
   const state = () => props.surface.newerEdge.get()
   return (
     <Show when={state() !== "none"}>
-      <div aria-hidden={state() === "loading" ? "false" : "true"} {...stylex.attrs(styles.edge)}>
-        <Show when={state() === "loading"}>
-          <Progress variant="spinner" label="Loading newer messages" />
-        </Show>
-      </div>
+      <EdgeReserve state={state()} range="newer" onRetry={props.onRetry} />
     </Show>
+  )
+}
+
+/** One end's reserve: empty, a spinner while its page is on the way, or the way to ask again when it never came. */
+function EdgeReserve(props: { state: OlderEdgeState | NewerEdgeState; range: "older" | "newer"; onRetry: TimelineViewProps["onRetry"] }) {
+  const says = () => props.state === "loading" || props.state === "failed"
+  return (
+    <div aria-hidden={says() ? "false" : "true"} {...stylex.attrs(styles.edge)}>
+      <Switch>
+        <Match when={props.state === "loading"}>
+          <Progress variant="spinner" label={`Loading ${props.range} messages`} />
+        </Match>
+        <Match when={props.state === "failed"}>
+          <span role="status" {...stylex.attrs(styles.emptyText)}>{`Couldn't load ${props.range} messages`}</span>
+          <Button size="small" variant="plain" onMouseDown={keepFocus} onClick={() => props.onRetry?.(props.range)}>
+            Try Again
+          </Button>
+        </Match>
+      </Switch>
+    </div>
   )
 }
 
 // ---------------------------------------------------------------------------
 // Chrome
 
-/** The spinner over a hidden list (after the controller's delay), or the empty state. Overlays: no layout. */
-function TimelineStatus(props: { surface: TimelineSurface; empty: JSX.Element | undefined }) {
+/**
+ * What shows instead of rows: a spinner over a hidden list (after the
+ * controller's delay) or an empty one (after the style's), a refused first
+ * page, or the empty state. Overlays: no layout.
+ */
+function TimelineStatus(props: { surface: TimelineSurface; empty: JSX.Element | undefined; onRetry: TimelineViewProps["onRetry"] }) {
   return (
     <Switch>
       <Match when={props.surface.controller.spinner.get()}>
         <div {...stylex.attrs(styles.overlay)}>
           <Progress variant="spinner" label="Loading messages" />
+        </div>
+      </Match>
+      <Match when={props.surface.loadingFirst.get()}>
+        <div {...stylex.attrs(styles.overlay, styles.late)}>
+          <Progress variant="spinner" label="Loading messages" />
+        </div>
+      </Match>
+      <Match when={props.surface.failed.get()}>
+        <div role="status" {...stylex.attrs(styles.overlay, styles.failed)}>
+          <p {...stylex.attrs(styles.emptyText)}>Couldn't load messages</p>
+          <Show when={props.onRetry}>
+            <span {...stylex.attrs(styles.retry)}>
+              <Button onClick={() => props.onRetry?.("latest")}>Try Again</Button>
+            </span>
+          </Show>
         </div>
       </Match>
       <Match when={props.surface.empty.get()}>
@@ -245,6 +284,8 @@ const flashStatic = stylex.keyframes({
   "100%": { opacity: 0 },
 })
 
+const appear = stylex.keyframes({ from: { opacity: 0 }, to: { opacity: 1 } })
+
 /** Mac `ChatLayoutMetrics.maximumWidth`: the messages' column, which the composer under them shares. */
 const CHAT_COLUMN_WIDTH = "850px"
 
@@ -274,7 +315,8 @@ const styles = stylex.create({
     overscrollBehavior: "contain",
     scrollbarWidth: "thin",
     scrollbarColor: `${color.tertiaryLabel} transparent`,
-    outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
+    // The message area is the window's main region: a ring around all of it reads as an error. Rows and buttons keep theirs.
+    outline: { default: "none", "@media (forced-colors: active)": { default: "none", ":focus-visible": "2px solid Highlight" } },
     outlineOffset: "-2px",
   },
   hidden: {
@@ -285,10 +327,6 @@ const styles = stylex.create({
   revealed: {
     visibility: "visible",
     opacity: 1,
-    // REVEAL_FADE_MS (200 ms ease-out, Mac `revealListAfterLayout`); none under reduced motion.
-    transitionProperty: "opacity",
-    transitionDuration: { default: "200ms", "@media (prefers-reduced-motion: reduce)": "0s" },
-    transitionTimingFunction: motion.easeOut,
   },
   content: {
     display: "flex",
@@ -324,6 +362,7 @@ const styles = stylex.create({
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
+    gap: space.xs,
     flexShrink: 0,
     blockSize: "40px",
     overflow: "hidden",
@@ -339,6 +378,15 @@ const styles = stylex.create({
     paddingBlockEnd: "var(--timeline-inset-bottom, 0px)",
     pointerEvents: "none",
   },
+  // A page that arrives quickly shows no spinner at all (the controller's own wait is `UNREAD_SPINNER_DELAY_MS`).
+  late: {
+    animationName: appear,
+    animationDuration: "150ms",
+    animationDelay: "250ms",
+    animationFillMode: "backwards",
+  },
+  failed: { flexDirection: "column", gap: space.md },
+  retry: { pointerEvents: "auto" },
   emptyText: {
     margin: 0,
     color: color.secondaryLabel,

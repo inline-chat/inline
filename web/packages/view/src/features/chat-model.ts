@@ -29,6 +29,7 @@ import {
   type ReactionSummary,
   type RowKey,
   type TxId,
+  type UnseenDraft,
   type UserRow,
   type WindowAnchor,
   type WindowResource,
@@ -47,6 +48,7 @@ import {
   type StoreClient,
   type SubscriptionHandle,
 } from "@inline/reactive"
+import { DraftSaves, type UnfinishedEdit } from "./drafts"
 import { chatAvatar, chatTitle, compareMessageIds, type AvatarInput } from "./helpers"
 import { actionHandle, type ActionHandle, type IntentTracker } from "./intent-outcome"
 import { canEditMessage, messageAbilities, type MessageAbilities } from "./message-abilities"
@@ -60,6 +62,10 @@ export type ChatWindowState = {
   readonly hasNewer: boolean
   readonly atLatest: boolean
   readonly loading: WindowResource["loading"]
+  /** The server refused the first page and there is nothing to show: not an empty chat. `ensureLatest()` tries again. */
+  readonly failed?: true
+  /** The older or newer page last asked for never came: `ensure` that end to try again. */
+  readonly failedEdge?: "older" | "newer"
   /** The read marker captured when the window opened (rule 1). Fixed for the visit. */
   readonly unreadBoundary?: MessageID
   /**
@@ -190,6 +196,8 @@ export type ChatModelOptions = {
    * one frame.
    */
   readonly intents?: IntentTracker
+  /** Where drafts are saved. The session passes its own, so a refused draft outlives this model. */
+  readonly drafts?: DraftSaves
   /**
    * Posts a command the store client has no method for (`trimWindow`). The
    * session passes its core endpoint's `post`. Without it `trimWindow` does
@@ -208,6 +216,8 @@ export class ChatModel {
   readonly header: ReadSignal<ChatHeader>
   /** The saved draft, for the composer's `initial` and `setDraft`. */
   readonly draft: ReadSignal<DraftRow | undefined>
+  /** Whether the core has answered for `draft`. Before, it is the boot snapshot's, or nothing yet. */
+  readonly draftKnown: ReadSignal<boolean>
   readonly readState: ReadSignal<ChatReadState | undefined>
 
   readonly #options: ChatModelOptions
@@ -215,7 +225,9 @@ export class ChatModel {
   readonly #window: SubscriptionHandle
   readonly #chatSub: SubscriptionHandle
   readonly #draftSub: SubscriptionHandle
+  readonly #drafts: DraftSaves
   #peerSub: SubscriptionHandle | undefined
+  #rosterSub: SubscriptionHandle | undefined
   readonly #reads: ReadMarker
   /** A read-all for a hand-set unread mark is on its way (one at a time). */
   #clearingMark = false
@@ -224,6 +236,8 @@ export class ChatModel {
   readonly #newClientKey: () => string
   /** Client keys of sends that ended `uncertain`, by draft revision and text. */
   readonly #uncertain = new Map<string, string>()
+  /** The last `request` was for the newest messages. */
+  #headingToLatest = false
   /** The last range sent with `trimWindow`; a repeat is not sent again until the window moves. */
   #lastTrim: WindowKeep | undefined
   #users = 0
@@ -233,6 +247,7 @@ export class ChatModel {
     this.#options = options
     this.#client = options.client
     this.chatId = options.chatId
+    this.#drafts = options.drafts ?? new DraftSaves(options.client)
     this.#now = options.now ?? Date.now
     this.#newClientKey = options.newClientKey ?? (() => defaultClientKey())
     const { client, chatId } = options
@@ -257,6 +272,8 @@ export class ChatModel {
           hasNewer: value.hasNewer,
           atLatest: value.atLatest,
           loading: value.loading,
+          ...(value.failed ? { failed: true as const } : {}),
+          ...(value.failedEdge ? { failedEdge: value.failedEdge } : {}),
           ...(value.unreadBoundary ? { unreadBoundary: value.unreadBoundary } : {}),
           ...(value.certifiedThrough ? { certifiedThrough: value.certifiedThrough } : {}),
         }
@@ -267,16 +284,8 @@ export class ChatModel {
     const chatRow = store.row("chat", chatId)
     this.chat = { get: () => chatRow.get(), peek: () => chatRow.peek() }
     const draftRow = store.row("draft", chatId)
-    const draftKey = rowKey("draft", chatId)
-    this.draft = computed(() => {
-      const row = draftRow.get()
-      // A draft restored from the boot snapshot can be older than the core's:
-      // the last keystrokes are saved as the page hides, after the snapshot
-      // read the store. The composer starts from the core's draft instead
-      // (the sidebar still shows the restored one until then).
-      if (store.provisionalSubs.get().size > 0 && store.isProvisional(draftKey)) return undefined
-      return row
-    })
+    this.draft = { get: () => draftRow.get(), peek: () => draftRow.peek() }
+    this.draftKnown = store.answered(this.#draftSub.sub)
     const peerUserId = computed(() => options.dialog?.get()?.peerUserId ?? chatRow.get()?.peerUserId)
     this.peer = computed(() => {
       const id = peerUserId.get()
@@ -353,6 +362,16 @@ export class ChatModel {
     return this.#disposed
   }
 
+  /**
+   * The people with access (`chatParticipants` row keys). Asked for on first
+   * read and kept with the model, so a chat shown again has them at once.
+   */
+  get roster(): ReadSignal<readonly RowKey[]> {
+    if (this.#disposed) return { get: () => [], peek: () => [] }
+    this.#rosterSub ??= this.#client.subscribe({ kind: "chatParticipants", chatId: this.chatId })
+    return this.#rosterSub.list
+  }
+
   // MARK: - Users
 
   /** Count one user. Returns the release function (idempotent). */
@@ -394,6 +413,7 @@ export class ChatModel {
 
   /** The timeline controller's `request`, mapped onto `ensure`. */
   request(range: "older" | "newer" | "latest" | { around: MessageID }): void {
+    this.#headingToLatest = range === "latest"
     // The window grows or moves: a later trim to the same range releases rows again.
     this.#lastTrim = undefined
     this.#window.ensure(range)
@@ -405,6 +425,11 @@ export class ChatModel {
    * releases the rows outside it (it may keep more). Not sent when it would
    * release nothing, or when it repeats the last range sent before the window
    * moved. Returns whether a command was posted.
+   *
+   * The core may be ahead of this window: a message just sent, or a page just
+   * loaded. So an end that keeps the last row known here is left open, and
+   * nothing is trimmed while the window is on its way to latest. A closed end
+   * there once made the core drop the message that was just sent.
    */
   trimWindow(keep: WindowKeep): boolean {
     const post = this.#options.post
@@ -415,8 +440,16 @@ export class ChatModel {
     if (!bounds || (compareMessageIds(keep.from, bounds.from) <= 0 && compareMessageIds(keep.to, bounds.to) >= 0)) {
       return false
     }
+    if (this.#headingToLatest && !this.window.peek().atLatest) return false
     this.#lastTrim = { from: keep.from, to: keep.to }
-    post({ kind: "trimWindow", sub: this.#window.sub, keep: { from: keep.from, to: keep.to } })
+    post({
+      kind: "trimWindow",
+      sub: this.#window.sub,
+      keep: {
+        ...(compareMessageIds(keep.from, bounds.from) > 0 ? { from: keep.from } : {}),
+        ...(compareMessageIds(keep.to, bounds.to) < 0 ? { to: keep.to } : {}),
+      },
+    })
     return true
   }
 
@@ -758,16 +791,29 @@ export class ChatModel {
 
   // MARK: - Draft and read state
 
-  /** Persist the composer's draft. An older revision than the saved one is ignored by the core. */
-  saveDraft(text: string, entities: readonly Entity[] | undefined, revision: number): void {
-    if (this.#disposed) return
-    this.#client.intent({
-      kind: "saveDraft",
-      chatId: this.chatId,
-      text,
-      ...(entities && entities.length > 0 ? { entities: [...entities] } : {}),
-      revision,
-    })
+  /**
+   * Persist the composer's draft. An older revision than the saved one is ignored by the core.
+   * Works after disposal too: a message refused late becomes the draft of a chat that left the cache.
+   */
+  saveDraft(text: string, entities: readonly Entity[] | undefined, revision: number, unseen?: UnseenDraft): void {
+    this.#drafts.save(this.chatId, text, entities, revision, unseen)
+  }
+
+  /** Keep the edit the composer is closing with. It outlives this model, as a draft does. */
+  keepUnfinishedEdit(edit: UnfinishedEdit): void {
+    this.#drafts.unfinishedEdits.set(this.chatId, edit)
+  }
+
+  /** The edit the chat was left with, once: the composer has it from here. */
+  takeUnfinishedEdit(): UnfinishedEdit | undefined {
+    const edit = this.#drafts.unfinishedEdits.get(this.chatId)
+    this.#drafts.unfinishedEdits.delete(this.chatId)
+    return edit
+  }
+
+  /** The core committed a send made from `revision` of the composer, with files or without. */
+  draftSent(revision: number): void {
+    this.#drafts.committed(this.chatId, revision)
   }
 
   /**
@@ -816,6 +862,7 @@ export class ChatModel {
     this.#window.unsubscribe()
     this.#chatSub.unsubscribe()
     this.#draftSub.unsubscribe()
+    this.#rosterSub?.unsubscribe()
   }
 }
 

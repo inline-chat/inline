@@ -13,7 +13,7 @@ import { rowKey } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { computed, effect, signal, untracked, type ReadSignal } from "@inline/reactive"
 import type { AccountSession } from "@inline/view/features"
-import { actionHandle, type ActionOutcome } from "@inline/view/features"
+import { actionHandle, isOnline, type ActionOutcome } from "@inline/view/features"
 
 export type ConfirmedOutcome = Extract<ActionOutcome, { status: "confirmed" }>
 
@@ -83,12 +83,15 @@ export class ActionForm {
 /** The account's spaces, for a space picker. Subscribes while the pane is open. */
 export class SpacesList {
   readonly spaces: ReadSignal<readonly SpaceRow[]>
+  /** Whether the core has answered: before, a space missing here may still be one. */
+  readonly known: ReadSignal<boolean>
   readonly #unsubscribe: () => void
 
   constructor(session: AccountSession) {
     const handle = session.client.subscribe({ kind: "spaces" })
     const store = session.client.store
     this.#unsubscribe = () => handle.unsubscribe()
+    this.known = store.answered(handle.sub)
     this.spaces = computed(() =>
       handle.list
         .get()
@@ -245,7 +248,7 @@ export class BotList {
     this.form = new ActionForm(session)
     // Loads once connected (Settings opened at startup comes before the connection).
     this.#stop = effect(() => {
-      if (session.coreResource.get()?.connection !== "connected" || this.bots.peek() !== undefined || this.form.busy.peek()) return
+      if (!isOnline(session.coreResource.get()?.connection) || this.bots.peek() !== undefined || this.form.busy.peek()) return
       void untracked(() => this.load())
     })
   }
@@ -457,7 +460,7 @@ export class DeviceList {
     this.form = new ActionForm(session)
     // Loads once connected (a settings page opened at startup is often first).
     this.#stop = effect(() => {
-      if (session.coreResource.get()?.connection !== "connected" || this.sessions.peek() !== undefined || this.form.busy.peek()) return
+      if (!isOnline(session.coreResource.get()?.connection) || this.sessions.peek() !== undefined || this.form.busy.peek()) return
       void untracked(() => this.load())
     })
   }

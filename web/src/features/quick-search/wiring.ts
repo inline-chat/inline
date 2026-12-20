@@ -20,7 +20,7 @@
 import { rowKey, type ChatRow, type DialogRow, type RowKey, type SpaceRow, type UserRow } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { computed, effect, untracked, type Clock, type Dispose, type ReadSignal, type SubscriptionHandle } from "@inline/reactive"
-import { detectPlatform, type Command, type CommandRegistry, type Destination, type OpenIntent, type Platform, type ScopeId } from "@inline/view"
+import { detectPlatform, type CommandRegistry, type Destination, type OpenIntent, type Platform, type ScopeId } from "@inline/view"
 import { destinationChatId, type AccountSession } from "@inline/view/features"
 import {
   QuickSearchModel,
@@ -67,8 +67,6 @@ export type QuickSearchWiringOptions = {
   readonly messages?: QuickSearchMessageSource
   /** Server people: `createCoreRemoteSource({ client: session.client })` (core-sources.ts). */
   readonly remote?: QuickSearchRemoteSource
-  /** Extra words a command is found by. */
-  readonly commandKeywords?: (command: Command) => readonly string[]
   /** Subscribe the `all` and `archived` sidebar lists so they are searchable. Default true. */
   readonly includeAllChats?: boolean
   /** Timing overrides (tests, labs). */
@@ -235,7 +233,6 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
     context,
     ...(options.messages ? { messages: options.messages } : {}),
     ...(options.remote ? { remote: options.remote } : {}),
-    ...(options.commandKeywords ? { commandKeywords: options.commandKeywords } : {}),
     ...(options.timing ? { timing: options.timing } : {}),
   })
 

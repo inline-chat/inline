@@ -59,15 +59,11 @@ const styles = stylex.create({
     flexShrink: 0,
     blockSize: size.toolbar,
     paddingInline: space.lg,
-    borderBlockEndWidth: 1,
-    borderBlockEndStyle: "solid",
-    borderBlockEndColor: color.separator,
     backgroundColor: color.windowBackground,
     userSelect: "none",
   },
   sidebar: {
     backgroundColor: color.sidebarBackground,
-    borderBlockEndColor: "transparent",
   },
   controls: {
     display: "flex",

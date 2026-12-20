@@ -70,6 +70,7 @@ export const afterFirstPaint = [
   "emoji",
   "emojiPickers",
   "quickSearch",
+  "chatInfo",
   "settings",
   "accountPanes",
 ] as const satisfies readonly ChunkName[]
