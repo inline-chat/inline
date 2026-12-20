@@ -768,6 +768,12 @@ export interface UserProfilePhoto {
      * @generated from protobuf field: optional string file_unique_id = 4;
      */
     fileUniqueId?: string;
+    /**
+     * Copy of Photo.transparent, so drawing the photo needs no extra fetch.
+     *
+     * @generated from protobuf field: optional bool transparent = 5;
+     */
+    transparent?: boolean;
 }
 /**
  * @generated from protobuf message Dialog
@@ -6095,6 +6101,13 @@ export interface Photo {
      * @generated from protobuf field: Photo.Format format = 4;
      */
     format: Photo_Format;
+    /**
+     * Any of the photo is see-through, such as the background of a logo. False for a PNG that only
+     * has an opaque alpha channel. Unset: not known, as for photos from before this field.
+     *
+     * @generated from protobuf field: optional bool transparent = 5;
+     */
+    transparent?: boolean;
     /**
      * Unique identifier of the file
      *
@@ -22165,7 +22178,8 @@ class UserProfilePhoto$Type extends MessageType<UserProfilePhoto> {
             { no: 1, name: "photo_id", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
             { no: 2, name: "stripped_thumb", kind: "scalar", opt: true, T: 12 /*ScalarType.BYTES*/ },
             { no: 3, name: "cdn_url", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
-            { no: 4, name: "file_unique_id", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
+            { no: 4, name: "file_unique_id", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 5, name: "transparent", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ }
         ]);
     }
     create(value?: PartialMessage<UserProfilePhoto>): UserProfilePhoto {
@@ -22191,6 +22205,9 @@ class UserProfilePhoto$Type extends MessageType<UserProfilePhoto> {
                 case /* optional string file_unique_id */ 4:
                     message.fileUniqueId = reader.string();
                     break;
+                case /* optional bool transparent */ 5:
+                    message.transparent = reader.bool();
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -22215,6 +22232,9 @@ class UserProfilePhoto$Type extends MessageType<UserProfilePhoto> {
         /* optional string file_unique_id = 4; */
         if (message.fileUniqueId !== undefined)
             writer.tag(4, WireType.LengthDelimited).string(message.fileUniqueId);
+        /* optional bool transparent = 5; */
+        if (message.transparent !== undefined)
+            writer.tag(5, WireType.Varint).bool(message.transparent);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -34442,6 +34462,7 @@ class Photo$Type extends MessageType<Photo> {
             { no: 2, name: "date", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
             { no: 3, name: "sizes", kind: "message", repeat: 1 /*RepeatType.PACKED*/, T: () => PhotoSize },
             { no: 4, name: "format", kind: "enum", T: () => ["Photo.Format", Photo_Format, "FORMAT_"] },
+            { no: 5, name: "transparent", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
             { no: 100, name: "file_unique_id", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
         ]);
     }
@@ -34472,6 +34493,9 @@ class Photo$Type extends MessageType<Photo> {
                 case /* Photo.Format format */ 4:
                     message.format = reader.int32();
                     break;
+                case /* optional bool transparent */ 5:
+                    message.transparent = reader.bool();
+                    break;
                 case /* optional string file_unique_id */ 100:
                     message.fileUniqueId = reader.string();
                     break;
@@ -34499,6 +34523,9 @@ class Photo$Type extends MessageType<Photo> {
         /* Photo.Format format = 4; */
         if (message.format !== 0)
             writer.tag(4, WireType.Varint).int32(message.format);
+        /* optional bool transparent = 5; */
+        if (message.transparent !== undefined)
+            writer.tag(5, WireType.Varint).bool(message.transparent);
         /* optional string file_unique_id = 100; */
         if (message.fileUniqueId !== undefined)
             writer.tag(100, WireType.LengthDelimited).string(message.fileUniqueId);
