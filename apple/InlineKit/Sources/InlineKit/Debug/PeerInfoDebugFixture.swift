@@ -9,6 +9,15 @@ import InlineProtocol
 public enum PeerInfoDebugFixture {
   public static var isRequested: Bool { CommandLine.arguments.contains("--peerinfo-harness") }
 
+  /// `--peerinfo-harness-bot-photo PATH` gives every bot this image as its photo.
+  private static var botPhotoURL: URL? {
+    let arguments = CommandLine.arguments
+    guard let index = arguments.firstIndex(of: "--peerinfo-harness-bot-photo"), index + 1 < arguments.count else {
+      return nil
+    }
+    return URL(fileURLWithPath: arguments[index + 1])
+  }
+
   public struct Case: Identifiable, Hashable, Sendable {
     public let id: String
     public let title: String
@@ -82,6 +91,7 @@ public enum PeerInfoDebugFixture {
         user.timeZone = timeZone
         user.bot = bot
         if bot { user.online = id == 10 }
+        if bot { user.profileCdnUrl = botPhotoURL?.absoluteString }
         try user.save(db)
       }
 

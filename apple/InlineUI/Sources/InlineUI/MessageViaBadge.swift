@@ -85,13 +85,13 @@ public struct MessageViaBadge: View {
         case let .agent(id):
           if let icon = MessageViaAgentIcon.icon(for: id) {
             agentIcon(icon)
+              .clipShape(Circle())
           }
         case let .bot(bot):
           UserAvatar(userInfo: bot, size: size, ignoresSafeArea: true)
       }
     }
     .frame(width: size, height: size)
-    .clipShape(Circle())
     .accessibilityHidden(true)
   }
 
@@ -161,7 +161,8 @@ public struct MessageViaBadge: View {
   /// Fill with the even-odd rule.
   public static func avatarMaskPath(inAvatar avatarSide: CGFloat) -> CGPath {
     let path = CGMutablePath()
-    path.addEllipse(in: CGRect(x: 0, y: 0, width: avatarSide, height: avatarSide))
+    // The whole square: the avatar draws its own shape, and a cutout photo isn't a circle.
+    path.addRect(CGRect(x: 0, y: 0, width: avatarSide, height: avatarSide))
     path.addEllipse(in: cutout(inAvatar: avatarSide))
     return path
   }

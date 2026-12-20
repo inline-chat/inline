@@ -5,6 +5,7 @@ import { sx } from "./styles"
 import type { JSX } from "@solidjs/web"
 import { For, Show } from "solid-js"
 import { avatarStyle, initials } from "../avatar/avatar"
+import { AvatarPhoto } from "./AvatarPhoto"
 import { color } from "../tokens/color.stylex"
 import { font } from "../tokens/font.stylex"
 import { motion } from "../tokens/motion.stylex"
@@ -49,11 +50,12 @@ export function Avatar(props: { name: string; seed?: string; src?: string; size?
       {...sx(
         styles.avatar,
         avatarSizes[props.size ?? "regular"],
+        !!props.src && styles.avatarWithPhoto,
         !props.src && dynamic.avatarColors(palette().gradientTop, palette().background, palette().border),
       )}
     >
       <Show when={props.src} fallback={<span aria-hidden="true">{initials(props.name)}</span>}>
-        {(src) => <img src={src()} alt="" draggable="false" {...stylex.attrs(styles.avatarImage)} />}
+        {(src) => <AvatarPhoto src={src()} />}
       </Show>
     </span>
   )
@@ -169,7 +171,8 @@ const styles = stylex.create({
     userSelect: "none",
     backgroundColor: color.controlTrack,
   },
-  avatarImage: { width: "100%", height: "100%", objectFit: "cover" },
+  // The photo draws its own shape.
+  avatarWithPhoto: { overflow: "visible", borderRadius: 0, backgroundColor: "transparent" },
   track: {
     position: "relative",
     display: "block",

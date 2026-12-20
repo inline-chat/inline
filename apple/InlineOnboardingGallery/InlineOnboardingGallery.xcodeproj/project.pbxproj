@@ -32,8 +32,10 @@
 		C8B03832C72627B1C8D0E842 /* OnboardingFormComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FF456A0DA851C2A94B0F0EF /* OnboardingFormComponents.swift */; };
 		C8D74D55915656059D528A87 /* Welcome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B2CEB44E7B2D9CE7CCB7A99 /* Welcome.swift */; };
 		CDF83903BC83E3C91B9A2BE3 /* OnboardingGalleryApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A03E853329AE1449DE0A987B /* OnboardingGalleryApp.swift */; };
+		D72450A45E4F82C9FD65A4C2 /* AvatarPhotoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9DBBBCD11FCA09356DDE453 /* AvatarPhotoView.swift */; };
 		DF7D02B36C7A099FD21E35BB /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 4C20101A422A390D6F1183C1 /* Assets.xcassets */; };
 		EB9FA81854C762B06A714C58 /* PhoneNumberCode.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA70B08E4D91990EB55EC32E /* PhoneNumberCode.swift */; };
+		EFEC796B351171C3A140CDCA /* AvatarPhoto.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4D7A09D76C765A3C51B1817 /* AvatarPhoto.swift */; };
 		F690C5ED593B638FDFA3E9AB /* PhoneNumberField.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75EA0E1B7D5D93E0978E1A9F /* PhoneNumberField.swift */; };
 		F6BE50ED3F8FADA377B7ED91 /* Profile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7984E0AEC2BDC595DED2E588 /* Profile.swift */; };
 		F9CE8C5BA3206D28939FC37C /* OnboardingGalleryPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C2741350581E97ED5397331 /* OnboardingGalleryPreview.swift */; };
@@ -64,10 +66,12 @@
 		B5DFE59A06AE214B88C77D65 /* ImagePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImagePicker.swift; sourceTree = "<group>"; };
 		B6362E9137FFC8FFC0CE1B72 /* OnboardingNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingNavigation.swift; sourceTree = "<group>"; };
 		BEF59CE06DD4280FF34348DF /* OnboardingProfilePhoto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingProfilePhoto.swift; sourceTree = "<group>"; };
+		C4D7A09D76C765A3C51B1817 /* AvatarPhoto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AvatarPhoto.swift; sourceTree = "<group>"; };
 		C7B58198247500705FB58CE5 /* CircularCropView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CircularCropView.swift; sourceTree = "<group>"; };
 		CA70B08E4D91990EB55EC32E /* PhoneNumberCode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneNumberCode.swift; sourceTree = "<group>"; };
 		CCC02B4BCC659187361A1231 /* OnboardingGallerySession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingGallerySession.swift; sourceTree = "<group>"; };
 		D68F72483AF2301A1A02A283 /* Code.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Code.swift; sourceTree = "<group>"; };
+		D9DBBBCD11FCA09356DDE453 /* AvatarPhotoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AvatarPhotoView.swift; sourceTree = "<group>"; };
 		E510D8E1312282977AAB1E74 /* NativeAppleSignInButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAppleSignInButton.swift; sourceTree = "<group>"; };
 		E5ADBF3F32195C0296FFC0C2 /* NativeAppleSignInProgress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAppleSignInProgress.swift; sourceTree = "<group>"; };
 		F5C5C503B93473A1E2CDDC09 /* InlineOnboardingGallery.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = InlineOnboardingGallery.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -142,6 +146,7 @@
 		6BAEB5537539DBE77159BF29 /* Sources */ = {
 			isa = PBXGroup;
 			children = (
+				EBCA7A270B36F49055343378 /* InlineAvatarCore */,
 				452B56BD4A08A28A5F68A838 /* InlineKit */,
 			);
 			path = Sources;
@@ -206,6 +211,15 @@
 			);
 			name = apple;
 			path = ..;
+			sourceTree = "<group>";
+		};
+		EBCA7A270B36F49055343378 /* InlineAvatarCore */ = {
+			isa = PBXGroup;
+			children = (
+				C4D7A09D76C765A3C51B1817 /* AvatarPhoto.swift */,
+				D9DBBBCD11FCA09356DDE453 /* AvatarPhotoView.swift */,
+			);
+			path = InlineAvatarCore;
 			sourceTree = "<group>";
 		};
 		F2CA2DE7DCD11D70AD77A8FB /* Sources */ = {
@@ -294,6 +308,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				EFEC796B351171C3A140CDCA /* AvatarPhoto.swift in Sources */,
+				D72450A45E4F82C9FD65A4C2 /* AvatarPhotoView.swift in Sources */,
 				7EEA37332D72EF7A4D7E654E /* ButtonStyles.swift in Sources */,
 				123A14FE983E59416E110B9C /* CircularCropView.swift in Sources */,
 				4A373F3A81F666D028740269 /* Code.swift in Sources */,

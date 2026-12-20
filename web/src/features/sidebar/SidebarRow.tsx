@@ -25,7 +25,7 @@ import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import type { AvatarInput, SidebarItem, SidebarPreview } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
-import { CloseIcon, sx } from "@inline/ui/solid"
+import { AvatarPhoto, CloseIcon, sx } from "@inline/ui/solid"
 import { Match, Show, Switch } from "solid-js"
 import type { SidebarActivityStatus } from "./activity"
 import { avatarFace } from "./avatar"
@@ -267,7 +267,7 @@ export function SidebarAvatar(props: { avatar: AvatarInput; title: string; compa
       <Match when={photoUrl()}>
         {(url) => (
           <span aria-hidden="true" {...sx(styles.avatar, sizeStyle(), styles.avatarPhoto)}>
-            <img src={url()} alt="" draggable="false" loading="lazy" decoding="async" {...stylex.attrs(styles.avatarImage)} />
+            <AvatarPhoto src={url()} loading="lazy" />
           </span>
         )}
       </Match>
@@ -520,8 +520,8 @@ const styles = stylex.create({
   },
   avatarStandard: { width: "30px", height: "30px", fontSize: "12px" },
   avatarCompact: { width: "22px", height: "22px", fontSize: "9px" },
-  avatarPhoto: { backgroundColor: color.controlTrack },
-  avatarImage: { width: "100%", height: "100%", objectFit: "cover" },
+  // The photo draws its own shape.
+  avatarPhoto: { overflow: "visible", borderRadius: 0 },
   emojiBackground: { backgroundColor: color.quaternaryLabel, fontSize: "16px" },
   emojiBare: { fontSize: "16px" },
   initials: {

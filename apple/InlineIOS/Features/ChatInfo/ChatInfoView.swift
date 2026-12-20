@@ -2,6 +2,7 @@ import Auth
 import Combine
 import Foundation
 import GRDB
+import InlineAvatarCore
 import InlineKit
 import InlineUI
 import Logger
@@ -1211,7 +1212,8 @@ struct ParticipantAvatarView: UIViewRepresentable {
       let sourceImage = avatarView.currentImage() ?? snapshotImage(from: avatarView)
       guard let resolved = resolveAvatarURL(for: userInfo, fallbackImage: sourceImage) else { return }
 
-      let sourceCornerRadius = max(
+      let isCutout = avatarView.currentImage().map { AvatarPhotoShape($0) } == .cutout
+      let sourceCornerRadius = isCutout ? 0 : max(
         avatarView.layer.cornerRadius,
         min(avatarView.bounds.width, avatarView.bounds.height) / 2
       )
