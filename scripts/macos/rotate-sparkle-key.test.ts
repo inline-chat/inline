@@ -1,5 +1,5 @@
 import { spawnSync } from "bun";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -7,6 +7,9 @@ import { generateSparkleKeyPair, sparklePublicKey } from "./sparkle-keys";
 
 const command = resolve(import.meta.dir, "rotate-sparkle-key.ts");
 const secretNames = ["MACOS_SPARKLE_PRIVATE_KEY", "MACOS_SPARKLE_PUBLIC_KEY"] as const;
+
+// Each test starts the command several times, which is slow on a busy machine.
+setDefaultTimeout(60_000);
 
 // Every key here is generated for the test. `gh` and `op` are stand-ins that record what they were given.
 let root: string;
@@ -32,7 +35,7 @@ esac
 `;
 
 const fakeOp = `#!/usr/bin/env python3
-import json, os, pathlib, sys
+import json, os, pathlib, stat, sys
 state = pathlib.Path(os.environ["FAKE_OP_STATE"])
 args = sys.argv[1:]
 with open(state / "calls", "a") as calls: calls.write(" ".join(args) + "\\n")
@@ -41,6 +44,7 @@ items = sorted(state.glob("item-*.json"))
 if args[:2] == ["vault", "get"]: print("{}")
 elif args[:2] == ["item", "list"]: print(json.dumps([{"id": p.stem, "title": json.loads(p.read_text())["title"]} for p in items]))
 elif args[:2] == ["item", "create"]:
+    if not stat.S_ISFIFO(os.fstat(0).st_mode): sys.exit("provide the item category with '--category' flag")
     if len(items) >= int((state / "limit").read_text()): sys.exit("authorization timeout")
     path = state / f"item-{len(items)}.json"
     path.write_text(sys.stdin.read())

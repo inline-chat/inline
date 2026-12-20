@@ -72,7 +72,9 @@ function run(tool: "gh" | "op", args: string[], stdin?: string): string {
   // bun loads scripts/.env by itself; no child process needs the signing key.
   const env = { ...process.env };
   for (const name of [...privateNames, ...publicNames, previousName]) delete env[name];
-  const result = spawnSync({ cmd: [tool, ...args], env, stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin), stdout: "pipe", stderr: "pipe" });
+  // `op` reads stdin only from a real pipe, and Bun connects children to a socket.
+  const cmd = stdin === undefined ? [tool, ...args] : ["/bin/bash", "-c", 'set -o pipefail; cat | "$@"', "pipe", tool, ...args];
+  const result = spawnSync({ cmd, env, stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin), stdout: "pipe", stderr: "pipe" });
   if (result.exitCode !== 0) {
     throw new Error(`${tool} ${args.slice(0, 3).join(" ")} failed: ${new TextDecoder().decode(result.stderr).trim()}`);
   }
@@ -96,7 +98,7 @@ function saveTo1Password(privateKey: string, publicKey: string, note: string): s
         { id: "credential", type: "CONCEALED", label: "credential", value: privateKey },
       ],
     };
-    id = (JSON.parse(run("op", ["item", "create", "--vault", vault, "--format", "json", "-"], JSON.stringify(item))) as { id: string }).id;
+    id = (JSON.parse(run("op", ["item", "create", "-", "--vault", vault, "--format", "json"], JSON.stringify(item))) as { id: string }).id;
   }
   if (run("op", ["read", `op://${vault}/${id}/credential`]).trim() !== privateKey) {
     throw new Error(`1Password did not return the same key for "${title}".`);
