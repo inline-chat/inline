@@ -52,7 +52,7 @@ import {
   type StoreClient,
   type SubscriptionHandle,
 } from "@inline/reactive"
-import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
+import { avatarPhoto, type AvatarPhotoProps, userAvatarSeed, userDisplayName } from "@inline/chat-ui"
 
 /** Where a chat's list comes from. `inherited`: from an ancestor, not the chat itself. */
 export type ParticipantSource =
@@ -61,7 +61,7 @@ export type ParticipantSource =
   | { readonly kind: "space"; readonly chatId: ChatID; readonly spaceId: SpaceID; readonly inherited: boolean }
   | { readonly kind: "chat"; readonly chatId: ChatID; readonly spaceId?: SpaceID; readonly inherited: boolean }
 
-export type ParticipantAvatar = { readonly name: string; readonly seed: string; readonly src?: string }
+export type ParticipantAvatar = { readonly name: string; readonly seed: string } & AvatarPhotoProps
 
 /** One row of the list, ready to draw. */
 export type ParticipantItem =
@@ -381,7 +381,7 @@ export const createParticipantsModel = (options: ParticipantsModelOptions): Part
       isViewer: userId === viewerId,
       ...(role ? { role } : {}),
       restricted: member?.spaceId !== undefined && member.role === "member" && member.canAccessPublicChats === false,
-      avatar: { name, seed: userAvatarSeed(user), ...(user?.photoUrl ? { src: user.photoUrl } : {}) },
+      avatar: { name, seed: userAvatarSeed(user), ...avatarPhoto(user) },
     }
   }
 

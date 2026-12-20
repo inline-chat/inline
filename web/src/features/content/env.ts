@@ -10,6 +10,7 @@ import type {
   ButtonModel,
   ForwardHeaderModel,
   FormSubmissionValue,
+  PersonPhoto,
   SafeLinkOptions,
   ServiceLink,
   TextRenderOptions,
@@ -75,7 +76,7 @@ export type ContentHandlers = MessageTextHandlers & {
   readonly onCopyText?: (text: string) => void
 }
 
-export type PersonPresentation = { readonly name: string; readonly seed?: string; readonly photoUrl?: string }
+export type PersonPresentation = { readonly name: string; readonly seed?: string } & PersonPhoto
 
 /** Names come from the caller, so the content views stay free of app state. */
 export type ContentNames = {

@@ -5,7 +5,7 @@
 
 import type { ChatRow, DialogRow, UserRow } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
-import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
+import { personPhoto, type PersonPhoto, userAvatarSeed, userDisplayName } from "@inline/chat-ui"
 import type { Destination } from "../workspace/destination"
 
 /** The chat a destination shows, if any. A thread destination shows the thread. */
@@ -55,7 +55,7 @@ export const chatTitle = (chat: ChatRow | undefined, peer: UserRow | undefined, 
 
 /** What an avatar view needs: a user's photo and seed, or a chat's emoji and seed. */
 export type AvatarInput =
-  | { readonly kind: "user"; readonly userId: UserID; readonly seed: string; readonly photoUrl?: string }
+  | ({ readonly kind: "user"; readonly userId: UserID; readonly seed: string } & PersonPhoto)
   | { readonly kind: "chat"; readonly chatId: ChatID; readonly seed: string; readonly emoji?: string }
 
 export const chatAvatar = (
@@ -69,7 +69,7 @@ export const chatAvatar = (
       kind: "user",
       userId: peerUserId,
       seed: userAvatarSeed(peer),
-      ...(peer?.photoUrl ? { photoUrl: peer.photoUrl } : {}),
+      ...personPhoto(peer),
     }
   }
   return {

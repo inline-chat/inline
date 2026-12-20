@@ -180,7 +180,7 @@ function RowIcon(props: { visual: RowVisual }) {
         <Match when={as("photo")}>
           {(visual) => (
             <span {...stylex.attrs(styles.avatar, styles.photo)}>
-              <AvatarPhoto src={visual().url} loading="lazy" />
+              <AvatarPhoto src={visual().url} transparent={visual().transparent} loading="lazy" />
             </span>
           )}
         </Match>

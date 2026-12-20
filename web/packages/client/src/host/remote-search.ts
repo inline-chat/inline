@@ -53,6 +53,7 @@ export const searchUserRow = (user: ProtocolUser): UserRow => ({
   ...(user.username ? { username: user.username } : {}),
   ...(user.bot ? { bot: true } : {}),
   ...(user.profilePhoto?.cdnUrl ? { photoUrl: user.profilePhoto.cdnUrl } : {}),
+  ...(user.profilePhoto?.transparent !== undefined ? { photoTransparent: user.profilePhoto.transparent } : {}),
 })
 
 const limitWithin = (value: unknown, max: number) =>

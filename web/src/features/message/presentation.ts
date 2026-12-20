@@ -8,7 +8,7 @@
 
 import type { MessageRow, UserRow } from "@inline/core-protocol"
 import type { MessageID, UserID } from "@inline/ids"
-import { previewText, type TimeFormatter, userAvatarSeed, userDisplayName, userShortName } from "@inline/chat-ui"
+import { personPhoto, type PersonPhoto, previewText, type TimeFormatter, userAvatarSeed, userDisplayName, userShortName } from "@inline/chat-ui"
 import { avatarStyle } from "@inline/ui"
 
 // ---------------------------------------------------------------------------
@@ -24,8 +24,7 @@ export type SenderPresentation = {
   readonly seed: string
   /** The sender's color for the name and reply bar: the avatar palette color. */
   readonly color: string
-  readonly photoUrl?: string
-}
+} & PersonPhoto
 
 const senders = new WeakMap<UserRow, SenderPresentation>()
 
@@ -40,7 +39,7 @@ export const presentSender = (user: UserRow): SenderPresentation => {
     fullName: userDisplayName(user),
     seed,
     color: avatarStyle(seed).background,
-    ...(user.photoUrl ? { photoUrl: user.photoUrl } : {}),
+    ...personPhoto(user),
   }
   senders.set(user, result)
   return result

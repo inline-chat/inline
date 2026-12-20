@@ -12,6 +12,7 @@ import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import { avatarPhoto } from "@inline/chat-ui"
 import type { RowKey } from "@inline/core-protocol"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
@@ -20,6 +21,7 @@ import type { UserID } from "@inline/ids"
 import type { AddPeopleModel } from "./add-people"
 import { NOTIFICATION_CHOICES, type ChatInfoModel, type ControlId, type NotificationChoice } from "./chat-info-model"
 import type { ChatMediaTabId } from "./chat-media-model"
+import type { ParticipantAvatar } from "./participants-model"
 import { ChatMediaTab } from "./ChatMediaTab"
 
 export function ChatInfoPane(props: {
@@ -59,7 +61,7 @@ function Header(props: { model: ChatInfoModel }) {
   }
   const photo = () => {
     const current = avatar()
-    return current.kind === "user" ? current.photoUrl : undefined
+    return current.kind === "user" ? avatarPhoto(current) : {}
   }
   return (
     <header {...stylex.attrs(styles.header)}>
@@ -67,7 +69,7 @@ function Header(props: { model: ChatInfoModel }) {
         when={emoji()}
         fallback={
           <span aria-hidden="true" {...stylex.attrs(styles.avatarWrap)}>
-            <Avatar name={header().title} seed={avatar().seed} size="large" {...(photo() ? { src: photo() } : {})} />
+            <Avatar name={header().title} seed={avatar().seed} size="large" {...photo()} />
           </span>
         }
       >
@@ -220,7 +222,7 @@ function AddPeopleRow(props: {
   userId: UserID
   name: string
   username: string | undefined
-  avatar: { name: string; seed: string; src?: string }
+  avatar: ParticipantAvatar
 }) {
   // A row is keyed by its user: `userId` is fixed for its life.
   const picked = () => props.model.isPicked(props.userId).get()
@@ -231,7 +233,7 @@ function AddPeopleRow(props: {
       {...sx(styles.row, props.model.listbox.isActive(props.userId).get() && styles.rowActive)}
     >
       <span aria-hidden="true" {...stylex.attrs(styles.rowAvatar)}>
-        <Avatar name={props.avatar.name} seed={props.avatar.seed} size="regular" {...(props.avatar.src ? { src: props.avatar.src } : {})} />
+        <Avatar name={props.avatar.name} seed={props.avatar.seed} size="regular" src={props.avatar.src} transparent={props.avatar.transparent} />
       </span>
       <span {...stylex.attrs(styles.rowText)}>
         <span dir="auto" {...stylex.attrs(styles.rowTitle)}>

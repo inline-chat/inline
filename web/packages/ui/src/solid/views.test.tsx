@@ -326,4 +326,22 @@ describe("Toggle, Combobox, Popover, lazy menu and display", () => {
     lazy.dispose()
     combobox.dispose()
   })
+
+  it("an avatar reads a photo's pixels only when it isn't told whether the photo is transparent", () => {
+    const read: string[] = []
+    const decode = vi.spyOn(HTMLImageElement.prototype, "decode").mockImplementation(function (this: HTMLImageElement) {
+      read.push(this.src)
+      return Promise.reject(new Error("no pixels here"))
+    })
+    const root = show(() => (
+      <>
+        <Avatar name="Logo" src="https://example.com/logo.png" transparent />
+        <Avatar name="Photo" src="https://example.com/photo.png" transparent={false} />
+        <Avatar name="Unknown" src="https://example.com/unknown.png" />
+      </>
+    ))
+    for (const image of root.querySelectorAll("img")) image.dispatchEvent(new Event("load"))
+    expect(read).toEqual(["https://example.com/unknown.png"])
+    decode.mockRestore()
+  })
 })

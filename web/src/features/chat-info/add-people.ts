@@ -17,7 +17,7 @@
  * A click on a row picks or unpicks it.
  */
 
-import { userDisplayName } from "@inline/chat-ui"
+import { avatarPhoto, type AvatarPhotoProps, userDisplayName } from "@inline/chat-ui"
 import type { MemberRow, RowKey, UserRow } from "@inline/core-protocol"
 import type { SpaceID, UserID } from "@inline/ids"
 import { batch, computed, effect, plainEqual, signal, untracked, type Dispose, type ReadSignal, type StoreClient, type SubscriptionHandle } from "@inline/reactive"
@@ -27,7 +27,7 @@ export type AddCandidate = {
   readonly userId: UserID
   readonly name: string
   readonly username?: string
-  readonly avatar: { readonly name: string; readonly seed: string; readonly src?: string }
+  readonly avatar: { readonly name: string; readonly seed: string } & AvatarPhotoProps
 }
 
 export type AddPeopleOptions = {
@@ -126,12 +126,20 @@ export const createAddPeople = (options: AddPeopleOptions) => {
     const name = userDisplayName(user)
     const username = user.username?.trim().replace(/^@+/, "") || undefined
     const previous = candidateCache.get(userId)
-    if (previous && previous.name === name && previous.username === username && previous.avatar.src === user.photoUrl) return previous
+    if (
+      previous &&
+      previous.name === name &&
+      previous.username === username &&
+      previous.avatar.src === user.photoUrl &&
+      previous.avatar.transparent === user.photoTransparent
+    ) {
+      return previous
+    }
     const next: AddCandidate = {
       userId,
       name,
       ...(username ? { username } : {}),
-      avatar: { name, seed: userId, ...(user.photoUrl ? { src: user.photoUrl } : {}) },
+      avatar: { name, seed: userId, ...avatarPhoto(user) },
     }
     candidateCache.set(userId, next)
     return next
@@ -153,7 +161,7 @@ export const createAddPeople = (options: AddPeopleOptions) => {
               userId: user.id,
               name,
               ...(username ? { username } : {}),
-              avatar: { name, seed: user.id, ...(user.photoUrl ? { src: user.photoUrl } : {}) },
+              avatar: { name, seed: user.id, ...avatarPhoto(user) },
             }
           })
       }

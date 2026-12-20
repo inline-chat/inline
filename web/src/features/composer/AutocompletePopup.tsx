@@ -63,7 +63,7 @@ function SuggestionRow(props: { cursor: AutocompleteCursor; row: ComposerSuggest
         {(avatar) => (
           // The row's title names it; the avatar is decoration here.
           <span aria-hidden="true" {...stylex.attrs(styles.avatar)}>
-            <Avatar name={avatar().name} size="small" seed={avatar().seed} src={avatar().src} />
+            <Avatar name={avatar().name} size="small" seed={avatar().seed} src={avatar().src} transparent={avatar().transparent} />
           </span>
         )}
       </Show>

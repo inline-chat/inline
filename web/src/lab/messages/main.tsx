@@ -18,6 +18,7 @@
 
 import { attach } from "@inline/reactive/solid"
 import * as stylex from "@stylexjs/stylex"
+import { personPhoto } from "@inline/chat-ui"
 import type { MessageRow } from "@inline/core-protocol"
 import type { TimelineItem } from "@inline/timeline"
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -152,7 +153,7 @@ const contentEnv = createContentEnv({
       const user = userById.get(id)
       if (!user) return undefined
       const sender = presentSender(user)
-      return { name: sender.fullName, seed: sender.seed, ...(sender.photoUrl ? { photoUrl: sender.photoUrl } : {}) }
+      return { name: sender.fullName, seed: sender.seed, ...personPhoto(sender) }
     },
     botName: (id) => (userById.get(id)?.username ?? undefined),
   },

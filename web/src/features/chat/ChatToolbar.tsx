@@ -263,7 +263,7 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
                 <For each={people().users}>
                   {(user, index) => (
                     <span {...sx(styles.face, index() > 0 && styles.faceOverlap)}>
-                      <Avatar name={userDisplayName(user)} seed={userAvatarSeed(user)} src={user.photoUrl} size="small" />
+                      <Avatar name={userDisplayName(user)} seed={userAvatarSeed(user)} src={user.photoUrl} transparent={user.photoTransparent} size="small" />
                     </span>
                   )}
                 </For>

@@ -89,6 +89,7 @@ export const upsertUser = (db: Db, user: User) => {
           cdnUrl: user.profilePhoto.cdnUrl ?? undefined,
           strippedThumb:
             user.profilePhoto.strippedThumb ?? undefined,
+          transparent: user.profilePhoto.transparent ?? undefined,
         }
       : undefined,
   }

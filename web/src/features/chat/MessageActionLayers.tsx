@@ -91,7 +91,7 @@ function ForwardPicker(props: {
           {(chat) => (
             <li>
               <button type="button" onClick={() => pick(chat)} {...stylex.attrs(styles.chatRow)}>
-                <Avatar name={chat.title} seed={chat.avatar.seed} src={chat.avatar.photoUrl} size="small" />
+                <Avatar name={chat.title} seed={chat.avatar.seed} src={chat.avatar.photoUrl} transparent={chat.avatar.photoTransparent} size="small" />
                 <span dir="auto" {...stylex.attrs(styles.chatTitle)}>
                   {chat.emoji ? `${chat.emoji} ` : ""}
                   {chat.title}

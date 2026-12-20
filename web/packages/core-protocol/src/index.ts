@@ -108,6 +108,8 @@ export type UserRow = {
   email?: string
   bot?: boolean
   photoUrl?: string
+  /** Some part of the photo is see-through; unset when the server hasn't checked. */
+  photoTransparent?: boolean
   /** IANA time zone, when the user shares it. */
   timeZone?: string
 }
