@@ -2,7 +2,8 @@ import InlineAvatarCore
 import Kingfisher
 import os
 
-/// Which cached avatar photos are cutouts, by cache key. Kingfisher's SwiftUI view gives its content
+/// Which cached avatar photos are transparent, by cache key, for photos the server says nothing
+/// about. Kingfisher's SwiftUI view gives its content
 /// an `Image`, whose pixels can't be read, so each load records the shape just before the photo
 /// shows and the first frame already has it.
 enum AvatarPhotoShapes {
@@ -29,9 +30,11 @@ enum AvatarPhotoShapes {
 /// the main actor and trap there.
 struct AvatarPhotoShapeRecorder: ImageModifier {
   let cacheKey: String
+  /// The server already said whether the photo is transparent.
+  let isKnown: Bool
 
   func modify(_ image: KFCrossPlatformImage) -> KFCrossPlatformImage {
-    AvatarPhotoShapes.record(image, for: cacheKey)
+    if !isKnown { AvatarPhotoShapes.record(image, for: cacheKey) }
     return image
   }
 }

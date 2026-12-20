@@ -1634,6 +1634,17 @@ public extension AppDatabase {
       }
     }
 
+    migrator.registerMigration("photo transparent") { db in
+      // Whether some part of the photo is see-through. Existing rows stay nil (not known) until
+      // their users and photos are fetched again; the apps read the pixels until then.
+      try db.alter(table: "user") { table in
+        table.add(column: "profilePhotoTransparent", .boolean)
+      }
+      try db.alter(table: "photo") { table in
+        table.add(column: "transparent", .boolean)
+      }
+    }
+
     return migrator
   }
 }

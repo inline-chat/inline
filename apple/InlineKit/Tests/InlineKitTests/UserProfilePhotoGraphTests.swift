@@ -6,7 +6,13 @@ import InlineProtocol
 
 @Suite("User profile photo graph")
 struct UserProfilePhotoGraphTests {
-  private func protocolUser(photoID: Int64?, stripped: Data? = nil, cdnURL: String? = nil, min: Bool = false) -> InlineProtocol.User {
+  private func protocolUser(
+    photoID: Int64?,
+    stripped: Data? = nil,
+    transparent: Bool? = nil,
+    cdnURL: String? = nil,
+    min: Bool = false
+  ) -> InlineProtocol.User {
     .with {
       $0.id = 1
       $0.firstName = "User"
@@ -15,6 +21,7 @@ struct UserProfilePhotoGraphTests {
         $0.profilePhoto = .with { photo in
           if let photoID { photo.photoID = photoID }
           if let stripped { photo.strippedThumb = stripped }
+          if let transparent { photo.transparent = transparent }
           if let cdnURL { photo.cdnURL = cdnURL }
         }
       }
@@ -52,6 +59,33 @@ struct UserProfilePhotoGraphTests {
       user = try User.save(db, user: protocolUser(photoID: nil))
       #expect(user.profilePhotoId == nil)
       #expect(try User.fetchOne(db, id: 1)?.profilePhotoId == nil)
+    }
+  }
+
+  @Test("saves whether the photo is transparent, with its own photo only")
+  func transparency() async throws {
+    let database = AppDatabase.empty()
+    try await database.dbWriter.write { db in
+      func save(_ user: InlineProtocol.User) throws -> Bool? {
+        try User.save(db, user: user)
+        return try User.fetchOne(db, id: 1)?.profilePhotoTransparent
+      }
+      #expect(try save(protocolUser(photoID: 7, transparent: true)) == true)
+      #expect(try save(protocolUser(photoID: nil, min: true)) == true)
+      #expect(try save(protocolUser(photoID: 8, transparent: false)) == false)
+      // A server that hasn't checked a new photo must not leave the old one's answer.
+      #expect(try save(protocolUser(photoID: 9)) == nil)
+      #expect(try ApiUser(from: protocolUser(photoID: 10, transparent: true)).saveFull(db).profilePhotoTransparent == true)
+      // A legacy payload never says: the same photo keeps its answer, a new one has none.
+      var legacy = ApiUser(from: protocolUser(photoID: nil))
+      legacy.profilePhoto = nil
+      #expect(try legacy.saveFull(db).profilePhotoTransparent == true)
+      legacy.photo = [ApiPhoto(
+        fileUniqueId: "new", width: 64, height: 64, fileSize: 10, mimeType: "image/jpeg",
+        temporaryUrl: "https://example.com/new.jpg"
+      )]
+      #expect(try legacy.saveFull(db).profilePhotoTransparent == nil)
+      #expect(try save(protocolUser(photoID: nil)) == nil)
     }
   }
 

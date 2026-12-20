@@ -19,6 +19,7 @@ public struct UserAvatar: View, Equatable {
       && lhs.localUrl == rhs.localUrl
       && lhs.prefersExplicitLocalSource == rhs.prefersExplicitLocalSource
       && lhs.profilePhotoId == rhs.profilePhotoId
+      && lhs.photoTransparent == rhs.photoTransparent
       && lhs.circleBorderColor == rhs.circleBorderColor
       && Self.avatarIdentity(
         stableAvatarIdentity: lhs.stableAvatarIdentity,
@@ -49,6 +50,8 @@ public struct UserAvatar: View, Equatable {
   var profilePhotoId: Int64?
   /// The photo's stripped thumbnail, drawn blurred while a size loads.
   var strippedThumb: Data?
+  /// Some part of the photo is see-through, so it shows whole; nil when its pixels have to say.
+  var photoTransparent: Bool?
   var remoteUrl: URL?
   var localUrl: URL?
   private var prefersExplicitLocalSource = false
@@ -89,6 +92,8 @@ public struct UserAvatar: View, Equatable {
     stableAvatarIdentity = user.stableAvatarIdentity
     profilePhotoId = user.profilePhotoId
     strippedThumb = user.profileStrippedThumb
+    // A photo just picked shows before the server knows it; the user's row still describes the old one.
+    photoTransparent = prefersExplicitLocalSource ? nil : user.profilePhotoTransparent
     hasConfiguredPhoto = stableAvatarIdentity != nil || remoteUrl != nil || localUrl != nil
     self.ignoresSafeArea = ignoresSafeArea
     self.backgroundOpacity = backgroundOpacity
@@ -118,6 +123,7 @@ public struct UserAvatar: View, Equatable {
     stableAvatarIdentity = userInfo.stableAvatarIdentity
     profilePhotoId = user.profilePhotoId
     strippedThumb = user.profileStrippedThumb
+    photoTransparent = user.profilePhotoTransparent
     hasConfiguredPhoto = stableAvatarIdentity != nil || remoteUrl != nil || localUrl != nil
     firstName = user.firstName
     lastName = user.lastName
@@ -149,6 +155,7 @@ public struct UserAvatar: View, Equatable {
     stableAvatarIdentity: String?,
     profilePhotoID: Int64? = nil,
     strippedThumb: Data? = nil,
+    photoTransparent: Bool? = nil,
     remoteURL: URL?,
     localURL: URL?,
     size: CGFloat = 32,
@@ -164,6 +171,7 @@ public struct UserAvatar: View, Equatable {
     self.stableAvatarIdentity = stableAvatarIdentity
     profilePhotoId = profilePhotoID
     self.strippedThumb = strippedThumb
+    self.photoTransparent = photoTransparent
     remoteUrl = remoteURL
     localUrl = localURL
     hasConfiguredPhoto = stableAvatarIdentity != nil || profilePhotoID != nil || remoteURL != nil || localURL != nil
@@ -196,6 +204,7 @@ public struct UserAvatar: View, Equatable {
     username = apiUser.username
     stableAvatarIdentity = apiUser.avatarFileUniqueID.map { "unique:\($0)" }
     remoteUrl = apiUser.avatarURL
+    photoTransparent = apiUser.avatarTransparent
     self.size = size
     self.ignoresSafeArea = ignoresSafeArea
     self.backgroundOpacity = backgroundOpacity
@@ -212,7 +221,7 @@ public struct UserAvatar: View, Equatable {
     showsPersonSymbol = presentation.showsPersonSymbol
   }
 
-  /// A hairline just inside the avatar's circle, for avatars that overlap. A cutout photo has no
+  /// A hairline just inside the avatar's circle, for avatars that overlap. A transparent photo has no
   /// circle to line.
   public func circleBorder(_ color: Color) -> UserAvatar {
     var avatar = self
@@ -227,10 +236,14 @@ public struct UserAvatar: View, Equatable {
     }
   }
 
-  /// The blurred stripped thumbnail when the photo has one, else a gray circle.
+  /// The blurred stripped thumbnail when the photo has one, else a gray circle. Nothing for a
+  /// transparent photo: its thumbnail has a solid background, so either would show a circle that
+  /// the photo then replaces.
   @ViewBuilder
   public var placeholder: some View {
-    if let strippedThumb, profilePhotoId != nil {
+    if photoTransparent == true {
+      Color.clear.frame(width: size, height: size).fixedSize()
+    } else if let strippedThumb, profilePhotoId != nil {
       AvatarStrippedThumbnail(bytes: strippedThumb)
         .frame(width: size, height: size)
         .background(Color.gray.opacity(0.5))
@@ -334,16 +347,21 @@ public struct UserAvatar: View, Equatable {
         // Finish avatar requests through row reuse so they can populate the shared cache.
         .reducePriorityOnDisappear(true)
         .placeholder {
-          placeholder
-            .background(backgroundGradient, in: Circle())
-            .overlay { circleBorderLine }
+          if photoTransparent == true {
+            placeholder
+          } else {
+            placeholder
+              .background(backgroundGradient, in: Circle())
+              .overlay { circleBorderLine }
+          }
         }
-        .imageModifier(AvatarPhotoShapeRecorder(cacheKey: imageSource.cacheKey))
+        .imageModifier(AvatarPhotoShapeRecorder(cacheKey: imageSource.cacheKey, isKnown: photoTransparent != nil))
         .onSuccess { _ in
           cacheRemoteAvatarIfNeeded(source: imageSource)
         }
         .contentConfigure { image in
-          let shape = AvatarPhotoShapes.shape(for: imageSource.cacheKey)
+          let shape = photoTransparent.map { AvatarPhotoShape(transparent: $0) }
+            ?? AvatarPhotoShapes.shape(for: imageSource.cacheKey)
           return AvatarPhotoView(image: image, shape: shape, size: size)
             .overlay {
               if shape == .circle { circleBorderLine }

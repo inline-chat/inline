@@ -12,12 +12,21 @@ public struct ApiUserProfilePhotoReference: Codable, Hashable, Sendable {
   /// The photo's ID and stripped thumbnail, when the server has its sizes.
   public var photoID: Int64? = nil
   public var strippedThumb: Data? = nil
+  /// Some part of the photo is see-through; nil when the server hasn't checked.
+  public var transparent: Bool? = nil
 
-  public init(cdnURL: String?, fileUniqueID: String?, photoID: Int64? = nil, strippedThumb: Data? = nil) {
+  public init(
+    cdnURL: String?,
+    fileUniqueID: String?,
+    photoID: Int64? = nil,
+    strippedThumb: Data? = nil,
+    transparent: Bool? = nil
+  ) {
     self.cdnURL = cdnURL
     self.fileUniqueID = fileUniqueID
     self.photoID = photoID
     self.strippedThumb = strippedThumb
+    self.transparent = transparent
   }
 }
 
@@ -60,6 +69,11 @@ public struct ApiUser: Codable, Hashable, Sendable {
     photo?.first?.fileUniqueId ?? profilePhoto?.fileUniqueID
   }
 
+  /// Nil for a legacy `photo`, which doesn't say.
+  public var avatarTransparent: Bool? {
+    photo?.first == nil ? profilePhoto?.transparent : nil
+  }
+
   public var hasConfiguredProfilePhoto: Bool {
     photo?.first != nil || profilePhoto != nil
   }
@@ -89,7 +103,8 @@ public extension ApiUser {
           photoID: user.profilePhoto.hasPhotoID ? user.profilePhoto.photoID : nil,
           strippedThumb: user.profilePhoto.hasPhotoID && user.profilePhoto.hasStrippedThumb
             ? user.profilePhoto.strippedThumb
-            : nil
+            : nil,
+          transparent: user.profilePhoto.hasTransparent ? user.profilePhoto.transparent : nil
         )
         : nil
     )
@@ -121,6 +136,8 @@ public struct User: FetchableRecord, Identifiable, Codable, Hashable, Persistabl
   public var profilePhotoId: Int64?
   /// The photo's stripped thumbnail, drawn blurred until a size loads.
   public var profileStrippedThumb: Data?
+  /// Some part of the current photo is see-through; nil when the server hasn't checked.
+  public var profilePhotoTransparent: Bool?
   public var bot: Bool = false
   /// Public badge next to the name, from the server. Nil: none.
   public var badge: UserBadgeKind? = nil
@@ -144,6 +161,7 @@ public struct User: FetchableRecord, Identifiable, Codable, Hashable, Persistabl
     static let profileFileUniqueId = Column(CodingKeys.profileFileUniqueId)
     static let profilePhotoId = Column(CodingKeys.profilePhotoId)
     static let profileStrippedThumb = Column(CodingKeys.profileStrippedThumb)
+    static let profilePhotoTransparent = Column(CodingKeys.profilePhotoTransparent)
     static let bot = Column(CodingKeys.bot)
     static let badge = Column(CodingKeys.badge)
   }
@@ -387,9 +405,12 @@ public extension ApiUser {
       if let profilePhoto, profilePhoto.photoID != nil || profilePhoto.cdnURL != nil {
         user.profilePhotoId = profilePhoto.photoID
         user.profileStrippedThumb = profilePhoto.strippedThumb
+        user.profilePhotoTransparent = profilePhoto.transparent
       } else {
         user.profilePhotoId = existing.profilePhotoId
         user.profileStrippedThumb = existing.profileStrippedThumb
+        // A legacy photo doesn't say, so a new one must not keep the old one's answer.
+        user.profilePhotoTransparent = shouldClearCache ? nil : existing.profilePhotoTransparent
       }
 
       // Remove old cached file from disk if cache is being invalidated
@@ -407,6 +428,7 @@ public extension ApiUser {
       user.profileFileUniqueId = file?.fileUniqueId ?? profilePhoto?.fileUniqueID
       user.profilePhotoId = profilePhoto?.photoID
       user.profileStrippedThumb = profilePhoto?.strippedThumb
+      user.profilePhotoTransparent = profilePhoto?.transparent
 
       // TODO: handle multiple files
       try user.save(db)
@@ -453,6 +475,7 @@ public extension User {
       profileStrippedThumb = user.profilePhoto.hasPhotoID && user.profilePhoto.hasStrippedThumb
         ? user.profilePhoto.strippedThumb
         : nil
+      profilePhotoTransparent = user.profilePhoto.hasTransparent ? user.profilePhoto.transparent : nil
       profileCdnUrl = user.profilePhoto.hasCdnURL ? user.profilePhoto.cdnURL : nil
       // Extract file unique ID from protocol if available
       if user.profilePhoto.hasFileUniqueID {
@@ -501,6 +524,7 @@ public extension User {
       if !protocolUser.hasProfilePhoto, !removesProfilePhoto {
         user.profilePhotoId = existing.profilePhotoId
         user.profileStrippedThumb = existing.profileStrippedThumb
+        user.profilePhotoTransparent = existing.profilePhotoTransparent
       }
       // Preserve bot flag if not present in the update payload.
       if protocolUser.hasBot == false {

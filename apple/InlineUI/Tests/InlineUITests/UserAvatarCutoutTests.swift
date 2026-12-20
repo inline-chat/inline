@@ -45,6 +45,41 @@ struct UserAvatarCutoutTests {
     #expect(bitmap.alpha(x: 12, y: 20) < 0.05)
   }
 
+  @Test("a rounded icon keeps its own corners")
+  func roundedIcon() async throws {
+    let user = try user(photo: Self.roundedIcon)
+    for render in [renderView(user), renderLayer(user)] {
+      let bitmap = try await render.waitingForPhoto()
+      // Inside the icon, outside the circle it used to be cropped to.
+      #expect(bitmap.alpha(x: 8, y: 8) > 0.9)
+      #expect(bitmap.alpha(x: 1, y: 1) < 0.05)
+    }
+  }
+
+  @Test("what the server says is used instead of the pixels")
+  func knownTransparency() async throws {
+    for (transparent, cornerIsDrawn) in [(true, true), (false, false)] {
+      let user = try user(photo: Self.square, transparent: transparent)
+      for render in [renderView(user), renderLayer(user)] {
+        let bitmap = try await render.waitingForPhoto()
+        #expect((bitmap.alpha(x: 2, y: 2) > 0.9) == cornerIsDrawn)
+      }
+    }
+  }
+
+  @Test("nothing stands in for a transparent photo while it loads")
+  func loading() throws {
+    for (transparent, expected) in [(true, 0), (false, 1), (nil, 1)] as [(Bool?, Int)] {
+      var user = User(id: 42, email: nil, firstName: "Jared")
+      user.profileCdnUrl = FileManager.default.temporaryDirectory.appending(path: "missing.png").absoluteString
+      user.profilePhotoTransparent = transparent
+      for render in [renderView(UserInfo(user: user)), renderLayer(UserInfo(user: user))] {
+        let bitmap = try Bitmap(render.view)
+        #expect((bitmap.alpha(x: 32, y: 32) > 0.3 ? 1 : 0) == expected)
+      }
+    }
+  }
+
   // MARK: Rendering
 
   @MainActor
@@ -148,7 +183,13 @@ struct UserAvatarCutoutTests {
     context.fill(CGRect(x: 0, y: 0, width: 256, height: 256))
   }
 
-  private func user(photo draw: (CGContext) -> Void) throws -> UserInfo {
+  private static func roundedIcon(_ context: CGContext) {
+    let bounds = CGRect(x: 0, y: 0, width: 256, height: 256)
+    context.addPath(CGPath(roundedRect: bounds, cornerWidth: 56, cornerHeight: 56, transform: nil))
+    context.fillPath()
+  }
+
+  private func user(photo draw: (CGContext) -> Void, transparent: Bool? = nil) throws -> UserInfo {
     let sRGB = try #require(CGColorSpace(name: CGColorSpace.sRGB))
     let context = try #require(CGContext(
       data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
@@ -163,6 +204,7 @@ struct UserAvatarCutoutTests {
 
     var user = User(id: 42, email: nil, firstName: "Jared")
     user.profileCdnUrl = url.absoluteString
+    user.profilePhotoTransparent = transparent
     return UserInfo(user: user)
   }
 }

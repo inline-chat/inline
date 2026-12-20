@@ -622,10 +622,12 @@ struct GridPendingMembershipTests {
     user.profileFileUniqueId = "unique"
     user.profilePhotoId = 55
     user.profileStrippedThumb = Data([1, 2, 3])
+    user.profilePhotoTransparent = true
     let face = InlineKit.User(from: GridRoomService.gridFace(of: user, id: 1))
     #expect(face.firstName == "Mo")
     #expect(face.profilePhotoId == 55)
     #expect(face.profileStrippedThumb == Data([1, 2, 3]))
+    #expect(face.profilePhotoTransparent == true)
     #expect(face.profileFileUniqueId == "unique")
     #expect(!GridRoomService.gridFace(of: nil, id: 1).hasProfilePhoto)
   }

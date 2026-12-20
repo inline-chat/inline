@@ -1666,6 +1666,7 @@ public final class GridRoomService {
         if let uniqueID = user.profileFileUniqueId { photo.fileUniqueID = uniqueID }
         if let photoID = user.profilePhotoId { photo.photoID = photoID }
         if let thumb = user.profileStrippedThumb { photo.strippedThumb = thumb }
+        if let transparent = user.profilePhotoTransparent { photo.transparent = transparent }
       }
     }
   }

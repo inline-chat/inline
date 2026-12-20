@@ -29,7 +29,7 @@ struct AvatarPhotoTests {
     #expect(AvatarPhoto.encodeSquare(photo, maximumSide: 100)?.isPNG == true)
   }
 
-  @Test("a photo already cropped to a circle or a rounded square stays a circle, with its corners clear")
+  @Test("a photo already cropped to a circle or a rounded square is transparent, so it shows whole")
   func croppedPhotos() throws {
     let bounds = CGRect(x: 0, y: 0, width: 200, height: 200)
     let circle = try image { $0.fillEllipse(in: bounds) }
@@ -38,9 +38,35 @@ struct AvatarPhotoTests {
       context.fillPath()
     }
     for photo in [circle, icon] {
-      #expect(AvatarPhotoShape(photo) == .circle)
+      #expect(AvatarPhoto.isTransparent(photo))
+      #expect(AvatarPhotoShape(photo) == .cutout)
       #expect(AvatarPhoto.encode(photo)?.isPNG == true)
     }
+  }
+
+  @Test("clear areas at the ends of a wide photo count")
+  func wideTransparentEnds() throws {
+    let photo = try image(width: 400, height: 100) { $0.fill(CGRect(x: 100, y: 0, width: 200, height: 100)) }
+    #expect(AvatarPhoto.isTransparent(photo))
+  }
+
+  @Test("stray pixels, a hairline edge and faint transparency leave a photo opaque")
+  func nearlyOpaquePhotos() throws {
+    let bounds = CGRect(x: 0, y: 0, width: 200, height: 200)
+    let stray = try image { context in
+      context.fill(bounds)
+      context.clear(CGRect(x: 100, y: 100, width: 1, height: 1))
+    }
+    let hairline = try image { $0.fill(bounds.insetBy(dx: 1, dy: 1)) }
+    let faint = try image { context in
+      context.setAlpha(0.8)
+      context.fill(bounds)
+    }
+    for photo in [stray, hairline, faint] {
+      #expect(AvatarPhotoShape(photo) == .circle)
+    }
+    // Faint transparency still needs a file that can hold it.
+    #expect(AvatarPhoto.encode(faint)?.isPNG == true)
   }
 
   @Test("a wide cutout is padded to a square instead of cropped")
