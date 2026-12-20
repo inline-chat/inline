@@ -12,7 +12,8 @@
  * marker survives the worker.
  */
 import type { UserID } from "@inline/ids"
-import { MemoryByteStore, OpfsByteStore, type ByteStore } from "../media"
+import { MemoryByteStore, type ByteStore } from "../media"
+import { BrowserByteStore, isOpfsDenied } from "../media/store/opfs-access"
 import type { HostStorage } from "./account-core"
 
 export const ERASE_MARKER = "erase-pending"
@@ -24,9 +25,10 @@ export type AccountFiles = {
   root: string
 }
 
+/** OPFS; memory where the browser has none or refuses it (`opfs-access.ts`). */
 export const defaultByteStore = (): ByteStore => {
   const storage = (globalThis as { navigator?: { storage?: { getDirectory?: unknown } } }).navigator?.storage
-  return typeof storage?.getDirectory === "function" ? new OpfsByteStore() : new MemoryByteStore()
+  return typeof storage?.getDirectory === "function" ? new BrowserByteStore() : new MemoryByteStore()
 }
 
 export const accountFiles = (bytes: ByteStore, accountKey: string): AccountFiles => ({
@@ -36,8 +38,18 @@ export const accountFiles = (bytes: ByteStore, accountKey: string): AccountFiles
 
 const markerPath = (files: AccountFiles) => `${files.root}${ERASE_MARKER}`
 
-export const writeEraseMarker = (files: AccountFiles, now: number) =>
-  files.bytes.write(markerPath(files), new TextEncoder().encode(JSON.stringify({ at: now })))
+/**
+ * Throws when the marker is not on disk. While the browser refuses OPFS a
+ * marker would only be in memory, and files an earlier start kept may still be
+ * there out of reach, so that sign-out must not say the erase completed.
+ */
+export const writeEraseMarker = async (files: AccountFiles, now: number): Promise<void> => {
+  await files.bytes.write(markerPath(files), new TextEncoder().encode(JSON.stringify({ at: now })))
+  if (files.bytes instanceof BrowserByteStore && isOpfsDenied()) {
+    await files.bytes.remove(markerPath(files))
+    throw new Error("The browser refuses storage, so an erase cannot be marked or confirmed")
+  }
+}
 
 export const hasEraseMarker = async (files: AccountFiles) => (await files.bytes.stat(markerPath(files))) != null
 
@@ -55,6 +67,14 @@ export type FinishEraseOptions = {
   openStorage: (userId: UserID) => HostStorage | Promise<HostStorage>
 }
 
+/** Erase a replica this core does not hold open. Throws when it could not. */
+export const eraseUnopenedStorage = async (options: Omit<FinishEraseOptions, "files">): Promise<void> => {
+  if (options.eraseStorage) return options.eraseStorage(options.userId)
+  const storage = await options.openStorage(options.userId)
+  await storage.store.close().catch(() => undefined)
+  await storage.erase()
+}
+
 /**
  * Finish an erase a killed core left behind: the replica, then the media
  * files, then the marker. Returns whether there was one to finish. Throws
@@ -63,13 +83,7 @@ export type FinishEraseOptions = {
 export const finishPendingErase = async (options: FinishEraseOptions): Promise<boolean> => {
   const { files } = options
   if (!(await hasEraseMarker(files))) return false
-  if (options.eraseStorage) {
-    await options.eraseStorage(options.userId)
-  } else {
-    const storage = await options.openStorage(options.userId)
-    await storage.store.close().catch(() => undefined)
-    await storage.erase()
-  }
+  await eraseUnopenedStorage(options)
   await eraseMediaFiles(files)
   await clearEraseMarker(files)
   return true

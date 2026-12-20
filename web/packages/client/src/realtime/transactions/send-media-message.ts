@@ -2,7 +2,7 @@ import type { InputMedia, InputPeer, MessageEntities, RpcCall, RpcResult } from 
 import { MessageSendMode, Method } from "@inline-chat/protocol/core"
 import type { ChatID, MessageID } from "@inline/ids"
 import type { Db } from "../../database"
-import { applyUpdates } from "../updates"
+import { applySentUpdates } from "../updates"
 import { toBigInt } from "./helpers"
 import { Mutation, type Transaction } from "./transaction"
 
@@ -57,7 +57,7 @@ export class SendMediaMessageTransaction implements Transaction<SendMediaMessage
 
   apply(result: RpcResult["result"] | undefined, db: Db) {
     if (!result || result.oneofKind !== "sendMessage") throw new Error("invalid")
-    applyUpdates(db, result.sendMessage.updates)
+    applySentUpdates(db, result.sendMessage.updates)
   }
 }
 

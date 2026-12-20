@@ -77,8 +77,10 @@ export type QueryAccount = {
    * Window state the replica does not track: what is loading, and whether an
    * older load found nothing below the window.
    */
-  windowState(chatId: ChatID): Pick<WindowResource, "loading"> & {
+  windowState(chatId: ChatID): Pick<WindowResource, "loading" | "failedEdge"> & {
     olderExhausted?: boolean
+    /** The window is empty because the server refused its first page. */
+    failed?: boolean
   }
   /** The draft for a chat, and the replica key it lives under. */
   draftFor(chatId: ChatID): { key: string; draft: MessageDraft | undefined }
@@ -730,6 +732,8 @@ const chatWindow = (
     hasNewer: edges.hasNewer,
     atLatest: edges.atLatest,
     loading: state.loading,
+    ...(state.failed ? { failed: true as const } : {}),
+    ...(state.failedEdge ? { failedEdge: state.failedEdge } : {}),
     ...(facts.unreadBoundary ? { unreadBoundary: facts.unreadBoundary } : {}),
   }
   return collect.result(keys, resource)

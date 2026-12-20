@@ -66,9 +66,9 @@ afterEach(async () => {
   await Promise.all(hosts.splice(0).map((host) => host.shutdown()))
 })
 
-const start = async (pageSize = 20, backoffDelayMs?: () => number) => {
+const start = async (pageSize = 20, backoffDelayMs?: () => number, rows = seed(), anchor: "latest" | "unread" = "latest", realtime: { queryTimeoutMs?: number } = {}) => {
   const disk = new FakeDisk()
-  await disk.seed(seed())
+  await disk.seed(rows)
   const transport = new ScriptedTransport()
   const host = new CoreHost({
     sessionCatalog: false,
@@ -76,7 +76,7 @@ const start = async (pageSize = 20, backoffDelayMs?: () => number) => {
     buildId: "2026-11-17T00:00:00Z-test",
     openStorage: () => disk.storage(),
     createTransport: () => transport,
-    realtime: { sync: false, ...(backoffDelayMs ? { connection: { backoffDelayMs } } : {}) },
+    realtime: { sync: false, ...(backoffDelayMs ? { connection: { backoffDelayMs } } : {}), ...realtime },
     now: () => 1_000_000,
   })
   hosts.push(host)
@@ -86,7 +86,7 @@ const start = async (pageSize = 20, backoffDelayMs?: () => number) => {
   await ui.until(() => ui.core(1)?.phase === "ready", "ready")
   await transport.open()
   await ui.until(() => ui.core(1)?.connection === "connected", "connected")
-  ui.subscribeTo(2, { kind: "chatWindow", chatId: thread, anchor: "latest" })
+  ui.subscribeTo(2, { kind: "chatWindow", chatId: thread, anchor })
   return { host, transport, ui }
 }
 
@@ -327,6 +327,177 @@ describe("invariant 5: chat windows follow certified history", () => {
     account.db.reconcileResidentMessageWindow(thread)
     await host.idle()
     await ui.until(pinnedShown, "pinned read again")
+  })
+
+  it("says a first page was refused instead of looking empty, and loads it when asked again or reconnected", async () => {
+    const empty = () => seed().filter((object) => object.kind !== DbObjectKind.Message && object.kind !== DbObjectKind.HistoryCoverage)
+    const { transport, ui } = await start(20, () => 0, empty())
+    const latest = historyRequest((input) => input.beforeId == null && input.afterId == null)
+    await ui.until(() => ui.window(2)?.loading === "initial", "loading")
+    expect(ui.window(2)?.failed).toBeUndefined()
+    await transport.fail(await transport.rpc("getChatHistory", latest))
+    await ui.until(() => ui.window(2)?.failed === true, "refused")
+    expect(ui.window(2)?.loading).toBe("none")
+
+    // Try Again: the window is at the chat's end already, and asks all the same.
+    let sent = transport.sent.length
+    ui.post({ kind: "ensure", sub: 2, range: "latest" })
+    await ui.until(() => ui.window(2)?.loading === "initial", "asking again")
+    expect(ui.window(2)?.failed).toBeUndefined()
+    await ui.until(() => transport.sent.slice(sent).some(latest), "asked again")
+    await transport.fail(transport.sent.slice(sent).find(latest)!)
+    await ui.until(() => ui.window(2)?.failed === true, "refused again")
+
+    // A new connection asks by itself.
+    sent = transport.sent.length
+    await transport.disconnect()
+    await ui.until(() => ui.core(1)?.connection !== "connected", "offline")
+    const asksToConnect = () => transport.sent.slice(sent).some((message) => message.body.oneofKind === "connectionInit")
+    for (let turn = 0; turn < 500 && !asksToConnect(); turn += 1) {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+    await transport.open()
+    await ui.until(() => transport.sent.slice(sent).some(latest), "asked on the new connection")
+    await transport.reply(transport.sent.slice(sent).find(latest)!, {
+      oneofKind: "getChatHistory",
+      getChatHistory: { messages: ids(90, 100).reverse().map(wire) },
+    } as never)
+    await ui.until(() => ui.list(2).length === 11, "loaded")
+    await ui.until(() => ui.window(2)?.loading === "none", "settled")
+    expect(ui.window(2)).toMatchObject({ atLatest: true })
+    expect(ui.window(2)?.failed).toBeUndefined()
+  })
+
+  it("says a first page was never answered instead of waiting forever, and still takes the answer when it comes", async () => {
+    const empty = () => seed().filter((object) => object.kind !== DbObjectKind.Message && object.kind !== DbObjectKind.HistoryCoverage)
+    const { transport, ui } = await start(20, () => 0, empty(), "latest", { queryTimeoutMs: 60 })
+    const latest = historyRequest((input) => input.beforeId == null && input.afterId == null)
+    const request = await transport.rpc("getChatHistory", latest)
+    await ui.until(() => ui.window(2)?.loading === "initial", "loading")
+    const deadline = Date.now() + 5_000
+    while (ui.window(2)?.failed !== true && Date.now() < deadline) await new Promise<void>((resolve) => setTimeout(resolve, 5))
+    expect(ui.window(2)).toMatchObject({ failed: true, loading: "none" })
+    await transport.reply(request, {
+      oneofKind: "getChatHistory",
+      getChatHistory: { messages: ids(90, 100).reverse().map(wire) },
+    } as never)
+    await ui.until(() => ui.list(2).length === 11, "the late answer")
+    expect(ui.window(2)?.failed).toBeUndefined()
+    expect(ui.window(2)).toMatchObject({ atLatest: true })
+  })
+
+  it("says an older page never came while the chat has rows, and loads it when asked again or reconnected", async () => {
+    // Only the newest message is stored, as after a chat list: the rest must come from the server.
+    const one = seed().filter(
+      (object) => object.kind !== DbObjectKind.HistoryCoverage && (object.kind !== DbObjectKind.Message || object.messageId === messageId(100)),
+    )
+    const { host, transport, ui } = await start(20, () => 0, one)
+    const older = historyRequest((input) => input.beforeId != null)
+    await ui.until(() => ui.list(2).length === 1, "the stored row")
+    let sent = transport.sent.length
+    const request = async () => {
+      for (let turn = 0; turn < 500 && !transport.sent.slice(sent).some(older); turn += 1) {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+      return transport.sent.slice(sent).find(older)!
+    }
+    const ask = async () => {
+      sent = transport.sent.length
+      ui.post({ kind: "ensure", sub: 2, range: "older" })
+      const message = await request()
+      await ui.until(() => ui.window(2)?.loading === "older", "loading")
+      expect(ui.window(2)?.failedEdge).toBeUndefined()
+      return message
+    }
+    await transport.fail(await ask())
+    await ui.until(() => ui.window(2)?.failedEdge === "older", "refused")
+    expect(ui.window(2)).toMatchObject({ hasOlder: true, loading: "none" })
+    expect(ui.window(2)?.failed).toBeUndefined()
+
+    // Try Again, and the answer is lost again.
+    await host.idle()
+    await transport.fail(await ask())
+    await ui.until(() => ui.window(2)?.failedEdge === "older", "refused again")
+
+    // A new connection asks by itself, for that end only.
+    sent = transport.sent.length
+    await transport.disconnect()
+    await ui.until(() => ui.core(1)?.connection !== "connected", "offline")
+    const asksToConnect = () => transport.sent.slice(sent).some((message) => message.body.oneofKind === "connectionInit")
+    for (let turn = 0; turn < 500 && !asksToConnect(); turn += 1) {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+    await transport.open()
+    await transport.reply(await request(), {
+      oneofKind: "getChatHistory",
+      getChatHistory: { messages: ids(80, 99).reverse().map(wire) },
+    } as never)
+    await ui.until(() => ui.list(2).length === 21 && ui.window(2)?.loading === "none", "loaded")
+    expect(ui.window(2)?.failedEdge).toBeUndefined()
+    // Asked once: not put back with what the old connection left unanswered.
+    expect(transport.sent.slice(sent).filter(older)).toHaveLength(1)
+  })
+
+  const reconnect = async (transport: ScriptedTransport, ui: TestContext) => {
+    const sent = transport.sent.length
+    await transport.disconnect()
+    await ui.until(() => ui.core(1)?.connection !== "connected", "offline")
+    const asksToConnect = () => transport.sent.slice(sent).some((message) => message.body.oneofKind === "connectionInit")
+    for (let turn = 0; turn < 500 && !asksToConnect(); turn += 1) await new Promise<void>((resolve) => setImmediate(resolve))
+    await transport.open()
+    await ui.until(() => ui.core(1)?.connection === "connected", "connected again")
+    return sent
+  }
+  const timesOut = async (there: () => boolean) => {
+    const deadline = Date.now() + 5_000
+    while (!there() && Date.now() < deadline) await new Promise<void>((resolve) => setTimeout(resolve, 5))
+    expect(there()).toBe(true)
+  }
+  const page = (from: number, to: number) =>
+    ({ oneofKind: "getChatHistory", getChatHistory: { messages: ids(from, to).reverse().map(wire) } }) as never
+
+  it("asks once more on a new connection for an older page that was never answered, not once per try", async () => {
+    const { host, transport, ui } = await start(20, () => 0, undefined, "latest", { queryTimeoutMs: 60 })
+    const older = historyRequest((input) => input.beforeId != null)
+    await ui.until(() => ui.list(2).length > 0, "rows")
+    await transport.reply(await transport.rpc("getChatHistory", historyRequest((input) => input.beforeId == null)), page(81, 100))
+    await ui.until(() => ui.window(2)?.loading === "none", "loaded")
+    ui.post({ kind: "ensure", sub: 2, range: "older" })
+    await transport.rpc("getChatHistory", older)
+    await timesOut(() => ui.window(2)?.failedEdge === "older")
+    await host.idle()
+    const sent = await reconnect(transport, ui)
+    await ui.until(() => transport.sent.slice(sent).some(older), "asked again")
+    for (let turn = 0; turn < 50; turn += 1) await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(transport.sent.slice(sent).filter(older)).toHaveLength(1)
+  })
+
+  it("leaves the reader at the unread line on a new connection when its page came late", async () => {
+    const empty = seed()
+      .filter((model) => model.kind !== DbObjectKind.Message && model.kind !== DbObjectKind.HistoryCoverage)
+      .map((model) => (model.kind === DbObjectKind.Dialog ? { ...model, readMaxId: messageId(40), unreadCount: 60 } : model))
+    const { host, transport, ui } = await start(20, () => 0, empty, "unread", { queryTimeoutMs: 60 })
+    const request = await transport.rpc("getChatHistory", historyRequest(() => true))
+    await timesOut(() => ui.window(2)?.failed === true)
+    await transport.reply(request, page(30, 50))
+    await ui.until(() => ui.list(2).length === 21, "the late answer")
+    await host.idle()
+    const before = ui.list(2)
+    const sent = await reconnect(transport, ui)
+    for (let turn = 0; turn < 50; turn += 1) await new Promise<void>((resolve) => setImmediate(resolve))
+    const latest = historyRequest((input) => input.beforeId == null && input.afterId == null)
+    expect(transport.sent.slice(sent).filter(latest)).toEqual([])
+    expect(ui.list(2)).toEqual(before)
+  })
+
+  it("opens a chat whose read marker is zero at its first message: no message has ID 0, and the server refuses it", async () => {
+    const rows = seed()
+      .filter((model) => model.kind !== DbObjectKind.Message && model.kind !== DbObjectKind.HistoryCoverage)
+      .map((model) => (model.kind === DbObjectKind.Dialog ? { ...model, readMaxId: messageId(0), unreadCount: 100 } : model))
+    const { transport } = await start(20, undefined, rows, "unread")
+    const request = await transport.rpc("getChatHistory", historyRequest(() => true))
+    const input = request.body.oneofKind === "rpcCall" ? request.body.rpcCall.input : undefined
+    expect(input?.oneofKind === "getChatHistory" ? input.getChatHistory.anchorId : undefined).toBe(1n)
   })
 
   it("bounds the memory of a chat with no open window as live messages arrive", async () => {

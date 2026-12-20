@@ -49,7 +49,7 @@ import {
 } from "../realtime/transactions/update-user-settings"
 import type { UserSettingsPatch } from "../realtime/updates/settings"
 import { commitHostRecord, hostSend, type HostRecordPayload } from "./durable"
-import { hasErrorNamed } from "./errors"
+import { rejectionReason } from "./errors"
 import { inputPeerForChat } from "./peers"
 
 export type SettingsIntent = Extract<
@@ -165,10 +165,11 @@ export const decodeSettingsRecord = (payload: HostRecordPayload): Transaction | 
 
 const failureKind = (error: unknown) => (error instanceof TransactionFailure ? error.kind : "ambiguous-result")
 
-const rejected = (tx: TxId, error: unknown): IntentResult => {
-  if (hasErrorNamed(error, "QuotaExceededError")) return { tx, status: "rejected", reason: "storageFull" }
-  return { tx, status: "rejected", reason: "invalid" }
-}
+const rejected = (tx: TxId, error: unknown): IntentResult => ({
+  tx,
+  status: "rejected",
+  reason: rejectionReason(error),
+})
 
 const outcome = (tx: TxId, error: unknown): IntentResult => {
   switch (failureKind(error)) {

@@ -19,6 +19,8 @@ export class Transactions {
   private rpcMap = new Map<bigint, TransactionId>()
   private satisfiedBlockers = new Set<string>()
   private heldQueueIds = new Set<TransactionId>()
+  /** In flight, with nobody waiting for the answer (`abandon`). */
+  private abandoned = new Set<TransactionId>()
   /**
    * Enqueue order. A transaction that goes back to the queue (its write
    * failed, or the connection dropped) returns to its place, ahead of work
@@ -111,6 +113,7 @@ export class Transactions {
     this.inFlight.delete(transactionId)
     this.rpcMap.delete(rpcMsgId)
     this.order.delete(transactionId)
+    this.abandoned.delete(transactionId)
 
     return wrapper ?? null
   }
@@ -133,6 +136,16 @@ export class Transactions {
   }
 
   /**
+   * Its caller was told there is no answer and may have asked again: it is not
+   * sent again after a lost connection. An answer on this one is still taken.
+   */
+  abandon(transaction: Transaction) {
+    for (const wrapper of [...this.inFlight.values(), ...this.sent.values()]) {
+      if (wrapper.transaction === transaction) this.abandoned.add(wrapper.id)
+    }
+  }
+
+  /**
    * Requeue work after a new protocol session opens.
    *
    * Queued work was never handed to transport and is always safe to retain.
@@ -145,7 +158,7 @@ export class Transactions {
 
     for (const [id, wrapper] of this.inFlight) {
       affectedIds.add(id)
-      if (this.shouldRetryAfterTransportLoss(wrapper.transaction)) {
+      if (!this.abandoned.has(id) && this.shouldRetryAfterTransportLoss(wrapper.transaction)) {
         this.queue.set(id, wrapper)
       } else {
         dropped.push(wrapper)
@@ -154,7 +167,7 @@ export class Transactions {
     }
     for (const [id, wrapper] of this.sent) {
       affectedIds.add(id)
-      if (this.shouldRetryAfterAck(wrapper.transaction)) {
+      if (!this.abandoned.has(id) && this.shouldRetryAfterAck(wrapper.transaction)) {
         this.queue.set(id, wrapper)
       } else {
         dropped.push(wrapper)
@@ -163,6 +176,7 @@ export class Transactions {
     }
     this.inFlight.clear()
     this.sent.clear()
+    this.abandoned.clear()
     this.restoreOrder()
     if (affectedIds.size > 0) {
       for (const [rpcId, transactionId] of this.rpcMap) {

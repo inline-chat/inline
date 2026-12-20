@@ -89,6 +89,8 @@ export type RealtimeClientOptions = {
   v3?: RealtimeV3Options
   /** Enabled by default. Pass false only for isolated transaction tests/tools. */
   sync?: SyncEngine | false
+  /** How long a connected `query` waits for its answer. Default `QUERY_TIMEOUT_MS`. */
+  queryTimeoutMs?: number
   connection?: {
     authTimeoutMs?: number
     backgroundGraceMs?: number
@@ -120,6 +122,8 @@ type TransactionContinuation = {
   reject: (error: Error) => void
 }
 
+/** A page takes a second at most; a slow connection may need several for a large one. */
+const QUERY_TIMEOUT_MS = 30_000
 /** Local commits of one acknowledged result before it settles as uncertain. */
 export const MAX_RESULT_SETTLEMENT_ATTEMPTS = 8
 
@@ -222,6 +226,7 @@ export class RealtimeClient {
     bigint,
     Set<MessageActionAnswerWaiter>
   >()
+  private readonly queryTimeoutMs: number
   private restoredTransactions = false
   private readonly identity: ClientIdentity | undefined
   private readonly v3KeyStore: InlineProtocolKeyStore | undefined
@@ -302,6 +307,7 @@ export class RealtimeClient {
       this.transport = createV2()
     }
 
+    this.queryTimeoutMs = options.queryTimeoutMs ?? QUERY_TIMEOUT_MS
     this.client = new ProtocolClient({
       transport: this.transport,
       getConnectionInit: () => this.getConnectionInit(),
@@ -722,8 +728,34 @@ export class RealtimeClient {
     })
   }
 
-  async query(transaction: Transaction): Promise<RpcResult["result"] | undefined> {
-    return await this.execute(transaction)
+  /**
+   * Read something from the server. One that is not answered in time rejects
+   * with `timeout`, so what waits for it can say so and ask again; an answer
+   * that comes later is still stored. Time without a connection does not
+   * count: the request goes out again on the next one, unless it was given up.
+   */
+  query(transaction: Transaction): Promise<RpcResult["result"] | undefined> {
+    const answer = this.execute(transaction)
+    return new Promise((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const wait = (state: RealtimeConnectionState) => {
+        clearTimeout(timer)
+        if (state !== "connected") return
+        timer = setTimeout(() => {
+          this.log.warn("query.timeout", { method: transaction.method })
+          stop()
+          this.transactions.abandon(transaction)
+          reject(new TransactionFailure(TransactionErrors.timeout()))
+        }, this.queryTimeoutMs)
+      }
+      const unsubscribe = this.onConnectionState(wait)
+      const stop = () => {
+        clearTimeout(timer)
+        unsubscribe()
+      }
+      wait(this.connectionState)
+      answer.finally(stop).then(resolve, reject)
+    })
   }
 
   async mutate(transaction: Transaction): Promise<RpcResult["result"] | undefined> {
@@ -939,8 +971,11 @@ export class RealtimeClient {
     switch (event.type) {
       case "open":
         this.log.trace("realtime.connection.open")
+        // What was in flight goes back to the queue before anyone hears of the connection:
+        // a request they make on it would be put back too, and sent twice.
+        const ambiguous = this.transactions.requeueAll()
         this.updateConnectionState("connected")
-        await this.failAmbiguousTransactions(this.transactions.requeueAll())
+        await this.failAmbiguousTransactions(ambiguous)
         await this.flushQueue()
         if (this.sync) await this.sync.connectionOpened()
         if (this.sync) {

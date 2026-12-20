@@ -371,6 +371,14 @@ describe("CoreHost", () => {
     // A stale save loses to the stored revision.
     ui.post({ kind: "intent", tx: "stale", intent: { kind: "saveDraft", chatId: dm, text: "old", revision: 2 } })
     await ui.until(() => ui.result("stale", "confirmed") != null, "stale")
+    // One typed before the stored draft was known is no stale save: it is joined to it, once.
+    for (const tx of ["early", "early again"]) {
+      ui.post({ kind: "intent", tx, intent: { kind: "saveDraft", chatId: dm, text: "typed early", revision: 1, unseen: { from: "" } } })
+      await ui.until(() => ui.result(tx, "confirmed") != null, tx)
+    }
+    await ui.until(() => (ui.rows(1)[0] as { text?: string }).text !== "Half a thought", "joined")
+    expect(ui.rows(1)[0]).toMatchObject({ text: "Half a thought\ntyped early", entities: [{ type: "bold", offset: 0, length: 4 }] })
+    expect((ui.rows(1)[0] as { revision: number }).revision).toBeGreaterThan(3)
     await first.host.shutdown()
     expect(disk.erased).toBe(0)
 
@@ -379,7 +387,7 @@ describe("CoreHost", () => {
     signIn(again)
     again.subscribeTo(1, { kind: "draft", chatId: dm })
     await again.until(() => again.list(1).length === 1, "draft after restart")
-    expect(again.rows(1)[0]).toMatchObject({ text: "Half a thought", revision: 3 })
+    expect(again.rows(1)[0]).toMatchObject({ text: "Half a thought\ntyped early" })
   })
 
   it("signs out: stops the core, erases the replica, empties every subscription", async () => {
