@@ -1,6 +1,7 @@
 import AppKit
 import Auth
 import InlineKit
+import InlineUI
 
 final class MessageReactionsView: NSView {
   override var isFlipped: Bool { true }
@@ -17,7 +18,6 @@ final class MessageReactionsView: NSView {
   }
 
   private static let animationDuration: TimeInterval = 0.14
-  private static let popScaleIn: CGFloat = 0.96
   private static let popScaleOut: CGFloat = 0.96
 
   override init(frame frameRect: NSRect) {
@@ -57,6 +57,10 @@ final class MessageReactionsView: NSView {
     neutralStyle: Bool = false,
     animate: Bool = true
   ) {
+    // A view kept for a reused row still holds the reactions of the message it showed before.
+    let showsSameMessage = self.fullMessage == nil || self.fullMessage?.id == fullMessage.id
+    let previousGroups = showsSameMessage ? groupsByEmoji : [:]
+    if !showsSameMessage { stopArrivals() }
     self.fullMessage = fullMessage
     groupsByEmoji = Dictionary(uniqueKeysWithValues: groups.map { ($0.emoji, $0) })
 
@@ -67,7 +71,7 @@ final class MessageReactionsView: NSView {
     for emoji in removed {
       guard let chip = chipsByEmoji[emoji] else { continue }
       chipsByEmoji[emoji] = nil
-      if animate {
+      if animate, showsSameMessage {
         animateRemove(chip)
       } else {
         park(chip)
@@ -83,6 +87,7 @@ final class MessageReactionsView: NSView {
       }
       .map(\.key)
 
+    var arrived: [Reaction] = []
     for emoji in orderedEmojis {
       guard let group = groupsByEmoji[emoji] else { continue }
       guard let plan = layoutItems[emoji] else { continue }
@@ -93,6 +98,12 @@ final class MessageReactionsView: NSView {
         width: plan.size.width,
         height: plan.size.height
       )
+
+      let previousUsers = previousGroups[emoji].map { Set($0.reactions.map(\.reaction.userId)) }
+      let newcomers = animate
+        ? group.reactions.map(\.reaction).filter { previousUsers?.contains($0.userId) != true }
+        : []
+      arrived += newcomers
 
       if let chip = chipsByEmoji[emoji] {
         configure(
@@ -105,7 +116,7 @@ final class MessageReactionsView: NSView {
         )
 
         if chip.frame != targetFrame {
-          if animate {
+          if animate, previousUsers != nil {
             NSAnimationContext.runAnimationGroup { context in
               context.duration = Self.animationDuration
               context.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -114,6 +125,11 @@ final class MessageReactionsView: NSView {
           } else {
             chip.frame = targetFrame
           }
+        }
+        if !newcomers.isEmpty {
+          arriving.append(Arriving(
+            chip: chip, arrival: previousUsers == nil ? .new : .joined(Set(newcomers.map(\.userId)))
+          ))
         }
       } else {
         let chip = takeSpareChip(emoji: emoji) ?? makeChip(emoji: emoji)
@@ -128,10 +144,12 @@ final class MessageReactionsView: NSView {
         )
         if chip.superview !== self { addSubview(chip) }
         chipsByEmoji[emoji] = chip
-        if animate {
-          animateInsert(chip)
-        }
+        if animate { arriving.append(Arriving(chip: chip, arrival: .new)) }
       }
+    }
+    if !arrived.isEmpty {
+      sparking = sparkSize(for: arrived)
+      needsLayout = true
     }
   }
 
@@ -151,6 +169,7 @@ final class MessageReactionsView: NSView {
   }
 
   private func park(_ chip: ReactionChipButton) {
+    chip.stopMotion()
     guard spareChips.count < Self.spareChipLimit else {
       chip.removeFromSuperview()
       return
@@ -260,17 +279,91 @@ final class MessageReactionsView: NSView {
     return formatter
   }()
 
-  private func animateInsert(_ chip: ReactionChipButton) {
-    chip.alphaValue = 0
-    setScale(Self.popScaleIn, for: chip)
+  // MARK: Arrival
 
+  private struct Arriving {
+    let chip: ReactionChipButton
+    let arrival: ReactionChipButton.Arrival
+  }
+
+  /// Reactions that came with the last update, played once the chips are in place in a window.
+  private var arriving: [Arriving] = []
+  private var sparking: (emoji: String, size: ReactionSpark.Size)?
+  private var spark: CALayer?
+
+  /// When someone else's reaction last sparked anywhere, so reactions that come in together don't all go off.
+  private static var lastSmallSpark: CFTimeInterval = 0
+  private static let smallSparkInterval: CFTimeInterval = 0.5
+
+  override func layout() {
+    super.layout()
+    playArrivals()
+  }
+
+  /// Marks the newest reaction from someone else, once the list has landed on this message.
+  func playLanding() {
+    let newest = groupsByEmoji.values
+      .flatMap(\.reactions)
+      .filter { $0.reaction.userId != currentUserId }
+      .max { $0.reaction.date < $1.reaction.date }
+    guard let emoji = newest?.reaction.emoji, let chip = chipsByEmoji[emoji] else { return }
+    arriving = [Arriving(chip: chip, arrival: .landed)]
+    sparking = (emoji, .small)
+    playArrivals()
+  }
+
+  /// Your own reaction sparks, and someone else's on your message does in a smaller way. Of several, the newest.
+  private func sparkSize(for reactions: [Reaction]) -> (emoji: String, size: ReactionSpark.Size)? {
+    let isOwnMessage = fullMessage?.message.out == true
+    guard let newest = reactions.max(by: { $0.date < $1.date }) else { return nil }
+    if newest.userId == currentUserId { return (newest.emoji, .full) }
+    return isOwnMessage ? (newest.emoji, .small) : nil
+  }
+
+  private func playArrivals() {
+    guard window != nil, !arriving.isEmpty else { return }
+    let arrivals = arriving, sparking = sparking
+    arriving = []
+    self.sparking = nil
+    let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+    // New faces and labels appear in place: the row may be animating its layout around them.
     NSAnimationContext.runAnimationGroup { context in
-      context.duration = Self.animationDuration
-      context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-      chip.animator().alphaValue = 1
+      context.duration = 0
+      context.allowsImplicitAnimation = false
+      for item in arrivals { item.chip.layoutSubtreeIfNeeded() }
     }
+    // That animation's curve would also replace the curves of the ones added here.
+    CATransaction.begin()
+    CATransaction.setAnimationTimingFunction(nil)
+    defer { CATransaction.commit() }
+    for item in arrivals { item.chip.playArrival(item.arrival, reduceMotion: reduceMotion) }
 
-    animateScale(from: Self.popScaleIn, to: 1.0, for: chip, duration: Self.animationDuration)
+    guard let sparking, !reduceMotion, let layer, let chip = chipsByEmoji[sparking.emoji] else { return }
+    if sparking.size == .small {
+      let now = CACurrentMediaTime()
+      guard now - Self.lastSmallSpark > Self.smallSparkInterval else { return }
+      Self.lastSmallSpark = now
+    }
+    let colors = EmojiPalette.colors(for: sparking.emoji)
+    spark?.removeFromSuperlayer()
+    spark = ReactionSpark.play(
+      on: layer,
+      at: CGPoint(x: chip.frame.minX + chip.emojiCenter.x, y: chip.frame.midY),
+      colors: chip.sitsOnOutgoingBubble ? colors.map(Self.lightened) : colors,
+      size: sparking.size
+    )
+  }
+
+  private func stopArrivals() {
+    arriving = []
+    sparking = nil
+    spark?.removeFromSuperlayer()
+    spark = nil
+  }
+
+  private static func lightened(_ color: CGColor) -> CGColor {
+    NSColor(cgColor: color)?.blended(withFraction: 0.5, of: .white)?.cgColor ?? color
   }
 
   private func animateRemove(_ chip: ReactionChipButton) {
@@ -283,11 +376,6 @@ final class MessageReactionsView: NSView {
     }
 
     animateScale(from: 1.0, to: Self.popScaleOut, for: chip, duration: Self.animationDuration)
-  }
-
-  private func setScale(_ scale: CGFloat, for view: NSView) {
-    guard let layer = view.layer else { return }
-    layer.transform = CATransform3DMakeScale(scale, scale, 1)
   }
 
   private func animateScale(from: CGFloat, to: CGFloat, for view: NSView, duration: TimeInterval) {

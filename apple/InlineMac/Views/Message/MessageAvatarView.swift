@@ -401,8 +401,6 @@ final class MessageAcknowledgementView: NSView {
   // MARK: Motion
 
   private enum Motion {
-    static let pill = Spring(response: 0.28, damping: 0.62)
-    static let face = Spring(response: 0.3, damping: 0.6)
     /// The check starts once the pill has opened far enough to hold it, and the face follows.
     static let checkDelay = 0.05
     static let checkDraw = 0.19
@@ -414,11 +412,6 @@ final class MessageAcknowledgementView: NSView {
     static let nodDuration = 0.42
     static let removal = 0.14
     static let reducedFade = 0.16
-
-    struct Spring {
-      let response: Double
-      let damping: Double
-    }
   }
 
   private static let motionKey = "ack.motion"
@@ -452,7 +445,7 @@ final class MessageAcknowledgementView: NSView {
     }
 
     if enters {
-      pop(layer, from: 0.1, side: openingSide, spring: Motion.pill, delay: 0)
+      SpringPop.add(to: layer, from: 0.1, side: openingSide, spring: .pill, key: Self.motionKey)
       nod(layer)
       let draw = CABasicAnimation(keyPath: "strokeEnd")
       draw.fromValue = 0
@@ -464,14 +457,14 @@ final class MessageAcknowledgementView: NSView {
     }
     for (index, face) in arriving.enumerated() {
       let delay = enters ? Motion.faceDelay + Double(index) * Motion.faceStagger : 0
-      pop(face, from: 0.01, side: 0.5, spring: Motion.face, delay: delay)
+      SpringPop.add(to: face, from: 0.01, spring: .face, delay: delay, key: Self.motionKey)
     }
   }
 
   private func playRemoval() {
     guard let layer, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
     let shrink = CABasicAnimation(keyPath: "transform")
-    shrink.toValue = NSValue(caTransform3D: Self.scale(0.4, of: layer, side: openingSide))
+    shrink.toValue = NSValue(caTransform3D: SpringPop.transform(0.4, of: layer, side: openingSide))
     shrink.duration = Motion.removal
     shrink.timingFunction = CAMediaTimingFunction(name: .easeOut)
     shrink.fillMode = .forwards
@@ -483,20 +476,6 @@ final class MessageAcknowledgementView: NSView {
     layer?.removeAllAnimations()
     check.removeAllAnimations()
     for avatar in avatars { avatar.layer?.removeAnimation(forKey: Self.motionKey) }
-  }
-
-  private func pop(_ layer: CALayer, from scale: CGFloat, side: CGFloat, spring: Motion.Spring, delay: Double) {
-    let animation = CASpringAnimation(keyPath: "transform")
-    let frequency = 2 * Double.pi / spring.response
-    animation.mass = 1
-    animation.stiffness = frequency * frequency
-    animation.damping = 2 * spring.damping * frequency
-    animation.duration = animation.settlingDuration
-    animation.fromValue = NSValue(caTransform3D: Self.scale(scale, of: layer, side: side))
-    animation.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-    animation.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + delay
-    animation.fillMode = .backwards
-    layer.add(animation, forKey: Self.motionKey)
   }
 
   /// Moves the layer's position, which the pop leaves alone, so neither restarts or cuts the other.
@@ -514,14 +493,6 @@ final class MessageAcknowledgementView: NSView {
     animation.isAdditive = true
     animation.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil)
     layer.add(animation, forKey: Self.nodKey)
-  }
-
-  /// Scales about a point on the layer's middle line, whatever its anchor: AppKit keeps a view's layer anchored at a corner.
-  private static func scale(_ scale: CGFloat, of layer: CALayer, side: CGFloat) -> CATransform3D {
-    let x = (side - layer.anchorPoint.x) * layer.bounds.width
-    let y = (0.5 - layer.anchorPoint.y) * layer.bounds.height
-    let move = CATransform3DMakeTranslation(x * (1 - scale), y * (1 - scale), 0)
-    return CATransform3DScale(move, scale, scale, 1)
   }
 
   /// The check in its 10 pt box, in this view's flipped coordinates.
