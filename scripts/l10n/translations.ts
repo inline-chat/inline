@@ -29,7 +29,7 @@ import {
   type Localization,
   type PluralForms,
 } from "./catalog.ts"
-import { CACHE_DIR, LANGUAGE_NAMES, LANGUAGES, REPO_ROOT, type Language } from "./config.ts"
+import { APPLE_ROOT, CACHE_DIR, LANGUAGE_NAMES, LANGUAGES, REPO_ROOT, SIRI_VOCABULARY, type Language } from "./config.ts"
 import { compareArgs, intPositions, parseFormat, pluralCategories } from "./format.ts"
 
 type ImportEntry = {
@@ -243,9 +243,25 @@ export async function importTranslations(files: string[], options: { dryRun?: bo
   return ok
 }
 
+/** Siri example phrases missing for English or a shipped language. */
+export async function siriPhraseProblems(root = path.join(APPLE_ROOT, SIRI_VOCABULARY.root)): Promise<string[]> {
+  const problems: string[] = []
+  for (const language of ["en", ...LANGUAGES]) {
+    const file = Bun.file(path.join(root, `${language}.lproj`, "AppIntentVocabulary.plist"))
+    const text = (await file.exists()) ? await file.text() : ""
+    for (const intent of SIRI_VOCABULARY.intents) {
+      const examples = new RegExp(
+        `<string>${intent}</string>\\s*<key>IntentExamples</key>\\s*<array>\\s*<string>[^<]*\\S[^<]*</string>`,
+      )
+      if (!examples.test(text)) problems.push(`${language}: no Siri example phrase for ${intent} in ${SIRI_VOCABULARY.root}`)
+    }
+  }
+  return problems
+}
+
 export async function check(options: { strict: boolean }): Promise<boolean> {
   const catalogs = await loadCatalogs()
-  const problems: string[] = []
+  const problems: string[] = await siriPhraseProblems()
   const warnings: string[] = []
   for (const [key, { entry, catalogs: holders }] of uniqueKeys(catalogs)) {
     if (!needsTranslation(key, entry)) continue

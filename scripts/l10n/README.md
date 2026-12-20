@@ -12,6 +12,8 @@ Claude, into Xcode String Catalogs (`.xcstrings`). This folder is the tooling: `
   keeps their translations identical.
 - Server push text (`server/src/modules/notifications/pushText.ts`) is keyed by its English text. The
   iOS and macOS catalogs carry those keys, so pushes show translated (see that file).
+- Siri example phrases are in `apple/InlineIOS/Siri/<language>.lproj/AppIntentVocabulary.plist`, written by
+  hand. A new language needs one (App Store Connect warns otherwise); `check` fails without it.
 
 ## Writing code
 

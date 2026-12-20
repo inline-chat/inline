@@ -3,7 +3,7 @@ import { serialize } from "./catalog.ts"
 import { describe as describeArgs, parseFormat, pluralCategories } from "./format.ts"
 import { conditionalKeys } from "./conditional.ts"
 import { findUnlocalized, isProse } from "./literals.ts"
-import { buildLocalization } from "./translations.ts"
+import { buildLocalization, siriPhraseProblems } from "./translations.ts"
 
 describe("catalog serialization", () => {
   it("writes Xcode's layout", () => {
@@ -109,5 +109,17 @@ describe("unlocalized literal scanner", () => {
     expect(isProse('"\\(name)"')).toBe(false)
     expect(isProse('"\\(rate.formatted(.number.precision(.fractionLength(0 ... 2))))×"')).toBe(false)
     expect(isProse('"Reconnecting \\(count(of: (a)))"')).toBe(true)
+  })
+})
+
+describe("siri example phrases", () => {
+  it("exist for every shipped language", async () => {
+    expect(await siriPhraseProblems()).toEqual([])
+  })
+
+  it("are reported when a language has none", async () => {
+    const problems = await siriPhraseProblems("/nonexistent")
+    expect(problems).toHaveLength(11)
+    expect(problems).toContain("fr: no Siri example phrase for INShareFocusStatusIntent in InlineIOS/Siri")
   })
 })
