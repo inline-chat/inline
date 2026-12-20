@@ -78,6 +78,8 @@ try {
       if (message.type() === "error" || message.type() === "warning") note(`${message.type()}: ${message.text()}`)
     })
     await page.goto(`${base}/${path}`)
+    // A busy machine takes longer to draw a page than `waitMs`. One that never draws fails below.
+    await page.waitForFunction(() => document.body.querySelectorAll("*").length >= 5, undefined, { timeout: 20_000 }).catch(() => undefined)
     await page.waitForTimeout(waitMs)
     const unread = await page.evaluate(() => {
       const read = new Set<string>()
