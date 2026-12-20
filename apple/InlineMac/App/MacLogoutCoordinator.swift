@@ -281,6 +281,7 @@ extension AppDelegate {
       AgentWorkStateStore.shared.removeAll()
       AgentGrantStore.shared.removeAll()
       MessageFormDraftStore.shared.reset()
+      MediaPlaybackPositionStore.shared.reset()
       MessageWidgetHost.shared.reset()
       if let logoutAccountID {
         NewThreadComposeDraftStore(userID: logoutAccountID).clear()
@@ -362,6 +363,7 @@ extension AppDelegate {
     dependencies.viewModel.navigate(.loading)
     SettingsWindowController.closeIfOpen()
     FilesWindowController.closeIfOpen()
+    VideoViewerController.closeIfOpen()
     LoggingOutWindowController.show()
     MainWindowController.all.forEach { $0.window?.orderOut(nil) }
   }

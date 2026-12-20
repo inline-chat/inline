@@ -4820,7 +4820,7 @@ extension MinimalMessageViewAppKit: NSMenuDelegate {
 
     if hasVideo {
       var videoItems: [NSMenuItem] = []
-      let openItem = NSMenuItem(title: String(localized: "Open Video"), action: #selector(videoView.openQuickLook), keyEquivalent: "v")
+      let openItem = NSMenuItem(title: String(localized: "Open Video"), action: #selector(videoView.openVideo), keyEquivalent: "v")
       openItem.target = videoView
       openItem.isEnabled = true
       openItem.image = NSImage(systemSymbolName: "play.circle", accessibilityDescription: "Play")

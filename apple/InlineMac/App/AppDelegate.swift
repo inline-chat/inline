@@ -155,6 +155,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
           try? await Task.sleep(for: .seconds(1))
           MainWindowController.all.first?.openChat(peer: .user(id: PerfHarnessFixture.bridgeAgentId), targetMessageId: nil)
         }
+        // `--playback-harness <folder>`: open the chat with playable media, and its video's viewer.
+        if PlaybackDebugFixture.isRequested {
+          InlineVideoPlayback.isBackgroundHarness = true
+          try? await Task.sleep(for: .seconds(1))
+          MainWindowController.all.first?.openChat(peer: PlaybackDebugFixture.peer, targetMessageId: nil)
+          if PlaybackDebugFixture.opensViewer, let full = PlaybackDebugFixture.landscapeVideo(),
+             let video = full.videoInfo
+          {
+            try? await Task.sleep(for: .seconds(3))
+            VideoViewerController.open(video: video, message: full.message, from: MainWindowController.all.first?.window)
+          }
+        }
         // `--perf-harness-auto-delete`: open the DM with a one-week auto-delete period.
         if PerfHarnessFixture.autoDeleteRequested {
           try? await Task.sleep(for: .seconds(1))
@@ -180,6 +192,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     AgentControlErrors.report = { ToastCenter.shared.showError($0) }
     AgentControlErrors.notice = { ToastCenter.shared.showInfo($0) }
+    // Audio that plays while it downloads can fail long after the click, in any chat.
+    SharedAudioPlayer.shared.onFailure = { ToastCenter.shared.showError($0) }
     let servicesSpan = PerformanceTrace.begin("LaunchServicesInit", category: .launch)
     initializeServices()
     servicesSpan.end()
@@ -850,6 +864,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         AgentWorkStateStore.shared.removeAll()
         AgentGrantStore.shared.removeAll()
         MessageFormDraftStore.shared.reset()
+        MediaPlaybackPositionStore.shared.reset()
         PeerBotCommandsStore.shared.clear()
       }
       ObjectCache.shared.clear()

@@ -2659,6 +2659,7 @@ class MessageListAppKit: NSViewController {
     let span = PerformanceTrace.begin("ScrollTick", category: .messages)
     defer { span.end() }
     noteClipOriginChange()
+    InlineVideoPlayback.shared.setNeedsUpdate()
     updateMessageViewColors()
     scheduleAvatarOverlaySync(force: false)
     // Live and programmatic scrolls clear hover when they start and resolve it once when they
@@ -3517,6 +3518,8 @@ class MessageListAppKit: NSViewController {
       if !didSyncAvatarOverlayForUpdate {
         scheduleAvatarOverlaySync()
       }
+      // Rows can move under a still viewport.
+      InlineVideoPlayback.shared.setNeedsUpdate()
       scheduleMediaWarmupForVisibleAndNearby(reason: "update_\(updateLabel)")
       scheduleMessageHoverRefresh()
       let durationMs = PerformanceTrace.elapsedMilliseconds(since: startedAt)
