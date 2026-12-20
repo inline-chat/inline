@@ -131,6 +131,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   func applicationDidFinishLaunching(_: Notification) {
     LaunchTimeline.mark(.didFinishLaunching)
+    Analytics.observeHangContext()
     #if DEBUG
     if PeerInfoDebugFixture.isRequested {
       setupMainMenu()
