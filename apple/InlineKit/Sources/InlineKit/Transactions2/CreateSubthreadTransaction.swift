@@ -91,7 +91,8 @@ public struct CreateSubthreadTransaction: Transaction2 {
   // Dependents (history, first sends) wait on `.chatCreated(reservedChatId)`.
   // Not marking it satisfied here makes them consult the database instead: the
   // confirmed chat satisfies it, while a reservation that lost the race to an
-  // existing reply thread is deleted locally and fails them.
+  // existing reply thread is deleted locally: sends follow their messages to that
+  // thread, anything else fails.
   public var satisfiedBlockersOnSuccess: [TransactionBlocker] { [] }
 
   public func optimistic() async {
@@ -200,8 +201,7 @@ public struct CreateSubthreadTransaction: Transaction2 {
         // child metadata does not witness its freshness; parent navigation
         // hydrates through the parent's guarded getMessages/history path.
 
-        // Save the target before moving rows, so its foreign keys exist. Queued
-        // sends keep their old dependency and fail; the moved rows are explicit retries.
+        // Save the target before moving rows, so its foreign keys exist.
         var shells = try otherShells(db, than: chat.id)
         if let redirectedFrom, !shells.contains(redirectedFrom) {
           // Already moved, but a screen may still need to follow.
@@ -270,8 +270,8 @@ public struct CreateSubthreadTransaction: Transaction2 {
   }
 
   /// Moves what a local shell holds into the thread that replaces it, then removes the shell.
-  /// Unsent messages become failed rows there, to retry: sends still queued name the deleted
-  /// shell, so they fail their `.chatCreated` dependency instead of posting twice.
+  /// Messages still being sent stay so: their queued sends look up where the message went
+  /// (`Message.unsentPeer`) and deliver it there. Ones that had failed stay failed, to retry.
   /// `openDraft`, the text in the shell's open composer, replaces the shell's saved draft.
   static func moveShell(
     _ db: Database, from chatId: Int64, to targetChatId: Int64, openDraft: MessageDraft? = nil
@@ -298,7 +298,6 @@ public struct CreateSubthreadTransaction: Transaction2 {
       message.chatId = targetChatId
       message.peerThreadId = targetChatId
       message.peerUserId = nil
-      message.status = .failed
       try message.update(db)
       try Chat.updateLastMsgId(db, chatId: targetChatId, lastMsgId: message.messageId, date: message.date)
     }

@@ -169,7 +169,10 @@ public enum FailedMessageResender {
 public enum PendingMessageCanceller {
   @discardableResult
   public static func cancel(_ fullMessage: FullMessage) -> Bool {
-    let message = fullMessage.message
+    // A view can still show it in a thread that another has replaced since.
+    let temporaryId = fullMessage.message.messageId
+    let stored = try? AppDatabase.shared.reader.read { db in try Message.pending(db, temporaryId: temporaryId) }
+    let message = stored ?? fullMessage.message
     guard message.status == .sending, message.messageId < 0,
           let account = try? Auth.shared.handle.beginAccountMutation(),
           account.userID == message.fromId else { return false }
@@ -192,16 +195,16 @@ public enum PendingMessageCanceller {
             return input.randomID == randomID
           })
         }
-        let deleted = try await AppDatabase.shared.dbWriter.write { db in
+        let deleted = try await AppDatabase.shared.dbWriter.write { db -> Message? in
           try Auth.shared.handle.validateAccountMutation(account)
-          guard let stored = try Message.fetchOne(db, key: [
-            "messageId": message.messageId, "chatId": message.chatId,
-          ]), stored.status == .sending, stored.fromId == account.userID else { return false }
-          try Message.deleteMessages(db, messageIds: [message.messageId], chatId: message.chatId)
-          return true
+          guard let stored = try Message.pending(db, temporaryId: message.messageId),
+                stored.status == .sending, stored.fromId == account.userID else { return nil }
+          return try Message.deletePending(db, temporaryId: message.messageId)
         }
         try Auth.shared.handle.validateAccountMutation(account)
-        if deleted { MessagesPublisher.shared.messagesDeleted(messageIds: [message.messageId], peer: message.peerId) }
+        if let deleted {
+          MessagesPublisher.shared.messagesDeleted(messageIds: [deleted.messageId], peer: deleted.peerId)
+        }
       } catch { Log.shared.error("Failed to cancel pending media message", error: error) }
     }
     return true
@@ -517,12 +520,6 @@ public struct TransactionSendMessage: Transaction {
       throw FileUploadError.failedToUpload
     }
 
-    // A thread opened on a reserved id may still be on its way to the server. If its creation
-    // failed, the server refuses the send and the message can be retried.
-    if case let .thread(threadId) = peerId {
-      _ = try await Chat.waitUntilCreated(chatId: threadId, in: .shared)
-    }
-
     // An album goes out in one call once every item is uploaded.
     if let groupedId, let inputMedia, AlbumSendCoordinator.shared.isRegistered(transactionId: id) {
       let item = InputMultiMediaItem.with {
@@ -547,11 +544,12 @@ public struct TransactionSendMessage: Transaction {
 
     // Uploads overlap; the final sends in a chat go out in admission order.
     await OutgoingSendOrder.shared.waitForTurn(transactionId: id)
+    let destination = try await destination()
     try Task.checkCancellation()
 
     // input for send message
     let input: SendMessageInput = .with {
-      $0.peerID = peerId.toInputPeer()
+      $0.peerID = destination.toInputPeer()
       $0.randomID = randomId
       $0.temporarySendDate = optimisticMessageTimestamp(for: date)
       $0.isSticker = isSticker ?? false
@@ -577,6 +575,13 @@ public struct TransactionSendMessage: Transaction {
     return result.updates
   }
 
+  /// A thread opened on a reserved id may still be on its way to the server, or be replaced by
+  /// another. If its creation failed, the server refuses the send and the message can be retried.
+  /// Asked last, right before sending: the message can move while it waits its turn.
+  private func destination() async throws -> Peer {
+    try await Chat.sendDestination(of: temporaryMessageId, from: peerId, in: .shared)
+  }
+
   /// Sends a whole album (`AlbumSendCoordinator`), after every send ahead of it in the chat.
   private func sendAlbum(
     groupedId: Int64,
@@ -587,9 +592,10 @@ public struct TransactionSendMessage: Transaction {
   ) async throws -> [InlineProtocol.Update] {
     do {
       await OutgoingSendOrder.shared.waitForTurn(anyOf: Set(transactionIds))
+      let destination = try await destination()
       try Task.checkCancellation()
       let input = SendMultiMediaInput.with {
-        $0.peerID = peerId.toInputPeer()
+        $0.peerID = destination.toInputPeer()
         $0.groupedID = groupedId
         $0.items = items
         $0.temporarySendDate = optimisticMessageTimestamp(for: date)
@@ -837,7 +843,11 @@ public struct TransactionSendMessage: Transaction {
     // An album fails as a whole; only the item that failed reports it.
     if !attachments.isEmpty, !(error is AlbumSendCoordinator.AlbumError) {
       // Observers show a toast (SwiftUI `onReceive` delivers on the posting thread).
-      let chatId = chatId, temporaryMessageId = temporaryMessageId
+      let temporaryMessageId = temporaryMessageId
+      let stored = try? await AppDatabase.shared.reader.read { db in
+        try Message.pending(db, temporaryId: temporaryMessageId)
+      }
+      let chatId = stored?.chatId ?? chatId
       let description = mediaSendFailureDescription(error: error)
       await MainActor.run {
         NotificationCenter.default.post(name: .mediaSendFailed, object: nil, userInfo: [
@@ -860,14 +870,14 @@ public struct TransactionSendMessage: Transaction {
             db,
             Column("status").set(to: MessageSendingStatus.failed.rawValue)
           )
-        return try Message.fetchOne(db, key: ["messageId": temporaryMessageId, "chatId": chatId])
+        return try Message.pending(db, temporaryId: temporaryMessageId)
       }
 
       // Update UI
       if let message {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
           MessagesPublisher.shared
-            .messageUpdatedSync(message: message, peer: peerId, animated: true)
+            .messageUpdatedSync(message: message, peer: message.peerId, animated: true)
         }
       }
     } catch {
@@ -880,13 +890,13 @@ public struct TransactionSendMessage: Transaction {
     OutgoingSendOrder.shared.finish(transactionId: id)
     do {
       // Remove from database and update chat state
-      let _ = try await AppDatabase.shared.dbWriter.write { db in
-        try Message.deleteMessages(db, messageIds: [temporaryMessageId], chatId: chatId)
+      let deleted = try await AppDatabase.shared.dbWriter.write { db in
+        try Message.deletePending(db, temporaryId: temporaryMessageId)
       }
 
       // Remove from cache
       await MessagesPublisher.shared
-        .messagesDeleted(messageIds: [temporaryMessageId], peer: peerId)
+        .messagesDeleted(messageIds: [temporaryMessageId], peer: deleted?.peerId ?? peerId)
     } catch {
       Log.shared.error("Failed to rollback send message", error: error)
     }
