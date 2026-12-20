@@ -255,6 +255,64 @@ struct TransactionExecutionOrderingTests {
     #expect(second.id == secondID)
   }
 
+  @Test("push registrations stay in memory, survive a dropped connection, and apply in order")
+  func pushRegistrationsReplayInOrderWithoutBeingSaved() async throws {
+    let owner = TransactionOwner(accountID: 45, generation: 1)
+    let persistence = OrderingPersistence()
+    let transactions = Transactions(persistenceHandler: persistence)
+    await transactions.activate(owner: owner)
+
+    let olderID = try #require(
+      await transactions.queue(
+        transaction: UpdatePushNotificationDetailsTransaction(applePushToken: "older"), owner: owner
+      )
+    )
+    _ = try #require(await readyWrapper(from: transactions.dequeue()))
+    #expect(await transactions.prepareForDispatch(transactionId: olderID, rpcMsgId: 12, owner: owner) == .prepared)
+    let newerID = try #require(
+      await transactions.queue(
+        transaction: UpdatePushNotificationDetailsTransaction(applePushToken: "newer"), owner: owner
+      )
+    )
+    await transactions.waitForPersistence()
+    #expect(await persistence.contains(olderID, owner: owner) == false)
+    #expect(await persistence.contains(newerID, owner: owner) == false)
+
+    // The connection drops before the server answers.
+    _ = await transactions.connectionLost()
+    #expect(try #require(await transactions.requeueAll(owner: owner)).isEmpty)
+
+    #expect(try #require(await readyWrapper(from: transactions.dequeue())).id == olderID)
+    #expect(await transactions.dequeue() == nil)
+    await transactions.running(transactionId: olderID, rpcMsgId: 13)
+    let finished = try #require(await transactions.complete(rpcMsgId: 13, owner: owner))
+    await transactions.finishExecution(for: finished)
+    #expect(try #require(await readyWrapper(from: transactions.dequeue())).id == newerID)
+  }
+
+  @Test("a push registration saved by an older version is deleted, not sent")
+  func savedPushRegistrationIsDiscarded() async throws {
+    let owner = TransactionOwner(accountID: 46, generation: 1)
+    let persistence = OrderingPersistence()
+    let registration = TransactionWrapper(
+      id: TransactionId.generate(), date: Date(),
+      transaction: UpdatePushNotificationDetailsTransaction(applePushToken: "previous-phone")
+    )
+    let mutation = TransactionWrapper(
+      id: TransactionId.generate(), date: Date(), transaction: OrderedMutation(marker: 1, key: "peer-a")
+    )
+    try await persistence.saveTransaction(registration, for: owner)
+    try await persistence.saveTransaction(mutation, for: owner)
+
+    let transactions = Transactions(persistenceHandler: persistence)
+    await transactions.activate(owner: owner)
+
+    #expect(try #require(await readyWrapper(from: transactions.dequeue())).id == mutation.id)
+    #expect(await transactions.dequeue() == nil)
+    #expect(await persistence.contains(registration.id, owner: owner) == false)
+    #expect(await persistence.contains(mutation.id, owner: owner))
+  }
+
   @Test("chat mutations share only their conversation lane")
   func chatMutationKeysMatchWithinOneChat() {
     let first = SendMessageTransaction(

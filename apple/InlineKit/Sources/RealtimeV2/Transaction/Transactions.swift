@@ -1117,6 +1117,11 @@ actor Transactions {
         var expiredTransactions: [TransactionWrapper] = []
 
         for transaction in allTransactions {
+          guard shouldSaveToDisk(transaction: transaction) else {
+            // Saved by a version that still kept this kind of work. It is made again when needed.
+            try? await persistenceHandler.deleteTransaction(transaction.id, for: owner)
+            continue
+          }
           let maximumAge = canReplayAfterReconnect(transaction: transaction)
             ? Self.persistedReplaySafeMaximumAge : Self.persistedMaximumAge
           if transaction.date < now.addingTimeInterval(-maximumAge) {
