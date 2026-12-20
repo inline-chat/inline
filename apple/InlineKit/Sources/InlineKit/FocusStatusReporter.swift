@@ -33,8 +33,15 @@ public final class FocusStatusReporter: ObservableObject {
   private static let pollInterval: TimeInterval = 30
   #endif
 
+  /// `INFocusStatusCenter` answers over synchronous XPC and can block for seconds, so it is
+  /// only read here, never on the main thread. Serial: a slow answer holds up one thread.
+  private nonisolated static let readQueue = DispatchQueue(label: "chat.inline.focus-status", qos: .utility)
+  private var isReading = false
+  private var needsAnotherRead = false
+
   private init() {
-    authorization = INFocusStatusCenter.default.authorizationStatus
+    // `start()` runs at launch and reads the real value.
+    authorization = .notDetermined
   }
 
   public func start() {
@@ -87,17 +94,54 @@ public final class FocusStatusReporter: ObservableObject {
   }
 
   public func refresh() {
-    authorization = INFocusStatusCenter.default.authorizationStatus
-    let sharing = INUserSettings.current.privacy.sharesFocusStatus
     if let userId = Auth.shared.getCurrentUserId() {
       // The Intents extension reads this before reporting a change in the background.
-      FocusStatusDirectReport.setSharing(sharing, userId: userId)
+      FocusStatusDirectReport.setSharing(INUserSettings.current.privacy.sharesFocusStatus, userId: userId)
     }
-    guard authorization == .authorized,
+    guard !isReading else {
+      needsAnotherRead = true
+      return
+    }
+    isReading = true
+    Task { [weak self] in
+      let status = await Self.readSystemStatus()
+      guard let self else { return }
+      isReading = false
+      if needsAnotherRead {
+        // Something changed during this read, so its answer may already be old.
+        needsAnotherRead = false
+        refresh()
+      } else {
+        report(status)
+      }
+    }
+  }
+
+  private struct SystemStatus: Sendable {
+    var authorization: INFocusStatusAuthorizationStatus
+    /// Nil when not authorized, or when the current Focus does not share its status.
+    var focused: Bool?
+  }
+
+  private nonisolated static func readSystemStatus() async -> SystemStatus {
+    await withCheckedContinuation { continuation in
+      readQueue.async {
+        let center = INFocusStatusCenter.default
+        let authorization = center.authorizationStatus
+        continuation.resume(returning: SystemStatus(
+          authorization: authorization,
+          focused: authorization == .authorized ? center.focusStatus.isFocused : nil
+        ))
+      }
+    }
+  }
+
+  private func report(_ status: SystemStatus) {
+    if authorization != status.authorization { authorization = status.authorization }
+    // Sign-in and sharing are read now, not before the wait: either may have changed.
+    guard let focused = status.focused,
           Auth.shared.getCurrentUserId() != nil,
-          sharing,
-          // Nil when the current Focus does not share its status.
-          let focused = INFocusStatusCenter.default.focusStatus.isFocused
+          INUserSettings.current.privacy.sharesFocusStatus
     else { return }
 
     if let lastSent, lastSent.focused == focused, Date().timeIntervalSince(lastSent.at) < Self.resendInterval {
