@@ -428,6 +428,11 @@ final class ChatInfoMediaGridController {
       setTransfer(nil, for: media.id)
       return
     }
+    preview(media)
+  }
+
+  /// Opens Quick Look on the item, once its file is here. A download already running carries on.
+  private func preview(_ media: MediaMessage) {
     openGeneration += 1
     let generation = openGeneration
     Task { @MainActor [weak self] in
@@ -439,7 +444,7 @@ final class ChatInfoMediaGridController {
   func menu(for media: MediaMessage, in cell: ChatInfoMediaCellView) -> NSMenu {
     let menu = NSMenu()
     menu.addItem(ChatInfoMenuAction.item(String(localized: "Quick Look"), symbol: "eye") { [weak self] in
-      self?.activate(media)
+      self?.preview(media)
     })
     menu.addItem(ChatInfoMenuAction.item(String(localized: "Show in Chat"), symbol: "text.bubble") { [weak self] in
       self?.onShowInChat(media.message)
@@ -481,8 +486,11 @@ final class ChatInfoMediaGridController {
     guard let video = media.video else { return nil }
     do {
       let url = try await ChatInfoResourceFiles.ensureVideo(video, message: media.message) { [weak self] progress in
-        // A late progress event must not bring back a ring the user cancelled.
-        guard let self, progress == 0 || transfers[media.id] != nil else { return }
+        // A late progress event must not bring back a ring the user cancelled, and joining a running download must
+        // not start its ring over.
+        guard let self else { return }
+        let isTransferring = transfers[media.id] != nil
+        guard progress == 0 ? !isTransferring : isTransferring else { return }
         setTransfer(progress, for: media.id)
       }
       setTransfer(nil, for: media.id)

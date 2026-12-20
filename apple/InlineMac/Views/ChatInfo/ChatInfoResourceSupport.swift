@@ -483,13 +483,14 @@ final class ChatInfoMenuAction: NSObject {
     self.handler = handler
   }
 
-  @objc func perform(_: Any?) {
+  // Not `perform(_:)`: `#selector` takes NSObject's `performSelector:` for it, and choosing an item crashed.
+  @objc func runHandler(_: Any?) {
     handler()
   }
 
   static func item(_ title: String, symbol: String, handler: @escaping () -> Void) -> NSMenuItem {
     let action = ChatInfoMenuAction(handler)
-    let item = NSMenuItem(title: title, action: #selector(perform(_:)), keyEquivalent: "")
+    let item = NSMenuItem(title: title, action: #selector(runHandler(_:)), keyEquivalent: "")
     item.target = action
     item.representedObject = action
     item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
