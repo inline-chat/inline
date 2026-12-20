@@ -112,6 +112,10 @@ public actor NativeDownloadManager {
     var body: URL?
     /// Callers still waiting, each answered with its own path once the file is published.
     var callers: [UUID: CheckedContinuation<URL, any Error>] = [:]
+    /// Callers that want only the file's start (see `downloadStart`), with the bytes each wants.
+    var startCallers: [UUID: UInt64] = [:]
+    /// False while every caller wants only the start, so nothing past it is handed out.
+    var wantsWholeFile: Bool { destinations.keys.contains { startCallers[$0] == nil } }
     /// The last caller left, so the transfer is stopping. A new caller waits for it to let go
     /// of the partial, then starts over.
     var abandoned = false
@@ -129,6 +133,8 @@ public actor NativeDownloadManager {
   private var partWaiters: [PartWaiter] = []
   private var readers: [UUID: StreamReader] = [:]
   private var byteWaiters: [ByteWaiter] = []
+  /// Bytes a stopped download left behind, readable before its next transfer reaches the server.
+  private var savedBodies: [StreamTarget: SavedBody] = [:]
   /// How each reader's download ended, kept until the reader ends.
   private var finishedReads: [UUID: Result<(source: StreamSource, total: UInt64), any Error>] = [:]
   private var activeParts = 0
@@ -148,6 +154,8 @@ public actor NativeDownloadManager {
   static let maximumQueuedParts = 16
   /// Ranges waiting for a slot (tests).
   var waitingParts: Int { partWaiters.count }
+  /// Callers waiting for only a file's start (tests).
+  var startCallerCount: Int { entries.values.reduce(0) { $0 + $1.startCallers.count } }
   /// Player reads waiting for bytes (tests).
   var waitingReads: Int { byteWaiters.count }
   /// Time in the background does not count against a file's stall budget (see `remaining`).
@@ -166,6 +174,25 @@ public actor NativeDownloadManager {
 
   public func download(
     _ request: Request, progress: @escaping @Sendable (Int64, Int64) -> Void = { _, _ in }
+  ) async throws -> URL {
+    let file = try await join(request, startBytes: nil, progress: progress)
+    do { try request.validateAccount() }
+    catch { try? FileManager.default.removeItem(at: file); throw error }
+    return file
+  }
+
+  /// Fetches what a player needs to begin: the file's first `byteCount` bytes and its last part,
+  /// where an MP4 often keeps its header. The bytes stay in the file's partial, which a later
+  /// stream reads at once and a later download continues. Joining a running download waits for
+  /// the same parts without changing what that download fetches.
+  public func downloadStart(_ request: Request, byteCount: UInt64) async throws {
+    let file = try await join(request, startBytes: byteCount, progress: { _, _ in })
+    // A full download that was publishing as this one joined gave it a copy nobody asked for.
+    if file == request.destination { try? FileManager.default.removeItem(at: file) }
+  }
+
+  private func join(
+    _ request: Request, startBytes: UInt64?, progress: @escaping @Sendable (Int64, Int64) -> Void
   ) async throws -> URL {
     try Self.validate(request)
     try Task.checkCancellation()
@@ -193,10 +220,13 @@ public actor NativeDownloadManager {
       entry.observers[caller] = progress
       entry.destinations[caller] = request.destination
       entry.priority = max(entry.priority, request.priority)
+      entry.startCallers[caller] = startBytes
       if let message = request.message, !entry.locations.contains(message) {
         entry.locations.append(message)
       }
       entries[key] = entry
+      // Parts held back while only the start was wanted can go out now.
+      grantWaiting()
       if entry.total > 0 { progress(entry.received, entry.total) }
       id = entry.id
     } else {
@@ -213,22 +243,61 @@ public actor NativeDownloadManager {
       }
       entries[key] = Entry(id: entryID, request: request, task: task, destinations: [caller: request.destination],
         priority: request.priority, locations: request.message.map { [$0] } ?? [], observers: [caller: progress])
+      entries[key]?.startCallers[caller] = startBytes
       if key.accountID > 0 { knownDirectories[key.accountID, default: []].insert(request.destination.deletingLastPathComponent()) }
       id = entryID
     }
     // Successful atomic publication wins over a cancellation arriving later.
-    let result = try await withTaskCancellationHandler {
+    return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, any Error>) in
         guard entries[key]?.id == id else { continuation.resume(throwing: CancellationError()); return }
         entries[key]?.callers[caller] = continuation
-        if Task.isCancelled { leave(key, id: id, caller: caller) }
+        if Task.isCancelled { leave(key, id: id, caller: caller) } else { answerStartCallers(key, id: id) }
       }
     } onCancel: {
       Task { await self.leave(key, id: id, caller: caller) }
     }
-    do { try request.validateAccount() }
-    catch { try? FileManager.default.removeItem(at: result); throw error }
-    return result
+  }
+
+  /// Answers the callers whose start has arrived. When nobody else wants the file, its transfer
+  /// stops there and keeps its partial.
+  private func answerStartCallers(_ key: Key, id: UUID) {
+    guard var entry = entries[key], entry.id == id, !entry.abandoned, entry.total > 0, let body = entry.body else { return }
+    let total = UInt64(entry.total)
+    let ready = entry.startCallers.compactMap { caller, bytes -> UUID? in
+      guard entry.callers[caller] != nil, Self.startParts(bytes, total: total).isSubset(of: entry.present) else { return nil }
+      return caller
+    }
+    guard !ready.isEmpty else { return }
+    let stops = entry.callers.count == ready.count
+    for caller in ready {
+      let continuation = entry.callers.removeValue(forKey: caller)
+      entry.observers[caller] = nil
+      if !stops {
+        entry.startCallers[caller] = nil
+        entry.destinations[caller] = nil
+      }
+      continuation?.resume(returning: body)
+    }
+    if stops {
+      entry.abandoned = true
+      entry.task.cancel()
+    }
+    entries[key] = entry
+    if stops { cancelWaiters(id: id) }
+  }
+
+  /// The parts holding a file's first `byteCount` bytes and its last part's worth of bytes.
+  static func startParts(_ byteCount: UInt64, total: UInt64) -> IndexSet {
+    guard total > 0 else { return IndexSet() }
+    let head = Int((min(max(byteCount, 1), total) - 1) / partSize)
+    return tailParts(total: total).union(IndexSet(integersIn: 0 ... head))
+  }
+
+  /// The parts holding a file's last part's worth of bytes: one or two, as the last may be short.
+  private static func tailParts(total: UInt64) -> IndexSet {
+    guard total > 0 else { return IndexSet() }
+    return IndexSet(integersIn: Int((total - min(total, partSize)) / partSize) ..< partCount(total: total))
   }
 
   /// A cancelled caller stops waiting and leaves the file to the callers still waiting. The
@@ -240,6 +309,7 @@ public actor NativeDownloadManager {
     guard entry.callers.count == 1 else {
       entry.callers[caller] = nil
       entry.destinations[caller] = nil
+      entry.startCallers[caller] = nil
       entries[key] = entry
       continuation.resume(throwing: CancellationError())
       return
@@ -288,7 +358,8 @@ public actor NativeDownloadManager {
   // MARK: - Players reading while a file downloads
 
   /// The file a player reads: the one this message keeps in `directory` (a message has at most
-  /// one video). The player does not need the file's id, which its download looks up.
+  /// one video and one document). The player does not need the file's id, which its download
+  /// looks up.
   public struct StreamTarget: Hashable, Sendable {
     public let accountID: Int64
     public let message: FileMessageLocation
@@ -304,6 +375,59 @@ public actor NativeDownloadManager {
     case partial(URL)
     /// The finished file.
     case complete(URL)
+  }
+
+  private struct SavedBody {
+    let body: URL
+    let present: IndexSet
+    let total: UInt64
+  }
+
+  /// Makes the bytes a stopped download left of this file readable at once. Without this a
+  /// player would wait for the message lookup and a new part before it could read bytes already
+  /// on disk. They were verified when written, for this account and message.
+  @concurrent
+  public nonisolated func loadSavedBytes(for target: StreamTarget, reader: UUID) async {
+    guard target.accountID > 0 else { return }
+    // Before looking at the disk: a transfer that stops meanwhile hands its bytes to its readers,
+    // and the map it saved last may not list them yet.
+    await openReader(reader, for: target)
+    for body in Self.partialFiles(in: target.directory) {
+      guard let record = Self.record(at: body.appendingPathExtension("json")),
+            record.chatID == target.message.chatID, record.messageID == target.message.messageID
+      else { continue }
+      let length = (try? body.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { UInt64(max(0, $0)) } ?? 0
+      guard let present = Self.restoredParts(
+        record, accountID: target.accountID, fileUniqueID: record.fileUniqueID,
+        maximumByteCount: record.totalSize, bodyLength: length
+      ), !present.isEmpty else { continue }
+      await useSavedBytes(SavedBody(body: body, present: present, total: record.totalSize), for: target, reader: reader)
+      return
+    }
+  }
+
+  private func openReader(_ reader: UUID, for target: StreamTarget) {
+    guard finishedReads[reader] == nil, readers[reader] == nil else { return }
+    nextTicket += 1
+    readers[reader] = StreamReader(target: target, offset: 0, ticket: nextTicket)
+  }
+
+  private func useSavedBytes(_ saved: SavedBody, for target: StreamTarget, reader: UUID) {
+    // A transfer already reporting parts knows more than its last saved map, as does one that
+    // stopped since and left its bytes here.
+    guard readers[reader] != nil, finishedReads[reader] == nil, savedBodies[target] == nil,
+          !entries.values.contains(where: { Self.matches($0, target) && $0.total > 0 }) else { return }
+    savedBodies[target] = saved
+    if !byteWaiters.isEmpty { resumeByteWaiters() }
+  }
+
+  /// A transfer that stops leaves its partial behind. An open player goes on reading it until the
+  /// next transfer takes over, which first has to reach the server.
+  private func keepBytesForPlayers(_ entry: Entry) {
+    guard let body = entry.body, entry.total > 0, !entry.present.isEmpty else { return }
+    for reader in readers.values where Self.matches(entry, reader.target) {
+      savedBodies[reader.target] = SavedBody(body: body, present: entry.present, total: UInt64(entry.total))
+    }
   }
 
   private struct StreamReader {
@@ -340,14 +464,17 @@ public actor NativeDownloadManager {
         byteWaiters.append(ByteWaiter(
           ticket: ticket, reader: reader, target: target, offset: offset, length: length, continuation: continuation
         ))
+        // A download after only the file's start may be holding back the part this read needs.
+        grantWaiting()
       }
     } onCancel: { Task { await self.cancelByteWaiter(ticket: ticket) } }
   }
 
   /// Ends a player's reads: its file no longer prefers its read position.
   public func endReading(_ reader: UUID) {
-    readers[reader] = nil
+    let target = readers.removeValue(forKey: reader)?.target
     finishedReads[reader] = nil
+    if let target, !readers.values.contains(where: { $0.target == target }) { savedBodies[target] = nil }
   }
 
   /// Answers this reader's reads, now and later, with its download's outcome. A failure here is
@@ -376,27 +503,38 @@ public actor NativeDownloadManager {
   private func availability(
     _ target: StreamTarget, offset: UInt64, length: UInt64
   ) -> Result<(source: StreamSource, total: UInt64), any Error>? {
-    guard let entry = entries.values.first(where: { Self.matches($0, target) }), entry.total > 0,
-          let body = entry.body
-    else { return nil }
-    let total = UInt64(entry.total)
+    let body: URL, total: UInt64, present: IndexSet
+    if let entry = entries.values.first(where: { Self.matches($0, target) }), entry.total > 0 {
+      guard let partial = entry.body else { return nil }
+      (body, total, present) = (partial, UInt64(entry.total), entry.present)
+    } else if let saved = savedBodies[target] {
+      // Clearing the cache or deleting the message can remove a stopped download's bytes.
+      guard FileManager.default.fileExists(atPath: saved.body.path) else { savedBodies[target] = nil; return nil }
+      (body, total, present) = (saved.body, saved.total, saved.present)
+    } else {
+      return nil
+    }
     let end = min(offset.addingReportingOverflow(length).overflow ? total : offset + length, total)
     guard offset < end else { return .success((.partial(body), total)) }
     let parts = Int(offset / Self.partSize) ... Int((end - 1) / Self.partSize)
-    return entry.present.contains(integersIn: parts) ? .success((.partial(body), total)) : nil
+    return present.contains(integersIn: parts) ? .success((.partial(body), total)) : nil
   }
 
   private func resumeByteWaiters() {
+    let count = byteWaiters.count
     byteWaiters.removeAll { waiter in
       guard let ready = availability(waiter.target, offset: waiter.offset, length: waiter.length) else { return false }
       waiter.continuation.resume(with: ready)
       return true
     }
+    // An older read is the newest one waiting now, and its part may have been held back.
+    if byteWaiters.count < count, !byteWaiters.isEmpty { grantWaiting() }
   }
 
   private func cancelByteWaiter(ticket: UInt64) {
     guard let index = byteWaiters.firstIndex(where: { $0.ticket == ticket }) else { return }
     byteWaiters.remove(at: index).continuation.resume(throwing: CancellationError())
+    if !byteWaiters.isEmpty { grantWaiting() }
   }
 
   private static func matches(_ entry: Entry, _ target: StreamTarget) -> Bool {
@@ -404,19 +542,33 @@ public actor NativeDownloadManager {
       entry.request.destination.deletingLastPathComponent().standardizedFileURL.path == target.directory.path
   }
 
-  /// The file's next part to hand out: the first missing one at or after the newest read still
-  /// waiting on it (a seek), else its newest read, wrapping to the start, so a player gets what
-  /// it needs next and the rest follows.
+  /// The file's next part to hand out, or nil when it has none to give now. A player gets the
+  /// part its newest waiting read needs, then the file's end (an MP4's header is often there,
+  /// and nothing plays without it), then what follows its read position, wrapping to the start.
+  /// With no player it is the first missing part. While only the file's start is wanted, the
+  /// rest is held back.
   private func nextPart(_ entry: Entry) -> Int? {
+    let total = UInt64(entry.total)
     if !readers.isEmpty {
       let waiting = byteWaiters.filter { Self.matches(entry, $0.target) }.max { $0.ticket < $1.ticket }?.offset
+      if let waiting, entry.unassigned.contains(Int(waiting / Self.partSize)) { return Int(waiting / Self.partSize) }
       let position = waiting ?? readers.values.filter { Self.matches(entry, $0.target) }
         .max { $0.ticket < $1.ticket }?.offset
-      if let position, let part = entry.unassigned.integerGreaterThanOrEqualTo(Int(position / Self.partSize)) {
-        return part
+      if let position, entry.wantsWholeFile {
+        if let tail = Self.tailParts(total: total).intersection(entry.unassigned).first { return tail }
+        if let part = entry.unassigned.integerGreaterThanOrEqualTo(Int(position / Self.partSize)) { return part }
       }
     }
-    return entry.unassigned.first
+    if entry.wantsWholeFile { return entry.unassigned.first }
+    let start = entry.startCallers.values.reduce(into: IndexSet()) { $0.formUnion(Self.startParts($1, total: total)) }
+    return start.intersection(entry.unassigned).first
+  }
+
+  /// Whether a request for this file's next part has to wait: parts are missing, but only ones
+  /// nobody wants yet.
+  private func isHeld(_ key: Key) -> Bool {
+    guard let entry = entries[key], !entry.wantsWholeFile, !entry.unassigned.isEmpty else { return false }
+    return nextPart(entry) == nil
   }
 
   private static func fileSize(_ file: URL) throws -> UInt64 {
@@ -639,7 +791,8 @@ public actor NativeDownloadManager {
   private func waitForSlot(_ key: Key, id: UUID, wantsPart: Bool, renewsBudget: Bool) async throws -> Int? {
     try Task.checkCancellation()
     guard entries[key]?.id == id else { throw CancellationError() }
-    if activeParts < window, partWaiters.isEmpty {
+    // Requests held back by their own file do not keep others in line.
+    if activeParts < window, !(wantsPart && isHeld(key)), partWaiters.allSatisfy({ $0.wantsPart && isHeld($0.key) }) {
       return grant(key, wantsPart: wantsPart, renewsBudget: renewsBudget)
     }
     nextTicket += 1
@@ -698,9 +851,10 @@ public actor NativeDownloadManager {
       waiter.continuation.resume(returning: .denied)
       return true
     }
-    while activeParts < window, !partWaiters.isEmpty {
+    while activeParts < window {
       // Highest priority first; among equals, the file served least recently; then arrival.
-      let index = partWaiters.indices.max { lhs, rhs in
+      let ready = partWaiters.indices.filter { !(partWaiters[$0].wantsPart && isHeld(partWaiters[$0].key)) }
+      let index = ready.max { lhs, rhs in
         let left = partWaiters[lhs], right = partWaiters[rhs]
         let leftPriority = entries[left.key]?.priority ?? .background
         let rightPriority = entries[right.key]?.priority ?? .background
@@ -708,7 +862,8 @@ public actor NativeDownloadManager {
         let leftGrant = lastGrant[left.key] ?? 0, rightGrant = lastGrant[right.key] ?? 0
         if leftGrant != rightGrant { return leftGrant > rightGrant }
         return left.ticket > right.ticket
-      }!
+      }
+      guard let index else { return }
       let next = partWaiters.remove(at: index)
       next.continuation.resume(returning: .granted(
         part: grant(next.key, wantsPart: next.wantsPart, renewsBudget: next.renewsBudget)
@@ -739,6 +894,7 @@ public actor NativeDownloadManager {
       completeStreams(key, id: id, file: kept ?? file)
     case let .failure(error):
       for continuation in entry.callers.values { continuation.resume(throwing: error) }
+      keepBytesForPlayers(entry)
     }
     cancelWaiters(id: id)
     entries.removeValue(forKey: key)
@@ -747,6 +903,7 @@ public actor NativeDownloadManager {
 
   private func received(_ present: IndexSet, total: UInt64, body: URL?, key: Key, id: UUID) {
     guard var entry = entries[key], entry.id == id else { return }
+    if !savedBodies.isEmpty { savedBodies = savedBodies.filter { !Self.matches(entry, $0.key) } }
     let count = Int64(Self.presentBytes(present, total: total))
     if count > entry.received { entry.lastProgress = .now }
     entry.received = count; entry.total = Int64(total)
@@ -754,6 +911,31 @@ public actor NativeDownloadManager {
     entries[key] = entry
     for observer in entry.observers.values { observer(count, Int64(total)) }
     if !byteWaiters.isEmpty { resumeByteWaiters() }
+    answerStartCallers(key, id: id)
+  }
+
+  /// A transfer found an earlier one's bytes on disk. Players can read them at once, and a
+  /// caller after only the file's start may already have it. Returns the part to ask for first,
+  /// nil when none is missing.
+  private func restored(
+    _ present: IndexSet, missing: IndexSet, total: UInt64, body: URL, key: Key, id: UUID
+  ) -> Int? {
+    guard var entry = entries[key], entry.id == id else { return nil }
+    entry.present = present; entry.unassigned = missing; entry.body = body
+    entry.received = Int64(Self.presentBytes(present, total: total)); entry.total = Int64(total)
+    entries[key] = entry
+    savedBodies = savedBodies.filter { !Self.matches(entry, $0.key) }
+    if !byteWaiters.isEmpty { resumeByteWaiters() }
+    answerStartCallers(key, id: id)
+    return nextPart(entry) ?? missing.first
+  }
+
+  /// The server disowned the restored bytes: nothing reads them, and the file starts over.
+  private func discardedRestored(_ key: Key, id: UUID) {
+    guard var entry = entries[key], entry.id == id else { return }
+    entry.present = IndexSet(); entry.unassigned = IndexSet()
+    entry.received = 0; entry.total = 0; entry.body = nil
+    entries[key] = entry
   }
   /// What is left of a file's stall budget. It does not run in the background, and restarts on
   /// return to the foreground: a stall there is the system suspending the app, so a file locked
@@ -882,20 +1064,31 @@ public actor NativeDownloadManager {
       func input(_ index: Int) -> GetFilePartInput {
         var input = base; input.offset = UInt64(index) * partSize; return input
       }
-      // The first range authorizes the file and confirms its size before saved bytes are trusted.
-      // With every part present, it re-reads the last one, then publishes the verified body.
+      // The first range authorizes the file and confirms its size before saved bytes are published.
+      // It is the part a player or the file's start needs, else the first missing one. With every
+      // part present, it re-reads the last one, then publishes the verified body.
       let count = total > 0 ? partCount(total: total) : 0
-      var firstIndex = total > 0 ? ((0 ..< count).first { !present.contains($0) } ?? count - 1) : 0
+      var firstIndex = 0
+      if count > 0 {
+        let wanted = await owner.restored(
+          present, missing: IndexSet(integersIn: 0 ..< count).subtracting(present), total: total, body: body,
+          key: request.key, id: id
+        )
+        try Task.checkCancellation()
+        firstIndex = wanted ?? count - 1
+      }
       var first: GetFilePartResult
       do {
         first = try await fetchWithSlot(input(firstIndex), request: request, owner: owner, id: id)
       } catch {
         guard !present.isEmpty, isGeometryFailure(error) else { throw error }
-        try reset(); firstIndex = 0
+        await owner.discardedRestored(request.key, id: id)
+        try reset()
         first = try await fetchWithSlot(input(0), request: request, owner: owner, id: id)
       }
       if total > 0 && first.totalSize != total {
-        try reset(); firstIndex = 0
+        await owner.discardedRestored(request.key, id: id)
+        try reset()
         first = try await fetchWithSlot(input(0), request: request, owner: owner, id: id)
       }
       total = first.totalSize
@@ -1196,6 +1389,42 @@ struct NativeMessageFileDownload: NativeFilePartFetching {
       manager: .shared, accountID: accountToken.userID, location: location,
       directory: destination.deletingLastPathComponent(), progress: progress
     )
+    let fileID = try await lookUpFileID(media: media, message: message, location: location)
+    let auth = auth
+    let accountToken = accountToken
+    let provenance = location
+    return try await Self.downloadWithRangeFallback(
+      manager: .shared, native: self, link: link, progress: progress,
+      validateAccount: { try auth.validateAccountMutation(accountToken) }
+    ) { transport, stallBudget in
+      .init(
+        accountID: accountToken.userID, fileUniqueID: fileID, message: provenance, destination: destination,
+        accountToken: accountToken, validateAccount: { try auth.validateAccountMutation(accountToken) },
+        priority: priority, stallBudget: stallBudget, transport: transport
+      )
+    }
+  }
+
+  /// Fetches only the file's start, for a player to begin at once (see
+  /// `NativeDownloadManager.downloadStart`). `destination` names the folder its partial is in.
+  func downloadStart(
+    media: Media, message: Message, to destination: URL, byteCount: UInt64, manager: NativeDownloadManager
+  ) async throws {
+    var location = FileMessageLocation()
+    location.chatID = message.chatId
+    location.messageID = message.messageId
+    let fileID = try await lookUpFileID(media: media, message: message, location: location)
+    let auth = auth
+    let accountToken = accountToken
+    try await manager.downloadStart(.init(
+      accountID: accountToken.userID, fileUniqueID: fileID, message: location, destination: destination,
+      accountToken: accountToken, validateAccount: { try auth.validateAccountMutation(accountToken) },
+      priority: .prefetch, stallBudget: Self.fallbackStallBudget, transport: self
+    ), byteCount: byteCount)
+  }
+
+  /// The file's ID, from the message as the server has it now.
+  private func lookUpFileID(media: Media, message: Message, location: FileMessageLocation) async throws -> String {
     let peer = message.peerId.toInputPeer()
     let messageID = message.messageId
     let accountToken = accountToken
@@ -1216,19 +1445,7 @@ struct NativeMessageFileDownload: NativeFilePartFetching {
     }
     try auth.validateAccountMutation(accountToken)
     guard case let .getMessages(messages)? = response else { throw NativeFileDownloadError.invalidResponse }
-    let fileID = try Self.fileID(in: messages, media: media, location: location)
-    let auth = auth
-    let provenance = location
-    return try await Self.downloadWithRangeFallback(
-      manager: .shared, native: self, link: link, progress: progress,
-      validateAccount: { try auth.validateAccountMutation(accountToken) }
-    ) { transport, stallBudget in
-      .init(
-        accountID: accountToken.userID, fileUniqueID: fileID, message: provenance, destination: destination,
-        accountToken: accountToken, validateAccount: { try auth.validateAccountMutation(accountToken) },
-        priority: priority, stallBudget: stallBudget, transport: transport
-      )
-    }
+    return try Self.fileID(in: messages, media: media, location: location)
   }
 
   /// Runs `call` again after a transient transport failure, a few times. The lookup before a

@@ -2,10 +2,10 @@ import AVFoundation
 import Foundation
 import UniformTypeIdentifiers
 
-/// Plays a video while it downloads natively. AVFoundation's reads are served from the
+/// Plays a video or an audio file while it downloads natively. AVFoundation's reads are served from the
 /// download's partial file, and the download fetches parts from the latest read position
 /// first, so playback and seeking start before the file is complete and the bytes are fetched
-/// once (the player and the chat share them).
+/// once (the player and the chat share them). What an earlier download left on disk plays at once.
 ///
 /// The asset's resource loader holds this object weakly: keep it while the asset plays, and
 /// `close()` it when done.
@@ -25,20 +25,26 @@ public final class NativeVideoStream: NSObject, AVAssetResourceLoaderDelegate, @
 
   init(
     target: NativeDownloadManager.StreamTarget, manager: NativeDownloadManager,
-    contentType: String = UTType.mpeg4Movie.identifier, onClose: (@Sendable () -> Void)? = nil
+    contentType: UTType = .mpeg4Movie, onClose: (@Sendable () -> Void)? = nil
   ) {
     self.target = target
     self.manager = manager
-    self.contentType = contentType
+    self.contentType = contentType.identifier
     self.onClose = onClose
     // The resource loader only sees URLs whose scheme AVFoundation cannot load itself.
     var components = URLComponents()
     components.scheme = Self.scheme
-    components.host = "video"
-    components.path = "/\(target.message.chatID)-\(target.message.messageID).mp4"
+    components.host = "media"
+    components.path = "/\(target.message.chatID)-\(target.message.messageID).\(contentType.preferredFilenameExtension ?? "mp4")"
     asset = AVURLAsset(url: components.url!)
     super.init()
     asset.resourceLoader.setDelegate(self, queue: queue)
+    let reader = reader
+    Task { [weak self] in
+      await manager.loadSavedBytes(for: target, reader: reader)
+      // A close that raced ahead has already ended the reader; end what this call kept.
+      if self?.isClosed ?? true { await manager.endReading(reader) }
+    }
   }
 
   deinit { close() }

@@ -6,6 +6,7 @@ import InlineProtocol
 import Logger
 import Nuke
 import RealtimeV2
+import UniformTypeIdentifiers
 
 #if os(iOS)
 import UIKit
@@ -695,48 +696,113 @@ public final class FileDownloader: NSObject, Sendable {
     )
   }
 
+  // MARK: - Playing while downloading
+
   /// Plays `video` while it downloads natively, from the same bytes the chat keeps, or nil when
-  /// signed out (stream the CDN link then). It downloads at user priority. A
-  /// download the stream started stops when the stream closes before it finishes, keeping its
-  /// bytes; one already running when it opened keeps going.
-  public func videoStream(video: VideoInfo, for message: Message) -> NativeVideoStream? {
+  /// signed out (stream the CDN link then). A download the stream started stops when the stream
+  /// closes before it finishes, keeping its bytes; one already running when it opened keeps going.
+  public func videoStream(
+    video: VideoInfo, for message: Message, priority: NativeDownloadPriority = .userInitiated
+  ) -> NativeVideoStream? {
+    mediaStream(id: "video_\(video.id)", for: message, in: .videos, contentType: .mpeg4Movie) { completion in
+      downloadVideo(video: video, for: message, priority: priority, completion: completion)
+    }
+  }
+
+  /// Plays an audio file sent as a document while it downloads, like `videoStream`. Nil when
+  /// signed out or when the document is not audio the app plays.
+  public func audioStream(
+    document: DocumentInfo, for message: Message, priority: NativeDownloadPriority = .userInitiated
+  ) -> NativeVideoStream? {
+    guard let contentType = AudioDocumentSupport.contentType(document: document) else { return nil }
+    return mediaStream(id: "doc_\(document.id)", for: message, in: .documents, contentType: contentType) { completion in
+      downloadDocument(document: document, for: message, priority: priority, completion: completion)
+    }
+  }
+
+  private func mediaStream(
+    id: String, for message: Message, in folder: FileLocalCacheDirectory, contentType: UTType,
+    download: (@escaping (Result<URL, Error>) -> Void) -> Void
+  ) -> NativeVideoStream? {
     guard let accountToken = try? auth.beginAccountMutation() else { return nil }
     let target = NativeDownloadManager.StreamTarget(
       accountID: accountToken.userID, message: Self.location(for: message),
-      directory: FileCache.getUrl(for: .videos, localPath: "stream").deletingLastPathComponent()
+      directory: FileCache.getUrl(for: folder, localPath: "stream").deletingLastPathComponent()
     )
-    let videoID = video.id
-    videoStreamCounts[videoID, default: 0] += 1
-    videoStreamCompletions[videoID, default: 0] += 1
-    let stream = NativeVideoStream(target: target, manager: nativeManager, onClose: { [weak self] in
-      Task { @MainActor in self?.videoStreamClosed(videoID) }
+    streamCounts[id, default: 0] += 1
+    streamCompletions[id, default: 0] += 1
+    let stream = NativeVideoStream(target: target, manager: nativeManager, contentType: contentType, onClose: { [weak self] in
+      Task { @MainActor in self?.streamClosed(id) }
     })
-    downloadVideo(video: video, for: message, priority: .userInitiated) { [weak self, weak stream] result in
-      self?.videoStreamCompleted(videoID)
+    download { [weak self, weak stream] result in
+      self?.streamCompleted(id)
       stream?.finish(result)
     }
     return stream
   }
 
-  /// Open video streams, and their completions still waiting on each video's download.
-  private var videoStreamCounts: [Int64: Int] = [:]
-  private var videoStreamCompletions: [Int64: Int] = [:]
+  /// Open streams per download, and their completions still waiting on it.
+  private var streamCounts: [String: Int] = [:]
+  private var streamCompletions: [String: Int] = [:]
 
-  private func videoStreamCompleted(_ videoID: Int64) {
-    let remaining = (videoStreamCompletions[videoID] ?? 1) - 1
-    videoStreamCompletions[videoID] = remaining > 0 ? remaining : nil
+  private func streamCompleted(_ id: String) {
+    let remaining = (streamCompletions[id] ?? 1) - 1
+    streamCompletions[id] = remaining > 0 ? remaining : nil
   }
 
-  /// When a video's last stream closes, its download stops if only streams were waiting on it
+  /// When a file's last stream closes, its download stops if only streams were waiting on it
   /// (it keeps its bytes); a chat or a tap that joined it keeps it going, as does a stream
   /// reopened in the meantime.
-  private func videoStreamClosed(_ videoID: Int64) {
-    let remaining = (videoStreamCounts[videoID] ?? 1) - 1
-    videoStreamCounts[videoID] = remaining > 0 ? remaining : nil
-    guard remaining <= 0, let waiting = requestCompletions["video_\(videoID)"]?.handlers.count,
-          waiting <= videoStreamCompletions[videoID] ?? 0
+  private func streamClosed(_ id: String) {
+    let remaining = (streamCounts[id] ?? 1) - 1
+    streamCounts[id] = remaining > 0 ? remaining : nil
+    guard remaining <= 0, let waiting = requestCompletions[id]?.handlers.count,
+          waiting <= streamCompletions[id] ?? 0
     else { return }
-    cancelVideoDownload(videoId: videoID)
+    cancelDownload(id: id)
+  }
+
+  /// How much of a video's start is kept ready: a few seconds at the bitrates the apps send.
+  static let preloadByteCount: UInt64 = 2 * 1_024 * 1_024
+  private static let maximumPreloads = 3
+
+  /// Videos whose start was fetched, or is being fetched, since launch.
+  private var preloadedVideos: Set<Int64> = []
+  private var preloadTasks: [Int64: Task<Void, Never>] = [:]
+
+  /// Fetches the start of a video too large to download on its own, so it begins at once when it
+  /// is opened. Needs no progress and reports no failure: opening the video fetches whatever is
+  /// missing. At most a few run at a time; a video skipped now is asked for when next shown.
+  public func preloadVideoStart(_ video: VideoInfo, for message: Message) {
+    let id = video.id
+    guard message.messageId > 0, video.video.videoId > 0, video.video.localPath == nil,
+          !preloadedVideos.contains(id), preloadTasks.count < Self.maximumPreloads, cacheMaintenanceDepth == 0,
+          sessionResetTask == nil, !isVideoDownloadActive(videoId: id), let source = try? NativeMessageFileDownload(auth: auth)
+    else { return }
+    preloadedVideos.insert(id)
+    knownAccountIDs.insert(source.accountToken.userID)
+    let destination = FileCache.getUrl(for: .videos, localPath: "preload-\(UUID().uuidString).mp4")
+    let manager = nativeManager
+    preloadTasks[id] = Task { [weak self] in
+      do {
+        try await source.downloadStart(
+          media: .video(video.video.videoId), message: message, to: destination,
+          byteCount: Self.preloadByteCount, manager: manager
+        )
+      } catch {
+        self?.preloadedVideos.remove(id)
+      }
+      self?.preloadTasks[id] = nil
+    }
+  }
+
+  /// Returns the cancelled tasks, which still hold their files until they end.
+  private func cancelPreloads() -> [Task<Void, Never>] {
+    let tasks = Array(preloadTasks.values)
+    tasks.forEach { $0.cancel() }
+    preloadTasks.removeAll()
+    preloadedVideos.removeAll()
+    return tasks
   }
 
   /// Cancel a download by document ID
@@ -792,6 +858,7 @@ public final class FileDownloader: NSObject, Sendable {
     }
 
     transferGeneration &+= 1
+    let preloads = cancelPreloads()
     let cancellation = URLError(.cancelled)
     let completions = Array(downloadCompletions.values)
     let finalizations = finalizationTasks.values.map(\.task)
@@ -807,6 +874,9 @@ public final class FileDownloader: NSObject, Sendable {
         await task.value
       }
       for task in finalizations {
+        await task.value
+      }
+      for task in preloads {
         await task.value
       }
       for id in accountIDs { await manager.stopAll(accountID: id, cacheDirectories: directories) }
