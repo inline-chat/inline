@@ -3,6 +3,7 @@ import type { AttachmentId, MessageRow, Patch, RowKey } from "@inline/core-proto
 import { newClientKey, receivedMessageRowId, rowKey, sentMessageRowId } from "@inline/core-protocol"
 import { chatId as makeChatId, messageId as makeMessageId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
+import { DbObjectKind, messageKey as storedKey } from "../../database/models"
 import { MediaModelHost } from "./media-host"
 import { ModelHost } from "./model-host"
 
@@ -222,4 +223,65 @@ describe("a send in an open window", () => {
     }
     expect(jumps).toBe(1)
   })
+
+  it("is kept by a trim from a list that has not heard of it yet", async () => {
+    const mh = await boot()
+    const key = send(mh, "just sent")
+    expect((await mh.final("send")).status).toBe("confirmed")
+    // The list keeps what it draws, up to the newest message it knows (100): that end is open.
+    mh.ui.post({ kind: "trimWindow", sub: SUB, keep: { from: makeMessageId(81) } })
+    await mh.until(() => mh.ui.list(SUB).length === 21, "trimmed")
+    expect(mh.ui.list(SUB).at(-1)).toBe(key)
+    expect(mh.ui.window(SUB)?.atLatest).toBe(true)
+    // The other end likewise.
+    mh.ui.post({ kind: "trimWindow", sub: SUB, keep: { to: makeMessageId(90) } })
+    await mh.until(() => mh.ui.list(SUB).length === 10, "trimmed from the end")
+    expect(mh.ui.window(SUB)).toMatchObject({ atLatest: false, hasNewer: true })
+  })
+
+  // Every moment of the first sixty, fifteen to a test: a busy machine needs longer than one limit for them all.
+  it.each([0, 15, 30, 45].flatMap((first) => [
+    { first, stored: true, name: "its history on this device" },
+    { first, stored: false, name: "nothing on this device" },
+  ]))("sent while the chat is still opening at its unread line, with $name: the list ends at latest with the send, whenever it lands (from moment $first)", async ({ first, stored }) => {
+    const mh = new ModelHost({ host: { pageSize: PAGE } })
+    running.push(mh)
+    mh.model.addUser(2n, "Ada")
+    const end = first + 15
+    for (let moment = first; moment < end; moment += 1) {
+      const id = BigInt(1000 + moment)
+      mh.model.addChat({ id, title: `Chat ${moment}`, participants: [2n] })
+      for (let index = 1; index <= 60; index += 1) mh.model.postMessage({ chatId: id, fromId: 2n, text: `m${index}` })
+      mh.model.setReadMaxId(id, 12n)
+    }
+    await mh.seedDisk([], (db) => {
+      if (stored) return
+      for (const chat of mh.model.chats.values()) {
+        for (const id of chat.messages.keys()) db.delete(db.ref(DbObjectKind.Message, storedKey(makeChatId(chat.id), makeMessageId(id))))
+      }
+    })
+    await mh.start()
+    const wrong: unknown[] = []
+    for (let moment = first; moment < end; moment += 1) {
+      const opening = makeChatId(1000 + moment)
+      const sub = 100 + moment
+      const clientKey = newClientKey()
+      const key = rowKey("message", sentMessageRowId(opening, clientKey))
+      mh.ui.subscribeTo(sub, { kind: "chatWindow", chatId: opening, anchor: "unread" })
+      for (let turn = 0; turn < moment; turn += 1) await Promise.resolve()
+      mh.intent(`send-${moment}`, { kind: "sendText", chatId: opening, clientKey, text: "early" })
+      // The list follows the send to the end, and asks again if the window does not say it is there.
+      mh.ui.post({ kind: "ensure", sub, range: "latest" })
+      expect((await mh.final(`send-${moment}`)).status).toBe("confirmed")
+      await mh.synced()
+      if (!mh.ui.window(sub)?.atLatest) mh.ui.post({ kind: "ensure", sub, range: "latest" })
+      await mh.synced()
+      const list = mh.ui.list(sub)
+      const newest = rowKey("message", receivedMessageRowId(opening, makeMessageId(60)))
+      const shown = { send: list.at(-1) === key, newest: list.includes(newest), atLatest: mh.ui.window(sub)?.atLatest }
+      if (!shown.send || !shown.newest || !shown.atLatest) wrong.push({ moment, ...shown, rows: list.length })
+      mh.ui.post({ kind: "unsubscribe", sub })
+    }
+    expect(wrong).toEqual([])
+  }, 60_000)
 })

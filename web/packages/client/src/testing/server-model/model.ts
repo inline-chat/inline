@@ -654,6 +654,10 @@ export class ServerModel {
         if (!chat) return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
         // Newest first, as `messages.getChatHistory.ts` answers every mode.
         const history = input.getChatHistory
+        // `validateHistoryId`: message IDs start at 1.
+        if ([history.beforeId, history.afterId, history.anchorId].some((id) => id !== undefined && id <= 0n)) {
+          return rpcError(RpcError_Code.BAD_REQUEST, "history IDs start at 1")
+        }
         const limit = Math.max(1, history.limit ?? 50)
         const newestFirst = Array.from(chat.messages.values()).sort((left, right) =>
           left.id > right.id ? -1 : 1,

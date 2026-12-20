@@ -43,7 +43,7 @@ import {
   writeHostRecord,
   type HostRecordPayload,
 } from "./durable"
-import { hasErrorNamed } from "./errors"
+import { rejectionReason } from "./errors"
 
 export type ParticipantIntent = Extract<Intent, { kind: "addChatParticipants" | "removeChatParticipant" }>
 
@@ -146,11 +146,7 @@ export const runParticipantIntent = async (
       })
     })
   } catch (error) {
-    report({
-      tx,
-      status: "rejected",
-      reason: hasErrorNamed(error, "QuotaExceededError") ? "storageFull" : "invalid",
-    })
+    report({ tx, status: "rejected", reason: rejectionReason(error) })
     return
   }
   report({ tx, status: "accepted" })

@@ -30,9 +30,12 @@ import {
 import {
   certifiedRangeAt,
   certifyRanges,
+  isCertified,
+  uncertifyRange,
   coverageModelRanges,
   coverageRanges,
   HISTORY_TOP,
+  windowEdges,
   type HistoryRange,
 } from "./history-coverage"
 import {
@@ -169,6 +172,10 @@ export class DatabaseCommitError extends Error {
   }
 }
 
+/** A server message ID as a number; undefined for a local (negative) one. */
+const serverMessageNumber = (id: MessageID): bigint | undefined =>
+  parseInlineId<"message">(id, { positive: true }) != null ? BigInt(id) : undefined
+
 export class Db {
   // node persistence layer
   // hydrate into buckets and form indexes
@@ -216,6 +223,8 @@ export class Db {
     ChatID,
     number
   >()
+  /** The last intent per chat that moves the window to its newest messages. */
+  private readonly messageWindowLatestIntents = new Map<ChatID, number>()
   private residentChangeListeners = new Set<
     (batch: DbResidentChangeBatch) => void
   >()
@@ -331,6 +340,135 @@ export class Db {
     )
   }
 
+  private putHistoryCoverage(chatId: ChatID, ranges: readonly HistoryRange[]) {
+    this.replace({
+      kind: DbObjectKind.HistoryCoverage,
+      id: chatId,
+      ranges: coverageModelRanges(ranges),
+    })
+    this.settleResidentMessageWindow(chatId)
+  }
+
+  /**
+   * Run when an open window's rows or its chat's coverage changed.
+   *
+   * A window whose last row is the chat's last message is at latest however it
+   * got there (opened at its unread line, paged down to the end), by the rule
+   * its subscribers are told (`windowEdges`): what arrives next joins it.
+   *
+   * One at latest takes in the stored messages after its last row that
+   * coverage connects to it. A reloaded chat stores its page before the page
+   * proves anything, so those rows could not join as they were stored.
+   */
+  settleResidentMessageWindow(chatId: ChatID) {
+    if (!this.fullChatWindows.isActive(chatId)) return
+    const last = this.windowMessageBefore(chatId, HISTORY_TOP)
+    if (last == null) return
+    const ranges = this.historyCoverage(chatId)
+    if (!this.fullChatWindows.isAtLatest(chatId)) {
+      const lastMsgId = this.get(this.ref(DbObjectKind.Chat, chatId))?.lastMsgId
+      const newest = lastMsgId == null ? undefined : serverMessageNumber(lastMsgId)
+      // The chat's last message is a send still on its way: that moves the window to latest by itself.
+      if (lastMsgId != null && newest == null) return
+      const { atLatest } = windowEdges({ ranges, newest: last, ...(newest == null ? {} : { lastMsgId: newest }) })
+      if (!atLatest) return
+      this.fullChatWindows.setAtLatest(chatId, true)
+    }
+    const end = certifiedRangeAt(ranges, last)?.[1]
+    if (end == null || end <= last) return
+    const connected = this.collection<
+      DbObjectKind.Message,
+      DbModels[DbObjectKind.Message]
+    >(DbObjectKind.Message).getAll((message) => {
+      if (message.chatId !== chatId) return false
+      const id = serverMessageNumber(message.messageId)
+      return id != null && id > last && id <= end
+    })
+    if (connected.length > 0) this.extendResidentMessageWindow(chatId, connected.map((message) => message.id))
+  }
+
+  /**
+   * The server named `newest` as a chat's last message, ahead of the updates
+   * that bring it (a chat list, a snapshot, a history page): what lies
+   * between it and the last message known here is missing. Without this, a
+   * range certified through "the newest" would claim those messages do not
+   * exist, and the newest would show directly under the old ones.
+   *
+   * Call it before the chat's `lastMsgId` moves. `newest` itself is part of
+   * the hole until its row is stored (`certifyLastMessage`).
+   */
+  markHistoryMissing(chatId: ChatID, newest: MessageID) {
+    const ranges = this.historyCoverage(chatId)
+    const top = serverMessageNumber(newest)
+    if (ranges.length === 0 || top == null) return
+    const known = this.newestKnownMessage(chatId)
+    if (known == null || top <= known) return
+    this.batch(() => this.putHistoryCoverage(chatId, uncertifyRange(ranges, known + 1n, top)))
+  }
+
+  /** The chat's newest message on the server as far as this device knows; 0 for none, undefined for an unknown chat. */
+  private newestKnownMessage(chatId: ChatID): bigint | undefined {
+    const chat = this.get(this.ref(DbObjectKind.Chat, chatId))
+    if (!chat) return undefined
+    if (chat.lastMsgId == null) return 0n
+    const last = serverMessageNumber(chat.lastMsgId)
+    if (last != null) return last
+    // A message being sent is the chat's last: the newest confirmed one is below it.
+    return this.collection<
+      DbObjectKind.Message,
+      DbModels[DbObjectKind.Message]
+    >(DbObjectKind.Message)
+      .getAll((message) => message.chatId === chatId)
+      .reduce((newest, message) => {
+        const id = serverMessageNumber(message.messageId)
+        return id != null && id > newest ? id : newest
+      }, 0n)
+  }
+
+  /** The chat's last message is stored: it is no longer part of the hole before it. */
+  certifyLastMessage(chatId: ChatID, newest: MessageID) {
+    const ranges = this.historyCoverage(chatId)
+    const id = serverMessageNumber(newest)
+    if (ranges.length === 0 || id == null || isCertified(ranges, id, id)) return
+    this.batch(() => this.putHistoryCoverage(chatId, certifyRanges(ranges, [[id, id]])))
+  }
+
+  /**
+   * Sync is about to store these messages, every new one after the last it
+   * stored and in order: nothing is missing between them, nor between them
+   * and the last it stored. Which message that was is certain when the chat's
+   * last message is below these (nothing ran ahead of sync), or from an open
+   * window that followed the chat to its end. Otherwise only these are
+   * certified: a hole too many is asked for again, one too few is never seen.
+   */
+  certifyInOrder(chatId: ChatID, ids: readonly MessageID[]) {
+    const ranges = this.historyCoverage(chatId)
+    const numbers = ids.flatMap((id) => serverMessageNumber(id) ?? [])
+    if (ranges.length === 0 || numbers.length === 0) return
+    const from = numbers.reduce((a, b) => (a < b ? a : b))
+    const to = numbers.reduce((a, b) => (a > b ? a : b))
+    const lastMsgId = this.get(this.ref(DbObjectKind.Chat, chatId))?.lastMsgId
+    const known = lastMsgId == null ? undefined : serverMessageNumber(lastMsgId)
+    const before = known != null && known < from ? known : this.followedThrough(chatId, ranges, from)
+    const start = before == null ? from : before + 1n
+    if (isCertified(ranges, start, to)) return
+    this.batch(() => this.putHistoryCoverage(chatId, certifyRanges(ranges, [[start, to]])))
+  }
+
+  /**
+   * The end of the history an open window at latest followed, below `from`:
+   * its last row there, and what is certified from it on. The window took in
+   * every message sync stored, and anything sync stored past a hole is
+   * certified by itself, above this end.
+   */
+  private followedThrough(chatId: ChatID, ranges: readonly HistoryRange[], from: bigint): bigint | undefined {
+    if (!this.fullChatWindows.isAtLatest(chatId)) return undefined
+    const last = this.windowMessageBefore(chatId, from)
+    const end = last == null ? undefined : certifiedRangeAt(ranges, last)?.[1]
+    if (end == null || end >= from) return undefined
+    return ranges.some(([lower, upper]) => lower > end && upper < from) ? undefined : end
+  }
+
   /** Forget everything certified for a chat: all of its history is a hole. */
   resetHistoryCoverage(chatId: ChatID) {
     const ref = this.ref(DbObjectKind.HistoryCoverage, chatId)
@@ -379,13 +517,10 @@ export class Db {
         }
         messages.deleteStoredInRange(chatId, from, upper, keep)
       }
-      this.replace({
-        kind: DbObjectKind.HistoryCoverage,
-        id: chatId,
-        ranges: coverageModelRanges(
-          certifyRanges(this.historyCoverage(chatId), ranges),
-        ),
-      })
+      this.putHistoryCoverage(
+        chatId,
+        certifyRanges(this.historyCoverage(chatId), ranges),
+      )
     })
   }
 
@@ -702,6 +837,7 @@ export class Db {
     this.validateMessageWindowOptions(options)
     const intentVersion = this.beginResidentMessageWindowIntent(
       chatId,
+      options.before == null && options.after == null,
     )
     return await this.hydrateMessageWindowDetailsForIntent(
       chatId,
@@ -929,6 +1065,7 @@ export class Db {
           }
           if (this.fullChatWindows.isActive(chatId)) {
             this.reconcileResidentMessageWindow(chatId)
+            this.settleResidentMessageWindow(chatId)
           }
         } else {
           for (const id of collection.replaceResidentMessagesForChat(
@@ -1044,11 +1181,13 @@ export class Db {
     return activated
   }
 
-  beginResidentMessageWindowIntent(chatId: ChatID) {
+  /** `toLatest`: the intent moves the window to its newest messages (see `promoteResidentMessageWindowToLatest`). */
+  beginResidentMessageWindowIntent(chatId: ChatID, toLatest = false) {
     if (!this.fullChatWindows.isActive(chatId)) return undefined
     const next =
       (this.messageWindowIntentVersions.get(chatId) ?? 0) + 1
     this.messageWindowIntentVersions.set(chatId, next)
+    if (toLatest) this.messageWindowLatestIntents.set(chatId, next)
     return next
   }
 
@@ -1080,6 +1219,25 @@ export class Db {
       this.fullChatWindows.keys(chatId),
     )
     return true
+  }
+
+  /**
+   * The message through which an open window at latest followed its chat, or
+   * undefined without one. `hole`: it shows more past a hole (this user's
+   * send was confirmed while what came before it is still missing).
+   */
+  residentMessageWindowFollowed(chatId: ChatID): { through: bigint; hole: boolean } | undefined {
+    if (!this.fullChatWindows.isAtLatest(chatId)) return undefined
+    const ranges = this.historyCoverage(chatId)
+    const messages = this.collection<DbObjectKind.Message, DbModels[DbObjectKind.Message]>(DbObjectKind.Message)
+    const ids = this.fullChatWindows
+      .keys(chatId)
+      .flatMap((key) => serverMessageNumber(messages.get(key)?.messageId ?? ("" as MessageID)) ?? [])
+      .sort((a, b) => (a < b ? -1 : 1))
+    const holeAt =
+      ranges.length === 0 ? -1 : ids.findIndex((id, index) => index > 0 && id !== ids[index - 1]! + 1n && !isCertified(ranges, ids[index - 1]!, id))
+    const through = holeAt > 0 ? ids[holeAt - 1] : ids.at(-1)
+    return through == null ? undefined : { through, hole: holeAt > 0 }
   }
 
   replaceResidentMessageWindowWithLatest(
@@ -1139,17 +1297,39 @@ export class Db {
     return this.fullChatWindows.setAtLatest(chatId, true)
   }
 
+  /**
+   * A stored message joins the chat's open window at latest when nothing is
+   * missing between it and the row before it there: the newest message, or
+   * any of those sync brings after time away. One past a hole waits until
+   * the hole is filled.
+   */
   includeMessageInActiveLatestWindow(
     message: DbModels[DbObjectKind.Message],
   ) {
-    if (!this.fullChatWindows.isAtLatest(message.chatId)) return false
-    const chat = this.get(
-      this.ref(DbObjectKind.Chat, message.chatId),
-    )
-    if (chat?.lastMsgId !== message.messageId) return false
-    return this.extendResidentMessageWindow(message.chatId, [
-      message.id,
-    ])
+    const { chatId } = message
+    if (!this.fullChatWindows.isAtLatest(chatId)) return false
+    const id = serverMessageNumber(message.messageId)
+    const before = id == null ? undefined : this.windowMessageBefore(chatId, id)
+    const joins =
+      id != null && before != null
+        ? id === before + 1n || isCertified(this.historyCoverage(chatId), before, id)
+        : this.get(this.ref(DbObjectKind.Chat, chatId))?.lastMsgId === message.messageId
+    return joins && this.extendResidentMessageWindow(chatId, [message.id])
+  }
+
+  /** The newest server message in the chat's window below `id`. */
+  private windowMessageBefore(chatId: ChatID, id: bigint): bigint | undefined {
+    const messages = this.collection<
+      DbObjectKind.Message,
+      DbModels[DbObjectKind.Message]
+    >(DbObjectKind.Message)
+    let before: bigint | undefined
+    for (const key of this.fullChatWindows.keys(chatId)) {
+      const messageId = messages.get(key)?.messageId
+      const candidate = messageId == null ? undefined : serverMessageNumber(messageId)
+      if (candidate != null && candidate < id && (before == null || candidate > before)) before = candidate
+    }
+    return before
   }
 
   /** Keep visible-window membership stable while a local message gets its server ID. */
@@ -1178,8 +1358,10 @@ export class Db {
 
   /**
    * Show an accepted send (or an explicit "latest") in the chat's open
-   * window. The send wins over a window move in flight: the intent version
-   * is bumped either way.
+   * window. The send wins over a window move in flight to anywhere else. One
+   * already on its way to latest goes on: taking over from it would throw
+   * away the server's newest page when it arrives, and leave the window with
+   * only what this device stores, a hole before the send included.
    *
    * - At latest, the window already is the latest contiguous run, so the
    *   local sends only join it, in the same step. Nothing else moves.
@@ -1201,9 +1383,11 @@ export class Db {
   ) {
     this.validateMessageWindowOptions({ limit })
     const atLatest = this.fullChatWindows.isAtLatest(chatId)
-    const intentVersion = this.beginResidentMessageWindowIntent(
-      chatId,
-    )
+    const current = this.messageWindowIntentVersions.get(chatId)
+    const intentVersion =
+      atLatest && current != null && this.messageWindowLatestIntents.get(chatId) === current
+        ? current
+        : this.beginResidentMessageWindowIntent(chatId, true)
     if (intentVersion == null) return
     if (atLatest) {
       this.extendResidentMessageWindow(

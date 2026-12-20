@@ -11,9 +11,9 @@ import {
   type Update,
 } from "@inline-chat/protocol/core"
 import { Log } from "@inline/log"
-import { chatId, messageId, spaceId } from "@inline/ids"
+import { chatId, messageId, spaceId, type ChatID, type MessageID } from "@inline/ids"
 import type { Db } from "../../database"
-import { DbObjectKind } from "../../database/models"
+import { DbObjectKind, messageKey } from "../../database/models"
 import { getChats } from "../transactions/get-chats"
 import { getMe } from "../transactions/get-me"
 import {
@@ -48,6 +48,7 @@ import {
   syncBucketId,
   type SyncBucketCursor,
   type SyncBucketKey,
+  type SyncState,
 } from "./sync-types"
 import {
   updateBucketKeys,
@@ -70,6 +71,9 @@ export interface SyncRpcClient {
  *   pages, a repair that failed) on this connection.
  * - `repair-unavailable`: the bucket needs an authoritative snapshot this
  *   client or server cannot produce, so retrying cannot help.
+ *
+ * Discovery (asking which buckets changed) stalls the same way, reported as
+ * the user bucket: without its answer the whole account may be behind.
  */
 export type SyncBucketStall = {
   bucketId: string
@@ -93,6 +97,10 @@ export type SyncEngineOptions = {
   onBucketStalled?: (stall: SyncBucketStall) => void
   /** Wait after bucket work goes idle before a discovery round's confirmation. Default 2 s. */
   discoveryConfirmDelayMs?: number
+  /** Wait before asking what changed again after a round of attempts failed. Default 30 s. */
+  discoveryRetryDelayMs?: number
+  /** `catchingUp` changed. */
+  onCatchUpChanged?: () => void
 }
 
 type BucketWork = {
@@ -106,6 +114,10 @@ type BucketWork = {
   stalled?: SyncBucketStall
 }
 
+/** Fetching, waiting to, or stalled before it could. */
+const isUnfinished = (work: BucketWork) =>
+  work.task != null || work.retryTimer != null || work.stalled != null || work.fetchLatest || work.targetSeq != null
+
 const initialLookbackSeconds = 5 * 24 * 60 * 60
 const staleStateSeconds = 14 * 24 * 60 * 60
 const syncSafetyGapSeconds = 15
@@ -115,6 +127,8 @@ const maxTotalUpdates = 1_000
 const coldStartTotalLimit = 50
 const updatesPageLimit = 200
 const repairHistoryLimit = 50
+/** Pages a reload takes at most to reach back to what an open chat at its newest shows. */
+const REPAIR_PAGES = 4
 const rpcTimeoutMs = 15_000
 
 class InvalidSyncEnvelope extends Error {}
@@ -168,6 +182,8 @@ export class SyncEngine {
   private readonly limiter: FetchLimiter
   private readonly retryDelaysMs: number[]
   private readonly discoveryConfirmDelayMs: number
+  private readonly discoveryRetryDelayMs: number
+  private readonly onCatchUpChanged?: () => void
   private readonly maxRetryAttempts: number
   private readonly onBucketStalled?: (stall: SyncBucketStall) => void
   private readonly workById = new Map<string, BucketWork>()
@@ -192,8 +208,23 @@ export class SyncEngine {
    * discovery checkpoint only after every target converges). It closes when
    * a later discovery, run once bucket work is idle, finds nothing.
    */
-  private discoveryRound: { generation: number; confirmations: number; timer?: ReturnType<typeof setTimeout> } | null = null
+  private discoveryRound: {
+    generation: number
+    confirmations: number
+    /** The server's date for its last scan: a confirmation asks from here, since the scan includes its own start. */
+    scannedAt: number
+    timer?: ReturnType<typeof setTimeout>
+  } | null = null
+  /** Discovery answered on this connection. Until then the global date waits, as during a round. */
+  private discoveryAnswered = false
+  /** The newest date applied while the global date waited. */
+  private heldDate = 0
   private deferredReplay: Promise<void> | null = null
+  private discoveryRetry: ReturnType<typeof setTimeout> | undefined
+  /** Consecutive failed discovery attempts; at `maxRetryAttempts` discovery stalls. */
+  private discoveryFailures = 0
+  private discoveryStall: SyncBucketStall | undefined
+  private isCatchingUp = false
 
   constructor(options: SyncEngineOptions) {
     this.db = options.db
@@ -207,16 +238,44 @@ export class SyncEngine {
     this.maxRetryAttempts = Math.max(1, options.maxRetryAttempts ?? 8)
     this.onBucketStalled = options.onBucketStalled
     this.discoveryConfirmDelayMs = options.discoveryConfirmDelayMs ?? 2_000
+    this.discoveryRetryDelayMs = options.discoveryRetryDelayMs ?? 30_000
+    this.onCatchUpChanged = options.onCatchUpChanged
+  }
+
+  /**
+   * True from a connection opening until what changed while away has been
+   * asked for and applied, once per connection: live updates that follow do
+   * not set it again. A stalled bucket no longer counts (`stalledBuckets`).
+   */
+  get catchingUp() {
+    return this.isCatchingUp
+  }
+
+  private setCatchingUp(value: boolean) {
+    if (this.isCatchingUp === value) return
+    this.isCatchingUp = value
+    this.onCatchUpChanged?.()
+  }
+
+  private settleCatchUp() {
+    if (!this.isCatchingUp || this.discoveryTask || this.discoveryRetry) return
+    for (const work of this.workById.values()) if (!work.stalled && isUnfinished(work)) return
+    // Discovery found updates, and the hints naming their buckets may still be on the way.
+    if (this.discoveryRound && this.canConfirm(this.discoveryRound)) return
+    this.setCatchingUp(false)
   }
 
   /** Buckets that stopped retrying, with why. See `SyncBucketStall`. */
   stalledBuckets(): SyncBucketStall[] {
-    return Array.from(this.workById.values()).flatMap((work) =>
+    const stalls = Array.from(this.workById.values()).flatMap((work) =>
       work.stalled ? [{ ...work.stalled }] : [],
     )
+    const discovery = this.discoveryStall
+    if (discovery && !stalls.some((stall) => stall.bucketId === discovery.bucketId)) stalls.push({ ...discovery })
+    return stalls
   }
 
-  /** Give every stalled bucket a fresh retry budget and start it again. */
+  /** Give every stalled bucket, and a stalled discovery, a fresh retry budget and start it again. */
   retryStalledBuckets() {
     for (const work of this.workById.values()) {
       if (!work.stalled) continue
@@ -225,13 +284,23 @@ export class SyncEngine {
       work.fetchLatest = true
       this.startWork(work)
     }
+    if (!this.discoveryStall || !this.connected || this.stopped) return
+    this.discoveryStall = undefined
+    this.discoveryFailures = 0
+    this.setCatchingUp(true)
+    this.startDiscovery(this.connectionGeneration)
   }
 
   async connectionOpened() {
     this.connected = true
     this.stopped = false
     const generation = ++this.connectionGeneration
-    await this.storage.initialize()
+    this.discoveryAnswered = false
+    this.setCatchingUp(true)
+    // Not the end: each read below initializes again, under its own bounded retries.
+    await this.storage.initialize().catch((error: unknown) => {
+      this.log.warn("sync.state.read_failed", { error })
+    })
     await this.replayDeferredOnce()
     if (!this.isCurrentConnection(generation)) return
 
@@ -241,18 +310,32 @@ export class SyncEngine {
       work.stalled = undefined
       work.retryAttempt = 0
     }
+    this.discoveryStall = undefined
+    this.discoveryFailures = 0
     this.requestBucket({ kind: "user" }, undefined, true)
     for (const work of this.workById.values()) this.startWork(work)
-    this.discoveryTask = this.discoverBuckets(generation)
-    void this.discoveryTask.finally(() => {
-      if (this.connectionGeneration === generation) this.discoveryTask = null
+    this.startDiscovery(generation)
+  }
+
+  private startDiscovery(generation: number) {
+    const task = this.discoverBuckets(generation)
+    this.discoveryTask = task
+    void task.catch((error: unknown) => {
+      this.log.error("sync.discovery.crashed", { error })
+    }).finally(() => {
+      if (this.discoveryTask !== task) return
+      this.discoveryTask = null
+      this.settleCatchUp()
     })
   }
 
   connectionInterrupted() {
     this.connected = false
+    this.discoveryAnswered = false
     this.connectionGeneration += 1
     this.clearRetryTimers()
+    // No callback: the connection's own state change says it.
+    this.isCatchingUp = false
   }
 
   async stop() {
@@ -260,6 +343,7 @@ export class SyncEngine {
     this.connected = false
     this.connectionGeneration += 1
     this.clearRetryTimers()
+    this.isCatchingUp = false
     await this.idle()
   }
 
@@ -488,6 +572,7 @@ export class SyncEngine {
         this.startWork(work)
       }
       this.confirmDiscoveryWhenIdle()
+      this.settleCatchUp()
     })
   }
 
@@ -722,6 +807,7 @@ export class SyncEngine {
     const fence = this.fencedApply(key, () => {
       this.db.batch(() => {
         counted = applyUpdateSidecars(this.db, sidecars).countedChats
+        this.certifyNewMessages(key, updates)
         this.applyPageUpdates(updates, source)
       })
     })
@@ -747,6 +833,20 @@ export class SyncEngine {
       nextSeq: next.seq,
     })
     return next
+  }
+
+  /** A chat's page continues where its cursor was, so the new messages in it follow the last one stored with none missing. */
+  private certifyNewMessages(key: SyncBucketKey, updates: readonly Update[]) {
+    if (key.kind !== "chat") return
+    const byChat = new Map<ChatID, MessageID[]>()
+    for (const { update } of updates) {
+      if (update.oneofKind !== "newMessage" || !update.newMessage.message) continue
+      const { chatId: id, id: message } = update.newMessage.message
+      const ids = byChat.get(chatId(id)) ?? []
+      ids.push(messageId(message))
+      byChat.set(chatId(id), ids)
+    }
+    for (const [id, messages] of byChat) this.db.certifyInOrder(id, messages)
   }
 
   /**
@@ -1017,53 +1117,77 @@ export class SyncEngine {
       throw new SnapshotRepairRequired("chat repair snapshot is incomplete")
     }
 
+    const repairedId = chatId(chatResult.getChat.chat.id)
+    const messages = historyResult.getChatHistory.messages.slice()
+    const proven = provenRanges({ mode: "latest", limit: repairHistoryLimit }, messages.map((message) => message.id)) ?? []
+    // An open chat that followed its newest message goes on following: the pages before, until they meet its list.
+    const followed = this.db.residentMessageWindowFollowed(repairedId)?.through
+    for (let pages = 1; followed != null && pages < REPAIR_PAGES; pages += 1) {
+      const from = proven.at(-1)?.[0]
+      if (from == null || from <= followed + 1n) break
+      const older = await this.limiter
+        .run(() =>
+          this.client.callRpc(
+            Method.GET_CHAT_HISTORY,
+            {
+              oneofKind: "getChatHistory",
+              getChatHistory: { peerId, mode: GetChatHistoryMode.HISTORY_MODE_OLDER, beforeId: from, limit: repairHistoryLimit },
+            },
+            { timeoutMs: rpcTimeoutMs },
+          ),
+        )
+        // The latest page is enough for a repair: the list then says there is more.
+        .catch(() => undefined)
+      const page = older?.oneofKind === "getChatHistory" ? older.getChatHistory.messages : undefined
+      const range = page && provenRanges({ mode: "older", beforeId: from, limit: repairHistoryLimit }, page.map((message) => message.id))?.[0]
+      if (!page || !range) break
+      messages.push(...page)
+      proven.push(range)
+    }
+
     const next = { seq: targetSeq, date: targetDate }
     await this.db.hydrateDeferredUpdatesForMessageKeys([
       ...(chatResult.getChat.anchorMessage
         ? [protocolMessageKey(chatResult.getChat.anchorMessage)]
         : []),
-      ...historyResult.getChatHistory.messages.map(
-        protocolMessageKey,
-      ),
+      ...messages.map(protocolMessageKey),
     ])
     const applyRepair = () => {
       this.db.batch(() => {
+        const broken = this.db.residentMessageWindowFollowed(repairedId)?.hole
         upsertChat(this.db, chatResult.getChat.chat!)
         upsertDialog(this.db, chatResult.getChat.dialog!)
         if (chatResult.getChat.anchorMessage) {
           upsertMessage(this.db, chatResult.getChat.anchorMessage)
         }
-        for (const message of historyResult.getChatHistory.messages) {
+        for (const message of messages) {
           upsertMessage(this.db, message)
         }
 
-        const repairedChatId = chatId(
-          chatResult.getChat.chat!.id,
-        )
         // The bucket skipped history: nothing certified before survives.
-        // The latest page fetched for the repair is itself a proof.
-        this.db.resetHistoryCoverage(repairedChatId)
-        const returned = historyResult.getChatHistory.messages.filter(
-          (message) => String(message.chatId) === repairedChatId,
-        )
-        const proven = provenRanges(
-          { mode: "latest", limit: repairHistoryLimit },
-          returned.map((message) => message.id),
-        )
+        // The pages fetched for the repair are themselves a proof.
+        this.db.resetHistoryCoverage(repairedId)
         if (
-          proven &&
-          returned.length === historyResult.getChatHistory.messages.length
+          proven.length > 0 &&
+          messages.every((message) => String(message.chatId) === repairedId)
         ) {
           const lastMsgId = chatResult.getChat.chat!.lastMsgId
           this.db.admitHistoryPage(
-            repairedChatId,
+            repairedId,
             proven,
-            returned.map((message) => messageId(message.id)),
+            messages.map((message) => messageId(message.id)),
             lastMsgId == null ? undefined : messageId(lastMsgId),
           )
+          // This user's send sits past a hole that no update will fill any more: the window starts over at the page.
+          if (broken) {
+            this.db.replaceResidentMessageWindowWithLatest(
+              repairedId,
+              messages.map((message) => messageKey(repairedId, messageId(message.id))),
+            )
+          }
         }
         const chat = this.db.get(
-          this.db.ref(DbObjectKind.Chat, repairedChatId),
+          this.db.ref(DbObjectKind.Chat, repairedId),
         )
         if (chat) {
           this.db.replace({
@@ -1101,7 +1225,7 @@ export class SyncEngine {
     await this.updateLastSyncDate(targetDate)
     this.log.debug("sync.bucket.repaired", {
       bucketKind: key.kind,
-      messageCount: historyResult.getChatHistory.messages.length,
+      messageCount: messages.length,
       nextSeq: next.seq,
     })
     return next
@@ -1126,7 +1250,7 @@ export class SyncEngine {
   }
 
   private async discoverBuckets(generation: number) {
-    const state = await this.preparedGlobalState()
+    let state: SyncState | undefined
     const delays = [0, 1_000, 2_000, 5_000]
 
     for (let attempt = 0; attempt < delays.length; attempt += 1) {
@@ -1140,12 +1264,14 @@ export class SyncEngine {
       if (!this.isCurrentConnection(generation)) return
 
       try {
+        state ??= await this.preparedGlobalState()
+        const round = this.discoveryRound?.generation === generation ? this.discoveryRound : undefined
         const result = await this.client.callRpc(
           Method.GET_UPDATES_STATE,
           {
             oneofKind: "getUpdatesState",
             getUpdatesState: {
-              date: BigInt(state.lastSyncDate),
+              date: BigInt(Math.max(state.lastSyncDate, round?.scannedAt ?? 0)),
             },
           },
           { timeoutMs: rpcTimeoutMs },
@@ -1153,24 +1279,45 @@ export class SyncEngine {
         if (!result || result.oneofKind !== "getUpdatesState") {
           throw new Error("getUpdatesState returned the wrong result")
         }
+        if (!this.isCurrentConnection(generation)) return
+        const scannedAt = Number(result.getUpdatesState.date)
         if (result.getUpdatesState.updatesFound === false) {
           this.closeDiscoveryRound()
-          await this.updateLastSyncDate(
-            Number(result.getUpdatesState.date),
-            true,
-          )
+          this.discoveryAnswered = true
+          await this.updateLastSyncDate(Math.max(scannedAt, this.heldDate), true)
         } else {
-          const round = this.discoveryRound
           this.discoveryRound = {
             generation,
-            confirmations: round && round.generation === generation ? round.confirmations + 1 : 0,
+            confirmations: round ? round.confirmations + 1 : 0,
+            scannedAt,
           }
+          this.discoveryAnswered = true
           this.confirmDiscoveryWhenIdle()
         }
+        this.discoveryFailures = 0
         return
       } catch (error) {
+        if (!this.isCurrentConnection(generation)) return
+        this.discoveryFailures += 1
+        if (this.discoveryFailures >= this.maxRetryAttempts) {
+          const key: SyncBucketKey = { kind: "user" }
+          this.discoveryStall = {
+            bucketId: syncBucketId(key),
+            key,
+            reason: "retry-limit",
+            attempts: this.discoveryFailures,
+            error,
+          }
+          this.reportStall(this.discoveryStall)
+          return
+        }
         if (attempt === delays.length - 1) {
           this.log.warn("sync.discovery.failed", { error })
+          // Chats and spaces may be behind without knowing it: ask again later, not only on the next connection.
+          this.discoveryRetry = setTimeout(() => {
+            this.discoveryRetry = undefined
+            if (this.isCurrentConnection(generation)) this.startDiscovery(generation)
+          }, this.discoveryRetryDelayMs)
         }
       }
     }
@@ -1198,6 +1345,14 @@ export class SyncEngine {
     this.discoveryRound = null
   }
 
+  /** Whether this round may still ask again. A stall or enough confirmations ends that until the next connection. */
+  private canConfirm(round: { generation: number; confirmations: number }) {
+    if (!this.isCurrentConnection(round.generation) || this.discoveryStall) return false
+    if (round.confirmations >= maxDiscoveryConfirmations) return false
+    for (const work of this.workById.values()) if (work.stalled) return false
+    return true
+  }
+
   /**
    * Once no bucket is fetching, retrying or waiting, ask again whether
    * anything is left. A stalled bucket keeps the round open (and the date
@@ -1206,30 +1361,23 @@ export class SyncEngine {
    */
   private confirmDiscoveryWhenIdle() {
     const round = this.discoveryRound
-    if (!round || round.timer || !this.isCurrentConnection(round.generation)) return
-    if (round.confirmations >= maxDiscoveryConfirmations) return
-    for (const work of this.workById.values()) {
-      if (work.task || work.retryTimer || work.stalled || work.fetchLatest || work.targetSeq != null) return
-    }
+    if (!round || round.timer || this.discoveryRetry || !this.canConfirm(round)) return
+    for (const work of this.workById.values()) if (isUnfinished(work)) return
     // A short wait: the server's hints for the buckets it found follow its answer.
     round.timer = setTimeout(() => {
       round.timer = undefined
       if (this.discoveryRound !== round || this.discoveryTask || !this.isCurrentConnection(round.generation)) return
-      for (const work of this.workById.values()) {
-        if (work.task || work.retryTimer || work.stalled || work.fetchLatest || work.targetSeq != null) return
-      }
-      const generation = round.generation
-      const task = this.discoverBuckets(generation)
-      this.discoveryTask = task
-      void task.finally(() => {
-        if (this.discoveryTask === task) this.discoveryTask = null
-      })
+      for (const work of this.workById.values()) if (isUnfinished(work)) return
+      this.startDiscovery(round.generation)
     }, this.discoveryConfirmDelayMs)
   }
 
   private updateLastSyncDate(maxAppliedDate: number, fromDiscovery = false) {
     if (maxAppliedDate <= 0) return this.globalStateTask
-    if (!fromDiscovery && this.discoveryRound) return this.globalStateTask
+    if (!fromDiscovery && (!this.discoveryAnswered || this.discoveryRound)) {
+      this.heldDate = Math.max(this.heldDate, maxAppliedDate)
+      return this.globalStateTask
+    }
 
     this.globalStateTask = this.globalStateTask.catch(() => undefined).then(async () => {
       const current = await this.storage.getState()
@@ -1279,11 +1427,16 @@ export class SyncEngine {
       error,
     }
     work.stalled = stall
+    this.reportStall(stall)
+  }
+
+  /** Log a recorded stall and tell the listener. */
+  private reportStall(stall: SyncBucketStall) {
     this.log.error("sync.bucket.stalled", {
-      bucketKind: work.key.kind,
-      reason,
+      bucketKind: stall.key.kind,
+      reason: stall.reason,
       attempts: stall.attempts,
-      error,
+      error: stall.error,
     })
     try {
       this.onBucketStalled?.({ ...stall })
@@ -1295,6 +1448,8 @@ export class SyncEngine {
   }
 
   private clearRetryTimers() {
+    clearTimeout(this.discoveryRetry)
+    this.discoveryRetry = undefined
     if (this.discoveryRound?.timer) {
       clearTimeout(this.discoveryRound.timer)
       this.discoveryRound.timer = undefined

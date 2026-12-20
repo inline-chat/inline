@@ -1,8 +1,8 @@
-import { Method, Update, type InputPeer } from "@inline-chat/protocol/core"
-import { chatId, dialogId, messageId } from "@inline/ids"
+import { Method, Update, type InputPeer, type RpcResult } from "@inline-chat/protocol/core"
+import { chatId, dialogId, messageId, userId } from "@inline/ids"
 import { describe, expect, it } from "vitest"
 import { Db } from "../../database"
-import { DbObjectKind } from "../../database/models"
+import { DbObjectKind, messageKey } from "../../database/models"
 import { decodePendingTransaction } from "./transaction-registry"
 import { markAsUnread } from "./mark-as-unread"
 import { readMessages } from "./read-messages"
@@ -76,6 +76,60 @@ describe("Inline read-state transactions", () => {
       readMaxId: messageId(30),
       unreadCount: 0,
       unreadMark: false,
+    })
+  })
+
+  describe("the count goes down while reading, before the end", () => {
+    const dialog = (db: Db) => db.get(db.ref(DbObjectKind.Dialog, dialogId(-801)))!
+    const chat = chatId(801)
+    /** Unread 11, 13, 15 and 17 (12, 14 and 16 are this user's) and whatever is past the window. */
+    const reading = () => {
+      const db = makeDb()
+      const keys = [11, 12, 13, 14, 15, 16, 17].map((id) => {
+        const key = messageKey(chat, messageId(id))
+        db.insert({ kind: DbObjectKind.Message, id: key, messageId: messageId(id), chatId: chat, fromId: userId(id % 2 === 1 ? 2 : 1), out: id % 2 === 0, date: id })
+        return key
+      })
+      db.activateResidentMessageWindow(chat)
+      db.replaceResidentMessageWindow(chat, keys, false)
+      return db
+    }
+    const answer = (readMaxId: number, unreadCount: number): RpcResult["result"] =>
+      ({
+        oneofKind: "readMessages",
+        readMessages: {
+          updates: [
+            Update.create({
+              update: {
+                oneofKind: "updateReadMaxId",
+                updateReadMaxId: { peerId: { type: { oneofKind: "chat", chat: { chatId: 801n } } }, readMaxId: BigInt(readMaxId), unreadCount },
+              },
+            }),
+          ],
+        },
+      })
+
+    it("by the messages passed at once, and to the server's count with its answer", () => {
+      const db = reading()
+      const read = readMessages({ peerId, maxId: messageId(14) })
+      read.optimistic(db)
+      expect(dialog(db)).toMatchObject({ readMaxId: messageId(14), unreadCount: 2 })
+      read.apply(answer(14, 9), db)
+      expect(dialog(db)).toMatchObject({ readMaxId: messageId(14), unreadCount: 9 })
+    })
+
+    it("and an answer that is behind, by a later read or by a message that came since, changes nothing", () => {
+      const db = reading()
+      const first = readMessages({ peerId, maxId: messageId(12) })
+      first.optimistic(db)
+      const second = readMessages({ peerId, maxId: messageId(14) })
+      second.optimistic(db)
+      first.apply(answer(12, 3), db)
+      expect(dialog(db)).toMatchObject({ readMaxId: messageId(14), unreadCount: 2 })
+      db.update({ ...db.get(db.ref(DbObjectKind.Chat, chat))!, lastMsgId: messageId(31) })
+      db.update({ ...dialog(db), unreadCount: 3 })
+      second.apply(answer(14, 2), db)
+      expect(dialog(db).unreadCount).toBe(3)
     })
   })
 

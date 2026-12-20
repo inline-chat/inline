@@ -55,6 +55,21 @@ export const certifyRanges = (
   added: readonly HistoryRange[],
 ): HistoryRange[] => normalizeRanges([...existing, ...added])
 
+/** `existing` without the IDs in [from, to]: they became a hole. */
+export const uncertifyRange = (
+  existing: readonly HistoryRange[],
+  from: bigint,
+  to: bigint,
+): HistoryRange[] =>
+  from > to
+    ? normalizeRanges(existing)
+    : normalizeRanges(
+        existing.flatMap(([lower, upper]): HistoryRange[] => [
+          [lower, upper < from ? upper : from - 1n],
+          [lower > to ? lower : to + 1n, upper],
+        ]),
+      )
+
 /** True when every ID in [from, to] is certified. An empty interval is. */
 export const isCertified = (
   ranges: readonly HistoryRange[],

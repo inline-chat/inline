@@ -9,6 +9,7 @@ import {
   compareInlineIds,
   messageId,
   protocolId,
+  type ChatID,
   type MessageID,
 } from "@inline/ids"
 import type { Db } from "../../database"
@@ -42,6 +43,8 @@ export class ReadMessagesTransaction
     replayPolicy: "idempotent" as const,
   }
   context: ReadMessagesContext
+  /** The chat's last message when this was read: one that came since is not in the server's count. */
+  private lastMsgId: MessageID | undefined
 
   constructor(context: ReadMessagesContext) {
     this.context = context
@@ -105,6 +108,7 @@ export class ReadMessagesTransaction
     const chat = db.get(
       db.ref(DbObjectKind.Chat, dialog.chatId),
     )
+    this.lastMsgId = chat?.lastMsgId
     const reachedKnownEnd =
       maxId == null ||
       chat?.lastMsgId == null ||
@@ -113,7 +117,9 @@ export class ReadMessagesTransaction
     db.replace({
       ...dialog,
       readMaxId,
-      unreadCount: reachedKnownEnd ? 0 : dialog.unreadCount,
+      unreadCount: reachedKnownEnd
+        ? 0
+        : dialog.unreadCount && Math.max(0, dialog.unreadCount - passedInWindow(db, dialog.chatId, dialog.readMaxId, readMaxId)),
       unreadMark: false,
     })
   }
@@ -122,8 +128,31 @@ export class ReadMessagesTransaction
     if (!result || result.oneofKind !== "readMessages") {
       throw new Error("invalid")
     }
-    applyUpdates(db, result.readMessages.updates)
+    const { updates } = result.readMessages
+    applyUpdates(db, updates)
+    // The frontier is where `optimistic` put it, so the update itself changed nothing: its count is the exact one.
+    for (const { update } of updates) {
+      if (update.oneofKind !== "updateReadMaxId") continue
+      const dialog = dialogForPeer(db, this.context.peerId)
+      if (!dialog || dialog.readMaxId !== messageId(update.updateReadMaxId.readMaxId)) continue
+      if (db.get(db.ref(DbObjectKind.Chat, dialog.chatId))?.lastMsgId !== this.lastMsgId) continue
+      db.update({ ...dialog, unreadCount: update.updateReadMaxId.unreadCount })
+    }
   }
+}
+
+/** Messages from others an open window shows after `from`, up to `to`. */
+const passedInWindow = (db: Db, chatId: ChatID, from: MessageID | undefined, to: MessageID | undefined): number => {
+  if (to == null) return 0
+  return db.fullChatWindows.keys(chatId).filter((key) => {
+    const message = db.get(db.ref(DbObjectKind.Message, key))
+    return (
+      message != null &&
+      !message.out &&
+      compareInlineIds(message.messageId, to) <= 0 &&
+      (from == null || compareInlineIds(message.messageId, from) > 0)
+    )
+  }).length
 }
 
 export const readMessages = (context: ReadMessagesContext) =>

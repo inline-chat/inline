@@ -172,6 +172,7 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
           false,
           intentVersion,
         )
+        db.settleResidentMessageWindow(chatId)
         continue
       }
       db.extendResidentMessageWindow(
