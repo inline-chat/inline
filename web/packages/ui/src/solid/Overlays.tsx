@@ -135,7 +135,8 @@ const styles = stylex.create({
     maxInlineSize: "none",
     // Never taller than the viewport: the surface is held to the same bound and its body scrolls.
     maxBlockSize: "calc(100dvh - 32px)",
-    background: "transparent",
+    // Not the `background` shorthand: it loses to the browser's own `<dialog>` color in the build.
+    backgroundColor: "transparent",
     "::backdrop": {
       backgroundColor: color.backdrop,
       animationName: fadeIn,
@@ -176,6 +177,9 @@ const styles = stylex.create({
     flexGrow: 1,
     flexShrink: 1,
     minBlockSize: 0,
+    // Room for a focus ring around a full-width control, which the scrolling edge would cut; takes no space.
+    margin: `calc(-1 * ${space.xs})`,
+    padding: space.xs,
     // overflow-block is not in Safari 17.5; in our horizontal writing mode block is y.
     overflowY: "auto",
     overscrollBehavior: "contain",

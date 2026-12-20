@@ -142,5 +142,26 @@ export const pushDismissLayer = (doc: Document, options: DismissLayerOptions): D
   return layer
 }
 
+/**
+ * Keep the rest of the current press from the page. The press that closes a
+ * modal layer on its way down is not also a press on what was under it, and
+ * focus stays where the layer put it back. Ends with the press.
+ */
+export const swallowPress = (doc: Document): void => {
+  const end = () => {
+    for (const dispose of disposers) dispose()
+  }
+  const swallow = (event: Event) => {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    if (event.type === "click" || event.type === "auxclick") end()
+  }
+  const disposers = [
+    ...["mousedown", "mouseup", "contextmenu", "click", "auxclick"].map((type) => listen(doc, type, swallow, true)),
+    // A press let go elsewhere has no click: the next input ends it.
+    ...["pointerdown", "pointercancel", "keydown"].map((type) => listen(doc, type, end, true)),
+  ]
+}
+
 /** Layers currently open in a document, bottom first. For tests and debugging. */
 export const openLayerCount = (doc: Document): number => stacks.get(doc)?.layers.length ?? 0

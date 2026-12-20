@@ -29,6 +29,7 @@ import {
   TextSizeStepper,
   ThemeSwatchGrid,
 } from "./Appearance"
+import { IconButton } from "./Button"
 import { Combobox, Listbox, Tabs } from "./Collections"
 import { SplitView, Switch, ToastRegion, ToggleButton } from "./Controls"
 import { Avatar, Badge, Kbd, Progress, ScrollArea, Separator } from "./Display"
@@ -78,6 +79,15 @@ const show = (view: Parameters<typeof mount>[0]): HTMLElement => {
   mounted = mount(view)
   return mounted.container
 }
+
+describe("IconButton", () => {
+  it("leaves focus where it is when the mouse presses it", () => {
+    mounted = mount(() => <IconButton label="More" icon={<i />} />)
+    const press = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 })
+    mounted.container.querySelector("button")!.dispatchEvent(press)
+    expect(press.defaultPrevented).toBe(true)
+  })
+})
 
 describe("Menu", () => {
   it("keeps an item's element when the entries are rebuilt", () => {
