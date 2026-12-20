@@ -292,7 +292,7 @@ final class PinnedMessageHeaderView: UIView {
 
   private func observeAudioPlayback() {
     let player = SharedAudioPlayer.shared
-    player.$state.map { $0.item?.kind == .voice }
+    player.$state.map { $0.item != nil }
       .combineLatest(player.$loadingVoice.map { $0 != nil })
       .map { $0 || $1 }
       .removeDuplicates()

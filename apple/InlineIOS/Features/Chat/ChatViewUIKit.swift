@@ -244,7 +244,7 @@ public class ChatContainerView: UIView {
     while let current = responder {
       if let controller = current as? UIViewController {
         guard controller.presentedViewController == nil else { return }
-        let alert = UIAlertController(title: String(localized: "Voice playback failed"), message: error, preferredStyle: .alert)
+        let alert = UIAlertController(title: String(localized: "Audio playback failed"), message: error, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .default) { _ in
           SharedAudioPlayer.shared.clearPlaybackError()
         })
