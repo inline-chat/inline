@@ -61,6 +61,8 @@ export const users = pgTable(
     photoId: bigint("photo_id", { mode: "number" }).references((): AnyPgColumn => photos.id),
     /** Copy of the photo's stripped bytes, which every user object carries, so loaders need no join. */
     photoStripped: encryptedBytes("photo_stripped", "user.photo_stripped"),
+    /** Copy of the photo's `transparent`, for the same reason. */
+    photoTransparent: boolean("photo_transparent"),
     pendingSetup: boolean("pending_setup").default(false),
     timeZone: varchar("time_zone", { length: 256 }),
     shareTimeZone: boolean("share_time_zone").default(true).notNull(),

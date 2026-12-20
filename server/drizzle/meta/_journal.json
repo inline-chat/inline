@@ -1317,6 +1317,13 @@
       "when": 1796554428701,
       "tag": "0187_chat-auto-delete",
       "breakpoints": true
+    },
+    {
+      "idx": 188,
+      "version": "7",
+      "when": 1797783585324,
+      "tag": "0188_photo-transparent",
+      "breakpoints": true
     }
   ]
 }

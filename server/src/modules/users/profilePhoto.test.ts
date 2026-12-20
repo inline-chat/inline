@@ -140,6 +140,7 @@ describe("profile photo graph", () => {
     const encoded = encodeUser({ user, photoFile: original, min: true })
     expect(encoded.profilePhoto?.photoId).toBe(BigInt(user.photoId!))
     expect(encoded.profilePhoto?.strippedThumb?.length).toBeGreaterThan(3)
+    expect(encoded.profilePhoto?.transparent).toBe(false)
     // The legacy original rides along for older clients wherever its URL can be signed.
     expect(encoded.profilePhoto?.fileUniqueId).toBe(encoded.profilePhoto?.cdnUrl ? original.fileUniqueId : undefined)
   })
@@ -150,6 +151,8 @@ describe("profile photo graph", () => {
     const encoded = encodeUser({ user, min: true })
     expect(encoded.profilePhoto?.photoId).toBe(BigInt(user.photoId!))
     expect(encoded.profilePhoto?.cdnUrl).toBeUndefined()
+    // Not known: the apps check the pixels.
+    expect(encodeUser({ user: { ...user, photoTransparent: null }, min: true }).profilePhoto?.transparent).toBeUndefined()
     expect(encoded.profilePhoto?.fileUniqueId).toBeUndefined()
 
     const [cleared] = await db.update(users).set(profilePhotoColumns(null, null)).where(eq(users.id, owner.id)).returning()
@@ -165,7 +168,7 @@ describe("profile photo graph", () => {
       readOriginal: async () => Buffer.from("not an image"),
     })
     expect(columns).toEqual({
-      photoFileId: original.id, photoId: null, photoStripped: null,
+      photoFileId: original.id, photoId: null, photoStripped: null, photoTransparent: null,
     })
   })
 

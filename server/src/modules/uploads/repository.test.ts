@@ -87,6 +87,7 @@ const publicationFor = (upload: InlineUploadRecord): InlineUploadPublication => 
         format: "png",
         width: 16,
         height: 12,
+        transparent: null,
         stripped: null,
         strippedIv: null,
         strippedTag: null,

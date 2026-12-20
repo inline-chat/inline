@@ -22,6 +22,7 @@ const user: DbUser = {
   photoFileId: null,
   photoId: null,
   photoStripped: null,
+  photoTransparent: null,
   pendingSetup: false,
   timeZone: "Asia/Tehran",
   shareTimeZone: false,

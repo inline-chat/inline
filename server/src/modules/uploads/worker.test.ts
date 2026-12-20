@@ -1547,7 +1547,7 @@ const blocksPublicationFor = (upload: InlineUploadRecord): InlineUploadPublicati
     case "photo":
       return {
         file: { ...publication.file, record: { ...publication.file.record, fileType: "photo", width: 10, height: 10 } },
-        media: { kind: "photo", format: "jpeg", width: 10, height: 10, stripped: null, strippedIv: null, strippedTag: null },
+        media: { kind: "photo", format: "jpeg", width: 10, height: 10, transparent: false, stripped: null, strippedIv: null, strippedTag: null },
       }
     default:
       return publication

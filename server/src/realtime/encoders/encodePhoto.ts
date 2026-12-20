@@ -69,6 +69,7 @@ export const encodePhoto = ({ photo }: { photo: DbFullPhoto }) => {
       }, undefined)?.file?.fileUniqueId,
     format: photo.format === "png" ? Photo_Format.PNG : Photo_Format.JPEG,
     sizes: strippedSize ? [strippedSize, ...fileSizes] : fileSizes,
+    transparent: photo.transparent ?? undefined,
   }
 
   return proto

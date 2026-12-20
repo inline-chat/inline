@@ -667,6 +667,7 @@ describe("Effect OAuth routes", () => {
       photoFileId: null,
       photoId: null,
       photoStripped: null,
+      photoTransparent: null,
       pendingSetup: false,
       timeZone: "UTC",
       shareTimeZone: true,
