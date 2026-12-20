@@ -4,6 +4,7 @@ import AVKit
 import Combine
 import GRDB
 import InlineKit
+import Quartz
 
 /// The window that plays a chat video, at once and while it downloads. There is one: opening another
 /// video reuses it. It outlives its window being closed, and holds the player while a video runs in
@@ -187,6 +188,10 @@ final class VideoViewerController: NSWindowController, NSWindowDelegate {
   // MARK: - Showing a video
 
   private func show(_ newItem: Item, from source: NSWindow?) {
+    // A photo or file open in Quick Look gives way to the video, as it does to another photo.
+    if QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible {
+      panel.orderOut(nil)
+    }
     let isSame = item.map(newItem.isSameVideo(as:)) ?? false
     if isSame, !isInPictureInPicture, let player, !player.isFailed {
       present()

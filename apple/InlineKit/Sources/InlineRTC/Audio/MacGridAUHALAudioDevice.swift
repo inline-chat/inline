@@ -2,6 +2,7 @@
 import Atomics
 import Foundation
 import LiveKit
+import Logger
 
 struct MacGridAUHALAudioDeviceSnapshot: Equatable, Sendable {
   let isInitialized: Bool
@@ -1172,7 +1173,7 @@ private final class MacGridSynchronousResultBox<Value>: @unchecked Sendable {
   var result: Result<Value, Error>?
 }
 
-enum MacGridAUHALAudioDeviceError: LocalizedError, Sendable {
+enum MacGridAUHALAudioDeviceError: LocalizedError, PrivacySafeErrorCategoryProviding, Sendable {
   case notInitialized
   case initialRoutesAlreadyActive
   case inputRouteUnavailable
@@ -1187,6 +1188,26 @@ enum MacGridAUHALAudioDeviceError: LocalizedError, Sendable {
   case admDispatchReturnedNoResult
   case routeRollbackFailed(direction: String, primary: String, rollback: String)
   case terminalStopFailed([String])
+
+  var privacySafeErrorCategory: String {
+    let name = switch self {
+    case .notInitialized: "not_initialized"
+    case .initialRoutesAlreadyActive: "initial_routes_already_active"
+    case .inputRouteUnavailable: "no_microphone"
+    case .outputRouteUnavailable: "no_speaker"
+    case .captureFormatUnavailable: "capture_format_unavailable"
+    case .recordingNotInitialized: "recording_not_initialized"
+    case .playoutNotInitialized: "playout_not_initialized"
+    case .controlPlaneRecordingFailed: "control_plane_recording_failed"
+    case .nativeRecordingDemandUnavailable: "recording_demand_unavailable"
+    case .stableWorkerUnavailable: "worker_unavailable"
+    case .stableWorkerTransitionTimedOut: "worker_transition_timeout"
+    case .admDispatchReturnedNoResult: "dispatch_no_result"
+    case .routeRollbackFailed: "route_rollback_failed"
+    case .terminalStopFailed: "terminal_stop_failed"
+    }
+    return "grid_audio:\(name)"
+  }
 
   var errorDescription: String? {
     switch self {

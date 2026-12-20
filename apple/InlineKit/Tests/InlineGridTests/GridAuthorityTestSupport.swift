@@ -28,7 +28,8 @@ final class GridAuthorityTestFixture {
     control: GridAuthorityMembershipControl? = nil,
     defaultsValues: [String: Bool] = [:],
     holdsAudioWhileInRoom: Bool = false,
-    membershipReplyDeadline: Duration = .seconds(10)
+    membershipReplyDeadline: Duration = .seconds(10),
+    health: GridHealth? = nil
   ) {
     self.control = control
     defaults = UserDefaults(suiteName: "grid-authority-test-\(namespace)")!
@@ -60,7 +61,7 @@ final class GridAuthorityTestFixture {
     service = GridRoomService(
       realtime: realtime, userDefaults: defaults, engine: engine, auth: auth,
       sendGridTransaction: send, holdsAudioWhileInRoom: holdsAudioWhileInRoom,
-      membershipReplyDeadline: membershipReplyDeadline
+      membershipReplyDeadline: membershipReplyDeadline, health: health
     )
   }
 

@@ -1,4 +1,5 @@
 import AppKit
+import InlineMacUI
 import Quartz
 
 class ImageAttachmentView: NSView, QLPreviewItem {
@@ -275,18 +276,29 @@ class ImageAttachmentView: NSView, QLPreviewItem {
   @objc private func showQuickLookPreview() {
     guard let panel = QLPreviewPanel.shared() else { return }
 
-    // Set the data source and delegate
-    panel.dataSource = self
-    panel.delegate = self
-
     // Store original frame for animation
     sourceFrame = window?.convertToScreen(convert(bounds, to: nil))
 
-    if panel.isVisible {
+    if panel.isShowing(self) {
       panel.close()
     } else {
-      panel.makeKeyAndOrderFront(nil)
+      panel.show(self)
     }
+  }
+
+  override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
+    true
+  }
+
+  override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+    panel.dataSource = self
+    panel.delegate = self
+    panel.reloadData()
+  }
+
+  override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+    panel.dataSource = nil
+    panel.delegate = nil
   }
 
   deinit {

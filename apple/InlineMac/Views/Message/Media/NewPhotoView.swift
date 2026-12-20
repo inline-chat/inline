@@ -1,5 +1,6 @@
 import AppKit
 import InlineKit
+import InlineMacUI
 import InlineUI
 import Logger
 import Nuke
@@ -670,15 +671,13 @@ final class NewPhotoView: NSView {
   private func handleClickAction() {
     guard let panel = QLPreviewPanel.shared() else { return }
 
-    if panel.isVisible {
+    // A click on the photo Quick Look shows closes it; from anything else, Quick Look moves here.
+    if panel.isShowing(self) {
       MessageGestureTrace.debug("NewPhotoView.handleClickAction action=closeQuickLook")
       panel.orderOut(nil)
     } else {
-      // Update the responder chain
       MessageGestureTrace.debug("NewPhotoView.handleClickAction action=openQuickLook")
-      window?.makeFirstResponder(self)
-      panel.updateController()
-      panel.makeKeyAndOrderFront(nil)
+      panel.show(self)
       fetchFullPhotoForPreview()
     }
   }

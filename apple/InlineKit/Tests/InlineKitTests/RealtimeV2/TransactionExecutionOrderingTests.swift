@@ -8,6 +8,16 @@ private struct FailedHistoryCreationResolver: TransactionBlockerResolver {
   func state(for blocker: TransactionBlocker) async -> TransactionBlockerState { .failed }
 }
 
+/// The dependency settles right after the first read of it.
+private actor SettlingResolver: TransactionBlockerResolver {
+  private var reads = 0
+
+  func state(for blocker: TransactionBlocker) async -> TransactionBlockerState {
+    reads += 1
+    return reads == 1 ? .blocked : .satisfied
+  }
+}
+
 @Suite("RealtimeV2 transaction execution ordering", .serialized)
 struct TransactionExecutionOrderingTests {
   @Test("Reserved thread history waits for creation while unrelated history drains")
@@ -42,6 +52,29 @@ struct TransactionExecutionOrderingTests {
     }
     #expect(wrapper.id == historyID)
     #expect(!(await transactions.isInQueue(transactionId: historyID)))
+  }
+
+  @Test("a chat created while the queue is being read doesn't let a later send overtake an earlier one")
+  func sendsKeepOrderWhenDependencySettlesMidPass() async throws {
+    let transactions = Transactions(blockerResolver: SettlingResolver())
+    let send = { (text: String) in SendMessageTransaction(text: text, peerId: .thread(id: 70), chatId: 70) }
+    let firstID = await transactions.queue(transaction: send("one"))
+    let secondID = await transactions.queue(transaction: send("two"))
+
+    #expect(await transactions.dequeue() == nil)
+    let first = try #require(await readyWrapper(from: transactions.dequeue()))
+    #expect(first.id == firstID)
+    #expect(await transactions.dequeue() == nil)
+    await transactions.finishExecution(for: first)
+    #expect(try #require(await readyWrapper(from: transactions.dequeue())).id == secondID)
+  }
+
+  @Test("a redirect that can't be looked up keeps the work queued")
+  func redirectLookupFailureKeepsWorkQueued() async throws {
+    let transactions = Transactions(blockerResolver: FailedHistoryCreationResolver())
+    let id = await transactions.queue(transaction: UnresolvableRedirect())
+    #expect(await transactions.dequeue() == nil)
+    #expect(await transactions.isInQueue(transactionId: id))
   }
 
   @Test("history invalidation can enter the existing owner while persisted work loads")
@@ -287,6 +320,24 @@ private struct OrderedMutation: Transaction2, Codable {
     nil
   }
 
+  func apply(_ rpcResult: InlineProtocol.RpcResult.OneOf_Result?) async throws(TransactionExecutionError) {}
+}
+
+private struct UnresolvableRedirect: Transaction2, Codable {
+  struct Context: Sendable, Codable {}
+  struct LookupFailed: Error {}
+
+  enum CodingKeys: String, CodingKey {
+    case context
+  }
+
+  var method: InlineProtocol.Method = .UNRECOGNIZED(9_999_982)
+  var type: TransactionKindType = .mutation()
+  var context = Context()
+  var blockers: [TransactionBlocker] { [.chatCreated(chatId: 70)] }
+
+  func redirectedAfterFailedDependency() async throws -> (any Transaction2)? { throw LookupFailed() }
+  func input(from context: Context) -> InlineProtocol.RpcCall.OneOf_Input? { nil }
   func apply(_ rpcResult: InlineProtocol.RpcResult.OneOf_Result?) async throws(TransactionExecutionError) {}
 }
 

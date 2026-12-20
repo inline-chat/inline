@@ -31,8 +31,12 @@ enum LogScrubber {
     Rule(#"\+\d[\d\s().\-]{6,}\d"#, "<phone>"),
     // Home directory user names in file paths.
     Rule(#"/Users/[^/\s]+"#, "/Users/<user>"),
-    // Long opaque values (tokens, keys, hashes). UUIDs and numeric IDs stay intact.
-    Rule(#"[A-Za-z0-9_=]{32,}"#, "<redacted>"),
+    // Long opaque values (tokens, keys, hashes). UUIDs, numeric IDs and plain words joined by
+    // `_` or `=`, such as `phase=audio_driver_operation_failed`, stay intact.
+    Rule(
+      #"(?<![A-Za-z0-9_=])(?![a-z]{1,20}(?:[_=][a-z]{1,20})+(?![A-Za-z0-9_=]))[A-Za-z0-9_=]{32,}"#,
+      "<redacted>"
+    ),
   ]
 
   static func scrub(_ text: String) -> String {

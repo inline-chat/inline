@@ -230,8 +230,9 @@ extension GridMembershipFailure {
   }
 }
 
-struct GridMembershipDeadlineExceeded: Error, CustomStringConvertible {
+struct GridMembershipDeadlineExceeded: Error, CustomStringConvertible, PrivacySafeErrorCategoryProviding {
   var description: String { "No answer from Grid in time" }
+  var privacySafeErrorCategory: String { "realtime_rpc:timeout" }
 }
 
 /// Races `work` against `deadline` without waiting on a transport that

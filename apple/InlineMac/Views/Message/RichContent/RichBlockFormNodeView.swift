@@ -95,7 +95,7 @@ final class RichBlockFormNodeView: RichBlockRenderableView, NSTextFieldDelegate,
     }
     // Rebuild controls only when the questions change, so a streamed edit of
     // the surrounding text never drops what the viewer is typing.
-    if draftKey != key || structure != form.fields {
+    if draftKey != key || structure != form.fields || self.node?.isRTL != form.isRTL {
       rebuildControls(for: form, context: context, key: key)
     }
     self.node = form
@@ -278,6 +278,7 @@ final class RichBlockFormNodeView: RichBlockRenderableView, NSTextFieldDelegate,
           button.font = ChatTypography.current.font(sized: context.baseFontSize)
           button.cell?.wraps = true
           button.cell?.lineBreakMode = .byWordWrapping
+          button.userInterfaceLayoutDirection = form.isRTL ? .rightToLeft : .leftToRight
           button.state = selected.contains(option.id) ? .on : .off
           button.identifier = NSUserInterfaceItemIdentifier(field.id)
           container.addSubview(button)
@@ -310,6 +311,7 @@ final class RichBlockFormNodeView: RichBlockRenderableView, NSTextFieldDelegate,
           let button = multiple
             ? NSButton(checkboxWithTitle: title, target: self, action: #selector(choiceChanged(_:)))
             : NSButton(radioButtonWithTitle: title, target: self, action: #selector(choiceChanged(_:)))
+          button.userInterfaceLayoutDirection = form.isRTL ? .rightToLeft : .leftToRight
           button.identifier = NSUserInterfaceItemIdentifier(field.id)
           button.state = otherText != nil ? .on : .off
           let other = makeTextField(secret: false, placeholder: String(localized: "Your answer"))
@@ -492,13 +494,18 @@ final class RichBlockFormNodeView: RichBlockRenderableView, NSTextFieldDelegate,
           let optionFrame = option.frame
           entry.button.frame = CGRect(x: optionFrame.minX, y: optionFrame.minY, width: optionFrame.width, height: option.labelHeight)
           if let tagFrame = option.tagFrame, let tag = tags.next() {
-            // Narrow the button so its title can't run under the tag.
-            entry.button.frame.size.width = max(0, tagFrame.minX - 4)
+            // Narrow the button so its title can't run under the tag, which sits on its left in a right-to-left form.
+            if node.isRTL {
+              entry.button.frame.origin.x = optionFrame.minX + tagFrame.maxX + 4
+              entry.button.frame.size.width = max(0, optionFrame.width - tagFrame.maxX - 4)
+            } else {
+              entry.button.frame.size.width = max(0, tagFrame.minX - 4)
+            }
             tag.frame = tagFrame.offsetBy(dx: optionFrame.minX, dy: optionFrame.minY)
           }
           if let description = option.description, description.length > 0 {
             descriptions.next()?.frame = CGRect(
-              x: optionFrame.minX + RichBlockAgentMetrics.formChoiceIndent,
+              x: optionFrame.minX + (node.isRTL ? 0 : RichBlockAgentMetrics.formChoiceIndent),
               y: optionFrame.minY + option.labelHeight,
               width: max(1, optionFrame.width - RichBlockAgentMetrics.formChoiceIndent),
               height: max(0, optionFrame.height - option.labelHeight)
@@ -506,8 +513,11 @@ final class RichBlockFormNodeView: RichBlockRenderableView, NSTextFieldDelegate,
           }
         }
         if let other = otherFrame {
-          built.otherButton?.frame = CGRect(x: other.minX, y: other.minY + 3, width: 70, height: 18)
-          built.otherField?.frame = CGRect(x: other.minX + 72, y: other.minY, width: max(80, other.width - 72), height: other.height)
+          let fieldWidth = max(80, other.width - 72)
+          built.otherButton?.frame = CGRect(x: node.isRTL ? other.maxX - 70 : other.minX, y: other.minY + 3, width: 70, height: 18)
+          built.otherField?.frame = CGRect(
+            x: node.isRTL ? other.maxX - 72 - fieldWidth : other.minX + 72, y: other.minY, width: fieldWidth, height: other.height
+          )
         }
       case let .menu(_, _, otherFrame):
         built.popUp?.frame = CGRect(x: frame.minX - 2, y: frame.minY, width: frame.width, height: RichBlockAgentMetrics.formControlHeight)

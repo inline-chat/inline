@@ -3981,6 +3981,8 @@ final class TimelineDayRowView: NSView {
 final class TimelineFloatingDateView: NSView {
   private let pill = TimelineDatePill(floating: true)
   private var dayStart: Date?
+  /// Where the pill was when the mouse went down on it, in the window: it can fade or move before the mouse is let go.
+  private var pressedFrame: NSRect?
   var onClick: ((Date) -> Void)?
   nonisolated override var isFlipped: Bool { true }
 
@@ -3997,15 +3999,24 @@ final class TimelineFloatingDateView: NSView {
   /// what is presented decides).
   override func hitTest(_ point: NSPoint) -> NSView? {
     guard let superview, let layer, (layer.presentation() ?? layer).opacity > 0.5 else { return nil }
-    let presented = (layer.presentation() ?? layer).frame
-    let local = NSPoint(x: point.x - presented.minX, y: point.y - presented.minY)
-    return pill.convert(pill.capsuleFrame, to: self).contains(local) && superview.bounds.contains(point) ? self : nil
+    return presentedPillFrame(in: layer).contains(point) && superview.bounds.contains(point) ? self : nil
   }
 
-  override func mouseDown(with event: NSEvent) {}
+  /// The pill as it shows now, in the superview's coordinates.
+  private func presentedPillFrame(in layer: CALayer) -> NSRect {
+    let presented = (layer.presentation() ?? layer).frame
+    return pill.convert(pill.capsuleFrame, to: self).offsetBy(dx: presented.minX, dy: presented.minY)
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    guard let superview, let layer else { return }
+    pressedFrame = superview.convert(presentedPillFrame(in: layer), to: nil)
+  }
 
   override func mouseUp(with event: NSEvent) {
-    if let dayStart { onClick?(dayStart) }
+    defer { pressedFrame = nil }
+    guard let dayStart, pressedFrame?.contains(event.locationInWindow) == true else { return }
+    onClick?(dayStart)
   }
 
   func configure(dayStart: Date) {

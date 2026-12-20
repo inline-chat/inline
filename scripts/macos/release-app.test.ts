@@ -35,6 +35,7 @@ function metadata(overrides: Partial<BuiltAppMetadata> = {}): BuiltAppMetadata {
     commit: "abc1234",
     feedUrl: "https://updates.invalid/mac/tip/appcast.xml",
     minimumSystemVersion: "15.2",
+    sparklePublicKey: "app-key",
     ...overrides,
   };
 }
@@ -186,6 +187,16 @@ describe("release integrity helpers", () => {
     expect(buildDirectSource).toContain('Artifact provenance: ${ARTIFACT_PROVENANCE_PATH}');
   });
 
+  test("publication checks the signing key before the build, before upload, and on the signed DMG", () => {
+    const preflight = releaseAppSource.slice(releaseAppSource.indexOf("const runPreflight"), releaseAppSource.indexOf('id: "preflight"'));
+    expect(preflight).toContain("assertSparkleKeyPair(privateKey,");
+    const identity = releaseAppSource.slice(releaseAppSource.indexOf("function verifyArtifactIdentity"), releaseAppSource.indexOf("function assertFrozenSource"));
+    expect(identity).toContain("assertSparkleKeyPair(sparklePrivateKey(), appMetadata.sparklePublicKey)");
+    expect(identity).toContain("assertSparkleKeyInUse(appMetadata.sparklePublicKey)");
+    expect(releaseAppSource).toContain('verifiedUpdateSignature(readFileSync(ctx.signUpdatePath, "utf8"), readFileSync(ctx.dmgPath), appPublicKey)');
+    expect(releaseAppSource).toContain('"--require-signature", ctx.updateSignature');
+  });
+
   test("source cleanliness ignores unrelated work and catches every macOS release input", () => {
     const rootDir = mkdtempSync(join(tmpdir(), "inline-macos-release-status-"));
     for (const directory of ["apple", "landing", "scripts/apple", "scripts/macos"]) {
@@ -254,12 +265,14 @@ describe("release integrity helpers", () => {
       commit: "def5678",
       feedUrl: "https://updates.invalid/mac/beta/appcast.xml",
       minimumSystemVersion: "15.0",
+      sparklePublicKey: "other-key",
     }))).toEqual([
       "buildNumber is 4765, expected 4766",
       "version is 1.2.2, expected 1.2.3",
       "commit is def5678, expected abc1234",
       "feedUrl is https://updates.invalid/mac/beta/appcast.xml, expected https://updates.invalid/mac/tip/appcast.xml",
       "minimumSystemVersion is 15.0, expected 15.2",
+      "sparklePublicKey is other-key, expected app-key",
     ]);
   });
 });

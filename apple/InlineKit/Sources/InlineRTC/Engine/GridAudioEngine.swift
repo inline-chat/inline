@@ -159,6 +159,9 @@ actor GridAudioEngine {
   private var engineRecoveryInFlight = false
   private var engineRecoveryAttempt = 0
   private var recoveryDemandGeneration = 0
+  /// Operations already reported, with the cause. One is reported again only after it worked, and
+  /// an overlap only once.
+  private var reportedFailures: Set<String> = []
   private var engineHealthGeneration = 0
   private var deviceRouteGeneration = 0
   private var keepPreparedThroughCooldown = false
@@ -302,7 +305,11 @@ actor GridAudioEngine {
       inputRoute.clearRouteFailure()
       inputRoute.assumeCurrentRouteUnknown()
     }
-    if wasEmpty { recoveryDemandGeneration &+= 1 }
+    if wasEmpty {
+      recoveryDemandGeneration &+= 1
+      // A new call doesn't wait out the last one's failures.
+      engineRecoveryAttempt = 0
+    }
     cooldownGeneration &+= 1
     keepPreparedThroughCooldown = false
     engineReconcileSuspended = false
@@ -1317,6 +1324,11 @@ actor GridAudioEngine {
         let postMutationHealth = await driver.runtimeHealth()
         observeRuntimeHealth(postMutationHealth)
         appliedPrepared = postMutationHealth.isRecording
+        if case .success = result, shouldBePrepared, postMutationHealth.isRecordingExpected != false {
+          // The device can accept a start and leave the microphone off. Starting again changes
+          // nothing then, so the start counts and recovery restarts the microphone.
+          appliedPrepared = true
+        }
         captureEngineHealthy = isCaptureRuntimeHealthy(postMutationHealth)
         switch result {
         case .success:
@@ -1402,10 +1414,15 @@ actor GridAudioEngine {
     body: @escaping @Sendable () async throws -> Value
   ) async -> Result<Value, Error> {
     guard !driverMutationInFlight else {
-      log.error(
+      let error = GridAudioEngineError.driverOperationOverlap
+      let message =
         "GRID_ENGINE phase=audio_driver_operation_overlap rejected=\(operation) active=\(currentDriverOperation ?? "unknown")"
-      )
-      return .failure(GridAudioEngineError.driverOperationOverlap)
+      if reportedFailures.insert("overlap").inserted {
+        log.error(message, error: error)
+      } else {
+        log.warning(message)
+      }
+      return .failure(error)
     }
     driverMutationInFlight = true
     currentDriverOperation = operation
@@ -1435,11 +1452,27 @@ actor GridAudioEngine {
       }
     }
     do {
-      return .success(try await body())
+      let value = try await body()
+      reportedFailures = reportedFailures.filter { !$0.hasPrefix("\(operation):") }
+      return .success(value)
     } catch {
-      log.error("GRID_ENGINE phase=audio_driver_operation_failed operation=\(operation)", error: error)
+      let message = "GRID_ENGINE phase=audio_driver_operation_failed operation=\(operation) error=\(error)"
+      let cause = (error as? any PrivacySafeErrorCategoryProviding)?.privacySafeErrorCategory ?? "other"
+      // Recovery reports itself when it keeps failing.
+      if operation != "recover", !Self.isExpectedInterruption(error),
+         reportedFailures.insert("\(operation):\(cause)").inserted
+      {
+        log.error(message, error: error)
+      } else {
+        log.warning(message)
+      }
       return .failure(error)
     }
+  }
+
+  /// A phone call, an unplugged headset or leaving the room cut the operation short.
+  private static func isExpectedInterruption(_ error: Error) -> Bool {
+    error is CancellationError || (error as? any GridAudioInterruption)?.isExpectedInterruption == true
   }
 
   private func emitSnapshot() {
@@ -1681,6 +1714,17 @@ actor GridAudioEngine {
       return
     }
 
+    let preRecoveryHealth = await driver.runtimeHealth()
+    // Whoever cancelled this during that read owns what happens next.
+    guard !Task.isCancelled else { return }
+    observeRuntimeHealth(preRecoveryHealth)
+    // Another change can start during that read. It schedules recovery again when it finishes.
+    guard !driverMutationInFlight else {
+      log.debug("GRID_ENGINE phase=audio_engine_recovery_deferred mutation=\(currentDriverOperation ?? "none")")
+      engineRecoveryTask = nil
+      return
+    }
+
     engineRecoveryInFlight = true
     defer {
       engineRecoveryInFlight = false
@@ -1693,8 +1737,6 @@ actor GridAudioEngine {
     }
     engineRecoveryAttempt += 1
     let attempt = engineRecoveryAttempt
-    let preRecoveryHealth = await driver.runtimeHealth()
-    observeRuntimeHealth(preRecoveryHealth)
     let recoveryTarget = inputRoute.desiredResolution?.target ?? inputRoute.appliedTarget
     state = .warming
     emitSnapshot()
@@ -1705,6 +1747,7 @@ actor GridAudioEngine {
       log.debug("GRID_ENGINE phase=audio_engine_recovery_discarded reason=stale_demand")
       return
     }
+    var failure: Error?
     switch result {
     case .success:
       let health = await driver.runtimeHealth()
@@ -1721,17 +1764,18 @@ actor GridAudioEngine {
         )
       } else {
         state = .failed("Audio engine did not restart")
-        log.warning("GRID_ENGINE phase=audio_engine_recovery_unhealthy attempt=\(attempt)")
+        failure = GridAudioEngineError.microphoneStayedOff
       }
     case let .failure(error):
       state = .failed(error.localizedDescription)
-      if attempt == 3 || attempt.isMultiple(of: 10) {
-        log.error(
-          "GRID_ENGINE phase=audio_engine_recovery_persistently_failed attempt=\(attempt)",
-          error: error
-        )
+      failure = error
+    }
+    if let failure {
+      // Reported once, when it stops looking like a hiccup. Recovery keeps trying.
+      if attempt == 3 {
+        log.error("GRID_ENGINE phase=audio_engine_recovery_persistently_failed attempt=3", error: failure)
       } else {
-        log.warning("GRID_ENGINE phase=audio_engine_recovery_failed attempt=\(attempt)")
+        log.warning("GRID_ENGINE phase=audio_engine_recovery_failed attempt=\(attempt) error=\(failure)")
       }
     }
     emitSnapshot()
@@ -2097,8 +2141,21 @@ private struct GridAudioDeviceSettlementRoute: Equatable {
   }
 }
 
-private enum GridAudioEngineError: Error {
+private enum GridAudioEngineError: Error, PrivacySafeErrorCategoryProviding {
   case driverOperationOverlap
+  case microphoneStayedOff
+
+  var privacySafeErrorCategory: String {
+    switch self {
+    case .driverOperationOverlap: "grid_audio:operation_overlap"
+    case .microphoneStayedOff: "grid_audio:microphone_stayed_off"
+    }
+  }
+}
+
+/// A driver error that can mean the person or the system moved on, not that audio broke.
+protocol GridAudioInterruption: Error {
+  var isExpectedInterruption: Bool { get }
 }
 
 private extension AudioInputSelection {

@@ -70,6 +70,15 @@ export const CATALOGS: CatalogConfig[] = [
 ]
 
 /**
+ * Siri example phrases, one `<language>.lproj/AppIntentVocabulary.plist` per language. App Store Connect
+ * warns (ITMS-90626) for every shipped language without phrases for each SiriKit intent we support.
+ */
+export const SIRI_VOCABULARY = {
+  root: "InlineIOS/Siri",
+  intents: ["INShareFocusStatusIntent"],
+}
+
+/**
  * Keys that are not Swift literals: server push text the apps look up by key (pushText.ts).
  * `extract` adds them to these catalogs as manual entries.
  */
