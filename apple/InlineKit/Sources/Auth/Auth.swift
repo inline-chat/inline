@@ -15,7 +15,7 @@ public final class Auth: ObservableObject, @unchecked Sendable {
   /// database, the macOS perf harness on seeded synthetic chats; nothing reaches the server.
   private static let isDebugHarness: Bool = {
     #if DEBUG
-    CommandLine.arguments.contains("--peerinfo-harness") || CommandLine.arguments.contains("--perf-harness")
+    ["--peerinfo-harness", "--perf-harness", "--playback-harness"].contains { CommandLine.arguments.contains($0) }
     #else
     false
     #endif

@@ -217,6 +217,9 @@ public enum PerfHarnessFixture {
     try seedBridgeChat(db, now: now)
     if CommandLine.arguments.contains("--timeline-journey") { try seedRichChat(db, now: now) }
     if mediaRequested { try seedMediaChat(db, now: now) }
+    if PlaybackDebugFixture.isRequested {
+      try PlaybackDebugFixture.seedChat(db, me: me, other: 2, spaceId: spaceId, now: now)
+    }
   }
 
   // MARK: - Media, cards and service rows (timeline journey `media` only)
