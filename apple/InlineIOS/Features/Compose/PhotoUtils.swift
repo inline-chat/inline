@@ -241,8 +241,8 @@ extension ComposeView: UIImagePickerControllerDelegate, UINavigationControllerDe
     _ url: URL,
     removeSourceAfterProcessing: Bool = false,
     dismissAttachmentPickerOnSuccess: Bool = true,
-    loadVideo: @escaping @MainActor (URL, UIImage?) async throws -> VideoInfo = {
-      try await FileCache.saveVideo(url: $0, thumbnail: $1)
+    loadVideo: @escaping @MainActor (URL, UIImage?) async throws -> FileMediaItem = {
+      try await AttachmentMediaMaterializer.video($0, thumbnail: $1)
     },
     isCurrentDestination: @escaping @MainActor () -> Bool
   ) -> Task<Void, Never> {
@@ -264,8 +264,8 @@ extension ComposeView: UIImagePickerControllerDelegate, UINavigationControllerDe
           updatePendingVideoAttachmentThumbnail(pendingId, image: immediateThumbnail)
         }
 
-        let videoInfo = try await loadVideo(url, immediateThumbnail)
-        let mediaItem = FileMediaItem.video(videoInfo)
+        // A file instead of a video when it's in a format that can't be converted.
+        let mediaItem = try await loadVideo(url, immediateThumbnail)
 
         guard !isPendingVideoAttachmentCanceled(pendingId) else {
           finishPendingVideoAttachmentProcessing(pendingId)
