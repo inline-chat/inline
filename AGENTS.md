@@ -36,7 +36,9 @@
 - Simulators (iOS and iPadOS) are fine to use when they help verify a change, including tests that boot them. Keep it light: reuse an already-booted simulator rather than booting more, avoid running them alongside other heavy builds (check `.running`), and shut down any you booted when done.
 - Keep iPhone Mirroring stopped; do not launch or use it for development, testing, or device interaction. When work requires an iPhone, use Device Hub.
 - Reserve heavy builds for real checkpoints or after you're done. Avoid too frequent builds that slow us down.
-- Don't read .env files, print them, or inspect the contents. It's fine to load them into scripts for normal use or moving them with backups safely.
+- Never ever log, print, match, view, or inspect a `.env` file (`.env`, `.env.*`, `*.env`), in full or in part, for any reason. They hold live keys, and one search hit leaks them into the session.
+  - Exclude them from every search and find, even when you don't expect a hit: `rg -g '!*.env*'`, `grep -r --exclude='*.env*'`, `find . -not -name '*.env*'`. Prefer `git grep`, which only searches tracked files. Never pass a `.env` path to `cat`, `grep`, `sed`, `diff`, or a file-reading tool.
+  - It's only fine to load them into scripts for normal use, without echoing values, or to move them with backups safely.
 - For database migrations don't change earlier committed migration, append only.
 - Bring any protocol change (`proto/`, generated protocol packages, wire formats, API contracts) or schema change (database migrations, Drizzle schema, client GRDB schema) to my attention explicitly before committing, and call it out in the final summary.
 
