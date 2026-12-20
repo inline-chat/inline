@@ -301,7 +301,8 @@ final class MediaGalleryBottomBar: MediaGalleryPassthroughView {
     actions.addSubview(shareButton)
     actions.addSubview(counterPanel)
 
-    let stack = UIStackView(arrangedSubviews: [captionRow, strip, videoControls, actions])
+    // As in Photos, a video's controls sit above the thumbnail strip.
+    let stack = UIStackView(arrangedSubviews: [captionRow, videoControls, strip, actions])
     stack.axis = .vertical
     stack.spacing = 10
     stack.translatesAutoresizingMaskIntoConstraints = false
