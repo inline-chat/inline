@@ -109,6 +109,7 @@ public enum PerformanceTrace {
     "concealed_percent",
     "connect_ms",
     "count",
+    "cpu_ms",
     "deleted",
     "direct_capacity_rejections",
     "down_ms",
@@ -156,6 +157,7 @@ public enum PerformanceTrace {
   ]
   private static let breadcrumbBooleanKeys: Set<String> = [
     "after_fallback",
+    "app_active",
     "audio_failed",
     "cold_start",
     "during_handshake",
@@ -166,6 +168,8 @@ public enum PerformanceTrace {
     "requested",
     "signal_joined",
     "success",
+    "throttled",
+    "visible",
   ]
   private static let breadcrumbOpaqueIdentifierKeys: Set<String> = ["transition_id"]
   /// Low-cardinality program vocabulary. Values outside each set are dropped, so free text,
@@ -230,7 +234,7 @@ public enum PerformanceTrace {
   private static let healthEventNames: Set<String> = [
     "realtime.connection.opened", "realtime.connection.recovered", "realtime.v3_fallback", "realtime.v3_upgrade",
     "files.download", "messages.send", "sync.catchup", "app.fallback", "notifications.delivery",
-    "notifications.registration", "grid.join", "grid.call",
+    "notifications.registration", "grid.join", "grid.call", "app.hang",
   ]
   private static let platformName: String = {
     #if os(macOS)
