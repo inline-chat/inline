@@ -803,6 +803,10 @@ private final class RichDisclosureView: UIControl {
   private let activity = UIImageView(image: UIImage(systemName: "sparkle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .medium)))
   /// "2m 12s" after a working row's title, ticking once a second.
   private let elapsedLabel = UILabel()
+  /// The working title's shimmer: a bright band sweeping across dimmed text,
+  /// as the Mac's shine does. Set as the title's mask only while it runs.
+  private let shimmerMask = CAGradientLayer()
+  private var shimmerWidth: CGFloat = 0
   private var elapsedWidth: CGFloat = 0
   private var isTicking = false
   private var disclosure: RichLayout.Disclosure?
@@ -851,7 +855,7 @@ private final class RichDisclosureView: UIControl {
     if disclosure.isInProgress || disclosure.status == .running {
       startShimmer()
     } else {
-      title.layer.removeAnimation(forKey: "shimmer")
+      stopShimmer()
     }
     if disclosure.elapsedStart != nil {
       let titleFont = disclosure.summary.text.length > 0
@@ -868,6 +872,12 @@ private final class RichDisclosureView: UIControl {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     updateTicking()
+    // Leaving the window drops layer animations; a row that comes back
+    // still working sweeps again.
+    if window != nil, title.layer.mask != nil {
+      shimmerWidth = 0
+      layoutShimmer()
+    }
   }
 
   /// Ticks only while on screen and the row is still counting.
@@ -921,6 +931,7 @@ private final class RichDisclosureView: UIControl {
     super.layoutSubviews()
     guard let disclosure else { return }
     title.textFrame = disclosure.titleFrame
+    if title.layer.mask != nil { layoutShimmer() }
     // The plan reserves the widest time; the chevron closes up to the time actually shown.
     var chevronFrame = disclosure.chevronFrame
     var shift: CGFloat = 0
@@ -942,14 +953,45 @@ private final class RichDisclosureView: UIControl {
   }
 
   private func startShimmer() {
-    guard title.layer.animation(forKey: "shimmer") == nil, !UIAccessibility.isReduceMotionEnabled else { return }
-    let pulse = CABasicAnimation(keyPath: "opacity")
-    pulse.fromValue = 1
-    pulse.toValue = 0.45
-    pulse.duration = 0.9
-    pulse.autoreverses = true
-    pulse.repeatCount = .infinity
-    title.layer.add(pulse, forKey: "shimmer")
+    guard shimmerMask.animation(forKey: "shimmer") == nil, !UIAccessibility.isReduceMotionEnabled else { return }
+    let dim = UIColor.white.withAlphaComponent(0.45).cgColor
+    shimmerMask.colors = [dim, UIColor.white.cgColor, dim]
+    shimmerMask.startPoint = CGPoint(x: 0, y: 0.5)
+    shimmerMask.endPoint = CGPoint(x: 1, y: 0.5)
+    title.layer.mask = shimmerMask
+    shimmerWidth = 0
+    layoutShimmer()
+  }
+
+  private func stopShimmer() {
+    guard title.layer.mask != nil else { return }
+    shimmerMask.removeAnimation(forKey: "shimmer")
+    title.layer.mask = nil
+    shimmerWidth = 0
+  }
+
+  /// Sizes the mask to the title and sweeps a 60 pt band from before its
+  /// leading edge to past its trailing one; resized titles restart the sweep.
+  private func layoutShimmer() {
+    let bounds = title.bounds
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    shimmerMask.frame = bounds
+    CATransaction.commit()
+    guard bounds.width > 0, bounds.width != shimmerWidth else { return }
+    shimmerWidth = bounds.width
+    let band = Double(min(60 / bounds.width, 0.5))
+    let isRightToLeft = effectiveUserInterfaceLayoutDirection == .rightToLeft
+    let before: [NSNumber] = [-band, -band / 2, 0].map { NSNumber(value: $0) }
+    let after: [NSNumber] = [1, 1 + band / 2, 1 + band].map { NSNumber(value: $0) }
+    shimmerMask.locations = before
+    let sweep = CABasicAnimation(keyPath: "locations")
+    sweep.fromValue = isRightToLeft ? after : before
+    sweep.toValue = isRightToLeft ? before : after
+    sweep.duration = 2.25
+    sweep.repeatCount = .infinity
+    sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+    shimmerMask.add(sweep, forKey: "shimmer")
   }
 
   @objc private func toggle() {
