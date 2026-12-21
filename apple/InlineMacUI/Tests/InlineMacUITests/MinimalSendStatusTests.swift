@@ -42,6 +42,13 @@ import Testing
     #expect(view.glyph.layer.animationKeys() == nil)
   }
 
+  /// The status can sit over the corner of a photo or file; clicks there must reach it.
+  @Test func letsClicksThroughToTheContentBeneath() {
+    let view = makeView()
+    view.setState(.sending)
+    #expect(view.hitTest(NSPoint(x: MinimalSendStatusView.side / 2, y: MinimalSendStatusView.side / 2)) == nil)
+  }
+
   @Test func hoverHidesWithoutLosingTheState() {
     let view = makeView()
     view.setState(.sending)
