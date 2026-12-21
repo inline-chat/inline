@@ -111,6 +111,18 @@ pub(crate) fn seq_of(update: &proto::Update) -> i64 {
     i64::from(update.seq.unwrap_or_default())
 }
 
+/// The bucket and sequence an update makes durable, if it is sequenced.
+pub fn sequence_of(update: &proto::Update) -> Option<(BucketKey, i64)> {
+    match route(update) {
+        Routing::Sequenced { bucket, seq } => Some((bucket, seq)),
+        Routing::Hint {
+            bucket,
+            target: Some(seq),
+        } => Some((bucket, seq)),
+        _ => None,
+    }
+}
+
 /// The bucket a sequenced update belongs to.
 pub fn bucket_of(update: &proto::Update) -> Option<BucketKey> {
     use proto::update::Update;

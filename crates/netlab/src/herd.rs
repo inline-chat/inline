@@ -2,7 +2,7 @@
 //! policy lose their sockets at once; how hard do they hit the next server?
 
 use crate::sim::{Dice, Ms, Queue};
-use inline_core::link::{self, Attempt, Close, Link, LinkConfig};
+use inline_core::link::{self, Close, Link, LinkConfig};
 use inline_session::{Instant, SeededRng};
 
 /// What the server saw.
@@ -47,8 +47,8 @@ pub fn run(
         // Each client has been connected for a while.
         link.handle_input(Instant::ZERO, link::Input::Want(true));
         let attempt = link.current_attempt().expect("opening");
-        link.handle_input(Instant::from_millis(10), link::Input::Opened(attempt));
-        link.handle_input(Instant::from_millis(20), link::Input::Data(attempt));
+        link.handle_input(Instant::from_millis(10), link::Input::Ready(attempt));
+        link.handle_input(Instant::from_millis(20), link::Input::Heard(attempt));
         while !matches!(link.poll_output(), link::Output::Timeout(_)) {}
         // Spread the close by the time it takes to reach each client.
         let at = start + dice.range(0, rtt_ms / 2);
@@ -101,8 +101,8 @@ pub fn run(
                         }
                         herd.arrivals[slot] += 1;
                         let opened = reach + rtt_ms * 3 / 2;
-                        queue.push(opened, Ev::Input(index, link::Input::Opened(attempt)));
-                        queue.push(opened + 1, Ev::Input(index, link::Input::Data(attempt)));
+                        queue.push(opened, Ev::Input(index, link::Input::Ready(attempt)));
+                        queue.push(opened + 1, Ev::Input(index, link::Input::Heard(attempt)));
                     }
                 }
                 link::Output::Timeout(deadline) => {
@@ -116,7 +116,7 @@ pub fn run(
                 _ => {}
             }
         }
-        if !back[index] && link.open_attempt().is_some() {
+        if !back[index] && link.ready_attempt().is_some() {
             back[index] = true;
             returned += 1;
             if returned * 2 >= clients && herd.half_back_ms == 0 {
@@ -127,7 +127,6 @@ pub fn run(
                 break;
             }
         }
-        let _ = Attempt(0);
     }
     herd
 }

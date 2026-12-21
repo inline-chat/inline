@@ -109,6 +109,9 @@ pub enum Input {
     /// Whether anything sent on the attempt still awaits its answer (an
     /// unacknowledged request or ping).
     Awaiting(Attempt, bool),
+    /// The attempt still carries data, yet something on it never gets its
+    /// answer: replace it.
+    Stuck(Attempt),
     /// The attempt is gone.
     Closed(Attempt, Close),
     /// Time passed.
@@ -258,8 +261,12 @@ impl Link {
                     self.go_down(Why::NetworkLost);
                 }
             }
+            // An attempt still opening is kept: route changes come in bursts,
+            // and restarting on each could keep any from ever opening.
             Input::RouteChanged => {
-                self.go_down(Why::RouteChanged);
+                if self.ready_attempt().is_some() {
+                    self.go_down(Why::RouteChanged);
+                }
                 self.start_over();
             }
             Input::Wake => match &mut self.phase {
@@ -314,6 +321,11 @@ impl Link {
                     } else if open.probe_deadline.is_none() {
                         open.awaiting_since = None;
                     }
+                }
+            }
+            Input::Stuck(attempt) => {
+                if self.open_link(attempt).is_some() {
+                    self.fail(attempt, Why::Unresponsive);
                 }
             }
             Input::Closed(attempt, close) => {
@@ -493,11 +505,7 @@ mod tests {
 
     /// A wanted link with its first attempt opening.
     fn opening(seed: u64) -> (Link, Attempt) {
-        let mut link = Link::new(
-            LinkConfig::default(),
-            at(0),
-            Box::new(SeededRng::new(seed)),
-        );
+        let mut link = Link::new(LinkConfig::default(), at(0), Box::new(SeededRng::new(seed)));
         link.handle_input(at(0), Input::Want(true));
         let attempt = link.current_attempt().expect("an attempt");
         drain(&mut link);
@@ -598,7 +606,10 @@ mod tests {
         link.handle_input(at(5_000), Input::Wake);
         assert_eq!(
             drain(&mut link),
-            (vec![Output::Status(Status::Online), Output::Ping(attempt)], Some(at(7_000)))
+            (
+                vec![Output::Status(Status::Online), Output::Ping(attempt)],
+                Some(at(7_000))
+            )
         );
         link.handle_input(at(7_000), Input::Timeout);
         assert_eq!(
@@ -610,6 +621,9 @@ mod tests {
     #[test]
     fn a_late_event_from_a_replaced_link_is_ignored() {
         let (mut link, old) = opening(1);
+        link.handle_input(at(3), Input::RouteChanged);
+        assert_eq!(link.current_attempt(), Some(old), "still opening: kept");
+        link.handle_input(at(4), Input::Ready(old));
         link.handle_input(at(5), Input::RouteChanged);
         let new = link.current_attempt().expect("a new attempt");
         assert_ne!(old, new);

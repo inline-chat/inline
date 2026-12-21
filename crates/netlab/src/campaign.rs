@@ -1,13 +1,11 @@
 //! Fault families, client variants, and seeded campaigns over them.
 
-use crate::client::{Callers, ClientConfig, Continuity, Outcome};
+use crate::client::{ClientConfig, Outcome};
 use crate::server::ServerConfig;
 use crate::sim::{Dice, Ms, percentile};
 use crate::world::{Fault, Report, Scenario, World};
-use inline_core::link::{LinkConfig, Liveness, Timeout};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::time::Duration;
 
 /// Fault families.
 pub const FAMILIES: &[&str] = &[
@@ -84,6 +82,7 @@ pub fn scenario(family: &'static str, seed: u64) -> Scenario {
         "lifecycle" => {
             every(4.0 * MIN as f64, &mut dice, &mut { background });
             every(10.0 * MIN as f64, &mut dice, &mut { sleep });
+            every(6.0 * MIN as f64, &mut dice, &mut |_| Fault::Kill);
         }
         "mixed" => {
             every(6.0 * MIN as f64, &mut dice, &mut { route });
@@ -94,6 +93,7 @@ pub fn scenario(family: &'static str, seed: u64) -> Scenario {
             every(8.0 * MIN as f64, &mut dice, &mut { deploy });
             every(10.0 * MIN as f64, &mut dice, &mut { stall });
             every(8.0 * MIN as f64, &mut dice, &mut { background });
+            every(10.0 * MIN as f64, &mut dice, &mut |_| Fault::Kill);
         }
         _ => panic!("unknown family {family}"),
     }
@@ -113,7 +113,7 @@ pub fn scenario(family: &'static str, seed: u64) -> Scenario {
                 *drain_ms = (*drain_ms).min(left / 2).max(1);
                 *down_ms = (*down_ms).min(left / 2).max(1);
             }
-            Fault::Zombie | Fault::Reset | Fault::RouteChange { .. } => {}
+            Fault::Zombie | Fault::Reset | Fault::Kill | Fault::RouteChange { .. } => {}
         }
     }
     Scenario {
@@ -138,127 +138,48 @@ pub struct Variant {
     pub server: ServerConfig,
 }
 
-/// The variants: today's client, single-policy changes, and the candidate.
+/// What ships, on both wires, and server changes worth proposing.
 pub fn variants() -> Vec<Variant> {
-    let server = ServerConfig::default();
     let named = |name: &str, client: ClientConfig| Variant {
         client: ClientConfig {
             name: name.into(),
             ..client
         },
-        server: server.clone(),
+        server: ServerConfig::default(),
     };
-    let adaptive = LinkConfig {
-        liveness: Liveness::Progress {
-            timeout: Timeout::Adaptive {
-                min: Duration::from_secs(4),
-                max: Duration::from_secs(12),
-                multiplier: 3,
-            },
-            idle_interval: Duration::from_secs(15),
-        },
-        ..LinkConfig::telegram_like()
-    };
-    let mut drain = named("next+drain", ClientConfig::next());
-    drain.server.close_at_drain = true;
-    let mut keys = named("next+keys", ClientConfig::next());
+    let mut keys = named("v3+keys", ClientConfig::v3());
     keys.server.keys_survive_restart = true;
-    let mut server_fixes = named("next+server", ClientConfig::next());
-    server_fixes.server.close_at_drain = true;
-    server_fixes.server.keys_survive_restart = true;
-    let progress = |timeout_s: u64, idle_s: u64| LinkConfig {
-        liveness: Liveness::Progress {
-            timeout: Timeout::Fixed(Duration::from_secs(timeout_s)),
-            idle_interval: Duration::from_secs(idle_s),
-        },
-        ..LinkConfig::telegram_like()
-    };
+    let mut drain = named("v3+drain", ClientConfig::v3());
+    drain.server.close_at_drain = true;
     vec![
-        // Today's Apple client.
-        named("legacy", ClientConfig::legacy()),
-        // One change at a time on top of it.
+        named("v3", ClientConfig::v3()),
+        named("v2", ClientConfig::v2()),
         named(
-            "legacy+wait",
+            "v3+order",
             ClientConfig {
-                callers: Callers::Wait,
-                request_timeout: None,
-                ..ClientConfig::legacy()
+                ordered: true,
+                ..ClientConfig::v3()
             },
         ),
-        named(
-            "legacy+durable",
-            ClientConfig {
-                continuity: Continuity::Durable,
-                callers: Callers::Wait,
-                request_timeout: None,
-                settle_unknown: true,
-                ..ClientConfig::legacy()
-            },
-        ),
-        named(
-            "link-only",
-            ClientConfig {
-                link: LinkConfig::telegram_like(),
-                milestones: true,
-                ..ClientConfig::legacy()
-            },
-        ),
-        // The candidate and its rejected neighbours.
-        named("next", ClientConfig::next()),
-        named(
-            "next-idle30",
-            ClientConfig {
-                link: progress(12, 30),
-                ..ClientConfig::next()
-            },
-        ),
-        named(
-            "next-t8",
-            ClientConfig {
-                link: progress(8, 15),
-                ..ClientConfig::next()
-            },
-        ),
-        named(
-            "next-adaptive",
-            ClientConfig {
-                link: adaptive,
-                ..ClientConfig::next()
-            },
-        ),
-        named(
-            "next-nomile",
-            ClientConfig {
-                milestones: false,
-                ..ClientConfig::next()
-            },
-        ),
-        // Server changes under the candidate.
-        drain,
         keys,
-        server_fixes,
+        drain,
     ]
 }
 
 /// Deliberately broken pairings: the oracle must catch each one.
 pub fn controls() -> Vec<Variant> {
-    let mut no_replay = Variant {
+    let named = |name: &str| Variant {
         client: ClientConfig {
-            name: "control-no-replay".into(),
-            ..ClientConfig::next()
+            name: name.into(),
+            ..ClientConfig::v3()
         },
         server: ServerConfig::default(),
     };
+    let mut no_replay = named("control-no-replay");
     no_replay.server.replay = false;
-    let no_catch_up = Variant {
-        client: ClientConfig {
-            name: "control-no-catch-up".into(),
-            skip_catch_up: true,
-            ..ClientConfig::next()
-        },
-        server: ServerConfig::default(),
-    };
-    vec![no_replay, no_catch_up]
+    let mut no_pushes = named("control-no-pushes");
+    no_pushes.client.skip_catch_up = true;
+    vec![no_replay, no_pushes]
 }
 
 /// Aggregated results for one family and variant.
@@ -342,6 +263,15 @@ impl Summary {
             .filter(|((k, o), _)| *k == kind && outcome.is_none_or(|want| *o == want))
             .map(|(_, count)| *count)
             .sum()
+    }
+
+    /// Every intent of `kind` that did not end Ok, by outcome.
+    pub fn failures(&self) -> Vec<(&'static str, Outcome, u64)> {
+        self.outcomes
+            .iter()
+            .filter(|((_, outcome), _)| *outcome != Outcome::Ok)
+            .map(|((kind, outcome), count)| (*kind, *outcome, *count))
+            .collect()
     }
 
     /// Share of intents of `kind` that ended Ok, in percent.

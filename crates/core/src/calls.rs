@@ -65,6 +65,9 @@ pub struct CallsConfig {
     pub refusal_delay: Duration,
     /// Longest such delay.
     pub refusal_delay_max: Duration,
+    /// A call that got no answer for this long on a live link is stuck. The
+    /// server answers everything within 30 s, if only to say it does not know.
+    pub stuck_after: Duration,
 }
 
 impl Default for CallsConfig {
@@ -76,6 +79,7 @@ impl Default for CallsConfig {
             max_refusals: 4,
             refusal_delay: Duration::from_millis(500),
             refusal_delay_max: Duration::from_secs(8),
+            stuck_after: Duration::from_secs(75),
         }
     }
 }
@@ -109,12 +113,23 @@ struct Call<R> {
     class: Class,
     replay: Replay,
     deadline: Option<Instant>,
-    /// Bytes left at least once, on any link.
-    sent: bool,
+    /// An earlier session handed its bytes to a socket.
+    transmitted: bool,
+    /// A session has it now. Its bytes may leave at any moment.
     on_wire: bool,
+    /// When the current link got it.
+    wired_at: Instant,
     refusals: u32,
+    /// It was stuck once already.
+    stuck: bool,
     /// Not before this, after a refusal.
     not_before: Option<Instant>,
+}
+
+impl<R> Call<R> {
+    fn may_have_run(&self) -> bool {
+        self.transmitted || self.on_wire
+    }
 }
 
 /// The ledger. `R` is a request, `A` an answer.
@@ -162,9 +177,11 @@ impl<R, A> Calls<R, A> {
                 class,
                 replay,
                 deadline,
-                sent: false,
+                transmitted: false,
                 on_wire: false,
+                wired_at: Instant::ZERO,
                 refusals: 0,
+                stuck: false,
                 not_before: None,
             },
         );
@@ -172,13 +189,21 @@ impl<R, A> Calls<R, A> {
         id
     }
 
-    /// The caller gave up. A call on the wire is forgotten there too: its
-    /// answer, if one comes, is ignored.
-    pub fn cancel(&mut self, id: CallId) {
-        if let Some(call) = self.remove(id) {
-            self.finished
-                .push_back((id, Outcome::Cancelled { sent: call.sent }));
-        }
+    /// The caller gave up. Returns whether a session has the call and must
+    /// forget it; its answer, if one comes, is ignored.
+    pub fn cancel(&mut self, id: CallId) -> bool {
+        let Some(call) = self.remove(id) else {
+            return false;
+        };
+        let sent = call.may_have_run();
+        self.finished.push_back((id, Outcome::Cancelled { sent }));
+        call.on_wire
+    }
+
+    /// Drops a call without an outcome, for an owner that already moved on.
+    /// Returns what [`Calls::cancel`] does.
+    pub fn abandon(&mut self, id: CallId) -> bool {
+        self.remove(id).is_some_and(|call| call.on_wire)
     }
 
     /// The next call to put on an open session, marked as being on the wire.
@@ -202,16 +227,10 @@ impl<R, A> Calls<R, A> {
         })?;
         let call = self.calls.get_mut(&id)?;
         call.on_wire = true;
+        call.wired_at = now;
         call.not_before = None;
         self.on_wire[call.class as usize] += 1;
         Some((id, &call.request))
-    }
-
-    /// The call's bytes were handed to the socket.
-    pub fn sent(&mut self, id: CallId) {
-        if let Some(call) = self.calls.get_mut(&id) {
-            call.sent = true;
-        }
     }
 
     /// The server answered.
@@ -249,7 +268,7 @@ impl<R, A> Calls<R, A> {
         let Some(call) = self.calls.get_mut(&id) else {
             return;
         };
-        call.sent |= transmitted;
+        call.transmitted |= transmitted;
         if transmitted && call.replay == Replay::Once {
             self.remove(id);
             self.finished.push_back((id, Outcome::Unknown));
@@ -258,7 +277,8 @@ impl<R, A> Calls<R, A> {
         }
     }
 
-    /// Ends every call whose deadline has passed.
+    /// Ends every call whose deadline has passed. Returns the ones a session
+    /// has and must forget.
     pub fn expire(&mut self, now: Instant) -> Vec<CallId> {
         let due: Vec<CallId> = self
             .calls
@@ -266,13 +286,48 @@ impl<R, A> Calls<R, A> {
             .filter(|(_, call)| call.deadline.is_some_and(|at| at <= now))
             .map(|(id, _)| *id)
             .collect();
-        for id in &due {
-            if let Some(call) = self.remove(*id) {
-                self.finished
-                    .push_back((*id, Outcome::Expired { sent: call.sent }));
+        due.into_iter()
+            .filter(|id| {
+                let Some(call) = self.remove(*id) else {
+                    return false;
+                };
+                let sent = call.may_have_run();
+                self.finished.push_back((*id, Outcome::Expired { sent }));
+                call.on_wire
+            })
+            .collect()
+    }
+
+    /// Whoever has the calls now had no chance to answer them yet: a new link
+    /// carries them, or time passed without anybody running.
+    pub fn restart_clocks(&mut self, now: Instant) {
+        for call in self.calls.values_mut().filter(|call| call.on_wire) {
+            call.wired_at = now;
+        }
+    }
+
+    /// Finds calls that got no answer for too long although the link lives. A
+    /// first time asks for a new link (`true`), on which they are sent again;
+    /// a second time ends them. Also returns the ended ones, for the session to
+    /// forget.
+    pub fn stuck(&mut self, now: Instant) -> (bool, Vec<CallId>) {
+        let limit = self.config.stuck_after;
+        let mut replace_link = false;
+        let mut ended = Vec::new();
+        for (id, call) in &mut self.calls {
+            if call.on_wire && call.wired_at.saturating_add(limit) <= now {
+                if std::mem::replace(&mut call.stuck, true) {
+                    ended.push(*id);
+                } else {
+                    replace_link = true;
+                }
             }
         }
-        due
+        for id in &ended {
+            self.remove(*id);
+            self.finished.push_back((*id, Outcome::Unknown));
+        }
+        (replace_link, ended)
     }
 
     /// The next ended call, in the order they ended.
@@ -286,7 +341,9 @@ impl<R, A> Calls<R, A> {
             .values()
             .flat_map(|call| {
                 let retry = call.not_before.filter(|_| online && !call.on_wire);
-                [call.deadline, retry]
+                let stuck = (online && call.on_wire)
+                    .then(|| call.wired_at.saturating_add(self.config.stuck_after));
+                [call.deadline, retry, stuck]
             })
             .flatten()
             .min()
@@ -295,6 +352,14 @@ impl<R, A> Calls<R, A> {
     /// Whether the call is still open.
     pub fn contains(&self, id: CallId) -> bool {
         self.calls.contains_key(&id)
+    }
+
+    /// The calls a session has, oldest first.
+    pub fn on_wire_ids(&self) -> impl Iterator<Item = CallId> + '_ {
+        self.calls
+            .iter()
+            .filter(|(_, call)| call.on_wire)
+            .map(|(id, _)| *id)
     }
 
     /// Calls waiting for a session or for capacity.
@@ -352,9 +417,8 @@ mod tests {
 
     fn drain(calls: &mut Ledger, now: Instant) -> Vec<&'static str> {
         let mut sent = Vec::new();
-        while let Some((id, request)) = calls.next_to_send(now) {
+        while let Some((_, request)) = calls.next_to_send(now) {
             sent.push(*request);
-            calls.sent(id);
         }
         sent
     }
@@ -425,6 +489,19 @@ mod tests {
             Some((online, Outcome::Expired { sent: true }))
         );
         assert_eq!((calls.waiting(), calls.on_wire()), (0, 0));
+    }
+
+    #[test]
+    fn a_stuck_call_asks_for_a_new_link_once_then_ends() {
+        let mut calls = ledger();
+        let id = calls.start("w", Class::Direct, Replay::Safe, None);
+        drain(&mut calls, at(0));
+        assert_eq!(calls.deadline(true), Some(at(75_000)));
+        assert_eq!(calls.stuck(at(74_999)), (false, vec![]));
+        assert_eq!(calls.stuck(at(75_000)), (true, vec![]));
+        calls.restart_clocks(at(76_000));
+        assert_eq!(calls.stuck(at(151_000)), (false, vec![id]));
+        assert_eq!(calls.poll_finished(), Some((id, Outcome::Unknown)));
     }
 
     #[test]

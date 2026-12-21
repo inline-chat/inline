@@ -28,30 +28,13 @@ fn main() {
         Some(list) => campaign::variants()
             .into_iter()
             .chain(campaign::controls())
-            .into_iter()
             .filter(|variant| list.split(',').any(|name| name == variant.client.name))
             .collect(),
         None => campaign::variants(),
     };
     if let Some(clients) = flag("--herd") {
         let clients: usize = clients.parse().expect("--herd");
-        for (name, config) in [
-            ("legacy", inline_core::link::LinkConfig::legacy()),
-            (
-                "telegram_like",
-                inline_core::link::LinkConfig::telegram_like(),
-            ),
-            (
-                "full_jitter",
-                inline_core::link::LinkConfig {
-                    backoff: inline_core::link::Backoff::FullJitter {
-                        base: std::time::Duration::from_secs(1),
-                        cap: std::time::Duration::from_secs(16),
-                    },
-                    ..inline_core::link::LinkConfig::telegram_like()
-                },
-            ),
-        ] {
+        for (name, config) in [("link", inline_core::link::LinkConfig::default())] {
             for (code, down) in [(1001u16, 0u64), (1001, 5_000), (1012, 0)] {
                 let herd = inline_netlab::herd::run(&config, clients, code, down, 80, 7);
                 let peak_100ms = herd.arrivals.iter().copied().max().unwrap_or(0);
@@ -79,6 +62,7 @@ fn main() {
             .expect("family");
         let variant = campaign::variants()
             .into_iter()
+            .chain(campaign::controls())
             .find(|v| v.client.name == parts[1])
             .expect("variant");
         let seed: u64 = parts[2].parse().expect("seed");
@@ -115,6 +99,7 @@ fn main() {
             if let Some((seed, why)) = &summary.divergence {
                 println!("- {name}: first divergence seed {seed}: {why}");
             }
+            println!("- {name}: not ok {:?}", summary.failures());
             if !summary.teardowns.is_empty() {
                 println!("- {name}: teardowns {:?}", summary.teardowns);
             }

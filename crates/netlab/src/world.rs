@@ -55,6 +55,9 @@ pub enum Fault {
         /// How long.
         for_ms: Ms,
     },
+    /// The app is killed and started again at once: memory is gone, what it
+    /// saved stays.
+    Kill,
     /// macOS: the machine sleeps.
     Sleep {
         /// How long.
@@ -248,7 +251,9 @@ impl World {
         }
         world.queue.push(0, Ev::NextUser);
         world.queue.push(0, Ev::NextWrite);
-        world.client_in(ClientIn::Foreground(true));
+        while let Some(out) = world.client.poll() {
+            world.client_out(out);
+        }
         world
     }
 
@@ -316,14 +321,14 @@ impl World {
         self.report.events = events;
         self.report.sim_ms = self.now;
         let state = format!(
-            "now {} suspended {} online {} dead {} server up {} intents {:?} pending {} sync idle {} cursors {:?} heads {:?}",
+            "now {} suspended {} online {} dead {} server up {} intents {:?} client {} sync idle {} cursors {:?} heads {:?}",
             self.now,
             self.suspended,
             self.online,
             self.dead,
             self.server.up,
             self.intents,
-            self.client.pending(),
+            self.client.describe(),
             self.client.sync_idle(),
             self.buckets
                 .iter()
@@ -406,9 +411,7 @@ impl World {
                 }
             }
             Ev::Milestone(link) => {
-                if self.wire_state(link) == LinkState::Connecting
-                    && self.client.config.reports_progress()
-                {
+                if self.wire_state(link) == LinkState::Connecting {
                     self.client_in(ClientIn::Progress(link));
                 }
             }
@@ -550,6 +553,11 @@ impl World {
                     .push(now + drain_ms + down_ms, Ev::Restore(Restore::Restart));
             }
             Fault::Stall { for_ms } => self.server.stalls.push((now, now + for_ms)),
+            Fault::Kill => {
+                if !self.suspended {
+                    self.client_in(ClientIn::Killed);
+                }
+            }
             Fault::Background { for_ms } => {
                 if self.suspended {
                     return;
@@ -774,7 +782,13 @@ impl World {
             .map(|count| u64::from(count.saturating_sub(1)))
             .sum();
         report.hung = self.intents.len() as u64;
-        report.undelivered = self.writes.len() as u64;
+        // A write that arrived inside a snapshot or a restart was not timed.
+        let store = &self.client.store;
+        report.undelivered = self
+            .writes
+            .keys()
+            .filter(|(bucket, seq)| store.cursor(*bucket).seq < *seq)
+            .count() as u64;
         report.zombie_missed = self
             .wires
             .values()

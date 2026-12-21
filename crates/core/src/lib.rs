@@ -3,8 +3,10 @@
 //! Pure state machines a host runtime drives: structs in, structs out. Nothing
 //! here opens a socket, reads a clock, touches a database, or spawns a task.
 //!
+//! - [`client`]: the whole client as one state machine, made of the parts below.
 //! - [`link`]: connection policy: when to open, when a link is dead, backoff.
 //! - [`calls`]: every RPC in one ledger, each with exactly one outcome.
+//! - [`outbox`]: queued application work: lanes, retries, one settlement each.
 //! - [`sync`]: update discovery, bucket catch-up, live ordering, and snapshot
 //!   repair, with the store contract it writes through.
 //!
@@ -15,7 +17,9 @@
 #![warn(missing_docs)]
 
 pub mod calls;
+pub mod client;
 pub mod link;
+pub mod outbox;
 pub mod sync;
 
 #[cfg(feature = "testing")]

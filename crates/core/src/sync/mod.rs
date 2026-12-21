@@ -21,7 +21,7 @@
 mod keys;
 mod page;
 
-pub use keys::{BucketKey, ChatPeer, bucket_of};
+pub use keys::{BucketKey, ChatPeer, bucket_of, sequence_of};
 pub use page::Malformed;
 
 use inline_protocol::proto;
