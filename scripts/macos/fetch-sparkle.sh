@@ -29,6 +29,9 @@ fi
 sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
 
 mkdir -p "$dir"
+# The marker goes before anything changes and comes back last, so an unpack that stops
+# halfway is never trusted.
+rm -f "$marker"
 staging=$(mktemp -d "$dir/.sparkle-unpack.XXXXXX")
 trap 'rm -rf "$staging"' EXIT
 
