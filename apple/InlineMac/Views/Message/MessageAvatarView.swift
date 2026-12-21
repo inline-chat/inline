@@ -239,6 +239,8 @@ final class MessageAcknowledgementView: NSView {
   private var avatarActors: [FullAcknowledgement] = []
   private var animationGeneration: UInt = 0
   private(set) var isAnimatingRemoval = false
+  /// The message shown, so a row reused for another one never finishes the last one's motion.
+  private var messageId: FullMessage.ID?
   private(set) var isRTL = false
   /// Whether `place` has put the pill somewhere since it last appeared.
   private var hasPlacement = false
@@ -291,8 +293,10 @@ final class MessageAcknowledgementView: NSView {
       updateColors()
     }
     updateAccessibility(message, action: action)
+    let showsOtherMessage = messageId != message.id
+    messageId = message.id
     // The server confirms a taken-back Ack while its pill still leaves.
-    if animated, isAnimatingRemoval, message.acknowledgementActors.isEmpty { return }
+    if animated, !showsOtherMessage, isAnimatingRemoval, message.acknowledgementActors.isEmpty { return }
 
     animationGeneration &+= 1
     let generation = animationGeneration
@@ -303,8 +307,10 @@ final class MessageAcknowledgementView: NSView {
     let shouldAnimate = animated && window != nil
     let shouldAnimateRemoval = shouldAnimate && wasVisible && !isVisible
     // An unchanged pill keeps what is playing: the server confirms an Ack while its pill still pops.
-    if isAnimatingRemoval || wasVisible != isVisible { stopMotion() }
-    let previousFaces = wasVisible && !isAnimatingRemoval ? Set(avatarActors.map(\.acknowledgement.userId)) : []
+    if isAnimatingRemoval || wasVisible != isVisible || showsOtherMessage { stopMotion() }
+    let previousFaces = wasVisible && !isAnimatingRemoval && !showsOtherMessage
+      ? Set(avatarActors.map(\.acknowledgement.userId))
+      : []
 
     if !shouldAnimateRemoval {
       actors = nextActors
