@@ -6675,10 +6675,14 @@ async fn upload_native_media(
     thumbnail: Option<UploadThumbnail>,
     random_id: RandomId,
 ) -> Result<proto::UploadComplete, NativeUploadError> {
+    // Unique per attempt: a retry of the same message while an earlier
+    // attempt still runs must not write over, or delete, its body file.
+    static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let base = format!(
-        "inline-native-upload-{}-{}",
+        "inline-native-upload-{}-{}-{}",
         std::process::id(),
         random_id.get().unsigned_abs(),
+        ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
     );
     let source_path = std::env::temp_dir().join(format!("{base}.body"));
     // The bytes move into the write and are freed when it ends, so a large
