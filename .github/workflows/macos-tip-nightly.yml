@@ -165,6 +165,8 @@ jobs:
           set -euo pipefail
           # The release tag push asks gh for this step's token; nothing is written to disk.
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0='!gh auth git-credential'
+          # The tag moves last, after testers have the build: prove the push works before anything is built.
+          git push --dry-run --force origin "$EXPECTED_SHA:refs/tags/$MACOS_RELEASE_CHANNEL"
           args=(--channel "$MACOS_RELEASE_CHANNEL" --source-commit "$EXPECTED_SHA")
           if [[ "$CREATE_NEW_APPCAST" == 'true' ]]; then
             args+=(--create-new-appcast)
