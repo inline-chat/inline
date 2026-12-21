@@ -11,6 +11,8 @@ public protocol AudioPlaybackEngine: AnyObject {
   /// 0 while it is unknown, such as before streamed audio has loaded.
   var duration: TimeInterval { get }
   var isPlaying: Bool { get }
+  /// Playing and making sound: a stream that is still waiting for data is not yet audible.
+  var isAudible: Bool { get }
   /// Playback was asked for and is waiting on data.
   var isBuffering: Bool { get }
   var playbackRate: Float { get set }
@@ -27,6 +29,7 @@ public protocol AudioPlaybackEngine: AnyObject {
 
 public extension AudioPlaybackEngine {
   var isBuffering: Bool { false }
+  var isAudible: Bool { isPlaying }
 }
 
 /// An engine for audio that may still be downloading. Its duration and readiness arrive later.

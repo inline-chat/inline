@@ -48,6 +48,8 @@ public final class AVPlayerPlaybackEngine: AudioStreamPlaybackEngine {
 
   public var isPlaying: Bool { wantsPlay }
 
+  public var isAudible: Bool { wantsPlay && player?.timeControlStatus == .playing }
+
   public var isBuffering: Bool {
     guard wantsPlay, let player, let item = player.currentItem, item.status != .failed else { return false }
     guard item.status == .readyToPlay else { return true }
