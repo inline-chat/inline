@@ -139,6 +139,21 @@ describe("Apple manual release boundaries", () => {
     expect(workflow("ios-early-testers.yml").jobs.release).toMatchObject({ environment: "apple" })
   })
 
+  it("release builds restore nothing from the shared actions cache", () => {
+    // Any workflow on main can write cache entries, so a restored entry could carry code
+    // into a job that signs or publishes.
+    for (const file of ["cli-release.yml", "macos-tip-nightly.yml"]) {
+      const source = readFileSync(path.join(root, ".github/workflows", file), "utf8")
+      expect(source).not.toMatch(/Swatinem\/rust-cache|actions\/cache@/)
+      for (const [name, job] of Object.entries(workflow(file).jobs)) {
+        for (const step of (job.steps ?? []) as (Step & { uses?: string })[]) {
+          if (step.uses?.startsWith("oven-sh/setup-bun@")) expect(step.with?.["no-cache"], `${file} ${name}`).toBe(true)
+          if (step.uses?.startsWith("mlugg/setup-zig@")) expect(step.with?.["use-cache"], `${file} ${name}`).toBe(false)
+        }
+      }
+    }
+  })
+
   it("the macOS publisher keeps secrets in the steps that use them and installs pinned tools", () => {
     const release = (workflow("macos-tip-nightly.yml") as any).jobs.release
     expect(JSON.stringify(release.env)).not.toMatch(/secrets\.|github\.token/)
