@@ -143,6 +143,14 @@ public final class InlineAudioSession {
     return enqueue { try await backend.release(token: token) }
   }
 
+  /// While no Inline feature holds the session, other apps' audio keeps playing: silent and muted
+  /// players mix with it instead of interrupting it. Each owner's release puts this back.
+  /// Call at launch; a media services reset applies it again.
+  public func restWhenIdle() {
+    guard let backend else { return }
+    _ = enqueue { await backend.rest() }
+  }
+
   public func invalidate() {
     if gridToken != nil {
       quarantineAfterMediaServicesReset()
@@ -151,7 +159,11 @@ public final class InlineAudioSession {
     generation &+= 1
     current = nil
     if let backend {
-      _ = enqueue { await backend.invalidate() }
+      // A reset puts the session back to iOS's default, which stops other apps' audio.
+      _ = enqueue {
+        await backend.invalidate()
+        await backend.rest()
+      }
     }
   }
 
@@ -386,10 +398,13 @@ protocol InlineAudioSessionBackend: Sendable {
   func release(token: InlineAudioSession.Token) async throws
   func invalidate() async
   func setSpeakerPreferred(_ preferred: Bool, token: InlineAudioSession.Token) async throws
+  /// Sets the category used while no owner holds the session.
+  func rest() async
 }
 
 extension InlineAudioSessionBackend {
   func setSpeakerPreferred(_: Bool, token _: InlineAudioSession.Token) async throws {}
+  func rest() async {}
 }
 
 public enum InlineAudioSessionError: LocalizedError {
@@ -527,6 +542,19 @@ private actor NativeAudioSessionBackend: InlineAudioSessionBackend {
     if let token {
       try? await release(token: token)
     }
+  }
+
+  func rest() async {
+    // An owner's release restores what its activation found, so an owner now restores this too.
+    guard token == nil else {
+      snapshot = Snapshot(
+        category: .ambient, mode: .default, options: [],
+        preferredIOBufferDuration: snapshot?.preferredIOBufferDuration
+      )
+      return
+    }
+    // Ambient mixes with other apps and, like iOS's default, follows the silent switch.
+    try? AVAudioSession.sharedInstance().setCategory(.ambient, mode: .default, options: [])
   }
 }
 #endif
