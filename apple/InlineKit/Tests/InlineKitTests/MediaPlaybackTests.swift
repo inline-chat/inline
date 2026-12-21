@@ -135,21 +135,45 @@ struct MediaVideoPlayerTests {
       )
     }
 
-    let first = open(MediaPlaybackPositionStore(database: database, accountId: { 7 }), at: 12)
-    try await wait { first.player.currentItem?.status == .readyToPlay }
+    /// The player itself is there, not only the pending seek `currentTime` reports.
+    func landed(_ player: MediaVideoPlayer, at time: Double) -> Bool {
+      player.player.currentItem?.status == .readyToPlay && abs(player.player.currentTime().seconds - time) < 0.01
+    }
+    func saved(_ store: MediaPlaybackPositionStore) -> Double? { store.position(for: key)?.time }
+
+    let store = MediaPlaybackPositionStore(database: database, accountId: { 7 })
+    let first = open(store, at: 12)
+    try await wait { landed(first, at: 12) }
+    #expect(saved(store) == nil)
+
+    // Pausing saves.
     first.pause()
+    #expect(saved(store).map { abs($0 - 12) < 0.01 } == true)
+
+    // Playing saves every couple of seconds.
+    first.play()
+    try await wait { (saved(store) ?? 0) >= 12 + MediaPlaybackPositionStore.saveInterval }
+
+    // Stopping saves too: a seek while paused is kept by the stop alone.
+    first.pause()
+    try await wait { first.player.timeControlStatus == .paused }
+    // The player also saves when it sees the pause; let that run before the seek.
+    try await Task.sleep(for: .milliseconds(200))
+    first.seek(toSeconds: 30)
+    try await wait { landed(first, at: 30) }
+    #expect(saved(store).map { $0 < 29 } == true)
     first.stop()
+    #expect(saved(store).map { abs($0 - 30) < 0.01 } == true)
     try await database.dbWriter.write { _ in }
 
-    // After a relaunch it opens where it was left.
+    // After a relaunch it opens where it was left, and the seek there lands.
     let relaunched = MediaPlaybackPositionStore(database: database, accountId: { 7 })
-    #expect(relaunched.position(for: key)?.time == 12)
+    #expect(saved(relaunched).map { abs($0 - 30) < 0.01 } == true)
     let second = open(relaunched)
     defer { second.stop() }
-    #expect(second.currentTime == 12)
+    try await wait { landed(second, at: 30) }
 
     // Played to its end, it starts over next time.
-    try await wait { second.player.currentItem?.status == .readyToPlay }
     second.seek(toSeconds: 39)
     second.play()
     try await wait { second.isAtEnd }
