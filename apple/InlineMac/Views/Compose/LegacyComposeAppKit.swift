@@ -184,6 +184,7 @@ class LegacyComposeAppKit: NSView {
 
   // Draft
   private let drafts2 = Drafts2.shared
+  private lazy var draftBeforeEdit = DraftBeforeEdit(peer: peerId, store: drafts2)
   private var initializedDraft = false
   private var didRequestFinalDraftPersistence = false
   private var isCancellingTranscriptionForRemoval = false
@@ -313,9 +314,7 @@ class LegacyComposeAppKit: NSView {
   private lazy var messageView: ComposeMessageView = {
     let view = ComposeMessageView(
       onClose: { [weak self] in
-        self?.state.clearReplyingToMsgId()
-        self?.state.clearEditingMsgId()
-        self?.state.clearForwarding()
+        self?.state.closeMessageBar()
       }
     )
 
@@ -504,6 +503,10 @@ class LegacyComposeAppKit: NSView {
       textEditor.showPlaceholder(true)
     }
     initializedDraft = true
+    if state.lostSavedEdit {
+      draftBeforeEdit.resume()
+      restoreDraftAfterEdit(keepsTextWithoutDraft: true)
+    }
   }
 
   private func setUpConstraints() {
@@ -1414,7 +1417,7 @@ class LegacyComposeAppKit: NSView {
     var height = getTextViewHeight(isVoiceActive: voiceActive)
 
     // Reply view
-    if state.replyingToMsgId != nil || state.editingMsgId != nil || state.forwardContext != nil {
+    if state.hasMessageBar {
       height += Theme.embeddedMessageHeight
     }
 
@@ -1494,6 +1497,7 @@ class LegacyComposeAppKit: NSView {
     }
 
     if let editingMessageId = state.editingMsgId {
+      draftBeforeEdit.resume()
       updateMessageView(to: editingMessageId, kind: .editing, animate: false, shouldUpdateHeight: false)
     }
 
@@ -1519,10 +1523,7 @@ class LegacyComposeAppKit: NSView {
       key: "compose_reply_\(peerId)",
       handler: { [weak self] _ in
         guard let self else { return }
-        state.clearReplyingToMsgId()
-        state.clearEditingMsgId()
-        state.clearForwarding()
-        removeReplyEscHandler()
+        state.closeMessageBar()
       }
     )
   }
@@ -1548,6 +1549,7 @@ class LegacyComposeAppKit: NSView {
         addReplyEscHandler()
 
         if kind == .editing {
+          draftBeforeEdit.begin(typed: textEditor.attributedString, text: editorDraftText())
           let attributedString = MessageMarkdown.editableText(
             text: message.message.text ?? "",
             entities: message.message.entities,
@@ -1566,16 +1568,19 @@ class LegacyComposeAppKit: NSView {
           updateSendButtonIfNeeded()
           // calculate text height to prepare for height change
           updateContentHeight(for: textEditor.textView)
+          // The draft holds the edit from here, so it is there after a relaunch even if nothing more is typed.
+          if initializedDraft { saveDraft() }
         }
       }
     } else {
-      // Hide and remove the reply view
-      messageView.close(animated: true)
-      removeReplyEscHandler()
+      // Hide and remove the reply view, unless a reply takes the place of an edit
+      if !state.hasMessageBar {
+        messageView.close(animated: true)
+        removeReplyEscHandler()
+      }
 
       if kind == .editing {
-        // clear string
-        setText("", animate: animate, shouldUpdateHeight: false)
+        restoreDraftAfterEdit()
       }
     }
 
@@ -1716,9 +1721,7 @@ class LegacyComposeAppKit: NSView {
 
     // State
     attachmentItems.removeAll()
-    state.clearReplyingToMsgId()
-    state.clearEditingMsgId()
-    state.clearForwarding()
+    state.clearMessageBar()
     // The draft's cache clears now (what the app reads); the empty row is written on the drafts queue, not with a
     // blocking flush on the main thread.
     clearDraft()
@@ -1836,6 +1839,12 @@ class LegacyComposeAppKit: NSView {
           ))
         }
       }
+      // Only the edit leaves the composer: the draft it interrupted comes back with its attachments, and the list
+      // stays at the edited message.
+      state.clearEditingMsgId()
+      Task { await ComposeActions.shared.stoppedTyping(for: destinationPeerId) }
+      ignoreNextHeightChange = false
+      return
     }
 
     // Forward message
@@ -3267,14 +3276,31 @@ extension LegacyComposeAppKit {
   }
 
   private func saveDraftEntities(forRevision revision: Int64) {
+    drafts2.updateEntities(peer: peerId, entities: editorDraftText().entities, forRevision: revision)
+  }
+
+  /// What is typed, as a draft keeps it.
+  private func editorDraftText() -> Drafts2Text {
     let (rawText, entities) = ProcessEntities.fromAttributedString(
       textEditor.attributedString,
       parseMarkdown: false,
       threadLinkSpaceId: chat?.spaceId
     )
     let text = rawText.replacingOccurrences(of: Self.attachmentMarker, with: "")
-    let normalizedEntities: MessageEntities? = rawText == text ? Drafts2.normalizedEntities(entities) : nil
-    drafts2.updateEntities(peer: peerId, entities: normalizedEntities, forRevision: revision)
+    return Drafts2Text(text: text, entities: rawText == text ? Drafts2.normalizedEntities(entities) : nil)
+  }
+
+  /// The edit was sent or cancelled: the draft it interrupted comes back.
+  private func restoreDraftAfterEdit(keepsTextWithoutDraft: Bool = false) {
+    let draft = draftBeforeEdit.end { toAttributedString(text: $0.text, entities: $0.entities) }
+    if draft == nil, keepsTextWithoutDraft { return }
+    textEditor.replaceAttributedString(draft ?? textEditor.createAttributedString(""))
+    textEditor.textView.setSelectedRange(NSRange(location: textEditor.textView.string.utf16.count, length: 0))
+    paragraphDirectionController.refreshAllParagraphDirections()
+    updateContentHeight(for: textEditor.textView)
+    textEditor.showPlaceholder(text.isEmpty)
+    updateSendButtonIfNeeded()
+    saveDraft()
   }
 
   private func renderDraftAttachments(_ draftAttachments: [Drafts2Attachment]) {
@@ -3422,7 +3448,8 @@ extension LegacyComposeAppKit: ComposeImplementation, ComposeAttachmentOwner {
       attachmentEscUnsubscribe = dependencies.keyMonitor?.addEscapeHandler(
         key: "compose_attachments_\(peerId)",
         handler: { [weak self] _ in
-          guard let self, !textInputOutsideHasFocus() else { return false }
+          // Escape cancels an edit first: the attachments belong to the draft it interrupted.
+          guard let self, state.editingMsgId == nil, !textInputOutsideHasFocus() else { return false }
           attachments.removeLastAttachment()
           return true
         }

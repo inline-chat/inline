@@ -287,6 +287,7 @@ class GlassComposeAppKit: NSView {
 
   // Draft
   private let drafts2 = Drafts2.shared
+  private lazy var draftBeforeEdit = DraftBeforeEdit(peer: peerId, store: drafts2)
   private var initializedDraft = false
   private var didRequestFinalDraftPersistence = false
   private var isCancellingTranscriptionForRemoval = false
@@ -478,9 +479,7 @@ class GlassComposeAppKit: NSView {
     let view = ComposeMessageView(
       onClose: { [weak self] in
         guard let self, case .chat = usage else { return }
-        state.clearReplyingToMsgId()
-        state.clearEditingMsgId()
-        state.clearForwarding()
+        state.closeMessageBar()
       }
     )
 
@@ -877,6 +876,10 @@ class GlassComposeAppKit: NSView {
       textEditor.showPlaceholder(true)
     }
     initializedDraft = true
+    if state.lostSavedEdit {
+      draftBeforeEdit.resume()
+      restoreDraftAfterEdit(keepsTextWithoutDraft: true)
+    }
   }
 
   private func setUpConstraints() {
@@ -2356,7 +2359,7 @@ class GlassComposeAppKit: NSView {
 
     // Reply view
     if case .chat = usage {
-      if state.replyingToMsgId != nil || state.editingMsgId != nil || state.forwardContext != nil {
+      if state.hasMessageBar {
         height += Theme.embeddedMessageHeight
       }
     }
@@ -2451,6 +2454,7 @@ class GlassComposeAppKit: NSView {
     }
 
     if let editingMessageId = state.editingMsgId {
+      draftBeforeEdit.resume()
       updateMessageView(to: editingMessageId, kind: .editing, animate: false, shouldUpdateHeight: false)
     }
 
@@ -2476,10 +2480,7 @@ class GlassComposeAppKit: NSView {
       key: "compose_reply_\(composeSessionKey)",
       handler: { [weak self] _ in
         guard let self else { return }
-        state.clearReplyingToMsgId()
-        state.clearEditingMsgId()
-        state.clearForwarding()
-        removeReplyEscHandler()
+        state.closeMessageBar()
       }
     )
   }
@@ -2505,6 +2506,7 @@ class GlassComposeAppKit: NSView {
         addReplyEscHandler()
 
         if kind == .editing {
+          draftBeforeEdit.begin(typed: textEditor.attributedString, text: editorDraftText())
           let attributedString = MessageMarkdown.editableText(
             text: message.message.text ?? "",
             entities: message.message.entities,
@@ -2523,16 +2525,19 @@ class GlassComposeAppKit: NSView {
           updateSendButtonIfNeeded()
           // calculate text height to prepare for height change
           updateContentHeight(for: textEditor.textView)
+          // The draft holds the edit from here, so it is there after a relaunch even if nothing more is typed.
+          if initializedDraft { saveDraft() }
         }
       }
     } else {
-      // Hide and remove the reply view
-      messageView.close(animated: true)
-      removeReplyEscHandler()
+      // Hide and remove the reply view, unless a reply takes the place of an edit
+      if !state.hasMessageBar {
+        messageView.close(animated: true)
+        removeReplyEscHandler()
+      }
 
       if kind == .editing {
-        // clear string
-        setText("", animate: animate, shouldUpdateHeight: false)
+        restoreDraftAfterEdit()
       }
     }
 
@@ -2724,9 +2729,7 @@ class GlassComposeAppKit: NSView {
     switch usage {
       case .chat:
         attachmentItems.removeAll()
-        state.clearReplyingToMsgId()
-        state.clearEditingMsgId()
-        state.clearForwarding()
+        state.clearMessageBar()
         // The draft's cache clears now (what the app reads); the empty row is written on the drafts queue. A blocking
         // flush here held the main thread 4-5 ms of every send, behind the send's own database write.
         clearDraft()
@@ -2856,6 +2859,12 @@ class GlassComposeAppKit: NSView {
           ))
         }
       }
+      // Only the edit leaves the composer: the draft it interrupted comes back with its attachments, and the
+      // list stays at the edited message.
+      state.clearEditingMsgId()
+      Task { await ComposeActions.shared.stoppedTyping(for: destinationPeerId) }
+      ignoreNextHeightChange = false
+      return
     }
 
     // Forward message
@@ -2949,7 +2958,7 @@ class GlassComposeAppKit: NSView {
     // the sent message: queued before it on the main thread, the sidebar's refresh held the message's row 10 ms or
     // more. A send that lands with its arrival runs it once the message shows.
     let peer = destinationPeerId
-    let isTextSend = editingMessageId == nil && forwardContext == nil && attachmentItemsSnapshot.isEmpty
+    let isTextSend = forwardContext == nil && attachmentItemsSnapshot.isEmpty
     let afterSend: @MainActor () -> Void = {
       if isTextSend {
         SidebarState.shared.keepInSidebar(peer)
@@ -2963,7 +2972,7 @@ class GlassComposeAppKit: NSView {
     // media first). The composer keeps its height until the message shows, then changes it with the list on the send
     // motion.
     var landsWithArrival = false
-    if editingMessageId == nil, forwardContext == nil, attachmentItemsSnapshot.isEmpty, hasText,
+    if forwardContext == nil, attachmentItemsSnapshot.isEmpty, hasText,
        animatesEditHeightChanges, let text = textEditor.textGeometryInWindow(), let messageList
     {
       landsWithArrival = messageList.prepareOutgoingArrival(
@@ -4501,14 +4510,30 @@ extension GlassComposeAppKit {
   }
 
   private func saveDraftEntities(forRevision revision: Int64) {
+    drafts2.updateEntities(peer: peerId, entities: editorDraftText().entities, forRevision: revision)
+  }
+
+  /// What is typed, as a draft keeps it.
+  private func editorDraftText() -> Drafts2Text {
     let (rawText, entities) = ProcessEntities.fromAttributedString(
       textEditor.attributedString,
       parseMarkdown: false,
       threadLinkSpaceId: chat?.spaceId
     )
     let text = rawText.replacingOccurrences(of: Self.attachmentMarker, with: "")
-    let normalizedEntities: MessageEntities? = rawText == text ? Drafts2.normalizedEntities(entities) : nil
-    drafts2.updateEntities(peer: peerId, entities: normalizedEntities, forRevision: revision)
+    return Drafts2Text(text: text, entities: rawText == text ? Drafts2.normalizedEntities(entities) : nil)
+  }
+
+  /// The edit was sent or cancelled: the draft it interrupted comes back.
+  private func restoreDraftAfterEdit(keepsTextWithoutDraft: Bool = false) {
+    let draft = draftBeforeEdit.end { toAttributedString(text: $0.text, entities: $0.entities) }
+    if draft == nil, keepsTextWithoutDraft { return }
+    textEditor.replaceAttributedString(draft ?? textEditor.createAttributedString(""))
+    textEditor.textView.setSelectedRange(NSRange(location: textEditor.textView.string.utf16.count, length: 0))
+    paragraphDirectionController.refreshAllParagraphDirections()
+    updateContentHeight(for: textEditor.textView)
+    textEditor.showPlaceholder(text.isEmpty)
+    persistDraftAfterProgrammaticChange()
   }
 
   private func renderDraftAttachments(_ draftAttachments: [Drafts2Attachment]) {
@@ -4672,7 +4697,8 @@ extension GlassComposeAppKit: ComposeImplementation, ComposeAttachmentOwner {
       attachmentEscUnsubscribe = dependencies.keyMonitor?.addEscapeHandler(
         key: "compose_attachments_\(composeSessionKey)",
         handler: { [weak self] _ in
-          guard let self, !textInputOutsideHasFocus() else { return false }
+          // Escape cancels an edit first: the attachments belong to the draft it interrupted.
+          guard let self, state.editingMsgId == nil, !textInputOutsideHasFocus() else { return false }
           attachments.removeLastAttachment()
           return true
         }

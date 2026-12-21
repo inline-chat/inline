@@ -429,7 +429,9 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
       case .forwardingInCompose:
         .unknown
     }
-    chatState.scrollTo(msgId: messageId, reason: reason)
+    chatState.scrollTo(
+      msgId: messageId, reason: reason, fromReply: kind == .replyInMessage ? relatedMessage?.messageId : nil
+    )
   }
 
   @objc private func handlePress(_ gesture: NSPressGestureRecognizer) {
