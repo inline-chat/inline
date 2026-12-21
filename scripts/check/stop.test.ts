@@ -19,8 +19,8 @@ const until = async (condition: () => boolean, timeoutMs = 10_000) => {
 const shellWithWorkers = async () => {
   const proc = Bun.spawn(["sh", "-c", "sleep 60 & sleep 60 & wait"])
   processes.push(proc)
-  await until(() => processTree(proc.pid).length === 3)
-  const tree = processTree(proc.pid)
+  await until(() => processTree([proc.pid]).length === 3)
+  const tree = processTree([proc.pid])
   started.push(...tree)
   return { proc, tree }
 }
@@ -41,6 +41,21 @@ it("a signal to the command alone leaves what it started running", async () => {
 it("a signal to the whole list ends all of it", async () => {
   const { tree } = await shellWithWorkers()
   signalAll(tree, "SIGTERM")
-  await allGone(tree)
+  await allGone(tree, "SIGTERM")
   expect(tree.some(isAlive)).toBe(false)
+})
+
+it("while it waits, also stops what a listed process started after the list was made", async () => {
+  // Like a build in the middle of a step: the shell notes the signal and goes on to start a
+  // worker. The list holds only the shell, so the wait has to find the worker and stop it.
+  const proc = Bun.spawn(["sh", "-c", "trap ':' TERM; sleep 0.3; sleep 60 & wait"])
+  processes.push(proc)
+  await until(() => processTree([proc.pid]).length === 2)
+  const list = [proc.pid]
+  signalAll(list, "SIGTERM")
+  await allGone(list, "SIGTERM")
+  started.push(...list)
+  // The shell, its first sleep, and the worker it started after the signal.
+  expect(list.length).toBe(3)
+  expect(list.some(isAlive)).toBe(false)
 })

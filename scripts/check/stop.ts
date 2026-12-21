@@ -4,15 +4,15 @@
 // of them are gone.
 import { isAlive } from "./lock"
 
-/** `pid` and every process under it, deepest first. */
-export function processTree(pid: number): number[] {
+/** `pids` and every process under them, deepest first. */
+export function processTree(pids: number[]): number[] {
   const children = new Map<number, number[]>()
   for (const line of Bun.spawnSync(["ps", "-axo", "pid=,ppid="]).stdout.toString().split("\n")) {
     const [child, parent] = line.trim().split(/\s+/).map(Number)
     if (child && parent) children.set(parent, [...(children.get(parent) ?? []), child])
   }
   const walk = (id: number): number[] => [...(children.get(id) ?? []).flatMap(walk), id]
-  return walk(pid)
+  return [...new Set(pids.flatMap(walk))]
 }
 
 export function signalAll(pids: number[], signal: NodeJS.Signals) {
@@ -23,7 +23,20 @@ export function signalAll(pids: number[], signal: NodeJS.Signals) {
   }
 }
 
-/** Resolves once none of `pids` is running. It does not give up: a stop waits for the build. */
-export async function allGone(pids: number[], pollMs = 100) {
-  while (pids.some(isAlive)) await Bun.sleep(pollMs)
+/**
+ * Resolves once none of `pids` is running. It does not give up: a stop waits for the build.
+ *
+ * A build keeps starting compilers until the signal reaches it, so one look at the process
+ * list misses some. While it waits, this looks again for processes the listed ones started
+ * since, adds them to `pids` and sends them `signal` too. What it cannot find is a process
+ * whose parent was gone before the next look: nothing ties it to the build any more.
+ */
+export async function allGone(pids: number[], signal: NodeJS.Signals, pollMs = 100) {
+  for (;;) {
+    const late = processTree(pids).filter((pid) => !pids.includes(pid))
+    pids.push(...late)
+    signalAll(late, signal)
+    if (!pids.some(isAlive)) return
+    await Bun.sleep(pollMs)
+  }
 }
