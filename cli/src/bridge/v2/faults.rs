@@ -4063,12 +4063,21 @@ async fn stop_is_answered_while_the_outbox_retries() {
     }
 }
 
-/// A file that takes long to download never holds up the run loop (other
-/// chats, /stop), and later input in its chat still reaches the agent after
-/// it, in order.
-#[tokio::test]
-async fn a_slow_download_waits_off_the_loop_and_keeps_its_chat_in_order() {
-    let (mut runtime, harness, mut cleanup) = fixture(false);
+/// A file server that takes the connection and says nothing until released,
+/// so a download from it waits.
+async fn stalled_file_server(cleanup: &mut Cleanup) -> (std::net::SocketAddr, oneshot::Sender<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (release, released) = oneshot::channel::<()>();
+    cleanup.tasks.push(tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let _ = released.await;
+        drop(socket);
+    }));
+    (address, release)
+}
+
+fn spawn_dm_work(runtime: &mut Runtime) {
     let handle = work::spawn(
         runtime.agent.clone(),
         9,
@@ -4083,48 +4092,56 @@ async fn a_slow_download_waits_off_the_loop_and_keeps_its_chat_in_order() {
         SettingsChange::default(),
     );
     runtime.works.insert(9, handle);
-    // A file server that takes the connection and says nothing until told.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let (release, released) = oneshot::channel::<()>();
-    cleanup.tasks.push(tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let _ = released.await;
-        drop(socket);
-    }));
-    let take = |command: Command| match command {
-        Command::Input {
-            input,
-            pending,
-            message_id,
-            ..
-        } => (*input, pending, message_id),
-        _ => unreachable!(),
+}
+
+/// Hands the DM's work input for `message`, with a file from `address` when
+/// one is given; returns its input ID.
+async fn hand_over_input(
+    runtime: &mut Runtime,
+    message: i64,
+    file_from: Option<std::net::SocketAddr>,
+) -> String {
+    let (id, command) = input(runtime, message);
+    let Command::Input {
+        mut input,
+        pending,
+        message_id,
+        ..
+    } = command
+    else {
+        unreachable!()
     };
-    let (file_id, command) = input(&runtime, 10);
-    let (mut file, pending, message_id) = take(command);
-    file.content.attachments = vec![inline_agent_bridge::InputAttachment {
-        kind: inline_agent_bridge::InputAttachmentKind::File,
-        uri: format!("https://{address}/report.pdf"),
-        local_uri: None,
-        mime_type: Some("application/pdf".into()),
-        file_name: Some("report.pdf".into()),
-        size_bytes: Some(400_000_000),
-        width: None,
-        height: None,
-        duration_ms: None,
-    }];
+    if let Some(address) = file_from {
+        input.content.attachments = vec![inline_agent_bridge::InputAttachment {
+            kind: inline_agent_bridge::InputAttachmentKind::File,
+            uri: format!("https://{address}/report.pdf"),
+            local_uri: None,
+            mime_type: Some("application/pdf".into()),
+            file_name: Some("report.pdf".into()),
+            size_bytes: Some(400_000_000),
+            width: None,
+            height: None,
+            duration_ms: None,
+        }];
+    }
+    runtime
+        .hand_over(9, *input, pending, message_id, false, None)
+        .await
+        .unwrap();
+    id
+}
+
+/// A file that takes long to download never holds up the run loop (other
+/// chats, /stop), and later input in its chat still reaches the agent after
+/// it, in order.
+#[tokio::test]
+async fn a_slow_download_waits_off_the_loop_and_keeps_its_chat_in_order() {
+    let (mut runtime, harness, mut cleanup) = fixture(false);
+    spawn_dm_work(&mut runtime);
+    let (address, release) = stalled_file_server(&mut cleanup).await;
     let started = Instant::now();
-    runtime
-        .hand_over(9, file, pending, message_id, false, None)
-        .await
-        .unwrap();
-    let (text_id, command) = input(&runtime, 11);
-    let (text, pending, message_id) = take(command);
-    runtime
-        .hand_over(9, text, pending, message_id, false, None)
-        .await
-        .unwrap();
+    let file_id = hand_over_input(&mut runtime, 10, Some(address)).await;
+    let text_id = hand_over_input(&mut runtime, 11, None).await;
     assert!(started.elapsed() < Duration::from_secs(1));
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(harness.session.sends.load(Ordering::SeqCst), 0);
@@ -4137,4 +4154,52 @@ async fn a_slow_download_waits_off_the_loop_and_keeps_its_chat_in_order() {
     assert!(received[0].content.attachments[0].local_uri.is_none());
     assert_eq!(received[1].id.as_str(), text_id);
     assert!(!runtime.downloads[&9].busy());
+}
+
+/// /stop drops a file still downloading and what waits behind it; neither
+/// starts a turn later.
+#[tokio::test]
+async fn stop_drops_input_still_downloading() {
+    let (mut runtime, harness, mut cleanup) = fixture(false);
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    spawn_dm_work(&mut runtime);
+    let (address, release) = stalled_file_server(&mut cleanup).await;
+    let file_id = hand_over_input(&mut runtime, 20, Some(address)).await;
+    let text_id = hand_over_input(&mut runtime, 21, None).await;
+    let stop = MessageRecord {
+        chat_id: InlineId::new(9),
+        message_id: InlineId::new(22),
+        sender_id: InlineId::new(1),
+        timestamp: 1,
+        is_outgoing: false,
+        reply_to_message_id: None,
+        transaction: None,
+        content: inline_client::MessageContent::Text {
+            text: "/stop".into(),
+        },
+        metadata: inline_client::MessageMetadata {
+            sender_is_bot: Some(false),
+            entities: vec![inline_client::MessageEntityRecord {
+                kind: "TYPE_BOT_COMMAND".into(),
+                offset: 0,
+                length: 5,
+                user_id: None,
+                agent_id: None,
+                group_id: None,
+                chat_id: None,
+                value: None,
+            }],
+            ..Default::default()
+        },
+    };
+    runtime.on_message(&stop).await.unwrap();
+    assert_eq!(state(&runtime, &file_id), Some(InputState::Discarded));
+    assert_eq!(state(&runtime, &text_id), Some(InputState::Discarded));
+    assert!(!runtime.downloads.contains_key(&9));
+    let _ = release.send(());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(harness.session.sends.load(Ordering::SeqCst), 0);
+    // Later input goes straight to the work again.
+    hand_over_input(&mut runtime, 23, None).await;
+    until(|| harness.session.sends.load(Ordering::SeqCst) == 1).await;
 }

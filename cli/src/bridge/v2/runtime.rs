@@ -882,6 +882,10 @@ impl Runtime {
         for (_, work) in self.works.drain() {
             work.task.abort();
         }
+        // Their input stays received, so the next start says it did not run.
+        for (_, queue) in self.downloads.drain() {
+            queue.cancel();
+        }
         result.map_err(|error| {
             std::io::Error::new(std::io::ErrorKind::ConnectionAborted, error).into()
         })
@@ -1294,6 +1298,7 @@ impl Runtime {
                         .permits(Operation::Stop)
                 {
                     self.cancel_voice_holds(chat);
+                    self.cancel_downloads(chat);
                 }
                 let toast = match (chat, control) {
                     (Some(chat), Some(control)) => {
@@ -3513,9 +3518,17 @@ impl Runtime {
                 } else {
                     0
                 };
-            // Voice messages waiting for their transcript stop waiting.
+            // Voice messages waiting for their transcript stop waiting, and
+            // files still downloading are dropped with what waits behind them.
             let stopped_voice = if matches!(control, Control::Stop) {
                 self.cancel_voice_holds(chat_id)
+            } else {
+                0
+            };
+            let stopped_downloads = if matches!(control, Control::Stop | Control::Release(_))
+                && grants.permits(Operation::Stop)
+            {
+                self.cancel_downloads(chat_id)
             } else {
                 0
             };
@@ -3542,6 +3555,14 @@ impl Runtime {
                     ))
                 }
                 toast => toast,
+            };
+            let toast = match (stopped_downloads, toast) {
+                (0, toast) => toast,
+                (count, Some(toast)) if toast.starts_with("Nothing is running") => {
+                    Some(downloads_stopped(count))
+                }
+                (count, Some(toast)) => Some(format!("{toast} {}", downloads_stopped(count))),
+                (count, None) => Some(downloads_stopped(count)),
             };
             let toast = match (stopped_tasks, toast) {
                 (0, toast) => toast,
@@ -3779,6 +3800,19 @@ impl Runtime {
             return Err("the work stopped; send the message again".into());
         }
         Ok(())
+    }
+
+    /// Drops a chat's input still waiting on a download (`/stop`,
+    /// `/release`), returning how many messages it held.
+    fn cancel_downloads(&mut self, chat_id: i64) -> usize {
+        let Some(queue) = self.downloads.remove(&chat_id) else {
+            return 0;
+        };
+        let dropped = queue.cancel();
+        for id in &dropped {
+            let _ = self.agent.ledger.set(id, InputState::Discarded);
+        }
+        dropped.len()
     }
 
     /// Hands recorded input to the thread's work.
@@ -6185,6 +6219,14 @@ fn harness_command_text(text: &str, bot_username: &str) -> String {
 }
 
 /// `/help`: what this agent answers to.
+fn downloads_stopped(count: usize) -> String {
+    if count == 1 {
+        "Stopped downloading the attached file.".to_owned()
+    } else {
+        format!("Stopped {count} messages still downloading.")
+    }
+}
+
 /// A short reply from the agent to one message.
 async fn reply_as(agent: &Agent, chat_id: i64, message_id: i64, text: &str) {
     let mut builder = DocBuilder::new();
@@ -6210,8 +6252,9 @@ async fn reply_as(agent: &Agent, chat_id: i64, message_id: i64, text: &str) {
 /// input's files, then hands it to the work, in the order it came.
 struct DownloadQueue {
     tx: mpsc::UnboundedSender<QueuedInput>,
-    /// Input pushed and not yet handed to its work.
-    queued: Arc<std::sync::atomic::AtomicUsize>,
+    /// Input pushed and not yet handed to its work, by input ID.
+    waiting: Arc<std::sync::Mutex<Vec<String>>>,
+    task: tokio::task::JoinHandle<()>,
 }
 
 struct QueuedInput {
@@ -6227,9 +6270,9 @@ struct QueuedInput {
 impl DownloadQueue {
     fn spawn(chat_id: i64, agent: Arc<Agent>, dir: PathBuf, agent_name: String) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel::<QueuedInput>();
-        let queued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let left = queued.clone();
-        tokio::spawn(async move {
+        let waiting = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let left = waiting.clone();
+        let task = tokio::spawn(async move {
             while let Some(queued) = rx.recv().await {
                 let QueuedInput {
                     work,
@@ -6254,7 +6297,13 @@ impl DownloadQueue {
                     answer_reply,
                     reply_to,
                 };
-                if work.send_leased(command, activity).await.is_err() {
+                let sent = work.send_leased(command, activity).await;
+                // Only now may later input skip the queue. No await since the
+                // send, so a cancel never discards input the work has.
+                left.lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .retain(|waiting| *waiting != id);
+                if sent.is_err() {
                     let _ = agent.ledger.set(&id, InputState::Failed);
                     reply_as(
                         &agent,
@@ -6266,28 +6315,44 @@ impl DownloadQueue {
                     )
                     .await;
                 }
-                // Only now may later input skip the queue.
-                left.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             }
         });
-        Self { tx, queued }
+        Self { tx, waiting, task }
     }
 
     /// Whether earlier input is still on its way to the work.
     fn busy(&self) -> bool {
-        self.queued.load(std::sync::atomic::Ordering::SeqCst) > 0
+        !self
+            .waiting
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_empty()
     }
 
     /// Queues input behind what is already waiting; false if the task ended.
     fn push(&self, input: QueuedInput) -> bool {
-        self.queued
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let id = input.input.id.as_str().to_owned();
+        let mut waiting = self
+            .waiting
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         if self.tx.send(input).is_err() {
-            self.queued
-                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             return false;
         }
+        waiting.push(id);
         true
+    }
+
+    /// Stops the downloads and drops the input still waiting, returning its
+    /// IDs. Its leases go with it.
+    fn cancel(self) -> Vec<String> {
+        self.task.abort();
+        std::mem::take(
+            &mut *self
+                .waiting
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+        )
     }
 }
 
