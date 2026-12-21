@@ -22,6 +22,9 @@ public final class InlineAudioSession {
 
   public private(set) var current: Token?
   @ObservationIgnored public var willAcquire: ((Owner) -> Void)?
+  /// An owner that is paused but keeps the session, as a video paused in Picture in Picture does.
+  /// It gives the session up to whatever asks for it next.
+  @ObservationIgnored private var yielding: (token: Token, release: @MainActor () -> Void)?
   @ObservationIgnored private var generation: UInt64 = 0
   @ObservationIgnored private let deactivate: () -> Void
   @ObservationIgnored private let backend: (any InlineAudioSessionBackend)?
@@ -94,6 +97,7 @@ public final class InlineAudioSession {
     if isQuarantined {
       return .audioInUse(InlineAudioSessionError.quarantined.localizedDescription)
     }
+    if currentYields { return nil }
     return switch current?.owner {
       case .recording: .audioInUse("Finish recording to play this message")
       case .draftPreview: .audioInUse("Pause the recording preview to play this message")
@@ -105,6 +109,7 @@ public final class InlineAudioSession {
 
   public func acquire(_ owner: Owner) throws -> Token {
     guard !isQuarantined else { throw InlineAudioSessionError.quarantined }
+    takeFromYieldingOwner()
     if owner == .voice, let current, current.owner == .voice {
       return current
     }
@@ -130,6 +135,32 @@ public final class InlineAudioSession {
     current == token
   }
 
+  /// Keeps `token` while its owner is paused, until anything else asks for the session; then
+  /// `release` must let it go. The owner calls `keep(_:)` when it plays again.
+  public func yieldWhenAsked(_ token: Token, release: @escaping @MainActor () -> Void) {
+    guard owns(token), token != gridToken else { return }
+    yielding = (token, release)
+  }
+
+  /// The owner is playing again and holds on to the session.
+  public func keep(_ token: Token) {
+    if yielding?.token == token { yielding = nil }
+  }
+
+  private var currentYields: Bool {
+    guard let yielding, let current else { return false }
+    return yielding.token == current
+  }
+
+  private func takeFromYieldingOwner() {
+    guard let yielding else { return }
+    self.yielding = nil
+    guard owns(yielding.token) else { return }
+    yielding.release()
+    // The owner let go of its claim; the lease goes even if it forgot to.
+    release(yielding.token)
+  }
+
   /// Revokes the logical lease immediately. Its native teardown is ordered before the next activation.
   @discardableResult
   public func release(_ token: Token) -> Task<Void, Error>? {
@@ -137,6 +168,7 @@ public final class InlineAudioSession {
     // and the matching native teardown both succeed.
     guard token != gridToken else { return nil }
     guard owns(token) else { return nil }
+    if yielding?.token == token { yielding = nil }
     current = nil
     deactivate()
     guard let backend else { return nil }
@@ -157,6 +189,7 @@ public final class InlineAudioSession {
       return
     }
     generation &+= 1
+    yielding = nil
     current = nil
     if let backend {
       // A reset puts the session back to iOS's default, which stops other apps' audio.
@@ -197,7 +230,7 @@ public final class InlineAudioSession {
     switch current?.owner {
       case .recording: throw InlineAudioSessionError.recordingOwnsAudio
       case .draftPreview: throw AudioPlaybackError.audioInUse("Pause the recording preview before joining Grid.")
-      case .video: throw AudioPlaybackError.audioInUse("Pause the video before joining Grid.")
+      case .video where !currentYields: throw AudioPlaybackError.audioInUse("Pause the video before joining Grid.")
       case .call where current != gridToken: throw AudioPlaybackError.audioInUse("Other Inline audio is playing")
       default: break
     }

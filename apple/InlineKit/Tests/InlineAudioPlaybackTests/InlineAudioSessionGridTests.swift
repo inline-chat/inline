@@ -629,3 +629,72 @@ private actor GridSessionTestBackend: InlineAudioSessionBackend {
     }
   }
 }
+
+@MainActor
+@Suite("A paused video gives way", .timeLimit(.minutes(1)))
+struct InlineAudioSessionYieldTests {
+  @Test(
+    "A video paused in Picture in Picture keeps the sound only until something else asks for it",
+    arguments: [InlineAudioSession.Owner.voice, .recording, .draftPreview, .video, .call]
+  )
+  func pausedVideoGivesWay(to owner: InlineAudioSession.Owner) throws {
+    let backend = GridSessionTestBackend()
+    let session = InlineAudioSession(backend: backend)
+    defer { Task { await backend.drain() } }
+    let video = try session.acquire(.video)
+    #expect(session.voiceDenial != nil)
+    #expect(throws: (any Error).self) { try session.validateGridAdmission() }
+
+    let letGo = YieldCount()
+    session.yieldWhenAsked(video) {
+      letGo.value += 1
+      session.release(video)
+    }
+    #expect(session.voiceDenial == nil)
+    try session.validateGridAdmission()
+    #expect(letGo.value == 0)
+    #expect(session.owns(video))
+
+    let next = try session.acquire(owner)
+    #expect(letGo.value == 1)
+    #expect(!session.owns(video))
+    #expect(session.owns(next))
+  }
+
+  @Test("Playing again, or letting go first, ends the offer")
+  func playingAgainKeepsTheSound() throws {
+    let backend = GridSessionTestBackend()
+    let session = InlineAudioSession(backend: backend)
+    defer { Task { await backend.drain() } }
+    let video = try session.acquire(.video)
+    let letGo = YieldCount()
+    session.yieldWhenAsked(video) { letGo.value += 1 }
+    session.keep(video)
+    #expect(session.voiceDenial != nil)
+    #expect(throws: (any Error).self) { try session.acquire(.recording) }
+    #expect(session.owns(video))
+
+    session.yieldWhenAsked(video) { letGo.value += 1 }
+    session.release(video)
+    let voice = try session.acquire(.voice)
+    #expect(session.owns(voice))
+    #expect(letGo.value == 0)
+  }
+
+  @Test("An owner that does not let go still loses the session")
+  func theLeaseGoesEvenIfTheOwnerForgets() throws {
+    let backend = GridSessionTestBackend()
+    let session = InlineAudioSession(backend: backend)
+    defer { Task { await backend.drain() } }
+    let video = try session.acquire(.video)
+    session.yieldWhenAsked(video) {}
+    let voice = try session.acquire(.voice)
+    #expect(!session.owns(video))
+    #expect(session.owns(voice))
+  }
+}
+
+@MainActor
+private final class YieldCount {
+  var value = 0
+}

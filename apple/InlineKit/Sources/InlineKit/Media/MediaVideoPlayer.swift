@@ -430,7 +430,13 @@ public final class MediaVideoPlayer {
     }
     // Buffering is still an active playback request; keep ownership until paused.
     guard player.timeControlStatus != .paused || startsAfterSeek else {
-      if !keepsSessionWhilePaused { releaseSession() }
+      if keepsSessionWhilePaused, let sessionToken {
+        // Picture in Picture keeps it for its play button, but anything else that asks gets it:
+        // a voice message, recording, Grid or another video.
+        InlineAudioSession.shared.yieldWhenAsked(sessionToken) { [weak self] in self?.releaseSession() }
+      } else {
+        releaseSession()
+      }
       return
     }
     if !acquireSession() {
@@ -452,7 +458,10 @@ public final class MediaVideoPlayer {
       return true
     }
     let session = InlineAudioSession.shared
-    if let sessionToken, session.owns(sessionToken) { return !sessionIsStarting }
+    if let sessionToken, session.owns(sessionToken) {
+      session.keep(sessionToken)
+      return !sessionIsStarting
+    }
 
     do {
       let token = try session.acquire(.video)
