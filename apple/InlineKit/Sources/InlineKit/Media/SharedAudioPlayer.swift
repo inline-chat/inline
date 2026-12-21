@@ -140,7 +140,7 @@ public final class SharedAudioPlayer: ObservableObject {
     }
     #if os(macOS)
     // iOS does this through the audio session; on macOS the last one started wins too.
-    center.willPlay = { MediaVideoPlayer.pauseForOtherAudio() }
+    center.didStartPlaying = { MediaVideoPlayer.pauseForOtherAudio() }
     #endif
     center.onUserIntent = { [weak self] in self?.invalidatePendingVoice(cancelTransfer: false) }
     center.onAudioTakeover = { [weak self] _ in self?.invalidatePendingVoice(cancelTransfer: true) }

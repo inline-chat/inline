@@ -533,24 +533,40 @@ public final class MediaVideoPlayer {
   /// What the player last did, so a stall that recovers is not a new start.
   private var lastStatus: AVPlayer.TimeControlStatus = .paused
   private var wasMuted: Bool?
+  /// Started or unmuted, and not yet playing: the sound is taken once frames move.
+  private var takesSoundWhenPlaying = false
 
-  /// The last one started wins: the video takes the sound when it starts playing or is unmuted
-  /// while playing, by any control (`AVPlayerView`'s and Picture in Picture's too), and audio
-  /// that starts later pauses it (`pauseForOtherAudio`). Buffering and muting take nothing.
+  /// The last one started wins: the video takes the sound once it really plays after being
+  /// started or unmuted, by any control (`AVPlayerView`'s and Picture in Picture's too), and
+  /// audio that starts later pauses it (`pauseForOtherAudio`), even while it is still loading.
+  /// Buffering, a stall and muting take nothing.
   private func updateSession(observedStatus _: AVPlayer.TimeControlStatus? = nil) {
     let status = player.timeControlStatus
-    let started = lastStatus == .paused && status != .paused
     let unmuted = wasMuted == true && !player.isMuted
+    if status == .paused || player.isMuted || isStopped || isFailed {
+      takesSoundWhenPlaying = false
+    } else if lastStatus == .paused || unmuted {
+      takesSoundWhenPlaying = true
+      claimSound()
+    }
     lastStatus = status
     wasMuted = player.isMuted
-    guard !isStopped, !isFailed, status != .paused, started || unmuted else { return }
+    guard takesSoundWhenPlaying, status == .playing else { return }
+    takesSoundWhenPlaying = false
     pauseOtherAudio()
   }
 
+  /// Playback waits on nothing here; the player's status decides when the sound is taken.
   private func acquireSession() -> Bool {
     guard !isFailed else { return false }
-    pauseOtherAudio()
+    claimSound()
     return true
+  }
+
+  /// Marks this video as the one audio that starts from now on pauses.
+  private func claimSound() {
+    guard hasAudio != false, !player.isMuted else { return }
+    Self.audible = self
   }
 
   private func pauseOtherAudio() {
@@ -560,12 +576,14 @@ public final class MediaVideoPlayer {
     AudioPlaybackCenter.shared.yieldSystemControls()
   }
 
-  /// The video that last took the sound.
+  /// The video that last took, or is about to take, the sound.
   private static weak var audible: MediaVideoPlayer?
 
-  /// Pauses the video that took the sound, if it still plays with sound; audio is starting.
+  /// Pauses the video that took the sound, or is loading to take it, if it still has sound;
+  /// audio has started.
   static func pauseForOtherAudio() {
-    guard let video = audible, !video.isStopped, !video.player.isMuted, video.isPlaying else { return }
+    guard let video = audible, !video.isStopped, video.hasAudio != false, !video.player.isMuted, video.isPlaying
+    else { return }
     video.pause()
   }
 
