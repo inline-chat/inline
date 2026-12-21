@@ -135,13 +135,26 @@ function assertNoReleaseRunning(root: string): void {
   if (running.length) throw new Error(`A macOS release is running. Try again when it is done:\n- ${running.join("\n- ")}`);
 }
 
+/**
+ * For the Sparkle downloader and sign_update: nothing from scripts/.env, which bun loads into
+ * this process. sign_update gets the key on stdin.
+ */
+function bareEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const name of ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"]) {
+    const value = process.env[name];
+    if (value !== undefined) env[name] = value;
+  }
+  return env;
+}
+
 /** Proves Sparkle's own tool accepts the key, where the release tools are installed. */
 function assertSparkleAccepts(root: string, privateKey: string, publicKey: string): boolean {
   const sparkleDir = resolve(root, `.action/sparkle/${sparkleVersion}`);
   const tool = resolve(sparkleDir, "bin/sign_update");
   if (!existsSync(tool)) return false;
   // The tool reads the private key, so it must come from a checked Sparkle zip.
-  const checked = spawnSync({ cmd: ["bash", resolve(import.meta.dir, "fetch-sparkle.sh"), sparkleVersion, sparkleDir], stdout: "ignore", stderr: "pipe" });
+  const checked = spawnSync({ cmd: ["bash", resolve(import.meta.dir, "fetch-sparkle.sh"), sparkleVersion, sparkleDir], env: bareEnv(), stdout: "ignore", stderr: "pipe" });
   if (checked.exitCode !== 0) {
     throw new Error(`Sparkle's tools at ${sparkleDir} do not match the pinned download: ${checked.stderr.toString().trim()} Nothing was changed.`);
   }
@@ -149,7 +162,7 @@ function assertSparkleAccepts(root: string, privateKey: string, publicKey: strin
   try {
     const sample = resolve(directory, "sample.dmg");
     writeFileSync(sample, "inline");
-    const result = spawnSync({ cmd: [tool, "--ed-key-file", "-", sample], stdin: new TextEncoder().encode(privateKey), stdout: "pipe", stderr: "ignore" });
+    const result = spawnSync({ cmd: [tool, "--ed-key-file", "-", sample], env: bareEnv(), stdin: new TextEncoder().encode(privateKey), stdout: "pipe", stderr: "ignore" });
     if (result.exitCode !== 0) throw new Error("Sparkle's sign_update rejected the new key. Nothing was changed.");
     verifiedUpdateSignature(new TextDecoder().decode(result.stdout), readFileSync(sample), publicKey);
     return true;
