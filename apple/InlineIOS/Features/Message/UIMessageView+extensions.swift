@@ -490,29 +490,24 @@ extension UIMessageView {
     return view
   }
 
-  func createVoiceMessageViewController() -> UIHostingController<VoiceMessageBubble> {
-    let controller = UIHostingController(
-      rootView: VoiceMessageBubble(message: fullMessage.message, outgoing: outgoing)
-    )
-    controller.safeAreaRegions = []
-    controller.view.translatesAutoresizingMaskIntoConstraints = false
-    controller.view.backgroundColor = .clear
+  func createVoiceMessageView() -> VoiceMessageView {
+    let view = VoiceMessageView()
+    view.translatesAutoresizingMaskIntoConstraints = false
+    view.configure(message: fullMessage.message, outgoing: outgoing)
 
     // Propose the standalone width without preventing the parent stack from
     // stretching the voice surface to match a wider text or preview child.
-    // Above the hosting view's hugging: at a tie the row first lays out at the preferred
-    // width, then collapses to the minimum once SwiftUI reports its own narrow ideal width.
-    let preferredWidth = controller.view.widthAnchor.constraint(
-      equalToConstant: VoiceMessageBubble.preferredBubbleWidth(duration: fullMessage.message.voiceContent?.duration ?? 0)
+    let preferredWidth = view.widthAnchor.constraint(
+      equalToConstant: VoiceMessageView.preferredWidth(duration: fullMessage.message.voiceContent?.duration ?? 0)
     )
     preferredWidth.priority = .defaultHigh
 
     NSLayoutConstraint.activate([
-      controller.view.widthAnchor.constraint(greaterThanOrEqualToConstant: 120),
+      view.widthAnchor.constraint(greaterThanOrEqualToConstant: 120),
       preferredWidth,
-      controller.view.heightAnchor.constraint(equalToConstant: VoiceMessageBubble.bubbleHeight),
+      view.heightAnchor.constraint(equalToConstant: VoiceMessageView.rowHeight),
     ])
-    return controller
+    return view
   }
 
   func createMessageAttachmentEmbed() -> MessageAttachmentEmbed {

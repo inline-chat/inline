@@ -43,6 +43,11 @@ public final class MinimalSendStatusView: NSView {
     fatalError("init(coder:) has not been implemented")
   }
 
+  /// Only shows status: clicks go to the row and the content beneath.
+  override public func hitTest(_: NSPoint) -> NSView? {
+    nil
+  }
+
   /// `animated` is false for a row that shows a message already in this state.
   public func setState(_ next: State, animated: Bool = true) {
     guard next != state else { return }

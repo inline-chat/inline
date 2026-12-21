@@ -1,5 +1,9 @@
 import Foundation
 import Logger
+import WebMVideo
+#if os(iOS)
+import UIKit
+#endif
 
 /// Turns a selected attachment into its preferred rich representation without
 /// ever making that representation a requirement for retaining the source.
@@ -36,7 +40,7 @@ public enum AttachmentMediaMaterializer {
         retainOriginal(source, fileName: originalFileName, content: content, for: photo)
         return photo
       }
-    } fallback: {
+    } fallback: { _ in
       try await document(from: source, fileName: originalFileName)
     }
   }
@@ -139,21 +143,104 @@ public enum AttachmentMediaMaterializer {
   ) async throws -> FileMediaItem {
     // Off this thread: drafts nobody sent may have left originals behind.
     Task.detached(priority: .utility) { OriginalMediaStore.sweep() }
-    return try await withBareFileFallback {
-      let video = FileMediaItem.video(try await FileCache.saveVideo(url: url, thumbnail: thumbnail))
+    let hasAccess = url.startAccessingSecurityScopedResource()
+    defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
+    guard VideoCompressor.isWebM(url) else {
+      return try await video(from: url, isWebM: false, thumbnail: thumbnail, originalFileName: originalFileName)
+    }
+    #if os(iOS)
+    return try await withOwnCopy(of: url) {
+      try await video(from: $0, isWebM: true, thumbnail: thumbnail, originalFileName: originalFileName)
+    }
+    #else
+    return try await video(from: url, isWebM: true, thumbnail: thumbnail, originalFileName: originalFileName)
+    #endif
+  }
+
+  private static func video(
+    from url: URL,
+    isWebM: Bool,
+    thumbnail: PlatformImage?,
+    originalFileName: String?
+  ) async throws -> FileMediaItem {
+    try await withBareFileFallback {
+      // Apple's frameworks and the server take no WebM: it goes as an MP4 converted here, and
+      // Send as Original sends the WebM.
+      let converted = isWebM ? try await convertedWebM(url) : nil
+      defer { if let converted { try? FileManager.default.removeItem(at: converted) } }
+      let video = FileMediaItem.video(try await FileCache.saveVideo(url: converted ?? url, thumbnail: thumbnail))
       do {
         try OriginalMediaStore.retain(copyOf: url, fileName: originalFileName, for: video)
       } catch {
         Log.shared.warning("Couldn't keep the original video for sending as a file: \(error.localizedDescription)")
       }
       return video
-    } fallback: {
+    } fallback: { error in
+      // Files have the same limit as videos, and a video's upload is no larger than the file. A
+      // converted WebM can be, so the WebM may still fit as a file.
+      if error is AttachmentSizeLimitError, !isWebM { throw error }
       // Nobody chose Send as Original: a file that may carry camera, place or time details
-      // doesn't go as it is.
-      guard !(await OriginalMediaStore.videoMayCarryIdentifyingMetadata(url)) else {
+      // doesn't go as it is, unless it's a format no Apple device can open or clean.
+      if !VideoContainer.isUnsupportedBySystem(url),
+         await OriginalMediaStore.videoMayCarryIdentifyingMetadata(url)
+      {
         throw MaterializationError.videoNotPrepared
       }
-      return .document(try await FileCache.saveDocumentWithThumbnail(url: url))
+      let document = FileMediaItem.document(try await FileCache.saveDocumentWithThumbnail(url: url))
+      // A WebM whose conversion stopped partway (out of time, the app suspended, a full disk) can
+      // switch back to a video to try again. One the conversion can't take would be refused again.
+      if !isWebM || refusesWebMAgain(error) { OriginalMediaStore.markSentOnlyAsFile(document) }
+      return document
+    }
+  }
+
+  /// Hands `work` a copy under the same name, so it can outlast the file itself: iOS deletes a
+  /// picked file after a minute, and converting a video can take longer. (A Mac leaves a dropped
+  /// file where it is, and copying one from an external drive would take a while.) On the same volume the
+  /// copy is a clone, which takes no time or space. Without room for one, `work` gets the file.
+  static func withOwnCopy<Value: Sendable>(
+    of url: URL,
+    _ work: @Sendable (URL) async throws -> Value
+  ) async throws -> Value {
+    let folder = FileHelpers.getTrueTemporaryDirectory().appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let copy = try? await detached {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      let copy = folder.appendingPathComponent(url.lastPathComponent)
+      try FileManager.default.copyItem(at: url, to: copy)
+      return copy
+    }
+    try Task.checkCancellation()
+    return try await work(copy ?? url)
+  }
+
+  private static func convertedWebM(_ url: URL) async throws -> URL {
+    #if os(iOS)
+    // iOS stops the encoder in a suspended app: this asks for time to finish when the app leaves
+    // the screen partway.
+    let backgroundTime = await ConversionBackgroundTime()
+    defer { Task { await backgroundTime.end() } }
+    #endif
+    do {
+      return try await VideoCompressor.shared.convertWebM(at: url)
+    } catch {
+      if !Task.isCancelled {
+        Log.shared.warning("Couldn't convert a WebM video, sending it as a file: \(error)")
+        PerformanceTrace.healthEvent("app.fallback", data: [
+          "fallback_kind": "webm_as_file",
+          "error_class": refusesWebMAgain(error) ? "invalid" : error is TransferPreparationError ? "timeout" : "other",
+        ])
+      }
+      throw error
+    }
+  }
+
+  /// Whether converting a WebM failed on the file itself, so trying again would fail the same way.
+  static func refusesWebMAgain(_ error: any Error) -> Bool {
+    switch error {
+    case is AttachmentSizeLimitError: true
+    case let error as WebMVideoConversionError: error != .writerFailed
+    default: false
     }
   }
 
@@ -162,7 +249,7 @@ public enum AttachmentMediaMaterializer {
       let video = FileMediaItem.video(try await FileCache.saveAnimatedImageAsVideo(url: url))
       retainAnimationOriginal(url, fileName: originalFileName, for: video)
       return video
-    } fallback: {
+    } fallback: { _ in
       .document(try await FileCache.saveDocumentWithThumbnail(url: url))
     }
   }
@@ -189,9 +276,10 @@ public enum AttachmentMediaMaterializer {
     return .document(try await FileCache.saveDocumentWithThumbnail(url: url))
   }
 
+  /// `fallback` gets the error that stopped `preferred`.
   static func withBareFileFallback<Value: Sendable>(
     _ preferred: @Sendable () async throws -> Value,
-    fallback: @Sendable () async throws -> Value
+    fallback: @Sendable (any Error) async throws -> Value
   ) async throws -> Value {
     try Task.checkCancellation()
     do {
@@ -201,7 +289,27 @@ public enum AttachmentMediaMaterializer {
         throw CancellationError()
       }
       try Task.checkCancellation()
-      return try await fallback()
+      return try await fallback(error)
     }
   }
 }
+
+#if os(iOS)
+/// Background time for one conversion. Ends with it, or when iOS takes the time back.
+@MainActor
+private final class ConversionBackgroundTime {
+  private var task = UIBackgroundTaskIdentifier.invalid
+
+  init() {
+    task = UIApplication.shared.beginBackgroundTask(withName: "Converting a video") {
+      MainActor.assumeIsolated { self.end() }
+    }
+  }
+
+  func end() {
+    guard task != .invalid else { return }
+    UIApplication.shared.endBackgroundTask(task)
+    task = .invalid
+  }
+}
+#endif

@@ -91,6 +91,16 @@ public class ChatContainerView: UIView {
     return view
   }()
 
+  /// The list's bottom scroll edge: text fades into the canvas before it reaches the
+  /// composer glass, as `ChatViewHeader` does at the top.
+  private lazy var composeEdgeView = ComposeBottomEdgeView(canvas: theme.chatCanvas.uiColor)
+  /// The edge ends a safe-area inset below the composer: the screen's bottom at rest, under the
+  /// keyboard while it is up.
+  private lazy var composeEdgeBottomConstraint = composeEdgeView.bottomAnchor.constraint(
+    equalTo: composeContainerView.bottomAnchor,
+    constant: safeAreaInsets.bottom
+  )
+
   private func installKeyboard() {
     let coordinator = KeyboardCoordinator(view: self)
     // On iPad the composer rides on an undocked or split keyboard.
@@ -324,6 +334,11 @@ public class ChatContainerView: UIView {
     keyboardCoordinator?.attach(to: window)
   }
 
+  override public func safeAreaInsetsDidChange() {
+    super.safeAreaInsetsDidChange()
+    if !isPreview { composeEdgeBottomConstraint.constant = safeAreaInsets.bottom }
+  }
+
   override public func layoutSubviews() {
     super.layoutSubviews()
     // A new size (a rotation) can follow the keyboard's last notification: the keyboard is measured again.
@@ -442,6 +457,7 @@ public class ChatContainerView: UIView {
     backgroundColor = theme.chatCanvas.uiColor
     tintColor = theme.primary.uiColor
     composeView.tintColor = theme.primary.uiColor
+    composeEdgeView.canvas = theme.chatCanvas.uiColor
     pinnedHeaderView.tintColor = theme.primary.uiColor
     scrollButton.tintColor = theme.primary.uiColor
     messageList.applyTheme(theme)
@@ -477,6 +493,7 @@ public class ChatContainerView: UIView {
     }
 
     messageList.addGestureRecognizer(keyboardDismissTapGestureRecognizer)
+    addSubview(composeEdgeView)
     addSubview(composeContainerView)
     composeContainerView.addSubview(borderView)
     addSubview(mentionCompletionViewWrapper)
@@ -532,6 +549,14 @@ public class ChatContainerView: UIView {
           constant: -ComposeView.textViewVerticalMargin
         ),
         composeContainerViewBottomConstraint!,
+
+        composeEdgeView.topAnchor.constraint(
+          equalTo: composeView.topAnchor,
+          constant: -composeEdgeView.tuning.fadeHeight
+        ),
+        composeEdgeView.leadingAnchor.constraint(equalTo: leadingAnchor),
+        composeEdgeView.trailingAnchor.constraint(equalTo: trailingAnchor),
+        composeEdgeBottomConstraint,
 
         mentionCompletionViewWrapper.bottomAnchor.constraint(equalTo: composeView.topAnchor),
         mentionCompletionViewWrapper.leadingAnchor.constraint(
@@ -634,7 +659,7 @@ public class ChatContainerView: UIView {
     guard let navigator = activityNavigator else { return }
     Task { @MainActor [weak self] in
       guard let messageId = await navigator.nextReactionMessageId(), let self else { return }
-      self.messageList.scrollToMessageWhenAvailable(messageId)
+      self.messageList.jumpToReaction(on: messageId)
     }
   }
 
@@ -918,5 +943,87 @@ struct ChatViewUIKit: UIViewRepresentable {
         scrollToMessage: scrollToMessage
       )
     }
+  }
+}
+
+/// A bottom scroll-edge fade under the composer: messages fade into the canvas before they reach
+/// the composer glass. Plain gradients only (no blur), so it costs two layers and no offscreen pass.
+/// The timeline list is not a UIScrollView, so UIKit's own `bottomEdgeEffect` cannot draw it.
+///
+/// It runs from `fadeHeight` above the composer to a safe-area inset below the composer's bottom: at
+/// rest that is the screen's bottom; with the keyboard up it ends under the keyboard, so its height
+/// does not change as the keyboard comes and goes. Both gradients are views laid out by
+/// constraints, so a composer that grows or a keyboard that moves carries them inside the same
+/// animation, with no gradient stops to recompute.
+final class ComposeBottomEdgeView: UIView {
+  struct Tuning: Equatable {
+    /// How far above the composer's top the fade starts.
+    var fadeHeight: CGFloat = 24
+    /// Canvas alpha at the composer's top and at the edge's bottom.
+    var composerTopAlpha: CGFloat = 0.5
+    var bottomAlpha: CGFloat = 0.8
+  }
+
+  /// Read once per view; the timeline harness sets it to compare variants.
+  static var tuning = Tuning()
+
+  let tuning: Tuning
+
+  var canvas: UIColor {
+    didSet { updateColors() }
+  }
+
+  /// From clear to `composerTopAlpha`, `fadeHeight` tall, above the composer.
+  private let topFade = GradientView()
+  /// From `composerTopAlpha` to `bottomAlpha`, behind the composer and below it.
+  private let bodyFade = GradientView()
+
+  init(canvas: UIColor) {
+    let tuning = Self.tuning
+    self.canvas = canvas
+    self.tuning = tuning
+    super.init(frame: .zero)
+    translatesAutoresizingMaskIntoConstraints = false
+    isUserInteractionEnabled = false
+    for view in [topFade, bodyFade] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      view.isUserInteractionEnabled = false
+      addSubview(view)
+    }
+    NSLayoutConstraint.activate([
+      topFade.topAnchor.constraint(equalTo: topAnchor),
+      topFade.leadingAnchor.constraint(equalTo: leadingAnchor),
+      topFade.trailingAnchor.constraint(equalTo: trailingAnchor),
+      topFade.heightAnchor.constraint(equalToConstant: tuning.fadeHeight),
+      bodyFade.topAnchor.constraint(equalTo: topFade.bottomAnchor),
+      bodyFade.leadingAnchor.constraint(equalTo: leadingAnchor),
+      bodyFade.trailingAnchor.constraint(equalTo: trailingAnchor),
+      bodyFade.bottomAnchor.constraint(equalTo: bottomAnchor),
+    ])
+    registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: ComposeBottomEdgeView, _: UITraitCollection) in
+      view.updateColors()
+    }
+    updateColors()
+  }
+
+  @available(*, unavailable)
+  required init?(coder _: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  private func updateColors() {
+    let color = canvas.resolvedColor(with: traitCollection)
+    let top = tuning.composerTopAlpha
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    topFade.gradient.colors = [0, top].map { color.withAlphaComponent($0).cgColor }
+    bodyFade.gradient.colors = [top, tuning.bottomAlpha].map { color.withAlphaComponent($0).cgColor }
+    CATransaction.commit()
+  }
+
+  private final class GradientView: UIView {
+    override class var layerClass: AnyClass { CAGradientLayer.self }
+    // swiftlint:disable:next force_cast
+    var gradient: CAGradientLayer { layer as! CAGradientLayer }
   }
 }

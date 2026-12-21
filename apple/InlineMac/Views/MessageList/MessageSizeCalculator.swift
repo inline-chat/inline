@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import InlineKit
 import InlineProtocol
+import InlineUI
 import Logger
 import TextProcessing
 import Translation
@@ -1027,7 +1028,7 @@ class MessageSizeCalculator {
       // Documents have minimum width but can expand up to parent available width
       // Start with the minimum document width, but don't exceed parent available width
       let baseWidth = if hasVoice {
-        Theme.voiceMessageViewWidth
+        VoiceMessageView.preferredWidth(duration: message.message.voiceContent?.duration ?? 0)
       } else if !albumFiles.isEmpty {
         MessageAlbumFilesView.preferredWidth(for: albumFiles)
       } else if let documentInfo = message.documentInfo {
@@ -1400,7 +1401,7 @@ class MessageSizeCalculator {
       documentPlan = LayoutPlan(size: .zero, spacing: .zero)
       // Use the shared document width calculated above
       let documentHeight = if hasVoice {
-        Theme.voiceMessageViewHeight
+        VoiceMessageView.rowHeight
       } else if !albumFiles.isEmpty {
         MessageAlbumFilesView.height(for: albumFiles)
       } else if let documentInfo = message.documentInfo {
@@ -1977,12 +1978,15 @@ class MessageSizeCalculator {
       attributedString = processed
     }
 
-    let parentAvailableWidth = getAvailableWidth(tableWidth: width, style: .minimal)
-    // Outgoing text wraps short of the trailing edge, where the send status ticks: the clock never covers
-    // a line, and nothing reflows when it shows or goes.
-    let textAvailableWidth = max(1, isOutgoing
-      ? min(parentAvailableWidth, uncappedAvailableWidth(tableWidth: width, style: .minimal) - Self.minimalSendStatusReserve)
-      : parentAvailableWidth)
+    // Every outgoing block (text, photos, albums, files) stops short of the trailing edge, where the send
+    // status ticks: the clock never covers content, and nothing reflows when it shows or goes.
+    let parentAvailableWidth = isOutgoing
+      ? max(1, min(
+        getAvailableWidth(tableWidth: width, style: .minimal),
+        uncappedAvailableWidth(tableWidth: width, style: .minimal) - Self.minimalSendStatusReserve
+      ))
+      : getAvailableWidth(tableWidth: width, style: .minimal)
+    let textAvailableWidth = max(1, parentAvailableWidth)
     var documentWidth: CGFloat?
     var attachmentsWidth: CGFloat?
 
@@ -2084,7 +2088,10 @@ class MessageSizeCalculator {
 
     if hasDocument {
       if hasVoice {
-        documentWidth = min(parentAvailableWidth, Theme.voiceMessageViewWidth)
+        documentWidth = min(
+          parentAvailableWidth,
+          VoiceMessageView.preferredWidth(duration: message.message.voiceContent?.duration ?? 0)
+        )
       } else if !albumFiles.isEmpty {
         documentWidth = min(
           parentAvailableWidth,
@@ -2261,7 +2268,7 @@ class MessageSizeCalculator {
     if hasDocument, let documentWidth {
       documentPlan = LayoutPlan(size: .zero, spacing: .zero)
       let documentHeight = if hasVoice {
-        Theme.voiceMessageMinimalViewHeight
+        VoiceMessageView.rowHeight
       } else if !albumFiles.isEmpty {
         MessageAlbumFilesView.height(for: albumFiles)
       } else if let documentInfo = message.documentInfo {

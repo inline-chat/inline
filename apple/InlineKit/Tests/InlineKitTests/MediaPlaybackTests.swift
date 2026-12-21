@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import GRDB
+import RealtimeV2
 import Testing
 import UniformTypeIdentifiers
 @testable import InlineKit
@@ -120,6 +121,65 @@ struct MediaVideoPlayerTests {
     try await wait { player.isAtEnd }
     player.play()
     try await wait { player.player.timeControlStatus == .playing && player.player.currentTime().seconds < 5 }
+  }
+
+  @Test @MainActor func whereAVideoWasLeftIsKeptAndItsEndForgetsIt() async throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("player-\(UUID().uuidString).mp4")
+    defer { try? FileManager.default.removeItem(at: file) }
+    try await writeSlowVideo(to: file, seconds: 40)
+    let database = try AppDatabase(DatabaseQueue(configuration: AppDatabase.makeConfiguration(passphrase: "123")))
+    let key = try #require(MediaPlaybackKey(kind: .video, chatId: 3, messageId: 5, mediaId: 9))
+    func open(_ store: MediaPlaybackPositionStore, at start: Double? = nil) -> MediaVideoPlayer {
+      MediaVideoPlayer(
+        url: file, stream: nil, fallbackDuration: 40, hasAudio: nil, position: key, startTime: start, positions: store
+      )
+    }
+
+    /// The player itself is there, not only the pending seek `currentTime` reports.
+    func landed(_ player: MediaVideoPlayer, at time: Double) -> Bool {
+      player.player.currentItem?.status == .readyToPlay && abs(player.player.currentTime().seconds - time) < 0.01
+    }
+    func saved(_ store: MediaPlaybackPositionStore) -> Double? { store.position(for: key)?.time }
+
+    let store = MediaPlaybackPositionStore(database: database, accountId: { 7 })
+    let first = open(store, at: 12)
+    try await wait { landed(first, at: 12) }
+    #expect(saved(store) == nil)
+
+    // Pausing saves.
+    first.pause()
+    #expect(saved(store).map { abs($0 - 12) < 0.01 } == true)
+
+    // Playing saves every couple of seconds.
+    first.play()
+    try await wait { (saved(store) ?? 0) >= 12 + MediaPlaybackPositionStore.saveInterval }
+
+    // Stopping saves too: a seek while paused is kept by the stop alone.
+    first.pause()
+    try await wait { first.player.timeControlStatus == .paused }
+    // The player also saves when it sees the pause; let that run before the seek.
+    try await Task.sleep(for: .milliseconds(200))
+    first.seek(toSeconds: 30)
+    try await wait { landed(first, at: 30) }
+    #expect(saved(store).map { $0 < 29 } == true)
+    first.stop()
+    #expect(saved(store).map { abs($0 - 30) < 0.01 } == true)
+    try await database.dbWriter.write { _ in }
+
+    // After a relaunch it opens where it was left, and the seek there lands.
+    let relaunched = MediaPlaybackPositionStore(database: database, accountId: { 7 })
+    #expect(saved(relaunched).map { abs($0 - 30) < 0.01 } == true)
+    let second = open(relaunched)
+    defer { second.stop() }
+    try await wait { landed(second, at: 30) }
+
+    // Played to its end, it starts over next time.
+    second.seek(toSeconds: 39)
+    second.play()
+    try await wait { second.isAtEnd }
+    try await wait { relaunched.position(for: key) == nil }
+    try await database.dbWriter.write { _ in }
+    #expect(MediaPlaybackPositionStore(database: database, accountId: { 7 }).position(for: key) == nil)
   }
 }
 
@@ -285,4 +345,19 @@ private func writeSlowVideo(to url: URL, seconds: Int) async throws {
   writer.endSession(atSourceTime: CMTime(value: Int64(seconds), timescale: 1))
   await writer.finishWriting()
   guard writer.status == .completed else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+}
+
+@Suite("Video preloads")
+struct VideoPreloadRetryTests {
+  @Test func onlyFailuresThatMayPassAreTriedAgain() {
+    func retry(_ error: any Error) -> Bool { FileDownloader.preloadMayRetry(after: error) }
+    #expect(retry(CancellationError()))
+    #expect(retry(URLError(.timedOut)))
+    #expect(retry(RealtimeDirectRpcError.rpcError(errorCode: .internalError, message: nil, code: 503)))
+    #expect(retry(RealtimeDirectRpcError.rpcError(errorCode: .internalError, message: nil, code: 500)))
+    #expect(!retry(RealtimeDirectRpcError.rpcError(errorCode: .badRequest, message: nil, code: 400)))
+    #expect(!retry(RealtimeDirectRpcError.rpcError(errorCode: .badRequest, message: nil, code: 404)))
+    #expect(!retry(RealtimeDirectRpcError.notAuthorized))
+    #expect(!retry(CocoaError(.fileReadUnknown)))
+  }
 }

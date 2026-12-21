@@ -291,14 +291,11 @@ class ImageAttachmentView: NSView, QLPreviewItem {
   }
 
   override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
-    panel.dataSource = self
-    panel.delegate = self
-    panel.reloadData()
+    panel.begin(self)
   }
 
   override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
-    panel.dataSource = nil
-    panel.delegate = nil
+    panel.end(self)
   }
 
   deinit {
@@ -308,6 +305,8 @@ class ImageAttachmentView: NSView, QLPreviewItem {
     }
   }
 }
+
+extension ImageAttachmentView: QuickLookSource {}
 
 // Add QuickLook panel delegate support
 extension ImageAttachmentView: QLPreviewPanelDataSource, QLPreviewPanelDelegate {

@@ -178,6 +178,7 @@ let package = Package(
         "InlineProtocol",
         "InlineSQLiteTuning",
         "AnimatedMedia",
+        "WebMVideo",
         "InlineAudioPlayback",
         "Logger",
         "Auth",
@@ -243,6 +244,24 @@ let package = Package(
       name: "AnimatedMedia",
       swiftSettings: swiftSettings
     ),
+
+    // Converts WebM videos, which Apple's frameworks can't open, to MP4 before they are sent.
+    .target(
+      name: "WebMVideo",
+      dependencies: ["CWebM"],
+      swiftSettings: swiftSettings
+    ),
+
+    // The WebM parser (libwebm, vendored) and a small C interface to it and to the decoders.
+    .target(
+      name: "CWebM",
+      dependencies: ["CVPX"],
+      exclude: ["NOTICE.md", "libwebm/LICENSE.TXT", "libwebm/PATENTS.TXT"],
+      cxxSettings: [.headerSearchPath("libwebm")]
+    ),
+
+    // The VP8 and VP9 decoders of libvpx. Rebuild with scripts/apple/build-vpx-xcframework.sh.
+    .binaryTarget(name: "CVPX", path: "Frameworks/CVPX.xcframework"),
 
     .target(
       name: "InlineAudioPlayback",
@@ -345,6 +364,7 @@ let package = Package(
         "InlineKit",
         "InlineNotificationFence",
         .product(name: "InlineThumbnailing", package: "InlineThumbnailing"),
+        "WebMVideo",
       ],
       swiftSettings: swiftSettings
     ),
@@ -411,9 +431,17 @@ let package = Package(
     ),
 
     .testTarget(
+      name: "WebMVideoTests",
+      dependencies: ["WebMVideo", "CWebM"],
+      resources: [.copy("Samples")],
+      swiftSettings: swiftSettings
+    ),
+
+    .testTarget(
       name: "InlineAudioPlaybackTests",
       dependencies: ["InlineAudioPlayback"],
       swiftSettings: swiftSettings
     ),
-  ]
+  ],
+  cxxLanguageStandard: .cxx17
 )

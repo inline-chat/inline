@@ -8,12 +8,16 @@ platform="${1:-}"
 case "$platform" in
   macos)
     scheme='Inline (macOS)'
-    destination='platform=macOS'
+    # The Mac app ships for Apple silicon only, like scripts/macos/build-direct.sh. Without the
+    # arch, xcodebuild takes the first of the arm64 and x86_64 Mac destinations it finds.
+    destination='platform=macOS,arch=arm64'
+    platform_settings=('ARCHS=arm64')
     product='Inline.app'
     ;;
   ios)
     scheme='Inline (iOS)'
     destination='generic/platform=iOS'
+    platform_settings=()
     product='InlineIOS.app'
     ;;
   *)
@@ -67,9 +71,9 @@ if [[ "$platform" == macos ]]; then
 fi
 
 for configuration in "${configurations[@]}"; do
-  settings=()
+  settings=(${platform_settings[@]+"${platform_settings[@]}"})
   if [[ "$configuration" == Release ]]; then
-    settings=(${release_settings[@]+"${release_settings[@]}"})
+    settings+=(${release_settings[@]+"${release_settings[@]}"})
   fi
   echo "Building $scheme $configuration for $destination${settings[*]+ ${settings[*]}}"
   xcodebuild \

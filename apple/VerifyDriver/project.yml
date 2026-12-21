@@ -1,0 +1,40 @@
+# VerifyDriver: runs JSON UI steps against any app on a simulator (scripts/verify/lib/sim.ts).
+# Generated project; run `xcodegen generate` here (scripts/verify does it).
+name: VerifyDriver
+options:
+  bundleIdPrefix: chat.inline.verify
+  deploymentTarget:
+    iOS: "18.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"  # a test driver; strict concurrency buys nothing here
+    CODE_SIGNING_ALLOWED: NO
+targets:
+  VerifyDriverHost:
+    type: application
+    platform: iOS
+    sources: [App]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.inline.verify.DriverHost
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+  VerifyDriverUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: VerifyDriverHost
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.inline.verify.DriverUITests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: VerifyDriverHost
+schemes:
+  VerifyDriver:
+    build:
+      targets:
+        VerifyDriverHost: all
+        VerifyDriverUITests: [test]
+    test:
+      targets: [VerifyDriverUITests]

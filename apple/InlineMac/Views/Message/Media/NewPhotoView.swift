@@ -705,8 +705,7 @@ extension NewPhotoView {
       else { return }
       // The message reload that records the file may land later; preview this file now.
       self.downloadedFullURL = (photoId, fullURL)
-      guard let panel = QLPreviewPanel.shared(), panel.isVisible, (panel.currentController as AnyObject?) === self
-      else { return }
+      guard let panel = QLPreviewPanel.shared(), panel.isShowing(self) else { return }
       panel.reloadData()
     }
   }
@@ -717,14 +716,17 @@ extension NewPhotoView {
   }
 
   override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
-    panel.dataSource = self
-    panel.delegate = self
-    panel.reloadData()
+    panel.begin(self)
   }
 
   override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
-    panel.dataSource = nil
-    panel.delegate = nil
+    panel.end(self)
+  }
+}
+
+extension NewPhotoView: QuickLookSource {
+  var quickLookItemID: AnyHashable {
+    fullMessage.photoInfo?.id
   }
 }
 

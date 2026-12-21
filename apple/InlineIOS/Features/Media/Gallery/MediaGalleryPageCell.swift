@@ -54,6 +54,8 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
 
   /// What the page shows over a video.
   struct VideoState: Equatable {
+    /// The page has a player. Before that a video is about to start, not paused.
+    var hasPlayer = false
     var isPlaying = false
     var isBuffering = false
     var isFailed = false
@@ -63,6 +65,7 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
   private var videoState = VideoState()
   private let bufferingView = MediaGalleryChromeStyle.glassPanel(cornerRadius: 32)
   private let bufferingSpinner = UIActivityIndicatorView(style: .medium)
+  private var bufferingWork: DispatchWorkItem?
   private let feedbackView = MediaGalleryToastView()
   private var feedbackHideWork: DispatchWorkItem?
   /// Called when a zoom starts or ends, so the gallery can hide its chrome.
@@ -185,7 +188,7 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
     scrollView.alpha = 1
     retryButton.isHidden = true
     videoState = VideoState()
-    bufferingView.isHidden = true
+    setBuffering(false)
     bufferingView.alpha = 1
     playButton.alpha = 1
     feedbackView.alpha = 0
@@ -313,7 +316,7 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
     triedFallback = false
     isAwaitingFreshLinks = false
     retryButton.isHidden = true
-    playButton.isHidden = item.kind != .video
+    playButton.isHidden = true
 
     // The sharpest image already in memory covers the page until its own decode lands: the
     // opening thumbnail, the bubble's decode, a strip or poster thumbnail, then the blurred
@@ -547,8 +550,8 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
   }
 
   private var showsPlayButton: Bool {
-    item?.kind == .video && !videoState.isPlaying && !videoState.isFailed && !videoState.isBuffering
-      && !downloadRing.isShowing
+    item?.kind == .video && videoState.hasPlayer && !videoState.isPlaying && !videoState.isFailed
+      && !videoState.isBuffering && !downloadRing.isShowing
   }
 
   /// The ring sits where a video's play button and buffering spinner do, so it takes their place.
@@ -658,9 +661,23 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
     } completion: { _ in
       self.playButton.isHidden = !self.showsPlayButton
     }
-    bufferingView.isHidden = !state.isBuffering
+    setBuffering(state.isBuffering)
     setRetryTitle(forVideo: state.isFailed)
     retryButton.isHidden = !state.isFailed
+  }
+
+  /// The spinner waits a moment, so a video that starts right away doesn't flash one.
+  private func setBuffering(_ buffering: Bool) {
+    guard buffering else {
+      bufferingWork?.cancel()
+      bufferingWork = nil
+      bufferingView.isHidden = true
+      return
+    }
+    guard bufferingWork == nil else { return }
+    let work = DispatchWorkItem { [weak self] in self?.bufferingView.isHidden = false }
+    bufferingWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
   }
 
   /// A short glass label on the side that was tapped, such as "15 s" for a skip.

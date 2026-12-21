@@ -22,7 +22,7 @@ import {
 
 const photoBytes = (width: number, height: number, alpha = false) =>
   alpha
-    ? sharp({ create: { width, height, channels: 4, background: { r: 10, g: 120, b: 200, alpha: 0.5 } } }).png().toBuffer()
+    ? sharp({ create: { width, height, channels: 4, background: { r: 10, g: 120, b: 200, alpha: 0.3 } } }).png().toBuffer()
     : sharp({ create: { width, height, channels: 3, background: { r: 200, g: 80, b: 20 } } }).jpeg().toBuffer()
 
 const sideOf = async (bytes: Buffer) => {
@@ -53,6 +53,16 @@ describe("profile photo sizes", () => {
     expect(rendered.sizes.every((size) => size.mimeType === "image/png")).toBe(true)
   })
 
+  test("makes an opaque photo with an alpha channel JPEG", async () => {
+    const opaque = await sharp({ create: { width: 400, height: 400, channels: 4, background: { r: 10, g: 120, b: 200, alpha: 1 } } })
+      .png()
+      .toBuffer()
+    const rendered = await renderProfilePhoto(opaque)
+    expect(rendered).toMatchObject({ format: "jpeg", transparent: false })
+    expect(rendered.sizes.every((size) => size.mimeType === "image/jpeg")).toBe(true)
+    expect((await sharp(rendered.sizes.at(-1)!.bytes).metadata()).format).toBe("jpeg")
+  })
+
   test("keeps transparency from formats other than PNG", async () => {
     const webp = await sharp(await photoBytes(400, 400, true)).webp({ lossless: true }).toBuffer()
     const rendered = await renderProfilePhoto(webp)
@@ -72,6 +82,21 @@ describe("profile photo sizes", () => {
     const alphaAt = (x: number, y: number) => small.data[(y * small.info.width + x) * small.info.channels + 3]
     // Both ends are there, and the space above them is clear.
     expect([alphaAt(4, 80), alphaAt(155, 80), alphaAt(4, 10)]).toEqual([255, 255, 0])
+  })
+
+  test("pads a logo far wider than the largest size without building the square at full size", async () => {
+    const block = await photoBytes(450, 450)
+    const logo = await sharp({ create: { width: 9000, height: 450, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+      .composite([{ input: block, left: 0, top: 0 }, { input: block, left: 8550, top: 0 }])
+      .png()
+      .toBuffer()
+    const rendered = await renderProfilePhoto(logo)
+    expect(rendered).toMatchObject({ format: "png", transparent: true })
+    expect(rendered.sizes.map((size) => [size.type, size.side])).toEqual([["d", 800], ["c", 320], ["a", 160]])
+    const large = await sharp(rendered.sizes[0]!.bytes).raw().toBuffer({ resolveWithObject: true })
+    const alphaAt = (x: number, y: number) => large.data[(y * large.info.width + x) * large.info.channels + 3]
+    // The logo is 20 times wider than tall, so it sits in a 40 px band across the middle.
+    expect([alphaAt(10, 400), alphaAt(790, 400), alphaAt(400, 400), alphaAt(10, 300)]).toEqual([255, 255, 0, 0])
   })
 
   test("still crops a wide photo that is opaque or already cut to a circle", async () => {

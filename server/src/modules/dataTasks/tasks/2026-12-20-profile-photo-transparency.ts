@@ -22,7 +22,9 @@ import { DataTaskSkip, defineDataTask, type DataTaskChange, type DataTaskItem } 
  * a PNG. The old graph stays, unreferenced, and revert points the user back at it.
  *
  * An item skips when the user changed or cleared their photo since the plan, or when the original
- * can't be read. That photo stays unknown, and apps check its pixels as before.
+ * can't be read. That photo stays unknown, and apps check its pixels as before. The original is read
+ * and rebuilt before the user row is locked, and the row is checked again under the lock, so a
+ * profile edit never waits on storage.
  *
  * The production cohort was not counted when this was written: every user with a photo graph,
  * people and bots. The limits match 2026-11-29-profile-photo-graphs, which built those graphs.
@@ -45,35 +47,45 @@ export async function recordTransparency(
   deps: BuildProfilePhotoDeps = {},
 ): Promise<DataTaskChange> {
   const { userId, photoId } = item.plan as Plan
-  const [user] = await tx
-    .select({ photoFileId: users.photoFileId, photoId: users.photoId, photoTransparent: users.photoTransparent })
-    .from(users)
-    .where(eq(users.id, userId))
-    .for("update")
-    .limit(1)
-  if (!user || user.photoFileId === null || user.photoId !== photoId || user.photoTransparent !== null) {
-    throw new DataTaskSkip("photo changed since the plan")
+  const current = (lock: boolean) => {
+    const query = tx
+      .select({ photoFileId: users.photoFileId, photoId: users.photoId, photoTransparent: users.photoTransparent })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1)
+    return lock ? query.for("update") : query
   }
-  const [original] = await tx.select().from(files).where(eq(files.id, user.photoFileId)).limit(1)
+  const unchanged = (user: Awaited<ReturnType<typeof current>>[number] | undefined, fileId?: number) =>
+    user !== undefined && user.photoFileId !== null && user.photoId === photoId && user.photoTransparent === null
+    && (fileId === undefined || user.photoFileId === fileId)
+
+  const [user] = await current(false)
+  if (!unchanged(user)) throw new DataTaskSkip("photo changed since the plan")
+  const [original] = await tx.select().from(files).where(eq(files.id, user!.photoFileId!)).limit(1)
   const [photo] = await tx.select({ format: photos.format }).from(photos).where(eq(photos.id, photoId)).limit(1)
   if (!original || !photo) throw new DataTaskSkip("original is missing")
 
   let transparent = false
-  let currentId = photoId
+  let built: Awaited<ReturnType<typeof buildProfilePhoto>> | undefined
   try {
     if (original.mimeType !== "image/jpeg") {
       const bytes = await (deps.readOriginal ?? readOriginalPhotoBytes)(original)
       transparent = await isPhotoTransparent(bytes)
       if (transparent && (photo.format === "jpeg" || original.width !== original.height)) {
-        const built = await buildProfilePhoto(original, { ...deps, readOriginal: async () => bytes, tx })
-        await tx.update(users).set(profilePhotoColumns(original, built)).where(eq(users.id, userId))
-        currentId = built.photoId
+        // Writes only the new graph's own rows; nothing points at it until the user row below.
+        built = await buildProfilePhoto(original, { ...deps, readOriginal: async () => bytes, tx })
       }
     }
   } catch {
     throw new DataTaskSkip("original could not be read")
   }
-  if (currentId === photoId) {
+
+  const [locked] = await current(true)
+  if (!unchanged(locked, original.id)) throw new DataTaskSkip("photo changed since the plan")
+  const currentId = built?.photoId ?? photoId
+  if (built) {
+    await tx.update(users).set(profilePhotoColumns(original, built)).where(eq(users.id, userId))
+  } else {
     await tx.update(photos).set({ transparent }).where(eq(photos.id, photoId))
     await tx.update(users).set({ photoTransparent: transparent }).where(eq(users.id, userId))
   }

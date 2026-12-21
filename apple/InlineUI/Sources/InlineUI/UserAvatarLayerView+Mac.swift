@@ -3,15 +3,13 @@ import AppKit
 import InlineAvatarCore
 import InlineKit
 import Kingfisher
-import SwiftUI
 
 /// `UserAvatar` drawn with plain layers: the same initials, gradient, border and cached photo, without
 /// a hosting view. A hosting view inside a scrolling message list re-runs SwiftUI's graph every frame it
 /// moves (its window transform and safe area change), and the window's drag-margin pass walks its
 /// content; layers do neither. The macOS counterpart of the iOS `UserAvatarLayerView`.
 ///
-/// Sized by its frame; it has no constraints. Only the agent badge, shown when an agent sent the
-/// message for this user, is a small hosted SwiftUI view.
+/// Sized by its frame; it has no constraints.
 @MainActor
 public final class UserAvatarLayerView: NSView {
   private struct Signature: Equatable {
@@ -33,8 +31,7 @@ public final class UserAvatarLayerView: NSView {
   private let initialsLayer = CATextLayer()
   private let symbolLayer = CALayer()
   private let imageLayer = CALayer()
-  private var badgeHost: NSHostingView<AnyView>?
-  private var badgeMark: MessageViaPresentation.Mark?
+  private var badgeView: MessageViaBadgeView?
   private var signature: Signature?
   private var configuration: (userInfo: UserInfo, size: CGFloat, viaMark: MessageViaPresentation.Mark?)?
   private var imageTask: DownloadTask?
@@ -141,23 +138,26 @@ public final class UserAvatarLayerView: NSView {
     strippedTask?.cancel()
     strippedTask = nil
     imageLayer.contents = nil
-    // While a photo loads, a gray circle stands in, as in `UserAvatar`, under its blurred stripped
-    // thumbnail when it has one; nothing for a transparent photo.
-    let isTransparent = user.profilePhotoTransparent == true
-    setPhotoShape(AvatarPhotoShape(transparent: isTransparent))
-    let placeholder = isTransparent ? nil : NSColor.gray.withAlphaComponent(0.5).cgColor
+    let strippedThumb = user.profilePhotoId == nil ? nil : user.profileStrippedThumb
     if let source {
       showInitials(false)
       imageLayer.isHidden = false
-      imageLayer.backgroundColor = placeholder
-      if !isTransparent, let strippedThumb = user.profilePhotoId == nil ? nil : user.profileStrippedThumb {
-        showStripped(strippedThumb, signature: signature)
+      // Nothing while a transparent photo loads: its thumbnail has a solid background, so the
+      // placeholder would show a circle that the photo then replaces.
+      if user.profilePhotoTransparent == true {
+        setPhotoShape(.cutout)
+        imageLayer.backgroundColor = nil
+      } else {
+        showPlaceholder(strippedThumb, signature: signature)
       }
-      loadImage(source, signature: signature, userId: user.id, identity: identity, localURL: localURL)
+      loadImage(
+        source, signature: signature, strippedThumb: strippedThumb,
+        userId: user.id, identity: identity, localURL: localURL
+      )
     } else if signature.hasConfiguredPhoto {
       showInitials(false)
       imageLayer.isHidden = false
-      imageLayer.backgroundColor = placeholder
+      showPlaceholder(nil, signature: signature)
     } else {
       setPhotoShape(.circle)
       showInitials(true)
@@ -175,31 +175,45 @@ public final class UserAvatarLayerView: NSView {
 
   override public func viewDidChangeBackingProperties() {
     super.viewDidChangeBackingProperties()
-    // Photos are cached per scale; redraw at the new screen's.
+    redrawForScreenScale()
+  }
+
+  /// A row configured off-window drew at the main screen's scale; AppKit reports another one through
+  /// `viewDidChangeBackingProperties`, and joining the window checks again in case it doesn't.
+  override public func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if window != nil { redrawForScreenScale() }
+  }
+
+  /// Photos and the badge are drawn per scale; redraw at the screen's.
+  private func redrawForScreenScale() {
     guard let configuration, signature?.scale != displayScale else { return }
     configure(with: configuration.userInfo, size: configuration.size, viaMark: configuration.viaMark)
   }
 
   private func setBadge(_ mark: MessageViaPresentation.Mark?, size: CGFloat) {
     let shown = mark.flatMap { MessageViaAgentIcon.hasBadge($0) ? $0 : nil }
-    guard shown != badgeMark || (shown != nil && badgeHost == nil) else { return }
-    badgeMark = shown
     guard let shown else {
-      badgeHost?.removeFromSuperview()
-      badgeHost = nil
+      badgeView?.removeFromSuperview()
+      badgeView = nil
       contentLayer.mask = nil
       return
     }
-    let badge = AnyView(MessageViaBadge(mark: shown, size: MessageViaBadge.diameter(forAvatar: size)))
-    if let badgeHost {
-      badgeHost.rootView = badge
-    } else {
-      let host = NSHostingView(rootView: badge)
-      host.translatesAutoresizingMaskIntoConstraints = true
-      addSubview(host)
-      badgeHost = host
+    let badge = badgeView ?? MessageViaBadgeView()
+    if badgeView == nil {
+      badgeView = badge
+      addSubview(badge)
+      needsLayout = true
     }
-    needsLayout = true
+    badge.configure(mark: shown, size: MessageViaBadge.diameter(forAvatar: size), scale: displayScale)
+  }
+
+  /// As in `UserAvatar`: a gray circle on the gradient, under the photo's blurred stripped thumbnail
+  /// when it has one. What a photo shows while it loads, and a transparent one if it fails to load.
+  private func showPlaceholder(_ strippedThumb: Data?, signature: Signature) {
+    setPhotoShape(.circle)
+    imageLayer.backgroundColor = NSColor.gray.withAlphaComponent(0.5).cgColor
+    if let strippedThumb { showStripped(strippedThumb, signature: signature) }
   }
 
   private func showInitials(_ shows: Bool) {
@@ -242,6 +256,7 @@ public final class UserAvatarLayerView: NSView {
   private func loadImage(
     _ source: UserAvatarImageSource,
     signature: Signature,
+    strippedThumb: Data?,
     userId: Int64,
     identity: String?,
     localURL: URL?
@@ -259,7 +274,20 @@ public final class UserAvatarLayerView: NSView {
         .retryStrategy(DelayRetryStrategy(maxRetryCount: 1, retryInterval: .seconds(1))),
       ]
     ) { [weak self] result in
-      guard case let .success(value) = result else { return }
+      guard case let .success(value) = result else {
+        // A transparent photo that fails to load shows what an opaque one does, not an empty space.
+        if case let .failure(error) = result, !error.isTaskCancelled, !error.isNotCurrentTask,
+           signature.photoTransparent == true {
+          MainActor.assumeIsolated {
+            guard let self, self.signature == signature else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.showPlaceholder(strippedThumb, signature: signature)
+            CATransaction.commit()
+          }
+        }
+        return
+      }
       // Kingfisher calls back on the main queue.
       MainActor.assumeIsolated {
         guard let self, self.signature == signature else { return }
@@ -326,11 +354,11 @@ public final class UserAvatarLayerView: NSView {
     )
     symbolLayer.frame = bounds
     imageLayer.frame = bounds
-    if let badgeHost {
+    if let badgeView {
       // In the avatar's bottom-right corner, inside its square, cut out of the avatar,
       // as `MessageViaAvatar` draws it. This view is flipped, so the frame is top-left origin.
       let side = min(bounds.width, bounds.height)
-      badgeHost.frame = MessageViaBadge.frame(inAvatar: side)
+      badgeView.frame = MessageViaBadge.frame(inAvatar: side)
       let mask = contentLayer.mask as? CAShapeLayer ?? CAShapeLayer()
       mask.actions = ["path": NSNull(), "bounds": NSNull(), "position": NSNull()]
       mask.fillRule = .evenOdd

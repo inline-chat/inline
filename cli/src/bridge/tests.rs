@@ -1002,6 +1002,45 @@ async fn a_panicking_provider_task_ends_only_that_provider() {
 }
 
 #[tokio::test]
+async fn a_provider_cycle_that_panics_fails_like_a_cycle_and_runs_again() {
+    // Two providers: one panics in its first cycle, the other keeps running.
+    // The panicking one gets an ordinary transient failure (the retry loop's
+    // input) and its next cycle runs.
+    let cycles = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let sibling = tokio::spawn(async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        "sibling done"
+    });
+    let mut outcomes = Vec::new();
+    for _ in 0..2 {
+        let cycles = cycles.clone();
+        let result = catch_provider_cycle_panic(async move {
+            if cycles.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                panic!("synthetic provider panic");
+            }
+            Ok(())
+        })
+        .await;
+        if let Err(error) = &result {
+            // The payload stays in the local log; Sentry sees fixed text.
+            assert!(error.downcast_ref::<ProviderPanicked>().is_some());
+            assert!(!error.to_string().contains("synthetic provider panic"));
+            assert!(matches!(
+                backoff::classify_failure(error.as_ref()),
+                FailureClass::Transient
+            ));
+        }
+        outcomes.push(result.is_ok());
+    }
+    assert_eq!(
+        outcomes,
+        [false, true],
+        "the second cycle runs and succeeds"
+    );
+    assert_eq!(sibling.await.unwrap(), "sibling done");
+}
+
+#[tokio::test]
 async fn dropping_a_provider_task_aborts_it() {
     let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel::<()>();

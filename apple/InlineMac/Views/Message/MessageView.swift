@@ -620,17 +620,7 @@ class MessageViewAppKit: NSView {
     return view
   }()
 
-  private lazy var voiceMessageView: NSHostingView<VoiceMessageBubble>? = {
-    guard hasVoiceInDocumentSlot else { return nil }
-
-    let view = NSHostingView(rootView: VoiceMessageBubble(
-      message: fullMessage.message,
-      outgoing: usesOutgoingBubbleStyle,
-      maxWidth: props.layout.document?.size.width ?? Theme.voiceMessageViewWidth,
-      mode: .embeddedBubble
-    ))
-    return view
-  }()
+  private lazy var voiceMessageView = VoiceMessageView()
 
   /// Attachments
   ///
@@ -897,12 +887,7 @@ class MessageViewAppKit: NSView {
 
     let desiredView: NSView?
     if hasVoiceInDocumentSlot {
-      voiceMessageView?.rootView = VoiceMessageBubble(
-        message: fullMessage.message,
-        outgoing: usesOutgoingBubbleStyle,
-        maxWidth: props.layout.document?.size.width ?? Theme.voiceMessageViewWidth,
-        mode: .embeddedBubble
-      )
+      voiceMessageView.configure(message: fullMessage.message, outgoing: usesOutgoingBubbleStyle)
       desiredView = voiceMessageView
     } else if let album = props.album, album.hasFiles {
       let files = albumFilesView ?? {

@@ -41,6 +41,8 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
   ) -> Bool {
     AgentControlErrors.report = { ToastManager.shared.showToast($0, type: .error) }
     AgentControlErrors.notice = { ToastManager.shared.showToast($0, type: .info) }
+    // Before any chat video plays, so silent and muted ones leave other apps' audio playing.
+    InlineAudioSession.shared.restWhenIdle()
     // After launch work, so reading Focus never delays the first frame.
     Task { @MainActor in FocusStatusReporter.shared.start() }
     // One-time refresh attempt on launch (covers normal unlocked launches).

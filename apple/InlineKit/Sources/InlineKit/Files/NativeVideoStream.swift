@@ -127,6 +127,9 @@ public final class NativeVideoStream: NSObject, AVAssetResourceLoaderDelegate, @
     }
   }
 
+  /// Reads of a part the download reported written, 50 ms apart, before the request fails.
+  static let maximumFailedReads = 100
+
   /// Serves `[start, end)` (to the file's end when `end` is nil) one part at a time, each as
   /// soon as the download has written it.
   static func serve(
@@ -137,6 +140,7 @@ public final class NativeVideoStream: NSObject, AVAssetResourceLoaderDelegate, @
     let partSize = UInt64(NativeFileDownloader.partSize)
     var offset = start
     var knownTotal: UInt64?
+    var failedReads = 0
     while true {
       try Task.checkCancellation()
       if let knownTotal, offset >= min(end ?? knownTotal, knownTotal) { return }
@@ -152,9 +156,13 @@ public final class NativeVideoStream: NSObject, AVAssetResourceLoaderDelegate, @
       case let .partial(body):
         guard let data = read(body, offset: offset, count: count) else {
           // The body moves when the download finishes; a later wait finds the finished file.
+          // Seconds of failed reads mean something else is wrong, and the player is told.
+          failedReads += 1
+          guard failedReads < Self.maximumFailedReads else { throw CocoaError(.fileReadUnknown) }
           try await Task.sleep(for: .milliseconds(50))
           continue
         }
+        failedReads = 0
         respond(data); offset += count
       case let .complete(file):
         guard let data = read(file, offset: offset, count: count) else { throw CocoaError(.fileReadUnknown) }

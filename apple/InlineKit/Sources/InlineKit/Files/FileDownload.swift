@@ -766,39 +766,60 @@ public final class FileDownloader: NSObject, Sendable {
   static let preloadByteCount: UInt64 = 2 * 1_024 * 1_024
   private static let maximumPreloads = 3
 
-  /// Videos whose start was fetched, or is being fetched, since launch.
+  /// Videos whose start was fetched, is being fetched, or cannot be fetched, since launch.
   private var preloadedVideos: Set<Int64> = []
-  private var preloadTasks: [Int64: Task<Void, Never>] = [:]
+  private var preloadTasks: [Int64: (run: UInt64, task: Task<Void, Never>)] = [:]
+  private var preloadRuns: UInt64 = 0
 
   /// Fetches the start of a video too large to download on its own, so it begins at once when it
   /// is opened. Needs no progress and reports no failure: opening the video fetches whatever is
   /// missing. At most a few run at a time; a video skipped now is asked for when next shown.
+  /// None run in Low Power Mode, which stops chat videos playing by themselves too.
   public func preloadVideoStart(_ video: VideoInfo, for message: Message) {
     let id = video.id
     guard message.messageId > 0, video.video.videoId > 0, video.video.localPath == nil,
           !preloadedVideos.contains(id), preloadTasks.count < Self.maximumPreloads, cacheMaintenanceDepth == 0,
-          sessionResetTask == nil, !isVideoDownloadActive(videoId: id), let source = try? NativeMessageFileDownload(auth: auth)
+          sessionResetTask == nil, !ProcessInfo.processInfo.isLowPowerModeEnabled,
+          !isVideoDownloadActive(videoId: id), let source = try? NativeMessageFileDownload(auth: auth)
     else { return }
     preloadedVideos.insert(id)
     knownAccountIDs.insert(source.accountToken.userID)
     let destination = FileCache.getUrl(for: .videos, localPath: "preload-\(UUID().uuidString).mp4")
     let manager = nativeManager
-    preloadTasks[id] = Task { [weak self] in
+    preloadRuns &+= 1
+    let run = preloadRuns
+    let task = Task { [weak self] in
+      var failure: (any Error)?
       do {
         try await source.downloadStart(
           media: .video(video.video.videoId), message: message, to: destination,
           byteCount: Self.preloadByteCount, manager: manager
         )
       } catch {
-        self?.preloadedVideos.remove(id)
+        failure = error
       }
-      self?.preloadTasks[id] = nil
+      // A cancelled run that ends late leaves a newer preload of the same video alone.
+      guard let self, preloadTasks[id]?.run == run else { return }
+      preloadTasks[id] = nil
+      // Only a failure that may pass is tried again; a file this path cannot serve is not asked
+      // for each time its row is shown.
+      if let failure, Self.preloadMayRetry(after: failure) {
+        preloadedVideos.remove(id)
+      }
     }
+    preloadTasks[id] = (run, task)
+  }
+
+  /// A cancellation, a network failure or a server error such as a 503 during a deploy.
+  nonisolated static func preloadMayRetry(after error: any Error) -> Bool {
+    if error is CancellationError || NativeFileDownloader.isRetryableTransportFailure(error) { return true }
+    if case let .rpcError(_, _, code) = error as? RealtimeDirectRpcError { return (500 ... 599).contains(code) }
+    return false
   }
 
   /// Returns the cancelled tasks, which still hold their files until they end.
   private func cancelPreloads() -> [Task<Void, Never>] {
-    let tasks = Array(preloadTasks.values)
+    let tasks = preloadTasks.values.map(\.task)
     tasks.forEach { $0.cancel() }
     preloadTasks.removeAll()
     preloadedVideos.removeAll()

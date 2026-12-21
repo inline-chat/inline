@@ -571,6 +571,13 @@ private actor GridSessionTestBackend: InlineAudioSessionBackend {
     try? await suspend(.invalidate)
   }
 
+  /// Setting the resting category never waits, so it is counted apart from the operations.
+  private(set) var rests = 0
+
+  func rest() async {
+    rests += 1
+  }
+
   func operation(at index: Int) async -> Operation {
     let id = UUID()
     return await withTaskCancellationHandler {
@@ -626,6 +633,133 @@ private actor GridSessionTestBackend: InlineAudioSessionBackend {
     observers[index]?.removeValue(forKey: id)?.resume(returning: .drained)
     if observers[index]?.isEmpty == true {
       observers[index] = nil
+    }
+  }
+}
+
+@MainActor
+@Suite("A paused video gives way", .timeLimit(.minutes(1)))
+struct InlineAudioSessionYieldTests {
+  @Test(
+    "A video paused in Picture in Picture keeps the sound only until something else asks for it",
+    arguments: [InlineAudioSession.Owner.voice, .recording, .draftPreview, .video, .call]
+  )
+  func pausedVideoGivesWay(to owner: InlineAudioSession.Owner) throws {
+    let backend = GridSessionTestBackend()
+    let session = InlineAudioSession(backend: backend)
+    defer { Task { await backend.drain() } }
+    let video = try session.acquire(.video)
+    #expect(session.voiceDenial != nil)
+    #expect(throws: (any Error).self) { try session.validateGridAdmission() }
+
+    let letGo = YieldCount()
+    session.yieldWhenAsked(video) {
+      letGo.value += 1
+      session.release(video)
+    }
+    #expect(session.voiceDenial == nil)
+    try session.validateGridAdmission()
+    #expect(letGo.value == 0)
+    #expect(session.owns(video))
+
+    let next = try session.acquire(owner)
+    #expect(letGo.value == 1)
+    #expect(!session.owns(video))
+    #expect(session.owns(next))
+  }
+
+  @Test("Playing again, or letting go first, ends the offer")
+  func playingAgainKeepsTheSound() throws {
+    let backend = GridSessionTestBackend()
+    let session = InlineAudioSession(backend: backend)
+    defer { Task { await backend.drain() } }
+    let video = try session.acquire(.video)
+    let letGo = YieldCount()
+    session.yieldWhenAsked(video) { letGo.value += 1 }
+    session.keep(video)
+    #expect(session.voiceDenial != nil)
+    #expect(throws: (any Error).self) { try session.acquire(.recording) }
+    #expect(session.owns(video))
+
+    session.yieldWhenAsked(video) { letGo.value += 1 }
+    session.release(video)
+    let voice = try session.acquire(.voice)
+    #expect(session.owns(voice))
+    #expect(letGo.value == 0)
+  }
+
+  @Test("A request refused after its takeover callback leaves the paused video its sound")
+  func aRefusedRequestTakesNothing() throws {
+    let backend = GridSessionTestBackend()
+    let session = InlineAudioSession(backend: backend)
+    defer { Task { await backend.drain() } }
+    let video = try session.acquire(.video)
+    let letGo = YieldCount()
+    session.yieldWhenAsked(video) {
+      letGo.value += 1
+      session.release(video)
+    }
+    // The video plays again while the request is being admitted.
+    session.willAcquire = { _ in session.keep(video) }
+    #expect(throws: (any Error).self) { try session.acquire(.recording) }
+    #expect(session.owns(video))
+    #expect(letGo.value == 0)
+  }
+
+  @Test("An owner that does not let go still loses the session")
+  func theLeaseGoesEvenIfTheOwnerForgets() throws {
+    let backend = GridSessionTestBackend()
+    let session = InlineAudioSession(backend: backend)
+    defer { Task { await backend.drain() } }
+    let video = try session.acquire(.video)
+    session.yieldWhenAsked(video) {}
+    let voice = try session.acquire(.voice)
+    #expect(!session.owns(video))
+    #expect(session.owns(voice))
+  }
+}
+
+@MainActor
+private final class YieldCount {
+  var value = 0
+}
+
+@MainActor
+@Suite("Resting audio category", .timeLimit(.minutes(1)))
+struct InlineAudioSessionRestTests {
+  @Test("Launch sets the resting category, and a media services reset sets it again")
+  func launchAndResetRest() async throws {
+    let backend = GridSessionTestBackend()
+    let session = InlineAudioSession(backend: backend)
+    defer { Task { await backend.drain() } }
+    try await #require(session.restWhenIdle()).value
+    #expect(await backend.rests == 1)
+
+    session.invalidate()
+    try await expectOperation(.invalidate, at: 0, backend: backend)
+    try await backend.completeNext()
+    try await waitForRests(2, backend: backend)
+    #expect(await backend.rests == 2)
+  }
+
+  @Test("A reset during Grid quarantines and leaves the category to Grid")
+  func gridResetDoesNotRest() async throws {
+    let backend = GridSessionTestBackend()
+    let session = InlineAudioSession(backend: backend)
+    defer { Task { await backend.drain() } }
+    _ = try await startGrid(session, backend: backend)
+    session.invalidate()
+    #expect(session.isQuarantined)
+    // Anything queued by the reset would run before this.
+    try await #require(session.restWhenIdle()).value
+    #expect(await backend.rests == 1)
+  }
+
+  private func waitForRests(_ total: Int, backend: GridSessionTestBackend) async throws {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+    while await backend.rests < total {
+      guard ContinuousClock.now < deadline else { Issue.record("rest() was not called"); return }
+      try await Task.sleep(for: .milliseconds(5))
     }
   }
 }

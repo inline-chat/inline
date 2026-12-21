@@ -355,11 +355,13 @@ final class MessageReactionsView: NSView {
     )
   }
 
+  /// For a view kept for another message: its chips are kept by emoji, so none may finish the last message's arrival.
   private func stopArrivals() {
     arriving = []
     sparking = nil
     spark?.removeFromSuperlayer()
     spark = nil
+    for chip in chipsByEmoji.values { chip.stopMotion() }
   }
 
   private static func lightened(_ color: CGColor) -> CGColor {

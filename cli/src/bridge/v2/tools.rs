@@ -582,6 +582,7 @@ impl Tools {
                     .cloned()
                     .unwrap_or_else(|| self.config.folder.clone());
                 let roots = [folder.as_path(), self.config.attachments_dir.as_path()];
+                let seed = return_seed(work.chat, call.turn_id.as_str(), &call.call_id);
                 return_local_file(
                     &self.config.bot,
                     ReturnFile {
@@ -590,7 +591,7 @@ impl Tools {
                         roots: &roots,
                         attachments: &[],
                         attachment_cache_dir: &self.config.attachments_dir,
-                        idempotency_seed: &call.call_id,
+                        idempotency_seed: &seed,
                     },
                 )
                 .await
@@ -2173,11 +2174,44 @@ fn input_schema(name: &str) -> Value {
     })
 }
 
+/// What a returned file's upload is bound to. A real turn binds it, so a
+/// provider's retry under a new call ID posts the file once. Claude's tool
+/// server, and OpenCode outside a turn, name every call's turn "mcp"; those
+/// calls are each their own request (no proxy cuts them off to retry), so
+/// the call ID binds them and the same file can be sent again later.
+fn return_seed(chat_id: i64, turn_id: &str, call_id: &str) -> String {
+    if turn_id == "mcp" {
+        format!("{chat_id}:call:{call_id}")
+    } else {
+        format!("{chat_id}:turn:{turn_id}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use inline_agent_bridge::group::{TOOL_CATALOG, ToolTarget, tool};
 
     use super::*;
+
+    #[test]
+    fn a_returned_file_is_bound_to_its_turn_or_to_its_call_outside_one() {
+        // A real turn: a retry under a new call ID is the same upload.
+        assert_eq!(
+            return_seed(7, "turn-1", "call-a"),
+            return_seed(7, "turn-1", "call-b")
+        );
+        assert_ne!(
+            return_seed(7, "turn-1", "call-a"),
+            return_seed(7, "turn-2", "call-a")
+        );
+        // Claude and OpenCode outside a turn say "mcp" for every call: each
+        // call is its own upload, so the same file can be sent again.
+        assert_ne!(
+            return_seed(7, "mcp", "call-a"),
+            return_seed(7, "mcp", "call-b")
+        );
+        assert_ne!(return_seed(7, "turn-1", "x"), return_seed(8, "turn-1", "x"));
+    }
 
     fn history_message(message_id: i64, sender: i64, text: &str) -> inline_client::MessageRecord {
         inline_client::MessageRecord {

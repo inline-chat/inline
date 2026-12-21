@@ -399,6 +399,21 @@ impl CommandSender {
             .await
             .map_err(|error| mpsc::error::SendError(error.0.command))
     }
+    /// Sends under a lease the caller already holds, so input admitted
+    /// before an update began draining still reaches its work.
+    pub(crate) async fn send_leased(
+        &self,
+        command: Command,
+        lease: crate::bridge::update_activity::Lease,
+    ) -> Result<(), mpsc::error::SendError<Command>> {
+        self.0
+            .send(AdmittedCommand {
+                command,
+                _lease: lease,
+            })
+            .await
+            .map_err(|error| mpsc::error::SendError(error.0.command))
+    }
     fn downgrade(&self) -> WeakCommandSender {
         WeakCommandSender(self.0.downgrade())
     }

@@ -44,6 +44,12 @@ export const detectTransparency = async (image: HTMLImageElement, src: string): 
       element.width = PHOTO_SAMPLE_SIDE
       element.height = PHOTO_SAMPLE_SIDE
       canvas = element.getContext("2d", { willReadFrequently: true })
+      if (canvas) {
+        // Averages each cell, as sharp on the server and Core Graphics on Apple do. The default
+        // "low" samples a few pixels, so a small hole in a large photo could read as transparent.
+        canvas.imageSmoothingEnabled = true
+        canvas.imageSmoothingQuality = "high"
+      }
     }
     if (!canvas) return false
     canvas.clearRect(0, 0, PHOTO_SAMPLE_SIDE, PHOTO_SAMPLE_SIDE)

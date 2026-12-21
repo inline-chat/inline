@@ -1558,6 +1558,108 @@ async fn slash_command_runs_an_installed_skill_but_never_shadows_inline() {
 }
 
 #[tokio::test]
+async fn a_skill_command_whose_work_cannot_be_looked_up_runs_on_redelivery() {
+    let (mut runtime, harness, mut cleanup) = fixture(false);
+    let failures = Arc::new(AtomicUsize::new(usize::MAX));
+    Arc::get_mut(&mut runtime.agent).unwrap().owner = Arc::new(FlakyOwner(failures.clone()));
+    let catalog = super::skills::SkillCatalog {
+        vocabulary: runtime.config.vocabulary,
+        harness: runtime.agent.harness.clone(),
+        amp_cli: None,
+    };
+    runtime.skills = Some(SkillPublisher {
+        catalog,
+        folder: runtime.config.folder.clone(),
+        provider_id: "claude".into(),
+        api_base_url: String::new(),
+        bot_token: String::new(),
+    });
+    let folder = runtime.thread_folder(9);
+    runtime.listed_skills.insert(
+        folder,
+        (
+            tokio::time::Instant::now(),
+            vec![Skill {
+                key: "gh-fix-ci".to_owned(),
+                description: None,
+            }],
+        ),
+    );
+    let text = format!("/gh_fix_ci@{} the build", runtime.config.bot_username);
+    let message = MessageRecord {
+        chat_id: InlineId::new(9),
+        message_id: InlineId::new(903),
+        sender_id: InlineId::new(1),
+        timestamp: 1,
+        is_outgoing: false,
+        content: inline_client::MessageContent::Text { text: text.clone() },
+        reply_to_message_id: None,
+        metadata: Default::default(),
+        transaction: None,
+    };
+    let group = GroupMessage {
+        chat_id: 9,
+        message_id: 903,
+        author: inline_agent_bridge::group::Author {
+            user_id: 1,
+            display_name: "Owner".into(),
+            kind: inline_agent_bridge::group::AuthorKind::Human,
+        },
+        conversation: Conversation::Dm,
+        via: Default::default(),
+        text,
+        entities: vec![inline_agent_bridge::group::MessageEntity::Command {
+            offset: 0,
+            length: 10,
+            name: "gh_fix_ci".into(),
+            target_user_id: Some(2),
+        }],
+        reply_to: None,
+        sent_at: 1,
+    };
+    let decision = IntakeDecision::Act {
+        reason: DirectReason::Command,
+        join: false,
+        required: Operation::StartWork,
+    };
+    // The owner connection is reconnecting: the work can't be looked up.
+    let error = runtime
+        .act(
+            &message,
+            &group,
+            &decision,
+            Operation::StartWork,
+            Grants::OWNER,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(error.downcast_ref::<WorkUnavailable>().is_some(), "{error}");
+    // It is back; the held delivery brings the same command again.
+    failures.store(0, Ordering::SeqCst);
+    runtime
+        .act(
+            &message,
+            &group,
+            &decision,
+            Operation::StartWork,
+            Grants::OWNER,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    until(|| !harness.session.received.lock().unwrap().is_empty()).await;
+    assert_eq!(
+        harness.session.received.lock().unwrap()[0].content.text,
+        "Use the `gh-fix-ci` skill for this request.\n\nthe build"
+    );
+    let handle = runtime.works.remove(&9).unwrap();
+    cleanup.tasks.push(handle.task);
+}
+
+#[tokio::test]
 async fn unknown_native_manifest_keeps_claudes_compact_control() {
     let (mut runtime, _, _cleanup) = fixture(false);
     let document = runtime.settings_document(9, &Catalog::default()).await;
@@ -3959,4 +4061,145 @@ async fn stop_is_answered_while_the_outbox_retries() {
         assert!(waited <= bound, "{script:?}: stop waited {waited:?}");
         assert!(tries.len() >= 2, "{script:?}: the card is still retried");
     }
+}
+
+/// A file server that takes the connection and says nothing until released,
+/// so a download from it waits.
+async fn stalled_file_server(cleanup: &mut Cleanup) -> (std::net::SocketAddr, oneshot::Sender<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (release, released) = oneshot::channel::<()>();
+    cleanup.tasks.push(tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let _ = released.await;
+        drop(socket);
+    }));
+    (address, release)
+}
+
+fn spawn_dm_work(runtime: &mut Runtime) {
+    let handle = work::spawn(
+        runtime.agent.clone(),
+        9,
+        Known {
+            agent_session_id: Some(1),
+            native: Some(ProviderSessionId::new("fault-session").unwrap()),
+            from_v1: false,
+            fork_from: None,
+            fork_at: None,
+        },
+        OutputMode::Detailed,
+        SettingsChange::default(),
+    );
+    runtime.works.insert(9, handle);
+}
+
+/// Hands the DM's work input for `message`, with a file from `address` when
+/// one is given; returns its input ID.
+async fn hand_over_input(
+    runtime: &mut Runtime,
+    message: i64,
+    file_from: Option<std::net::SocketAddr>,
+) -> String {
+    let (id, command) = input(runtime, message);
+    let Command::Input {
+        mut input,
+        pending,
+        message_id,
+        ..
+    } = command
+    else {
+        unreachable!()
+    };
+    if let Some(address) = file_from {
+        input.content.attachments = vec![inline_agent_bridge::InputAttachment {
+            kind: inline_agent_bridge::InputAttachmentKind::File,
+            uri: format!("https://{address}/report.pdf"),
+            local_uri: None,
+            mime_type: Some("application/pdf".into()),
+            file_name: Some("report.pdf".into()),
+            size_bytes: Some(400_000_000),
+            width: None,
+            height: None,
+            duration_ms: None,
+        }];
+    }
+    runtime
+        .hand_over(9, *input, pending, message_id, false, None)
+        .await
+        .unwrap();
+    id
+}
+
+/// A file that takes long to download never holds up the run loop (other
+/// chats, /stop), and later input in its chat still reaches the agent after
+/// it, in order.
+#[tokio::test]
+async fn a_slow_download_waits_off_the_loop_and_keeps_its_chat_in_order() {
+    let (mut runtime, harness, mut cleanup) = fixture(false);
+    spawn_dm_work(&mut runtime);
+    let (address, release) = stalled_file_server(&mut cleanup).await;
+    let started = Instant::now();
+    let file_id = hand_over_input(&mut runtime, 10, Some(address)).await;
+    let text_id = hand_over_input(&mut runtime, 11, None).await;
+    assert!(started.elapsed() < Duration::from_secs(1));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(harness.session.sends.load(Ordering::SeqCst), 0);
+    assert!(runtime.downloads[&9].busy());
+    // The download fails; the file still goes, as its Inline link, then the text.
+    release.send(()).unwrap();
+    until(|| harness.session.sends.load(Ordering::SeqCst) == 2).await;
+    let received = harness.session.received.lock().unwrap().clone();
+    assert_eq!(received[0].id.as_str(), file_id);
+    assert!(received[0].content.attachments[0].local_uri.is_none());
+    assert_eq!(received[1].id.as_str(), text_id);
+    assert!(!runtime.downloads[&9].busy());
+}
+
+/// /stop drops a file still downloading and what waits behind it; neither
+/// starts a turn later.
+#[tokio::test]
+async fn stop_drops_input_still_downloading() {
+    let (mut runtime, harness, mut cleanup) = fixture(false);
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    spawn_dm_work(&mut runtime);
+    let (address, release) = stalled_file_server(&mut cleanup).await;
+    let file_id = hand_over_input(&mut runtime, 20, Some(address)).await;
+    let text_id = hand_over_input(&mut runtime, 21, None).await;
+    let stop = MessageRecord {
+        chat_id: InlineId::new(9),
+        message_id: InlineId::new(22),
+        sender_id: InlineId::new(1),
+        timestamp: 1,
+        is_outgoing: false,
+        reply_to_message_id: None,
+        transaction: None,
+        content: inline_client::MessageContent::Text {
+            text: "/stop".into(),
+        },
+        metadata: inline_client::MessageMetadata {
+            sender_is_bot: Some(false),
+            entities: vec![inline_client::MessageEntityRecord {
+                kind: "TYPE_BOT_COMMAND".into(),
+                offset: 0,
+                length: 5,
+                user_id: None,
+                agent_id: None,
+                group_id: None,
+                chat_id: None,
+                value: None,
+            }],
+            ..Default::default()
+        },
+    };
+    runtime.on_message(&stop).await.unwrap();
+    assert_eq!(state(&runtime, &file_id), Some(InputState::Discarded));
+    assert_eq!(state(&runtime, &text_id), Some(InputState::Discarded));
+    assert!(!runtime.downloads.contains_key(&9));
+    let _ = release.send(());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(harness.session.sends.load(Ordering::SeqCst), 0);
+    // Later input goes straight to the work again.
+    hand_over_input(&mut runtime, 23, None).await;
+    until(|| harness.session.sends.load(Ordering::SeqCst) == 1).await;
 }

@@ -79,16 +79,26 @@ public final class MediaVideoPlayer {
   /// `position` continues the video where it was left and keeps that up to date. `startTime`
   /// wins over it, for a viewer taking over from a video playing in the chat. `hasAudio` is what
   /// the message says; only a true one is trusted, so a silent start can never skip the session.
-  public init(
+  public convenience init(
     url: URL, stream: NativeVideoStream? = nil, fallbackDuration: Double = 0, hasAudio: Bool? = nil,
     position: MediaPlaybackKey? = nil, startTime: Double? = nil
+  ) {
+    self.init(
+      url: url, stream: stream, fallbackDuration: fallbackDuration, hasAudio: hasAudio, position: position,
+      startTime: startTime, positions: .shared
+    )
+  }
+
+  init(
+    url: URL, stream: NativeVideoStream?, fallbackDuration: Double, hasAudio: Bool?,
+    position: MediaPlaybackKey?, startTime: Double?, positions: MediaPlaybackPositionStore
   ) {
     self.url = url
     self.stream = stream
     self.fallbackDuration = fallbackDuration
     self.hasAudio = hasAudio == true ? true : nil
     positionKey = position
-    positions = .shared
+    self.positions = positions
     let asset = stream?.asset ?? AVURLAsset(url: url)
     player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
     player.actionAtItemEnd = .pause
@@ -124,8 +134,9 @@ public final class MediaVideoPlayer {
 
   // MARK: - State
 
+  /// Playing, or about to: the player itself stays paused while the audio session activates.
   public var isPlaying: Bool {
-    wantsPlay || startsAfterSeek || player.timeControlStatus != .paused
+    wantsPlay || startsAfterSeek || isStartingSession || player.timeControlStatus != .paused
   }
 
   /// Waiting on data (or on track inspection) while playback was asked for.
@@ -430,7 +441,13 @@ public final class MediaVideoPlayer {
     }
     // Buffering is still an active playback request; keep ownership until paused.
     guard player.timeControlStatus != .paused || startsAfterSeek else {
-      if !keepsSessionWhilePaused { releaseSession() }
+      if keepsSessionWhilePaused, let sessionToken {
+        // Picture in Picture keeps it for its play button, but anything else that asks gets it:
+        // a voice message, recording, Grid or another video.
+        InlineAudioSession.shared.yieldWhenAsked(sessionToken) { [weak self] in self?.releaseSession() }
+      } else {
+        releaseSession()
+      }
       return
     }
     if !acquireSession() {
@@ -452,7 +469,10 @@ public final class MediaVideoPlayer {
       return true
     }
     let session = InlineAudioSession.shared
-    if let sessionToken, session.owns(sessionToken) { return !sessionIsStarting }
+    if let sessionToken, session.owns(sessionToken) {
+      session.keep(sessionToken)
+      return !sessionIsStarting
+    }
 
     do {
       let token = try session.acquire(.video)
@@ -511,22 +531,61 @@ public final class MediaVideoPlayer {
   // MARK: - Other audio
 
   private var isStartingSession: Bool { false }
+  /// What the player last did, so a stall that recovers is not a new start.
+  private var lastStatus: AVPlayer.TimeControlStatus = .paused
+  private var wasMuted: Bool?
+  /// Started or unmuted, and not yet playing: the sound is taken once frames move.
+  private var takesSoundWhenPlaying = false
 
+  /// The last one started wins: the video takes the sound once it really plays after being
+  /// started or unmuted, by any control (`AVPlayerView`'s and Picture in Picture's too), and
+  /// audio that starts later pauses it (`pauseForOtherAudio`), even while it is still loading.
+  /// Buffering, a stall and muting take nothing.
   private func updateSession(observedStatus _: AVPlayer.TimeControlStatus? = nil) {
-    guard !isStopped, !isFailed, player.timeControlStatus != .paused else { return }
+    let status = player.timeControlStatus
+    let unmuted = wasMuted == true && !player.isMuted
+    if status == .paused || player.isMuted || isStopped || isFailed {
+      takesSoundWhenPlaying = false
+    } else if lastStatus == .paused || unmuted {
+      takesSoundWhenPlaying = true
+      claimSound()
+    }
+    lastStatus = status
+    wasMuted = player.isMuted
+    guard takesSoundWhenPlaying, status == .playing else { return }
+    takesSoundWhenPlaying = false
     pauseOtherAudio()
   }
 
+  /// Playback waits on nothing here; the player's status decides when the sound is taken.
   private func acquireSession() -> Bool {
     guard !isFailed else { return false }
-    pauseOtherAudio()
+    claimSound()
     return true
+  }
+
+  /// Marks this video as the one audio that starts from now on pauses.
+  private func claimSound() {
+    guard hasAudio != false, !player.isMuted else { return }
+    Self.audible = self
   }
 
   private func pauseOtherAudio() {
     guard hasAudio != false, !player.isMuted else { return }
+    Self.audible = self
     if SharedAudioPlayer.shared.state.isPlaying { SharedAudioPlayer.shared.pause() }
     AudioPlaybackCenter.shared.yieldSystemControls()
+  }
+
+  /// The video that last took, or is about to take, the sound.
+  private static weak var audible: MediaVideoPlayer?
+
+  /// Pauses the video that took the sound, or is loading to take it, if it still has sound;
+  /// audio has started.
+  static func pauseForOtherAudio() {
+    guard let video = audible, !video.isStopped, video.hasAudio != false, !video.player.isMuted, video.isPlaying
+    else { return }
+    video.pause()
   }
 
   private func releaseSession() {}

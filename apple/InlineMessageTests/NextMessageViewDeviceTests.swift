@@ -124,8 +124,9 @@ struct NextMessageViewDeviceTests {
     if let low = samples.min(), let high = samples.max() {
       #expect(high - low < 0.12, "nodes on different clocks: \(samples)")
     }
+    // A new pill springs open from its emoji.
     let reaction = try #require(view.reactionViews.values.first?.layer.presentation())
-    #expect(reaction.opacity > 0.02 && reaction.opacity < 0.98)
+    #expect(reaction.transform.m11 > 0.02 && reaction.transform.m11 < 0.98, "pill scale \(reaction.transform.m11)")
 
     // Retarget mid-flight: the bubble continues from where it is instead of jumping.
     let beforeRetarget = try #require(view.bubbleContentView.layer.presentation()).frame
@@ -1685,7 +1686,7 @@ struct NextMessageViewDeviceTests {
           ("bubble width", progress(presentedBubble.width, from: oldBubble.width, to: newBubble.width)),
         ].compactMap { label, value in value.map { (label, $0) } }
         report.append("\(name) \(step): " + samples.map { "\($0.0) \(String(format: "%.2f", $0.1))" }.joined(separator: ", ")
-          + (pill.map { ", pill opacity \(String(format: "%.2f", $0.opacity))" } ?? ""))
+          + (pill.map { ", pill scale \(String(format: "%.2f", $0.transform.m11))" } ?? ""))
         let label = "\(name) \(step)"
         if samples.isEmpty, step == "add", pill == nil { failures.append("\(label): nothing changed and no pill appeared") }
         for (part, value) in samples where !(0.02 ... 0.98).contains(value) {
@@ -1694,8 +1695,9 @@ struct NextMessageViewDeviceTests {
         if let low = samples.map(\.1).min(), let high = samples.map(\.1).max(), high - low > 0.15 {
           failures.append("\(label): parts on different clocks \(samples)")
         }
-        if step == "add", let pill, !(0.02 ... 0.98).contains(Double(pill.opacity)) {
-          failures.append("\(label): the pill did not fade in (opacity \(pill.opacity))")
+        // A new pill springs open from its emoji, so mid-flight it is not at its full size yet.
+        if step == "add", let pill, abs(pill.transform.m11 - 1) < 0.02 {
+          failures.append("\(label): the pill did not spring open (scale \(pill.transform.m11))")
         }
         let pills = view.bubbleContentView.subviews.filter { $0 is MessageReactionPillView }
         if pills.count != (view.layout?.reactionOrder.count ?? 0) {

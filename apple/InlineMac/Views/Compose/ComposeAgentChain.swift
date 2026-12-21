@@ -100,6 +100,8 @@ struct ComposeAgentChainBar: View {
       .padding(.leading, 6)
       .padding(.trailing, 8)
       .frame(height: 28)
+      // Usage and labels can arrive after the first frame; ease them in.
+      .animation(.easeOut(duration: 0.18), value: model.hasUsage)
     }
   }
 }
@@ -118,9 +120,17 @@ struct ComposeAgentUsageButton: View {
   }
 
   var body: some View {
+    // Bots whose bridge reports no usage (Muse, Grok) get no ring at all.
+    if showsContext ? model.hasUsage : model.hasUsageLimits {
+      ring
+        .transition(.opacity.combined(with: .scale(scale: 0.6)))
+    }
+  }
+
+  private var ring: some View {
     let fill = showsContext ? model.contextFill : nil
     let fraction = fill?.fraction ?? mostUsedLimit.map { Double($0) / 100 }
-    Button {
+    return Button {
       model.prepareUsage()
       isShowingUsage.toggle()
     } label: {
@@ -196,26 +206,24 @@ private struct ComposeAgentUsagePopover: View {
           fraction: fill.fraction
         )
       }
-    } else if let item = model.usageItem, let description = item.description {
+    } else if let description = model.usageItem?.description {
       Text(description)
         .font(.callout)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
-    } else if let problem = model.settingsState?.problem {
-      Label(problem.message, systemImage: "exclamationmark.triangle")
-        .font(.callout)
-        .foregroundStyle(.secondary)
-    } else if model.settingsState?.phase == .loaded {
-      Text("No usage reported yet. It shows after \(model.agentName)’s next turn.")
-        .font(.callout)
-        .foregroundStyle(.secondary)
-    } else {
+    } else if model.settingsState?.phase == .loading {
+      // An Agent known to report usage, its settings for this chat on the way.
       HStack(spacing: 6) {
         ProgressView().controlSize(.small)
         Text("Asking \(model.agentName)…")
           .font(.callout)
           .foregroundStyle(.secondary)
       }
+    } else {
+      Text("No usage reported yet. It shows after \(model.agentName)’s next turn.")
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
     }
   }
 

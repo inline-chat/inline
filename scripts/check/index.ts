@@ -3,19 +3,26 @@
 //
 // - Plans only the checks the changed files can affect (package closure, app inputs).
 // - Reuses a pass for identical inputs: local receipts, or the CI lane marker.
-// - Runs heavy checks one at a time per machine (a shared lock). A run snapshots the
-//   worktree when it starts, so agents editing the same worktree share one build.
+// - Runs heavy checks one at a time per machine (a shared lock, taken in arrival order;
+//   see lock.ts). A run snapshots the worktree when it starts, so agents editing the same
+//   worktree share one build.
 // - When this Mac is busy and a remote Mac is configured and idle, ships the snapshot
 //   there and builds it in a warm workspace.
+// - `--lock -- <command>` runs any other heavy command (simulator tests, xcodebuild) in
+//   the same line: it waits its turn, holds the lock while the command runs, and frees it
+//   when the command ends or this process is stopped.
 //
 // Usage: bun run check [--only package:InlineKit,app:macos] [--where auto|local|remote]
 //                      [--filter <swift test filter>] [--dry-run] [--force]
+//        bun run check --lock -- <command>
 import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync, appendFileSync, copyFileSync } from "node:fs"
 import { homedir, cpus, loadavg, tmpdir } from "node:os"
 import path from "node:path"
 import { createHash } from "node:crypto"
 import { digestTreeLines } from "../ci/validation-gates.mjs"
 import { planChecks, hostAvailable, type Check, type HostLoad } from "./plan"
+import { heavyLock, describeWait, type Owner } from "./lock"
+import { allGone, processTree, signalAll } from "./stop"
 
 const args = process.argv.slice(2)
 const flag = (name: string) => args.includes(`--${name}`)
@@ -25,10 +32,16 @@ const option = (name: string) => {
 }
 // An unknown flag (or --help) prints the usage instead of starting a full run: `--help` once
 // built every affected package and app for 22 minutes.
-const usage = "Usage: bun run check [--only package:InlineKit,app:macos] [--where auto|local|remote] [--filter <swift test filter>] [--dry-run] [--force]"
+const usage = "Usage: bun run check [--only package:InlineKit,app:macos] [--where auto|local|remote] [--filter <swift test filter>] [--dry-run] [--force]\n       bun run check --lock -- <command>"
+// `--lock -- <command>`: everything after it is the command (`bun run` keeps the `--`).
+const lockCommand = args[0] === "--lock" ? args.slice(args[1] === "--" ? 2 : 1) : undefined
+if (lockCommand?.length === 0) {
+  console.error(`--lock needs a command\n${usage}`)
+  process.exit(2)
+}
 const valued = new Set(["--where", "--filter", "--only"])
 const known = new Set([...valued, "--dry-run", "--force"])
-for (let index = 0; index < args.length; index++) {
+for (let index = 0; !lockCommand && index < args.length; index++) {
   if (known.has(args[index])) {
     if (valued.has(args[index])) index++
     continue
@@ -45,10 +58,10 @@ const force = flag("force")
 
 const state = path.join(homedir(), ".cache", "inline-check")
 const receipts = path.join(state, "receipts")
-const lockDir = path.join(state, "heavy.lock")
 const logs = path.join(state, "logs")
 mkdirSync(receipts, { recursive: true })
 mkdirSync(logs, { recursive: true })
+const lock = heavyLock(state)
 
 interface Config { remote?: string; remoteRoot?: string }
 const config: Config = (() => {
@@ -121,24 +134,30 @@ function remoteLoad(): HostLoad | undefined {
   return { cores: Number(out[0]), load1: Number(out[1].replace(/[{}]/g, "").trim().split(/\s+/)[0]), busyBuild: out[2] === "busy" }
 }
 
-// --- local heavy lock (one heavy check per machine; stale when its owner died) ---
-function tryLock(checks: Check[]) {
-  const ids = checks.map((check) => check.id)
-  try {
-    mkdirSync(lockDir)
-  } catch {
-    const ownerFile = path.join(lockDir, "owner.json")
-    const owner = existsSync(ownerFile) ? JSON.parse(readFileSync(ownerFile, "utf8")) : undefined
-    const alive = owner && Bun.spawnSync(["kill", "-0", String(owner.pid)]).exitCode === 0
-    if (alive) return owner
-    rmSync(lockDir, { recursive: true, force: true })
-    return tryLock(checks)
-  }
-  const hashes = Object.fromEntries(checks.map((check) => [check.id, check.hash]))
-  writeFileSync(path.join(lockDir, "owner.json"), JSON.stringify({ pid: process.pid, worktree: root, ids, hashes, startedAt: new Date().toISOString() }))
-  return undefined
+// --- cleanup however this process ends: done, Ctrl-C, kill or hangup ---
+const atExit: (() => void)[] = []
+// The command a check or a `--lock` run has started. A signal goes to it and to everything
+// it started (see stop.ts); this process exits, which frees the lock, only once they are gone.
+let building: number | undefined
+let stopping: number[] | undefined
+let stopped: Promise<void> | undefined
+function onSignal(signal: NodeJS.Signals, number: number) {
+  if (building === undefined) process.exit(128 + number)
+  // The list only grows: after a parent dies, its children can no longer be found through it.
+  stopping ??= processTree([building])
+  signalAll(stopping, signal)
+  if (stopped) return
+  stopped = allGone(stopping, signal)
+  void stopped.then(() => process.exit(128 + number))
 }
-const unlock = () => rmSync(lockDir, { recursive: true, force: true })
+let guarded = false
+function guardExit(undo: () => void) {
+  atExit.push(undo)
+  if (guarded) return
+  guarded = true
+  process.on("exit", () => { for (const step of atExit.splice(0).reverse()) step() })
+  for (const [signal, number] of [["SIGHUP", 1], ["SIGINT", 2], ["SIGTERM", 15]] as const) process.on(signal, () => onSignal(signal, number))
+}
 
 // --- .running bookkeeping (AGENTS.md) ---
 const runningFile = path.join(root, ".running")
@@ -164,11 +183,16 @@ function commandFor(check: Check, place: { derivedData: string; reports: string 
 
 async function stream(cmd: string[], logFile: string, env: Record<string, string> = {}, cwd = root) {
   const proc = Bun.spawn(cmd, { cwd, env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" })
+  building = proc.pid
   const out = Bun.file(logFile).writer()
   const pump = async (stream: ReadableStream<Uint8Array>) => { for await (const chunk of stream) out.write(chunk) }
   await Promise.all([pump(proc.stdout), pump(proc.stderr)])
   const code = await proc.exited
   await out.end()
+  // Stopped by a signal: the handler exits once the build is gone. Don't return, or the
+  // run would record a failure and start its next check meanwhile.
+  if (stopped) await new Promise(() => {})
+  building = undefined
   return code
 }
 
@@ -250,11 +274,16 @@ async function main() {
   // Pick a machine: this one when free, else an idle remote, else wait our turn here.
   let place: "local" | "remote" = "local"
   const local = localLoad()
-  const owner = where === "remote" ? "remote-only" : tryLock(heavy)
+  const me: Owner = { pid: process.pid, worktree: root, ids: heavy.map((check) => check.id), hashes: Object.fromEntries(heavy.map((check) => [check.id, check.hash])) }
+  // Get in line before the first try, so a check never takes a turn from one that came earlier.
+  const ticket = where === "remote" ? undefined : lock.join(me)
+  if (ticket) guardExit(() => { lock.leave(ticket); lock.release(process.pid) })
+  const first = ticket ? lock.attempt(ticket, me) : undefined
+  const holder = first && !first.acquired ? first.holder : undefined
   // When the build holding this Mac already covers one of our checks with the same
   // inputs, wait for its result instead of building the same thing on the remote.
-  const sameInFlight = typeof owner === "object" && heavy.some((check) => owner.hashes?.[check.id] === check.hash)
-  if (owner && where !== "local" && !sameInFlight) {
+  const sameInFlight = !!holder && heavy.some((check) => holder.hashes?.[check.id] === check.hash)
+  if (!first?.acquired && where !== "local" && !sameInFlight) {
     const remote = remoteLoad()
     if (remote && hostAvailable(remote, 0.4)) place = "remote"
   }
@@ -263,14 +292,9 @@ async function main() {
     place = "remote"
   }
   if (place === "local") {
-    if (owner && owner !== "remote-only") {
-      console.log(`… waiting: ${owner.ids?.join(", ")} running for ${owner.worktree} since ${owner.startedAt}`)
-      let next = tryLock(heavy)
-      while (next) {
-        await Bun.sleep(10_000)
-        next = tryLock(heavy)
-      }
-    } else if (!owner && local.busyBuild) {
+    if (!first?.acquired) {
+      await lock.waitTurn(ticket!, me, (wait) => console.log(describeWait(wait)))
+    } else if (local.busyBuild) {
       console.log("… another xcodebuild is running on this Mac; starting anyway under the check lock")
     }
     // The worktree may have moved while we waited, and another agent may already have
@@ -279,14 +303,14 @@ async function main() {
     const ids = new Set(heavy.map((check) => check.id))
     checks = plan(snap).filter((check) => ids.has(check.id))
   } else {
+    if (ticket) lock.leave(ticket)
     checks = heavy
   }
 
-  const release = place === "local" ? unlock : () => {}
   const stamp = new Date().toISOString().slice(0, 16).replace("T", " ")
   const clearRunning = running(`${stamp} inline-check(${process.pid}): ${checks.map((check) => check.id).join(" ")} for ${path.basename(root)} on ${place === "local" ? "this Mac" : remoteHost}`)
-  const cleanup = () => { clearRunning(); release() }
-  process.on("SIGINT", () => { cleanup(); process.exit(130) })
+  const cleanup = () => { clearRunning(); lock.release(process.pid) }
+  guardExit(cleanup)
   try {
     for (const check of checks) {
       const prior = passedBefore(check)
@@ -312,4 +336,27 @@ async function main() {
   process.exit(failed ? 1 : 0)
 }
 
-await main()
+/** `--lock -- <command>`: waits its turn in the heavy line, runs the command, frees the lock. */
+async function runLocked(command: string[]) {
+  const me: Owner = { pid: process.pid, worktree: root, command: command.join(" ") }
+  const ticket = lock.join(me)
+  guardExit(() => { lock.leave(ticket); lock.release(process.pid) })
+  await lock.waitTurn(ticket, me, (wait) => console.error(describeWait(wait)))
+  const stamp = new Date().toISOString().slice(0, 16).replace("T", " ")
+  guardExit(running(`${stamp} inline-check --lock(${process.pid}): ${me.command} for ${path.basename(root)} on this Mac`))
+  let child: ReturnType<typeof Bun.spawn>
+  try {
+    child = Bun.spawn(command, { stdio: ["inherit", "inherit", "inherit"] })
+  } catch (error) {
+    console.error(`${command[0]}: ${(error as Error).message}`)
+    process.exit(127)
+  }
+  // Stopping this process stops the command first; the lock is freed once it has ended.
+  building = child.pid
+  const code = await child.exited
+  if (stopped) await stopped
+  process.exit(code)
+}
+
+if (lockCommand) await runLocked(lockCommand)
+else await main()

@@ -6675,13 +6675,33 @@ async fn upload_native_media(
     thumbnail: Option<UploadThumbnail>,
     random_id: RandomId,
 ) -> Result<proto::UploadComplete, NativeUploadError> {
+    // Unique per attempt: a retry of the same message while an earlier
+    // attempt still runs must not write over, or delete, its body file.
+    static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let base = format!(
-        "inline-native-upload-{}-{}",
+        "inline-native-upload-{}-{}-{}",
         std::process::id(),
         random_id.get().unsigned_abs(),
+        ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
     );
     let source_path = std::env::temp_dir().join(format!("{base}.body"));
-    tokio::fs::write(&source_path, &bytes).await?;
+    // The bytes move into the write and are freed when it ends, so a large
+    // file is not held in memory, or copied, for the whole upload.
+    let written = {
+        let path = source_path.clone();
+        tokio::task::spawn_blocking(move || std::fs::write(path, bytes)).await
+    };
+    match written {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            let _ = tokio::fs::remove_file(&source_path).await;
+            return Err(error.into());
+        }
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&source_path).await;
+            return Err(std::io::Error::other(error).into());
+        }
+    }
 
     let thumbnail_result: Result<Option<String>, NativeUploadError> = async {
         let Some(thumbnail) = thumbnail else {

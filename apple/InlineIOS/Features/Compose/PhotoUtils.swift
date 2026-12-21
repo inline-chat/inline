@@ -241,44 +241,42 @@ extension ComposeView: UIImagePickerControllerDelegate, UINavigationControllerDe
     _ url: URL,
     removeSourceAfterProcessing: Bool = false,
     dismissAttachmentPickerOnSuccess: Bool = true,
-    loadVideo: @escaping @MainActor (URL, UIImage?) async throws -> VideoInfo = {
-      try await FileCache.saveVideo(url: $0, thumbnail: $1)
+    loadVideo: @escaping @MainActor (URL, UIImage?) async throws -> FileMediaItem = {
+      try await AttachmentMediaMaterializer.video($0, thumbnail: $1)
     },
     isCurrentDestination: @escaping @MainActor () -> Bool
   ) -> Task<Void, Never> {
     guard canAttachFileToCurrentMessage() else { return Task {} }
     let pendingId = addPendingVideoAttachment()
     let hasAccess = url.startAccessingSecurityScopedResource()
-    return Task { @MainActor [weak self] in
+    let task = Task { @MainActor [weak self] in
       defer {
         if hasAccess { url.stopAccessingSecurityScopedResource() }
         if removeSourceAfterProcessing {
           try? FileManager.default.removeItem(at: url)
         }
+        self?.pendingAttachmentTasks[pendingId] = nil
       }
 
-      guard let self else { return }
       do {
         let immediateThumbnail = immediateVideoThumbnail(from: url)
         if let immediateThumbnail, isCurrentDestination() {
-          updatePendingVideoAttachmentThumbnail(pendingId, image: immediateThumbnail)
+          self?.updatePendingVideoAttachmentThumbnail(pendingId, image: immediateThumbnail)
         }
 
-        let videoInfo = try await loadVideo(url, immediateThumbnail)
-        let mediaItem = FileMediaItem.video(videoInfo)
+        // A file instead of a video when it's in a format that can't be converted. The view isn't
+        // held meanwhile: leaving the chat frees it, which cancels this.
+        let mediaItem = try await loadVideo(url, immediateThumbnail)
 
-        guard !isPendingVideoAttachmentCanceled(pendingId) else {
-          finishPendingVideoAttachmentProcessing(pendingId)
+        guard let self, !isPendingVideoAttachmentCanceled(pendingId) else {
+          self?.finishPendingVideoAttachmentProcessing(pendingId)
+          await mediaItem.discardUnsent()
           return
         }
-        guard isCurrentDestination() else {
+        guard isCurrentDestination(), canAttachFileToCurrentMessage() else {
           cancelQueuedPendingVideoSend()
           completePendingVideoAttachments([pendingId])
-          return
-        }
-        guard canAttachFileToCurrentMessage() else {
-          cancelQueuedPendingVideoSend()
-          completePendingVideoAttachments([pendingId])
+          await mediaItem.discardUnsent()
           return
         }
         addAttachmentItem(mediaItem)
@@ -289,8 +287,8 @@ extension ComposeView: UIImagePickerControllerDelegate, UINavigationControllerDe
         }
       } catch {
         Log.shared.error("Failed to save video", error: error)
-        guard !isPendingVideoAttachmentCanceled(pendingId) else {
-          finishPendingVideoAttachmentProcessing(pendingId)
+        guard let self, !isPendingVideoAttachmentCanceled(pendingId) else {
+          self?.finishPendingVideoAttachmentProcessing(pendingId)
           return
         }
         cancelQueuedPendingVideoSend()
@@ -299,6 +297,8 @@ extension ComposeView: UIImagePickerControllerDelegate, UINavigationControllerDe
         showVideoError(error)
       }
     }
+    pendingAttachmentTasks[pendingId] = task
+    return task
   }
 
   func addAnimatedImageAsVideo(

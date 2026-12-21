@@ -1,5 +1,14 @@
+import CoreText
 import InlineKit
 import SwiftUI
+
+#if os(macOS)
+private typealias PlatformFont = NSFont
+private typealias PlatformColor = NSColor
+#else
+private typealias PlatformFont = UIFont
+private typealias PlatformColor = UIColor
+#endif
 
 /// Icons for agents people commonly send through. An agent without one gets
 /// no badge, only the "Sent via" label.
@@ -9,13 +18,14 @@ import SwiftUI
 public enum MessageViaAgentIcon {
   enum Glyph {
     /// An image from the agent icon catalog; `tint` recolors a one-color mark.
-    case asset(String, tint: Color?)
+    case asset(String, tint: CGColor?)
     /// Text drawn in a bold monospaced face, such as Codex's prompt.
     case text(String)
   }
 
   struct Icon {
-    let background: LinearGradient
+    /// The disc, shaded from its top left to its bottom right.
+    let background: [CGColor]
     let glyph: Glyph
     /// Glyph size as a fraction of the badge diameter.
     let glyphScale: CGFloat
@@ -27,35 +37,30 @@ public enum MessageViaAgentIcon {
     switch agentId {
       case "claude-code", "claude":
         Icon(
-          background: solid(red: 0.851, green: 0.467, blue: 0.341),
-          glyph: .asset("AgentIconClaude", tint: .white),
+          background: [color(0.851, 0.467, 0.341)],
+          glyph: .asset("AgentIconClaude", tint: color(1, 1, 1)),
           glyphScale: 0.84,
           isLight: false
         )
       case "codex":
         Icon(
-          background: LinearGradient(
-            colors: [Color(red: 0.55, green: 0.56, blue: 1.0), Color(red: 0.25, green: 0.33, blue: 0.93)],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-          ),
+          background: [color(0.55, 0.56, 1.0), color(0.25, 0.33, 0.93)],
           glyph: .text(">_"),
           glyphScale: 0.54,
           isLight: false
         )
       case "chatgpt":
         // The asset is the whole badge: a black disc with the logo.
-        Icon(background: solid(red: 0, green: 0, blue: 0), glyph: .asset("AgentIconChatGPT", tint: nil), glyphScale: 1, isLight: false)
+        Icon(background: [color(0, 0, 0)], glyph: .asset("AgentIconChatGPT", tint: nil), glyphScale: 1, isLight: false)
       case "opencode":
-        Icon(background: solid(red: 1, green: 1, blue: 1), glyph: .asset("AgentIconOpenCode", tint: nil), glyphScale: 1, isLight: true)
+        Icon(background: [color(1, 1, 1)], glyph: .asset("AgentIconOpenCode", tint: nil), glyphScale: 1, isLight: true)
       default:
         nil
     }
   }
 
-  private static func solid(red: Double, green: Double, blue: Double) -> LinearGradient {
-    let color = Color(red: red, green: green, blue: blue)
-    return LinearGradient(colors: [color, color], startPoint: .top, endPoint: .bottom)
+  private static func color(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat) -> CGColor {
+    CGColor(srgbRed: red, green: green, blue: blue, alpha: 1)
   }
 
   /// Whether `mark` draws a badge: a bot always does, an agent only with an icon.
@@ -66,13 +71,118 @@ public enum MessageViaAgentIcon {
       case nil: false
     }
   }
+
+  @MainActor private static var images: [String: CGImage] = [:]
+
+  /// The whole badge for `agentId`, `size` points across, or nil for an agent without an icon. Drawn once
+  /// per size and scale: every message from an agent shows the same few images.
+  @MainActor
+  static func image(for agentId: String, size: CGFloat, scale: CGFloat) -> CGImage? {
+    let key = "\(agentId)|\(size)|\(scale)"
+    if let image = images[key] { return image }
+    guard let icon = icon(for: agentId), let image = draw(icon, size: size, scale: scale) else { return nil }
+    images[key] = image
+    return image
+  }
+
+  @MainActor
+  private static func draw(_ icon: Icon, size: CGFloat, scale: CGFloat) -> CGImage? {
+    let pixels = Int((size * scale).rounded(.up))
+    guard pixels > 0,
+          let space = CGColorSpace(name: CGColorSpace.sRGB),
+          let context = CGContext(
+            data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
+            space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+          ),
+          let gradient = CGGradient(
+            colorsSpace: space, colors: [icon.background[0], icon.background[icon.background.count - 1]] as CFArray,
+            locations: nil
+          )
+    else { return nil }
+    context.scaleBy(x: CGFloat(pixels) / size, y: CGFloat(pixels) / size)
+    context.interpolationQuality = .high
+    let disc = CGRect(x: 0, y: 0, width: size, height: size)
+    context.addEllipse(in: disc)
+    context.clip()
+    // The origin is the bottom left.
+    context.drawLinearGradient(gradient, start: CGPoint(x: 0, y: size), end: CGPoint(x: size, y: 0), options: [])
+
+    let glyphSide = size * icon.glyphScale
+    switch icon.glyph {
+      case let .asset(name, tint):
+        let box = disc.insetBy(dx: (size - glyphSide) / 2, dy: (size - glyphSide) / 2)
+        draw(asset: name, tint: tint, fitting: box, scale: scale, in: context)
+      case let .text(text):
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+          .font: PlatformFont.monospacedSystemFont(ofSize: glyphSide, weight: .heavy),
+          .foregroundColor: PlatformColor.white,
+          .kern: -glyphSide * 0.08,
+        ]))
+        var ascent: CGFloat = 0, descent: CGFloat = 0
+        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
+        // On whole pixels, so the strokes stay sharp. The prompt sits low in its line box: lift it to its
+        // optical center.
+        let left = ((size - width) / 2 * scale).rounded() / scale
+        let middle = (size - ascent + descent) / 2 + size * 0.03
+        context.textPosition = CGPoint(x: left, y: ((middle * scale).rounded() + 1) / scale)
+        CTLineDraw(line, context)
+    }
+    if icon.isLight {
+      context.setStrokeColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.14))
+      context.setLineWidth(0.5)
+      context.strokeEllipse(in: disc.insetBy(dx: 0.25, dy: 0.25))
+    }
+    return context.makeImage()
+  }
+
+  @MainActor
+  private static func draw(asset name: String, tint: CGColor?, fitting box: CGRect, scale: CGFloat, in context: CGContext) {
+    #if os(macOS)
+    guard let image = Bundle.module.image(forResource: name) else { return }
+    #else
+    guard let image = UIImage(named: name, in: .module, compatibleWith: UITraitCollection(displayScale: scale))
+    else { return }
+    #endif
+    let fit = min(box.width / image.size.width, box.height / image.size.height)
+    // On whole pixels: between them, a logo this small blurs.
+    func snapped(_ length: CGFloat) -> CGFloat { (length * scale).rounded() / scale }
+    let size = CGSize(width: snapped(image.size.width * fit), height: snapped(image.size.height * fit))
+    let frame = CGRect(
+      x: snapped(box.midX - size.width / 2), y: snapped(box.midY - size.height / 2), width: size.width, height: size.height
+    )
+    context.saveGState()
+    context.beginTransparencyLayer(auxiliaryInfo: nil)
+    #if os(macOS)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+    image.draw(in: frame)
+    NSGraphicsContext.restoreGraphicsState()
+    #else
+    // UIKit draws from the top left; turned over around its own middle, the frame stays in place.
+    context.translateBy(x: 0, y: frame.minY + frame.maxY)
+    context.scaleBy(x: 1, y: -1)
+    UIGraphicsPushContext(context)
+    image.draw(in: frame)
+    UIGraphicsPopContext()
+    #endif
+    if let tint {
+      context.setBlendMode(.sourceIn)
+      context.setFillColor(tint)
+      context.fill(frame)
+    }
+    context.endTransparencyLayer()
+    context.restoreGState()
+  }
 }
 
 /// The agent mark pinned to a sender's avatar when an agent sent the message
-/// for them: the agent's icon, or the signing bot's avatar.
+/// for them: the agent's icon, or the signing bot's avatar. Also where the badge
+/// sits in the avatar. Message rows drawn without SwiftUI use `MessageViaBadgeView`.
 public struct MessageViaBadge: View {
   let mark: MessageViaPresentation.Mark
   let size: CGFloat
+
+  @Environment(\.displayScale) private var displayScale
 
   public init(mark: MessageViaPresentation.Mark, size: CGFloat) {
     self.mark = mark
@@ -83,9 +193,8 @@ public struct MessageViaBadge: View {
     Group {
       switch mark {
         case let .agent(id):
-          if let icon = MessageViaAgentIcon.icon(for: id) {
-            agentIcon(icon)
-              .clipShape(Circle())
+          if let image = MessageViaAgentIcon.image(for: id, size: size, scale: displayScale) {
+            Image(decorative: image, scale: displayScale).resizable()
           }
         case let .bot(bot):
           UserAvatar(userInfo: bot, size: size, ignoresSafeArea: true)
@@ -93,42 +202,6 @@ public struct MessageViaBadge: View {
     }
     .frame(width: size, height: size)
     .accessibilityHidden(true)
-  }
-
-  private func agentIcon(_ icon: MessageViaAgentIcon.Icon) -> some View {
-    let glyphSide = size * icon.glyphScale
-    return ZStack {
-      Circle().fill(icon.background)
-      switch icon.glyph {
-        case let .asset(name, tint):
-          if let tint {
-            Image(name, bundle: .module)
-              .renderingMode(.template)
-              .resizable()
-              .interpolation(.high)
-              .scaledToFit()
-              .foregroundStyle(tint)
-              .frame(width: glyphSide, height: glyphSide)
-          } else {
-            Image(name, bundle: .module)
-              .resizable()
-              .interpolation(.high)
-              .scaledToFit()
-              .frame(width: glyphSide, height: glyphSide)
-          }
-        case let .text(text):
-          Text(text)
-            .font(.system(size: glyphSide, weight: .heavy, design: .monospaced))
-            .kerning(-glyphSide * 0.08)
-            .foregroundStyle(.white)
-            .fixedSize()
-            // Optical center: the prompt sits low in its line box.
-            .offset(y: -size * 0.03)
-      }
-      if icon.isLight {
-        Circle().strokeBorder(Color.black.opacity(0.14), lineWidth: 0.5)
-      }
-    }
   }
 
   /// Badge diameter for an avatar of `avatarSize`, so it reads at every size

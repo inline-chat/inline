@@ -127,6 +127,24 @@ public struct SidebarUnreadScrollPlan: Equatable, Sendable {
   }
 }
 
+/// Scroll position after floating chrome starts covering the list's bottom edge.
+public enum SidebarBottomClearance {
+  /// A last row that was in view moves clear of the covered area. Any other
+  /// position stays where it is.
+  public static func offset(
+    currentOffset: Double,
+    viewportLength: Double,
+    contentLength: Double,
+    previousClearance: Double,
+    clearance: Double,
+    tolerance: Double = 0.5
+  ) -> Double {
+    let viewportEnd = currentOffset + viewportLength - previousClearance
+    guard contentLength <= viewportEnd + tolerance else { return currentOffset }
+    return max(currentOffset, contentLength - (viewportLength - clearance))
+  }
+}
+
 /// Resolves only the two compact unread affordances needed by the viewport.
 /// Keeping this projection native prevents scroll position from invalidating
 /// the complete SwiftUI sidebar hierarchy.

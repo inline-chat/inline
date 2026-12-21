@@ -501,50 +501,104 @@ pub async fn run_service(
     // The service manager starts `bridge run` without flags, so a `trace`
     // file in the account folder turns on trace detail across restarts.
     let trace = trace || paths.root.join(TRACE_MARKER).is_file();
-    match run_owned_service(&paths, trace).await {
-        Ok(()) => {
-            service_ledger.clear();
-            Ok(())
-        }
-        Err(error) => {
-            let setup = match error.downcast_ref::<BridgeSetupRequired>() {
-                Some(setup) => Some(BridgeSetupRequired::new(
-                    setup.reason,
-                    setup.message.clone(),
-                )),
-                None => match classify_failure(error.as_ref()) {
-                    // An explicit revocation that surfaced from an owner request.
-                    FailureClass::NeedsSetup => owner_sign_in_expired(&paths),
-                    // A bare 401/403 from an owner request: verify the session
-                    // before stopping; otherwise restart with backoff.
-                    FailureClass::AuthSuspect
-                        if probe_owner_session(&paths).await == SessionProbe::Revoked =>
-                    {
-                        owner_sign_in_expired(&paths)
-                    }
-                    _ => None,
-                },
-            };
-            if let Some(setup) = setup {
-                stop_service_for_setup(Some(&paths), &setup);
+    let parent = parent_process();
+    loop {
+        let error = match run_owned_service(&paths, trace).await {
+            Ok(()) => {
+                service_ledger.clear();
                 return Ok(());
             }
-            // Transient or unclassified: exit for the service manager to
-            // restart, then wait out the persisted, jittered backoff.
-            let failure = crate::errors::json_cli_error_from_error(error.as_ref()).code;
-            service_ledger.record_error(&failure, error.as_ref(), unix_now());
-            if is_typed_transient(error.as_ref()) {
-                // A proven network or server outage is not a bad build: exit
-                // 75 so the update supervisor does not count it toward rollback.
-                eprintln!(
-                    "The bridge could not reach Inline and will restart: {}",
-                    safe_diagnostic(&error.to_string())
-                );
-                return Err(crate::errors::ReportedExit(SERVICE_RETRY_EXIT).into());
-            }
-            Err(error)
+            Err(error) => error,
+        };
+        let setup = match error.downcast_ref::<BridgeSetupRequired>() {
+            Some(setup) => Some(BridgeSetupRequired::new(
+                setup.reason,
+                setup.message.clone(),
+            )),
+            None => match classify_failure(error.as_ref()) {
+                // An explicit revocation that surfaced from an owner request.
+                FailureClass::NeedsSetup => owner_sign_in_expired(&paths),
+                // A bare 401/403 from an owner request: verify the session
+                // before stopping; otherwise restart with backoff.
+                FailureClass::AuthSuspect
+                    if probe_owner_session(&paths).await == SessionProbe::Revoked =>
+                {
+                    owner_sign_in_expired(&paths)
+                }
+                _ => None,
+            },
+        };
+        if let Some(setup) = setup {
+            stop_service_for_setup(Some(&paths), &setup);
+            return Ok(());
+        }
+        // Transient or unclassified: exit for the service manager to
+        // restart, then wait out the persisted, jittered backoff.
+        let failure = crate::errors::json_cli_error_from_error(error.as_ref()).code;
+        service_ledger.record_error(&failure, error.as_ref(), unix_now());
+        if !is_typed_transient(error.as_ref()) {
+            return Err(error);
+        }
+        if started_by_update_supervisor() {
+            // A proven network or server outage is not a bad build: exit 75
+            // so the update supervisor does not count it toward rollback.
+            eprintln!(
+                "The bridge could not reach Inline and will restart: {}",
+                safe_diagnostic(&error.to_string())
+            );
+            return Err(crate::errors::ReportedExit(SERVICE_RETRY_EXIT).into());
+        }
+        // A supervisor from before exit 75 (self-update never replaces it)
+        // counts every failed exit toward rolling this build back, and a
+        // bridge run without a supervisor has nobody to restart it. Retry
+        // here instead.
+        let delay = service_ledger
+            .load()
+            .map(|record| record.retry_delay(unix_now()))
+            .unwrap_or_default()
+            .max(SERVICE_RETRY_IN_PROCESS_MIN);
+        eprintln!(
+            "The bridge could not reach Inline; retrying in {}: {}",
+            describe_delay(delay),
+            safe_diagnostic(&error.to_string())
+        );
+        let mut termination = Box::pin(wait_for_termination());
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {}
+            _ = &mut termination => return Ok(()),
+        }
+        if parent_process() != parent {
+            eprintln!("The process that started the bridge is gone; not retrying.");
+            return Ok(());
         }
     }
+}
+
+/// The shortest wait before an in-process retry, matching the ten seconds a
+/// supervisor or service manager waits before restarting a failed exit.
+const SERVICE_RETRY_IN_PROCESS_MIN: Duration = Duration::from_secs(10);
+
+/// Whether an update supervisor that understands exit 75 started this
+/// process: only those set their pid in the environment, and only on the
+/// process they start (an agent's shell inherits the variable, not the parent).
+fn started_by_update_supervisor() -> bool {
+    let supervisor = std::env::var(setup::SUPERVISOR_PID_ENV)
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok());
+    #[cfg(unix)]
+    return supervisor.is_some_and(|supervisor| std::os::unix::process::parent_id() == supervisor);
+    #[cfg(not(unix))]
+    return supervisor.is_some();
+}
+
+/// This process's parent, to notice an old supervisor that went away while
+/// the service waited to retry (it can't reach a service with no control
+/// socket, and the service manager may kill it before it gives up).
+fn parent_process() -> Option<u32> {
+    #[cfg(unix)]
+    return Some(std::os::unix::process::parent_id());
+    #[cfg(not(unix))]
+    return None;
 }
 
 pub async fn supervise_service(
@@ -739,11 +793,11 @@ async fn reconnect_owner_control(
             return Err(error);
         }
         failures = failures.saturating_add(1);
-        crate::telemetry::report_bridge_runtime_error(
-            "owner",
+        crate::telemetry::report_bridge_owner_connection_error(
             "owner_reconnect",
             error.as_ref(),
             Some(failures),
+            is_typed_transient(error.as_ref()),
         );
         let delay = match class {
             FailureClass::ServerWait(wait) => wait,
@@ -783,7 +837,14 @@ async fn run_owned_service(
         service_setup_required("account_invalid", "the bridge account is incomplete", error)
     })?;
     let runtime_config = account_runtime_config(&paths, &account);
-    service::install_runtime_logging(&paths)?;
+    // Once per process: the service retries this function in place after an
+    // outage when no update supervisor restarts it.
+    static RUNTIME_LOGGING: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if !RUNTIME_LOGGING.load(std::sync::atomic::Ordering::SeqCst) {
+        service::install_runtime_logging(&paths)?;
+        RUNTIME_LOGGING.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     install_bridge_logger(trace);
     eprintln!(
         "Inline bridge service starting version={} os={} arch={}",
@@ -867,11 +928,11 @@ async fn run_owned_service(
                 }
                 // Anything short of an explicit revocation keeps retrying here.
                 owner_connection_failures = owner_connection_failures.saturating_add(1);
-                crate::telemetry::report_bridge_runtime_error(
-                    "owner",
+                crate::telemetry::report_bridge_owner_connection_error(
                     "owner_startup",
                     error.as_ref(),
                     Some(owner_connection_failures),
+                    is_typed_transient(error.as_ref()),
                 );
                 let delay = match class {
                     FailureClass::ServerWait(wait) => wait,
@@ -945,7 +1006,10 @@ async fn run_owned_service(
                     break Ok(());
                 }
                 let cycle_started = tokio::time::Instant::now();
-                let result = run_provider_installation(
+                // A panic inside the cycle is that cycle's failure: back off
+                // and start the provider again rather than leave it dead while
+                // its siblings keep the process (and the supervisor) happy.
+                let result = catch_provider_cycle_panic(run_provider_installation(
                     &provider_config,
                     installation.clone(),
                     ProviderRuntimeContext {
@@ -958,13 +1022,17 @@ async fn run_owned_service(
                         shared_manifest_write: Some(provider_manifest_write.clone()),
                         shared_provider_readiness: Some(provider_readiness.clone()),
                     },
-                )
+                ))
                 .await;
                 let error = match result {
                     Ok(()) => break Ok(()),
                     Err(error) => error,
                 };
-                if cycle_started.elapsed() >= STABLE_AFTER {
+                // A panic is never "stable": a site that panics after a long
+                // cycle would otherwise retry at once, every time.
+                if cycle_started.elapsed() >= STABLE_AFTER
+                    && error.downcast_ref::<ProviderPanicked>().is_none()
+                {
                     failures = 0;
                 }
                 let mut retry_shutdown = Some(provider_shutdown.clone());
@@ -1156,7 +1224,7 @@ async fn run_owned_service(
     })
     .await
     .is_err();
-    let mut forced_shutdown_error = None;
+    let mut providers_left_behind = false;
     if provider_shutdown_timed_out {
         eprintln!("Timed out while stopping agent providers.");
         drop(providers);
@@ -1174,19 +1242,28 @@ async fn run_owned_service(
                         installation.display_name,
                         safe_diagnostic(&error.to_string())
                     );
-                    forced_shutdown_error.get_or_insert(error);
+                    providers_left_behind = true;
                 }
             }
         }
     }
     health.mark_stopped();
     control_server.close().await;
-    if let Some(owner_control) = owner_control {
-        owner_control.shutdown().await?;
+    if let Some(owner_control) = owner_control
+        && let Err(error) = owner_control.shutdown().await
+    {
+        eprintln!(
+            "The owner connection did not stop cleanly: {}",
+            safe_diagnostic(&error.to_string())
+        );
     }
+    // The loop ends `Ok` only on a requested stop (a signal or a control
+    // shutdown). A teardown that then times out must not read as an outage:
+    // the service would retry in place and come back up after being told to
+    // stop. Teardown errors are logged above; the run's own error wins.
     run_result?;
-    if let Some(error) = forced_shutdown_error {
-        return Err(error.into());
+    if providers_left_behind {
+        eprintln!("Stopped with provider processes left behind; see above.");
     }
     Ok(())
 }
@@ -1320,6 +1397,54 @@ fn join_provider_task(
             ),
         }
     })
+}
+
+/// A provider cycle panicked. Its text is fixed: the payload can quote the
+/// user's messages, so it goes to the local log only, never to Sentry.
+#[derive(Debug)]
+pub(crate) struct ProviderPanicked;
+
+impl std::fmt::Display for ProviderPanicked {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the provider panicked")
+    }
+}
+
+impl std::error::Error for ProviderPanicked {}
+
+/// Runs one provider cycle and turns a panic inside it into that cycle's
+/// error, so the provider backs off and starts again like any failed cycle.
+async fn catch_provider_cycle_panic<F>(
+    cycle: F,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+where
+    F: std::future::Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
+{
+    use futures_util::FutureExt;
+    let mut cycle = Box::pin(cycle);
+    let caught = std::panic::AssertUnwindSafe(cycle.as_mut())
+        .catch_unwind()
+        .await;
+    // Drop the cycle under the same guard: a destructor that panics on state
+    // the first panic poisoned must not escape and end the provider task.
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(cycle))).is_err() {
+        eprintln!("A provider's cleanup panicked after its cycle ended.");
+    }
+    match caught {
+        Ok(result) => result,
+        Err(panic) => {
+            let detail = panic
+                .downcast_ref::<&str>()
+                .map(|message| (*message).to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "no message".to_string());
+            eprintln!(
+                "A provider panicked; restarting it: {}",
+                safe_diagnostic(&detail)
+            );
+            Err(ProviderPanicked.into())
+        }
+    }
 }
 
 /// Clears the revoked owner sign-in and parks the service for setup.

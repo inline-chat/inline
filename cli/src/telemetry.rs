@@ -260,6 +260,73 @@ pub(crate) fn report_bridge_runtime_error(
     );
 }
 
+/// Attempts after which an owner connection that still looks like the
+/// user's network reports anyway (about 10–15 minutes of backoff).
+const OWNER_NOISE_QUIET_ATTEMPTS: u32 = 8;
+
+/// `report_bridge_runtime_error` for the owner connection, minus the user's
+/// own network: a service that starts or reconnects while DNS, Wi-Fi or a VPN
+/// is down, or whose connect times out, is not a bridge failure at first.
+/// One that keeps failing that way reports from attempt 8 under the fixed
+/// `owner_unreachable_persistent` tag, so a server-side break still shows.
+/// The caller passes whether the bridge's typed check found it transient.
+pub(crate) fn report_bridge_owner_connection_error(
+    phase: &str,
+    error: &(dyn std::error::Error + 'static),
+    attempt: Option<u32>,
+    typed_transient: bool,
+) {
+    match owner_connection_report(error, attempt, typed_transient) {
+        OwnerReport::Skip => {}
+        OwnerReport::AsIs => report_bridge_runtime_error("owner", phase, error, attempt),
+        OwnerReport::Persistent => capture_bridge_runtime_event(
+            "owner",
+            phase,
+            "owner_unreachable_persistent",
+            attempt,
+            Some(&error.to_string()),
+            None,
+        ),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum OwnerReport {
+    Skip,
+    AsIs,
+    Persistent,
+}
+
+fn owner_connection_report(
+    error: &(dyn std::error::Error + 'static),
+    attempt: Option<u32>,
+    typed_transient: bool,
+) -> OwnerReport {
+    if !is_owner_connection_noise(error, typed_transient) {
+        return OwnerReport::AsIs;
+    }
+    match attempt {
+        Some(attempt)
+            if attempt >= OWNER_NOISE_QUIET_ATTEMPTS && should_report_bridge_attempt(attempt) =>
+        {
+            OwnerReport::Persistent
+        }
+        _ => OwnerReport::Skip,
+    }
+}
+
+fn is_owner_connection_noise(
+    error: &(dyn std::error::Error + 'static),
+    typed_transient: bool,
+) -> bool {
+    typed_transient
+        || is_transient_network_text(&error.to_string())
+        || matches!(
+            classify_bridge_runtime_failure(error),
+            "inline_network" | "timeout"
+        )
+}
+
 /// A terminal needs-setup stop of the account service or of one agent.
 pub(crate) fn report_bridge_setup_required(target: &str, failure: &'static str) {
     // A missing or unsupported runtime on the user's machine (or a Dot that
@@ -652,6 +719,12 @@ fn should_report_bridge_attempt(attempt: u32) -> bool {
 
 fn classify_bridge_runtime_failure(error: &(dyn std::error::Error + 'static)) -> &'static str {
     if error
+        .downcast_ref::<crate::bridge::ProviderPanicked>()
+        .is_some()
+    {
+        return "provider_panic";
+    }
+    if error
         .downcast_ref::<std::io::Error>()
         .is_some_and(|error| error.kind() == std::io::ErrorKind::ConnectionAborted)
     {
@@ -770,13 +843,18 @@ fn install_panic_hook() {
             event.tags.insert("surface".into(), "process".into());
             event.tags.insert("error_code".into(), "panic".into());
             event.tags.insert("phase".into(), "panic".into());
-            if let Some(location) = panic.location() {
-                event.tags.insert(
-                    "panic_location".into(),
-                    panic_location_code(location.file(), location.line()),
-                );
+            let location = panic
+                .location()
+                .map(|location| panic_location_code(location.file(), location.line()));
+            if let Some(location) = &location {
+                event.tags.insert("panic_location".into(), location.clone());
             }
-            sentry::capture_event(event);
+            // A bridge provider restarts after a panic, so one site can panic
+            // every cycle: report each site once per process, in memory only.
+            let key = format!("panic:{}", location.as_deref().unwrap_or("unknown"));
+            if admit_in_process(&key) {
+                sentry::capture_event(event);
+            }
             previous(panic);
         }));
     });
@@ -1127,6 +1205,48 @@ mod tests {
             "io_error",
             "permission denied"
         )));
+    }
+
+    #[test]
+    fn owner_connection_reports_skip_the_users_network() {
+        let noise =
+            |text: &str| is_owner_connection_noise(&std::io::Error::other(text.to_owned()), false);
+        for message in [
+            "error sending request for url (https://api.inline.chat/v1/getMe): client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known",
+            "Network: websocket error: IO error: tls handshake eof",
+            "realtime connect timed out after 15s",
+        ] {
+            assert!(noise(message), "{message}");
+        }
+        assert!(is_owner_connection_noise(
+            &std::io::Error::other("connection closed"),
+            true
+        ));
+        let dns = std::io::Error::other("failed to lookup address information");
+        for (attempt, report) in [
+            (1, OwnerReport::Skip),
+            (7, OwnerReport::Skip),
+            (8, OwnerReport::Persistent),
+            (9, OwnerReport::Skip),
+            (16, OwnerReport::Persistent),
+        ] {
+            assert_eq!(
+                owner_connection_report(&dns, Some(attempt), false),
+                report,
+                "{attempt}"
+            );
+        }
+        assert_eq!(
+            owner_connection_report(&std::io::Error::other("database is locked"), Some(1), false),
+            OwnerReport::AsIs
+        );
+        for message in [
+            "database disk image is malformed",
+            "InvalidInput: Bad request (HTTP 400)",
+            "owner session store could not be opened",
+        ] {
+            assert!(!noise(message), "{message}");
+        }
     }
 
     #[test]

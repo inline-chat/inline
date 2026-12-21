@@ -628,7 +628,7 @@ final class URLPreviewAttachmentView: NSView, AttachmentView {
   }
 
   private func controlsPreviewPanel(_ panel: QLPreviewPanel) -> Bool {
-    (panel.dataSource as AnyObject?) === self
+    panel.isFilled(by: self)
   }
 
   private var accentColor: NSColor {
@@ -739,13 +739,7 @@ final class URLPreviewAttachmentView: NSView, AttachmentView {
   }
 
   private func clearPreviewImageURL() {
-    if let panel = QLPreviewPanel.shared(),
-       panel.isVisible,
-       controlsPreviewPanel(panel)
-    {
-      panel.orderOut(nil)
-    }
-
+    QLPreviewPanel.stopShowing(self)
     previewImageURL = nil
     if let tempPreviewImageURL {
       try? FileManager.default.removeItem(at: tempPreviewImageURL)
@@ -987,20 +981,19 @@ final class URLPreviewAttachmentView: NSView, AttachmentView {
   }
 
   override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
-    panel.dataSource = self
-    panel.delegate = self
-    panel.reloadData()
+    panel.begin(self)
   }
 
   override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
-    panel.dataSource = nil
-    panel.delegate = nil
+    panel.end(self)
   }
 
-  deinit {
+  isolated deinit {
     clearPreviewImageURL()
   }
 }
+
+extension URLPreviewAttachmentView: QuickLookSource {}
 
 extension URLPreviewAttachmentView: QLPreviewPanelDataSource {
   func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int {

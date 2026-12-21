@@ -3,7 +3,7 @@ import AppKit
 /// Where the accessory view sits, named after Inline iOS's `ContextMenuAccessoryConfiguration`.
 public struct ContextMenuAccessoryConfiguration {
   public enum Location {
-    /// Above the menu, falling back to below when the screen has no room.
+    /// Reserve space above the menu, even at the top of the screen.
     case above
     case below
   }
@@ -17,7 +17,7 @@ public struct ContextMenuAccessoryConfiguration {
   public var location: Location = .above
   /// Which edge of the menu the accessory lines up with.
   public var alignment: Alignment = .leading
-  /// Gap between the accessory and the menu. Telegram leaves 10.
+  /// Gap between the accessory and the menu, including during the reveal.
   public var spacing: CGFloat = 10
   /// Moves the accessory along the menu's edge, positive to the right, after the alignment.
   public var offset: CGFloat = 0
@@ -68,8 +68,12 @@ public struct ContextMenuOptions {
   public enum Animation {
     case none
     case fade
-    /// Fade plus a spring scale from the pointer. Falls back to a fade when Reduce Motion is on.
+    /// Short reveal from the trigger. Falls back to a fade when Reduce Motion is on.
     case pop
+
+    func resolved(reduceMotion: Bool) -> Self {
+      self == .pop && reduceMotion ? .fade : self
+    }
   }
 
   /// A view shown beside the menu, such as the quick reactions bar.
@@ -85,7 +89,7 @@ public struct ContextMenuOptions {
   /// A right click outside closes this menu and opens the next one in the same click.
   public var rightClickOutsideReopens = true
   /// Hover delay before a submenu opens.
-  public var submenuDelay: TimeInterval = 0.1
+  public var submenuDelay: TimeInterval = 0.15
   public var log: ((String) -> Void)?
 
   public init() {}
@@ -127,8 +131,7 @@ public final class ContextMenuSession: NSObject {
 
   private(set) var surfaces: [ContextMenuSurface] = []
   private var accessoryPanel: ContextMenuPanel?
-  private var accessoryChrome: ContextMenuChromeView?
-  private var accessoryIsAbove = true
+  private var accessoryIsAbove: Bool { options.accessoryConfiguration.location == .above }
   private weak var parentWindow: NSWindow?
   private let openEvent: NSEvent?
   private let anchor: NSPoint
@@ -147,7 +150,6 @@ public final class ContextMenuSession: NSObject {
   private var pointerMovedSinceOpen = false
   private var pressInMenu: NSEvent.EventType?
   private var swallowUp: NSEvent.EventType?
-  private var isActivating = false
   /// Opened at the pointer (a click) rather than at a given point (a button, a key).
   private var anchorIsPointer = true
 
@@ -163,6 +165,10 @@ public final class ContextMenuSession: NSObject {
   ) -> ContextMenuSession? {
     current?.close(animated: false, reason: .replaced)
     guard let window = view.window else { return nil }
+    // Hide any interrupted exit immediately. Its completion still owns returning the panels to the pool.
+    for session in retained where !session.isOpen {
+      session.panels.forEach { $0.orderOut(nil) }
+    }
     let point: NSPoint
     if let screenPoint {
       point = screenPoint
@@ -231,23 +237,12 @@ public final class ContextMenuSession: NSObject {
 
     let root = makeSurface(for: menu, parentRowIndex: nil)
     mark("makeSurface")
-    let visible = visibleFrame
-    let body = root.reload(modifiers: modifiers, maxHeight: visible.height - 16)
+    let frames = layoutRoot(root)
     mark("reload")
-    let offset = anchorIsPointer ? options.metrics.pointerOffset : .zero
-    var origin = NSPoint(x: anchor.x + offset.x, y: anchor.y + offset.y - body.height)
-    // Native puts the menu's top-left at the pointer, flipping up or left where the screen ends.
-    if origin.y < visible.minY { origin.y = anchor.y - offset.y }
-    if origin.y + body.height > visible.maxY { origin.y = visible.maxY - body.height }
-    if origin.x + body.width > visible.maxX { origin.x = anchor.x - offset.x - body.width }
-    origin.x = max(origin.x, visible.minX)
-    var menuRect = NSRect(origin: origin, size: body)
-
-    if let accessory = options.accessoryView {
-      menuRect = placeAccessory(accessory, menuRect: menuRect, visible: visible)
+    if let accessory = options.accessoryView, let frame = frames.accessory {
+      makeAccessoryPanel(accessory, frame: frame)
     }
     mark("accessory")
-    root.setBodyOrigin(menuRect.origin)
     surfaces = [root]
 
     installMonitors()
@@ -255,10 +250,7 @@ public final class ContextMenuSession: NSObject {
     Self.current = self
     Self.retained.insert(self)
 
-    if let accessoryPanel {
-      show(accessoryPanel, chrome: accessoryChrome, pop: true)
-    }
-    show(root.panel, chrome: root.chrome, pop: false)
+    MenuMotion.show(root, from: anchor, animation: effectiveAnimation, accessory: accessoryPanel, above: accessoryIsAbove)
     mark("orderFront")
 
     NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
@@ -276,16 +268,28 @@ public final class ContextMenuSession: NSObject {
     log("open items=\(root.content.rows.count) build=\(String(format: "%.1f", openDuration * 1000))ms eventToVisible=\(eventToVisible.map { String(format: "%.1f", $0 * 1000) } ?? "-")ms")
   }
 
-  /// Positions the accessory beside the menu and returns the menu's final rect (it may move to make room).
-  private func placeAccessory(_ accessory: NSView, menuRect: NSRect, visible: NSRect) -> NSRect {
-    var menuRect = menuRect
-    let size = accessory.fittingSize == .zero ? accessory.frame.size : accessory.fittingSize
+  private func layoutRoot(_ root: ContextMenuSurface) -> (menu: NSRect, accessory: NSRect?) {
+    let size = options.accessoryView.map { view in
+      let fit = view.fittingSize
+      return fit == .zero ? view.frame.size : fit
+    }
+    let placement = MenuPlacement(
+      visibleFrame: visibleFrame, anchor: anchor, pointerOffset: anchorIsPointer ? options.metrics.pointerOffset : nil,
+      accessorySize: size, configuration: options.accessoryConfiguration
+    )
+    let body = root.reload(modifiers: modifiers, maxHeight: placement.maximumHeight)
+    let frames = placement.frames(for: body)
+    root.setBodyOrigin(frames.menu.origin)
+    return frames
+  }
+
+  private func makeAccessoryPanel(_ accessory: NSView, frame: NSRect) {
+    let size = frame.size
     let metrics = options.metrics
     let configuration = options.accessoryConfiguration
     let panel = ContextMenuPanelPool.take()
     panel.appearance = parentWindow?.effectiveAppearance
     let margin = metrics.shadowMargin
-    let chrome: ContextMenuChromeView?
     if configuration.usesMenuMaterial {
       let view = ContextMenuChromeView(margin: margin, radius: size.height / 2, material: options.material)
       view.frame = NSRect(x: 0, y: 0, width: size.width + 2 * margin, height: size.height + 2 * margin)
@@ -293,47 +297,17 @@ public final class ContextMenuSession: NSObject {
       view.contentContainer.frame = NSRect(origin: .zero, size: size)
       view.contentContainer.addSubview(accessory)
       panel.contentView = view
-      chrome = view
     } else {
       let host = NSView(frame: NSRect(x: 0, y: 0, width: size.width + 2 * margin, height: size.height + 2 * margin))
+      host.wantsLayer = true
       accessory.frame = NSRect(x: margin, y: margin, width: size.width, height: size.height)
       host.addSubview(accessory)
       panel.contentView = host
-      chrome = nil
     }
     panel.setContentSize(NSSize(width: size.width + 2 * margin, height: size.height + 2 * margin))
 
-    let gap = configuration.spacing
-    var x = switch configuration.alignment {
-    case .leading: menuRect.minX
-    case .center: menuRect.midX - size.width / 2
-    case .trailing: menuRect.maxX - size.width
-    }
-    x += configuration.offset
-    if x + size.width > visible.maxX { x = visible.maxX - size.width }
-    x = max(x, visible.minX)
-    var y: CGFloat
-    let roomAbove = menuRect.maxY + gap + size.height <= visible.maxY
-    let roomBelow = menuRect.minY - gap - size.height >= visible.minY
-    defer { accessoryIsAbove = y > menuRect.midY }
-    if configuration.location == .above, roomAbove {
-      y = menuRect.maxY + gap
-    } else if configuration.location == .below, roomBelow {
-      y = menuRect.minY - gap - size.height
-    } else if roomAbove {
-      y = menuRect.maxY + gap
-    } else if roomBelow {
-      y = menuRect.minY - gap - size.height
-    } else {
-      // No room either side: slide the menu down under the accessory.
-      y = visible.maxY - size.height
-      menuRect.origin.y = min(menuRect.origin.y, y - gap - menuRect.height)
-      menuRect.origin.y = max(menuRect.origin.y, visible.minY)
-    }
-    panel.setFrameOrigin(NSPoint(x: x - margin, y: y - margin))
+    panel.setFrameOrigin(frame.insetBy(dx: -margin, dy: -margin).origin)
     accessoryPanel = panel
-    accessoryChrome = chrome
-    return menuRect
   }
 
   private func makeSurface(for menu: NSMenu, parentRowIndex: Int?) -> ContextMenuSurface {
@@ -352,6 +326,7 @@ public final class ContextMenuSession: NSObject {
     }
     surface.content.onAccessibilityPress = { [weak self, weak surface] index in
       guard let self, let surface, let depth = self.surfaces.firstIndex(where: { $0 === surface }) else { return }
+      self.finishOpening()
       self.activate(depth: depth, row: index)
     }
     let tracker = ContextMenuTrackingView(frame: .zero) { [weak self] in
@@ -400,44 +375,17 @@ public final class ContextMenuSession: NSObject {
 
   /// The open animation after Reduce Motion: no scaling, only the fade.
   private var effectiveAnimation: ContextMenuOptions.Animation {
-    if options.animation == .pop, NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return .fade }
-    return options.animation
+    options.animation.resolved(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
   }
 
-  private func show(_ panel: NSPanel, chrome: NSView?, pop: Bool) {
-    panel.orderFront(nil)
-    switch effectiveAnimation {
-    case .none:
-      panel.alphaValue = 1
-    case .fade:
-      panel.alphaValue = 0
-      NSAnimationContext.runAnimationGroup { context in
-        context.duration = 0.1
-        panel.animator().alphaValue = 1
-      }
-    case .pop:
-      panel.alphaValue = 0
-      NSAnimationContext.runAnimationGroup { context in
-        context.duration = 0.12
-        panel.animator().alphaValue = 1
-      }
-      if let layer = chrome?.layer {
-        let local = panel.convertPoint(fromScreen: anchor)
-        let point = chrome!.convert(local, from: nil)
-        let fromScale: CGFloat = pop ? 0.6 : 0.88
-        var transform = CATransform3DMakeTranslation(point.x, point.y, 0)
-        transform = CATransform3DScale(transform, fromScale, fromScale, 1)
-        transform = CATransform3DTranslate(transform, -point.x, -point.y, 0)
-        let spring = CASpringAnimation(keyPath: "transform")
-        spring.fromValue = NSValue(caTransform3D: transform)
-        spring.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-        spring.mass = 1
-        spring.stiffness = pop ? 320 : 420
-        spring.damping = pop ? 22 : 30
-        spring.duration = spring.settlingDuration
-        layer.add(spring, forKey: "pop")
-      }
-    }
+  private var panels: [ContextMenuPanel] {
+    var panels = surfaces.map(\.panel)
+    if let accessoryPanel { panels.append(accessoryPanel) }
+    return panels
+  }
+
+  private func finishOpening() {
+    panels.forEach { MenuMotion.finishOpening($0) }
   }
 
   // MARK: Closing
@@ -448,9 +396,9 @@ public final class ContextMenuSession: NSObject {
   @discardableResult
   public func closeMenuKeepingAccessory() -> ContextMenuDetachedAccessory? {
     guard isOpen, let panel = accessoryPanel else { return nil }
+    MenuMotion.finishOpening(panel)
     if accessoryHasKeyboardFocus { _ = setAccessoryFocus(false) }
     accessoryPanel = nil
-    accessoryChrome = nil
     close(animated: true, reason: .action)
     return ContextMenuDetachedAccessory(panel: panel)
   }
@@ -472,21 +420,18 @@ public final class ContextMenuSession: NSObject {
 
     if accessoryHasKeyboardFocus { _ = setAccessoryFocus(false) }
     for surface in surfaces.reversed() {
-      surface.content.highlightedIndex = nil
+      if reason != .action { surface.content.highlightedIndex = nil }
       surface.menu.delegate?.menuDidClose?(surface.menu)
     }
     sourceView?.didCloseMenu(menu, with: openEvent)
     NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
 
-    var panels = surfaces.map(\.panel)
-    if let accessoryPanel { panels.append(accessoryPanel) }
-    let finish: () -> Void = { [surfaces] in
-      for panel in panels {
-        if let panel = panel as? ContextMenuPanel { ContextMenuPanelPool.give(panel) } else { panel.orderOut(nil) }
-      }
+    let panels = self.panels
+    let finish: @MainActor () -> Void = { [surfaces] in
+      for panel in panels { ContextMenuPanelPool.give(panel) }
       // View items go back to being free for the next presentation.
       for surface in surfaces {
-        for row in surface.content.rows where row.kind == .view {
+        for row in surface.content.rows where row.kind == .view && row.item.view?.superview === surface.content {
           row.item.view?.removeFromSuperview()
         }
       }
@@ -499,9 +444,9 @@ public final class ContextMenuSession: NSObject {
     if animated, options.animation != .none {
       panels.forEach { $0.ignoresMouseEvents = true }
       NSAnimationContext.runAnimationGroup({ context in
-        context.duration = reason == .action ? 0.18 : 0.12
+        context.duration = reason == .action ? 0.09 : 0.12
         panels.forEach { $0.animator().alphaValue = 0 }
-      }, completionHandler: finish)
+      }, completionHandler: { MainActor.assumeIsolated { finish() } })
     } else {
       finish()
     }
@@ -585,9 +530,9 @@ public final class ContextMenuSession: NSObject {
   /// Public so a test can drive the menu with synthetic events.
   public func handle(_ event: NSEvent) -> NSEvent? {
     guard isOpen else { return event }
-    if isActivating, event.type != .flagsChanged { return nil }
     switch event.type {
     case .keyDown:
+      finishOpening()
       handleKeyDown(event)
       return nil
     case .keyUp:
@@ -598,20 +543,27 @@ public final class ContextMenuSession: NSObject {
 
     case .mouseMoved, .mouseEntered, .mouseExited, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
       let point = event.type == .mouseEntered || event.type == .mouseExited ? NSEvent.mouseLocation : screenPoint(of: event)
-      if openButtonHeld, hypot(point.x - anchor.x, point.y - anchor.y) > 3 { pointerMovedSinceOpen = true }
+      let dragging = event.type == .leftMouseDragged || event.type == .rightMouseDragged || event.type == .otherMouseDragged
+      if openButtonHeld, dragging, !pointerMovedSinceOpen, hypot(point.x - anchor.x, point.y - anchor.y) > 3 {
+        pointerMovedSinceOpen = true
+        finishOpening()
+      }
       trackPointer(point)
       if accessoryContains(point) { return event }
       return event.type == .mouseEntered || event.type == .mouseExited ? event : nil
 
     case .leftMouseDown, .rightMouseDown, .otherMouseDown:
       let point = screenPoint(of: event)
-      if let depth = surfaceDepth(at: point) {
+      if surfaceDepth(at: point) != nil {
+        finishOpening()
         pressInMenu = upType(for: event.type)
         trackPointer(point)
-        _ = depth
         return nil
       }
-      if accessoryContains(point) { return event }
+      if accessoryContains(point) {
+        finishOpening()
+        return event
+      }
       close(animated: true, reason: .outsideClick)
       let passes = (event.type == .rightMouseDown && options.rightClickOutsideReopens) || options.outsideClickPassesThrough
       guard passes else {
@@ -699,7 +651,7 @@ public final class ContextMenuSession: NSObject {
   /// Hover from screen points, so it works the same for mouse-moved over our panels and for drags
   /// that the chat window owns.
   func trackPointer(_ point: NSPoint) {
-    guard isOpen, !isActivating else { return }
+    guard isOpen else { return }
     let previous = lastPointer
     lastPointer = point
     if openButtonHeld || accessoryContains(point) {
@@ -708,7 +660,7 @@ public final class ContextMenuSession: NSObject {
 
     guard let depth = surfaceDepth(at: point) else {
       // Off every menu: drop the highlight unless it holds an open submenu.
-      if let last = surfaces.last, let index = last.content.highlightedIndex, last.content.rows[index].item.submenu == nil {
+      if let last = surfaces.last, last.content.highlightedIndex != nil {
         setHighlight(depth: surfaces.count - 1, row: nil, viaMouse: true)
       }
       return
@@ -792,7 +744,8 @@ public final class ContextMenuSession: NSObject {
     if selectable != nil, accessoryHasKeyboardFocus {
       _ = setAccessoryFocus(false)
     }
-    if surface.content.highlightedIndex != selectable {
+    let changed = surface.content.highlightedIndex != selectable
+    if changed {
       surface.content.highlightedIndex = selectable
       surface.menu.delegate?.menu?(surface.menu, willHighlight: selectable.map { surface.content.rows[$0].item })
       if let selectable { surface.content.playIconEffect(row: selectable) }
@@ -806,6 +759,8 @@ public final class ContextMenuSession: NSObject {
         closeSubmenus(deeperThan: depth)
       }
     }
+    // Measure dwell from entering the row, even when the pointer is still moving across it.
+    if viaMouse, !changed, submenuTimer?.isValid == true { return }
     submenuTimer?.invalidate()
     if viaMouse, let selectable, surface.content.rows[selectable].item.submenu != nil, depth + 1 >= surfaces.count {
       let timer = Timer(timeInterval: options.submenuDelay, repeats: false) { [weak self] _ in
@@ -839,19 +794,25 @@ public final class ContextMenuSession: NSObject {
     prepare(submenu)
     submenu.delegate?.menuWillOpen?(submenu)
     let surface = makeSurface(for: submenu, parentRowIndex: row)
-    let visible = visibleFrame
-    let body = surface.reload(modifiers: modifiers, maxHeight: visible.height - 16)
+    let pivot = layoutSubmenu(surface, parent: parent, row: row)
+    surfaces.append(surface)
+    MenuMotion.show(surface, from: pivot, animation: effectiveAnimation)
+    if selectFirst { moveHighlight(by: 1, depth: depth + 1) }
+    log("submenu open \(submenu.title)")
+  }
+
+  @discardableResult
+  private func layoutSubmenu(_ surface: ContextMenuSurface, parent: ContextMenuSurface, row: Int) -> NSPoint {
+    let visible = visibleFrame.insetBy(dx: MenuPlacement.inset, dy: MenuPlacement.inset)
+    let body = surface.reload(modifiers: modifiers, maxHeight: visible.height)
     let parentFrame = parent.bodyScreenFrame
     let rowFrame = parent.rowScreenFrame(row)
     var origin = NSPoint(x: parentFrame.maxX - 2, y: rowFrame.maxY + options.metrics.verticalPadding - body.height)
     if origin.x + body.width > visible.maxX { origin.x = parentFrame.minX - body.width + 2 }
-    origin.y = max(origin.y, visible.minY)
-    origin.y = min(origin.y, visible.maxY - body.height)
+    origin.x = max(visible.minX, min(origin.x, visible.maxX - body.width))
+    origin.y = max(visible.minY, min(origin.y, visible.maxY - body.height))
     surface.setBodyOrigin(origin)
-    surfaces.append(surface)
-    show(surface.panel, chrome: surface.chrome, pop: false)
-    if selectFirst { moveHighlight(by: 1, depth: depth + 1) }
-    log("submenu open \(submenu.title)")
+    return MenuPlacement.submenuAnchor(row: rowFrame, child: surface.bodyScreenFrame)
   }
 
   // MARK: Keyboard
@@ -1000,9 +961,20 @@ public final class ContextMenuSession: NSObject {
     let relevant = flags.intersection(MenuModel.relevantModifiers)
     guard relevant != modifiers.intersection(MenuModel.relevantModifiers) else { return }
     modifiers = flags
-    let visible = visibleFrame
-    for surface in surfaces {
-      surface.reload(modifiers: flags, maxHeight: visible.height - 16)
+    guard let root = surfaces.first else { return }
+    finishOpening()
+    if let frame = layoutRoot(root).accessory {
+      let margin = options.metrics.shadowMargin
+      accessoryPanel?.setFrameOrigin(frame.insetBy(dx: -margin, dy: -margin).origin)
+    }
+    for depth in surfaces.indices.dropFirst() {
+      let parent = surfaces[depth - 1]
+      guard let row = surfaces[depth].parentRowIndex, parent.content.rows.indices.contains(row),
+            parent.content.rows[row].item.submenu === surfaces[depth].menu else {
+        closeSubmenus(deeperThan: depth - 1)
+        break
+      }
+      layoutSubmenu(surfaces[depth], parent: parent, row: row)
     }
   }
 
@@ -1021,33 +993,11 @@ public final class ContextMenuSession: NSObject {
       return
     }
     surface.content.highlightedIndex = row
-    isActivating = true
-    // One blink, as AppKit confirms a pick, then close and send the action. Run-loop timers in common
-    // modes, so this also runs inside nested run loops and event tracking.
-    let step: TimeInterval = effectiveAnimation == .none ? 0 : 0.05
-    after(step) {
-      surface.content.highlightedIndex = nil
-      self.after(step) {
-        surface.content.highlightedIndex = row
-        self.after(step) { self.finishActivation(item) }
-      }
-    }
-  }
-
-  private func after(_ delay: TimeInterval, _ body: @escaping @MainActor () -> Void) {
-    let timer = Timer(timeInterval: delay, repeats: false) { _ in MainActor.assumeIsolated(body) }
-    RunLoop.main.add(timer, forMode: .common)
-  }
-
-  private func finishActivation(_ item: NSMenuItem) {
-    isActivating = false
-    guard let owner = item.menu else { return }
-    let index = owner.index(of: item)
     log("activate \(item.title)")
     close(animated: true, reason: .action)
-    if index >= 0 {
-      owner.performActionForItem(at: index)
-    }
+    // Close callbacks can update the menu. Dispatch the same item, synchronously, if it still exists.
+    let index = surface.menu.index(of: item)
+    if index >= 0, index < surface.menu.numberOfItems { surface.menu.performActionForItem(at: index) }
   }
 }
 

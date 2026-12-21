@@ -58,19 +58,16 @@ extension ComposeView: UIDocumentPickerDelegate {
         let documentInfo = try await loadDocument(url)
         guard !isPendingVideoAttachmentCanceled(pendingId) else {
           finishPendingVideoAttachmentProcessing(pendingId)
-          return
-        }
-        guard isCurrentDestination() else {
-          cancelQueuedPendingVideoSend()
-          completePendingVideoAttachments([pendingId])
-          return
-        }
-        guard canAttachFileToCurrentMessage() else {
-          cancelQueuedPendingVideoSend()
-          completePendingVideoAttachments([pendingId])
+          await FileMediaItem.document(documentInfo).discardUnsent()
           return
         }
         let mediaItem = FileMediaItem.document(documentInfo)
+        guard isCurrentDestination(), canAttachFileToCurrentMessage() else {
+          cancelQueuedPendingVideoSend()
+          completePendingVideoAttachments([pendingId])
+          await mediaItem.discardUnsent()
+          return
+        }
         addAttachmentItem(mediaItem)
         completePendingVideoAttachments([pendingId])
 
@@ -126,10 +123,13 @@ extension ComposeView: UIDocumentPickerDelegate {
       }
     }
 
-    if let type = UTType(filenameExtension: url.pathExtension) {
-      return type.conforms(to: .movie) || type.conforms(to: .video)
+    if let type = UTType(filenameExtension: url.pathExtension),
+       type.conforms(to: .movie) || type.conforms(to: .video)
+    {
+      return true
     }
 
-    return false
+    // Matroska has no type of its own on iOS; its first bytes say what it is.
+    return VideoCompressor.isWebM(url)
   }
 }

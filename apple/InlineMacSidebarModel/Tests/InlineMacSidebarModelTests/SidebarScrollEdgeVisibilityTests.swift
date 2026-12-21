@@ -158,4 +158,28 @@ struct SidebarScrollEdgeVisibilityTests {
     )
     #expect(bottom.targetOffset == 600)
   }
+
+  @Test("the last row moves clear of floating chrome only when it was in view")
+  func bottomClearanceOffset() {
+    func offset(current: Double, content: Double, previous: Double = 0, clearance: Double = 44) -> Double {
+      SidebarBottomClearance.offset(
+        currentOffset: current,
+        viewportLength: 400,
+        contentLength: content,
+        previousClearance: previous,
+        clearance: clearance
+      )
+    }
+
+    // Scrolled to the end, with the 20 pt of trailing room showing.
+    #expect(offset(current: 620, content: 1_000) == 644)
+    // A list that only just fits.
+    #expect(offset(current: 0, content: 390) == 34)
+    // A short list whose last row is already clear.
+    #expect(offset(current: 0, content: 300) == 0)
+    // The last row was still out of view.
+    #expect(offset(current: 200, content: 1_000) == 200)
+    // The chrome went away.
+    #expect(offset(current: 644, content: 1_000, previous: 44, clearance: 0) == 644)
+  }
 }

@@ -3,7 +3,9 @@
 use super::*;
 
 mod content;
-pub(in crate::bridge) use content::{materialize_inbound_attachments, normalize_inbound_content};
+pub(in crate::bridge) use content::{
+    materialize_inbound_attachments, needs_download, normalize_inbound_content, transfer_deadline,
+};
 
 const BOT_AGENT_CACHE_TTL: Duration = Duration::from_secs(60);
 const BOT_AGENT_NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(15);

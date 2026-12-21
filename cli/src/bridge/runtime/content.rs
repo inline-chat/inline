@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::io;
-use std::path::Path;
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::StreamExt;
 use inline_agent_bridge::{InputAttachment, InputAttachmentKind};
@@ -18,6 +19,28 @@ const ATTACHMENT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// A download that stops sending for this long is abandoned; a large file
 /// that keeps arriving is not cut off.
 const ATTACHMENT_READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// A download left by a process that stopped mid-transfer is removed after
+/// this long; no live transfer runs this long (see `transfer_deadline`).
+const PARTIAL_MAX_AGE: Duration = Duration::from_secs(60 * 60);
+/// Cached files are kept as long as the input ledger keeps its inputs.
+const CACHED_MAX_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
+/// Past this, the sweep drops the least recently used cached files.
+const MAX_CACHE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+const PARTIAL_PREFIX: &str = ".partial-";
+
+/// The longest a transfer of `bytes` may take in all: a minute plus 256 KiB/s,
+/// so a slow link still finishes and a stalled or trickling one ends.
+pub(in crate::bridge) fn transfer_deadline(bytes: u64) -> Duration {
+    Duration::from_secs(60 + bytes / (256 * 1024))
+}
+
+/// Whether any of these attachments still has to be downloaded.
+pub(in crate::bridge) fn needs_download(attachments: &[InputAttachment]) -> bool {
+    attachments
+        .iter()
+        .any(|attachment| attachment.local_uri.is_none())
+}
 
 static ATTACHMENT_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
@@ -108,11 +131,22 @@ pub(in crate::bridge) async fn materialize_inbound_attachments(
     attachments: &[InputAttachment],
     cache_dir: &Path,
 ) -> Vec<InputAttachment> {
+    if needs_download(attachments) {
+        sweep_if_due(cache_dir).await;
+    }
     let mut materialized = Vec::with_capacity(attachments.len());
     for attachment in attachments {
         let mut attachment = attachment.clone();
         if attachment.local_uri.is_none() {
-            match materialize_inbound_attachment(&attachment, cache_dir).await {
+            let deadline =
+                transfer_deadline(attachment.size_bytes.unwrap_or(MAX_LOCAL_ATTACHMENT_BYTES));
+            let downloaded = tokio::time::timeout(
+                deadline,
+                materialize_inbound_attachment(&attachment, cache_dir),
+            )
+            .await
+            .unwrap_or_else(|_| Err(io::Error::other("attachment download took too long").into()));
+            match downloaded {
                 Ok(local_uri) => attachment.local_uri = Some(local_uri),
                 Err(error) => log::warn!(
                     target: "inline::bridge::media",
@@ -161,15 +195,10 @@ async fn materialize_inbound_attachment(
     tokio::fs::create_dir_all(cache_dir).await?;
     // Streams to a private partial file, so a large download never sits in
     // memory; it takes its content-addressed name only once complete.
-    let partial = cache_dir.join(format!(".partial-{}", uuid::Uuid::new_v4()));
-    let downloaded = stream_to_file(response, &partial).await;
-    let (digest, byte_count) = match downloaded {
-        Ok(downloaded) => downloaded,
-        Err(error) => {
-            let _ = tokio::fs::remove_file(&partial).await;
-            return Err(error);
-        }
-    };
+    let mut partial =
+        PartialFile::new(cache_dir.join(format!("{PARTIAL_PREFIX}{}", uuid::Uuid::new_v4())));
+    let (digest, byte_count) =
+        stream_to_file(response, &partial.path, attachment.size_bytes).await?;
     let extension = safe_attachment_extension(attachment);
     let file_name = extension.map_or_else(
         || digest.clone(),
@@ -179,25 +208,24 @@ async fn materialize_inbound_attachment(
     let existing = match tokio::fs::metadata(&path).await {
         Ok(_) => Some(file_digest(&path).await?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => {
-            let _ = tokio::fs::remove_file(&partial).await;
-            return Err(error.into());
-        }
+        Err(error) => return Err(error.into()),
     };
     match existing {
         Some((existing_digest, existing_count)) => {
-            let _ = tokio::fs::remove_file(&partial).await;
             if existing_count != byte_count || existing_digest != digest {
                 return Err(
                     io::Error::other("cached attachment failed integrity validation").into(),
                 );
             }
+            // Used again: the sweep keeps it from now.
+            let _ = std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(SystemTime::now()));
         }
         None => {
-            if let Err(error) = tokio::fs::rename(&partial, &path).await {
-                let _ = tokio::fs::remove_file(&partial).await;
-                return Err(error.into());
-            }
+            tokio::fs::rename(&partial.path, &path).await?;
+            partial.kept = true;
         }
     }
     url::Url::from_file_path(&path)
@@ -207,10 +235,33 @@ async fn materialize_inbound_attachment(
         })
 }
 
+/// A download in progress. Dropped before it takes its cached name (an
+/// error, a deadline, a cancelled queue), it removes its file.
+struct PartialFile {
+    path: PathBuf,
+    kept: bool,
+}
+
+impl PartialFile {
+    fn new(path: PathBuf) -> Self {
+        Self { path, kept: false }
+    }
+}
+
+impl Drop for PartialFile {
+    fn drop(&mut self) {
+        if !self.kept {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// Writes a download to `path`, returning its SHA-256 hex digest and length.
+/// A download that ends short of the size Inline gave is refused.
 async fn stream_to_file(
     response: reqwest::Response,
     path: &Path,
+    expected_bytes: Option<u64>,
 ) -> Result<(String, u64), Box<dyn std::error::Error + Send + Sync>> {
     let mut file = tokio::fs::OpenOptions::new()
         .write(true)
@@ -231,6 +282,10 @@ async fn stream_to_file(
     }
     if byte_count == 0 {
         return Err(io::Error::other("attachment download was empty").into());
+    }
+    // Only short: older records can understate a photo's size.
+    if expected_bytes.is_some_and(|expected| byte_count < expected) {
+        return Err(io::Error::other("attachment download was incomplete").into());
     }
     file.flush().await?;
     file.sync_all().await?;
@@ -253,6 +308,79 @@ async fn file_digest(path: &Path) -> io::Result<(String, u64)> {
         byte_count += read as u64;
     }
     Ok((format!("{:x}", hasher.finalize()), byte_count))
+}
+
+/// Clears the cache at most once an hour per folder, off the async workers.
+async fn sweep_if_due(cache_dir: &Path) {
+    static LAST: OnceLock<Mutex<HashMap<PathBuf, Instant>>> = OnceLock::new();
+    {
+        let mut last = LAST
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if last
+            .get(cache_dir)
+            .is_some_and(|at| at.elapsed() < SWEEP_EVERY)
+        {
+            return;
+        }
+        last.insert(cache_dir.to_path_buf(), Instant::now());
+    }
+    let dir = cache_dir.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        sweep_attachment_cache(&dir, SystemTime::now(), MAX_CACHE_BYTES)
+    })
+    .await;
+}
+
+/// Removes downloads a stopped process left half done, cached files unused
+/// for longer than the ledger keeps their inputs, and, past `max_bytes`, the
+/// least recently used.
+fn sweep_attachment_cache(cache_dir: &Path, now: SystemTime, max_bytes: u64) {
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return;
+    };
+    let mut kept = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let age = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .unwrap_or_default();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let stale = if name.starts_with(PARTIAL_PREFIX) {
+            age > PARTIAL_MAX_AGE
+        } else {
+            !name.starts_with('.') && age > CACHED_MAX_AGE
+        };
+        if stale {
+            let _ = std::fs::remove_file(entry.path());
+        } else if !name.starts_with('.') {
+            kept.push((
+                metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                metadata.len(),
+                entry.path(),
+            ));
+        }
+    }
+    // Over the cap, the least recently used go first.
+    let mut total: u64 = kept.iter().map(|(_, size, _)| size).sum();
+    kept.sort_by_key(|(modified, _, _)| *modified);
+    for (_, size, path) in kept {
+        if total <= max_bytes {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(size);
+        }
+    }
 }
 
 fn safe_attachment_extension(attachment: &InputAttachment) -> Option<String> {
@@ -339,9 +467,10 @@ mod tests {
         let body = (0..3 * 1024 * 1024)
             .map(|i| (i % 251) as u8)
             .collect::<Vec<_>>();
-        let (digest, byte_count) = stream_to_file(served(body.clone()).await, &path)
-            .await
-            .unwrap();
+        let (digest, byte_count) =
+            stream_to_file(served(body.clone()).await, &path, Some(body.len() as u64))
+                .await
+                .unwrap();
         assert_eq!(byte_count, body.len() as u64);
         assert_eq!(digest, format!("{:x}", Sha256::digest(&body)));
         assert_eq!(std::fs::read(&path).unwrap(), body);
@@ -349,10 +478,109 @@ mod tests {
 
         let empty = dir.path().join(".partial-empty");
         assert!(
-            stream_to_file(served(Vec::new()).await, &empty)
+            stream_to_file(served(Vec::new()).await, &empty, None)
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn a_download_shorter_than_inline_said_is_refused_and_a_longer_one_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".partial-short");
+        let served_short = served(vec![1_u8; 1024]).await;
+        assert!(
+            stream_to_file(served_short, &path, Some(4096))
+                .await
+                .is_err()
+        );
+        // Older records can understate a photo's size.
+        let path = dir.path().join(".partial-long");
+        let served_long = served(vec![1_u8; 4096]).await;
+        let (_, byte_count) = stream_to_file(served_long, &path, Some(1024))
+            .await
+            .unwrap();
+        assert_eq!(byte_count, 4096);
+    }
+
+    #[test]
+    fn the_sweep_removes_left_partials_and_long_unused_files_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"x").unwrap();
+            path
+        };
+        let fresh_partial = write(".partial-fresh");
+        let old_partial = write(".partial-old");
+        let fresh = write("fresh.pdf");
+        let old = write("old.pdf");
+        let now = SystemTime::now();
+        let age = |path: &Path, by: Duration| {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(now - by)
+                .unwrap();
+        };
+        age(&old_partial, PARTIAL_MAX_AGE + Duration::from_secs(60));
+        age(&fresh, PARTIAL_MAX_AGE + Duration::from_secs(60));
+        age(&old, CACHED_MAX_AGE + Duration::from_secs(60));
+        sweep_attachment_cache(dir.path(), now, u64::MAX);
+        assert!(fresh_partial.exists());
+        assert!(!old_partial.exists());
+        assert!(fresh.exists());
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn over_its_cap_the_cache_drops_the_least_recently_used_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = SystemTime::now();
+        let file = |name: &str, bytes: usize, used_ago: u64| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, vec![0_u8; bytes]).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(now - Duration::from_secs(used_ago))
+                .unwrap();
+            path
+        };
+        let oldest = file("oldest.bin", 400, 300);
+        let older = file("older.bin", 400, 200);
+        let newest = file("newest.bin", 400, 100);
+        let partial = file(".partial-live", 400, 10);
+        sweep_attachment_cache(dir.path(), now, 900);
+        assert!(!oldest.exists());
+        assert!(older.exists());
+        assert!(newest.exists());
+        // A live download is not the cache's to drop.
+        assert!(partial.exists());
+    }
+
+    #[test]
+    fn a_dropped_download_removes_its_partial_file_unless_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let dropped = dir.path().join(".partial-dropped");
+        std::fs::write(&dropped, b"half").unwrap();
+        drop(PartialFile::new(dropped.clone()));
+        assert!(!dropped.exists());
+        let kept = dir.path().join(".partial-kept");
+        std::fs::write(&kept, b"whole").unwrap();
+        let mut partial = PartialFile::new(kept.clone());
+        partial.kept = true;
+        drop(partial);
+        assert!(kept.exists());
+    }
+
+    #[test]
+    fn transfer_deadlines_grow_with_size() {
+        assert_eq!(transfer_deadline(0), Duration::from_secs(60));
+        assert!(transfer_deadline(500_000_000) > Duration::from_secs(30 * 60));
+        assert!(transfer_deadline(500_000_000) < Duration::from_secs(35 * 60));
     }
 
     #[test]

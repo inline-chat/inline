@@ -1243,15 +1243,9 @@ extension DocumentView {
     guard let panel = QLPreviewPanel.shared() else { return }
 
     locallyAvailableFileURL = sourceURL
-    window?.makeFirstResponder(self)
-    panel.updateController()
-    if panel.isVisible, !panel.isShowing(self) { beginPreviewPanelControl(panel) }
+    panel.show(self, makingKey: false)
+    // The file may have arrived since the panel last asked for it.
     panel.reloadData()
-    if !panel.isVisible {
-      panel.makeKeyAndOrderFront(nil)
-    } else {
-      panel.orderFront(nil)
-    }
   }
 
   private func showInFinder() {
@@ -1341,14 +1335,17 @@ extension DocumentView {
   }
 
   override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
-    panel.dataSource = self
-    panel.delegate = self
-    panel.reloadData()
+    panel.begin(self)
   }
 
   override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
-    panel.dataSource = nil
-    panel.delegate = nil
+    panel.end(self)
+  }
+}
+
+extension DocumentView: QuickLookSource {
+  var quickLookItemID: AnyHashable {
+    documentInfo.id
   }
 }
 

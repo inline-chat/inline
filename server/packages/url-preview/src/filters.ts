@@ -3,6 +3,7 @@ import { isIP } from "node:net"
 export type UrlBlockReason =
   | "blocked_host"
   | "blocked_ip"
+  | "blocked_port"
   | "sensitive_query"
   | "sensitive_path"
 
@@ -173,6 +174,13 @@ export function filterPreviewUrl(url: URL): UrlFilterResult {
 
   if (isIP(hostname) !== 0 && isBlockedIp(hostname)) {
     return { ok: false, reason: "blocked_ip" }
+  }
+
+  // Only the scheme's own port (80 for http, 443 for https), which URL reports as "".
+  // Any other port can reach a service that was never meant to be a web page, such as a
+  // database listening on one of our own public addresses.
+  if (url.port !== "") {
+    return { ok: false, reason: "blocked_port" }
   }
 
   if (hasSensitiveQuery(url)) {

@@ -2,6 +2,7 @@ import AVFoundation
 import AudioToolbox
 import Foundation
 import Logger
+import WebMVideo
 
 public enum VideoCompressionError: Error {
   case invalidAsset
@@ -27,12 +28,23 @@ public struct VideoCompressionOptions: Sendable, Equatable {
   public let audioBitrateKbps: Int
   /// Re-encode even a source within limits (one whose codec can't go in an MP4 as is).
   public let forceTranscode: Bool
+  /// A larger source is re-encoded however it was made. The upload refuses anything over its limit,
+  /// and the check when attaching expects a re-encode of it.
+  public let maxPassthroughBytes: Int64
 
-  public init(maxDimension: Int, videoBitrateKbps: Int, audioBitrateKbps: Int = 128, forceTranscode: Bool = false) {
+  /// Nil `maxPassthroughBytes`: the video upload limit.
+  public init(
+    maxDimension: Int,
+    videoBitrateKbps: Int,
+    audioBitrateKbps: Int = 128,
+    forceTranscode: Bool = false,
+    maxPassthroughBytes: Int64? = nil
+  ) {
     self.maxDimension = maxDimension
     self.videoBitrateKbps = videoBitrateKbps
     self.audioBitrateKbps = audioBitrateKbps
     self.forceTranscode = forceTranscode
+    self.maxPassthroughBytes = maxPassthroughBytes ?? Int64(MediaUploadLimits.maximumByteCount(for: .video) ?? Int.max)
   }
 
   public static func upload(for content: VideoContent, forceTranscode: Bool = false) -> VideoCompressionOptions {
@@ -174,6 +186,32 @@ public actor VideoCompressor {
     )
   }
 
+  /// Converts a WebM or Matroska video to an MP4 within the limits videos are sent at, so it isn't
+  /// encoded a second time. The caller owns the file. Waits for an export slot like any encode.
+  /// Throws `AttachmentSizeLimitError` when the MP4 would be over `maximumBytes` (nil: the video
+  /// upload limit), which the WebM itself may not be.
+  public func convertWebM(at sourceURL: URL, maxSourcePixels: Int? = nil, maximumBytes: Int? = nil) async throws -> URL {
+    try await acquireExportSlot()
+    defer { releaseExportSlot() }
+    let limits = VideoCompressionOptions.upload(for: .screenRecording)
+    let maximumBytes = maximumBytes ?? MediaUploadLimits.maximumByteCount(for: .video) ?? 0
+    do {
+      return try await TransferPreparation.withDeadline(seconds: 600, cancel: {}) {
+        try await WebMVideoConverter.convertToMP4(at: sourceURL, options: WebMVideoConversionOptions(
+          maxDimension: limits.maxDimension,
+          maxVideoBitrateKbps: limits.videoBitrateKbps,
+          audioBitrateKbps: limits.audioBitrateKbps,
+          maxSourcePixels: maxSourcePixels,
+          maxOutputBytes: Int64(maximumBytes)
+        ))
+      }
+    } catch WebMVideoConversionError.outputTooLarge {
+      throw AttachmentSizeLimitError(maximumBytes: maximumBytes)
+    }
+  }
+
+  public static func isWebM(_ url: URL) -> Bool { WebMVideoConverter.isWebM(url) }
+
   public func compressVideo(at sourceURL: URL, options: VideoCompressionOptions) async throws -> VideoCompressionResult {
     try await acquireExportSlot()
     defer { releaseExportSlot() }
@@ -202,7 +240,7 @@ public actor VideoCompressor {
         let naturalSize = try await track.load(.naturalSize)
         let transform = try await track.load(.preferredTransform)
         let displayed = CGRect(origin: .zero, size: naturalSize).applying(transform)
-        let outputSize = targetRenderSize(
+        let outputSize = Self.targetRenderSize(
           for: CGSize(width: abs(displayed.width), height: abs(displayed.height)),
           maxDimension: options.maxDimension
         )
@@ -245,17 +283,43 @@ public actor VideoCompressor {
     )
   }
 
-  /// Whether the source goes as is (remuxed): already H.264 within size and bitrate.
+  /// Whether the source goes as is (remuxed into a new MP4): one 8-bit H.264 picture track within
+  /// size and bitrate, and at most one AAC sound track, so every recipient can play it as sent.
   private func passesThrough(sourceURL: URL, asset: AVURLAsset, options: VideoCompressionOptions) async throws -> Bool {
+    guard !options.forceTranscode else { return false }
     let metadata = try await loadMetadata(for: asset)
-    let maxDimension = max(metadata.width, metadata.height)
-    let bitrateMbps = estimatedBitrateMbps(fileSize: fileSize(for: sourceURL), duration: metadata.duration)
-    let isH264 = await Self.isH264(asset)
-    return !options.forceTranscode
-      && isH264
-      && maxDimension <= options.maxDimension
-      && bitrateMbps <= options.passthroughBitrateMbps
-      && AVAssetExportSession.exportPresets(compatibleWith: asset).contains(AVAssetExportPresetPassthrough)
+    let bytes = fileSize(for: sourceURL)
+    let bitrateMbps = estimatedBitrateMbps(fileSize: bytes, seconds: metadata.seconds)
+    guard bytes <= options.maxPassthroughBytes,
+          max(metadata.width, metadata.height) <= options.maxDimension,
+          bitrateMbps <= options.passthroughBitrateMbps,
+          await Self.hasOnlyPlainTracks(asset)
+    else { return false }
+    // Says yes to HEVC too, hence the track check before it.
+    return await AVAssetExportSession.compatibility(
+      ofExportPreset: AVAssetExportPresetPassthrough, with: asset, outputFileType: .mp4
+    )
+  }
+
+  /// One H.264 picture track in Baseline, Main or High (8-bit 4:2:0; High 10 and the 4:2:2 and
+  /// 4:4:4 profiles don't play everywhere), at most one AAC sound track, and nothing else.
+  static func hasOnlyPlainTracks(_ asset: AVAsset) async -> Bool {
+    guard let tracks = try? await asset.load(.tracks) else { return false }
+    let videos = tracks.filter { $0.mediaType == .video }
+    let audios = tracks.filter { $0.mediaType == .audio }
+    guard videos.count == 1, audios.count <= 1, videos.count + audios.count == tracks.count,
+          let video = try? await videos[0].load(.formatDescriptions).first,
+          CMFormatDescriptionGetMediaSubType(video) == kCMVideoCodecType_H264,
+          let atoms = CMFormatDescriptionGetExtension(
+            video, extensionKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms
+          ) as? [String: Any],
+          let avcC = atoms["avcC"] as? Data, avcC.count > 1,
+          [66, 77, 100].contains(avcC[avcC.startIndex + 1])
+    else { return false }
+    guard let audio = audios.first else { return true }
+    guard let format = try? await audio.load(.formatDescriptions).first else { return false }
+    return [kAudioFormatMPEG4AAC, kAudioFormatMPEG4AAC_HE, kAudioFormatMPEG4AAC_HE_V2]
+      .contains(CMFormatDescriptionGetMediaSubType(format))
   }
 
   /// Always returns a new file with no location, device or date metadata: the source is either
@@ -265,7 +329,7 @@ public actor VideoCompressor {
     let metadata = try await loadMetadata(for: asset)
     let sourceFileSize = fileSize(for: sourceURL)
     let maxDimension = max(metadata.width, metadata.height)
-    let bitrateMbps = estimatedBitrateMbps(fileSize: sourceFileSize, duration: metadata.duration)
+    let bitrateMbps = estimatedBitrateMbps(fileSize: sourceFileSize, seconds: metadata.seconds)
     let isH264 = await Self.isH264(asset)
     let compatiblePresets = AVAssetExportSession.exportPresets(compatibleWith: asset)
 
@@ -332,7 +396,10 @@ public actor VideoCompressor {
 
   /// Whether the file records the camera that made it, which marks camera footage.
   public static func content(of url: URL) async -> VideoContent {
-    let asset = AVURLAsset(url: url)
+    await content(of: AVURLAsset(url: url))
+  }
+
+  static func content(of asset: AVAsset) async -> VideoContent {
     guard let items = try? await asset.load(.metadata) else { return .screenRecording }
     for item in items {
       let isCameraKey = item.identifier == .quickTimeMetadataMake
@@ -376,8 +443,9 @@ public actor VideoCompressor {
     exportSession.outputURL = destinationURL
     exportSession.outputFileType = .mp4
     exportSession.shouldOptimizeForNetworkUse = true
-    // Drops where and on what device it was recorded, and other personal details.
-    exportSession.metadataItemFilter = AVMetadataItemFilter.forSharing()
+    // A list of our own in place of the source's drops where, when and on what device it was
+    // recorded. The sharing filter keeps the date, and an empty list means "the source's".
+    exportSession.metadata = [Self.softwareTag()]
 
     let sessionBox = ExportSessionBox(exportSession)
     try await withTaskCancellationHandler {
@@ -425,8 +493,16 @@ public actor VideoCompressor {
       throw VideoCompressionError.invalidAsset
     }
 
-    let outputSize = targetRenderSize(for: sourceDisplaySize, maxDimension: options.maxDimension)
-    let frameRate = targetFrameRate(for: sourceVideoTrack, capTo30FPS: true)
+    let outputSize = Self.targetRenderSize(for: sourceDisplaySize, maxDimension: options.maxDimension)
+    let sourceFrameRate = try await sourceVideoTrack.load(.nominalFrameRate)
+    let frameRate = sourceFrameRate > 0
+      ? Int32(max(1, min(Float(Self.maximumFrameRate), sourceFrameRate.rounded(.up))))
+      : 30
+    let bitrate = Self.videoBitrate(
+      options: options,
+      sourceBitsPerSecond: Double(try await sourceVideoTrack.load(.estimatedDataRate)),
+      sourceIsH264: await Self.isH264(asset)
+    )
     let duration = try await asset.load(.duration)
     guard duration.isValid, duration.seconds > 0 else {
       throw VideoCompressionError.invalidAsset
@@ -455,17 +531,22 @@ public actor VideoCompressor {
     let videoComposition = AVMutableVideoComposition()
     videoComposition.renderSize = outputSize
     videoComposition.frameDuration = CMTime(value: 1, timescale: frameRate)
+    // Every picture at its own time. On a fixed grid, pictures timed in milliseconds fall between
+    // its points and are lost (a third of a 30 fps video's). A faster video is evened out to 60.
+    if sourceFrameRate <= Float(Self.maximumFrameRate) + 1 {
+      videoComposition.sourceTrackIDForFrameTiming = compositionVideoTrack.trackID
+    }
 
     let instruction = AVMutableVideoCompositionInstruction()
     instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
 
     let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compositionVideoTrack)
-    let scale = min(
-      outputSize.width / max(sourceDisplaySize.width, 1),
-      outputSize.height / max(sourceDisplaySize.height, 1)
-    )
-
-    var transform = preferredTransform.concatenating(CGAffineTransform(scaleX: scale, y: scale))
+    // Each side scaled on its own, so the picture fills the frame: rounding to even sides changes
+    // the shape by under a pixel, where one scale for both left bars at the edges.
+    var transform = preferredTransform.concatenating(CGAffineTransform(
+      scaleX: outputSize.width / sourceDisplaySize.width,
+      y: outputSize.height / sourceDisplaySize.height
+    ))
     let scaledRect = CGRect(origin: .zero, size: naturalSize).applying(transform)
     let xOffset = (outputSize.width - abs(scaledRect.width)) / 2.0 - scaledRect.minX
     let yOffset = (outputSize.height - abs(scaledRect.height)) / 2.0 - scaledRect.minY
@@ -495,7 +576,7 @@ public actor VideoCompressor {
       outputSettings: makeTelegramVideoSettings(
         dimensions: outputSize,
         frameRate: frameRate,
-        targetVideoBitrate: options.videoBitrateKbps * 1_000
+        targetVideoBitrate: bitrate
       )
     )
     videoInput.expectsMediaDataInRealTime = false
@@ -659,21 +740,8 @@ public actor VideoCompressor {
     frameRate: Int32,
     targetVideoBitrate: Int
   ) -> [String: Any] {
-    let cleanAperture: [String: Any] = [
-      AVVideoCleanApertureWidthKey: Int(dimensions.width),
-      AVVideoCleanApertureHeightKey: Int(dimensions.height),
-      AVVideoCleanApertureHorizontalOffsetKey: 10,
-      AVVideoCleanApertureVerticalOffsetKey: 10
-    ]
-    let pixelAspectRatio: [String: Any] = [
-      AVVideoPixelAspectRatioHorizontalSpacingKey: 3,
-      AVVideoPixelAspectRatioVerticalSpacingKey: 3
-    ]
-
     let compressionProperties: [String: Any] = [
       AVVideoAverageBitRateKey: targetVideoBitrate,
-      AVVideoCleanApertureKey: cleanAperture,
-      AVVideoPixelAspectRatioKey: pixelAspectRatio,
       AVVideoExpectedSourceFrameRateKey: Int(frameRate),
       AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
       AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC
@@ -705,37 +773,53 @@ public actor VideoCompressor {
     ]
   }
 
-  private nonisolated func targetRenderSize(for sourceDisplaySize: CGSize, maxDimension: Int) -> CGSize {
-    let safeMaxDimension = max(maxDimension, 16)
-    let maxSide = max(sourceDisplaySize.width, sourceDisplaySize.height)
-    let scale = maxSide > CGFloat(safeMaxDimension) ? CGFloat(safeMaxDimension) / maxSide : 1.0
-    let scaled = CGSize(width: sourceDisplaySize.width * scale, height: sourceDisplaySize.height * scale)
-
-    var width = floor(scaled.width / 16.0) * 16.0
-    if width < 16 { width = 16 }
-
-    var height = floor((scaled.height * width) / max(scaled.width, 1))
-    if height.truncatingRemainder(dividingBy: 16.0) != 0 {
-      height = floor(scaled.height / 16.0) * 16.0
-    }
-    if height < 16 { height = 16 }
-
-    return CGSize(width: width, height: height)
+  /// The shown size scaled to fit `maxDimension`, in proportion, with the even sides the encoder
+  /// needs (it cuts an odd side by one).
+  static func targetRenderSize(for sourceDisplaySize: CGSize, maxDimension: Int) -> CGSize {
+    let scale = min(1, CGFloat(max(maxDimension, 2)) / max(sourceDisplaySize.width, sourceDisplaySize.height, 1))
+    let even = { (side: CGFloat) in CGFloat(max(2, Int((side * scale).rounded()) & ~1)) }
+    return CGSize(width: even(sourceDisplaySize.width), height: even(sourceDisplaySize.height))
   }
 
-  private func targetFrameRate(for track: AVAssetTrack, capTo30FPS: Bool) -> Int32 {
-    var frameRate = Int32(30)
-    if track.nominalFrameRate > 0 {
-      frameRate = Int32(ceil(track.nominalFrameRate))
-    } else {
-      let minFrameDuration = track.minFrameDuration
-      let seconds = CMTimeGetSeconds(minFrameDuration)
-      if seconds.isFinite, seconds > 0 {
-        frameRate = Int32(ceil(1.0 / seconds))
-      }
-    }
+  static let maximumFrameRate: Int32 = 60
 
-    return capTo30FPS ? max(1, min(frameRate, 30)) : max(1, frameRate)
+  /// The preset's bitrate, but never more than the source used: re-encoding can't add detail.
+  /// Half again its rate for a source in another codec (HEVC, VP9), which needs fewer bits than
+  /// H.264 for the same picture.
+  static func videoBitrate(
+    options: VideoCompressionOptions,
+    sourceBitsPerSecond: Double,
+    sourceIsH264: Bool
+  ) -> Int {
+    let most = options.videoBitrateKbps * 1_000
+    guard sourceBitsPerSecond.isFinite, sourceBitsPerSecond > 0 else { return most }
+    return min(most, max(100_000, Int(sourceBitsPerSecond * (sourceIsH264 ? 1 : 1.5))))
+  }
+
+  /// About how large this video's upload will be: the file itself, or its length at the bitrates
+  /// a re-encode uses when that's smaller. A long 4K clip over the upload limit often encodes to
+  /// far less, so attaching checks this rather than the file; the upload checks the real size.
+  static func estimatedUploadByteCount(fileURL: URL, asset: AVAsset) async throws -> Int64 {
+    let fileBytes = Int64((try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+    guard let track = try await asset.loadTracks(withMediaType: .video).first else { return fileBytes }
+    let seconds = try await asset.load(.duration).seconds
+    guard seconds.isFinite, seconds > 0 else { return fileBytes }
+    let options = VideoCompressionOptions.upload(for: await content(of: asset))
+    let videoBits = videoBitrate(
+      options: options,
+      sourceBitsPerSecond: Double(try await track.load(.estimatedDataRate)),
+      sourceIsH264: await isH264(asset)
+    )
+    let encodedBytes = Int64(seconds * Double(videoBits + options.audioBitrateKbps * 1_000) / 8)
+    return min(fileBytes, encodedBytes)
+  }
+
+  private static func softwareTag() -> AVMetadataItem {
+    let item = AVMutableMetadataItem()
+    item.identifier = .commonIdentifierSoftware
+    item.value = "Inline" as NSString
+    item.dataType = kCMMetadataBaseDataType_UTF8 as String
+    return item
   }
 
   private func waitForGroup(_ group: DispatchGroup) async {
@@ -767,19 +851,21 @@ public actor VideoCompressor {
     (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
   }
 
-  private func estimatedBitrateMbps(fileSize: Int64, duration: Int) -> Double {
-    guard duration > 0 else { return 0 }
-    return (Double(fileSize) * 8.0) / Double(duration) / 1_000_000.0
+  /// Infinite for a video with no length, so it never counts as within a bitrate.
+  private func estimatedBitrateMbps(fileSize: Int64, seconds: Double) -> Double {
+    guard seconds > 0 else { return .infinity }
+    return (Double(fileSize) * 8.0) / seconds / 1_000_000.0
   }
 
-  private func loadMetadata(for asset: AVURLAsset) async throws -> (width: Int, height: Int, duration: Int) {
+  /// `duration` in whole seconds, as videos are sent; `seconds` exact.
+  private func loadMetadata(for asset: AVURLAsset) async throws -> (width: Int, height: Int, duration: Int, seconds: Double) {
     let box = PreparationAssetBox(asset)
     return try await TransferPreparation.withDeadline(seconds: 30, cancel: { box.asset.cancelLoading() }) { [self] in
       try await loadMetadataUnbounded(for: box.asset)
     }
   }
 
-  private func loadMetadataUnbounded(for asset: AVURLAsset) async throws -> (width: Int, height: Int, duration: Int) {
+  private func loadMetadataUnbounded(for asset: AVURLAsset) async throws -> (width: Int, height: Int, duration: Int, seconds: Double) {
     let tracks = try await asset.loadTracks(withMediaType: .video)
     guard let track = tracks.first else { throw VideoCompressionError.invalidAsset }
 
@@ -795,7 +881,7 @@ public actor VideoCompressor {
     let seconds = CMTimeGetSeconds(durationTime)
     guard seconds.isFinite, seconds > 0 else { throw VideoCompressionError.invalidAsset }
 
-    return (width: width, height: height, duration: Int(seconds.rounded()))
+    return (width: width, height: height, duration: Int(seconds.rounded()), seconds: seconds)
   }
 
   private func selectPreset(

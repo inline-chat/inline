@@ -2293,11 +2293,22 @@ class GlassComposeAppKit: NSView {
     guard let agentChainHost, isAgentChainShown != shown else { return }
     isAgentChainShown = shown
     if shown {
+      // On screen already, the row came late (settings or usage loaded after
+      // the first frame): fade it in. On the first frame it is simply there.
+      let fadesIn = agentChainHost.window != nil
+      agentChainHost.alphaValue = fadesIn ? 0 : 1
       agentChainHost.isHidden = false
       // Grow the outer Compose constraint before making the row mandatory,
       // as the accessory bar does, so no transient layout is unsatisfiable.
       updateHeight(animate: false)
       agentChainHeightConstraint?.constant = Self.agentChainRowHeight
+      if fadesIn {
+        NSAnimationContext.runAnimationGroup { context in
+          context.duration = 0.2
+          context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+          agentChainHost.animator().alphaValue = 1
+        }
+      }
     } else {
       agentChainHeightConstraint?.constant = 0
       updateHeight(animate: false)

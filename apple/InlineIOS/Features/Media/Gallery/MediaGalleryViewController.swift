@@ -52,8 +52,14 @@ final class MediaGalleryViewController: UIViewController {
   private var openingVideoTime: Double?
   /// Chat videos wait while the gallery is open.
   private var inlinePause: InlineVideoPause?
+  /// The opening video's stream, until its player takes it.
+  private var openingStream: NativeVideoStream?
   private var scrubFrames: MediaGalleryScrubFrames?
   private var resumeAfterScrub = false
+  /// The video was playing when a swipe passed the halfway point away from it.
+  private var resumesOnReturn = false
+  /// A page change made at once, such as a tap on a thumbnail; the strip scrolls there.
+  private var isJumping = false
   private var wasPlaying = false
   /// The rate to return to when a press-and-hold speed-up ends.
   private var rateBeforeHold: Float?
@@ -245,6 +251,9 @@ final class MediaGalleryViewController: UIViewController {
     source.start()
     source.pageDidChange(to: currentIndex)
     updateChrome()
+    registerForTraitChanges([UITraitVerticalSizeClass.self]) { (gallery: Self, _) in
+      gallery.updateChrome()
+    }
   }
 
   override func viewDidLayoutSubviews() {
@@ -344,6 +353,8 @@ final class MediaGalleryViewController: UIViewController {
     super.viewIsAppearing(animated)
     guard !didAnimateIn else { return }
     didAnimateIn = true
+    // Before the chat's player closes, so a download they share goes on through the open animation.
+    if video == nil, let item = currentItem, item.id == openingItemID { openingStream = Self.makeStream(for: item) }
     inlinePause = InlineVideoPause(.viewer)
     view.layoutIfNeeded()
     if video != nil { appearWithVideo() } else { animateIn() }
@@ -361,6 +372,8 @@ final class MediaGalleryViewController: UIViewController {
     didFinish = true
     toastHideWork?.cancel()
     stopVideo()
+    openingStream?.close()
+    openingStream = nil
     prefetcher.stopPrefetching()
     source.stop()
     restoreSuppressedSource()
@@ -785,8 +798,16 @@ final class MediaGalleryViewController: UIViewController {
 
   private func currentIndexDidChange() {
     source.pageDidChange(to: currentIndex)
-    if currentItem?.id != playerItemID {
-      stopVideo()
+    // The page is still partly on screen, and the swipe may turn back: the video only pauses, on
+    // the frame it's at. It stops once the pages settle.
+    if let player {
+      if currentItem?.id == playerItemID {
+        if resumesOnReturn { player.play() }
+        resumesOnReturn = false
+      } else if player.isPlaying {
+        resumesOnReturn = true
+        player.pause()
+      }
     }
     updateChrome(animated: true)
     // Warm the next pages as soon as the swipe passes halfway, not once it settles, so a quick
@@ -801,6 +822,7 @@ final class MediaGalleryViewController: UIViewController {
     for case let cell as MediaGalleryPageCell in pager.visibleCells where cell.item?.id != currentItem?.id {
       cell.resetZoom(animated: false)
     }
+    if playerItemID != currentItem?.id { stopVideo() }
     startVideoIfNeeded(autoplay: true)
     prefetchNeighbors()
     if needsSourceApply { applySource() }
@@ -809,7 +831,9 @@ final class MediaGalleryViewController: UIViewController {
   private func scrollToItem(at index: Int, animated: Bool = false) {
     guard items.indices.contains(index), index != currentIndex else { return }
     // Animated scrolls settle in `scrollViewDidEndScrollingAnimation`.
+    isJumping = !animated
     pager.setContentOffset(CGPoint(x: CGFloat(index) * pageWidth, y: 0), animated: animated)
+    isJumping = false
     if !animated { pageDidSettle() }
   }
 
@@ -910,9 +934,21 @@ final class MediaGalleryViewController: UIViewController {
         )
         : nil
     }
-    bottomBar.update(caption: message?.text, counter: counter, isVideo: item.kind == .video, animated: animated)
-    bottomBar.setStripVisible(items.count > 1, animated: didAnimateIn)
-    bottomBar.strip.update(items: items, currentIndex: currentIndex, animated: true)
+    // Scrubbing the strip passes many items; their captions and controls wait for the one it stops on.
+    bottomBar.update(
+      caption: isStripScrubbing ? nil : message?.text,
+      counter: counter,
+      isVideo: item.kind == .video && !isStripScrubbing,
+      animated: animated
+    )
+    // A phone on its side is too short for the strip on top of the other rows, as in Telegram.
+    let hasRoomForStrip = traitCollection.verticalSizeClass != .compact
+    bottomBar.setStripVisible(
+      hasRoomForStrip && items.count > 1,
+      reserved: hasRoomForStrip && !source.isComplete,
+      animated: didAnimateIn
+    )
+    bottomBar.strip.update(items: items, currentIndex: currentIndex)
     updateVideoControls()
   }
 
@@ -1052,6 +1088,7 @@ final class MediaGalleryViewController: UIViewController {
     bottomBar.strip.onScrubChange = { [weak self] scrubbing in
       guard let self else { return }
       isStripScrubbing = scrubbing
+      updateChrome(animated: true)
       if !scrubbing { pageDidSettle() }
     }
 
@@ -1061,6 +1098,7 @@ final class MediaGalleryViewController: UIViewController {
     controls.pictureInPictureButton.addAction(UIAction { [weak self] _ in
       self?.video?.startPictureInPicture()
     }, for: .touchUpInside)
+    controls.playhead = { [weak self] in self?.currentPlayer?.currentTime ?? 0 }
     controls.onSeek = { [weak self] fraction, exact in
       guard let self, let player else { return }
       player.seek(to: fraction, exact: exact)
@@ -1077,6 +1115,8 @@ final class MediaGalleryViewController: UIViewController {
         scrubFrames?.cancel()
         // Let go at the very end, the video stays there instead of starting over.
         if resumeAfterScrub, !player.isAtEnd { player.play() }
+        resumeAfterScrub = false
+        updateVideoControls()
       }
     }
   }
@@ -1347,12 +1387,13 @@ final class MediaGalleryViewController: UIViewController {
       ?? (item.id == openingItemID ? openingVideoTime : nil)
     openingVideoTime = nil
     VideoPictureInPicture.shared.end()
-    // A video that is not on disk plays from its native download, which the chat then keeps,
-    // instead of streaming a second copy from the CDN.
+    let opened = openingStream
+    openingStream = nil
     var stream: NativeVideoStream?
-    if !url.isFileURL, let video = item.video, let message = item.message {
-      stream = FileDownloader.shared.videoStream(video: video, for: message)
+    if !url.isFileURL {
+      stream = (item.id == openingItemID ? opened : nil) ?? Self.makeStream(for: item)
     }
+    if stream !== opened { opened?.close() }
     let knownDuration = Double(item.duration ?? 0)
     let player = MediaVideoPlayer(
       url: url, stream: stream, fallbackDuration: knownDuration, hasAudio: item.video?.video.hasAudio,
@@ -1378,6 +1419,15 @@ final class MediaGalleryViewController: UIViewController {
       player.play()
     }
     updateVideoControls()
+  }
+
+  /// A video that is not on disk plays from its native download, which the chat then keeps,
+  /// instead of streaming a second copy from the CDN.
+  private static func makeStream(for item: MediaGalleryItem) -> NativeVideoStream? {
+    guard item.kind == .video, let url = playableURL(for: item), !url.isFileURL,
+          let video = item.video, let message = item.message
+    else { return nil }
+    return FileDownloader.shared.videoStream(video: video, for: message)
   }
 
   private func show(_ video: MediaGalleryVideo) {
@@ -1424,6 +1474,11 @@ final class MediaGalleryViewController: UIViewController {
     chromeVisible
   }
 
+  /// Whether the open or close animation is still running, for device tests.
+  var isAnimatingTransition: Bool {
+    isTransitioning
+  }
+
   private static func playableURL(for item: MediaGalleryItem) -> URL? {
     if let url = item.mediaURL, !url.isFileURL || FileManager.default.fileExists(atPath: url.path) {
       return url
@@ -1445,6 +1500,8 @@ final class MediaGalleryViewController: UIViewController {
     scrubFrames = nil
     rateBeforeHold = nil
     wasPlaying = false
+    resumesOnReturn = false
+    resumeAfterScrub = false
     chromeHideWork?.cancel()
     for case let cell as MediaGalleryPageCell in pager.visibleCells {
       cell.detachPlayer()
@@ -1453,7 +1510,9 @@ final class MediaGalleryViewController: UIViewController {
 
   private func videoState(of player: MediaVideoPlayer) -> MediaGalleryPageCell.VideoState {
     MediaGalleryPageCell.VideoState(
-      isPlaying: player.isPlaying,
+      hasPlayer: true,
+      // Held still under the slider's thumb, it isn't paused: the play button stays away.
+      isPlaying: player.isPlaying || resumeAfterScrub,
       isBuffering: player.isBuffering,
       isFailed: player.isFailed,
       isAtEnd: player.isAtEnd
@@ -1475,7 +1534,7 @@ final class MediaGalleryViewController: UIViewController {
       bottomBar.videoControls.update(
         elapsed: player.currentTime,
         duration: duration,
-        isPlaying: player.isPlaying,
+        isPlaying: player.isPlaying || resumeAfterScrub,
         isMuted: player.isMuted
       )
       bottomBar.videoControls.pictureInPictureButton.isEnabled = video?.canStartPictureInPicture == true
@@ -1634,7 +1693,9 @@ extension MediaGalleryViewController: UICollectionViewDataSource, UICollectionVi
 
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
     guard scrollView === pager, !isApplyingSource, pageWidth > 0, !items.isEmpty else { return }
-    let index = min(max(0, Int((scrollView.contentOffset.x / pageWidth).rounded())), items.count - 1)
+    let position = scrollView.contentOffset.x / pageWidth
+    bottomBar.strip.follow(position: position, animated: isJumping)
+    let index = min(max(0, Int(position.rounded())), items.count - 1)
     guard index != currentIndex else { return }
     currentIndex = index
     currentIndexDidChange()

@@ -773,7 +773,7 @@ public actor FileUploader {
     var resolvedVoiceMetadata = voiceMetadata
     var temporaryArtifacts: [URL] = []
     /// A video re-encoding while it uploads; see `startLiveVideo`.
-    var liveVideo: (encode: LiveVideoEncode, source: NativeLiveUploadSource)?
+    var liveVideo: (encode: LiveVideoEncode, source: NativeLiveUploadSource, keepForRetry: KeepForRetry)?
 
     // Open the upload connection while the file is prepared below (a video encodes for seconds),
     // so the first part doesn't also wait for its handshake.
@@ -856,7 +856,7 @@ public actor FileUploader {
         uploadFileName = "\(uploadId).mp4"
         resolvedVideoMetadata = live.metadata
         temporaryArtifacts.append(live.encode.url)
-        liveVideo = (live.encode, live.source)
+        liveVideo = (live.encode, live.source, live.keepForRetry)
         break
       }
       let prepared = try await prepareVideoForUpload(
@@ -946,7 +946,9 @@ public actor FileUploader {
     }
     let resolvedFinishThumbnail = finishThumbnail
     let liveSource = liveVideo?.source
-    let fallbackVideo = liveVideo.map { (encode: $0.encode, metadata: resolvedVideoMetadata, source: localUrl) }
+    let fallbackVideo = liveVideo.map {
+      (encode: $0.encode, metadata: resolvedVideoMetadata, source: localUrl, keepForRetry: $0.keepForRetry)
+    }
     let request = NativeMediaUploadRequest(
       logicalID: uploadId,
       fileURL: uploadUrl,
@@ -989,6 +991,9 @@ public actor FileUploader {
         }
         defer { if finished.url != fallbackVideo.encode.url { try? FileManager.default.removeItem(at: finished.url) } }
         Log.shared.warning("[FileUploader] Live video upload failed; uploading the encoded file: \(error)")
+        // The failed upload dropped what the encode staged for a retry. The upload below stages
+        // this same body again, and keeps it if it fails too.
+        await fallbackVideo.keepForRetry(finished)
         var video = UploadVideoMetadata()
         video.width = UInt32(finished.width)
         video.height = UInt32(finished.height)
@@ -1389,7 +1394,12 @@ public actor FileUploader {
     uploadId: String,
     localUrl: URL,
     metadata: ApiClient.VideoUploadMetadata?
-  ) async throws -> (encode: LiveVideoEncode, source: NativeLiveUploadSource, metadata: ApiClient.VideoUploadMetadata)? {
+  ) async throws -> (
+    encode: LiveVideoEncode,
+    source: NativeLiveUploadSource,
+    metadata: ApiClient.VideoUploadMetadata,
+    keepForRetry: KeepForRetry
+  )? {
     guard DurableUploadCoordinator.shared.acceptsSizeAtFinish else { return nil }
     let owner = try Auth.shared.handle.beginAccountMutation()
     let logicalID = "\(owner.userID):\(uploadId)"
@@ -1412,9 +1422,15 @@ public actor FileUploader {
     }
     guard let encode else { return nil }
     let source = NativeLiveUploadSource()
+    let keepForRetry: KeepForRetry = { finished in
+      await Self.keepForRetry(finished, uploadId: uploadId, logicalID: logicalID, owner: owner)
+    }
     Task.detached {
       do {
-        _ = try await encode.result.value
+        let finished = try await encode.result.value
+        // Before the upload can finish, which then drops it: a retry uploads this file rather
+        // than encode the video again.
+        await keepForRetry(finished)
         source.finish()
       } catch {
         source.fail(error)
@@ -1428,7 +1444,30 @@ public actor FileUploader {
       thumbnailMimeType: resolved.thumbnailMimeType,
       isAnimated: resolved.isAnimated,
       hasAudio: resolved.hasAudio
-    ))
+    ), keepForRetry)
+  }
+
+  typealias KeepForRetry = @Sendable (VideoCompressionResult) async -> Void
+
+  /// Stages a finished live encode as this upload's prepared video, which `prepareVideoForUpload`
+  /// reuses. Without it a retry would encode the video again.
+  private static func keepForRetry(
+    _ video: VideoCompressionResult,
+    uploadId: String,
+    logicalID: String,
+    owner: AuthAccountMutationToken
+  ) async {
+    let store = FileNativeUploadStagingStore.shared
+    do {
+      try Auth.shared.handle.validateAccountMutation(owner)
+      _ = try await store.stage(logicalID: logicalID, sourceURL: video.url)
+      try await store.recordPreparedVideo(.init(
+        fileName: "\(uploadId).mp4", mimeType: "video/mp4", width: video.width, height: video.height,
+        duration: video.duration, version: FileNativeUploadStagingStore.PreparedVideo.currentVersion
+      ), logicalID: logicalID)
+    } catch {
+      await store.discard(logicalID: logicalID)
+    }
   }
 
   private func prepareVideoForUpload(
