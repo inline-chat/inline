@@ -29,6 +29,8 @@ final class MessageAcknowledgementView: UIView {
   /// What arrived with the last `configure`, until `playArrival` shows it.
   private var enters = false
   private var arrivingFaces: Set<Int64> = []
+  /// The message shown, so a row reused for another one never finishes the last one's motion.
+  private var messageId: FullMessage.ID?
   private var leaveID: UInt = 0
   private(set) var isLeaving = false
   /// The side the pill opens from and closes to, 0 left and 1 right: the one that stays put while the time or the
@@ -73,10 +75,16 @@ final class MessageAcknowledgementView: UIView {
 
   /// Shows the message's Acks, or hides when it has none. With `animated`, what arrived waits for `playArrival`.
   func configure(_ message: FullMessage, surface: Surface, animated: Bool = false) {
-    guard !message.acknowledgementActors.isEmpty else { return hide(animated: animated) }
+    let showsOtherMessage = messageId != message.id
+    messageId = message.id
+    guard !message.acknowledgementActors.isEmpty else { return hide(animated: animated && !showsOtherMessage) }
     let appears = isHidden || isLeaving
-    let previousFaces = appears ? [] : Set(avatarActors.map(\.acknowledgement.userId))
-    if appears { stopMotion() }
+    let previousFaces = appears || showsOtherMessage ? [] : Set(avatarActors.map(\.acknowledgement.userId))
+    if appears || showsOtherMessage {
+      stopMotion()
+      enters = false
+      arrivingFaces = []
+    }
     isLeaving = false
     isHidden = false
     if surface != self.surface {
