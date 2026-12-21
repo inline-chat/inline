@@ -275,19 +275,38 @@ private struct BotChatSettingsIOSItem: View {
       }
       .disabled(item.isDisabled)
     case let .select(value, options):
-      HStack {
-        Picker(label, selection: Binding(
-          get: { value },
-          set: { onInvoke(item.id, .string($0)) }
-        )) {
-          ForEach(options) { option in
-            Text(option.label)
-              .tag(option.value)
+      // A pull-down rather than a menu picker: the row shows the choice's
+      // name ("Opus 5.5"), the open menu adds its description ("Default").
+      LabeledContent(label) {
+        HStack {
+          Menu {
+            ForEach(options) { option in
+              Button {
+                if option.value != value { onInvoke(item.id, .string(option.value)) }
+              } label: {
+                if option.value == value {
+                  Label {
+                    optionText(option)
+                  } icon: {
+                    Image(systemName: "checkmark")
+                  }
+                } else {
+                  optionText(option)
+                }
+              }
               .disabled(option.isDisabled)
+            }
+          } label: {
+            HStack(spacing: 4) {
+              Text(options.first { $0.value == value }?.label ?? value)
+                .lineLimit(1)
+              Image(systemName: "chevron.up.chevron.down")
+                .font(.footnote.weight(.medium))
+            }
           }
+          .menuOrder(.fixed)
+          pendingIndicator
         }
-        .pickerStyle(.menu)
-        pendingIndicator
       }
       .disabled(item.isDisabled)
     case let .info(text, tone):
@@ -336,6 +355,15 @@ private struct BotChatSettingsIOSItem: View {
           pendingIndicator
         }
       }
+    }
+  }
+
+  /// A menu row: the name, its description as the subtitle.
+  @ViewBuilder
+  private func optionText(_ option: BotChatSettingsModel.SelectOption) -> some View {
+    Text(option.label)
+    if let description = option.description, !description.isEmpty {
+      Text(description)
     }
   }
 
