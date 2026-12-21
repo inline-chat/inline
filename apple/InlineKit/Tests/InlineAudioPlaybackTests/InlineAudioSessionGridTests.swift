@@ -681,6 +681,24 @@ struct InlineAudioSessionYieldTests {
     #expect(letGo.value == 0)
   }
 
+  @Test("A request refused after its takeover callback leaves the paused video its sound")
+  func aRefusedRequestTakesNothing() throws {
+    let backend = GridSessionTestBackend()
+    let session = InlineAudioSession(backend: backend)
+    defer { Task { await backend.drain() } }
+    let video = try session.acquire(.video)
+    let letGo = YieldCount()
+    session.yieldWhenAsked(video) {
+      letGo.value += 1
+      session.release(video)
+    }
+    // The video plays again while the request is being admitted.
+    session.willAcquire = { _ in session.keep(video) }
+    #expect(throws: (any Error).self) { try session.acquire(.recording) }
+    #expect(session.owns(video))
+    #expect(letGo.value == 0)
+  }
+
   @Test("An owner that does not let go still loses the session")
   func theLeaseGoesEvenIfTheOwnerForgets() throws {
     let backend = GridSessionTestBackend()
