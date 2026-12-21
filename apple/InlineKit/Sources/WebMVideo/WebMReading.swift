@@ -7,9 +7,13 @@ final class WebMFile {
   let info: CWebMInfo
   private let file: OpaquePointer
 
-  init(_ url: URL) throws {
+  /// With `measure`, reads every block's time first, for `info.end_ns`, and refuses a file the
+  /// conversion would fail on later. Readers that only follow a track can skip it.
+  init(_ url: URL, measure: Bool) throws {
     var info = CWebMInfo()
-    guard let file = url.withUnsafeFileSystemRepresentation({ path in path.flatMap { cwebm_open($0, &info) } }) else {
+    guard let file = url.withUnsafeFileSystemRepresentation({ path in
+      path.flatMap { cwebm_open($0, measure, &info) }
+    }) else {
       throw WebMVideoConversionError.unreadable
     }
     self.file = file
@@ -32,9 +36,11 @@ final class WebMFile {
 final class VideoPacketDecoder {
   private let decoder: OpaquePointer
 
-  init(codec: CWebMVideoCodec) throws {
+  init(codec: CWebMVideoCodec, maxPixels: Int) throws {
     let threads = UInt32(min(4, ProcessInfo.processInfo.activeProcessorCount))
-    guard let decoder = cwebm_decoder_create(codec, threads) else { throw WebMVideoConversionError.unsupportedVideo }
+    guard let decoder = cwebm_decoder_create(codec, threads, UInt64(maxPixels)) else {
+      throw WebMVideoConversionError.unsupportedVideo
+    }
     self.decoder = decoder
   }
 
@@ -48,6 +54,7 @@ final class VideoPacketDecoder {
     switch cwebm_decoder_decode(decoder, &packet, &picture) {
     case 1: return picture
     case 0: return nil
+    case -2: throw WebMVideoConversionError.tooLarge
     default: throw WebMVideoConversionError.unsupportedVideo
     }
   }
@@ -101,13 +108,25 @@ final class OpusPacketDecoder {
 
   let channels: Int
   private let output: AVAudioFormat
-  private var converter: AVAudioConverter?
-  private var framesPerPacket = 0
+  /// One for the whole track: a new one would start its sound over, losing the first 2.5 ms.
+  private let converter: AVAudioConverter
 
   init(channels: Int) throws {
     guard let output = Self.soundFormat(channels: channels) else { throw WebMVideoConversionError.unsupportedAudio }
+    // No fixed packet length (0): recorders may change it partway, between 20 and 60 ms.
+    var description = AudioStreamBasicDescription()
+    description.mFormatID = kAudioFormatOpus
+    description.mSampleRate = Double(Self.sampleRate)
+    description.mChannelsPerFrame = UInt32(channels)
+    description.mFramesPerPacket = 0
+    guard let input = AVAudioFormat(streamDescription: &description),
+          let converter = AVAudioConverter(from: input, to: output)
+    else {
+      throw WebMVideoConversionError.unsupportedAudio
+    }
     self.channels = channels
     self.output = output
+    self.converter = converter
   }
 
   static func soundFormat(channels: Int) -> AVAudioFormat? {
@@ -120,14 +139,7 @@ final class OpusPacketDecoder {
   func decode(_ packet: CWebMPacket) throws -> SoundSamples {
     let bytes = UnsafeBufferPointer(start: packet.data, count: packet.size)
     guard let frames = Self.frameCount(of: bytes), frames > 0 else { throw WebMVideoConversionError.unreadable }
-    // The system's decoder is set up for one packet length, which recorders normally keep.
-    if converter == nil || frames != framesPerPacket {
-      converter = try makeConverter(framesPerPacket: frames)
-      framesPerPacket = frames
-    }
-    guard let converter,
-          let decoded = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: AVAudioFrameCount(frames))
-    else {
+    guard let decoded = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: AVAudioFrameCount(frames)) else {
       throw WebMVideoConversionError.unsupportedAudio
     }
     let compressed = AVAudioCompressedBuffer(
@@ -151,20 +163,6 @@ final class OpusPacketDecoder {
       channels: channels,
       data: Data(bytes: samples[0], count: Int(decoded.frameLength) * 2 * channels)
     )
-  }
-
-  private func makeConverter(framesPerPacket: Int) throws -> AVAudioConverter {
-    var description = AudioStreamBasicDescription()
-    description.mFormatID = kAudioFormatOpus
-    description.mSampleRate = Double(Self.sampleRate)
-    description.mChannelsPerFrame = UInt32(channels)
-    description.mFramesPerPacket = UInt32(framesPerPacket)
-    guard let input = AVAudioFormat(streamDescription: &description),
-          let converter = AVAudioConverter(from: input, to: output)
-    else {
-      throw WebMVideoConversionError.unsupportedAudio
-    }
-    return converter
   }
 
   /// How many 48 kHz frames a packet holds, from its first bytes (RFC 6716, section 3).

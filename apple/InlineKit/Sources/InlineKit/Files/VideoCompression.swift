@@ -177,18 +177,25 @@ public actor VideoCompressor {
 
   /// Converts a WebM or Matroska video to an MP4 within the limits videos are sent at, so it isn't
   /// encoded a second time. The caller owns the file. Waits for an export slot like any encode.
+  /// Throws `AttachmentSizeLimitError` when the MP4 would be over the upload limit, which the
+  /// WebM itself may not be.
   public func convertWebM(at sourceURL: URL, maxSourcePixels: Int? = nil) async throws -> URL {
-    try MediaUploadLimits.validate(fileURL: sourceURL, kind: .video)
     try await acquireExportSlot()
     defer { releaseExportSlot() }
     let limits = VideoCompressionOptions.upload(for: .screenRecording)
-    return try await TransferPreparation.withDeadline(seconds: 600, cancel: {}) {
-      try await WebMVideoConverter.convertToMP4(at: sourceURL, options: WebMVideoConversionOptions(
-        maxDimension: limits.maxDimension,
-        maxVideoBitrateKbps: limits.videoBitrateKbps,
-        audioBitrateKbps: limits.audioBitrateKbps,
-        maxSourcePixels: maxSourcePixels
-      ))
+    let maximumBytes = MediaUploadLimits.maximumByteCount(for: .video) ?? 0
+    do {
+      return try await TransferPreparation.withDeadline(seconds: 600, cancel: {}) {
+        try await WebMVideoConverter.convertToMP4(at: sourceURL, options: WebMVideoConversionOptions(
+          maxDimension: limits.maxDimension,
+          maxVideoBitrateKbps: limits.videoBitrateKbps,
+          audioBitrateKbps: limits.audioBitrateKbps,
+          maxSourcePixels: maxSourcePixels,
+          maxOutputBytes: Int64(maximumBytes)
+        ))
+      }
+    } catch WebMVideoConversionError.outputTooLarge {
+      throw AttachmentSizeLimitError(maximumBytes: maximumBytes)
     }
   }
 

@@ -431,7 +431,7 @@ let package = Package(
 
     .testTarget(
       name: "WebMVideoTests",
-      dependencies: ["WebMVideo"],
+      dependencies: ["WebMVideo", "CWebM"],
       resources: [.copy("Samples")],
       swiftSettings: swiftSettings
     ),

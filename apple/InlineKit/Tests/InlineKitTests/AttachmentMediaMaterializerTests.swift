@@ -12,7 +12,7 @@ struct AttachmentMediaMaterializerTests {
 
     let value = try await AttachmentMediaMaterializer.withBareFileFallback {
       "media"
-    } fallback: {
+    } fallback: { _ in
       await probe.recordFallback()
       return "file"
     }
@@ -25,7 +25,7 @@ struct AttachmentMediaMaterializerTests {
   func fallsBackToBareFile() async throws {
     let value = try await AttachmentMediaMaterializer.withBareFileFallback {
       throw MaterializationStubError.preferred
-    } fallback: {
+    } fallback: { _ in
       "file"
     }
 
@@ -39,7 +39,7 @@ struct AttachmentMediaMaterializerTests {
     do {
       let _: String = try await AttachmentMediaMaterializer.withBareFileFallback {
         throw CancellationError()
-      } fallback: {
+      } fallback: { _ in
         await probe.recordFallback()
         return "file"
       }
@@ -58,7 +58,7 @@ struct AttachmentMediaMaterializerTests {
     do {
       _ = try await AttachmentMediaMaterializer.withBareFileFallback {
         throw MaterializationStubError.preferred
-      } fallback: {
+      } fallback: { _ in
         throw MaterializationStubError.fallback
       }
       Issue.record("Expected the fallback failure")
@@ -91,6 +91,12 @@ struct ForeignVideoMaterializerTests {
     // Already in the form it is sent in: the upload only rewraps it.
     let file = try #require(media.localFileURL())
     #expect(await VideoCompressor.isH264(AVURLAsset(url: file)))
+
+    // Switched to the WebM, it can switch back.
+    let switched = try #require(try await media.switchedForOriginal())
+    #expect(switched.isSentAsFile)
+    #expect(switched.canSwitchOriginal)
+    await switched.discardUnsent()
     await media.discardUnsent()
   }
 
@@ -100,7 +106,22 @@ struct ForeignVideoMaterializerTests {
     let media = try await AttachmentMediaMaterializer.video(source)
     #expect(media.isSentAsFile)
     #expect(try Data(contentsOf: #require(media.localFileURL())) == Data(contentsOf: source))
+    // Preparing it as a video again would fail the same way.
+    #expect(!media.canSwitchOriginal)
     await media.discardUnsent()
+  }
+
+  @Test("a WebM is read from a copy on iOS, which deletes a picked file after a minute")
+  func outlivesPickedFile() async throws {
+    let contents = try Data(contentsOf: sample("vp9-opus-stereo"))
+    let picked = try write(contents, ext: "webm")
+    let copy = try await AttachmentMediaMaterializer.withOwnCopy(of: picked) { copy in
+      try FileManager.default.removeItem(at: picked)
+      #expect(copy.lastPathComponent == picked.lastPathComponent)
+      #expect(try Data(contentsOf: copy) == contents)
+      return copy
+    }
+    #expect(!FileManager.default.fileExists(atPath: copy.deletingLastPathComponent().path))
   }
 
   @Test("FLV and WMV go as files, and so does a damaged WebM", arguments: [

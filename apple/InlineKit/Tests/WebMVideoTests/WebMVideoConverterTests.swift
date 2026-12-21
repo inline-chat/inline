@@ -1,4 +1,5 @@
 import AVFoundation
+import CWebM
 import Foundation
 import Testing
 
@@ -31,6 +32,8 @@ struct WebMVideoConverterTests {
     Sample(name: "resized-midway", width: 320, height: 180, frames: 60, seconds: 4),
     // Three seconds before the sound starts, and four after it ends.
     Sample(name: "late-short-audio", frames: 120, seconds: 8, channels: 1),
+    // Like a browser's recording: no cluster says how long it is, and each holds one picture.
+    Sample(name: "open-sized-clusters", frames: 60, seconds: 4, channels: 1),
   ])
   func converts(sample: Sample) async throws {
     let output = try await WebMVideoConverter.convertToMP4(at: try url(sample.name))
@@ -76,10 +79,41 @@ struct WebMVideoConverterTests {
     ("vp9-10bit", .unsupportedVideo),
     // Its last second claims to be 35 years after the first.
     ("broken-time", .unreadable),
+    // Two seconds in, its clock goes back two seconds: following it would cut the video short.
+    ("clock-restart", .unreadable),
+    // Two seconds in, it jumps five hours ahead.
+    ("over-four-hours", .unreadable),
+    // Its header says 320 x 180, its first keyframe 16383 x 16383.
+    ("vp8-oversized-keyframe", .tooLarge),
   ])
   func refusesUnsupported(name: String, expected: WebMVideoConversionError) async throws {
     let source = try url(name)
     await #expect(throws: expected) { try await WebMVideoConverter.convertToMP4(at: source) }
+  }
+
+  @Test("a video whose MP4 would be over the size limit is refused before converting")
+  func refusesOutputOverLimit() async throws {
+    let source = try url("vp9-opus-stereo")
+    await #expect(throws: WebMVideoConversionError.outputTooLarge) {
+      try await WebMVideoConverter.convertToMP4(at: source, options: WebMVideoConversionOptions(maxOutputBytes: 100_000))
+    }
+    let converted = try await WebMVideoConverter.convertToMP4(at: source, options: WebMVideoConversionOptions(maxOutputBytes: 10_000_000))
+    try? FileManager.default.removeItem(at: converted)
+  }
+
+  @Test("sound whose packets change length partway loses none of it")
+  func keepsSoundAcrossPacketLengths() throws {
+    let file = try WebMFile(try url("mixed-opus-packets"), measure: false)
+    let decoder = try OpusPacketDecoder(channels: Int(file.info.audio_channels))
+    var lengths: [Int] = []
+    while let packet = try file.next(CWebMTrackAudio) {
+      let length = try #require(OpusPacketDecoder.frameCount(of: UnsafeBufferPointer(start: packet.data, count: packet.size)))
+      let decoded = try decoder.decode(packet).frameCount
+      // The decoder holds back the start of the first packet only.
+      if !lengths.isEmpty { #expect(decoded == length) }
+      lengths.append(length)
+    }
+    #expect(Set(lengths).count > 1)
   }
 
   @Test("refuses damaged files instead of sending part of them", arguments: [0.002, 0.5, 0.9])
@@ -104,6 +138,20 @@ struct WebMVideoConverterTests {
     defer { try? FileManager.default.removeItem(at: output) }
     let video = try #require(try await AVURLAsset(url: output).loadTracks(withMediaType: .video).first)
     #expect(try await video.load(.naturalSize) == CGSize(width: 80, height: 60))
+  }
+
+  @Test("a writer is stuck when it takes nothing of either track, however long one of them waits")
+  func tellsStuckFromSlow() {
+    let progress = WriterProgress()
+    var stall = WriterStall(at: progress.count)
+    for _ in 0 ..< 10 {
+      stall.waited(WriterStall.patience - 1, progress: progress.count)
+      #expect(!stall.isStuck)
+      progress.record()
+      stall.waited(1, progress: progress.count)
+    }
+    stall.waited(WriterStall.patience, progress: progress.count)
+    #expect(stall.isStuck)
   }
 
   @Test("stops when cancelled")

@@ -11,6 +11,8 @@ public enum WebMVideoConversionError: Error, Equatable {
   case unsupportedAudio
   /// A larger picture than `maxSourcePixels` allows.
   case tooLarge
+  /// The MP4 would come out larger than `maxOutputBytes`.
+  case outputTooLarge
   case writerFailed
 }
 
@@ -21,25 +23,34 @@ public struct WebMVideoConversionOptions: Sendable, Equatable {
   public var maxVideoBitrateKbps: Int
   public var audioBitrateKbps: Int
   /// Refuses larger source pictures. The decoder's memory grows with them, and the share
-  /// extension has little.
+  /// extension has little. Nil: the most this build decodes, 5120 x 5120.
   public var maxSourcePixels: Int?
+  /// Refuses, before converting, a source whose MP4 would come out larger: its length at the
+  /// bitrates used. Nil: no limit.
+  public var maxOutputBytes: Int64?
 
   public init(
     maxDimension: Int = 1_920,
     maxVideoBitrateKbps: Int = 5_000,
     audioBitrateKbps: Int = 128,
-    maxSourcePixels: Int? = nil
+    maxSourcePixels: Int? = nil,
+    maxOutputBytes: Int64? = nil
   ) {
     self.maxDimension = maxDimension
     self.maxVideoBitrateKbps = maxVideoBitrateKbps
     self.audioBitrateKbps = audioBitrateKbps
     self.maxSourcePixels = maxSourcePixels
+    self.maxOutputBytes = maxOutputBytes
   }
 }
 
 /// Turns WebM (and Matroska) files with VP8 or VP9 video into H.264 and AAC in an MP4, which every
 /// client can play. Apple's frameworks can't open these files at all.
 public enum WebMVideoConverter {
+  /// The most pixels a picture may have when no limit is given: VP9's own limit in this build of
+  /// libvpx. VP8 has none of its own.
+  public static let defaultMaxSourcePixels = 5_120 * 5_120
+
   /// Whether the file is WebM or Matroska, by its first bytes rather than its name.
   public static func isWebM(_ url: URL) -> Bool {
     guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
@@ -53,7 +64,7 @@ public enum WebMVideoConverter {
     at sourceURL: URL,
     options: WebMVideoConversionOptions = WebMVideoConversionOptions()
   ) async throws -> URL {
-    let info = try WebMFile(sourceURL).info
+    let info = try WebMFile(sourceURL, measure: true).info
     guard info.video_codec != CWebMVideoCodecUnsupported else { throw WebMVideoConversionError.unsupportedVideo }
     guard info.audio_codec != CWebMAudioCodecUnsupported else { throw WebMVideoConversionError.unsupportedAudio }
     if info.audio_codec == CWebMAudioCodecOpus, !(1 ... 2).contains(info.audio_channels) {
@@ -62,8 +73,17 @@ public enum WebMVideoConverter {
     guard (1 ... 16_384).contains(info.width), (1 ... 16_384).contains(info.height) else {
       throw WebMVideoConversionError.unreadable
     }
-    if let most = options.maxSourcePixels, Int(info.width * info.height) > most {
+    // The decoder checks each picture too: the container's size needn't be the pictures'.
+    if Int(info.width * info.height) > options.maxSourcePixels ?? defaultMaxSourcePixels {
       throw WebMVideoConversionError.tooLarge
+    }
+    if let maxOutputBytes = options.maxOutputBytes {
+      let seconds = Double(info.end_ns - info.start_ns) / 1_000_000_000
+      let bitsPerSecond = WebMConversion.videoBitrate(of: sourceURL, info: info, options: options)
+        + WebMConversion.audioBitrate(info: info, options: options)
+      if Double(bitsPerSecond) * seconds / 8 > Double(maxOutputBytes) {
+        throw WebMVideoConversionError.outputTooLarge
+      }
     }
 
     let outputURL = FileManager.default.temporaryDirectory.appendingPathComponent("webm-\(UUID().uuidString).mp4")
@@ -82,11 +102,9 @@ public enum WebMVideoConverter {
 ///
 /// Unchecked because AVFoundation's writer types aren't Sendable: the video task is the only user
 /// of `video` and `adaptor`, the audio task of `audio`, and both only read the writer's status.
+/// `progress` is locked.
 private final class WebMConversion: @unchecked Sendable {
   private static let nanosecondsPerSecond: Int32 = 1_000_000_000
-  /// How long the writer may take no more data before it counts as stuck.
-  private static let writerPatience = 30.0
-  private static let writerPollInterval = 0.002
 
   private let source: URL
   private let info: CWebMInfo
@@ -94,10 +112,13 @@ private final class WebMConversion: @unchecked Sendable {
   private let video: AVAssetWriterInput
   private let adaptor: AVAssetWriterInputPixelBufferAdaptor
   private let audio: AVAssetWriterInput?
+  private let progress = WriterProgress()
   private let size: (width: Int, height: Int)
+  private let maxSourcePixels: Int
 
   init(source: URL, info: CWebMInfo, output: URL, options: WebMVideoConversionOptions) throws {
     size = Self.outputSize(for: info, maxDimension: options.maxDimension)
+    maxSourcePixels = options.maxSourcePixels ?? WebMVideoConverter.defaultMaxSourcePixels
     self.source = source
     self.info = info
 
@@ -134,7 +155,7 @@ private final class WebMConversion: @unchecked Sendable {
         AVFormatIDKey: kAudioFormatMPEG4AAC,
         AVSampleRateKey: OpusPacketDecoder.sampleRate,
         AVNumberOfChannelsKey: Int(info.audio_channels),
-        AVEncoderBitRateKey: min(options.audioBitrateKbps, 64 * Int(info.audio_channels)) * 1_000,
+        AVEncoderBitRateKey: Self.audioBitrate(info: info, options: options),
       ])
       input.expectsMediaDataInRealTime = false
       guard writer.canAdd(input) else { throw WebMVideoConversionError.writerFailed }
@@ -167,8 +188,8 @@ private final class WebMConversion: @unchecked Sendable {
   }
 
   private func writeVideo() async throws -> CMTime {
-    let file = try WebMFile(source)
-    let decoder = try VideoPacketDecoder(codec: info.video_codec)
+    let file = try WebMFile(source, measure: false)
+    let decoder = try VideoPacketDecoder(codec: info.video_codec, maxPixels: maxSourcePixels)
     let renderer = PictureRenderer(
       width: size.width, height: size.height,
       sourceWidth: Int(info.width), sourceHeight: Int(info.height),
@@ -192,6 +213,7 @@ private final class WebMConversion: @unchecked Sendable {
           throw writer.error ?? WebMVideoConversionError.writerFailed
         }
       }
+      progress.record()
       last = time
     }
     guard let last else { throw WebMVideoConversionError.unreadable }
@@ -201,7 +223,7 @@ private final class WebMConversion: @unchecked Sendable {
 
   /// Sound goes where its packets' times say: a stretch without packets becomes silence.
   private func writeAudio(to input: AVAssetWriterInput) async throws -> CMTime {
-    let file = try WebMFile(source)
+    let file = try WebMFile(source, measure: false)
     let decoder = try OpusPacketDecoder(channels: Int(info.audio_channels))
     let tolerance: Int64 = 2_400 // 50 ms: below what anyone notices, above recorders' jitter.
     var position: Int64 = 0
@@ -250,18 +272,23 @@ private final class WebMConversion: @unchecked Sendable {
         throw writer.error ?? WebMVideoConversionError.writerFailed
       }
     }
+    progress.record()
     position += Int64(samples.frameCount)
   }
 
+  /// Checks every 2 ms for the first 100 ms, since the writer is usually ready again within a frame,
+  /// then every 20 ms: a track the writer holds back for the other can wait for seconds.
   private func waitUntilReady(_ input: AVAssetWriterInput) async throws {
-    // Counts its own waits, not the clock: time spent suspended in the background isn't a stall.
+    var stall = WriterStall(at: progress.count)
     var waited = 0.0
     while !input.isReadyForMoreMediaData {
-      guard writer.status == .writing, waited < Self.writerPatience else {
+      guard writer.status == .writing, !stall.isStuck else {
         throw writer.error ?? WebMVideoConversionError.writerFailed
       }
-      try await Task.sleep(for: .seconds(Self.writerPollInterval))
-      waited += Self.writerPollInterval
+      let interval = waited < 0.1 ? 0.002 : 0.02
+      try await Task.sleep(for: .seconds(interval))
+      waited += interval
+      stall.waited(interval, progress: progress.count)
     }
   }
 
@@ -284,11 +311,16 @@ private final class WebMConversion: @unchecked Sendable {
   }
 
   /// Half again the source's own rate, because H.264 needs more bits than VP9 for the same picture.
-  private static func videoBitrate(of source: URL, info: CWebMInfo, options: WebMVideoConversionOptions) -> Int {
+  fileprivate static func videoBitrate(of source: URL, info: CWebMInfo, options: WebMVideoConversionOptions) -> Int {
     let most = options.maxVideoBitrateKbps * 1_000
     let seconds = Double(info.end_ns - info.start_ns) / Double(nanosecondsPerSecond)
     let bytes = (try? source.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
     guard seconds > 0, bytes > 0 else { return most }
     return min(most, max(1_000_000, Int(min(Double(bytes) * 8 / seconds * 1.5, Double(most)))))
+  }
+
+  fileprivate static func audioBitrate(info: CWebMInfo, options: WebMVideoConversionOptions) -> Int {
+    guard info.audio_codec == CWebMAudioCodecOpus else { return 0 }
+    return min(options.audioBitrateKbps, 64 * Int(info.audio_channels)) * 1_000
   }
 }
