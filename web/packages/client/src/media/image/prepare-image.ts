@@ -29,6 +29,8 @@ export type PreparedImage =
   }
   /** Not a photo this client can prepare: send it as a document. */
   | { readonly kind: "document"; readonly reason: "undecodable" | "animated" | "unsupported" }
+  /** Its bytes say where or with what it was taken, and no clean copy could be made: it must not go. */
+  | { readonly kind: "identifying" }
 
 export interface ImagePreparer {
   prepareImage(blob: Blob, purpose: ImagePurpose): Promise<PreparedImage>
@@ -103,16 +105,51 @@ export const createImagePreparer = (codec: ImageCodec): ImagePreparer => ({
       const encoded = await codec.encode(decoded, { width: plan.width, height: plan.height, type: plan.type, quality: plan.quality }).catch(() => undefined)
       // Engines differ in what a canvas returns: never trust the requested type.
       if (!encoded || encoded.type !== plan.type) {
-        return plan.originalUsable ? original : { kind: "document", reason: "unsupported" }
+        if (!plan.originalUsable) return { kind: "document", reason: "unsupported" }
+        return (await carriesMetadata(blob)) ? { kind: "identifying" } : original
       }
-      // `compressionNotEffective`: when the result is not clearly smaller, the original goes.
-      if (plan.originalUsable && encoded.size / blob.size > plan.minimumRatio) return original
+      // When the result is not clearly smaller the original goes, unless it carries metadata: the server
+      // stores these bytes as they are, so camera and location data must be gone before they leave.
+      if (plan.originalUsable && encoded.size / blob.size > plan.minimumRatio && !(await carriesMetadata(blob))) return original
       return { kind: "image", blob: encoded, mimeType: plan.type, width: plan.width, height: plan.height, tinyPreview, reencoded: true }
     } finally {
       decoded.close()
     }
   },
 })
+
+/**
+ * Whether a JPEG or PNG carries EXIF, XMP, IPTC or a comment, the blocks the
+ * server removes on its HTTP path (`stripPhotoMetadata`): camera, time,
+ * location, author. Color profiles do not count. A file that ends or breaks
+ * off before its pixels counts as carrying some.
+ */
+export const carriesMetadata = async (blob: Blob): Promise<boolean> => {
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  const view = new DataView(bytes.buffer)
+  if (blob.type.toLowerCase() === "image/png") {
+    // Signature, then chunks: length, type, data, checksum.
+    for (let at = 8; at + 8 <= bytes.length; at += 12 + view.getUint32(at)) {
+      const type = String.fromCharCode(...bytes.subarray(at + 4, at + 8))
+      if (type === "eXIf" || type === "tEXt" || type === "zTXt" || type === "iTXt") return true
+      if (type === "IEND") return false
+    }
+    return true
+  }
+  // JPEG: segments of a marker and a length, up to the scan. APP1 is EXIF or XMP, APP13 IPTC, COM a comment.
+  let at = 2
+  while (at + 4 <= bytes.length && bytes[at] === 0xff) {
+    const marker = bytes[at + 1]!
+    if (marker === 0xff) {
+      at += 1
+      continue
+    }
+    if (marker === 0xe1 || marker === 0xed || marker === 0xfe) return true
+    if (marker === 0xda) return false
+    at += 2 + view.getUint16(at + 2)
+  }
+  return true
+}
 
 const makeTinyPreview = async (codec: ImageCodec, decoded: DecodedImage): Promise<Uint8Array | undefined> => {
   const size = tinyDimensions(decoded.width, decoded.height)

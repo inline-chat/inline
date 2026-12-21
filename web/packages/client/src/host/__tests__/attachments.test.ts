@@ -1,4 +1,4 @@
-import { Method, type ClientMessage } from "@inline-chat/protocol/core"
+import { Method, UploadKind, type ClientMessage } from "@inline-chat/protocol/core"
 import {
   mediaSendIntents,
   newClientKey,
@@ -10,7 +10,8 @@ import {
 } from "@inline/core-protocol"
 import { chatId as makeChatId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
-import { PART_SIZE } from "../../media"
+import { PART_SIZE, type MediaCore } from "../../media"
+import { createImagePreparer } from "../../media/image/prepare-image"
 import { testBytes } from "../../media/testing/transfer-server"
 import { blobBytes, mediaOf, MediaModelHost } from "./media-host"
 import { self } from "./model-host"
@@ -91,7 +92,108 @@ describe("attachFile", () => {
   })
 })
 
+/** Files staged through a host with an image preparer: what the server is asked to store for each. */
+describe("what a file is uploaded as", () => {
+  const stage = async (files: readonly { name: string; type: string; width?: number; height?: number }[], encodes = true) => {
+    const mh = new MediaModelHost({
+      imagePreparer: createImagePreparer({
+        decode: async () => ({ width: 1200, height: 900, close: () => {} }),
+        encode: async (_image, target) => new Blob([new Uint8Array(500)], { type: encodes ? target.type : "image/bmp" }),
+      }),
+    })
+    running.push(mh)
+    mh.model.addUser(2n, "Ada")
+    await mh.seedDisk()
+    await mh.start()
+    const results = []
+    for (const [index, { name, type, ...size }] of files.entries()) {
+      mh.intent(`f${index}`, {
+        kind: "attachFile",
+        attachmentId: attachmentId(),
+        file: new Blob([testBytes(5_000, index) as Uint8Array<ArrayBuffer>], { type }),
+        fileName: name,
+        mimeType: type,
+        ...size,
+      })
+      results.push((await mh.final(`f${index}`)).status)
+    }
+    const accepted = results.filter((status) => status === "confirmed").length
+    await mh.until(() => mh.transfers.uploads.size >= accepted, "uploads created")
+    const uploads = Array.from(mh.transfers.uploads.values(), ({ input }) => [UploadKind[input.kind], input.mimeType, input.fileName])
+    return { results, uploads }
+  }
+
+  it("a photo is named after the type it became, so the server takes it", async () => {
+    const { uploads } = await stage([
+      { name: "IMG_0001.HEIC", type: "image/heic" },
+      { name: "photo.jfif", type: "image/jpeg" },
+      { name: "shot", type: "image/webp" },
+      { name: "Trip.JPEG", type: "image/jpeg" },
+      { name: "v1.2.png", type: "image/png" },
+    ])
+    expect(uploads).toEqual([
+      ["PHOTO", "image/jpeg", "IMG_0001.jpg"],
+      ["PHOTO", "image/jpeg", "photo.jpg"],
+      ["PHOTO", "image/jpeg", "shot.jpg"],
+      ["PHOTO", "image/jpeg", "Trip.JPEG"],
+      ["PHOTO", "image/png", "v1.2.png"],
+    ])
+  })
+
+  it("only an MP4 of a known size goes as a video; every other one goes as a file, as it is", async () => {
+    const size = { width: 1920, height: 1080 }
+    const { uploads } = await stage([
+      { name: "clip.MP4", type: "video/mp4", ...size },
+      { name: "clip.m4v", type: "video/mp4", ...size },
+      { name: "Screen Recording.mov", type: "video/quicktime", ...size },
+      { name: "clip.webm", type: "video/webm", ...size },
+      { name: "unreadable.mp4", type: "video/mp4" },
+    ])
+    expect(uploads).toEqual([
+      ["VIDEO", "video/mp4", "clip.MP4"],
+      ["VIDEO", "video/mp4", "clip.mp4"],
+      ["DOCUMENT", "video/quicktime", "Screen Recording.mov"],
+      ["DOCUMENT", "video/webm", "clip.webm"],
+      ["DOCUMENT", "video/mp4", "unreadable.mp4"],
+    ])
+  })
+
+  it("refuses a photo whose camera and location data cannot be removed", async () => {
+    // Not a readable JPEG, so it may carry some; and nothing here can encode a clean copy.
+    const { results, uploads } = await stage([{ name: "a.jpg", type: "image/jpeg" }], false)
+    expect(results).toEqual(["rejected"])
+    expect(uploads).toEqual([])
+  })
+})
+
 describe("sendMedia", () => {
+  it("the sending row keeps showing the file until the sent one takes it over, without a download", async () => {
+    const mh = await boot()
+    const id = attachmentId()
+    mh.ui.subscribeTo(5, { kind: "media", media: { kind: "attachment", attachmentId: id } })
+    await attach(mh, id, PART_SIZE * 3 + 10)
+    await mh.until(() => mediaOf(mh.ui, 5)?.state === "ready", "local bytes")
+    const clientKey = newClientKey()
+    mh.transport.hold()
+    mh.intent("send", mediaSendIntents({ chatId: chat, attachments: [{ attachmentId: id, clientKey }] })[0]!)
+    await mh.until(() => mediaOf(mh.ui, 5)?.upload?.state === "complete" && sends(mh).length === 1, "uploaded and asked")
+    // Uploaded, the send not answered: the row still says sending, and its bytes are still there.
+    expect(row(mh, clientKey)?.state).toBe("sending")
+    expect(mediaOf(mh.ui, 5)?.state).toBe("ready")
+    // One read of the file for the whole upload.
+    const blobs = mh.ui.patches.flatMap((patch) => patch.resources.flatMap(({ value }) => (value.kind === "media" && value.blob ? [value.blob] : [])))
+    expect(new Set(blobs).size).toBe(1)
+    await mh.settleUntil(mh.transport.release())
+    expect((await mh.final("send")).status).toBe("confirmed")
+    await mh.synced()
+    expect(row(mh, clientKey)?.state).toBe("sent")
+    // The bytes are cached as the server's file (the model's message names none), and the staged copy is gone.
+    const { cache } = (mh.host as unknown as { account: { media: { core: MediaCore } } }).account.media.core
+    const [fileUniqueId] = mh.transfers.finalized
+    expect((await blobBytes(await cache.read({ fileUniqueId: fileUniqueId!, variant: "f" })))!.length).toBe(PART_SIZE * 3 + 10)
+    expect(await uploadsLeft(mh)).toBe(0)
+  })
+
   it("one attachment: optimistic row with its final size, uploaded, sent once with the media ID", async () => {
     const mh = await boot()
     const id = attachmentId()

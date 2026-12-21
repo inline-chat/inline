@@ -86,8 +86,8 @@ export class MediaScheduler {
   readonly #retryDelayMs: number
   readonly #tasks = new Map<string, Task>()
   readonly #retryTimers = new Map<string, unknown>()
-  /** Automatic requests skip these until someone opens them explicitly. */
-  readonly #failed = new Set<string>()
+  /** Automatic requests skip these until someone opens them explicitly, or, unless `terminal`, until the network returns. */
+  readonly #failed = new Map<string, { readonly terminal: boolean }>()
   readonly #listeners = new Set<(event: DownloadEvent) => void>()
   #limits: AutoDownloadLimits
   #order = 0
@@ -185,7 +185,11 @@ export class MediaScheduler {
     return task ? this.#priority(task) : undefined
   }
 
-  /** Offline: running downloads stop (keeping their partials) and wait; nothing starts until online. */
+  /**
+   * Offline: running downloads stop (keeping their partials) and wait;
+   * nothing starts until online. Online again: a file that failed for a
+   * reason the network explains may be asked for once more.
+   */
   setOnline(online: boolean): void {
     if (this.#online === online) return
     this.#online = online
@@ -199,6 +203,7 @@ export class MediaScheduler {
       }
       return
     }
+    for (const [id, { terminal }] of this.#failed) if (!terminal) this.#failed.delete(id)
     this.#pump()
   }
 
@@ -310,12 +315,16 @@ export class MediaScheduler {
       return
     }
     task.status = "queued"
-    // Stopped for going offline: wait for the network, spending no attempt.
-    if (controller.signal.aborted && !this.#online) return
+    // Stopped for going offline (nothing else aborts a task it keeps): wait for the network, spending no
+    // attempt. It may be back already.
+    if (controller.signal.aborted) {
+      this.#pump()
+      return
+    }
     const error = failure instanceof MediaError ? failure : new MediaError("retryable", String(failure))
     task.attempts += 1
     if (error.terminal || task.attempts >= this.#maxAttempts) {
-      this.#failed.add(task.id)
+      this.#failed.set(task.id, { terminal: error.terminal })
       this.#drop(task, error)
       this.#emit({ type: "download-failed", id: task.id, code: error.code, message: error.message })
       this.#pump()

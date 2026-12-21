@@ -1,14 +1,31 @@
 import { describe, expect, it } from "vitest"
 import { createImagePreparer, planImage, type DecodedImage, type ImageCodec } from "./prepare-image"
 
-/**
- * A fake codec: a "file" is a JSON header with its dimensions, padded to a
- * size. Encoding returns a blob whose size follows pixels and quality, and
- * whose type can be forced, as WebKit does when it cannot encode a type.
- */
-const image = (width: number, height: number, type: string, size: number) =>
-  new Blob([JSON.stringify({ width, height }).padEnd(size, " ")], { type })
+const dimensions = new WeakMap<Blob, { width: number; height: number }>()
+const ascii = (text: string) => Array.from(text, (char) => char.charCodeAt(0))
+const be32 = (value: number) => [value >>> 24, (value >>> 16) & 255, (value >>> 8) & 255, value & 255]
+/** A JPEG segment, or a PNG chunk (its checksum is not read). */
+const segment = (marker: number, data: number[]) => [0xff, marker, (data.length + 2) >> 8, (data.length + 2) & 255, ...data]
+const chunk = (type: string, data: number[]) => [...be32(data.length), ...ascii(type), ...data, 0, 0, 0, 0]
 
+/** A file of `size` bytes whose blocks are real and whose pixels are padding; `blocks` go before the pixels. */
+const image = (width: number, height: number, type: string, size: number, blocks: number[] = []) => {
+  const head =
+    type === "image/png"
+      ? [0x89, ...ascii("PNG\r\n\x1a\n"), ...chunk("IHDR", Array<number>(13).fill(0)), ...chunk("iCCP", ascii("sRGB")), ...blocks, ...chunk("IDAT", ascii("pixels")), ...chunk("IEND", [])]
+      : [0xff, 0xd8, ...segment(0xe0, ascii("JFIF\0")), ...segment(0xe2, ascii("ICC_PROFILE\0")), ...blocks, ...segment(0xda, [0])]
+  const bytes = new Uint8Array(Math.max(size, head.length))
+  bytes.set(head)
+  const blob = new Blob([bytes], { type })
+  dimensions.set(blob, { width, height })
+  return blob
+}
+
+/**
+ * A fake codec: a file's dimensions are remembered with it. Encoding returns
+ * a blob whose size follows pixels and quality, and whose type can be forced,
+ * as WebKit does when it cannot encode a type.
+ */
 const fakeCodec = (options: { returnType?: (requested: string) => string; bytesPerPixel?: number; undecodable?: boolean } = {}) => {
   const closed: number[] = []
   const encodes: { width: number; height: number; type: string; quality?: number }[] = []
@@ -16,7 +33,7 @@ const fakeCodec = (options: { returnType?: (requested: string) => string; bytesP
   const codec: ImageCodec = {
     async decode(blob) {
       if (options.undecodable) return undefined
-      const header = JSON.parse((await blob.text()).trim()) as { width: number; height: number }
+      const header = dimensions.get(blob)!
       const id = (opened += 1)
       const decoded: DecodedImage = { ...header, close: () => closed.push(id) }
       return decoded
@@ -51,6 +68,23 @@ describe("image preparation", () => {
     const result = await createImagePreparer(fake.codec).prepareImage(source, "photo")
     expect(result).toMatchObject({ kind: "image", reencoded: false, width: 1000, height: 1000 })
     if (result.kind === "image") expect(result.blob).toBe(source)
+  })
+
+  it("sends a clean copy, even a larger one, of an original that says where or with what it was taken", async () => {
+    const jpeg = { exif: segment(0xe1, ascii("Exif\0\0")), iptc: segment(0xed, ascii("Photoshop 3.0\0")), comment: segment(0xfe, ascii("Ada's camera")) }
+    const png = { exif: chunk("eXIf", [1]), text: chunk("tEXt", ascii("Author\0Ada")), xmp: chunk("iTXt", ascii("XML:com.adobe.xmp")) }
+    const cases = [
+      ...Object.values(jpeg).map((block) => image(1000, 1000, "image/jpeg", 900_000, block)),
+      ...Object.values(png).map((block) => image(1000, 1000, "image/png", 900_000, block)),
+    ]
+    for (const source of cases) {
+      const result = await createImagePreparer(fakeCodec({ bytesPerPixel: 2 }).codec).prepareImage(source, "photo")
+      expect(result).toMatchObject({ kind: "image", mimeType: source.type, reencoded: true, width: 1000, height: 1000 })
+      if (result.kind === "image") expect(result.blob.size).toBeGreaterThan(source.size)
+      // No clean copy can be made: the original must not go either.
+      const failing = fakeCodec({ returnType: () => "image/bmp" })
+      expect(await createImagePreparer(failing.codec).prepareImage(source, "photo")).toEqual({ kind: "identifying" })
+    }
   })
 
   it("checks the encoded type: a canvas that returns PNG for JPEG does not pass as JPEG", async () => {

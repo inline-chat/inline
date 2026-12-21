@@ -60,7 +60,7 @@ import { consumeDraft } from "./drafts"
 import { hasErrorNamed } from "./errors"
 import type { IntentReport, MediaSendIntents } from "./intents"
 import type { MessageIdentity } from "./message-identity"
-import { uploadKindFor } from "./media"
+import { nameForType, uploadKindFor } from "./media"
 import { inputPeerForChat } from "./peers"
 
 /** An attachment no send names is discarded this long after a restart finds it. */
@@ -271,6 +271,8 @@ export class AttachmentCoordinator implements MediaSendIntents {
     const mimeType = intent.mimeType || "application/octet-stream"
     let kind: AttachmentInfo["kind"] =
       intent.as ?? (PHOTO_TYPES.has(mimeType) ? "photo" : mimeType.startsWith("video/") ? "video" : "document")
+    // The server takes MP4 videos with a known size only; any other (a Mac's screen recording is a .mov) goes as a file.
+    if (kind === "video" && !(mimeType === "video/mp4" && intent.width && intent.height)) kind = "document"
     let source: Blob = file
     let uploadType = mimeType
     let width = intent.width
@@ -284,6 +286,10 @@ export class AttachmentCoordinator implements MediaSendIntents {
         width = prepared.width
         height = prepared.height
         preview = prepared.tinyPreview
+      } else if (prepared?.kind === "identifying") {
+        this.options.log.warn("attachment.identifying")
+        report(result(tx, "rejected", { reason: "invalid" }))
+        return
       } else if (prepared?.kind === "document" || (!this.options.imagePreparer && mimeType !== "image/jpeg" && mimeType !== "image/png")) {
         // The server takes JPEG and PNG photos only.
         kind = "document"
@@ -295,7 +301,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
     }
     const info: AttachmentInfo = {
       kind,
-      fileName: intent.fileName,
+      fileName: nameForType(intent.fileName, kind, uploadType),
       mimeType: uploadType,
       size: source.size,
       ...(width ? { width: Math.round(width) } : {}),

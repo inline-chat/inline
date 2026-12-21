@@ -63,7 +63,7 @@ import {
 import { AttachmentCoordinator } from "./attachments"
 import { defaultByteStore } from "./erase"
 import { ComposeActivityStore } from "./compose"
-import { HostMedia } from "./media"
+import { HostMedia, nameForType } from "./media"
 import { HostSearch } from "./search"
 import { sendComposeAction } from "../realtime/transactions/send-compose-action"
 import { getMessages } from "../realtime/transactions"
@@ -824,7 +824,6 @@ export class AccountCore implements QueryAccount {
 
   private mediaCore: MediaCore | undefined
 
-  /** Upload a profile photo through the media core; resolves with its file unique ID. */
   /**
    * Upload a profile photo through the media core; resolves with its file
    * unique ID, or undefined without a media core. The job is released (or
@@ -833,16 +832,15 @@ export class AccountCore implements QueryAccount {
   async uploadPhoto(file: Blob, fileName: string, mimeType: string): Promise<string | undefined> {
     const core = this.mediaCore
     if (!core) return undefined
-    // The server takes JPEG and PNG photos only: anything else (WebP, HEIC, GIF) is drawn into a JPEG first.
+    // Prepared as any photo: camera and location data gone, and a JPEG or PNG, the only types the server takes.
     let source = file
     let type = mimeType
-    if (type !== "image/jpeg" && type !== "image/png") {
-      const prepared = await core.prepareImage(file, "photo").catch(() => undefined)
-      if (prepared?.kind !== "image") return undefined
+    const prepared = await core.prepareImage(file, "photo").catch(() => undefined)
+    if (prepared?.kind === "image") {
       source = prepared.blob
       type = prepared.mimeType
-    }
-    const job = await core.uploads.start({ source, fileName, mimeType: type, kind: UploadKind.PHOTO })
+    } else if (prepared || (type !== "image/jpeg" && type !== "image/png")) return undefined
+    const job = await core.uploads.start({ source, fileName: nameForType(fileName, "photo", type), mimeType: type, kind: UploadKind.PHOTO })
     let finished = false
     try {
       const complete = await core.uploads.completion(job.id)

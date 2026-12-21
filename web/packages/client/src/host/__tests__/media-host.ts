@@ -7,6 +7,7 @@
 import { Method, type RpcResult, type UploadComplete } from "@inline-chat/protocol/core"
 import type { MediaResource } from "@inline/core-protocol"
 import { MemoryByteStore, systemClock, type MediaRpcCall } from "../../media"
+import type { ImagePreparer } from "../../media/image/prepare-image"
 import { TransferServer } from "../../media/testing/transfer-server"
 import type { CoreHostOptions } from "../core-host"
 import { ModelHost } from "./model-host"
@@ -48,7 +49,7 @@ export class MediaModelHost extends ModelHost {
   readonly transfers: TransferServer
   readonly bytes: MemoryByteStore
 
-  constructor(options: { host?: Partial<CoreHostOptions> } = {}) {
+  constructor(options: { host?: Partial<CoreHostOptions>; imagePreparer?: ImagePreparer } = {}) {
     const transfers = new TransferServer(systemClock)
     const bytes = new MemoryByteStore(systemClock)
     const holder: { rpc?: MediaRpcCall } = {}
@@ -58,6 +59,7 @@ export class MediaModelHost extends ModelHost {
           store: () => bytes,
           rpc: (method, input, signal) => holder.rpc!(method, input, signal),
           fetch: (input, init) => transfers.fetch(input, init),
+          ...(options.imagePreparer ? { imagePreparer: options.imagePreparer } : {}),
         },
         searchStartDelayMs: 1_000,
         ...options.host,

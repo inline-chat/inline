@@ -25,6 +25,7 @@ import {
   type DownloadHandle,
   type MediaAsset,
   type MediaCore,
+  MediaError,
   type MediaEvent,
   type UploadJobRecord,
 } from "../media"
@@ -42,6 +43,8 @@ type Claim = {
   download?: DownloadHandle
   unpin?: () => void
   resource: MediaResource
+  /** The last failure may pass once the network is back. */
+  retryable?: boolean
   /** Bumped on every resolve, so a late read for an older state is dropped. */
   generation: number
 }
@@ -143,6 +146,18 @@ export const uploadKindFor = (kind: AttachmentInfo["kind"]): UploadKind => {
   }
 }
 
+/**
+ * The name a photo or video is stored under: the server checks its
+ * extension, and a prepared photo is no longer what its file was called
+ * (`IMG_1.HEIC` is a JPEG now).
+ */
+export const nameForType = (name: string, kind: AttachmentInfo["kind"], mimeType: string): string => {
+  if (kind !== "photo" && kind !== "video") return name
+  const extensions = mimeType === "image/png" ? ["png"] : mimeType === "video/mp4" ? ["mp4"] : ["jpg", "jpeg"]
+  const [, base, extension] = /^(.*?)(?:\.([a-z0-9]{1,8}))?$/is.exec(name) ?? []
+  return extension && extensions.includes(extension.toLowerCase()) ? name : `${base || kind}.${extensions[0]!}`
+}
+
 export class HostMedia {
   private readonly claims = new Map<number, Claim>()
   /** Nearby hints per context. */
@@ -221,7 +236,13 @@ export class HostMedia {
   }
 
   setOnline(online: boolean) {
-    if (!this.closed) this.options.media.setOnline(online)
+    if (this.closed) return
+    this.options.media.setOnline(online)
+    if (!online) return
+    // What failed while the network was going away is asked for again; a file that cannot be had is not.
+    for (const [handle, claim] of this.claims) {
+      if (claim.retryable && claim.resource.state === "failed") void this.resolve(handle, claim)
+    }
   }
 
   /**
@@ -293,7 +314,8 @@ export class HostMedia {
         this.set(handle, claim, { kind: "media", state: "absent" })
         return
       }
-      const blob = await local.source?.()
+      // An attachment's bytes never change: a progress event reads nothing again.
+      const blob = claim.resource.blob ?? (await local.source?.())
       if (!current()) return
       const upload = uploadProgress(local.job)
       this.set(handle, claim, {
@@ -355,6 +377,7 @@ export class HostMedia {
         if (!current()) return
         const code = (error as { code?: string } | undefined)?.code
         if (code === "canceled" || code === "closed") return
+        claim.retryable = !(error instanceof MediaError && error.terminal)
         this.set(handle, claim, { kind: "media", state: "failed", failure: code ?? "network" })
       },
     )
