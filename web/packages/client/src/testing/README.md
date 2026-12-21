@@ -34,7 +34,7 @@ time.dispose()                      // in afterEach
 
 `settle` also yields real event-loop turns: SQLite WASM loads with real I/O, and fake timers do not control that.
 
-**What would need a clock injected to be deterministic without global fakes.** Today every class below reads the global `setTimeout` or `Date.now`, which is why `useFakeTime` exists. To drive them with an injected `VirtualClock` (the `apple/InlineRealtimeCore` shape), each needs a `clock` option:
+**What would need a clock injected to be deterministic without global fakes.** Today every class below reads the global `setTimeout` or `Date.now`, which is why `useFakeTime` exists. To drive them with an injected `VirtualClock` (the shape of `apple/InlineKit/Sources/RealtimeCore`), each needs a `clock` option:
 
 - `ConnectionManager`: backoff, auth timeout, background grace and wake-probe timers; default backoff uses `Math.random` past attempt 8.
 - `PingPongService`: its sleep loop and ping timestamps.

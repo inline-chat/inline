@@ -301,6 +301,14 @@ let package = Package(
       swiftSettings: swiftSettings
     ),
 
+    // The realtime client as one state machine, without sockets, clocks or a database. The Rust
+    // `crates/core` is the same machine; both replay `conformance/realtime`.
+    .target(
+      name: "RealtimeCore",
+      dependencies: ["InlineProtocol"],
+      swiftSettings: swiftSettings
+    ),
+
     .target(
       name: "RealtimeV2",
       dependencies: [
@@ -366,6 +374,12 @@ let package = Package(
         .product(name: "InlineThumbnailing", package: "InlineThumbnailing"),
         "WebMVideo",
       ],
+      swiftSettings: swiftSettings
+    ),
+
+    .testTarget(
+      name: "RealtimeCoreTests",
+      dependencies: ["RealtimeCore", "InlineProtocol", .product(name: "SwiftProtobuf", package: "swift-protobuf")],
       swiftSettings: swiftSettings
     ),
 

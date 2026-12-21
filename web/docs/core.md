@@ -2,7 +2,7 @@
 
 The core is the authority on the device: connection, sync, the SQLite replica, the outbox, and the queries the UI subscribes to. Today it is `web/packages/client`. Read this before changing anything in it, and before adding a feature that needs new data or a new action.
 
-The native clients are the reference. The Swift engine is in `apple/InlineKit/Sources/RealtimeV2` (`Sync/Sync.swift`, `Transaction/Transactions.swift`, `Connection/ConnectionManager.swift`), and a side-effect-free version of the same logic is in `apple/InlineRealtimeCore`. The sync protocol is documented in `landing/src/docs/content/technical/sync.md` and `sync-recovery.md`. When the web core and the Swift engine disagree on semantics, the Swift engine is right until shown otherwise.
+The native clients are the reference. Their logic is one side-effect-free core, written twice: `apple/InlineKit/Sources/RealtimeCore` in Swift and `crates/core` in Rust. Both replay the scripts in `conformance/realtime`, and a third implementation can too. The sync protocol is documented in `landing/src/docs/content/technical/sync.md` and `sync-recovery.md`. When the web core and the native core disagree on semantics, the native core is right until shown otherwise.
 
 ## Invariants
 
@@ -26,7 +26,7 @@ Where the code stands against them today is in the last section.
 
 ## Shape
 
-- **State machines that return effects.** Connection, sync and outbox logic take events and return what to do: send, start a timer, write. A thin interpreter performs the effects. Tests drive the machines with a virtual clock and a scripted transport, so reconnect, backoff and recovery are deterministic. `apple/InlineRealtimeCore` shows the shape: one `Input`, one batch of `Output`, a next deadline, no hidden async.
+- **State machines that return effects.** Connection, sync and outbox logic take events and return what to do: send, start a timer, write. A thin interpreter performs the effects. Tests drive the machines with a virtual clock and a scripted transport, so reconnect, backoff and recovery are deterministic. `apple/InlineKit/Sources/RealtimeCore` shows the shape: one `Input`, one batch of `Output`, a next deadline, no hidden async.
 - **Runs anywhere.** No DOM, no `window`, no view framework. It runs in a dedicated worker in the browser and directly in Node tests.
 - **Decode outside transactions.** Protobuf decoding, validation and any network wait happen before a transaction opens.
 
