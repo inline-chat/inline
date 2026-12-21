@@ -147,7 +147,7 @@ public class ChatContainerView: UIView {
     return view
   }()
 
-  /// The list's bottom scroll edge: text blurs and fades into the canvas before it reaches the
+  /// The list's bottom scroll edge: text fades into the canvas before it reaches the
   /// composer glass, as `ChatViewHeader` does at the top.
   private lazy var composeEdgeView = ComposeBottomEdgeView(canvas: theme.chatCanvas.uiColor)
   /// The edge ends a safe-area inset below the composer: the screen's bottom at rest, under the
@@ -1464,8 +1464,8 @@ final class ComposeBottomEdgeView: UIView {
     /// How far above the composer's top the fade starts.
     var fadeHeight: CGFloat = 24
     /// Canvas alpha at the composer's top and at the edge's bottom.
-    var composerTopAlpha: CGFloat = 0.7
-    var bottomAlpha: CGFloat = 0.9
+    var composerTopAlpha: CGFloat = 0.5
+    var bottomAlpha: CGFloat = 0.8
   }
 
   /// Read once per view; the timeline harness sets it to compare variants.
