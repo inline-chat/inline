@@ -139,6 +139,19 @@ describe("Apple manual release boundaries", () => {
     expect(workflow("ios-early-testers.yml").jobs.release).toMatchObject({ environment: "apple" })
   })
 
+  it("jobs that build the published server images pin every action and restore no Bun binary", () => {
+    const jobs = Object.entries((workflow("server-test.yml") as any).jobs as Record<string, { steps: (Step & { uses?: string; if?: string })[] }>)
+      .filter(([, job]) => job.steps.some(step => step.if?.includes("inputs.publish_image") && step.uses?.startsWith("actions/upload-artifact@")))
+    expect(jobs.length).toBe(2)
+    for (const [name, job] of jobs) {
+      for (const step of job.steps.filter(step => step.uses)) {
+        expect(step.uses, name).toMatch(/@[0-9a-f]{40}$/)
+        if (step.uses!.startsWith("actions/checkout@")) expect(step.with?.["persist-credentials"], name).toBe(false)
+        if (step.uses!.startsWith("oven-sh/setup-bun@")) expect(step.with?.["no-cache"], name).toBe(true)
+      }
+    }
+  })
+
   it("release builds restore nothing from the shared actions cache", () => {
     // Any workflow on main can write cache entries, so a restored entry could carry code
     // into a job that signs or publishes.
