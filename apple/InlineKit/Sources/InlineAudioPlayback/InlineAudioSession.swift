@@ -109,22 +109,23 @@ public final class InlineAudioSession {
 
   public func acquire(_ owner: Owner) throws -> Token {
     guard !isQuarantined else { throw InlineAudioSessionError.quarantined }
-    takeFromYieldingOwner()
     if owner == .voice, let current, current.owner == .voice {
       return current
     }
     if owner == .voice, let denial = voiceDenial {
       throw denial
     }
-    if let current, current.owner != .voice {
+    // An owner that yields counts as gone, but lets go only once this request is admitted.
+    if let current, current.owner != .voice, !currentYields {
       throw AudioPlaybackError.audioInUse("Other Inline audio is playing")
     }
     // A non-voice client fences pending requests even while no engine is playing.
     willAcquire?(owner)
     // A takeover callback can synchronously change ownership itself.
-    if let current, current.owner != .voice {
+    if let current, current.owner != .voice, !currentYields {
       throw AudioPlaybackError.audioInUse("Other Inline audio is playing")
     }
+    takeFromYieldingOwner()
     generation &+= 1
     let token = Token(owner: owner, generation: generation)
     current = token
