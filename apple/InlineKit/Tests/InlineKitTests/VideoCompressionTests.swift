@@ -39,6 +39,16 @@ struct VideoCompressionTests {
     #expect(try await identifyingMetadata(at: result.url).isEmpty)
   }
 
+  @Test("a video within limits but over the upload limit is re-encoded, as the check when attaching expects")
+  func reencodesOverUploadLimit() async throws {
+    let videoURL = try await makeTestVideoURL()
+    defer { try? FileManager.default.removeItem(at: videoURL) }
+    let options = VideoCompressionOptions(maxDimension: 1_280, videoBitrateKbps: 3_000, maxPassthroughBytes: 1)
+    let result = try await VideoCompressor.shared.compressVideo(at: videoURL, options: options)
+    defer { try? FileManager.default.removeItem(at: result.url) }
+    #expect(try await compressedFrames(at: result.url) != compressedFrames(at: videoURL))
+  }
+
   @Test("a re-encode keeps every picture at its own time", arguments: [
     (fps: Int32(30), timescale: CMTimeScale(1_000)),
     (fps: Int32(60), timescale: CMTimeScale(1_000)),

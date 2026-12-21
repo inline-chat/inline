@@ -364,6 +364,7 @@ let package = Package(
         "InlineKit",
         "InlineNotificationFence",
         .product(name: "InlineThumbnailing", package: "InlineThumbnailing"),
+        "WebMVideo",
       ],
       swiftSettings: swiftSettings
     ),
