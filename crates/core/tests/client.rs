@@ -1,0 +1,1019 @@
+//! The composed core, one behavior a test. Every test is also a conformance
+//! script: what it did and what came out is `conformance/realtime/<name>.json`,
+//! which other implementations replay. After a deliberate change, rewrite them
+//! with `UPDATE_TRACES=1 cargo test -p inline-core`.
+
+#![allow(missing_docs)]
+
+use inline_core::calls::{CallId, Class, Outcome, Replay};
+use inline_core::client::{CallOptions, Config, Input, Output, WaitEnd};
+use inline_core::link::{self, Attempt, Close, Why};
+use inline_core::outbox::{Blocked, Ephemeral, Item, ItemId, Settlement};
+use inline_core::sync::{
+    Bootstrap, BucketKey, ChatPeer, Cursor, RepairReason, Restored, StoreOp, StoreResult,
+};
+use inline_core::testing::trace::{Step, Traced, replay};
+use inline_core::testing::{EPOCH, hint_for, update_for};
+use inline_protocol::proto;
+use inline_session::Instant;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const CHAT: BucketKey = BucketKey::Chat(ChatPeer::Chat(5));
+
+fn directory() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/realtime")
+}
+
+struct Script {
+    core: Traced,
+    now: u64,
+    out: Vec<Output>,
+    deadline: Option<u64>,
+}
+
+impl Script {
+    fn new(seed: u64) -> Self {
+        Self::with(Config::default(), restored(), seed)
+    }
+
+    fn with(config: Config, restored: Restored, seed: u64) -> Self {
+        Self {
+            core: Traced::new(config, restored, Instant::ZERO, seed, true),
+            now: 0,
+            out: Vec::new(),
+            deadline: None,
+        }
+    }
+
+    /// Signed in, connected, and with nothing left to catch up on.
+    fn online(seed: u64) -> Self {
+        let mut script = Self::new(seed);
+        script.input(Input::SignedIn(true));
+        script.connect(1, false);
+        script.input(Input::Heard(Attempt(1)));
+        script.quiet();
+        script
+    }
+
+    fn step(&mut self, step: Step) -> u64 {
+        let id = self.core.step(Instant::from_millis(self.now), step);
+        loop {
+            match self.core.poll_output() {
+                Output::Timeout(at) => {
+                    self.deadline = at.map(Instant::as_millis);
+                    return id.unwrap_or_default();
+                }
+                output => self.out.push(output),
+            }
+        }
+    }
+
+    fn input(&mut self, input: Input) {
+        self.step(Step::Input(input));
+    }
+
+    /// Lets time pass, waking the core whenever it asked.
+    fn wait(&mut self, millis: u64) {
+        let until = self.now + millis;
+        while let Some(at) = self.deadline.filter(|at| *at <= until) {
+            self.now = at.max(self.now);
+            self.input(Input::Timeout);
+        }
+        self.now = until;
+    }
+
+    fn connect(&mut self, attempt: u64, ordered: bool) {
+        self.input(Input::Ready {
+            attempt: Attempt(attempt),
+            ordered,
+        });
+    }
+
+    /// Answers sync until it has nothing left to ask, with nothing new.
+    fn quiet(&mut self) {
+        while let Some((call, request)) = self.sent_sync() {
+            use proto::rpc_call::Input as Body;
+            use proto::rpc_result::Result as Reply;
+            let date = EPOCH + self.now as i64 / 1_000;
+            let reply = match request.input {
+                Some(Body::GetUpdatesState(_)) => {
+                    Reply::GetUpdatesState(proto::GetUpdatesStateResult {
+                        date,
+                        updates_found: Some(false),
+                        seq: Some(0),
+                    })
+                }
+                Some(Body::GetUpdates(input)) => Reply::GetUpdates(proto::GetUpdatesResult {
+                    seq: input.start_seq,
+                    date,
+                    r#final: Some(true),
+                    result_type: proto::get_updates_result::ResultType::Empty as i32,
+                    ..Default::default()
+                }),
+                other => panic!("not a sync request: {other:?}"),
+            };
+            self.answer(call, reply);
+            self.commit_all();
+        }
+    }
+
+    fn sent_sync(&mut self) -> Option<(CallId, proto::RpcCall)> {
+        let index = self.out.iter().position(|output| {
+            matches!(output, Output::Send(_, request)
+                if request.method == proto::Method::GetUpdates as i32
+                    || request.method == proto::Method::GetUpdatesState as i32)
+        })?;
+        match self.out.remove(index) {
+            Output::Send(call, request) => Some((call, request)),
+            _ => None,
+        }
+    }
+
+    fn answer(&mut self, call: CallId, result: proto::rpc_result::Result) {
+        self.input(Input::Answered(
+            call,
+            Ok(proto::RpcResult {
+                req_msg_id: 0,
+                result: Some(result),
+            }),
+        ));
+    }
+
+    /// Commits every write that waits.
+    fn commit_all(&mut self) {
+        while let Some(index) = self
+            .out
+            .iter()
+            .position(|output| matches!(output, Output::Store(..)))
+        {
+            let Output::Store(op, write) = self.out.remove(index) else {
+                unreachable!()
+            };
+            let result = match write {
+                StoreOp::Apply { through, .. } => StoreResult::Committed {
+                    cursor: through,
+                    probe: false,
+                },
+                StoreOp::Repair { target, .. } => StoreResult::Committed {
+                    cursor: target,
+                    probe: true,
+                },
+                StoreOp::Seed { cursor, .. } => StoreResult::Committed {
+                    cursor,
+                    probe: false,
+                },
+                StoreOp::ApplyDirect { .. } | StoreOp::SaveCheckpoint { .. } => StoreResult::Done,
+            };
+            self.input(Input::Stored(op, result));
+        }
+    }
+
+    fn take(&mut self) -> Vec<Output> {
+        std::mem::take(&mut self.out)
+    }
+
+    fn sends(&mut self) -> Vec<CallId> {
+        self.take()
+            .into_iter()
+            .filter_map(|output| match output {
+                Output::Send(call, _) => Some(call),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn submit(&mut self, item: Item) -> ItemId {
+        ItemId(self.step(Step::Submit(item)))
+    }
+
+    /// Prepares every item that is due and returns the calls that left.
+    fn prepare(&mut self) -> Vec<CallId> {
+        let mut sent = Vec::new();
+        loop {
+            let mut due = Vec::new();
+            self.out.retain(|output| match output {
+                Output::Prepare(item) => {
+                    due.push(*item);
+                    false
+                }
+                Output::Send(call, _) => {
+                    sent.push(*call);
+                    false
+                }
+                _ => true,
+            });
+            if due.is_empty() {
+                return sent;
+            }
+            for item in due {
+                self.input(Input::Prepared(item, Some(send_message(item.0))));
+            }
+        }
+    }
+
+    fn status(&self) -> link::Status {
+        self.core.core().status().link
+    }
+
+    /// Writes the script down, or checks that it still says the same.
+    fn finish(self, name: &str) {
+        let script = self.core.finish(name).expect("recorded");
+        replay(&script).expect("a script replays");
+        let path = directory().join(format!("{name}.json"));
+        if std::env::var_os("UPDATE_TRACES").is_some() {
+            std::fs::write(path, script).expect("a written script");
+        } else {
+            let committed = std::fs::read_to_string(&path).unwrap_or_default();
+            assert!(
+                committed == script,
+                "{} is out of date: run UPDATE_TRACES=1 cargo test -p inline-core",
+                path.display()
+            );
+        }
+    }
+}
+
+fn restored() -> Restored {
+    Restored {
+        last_sync_date: EPOCH - 60,
+        ..Restored::default()
+    }
+}
+
+fn send_message(random_id: u64) -> proto::RpcCall {
+    proto::RpcCall {
+        method: proto::Method::SendMessage as i32,
+        input: Some(proto::rpc_call::Input::SendMessage(
+            proto::SendMessageInput {
+                random_id: Some(random_id as i64),
+                message: Some("hi".into()),
+                ..Default::default()
+            },
+        )),
+    }
+}
+
+fn get_me() -> proto::RpcCall {
+    proto::RpcCall {
+        method: proto::Method::GetMe as i32,
+        input: Some(proto::rpc_call::Input::GetMe(Default::default())),
+    }
+}
+
+fn me() -> proto::rpc_result::Result {
+    proto::rpc_result::Result::GetMe(Default::default())
+}
+
+fn sent() -> proto::rpc_result::Result {
+    proto::rpc_result::Result::SendMessage(Default::default())
+}
+
+fn error(code: i32, kind: proto::rpc_error::Code, retry_after: u32) -> proto::RpcError {
+    proto::RpcError {
+        error_code: kind as i32,
+        code,
+        message: String::new(),
+        retry_after_seconds: retry_after as _,
+        ..Default::default()
+    }
+}
+
+fn read(timeout: Option<u64>) -> CallOptions {
+    CallOptions {
+        class: Class::Direct,
+        replay: Replay::Read,
+        timeout: timeout.map(Duration::from_millis),
+    }
+}
+
+fn in_lane(lane: &str) -> Item {
+    Item {
+        lane: Some(lane.into()),
+        replay: Replay::Safe,
+        ..Item::default()
+    }
+}
+
+#[test]
+fn every_committed_script_replays() {
+    let mut count = 0;
+    for entry in std::fs::read_dir(directory()).expect("the scripts") {
+        let path = entry.expect("a file").path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
+            let script = std::fs::read_to_string(&path).expect("a script");
+            replay(&script).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            count += 1;
+        }
+    }
+    assert!(count > 20, "only {count} scripts");
+}
+
+#[test]
+fn a_call_made_offline_leaves_once_connected() {
+    let mut s = Script::new(1);
+    let call = CallId(s.step(Step::Call(get_me(), read(None))));
+    assert!(s.take().is_empty(), "nobody is signed in");
+    s.input(Input::SignedIn(true));
+    assert!(matches!(
+        s.take()[..],
+        [Output::Open(Attempt(1)), Output::Status(_)]
+    ));
+    s.input(Input::Progress(Attempt(1)));
+    s.connect(1, false);
+    assert_eq!(s.sends()[0], call, "what somebody waits for goes first");
+    s.input(Input::Acked(call));
+    s.answer(call, me());
+    assert!(s.take().iter().any(
+        |output| matches!(output, Output::Finished(done, Outcome::Answered(Ok(_))) if *done == call)
+    ));
+    s.finish("call-made-offline");
+}
+
+#[test]
+fn a_call_ends_at_its_deadline_whether_or_not_it_left() {
+    let mut s = Script::online(2);
+    s.take();
+    let sent = CallId(s.step(Step::Call(get_me(), read(Some(5_000)))));
+    s.wait(5_000);
+    let out = s.take();
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, Output::Forget(call) if *call == sent))
+    );
+    assert!(out.iter().any(
+        |o| matches!(o, Output::Finished(call, Outcome::Expired { sent: true }) if *call == sent)
+    ));
+    // A late answer is nobody's.
+    s.answer(sent, me());
+    assert!(!s.take().iter().any(|o| matches!(o, Output::Finished(..))));
+    s.input(Input::Network(false));
+    let waiting = CallId(s.step(Step::Call(get_me(), read(Some(1_000)))));
+    s.wait(1_000);
+    assert!(s.take().iter().any(
+        |o| matches!(o, Output::Finished(call, Outcome::Expired { sent: false }) if *call == waiting)
+    ));
+    s.finish("call-deadlines");
+}
+
+#[test]
+fn a_cancelled_call_is_forgotten() {
+    let mut s = Script::online(3);
+    s.take();
+    let call = s.step(Step::Call(get_me(), read(None)));
+    s.step(Step::CancelCall(CallId(call)));
+    let out = s.take();
+    assert!(out.iter().any(|o| matches!(o, Output::Forget(_))));
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, Output::Finished(_, Outcome::Cancelled { sent: true })))
+    );
+    s.finish("call-cancelled");
+}
+
+#[test]
+fn a_silent_link_with_an_answer_due_is_replaced() {
+    let mut s = Script::online(4);
+    s.take();
+    let call = CallId(s.step(Step::Call(get_me(), read(None))));
+    s.wait(11_999);
+    assert_eq!(s.status(), link::Status::Online);
+    s.wait(1);
+    let out = s.take();
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, Output::Close(Attempt(1), Why::Unresponsive)))
+    );
+    assert!(out.iter().any(|o| matches!(o, Output::Open(Attempt(2)))));
+    // This wire cannot carry calls over; the read is asked again.
+    s.input(Input::Released {
+        call,
+        transmitted: true,
+    });
+    s.connect(2, false);
+    assert!(s.sends().contains(&call));
+    s.finish("silent-link");
+}
+
+#[test]
+fn an_idle_link_pings_and_a_pong_keeps_it() {
+    let mut s = Script::online(5);
+    s.take();
+    s.wait(15_000);
+    assert!(matches!(s.take()[..], [Output::Ping(Attempt(1))]));
+    s.input(Input::Pong(Attempt(1)));
+    s.input(Input::Heard(Attempt(1)));
+    s.wait(14_999);
+    assert!(s.take().is_empty());
+    s.wait(1);
+    assert!(matches!(s.take()[..], [Output::Ping(Attempt(1))]));
+    s.wait(12_000);
+    assert!(
+        s.take()
+            .iter()
+            .any(|o| matches!(o, Output::Close(Attempt(1), Why::Unresponsive)))
+    );
+    s.finish("idle-ping");
+}
+
+#[test]
+fn the_background_keeps_the_link_for_its_grace_and_for_held_work() {
+    let mut s = Script::online(6);
+    s.take();
+    s.input(Input::Foreground(false));
+    s.input(Input::Foreground(true));
+    assert!(s.take().is_empty(), "a glance away changes nothing");
+    s.input(Input::Foreground(false));
+    s.input(Input::Hold(true));
+    s.wait(25_000);
+    s.input(Input::Heard(Attempt(1)));
+    assert_eq!(s.status(), link::Status::Online, "something needs it");
+    s.input(Input::Hold(false));
+    assert!(
+        s.take()
+            .iter()
+            .any(|o| matches!(o, Output::Close(Attempt(1), Why::NotWanted)))
+    );
+    s.input(Input::Foreground(true));
+    assert!(
+        s.take()
+            .iter()
+            .any(|o| matches!(o, Output::Open(Attempt(2))))
+    );
+    s.finish("background-grace");
+}
+
+#[test]
+fn an_app_frozen_past_its_grace_comes_back_to_a_fresh_link() {
+    let mut s = Script::online(7);
+    s.take();
+    s.input(Input::Foreground(false));
+    s.now += 600_000;
+    s.input(Input::Foreground(true));
+    let out = s.take();
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, Output::Close(Attempt(1), Why::NotWanted)))
+    );
+    assert!(out.iter().any(|o| matches!(o, Output::Open(Attempt(2)))));
+    s.finish("frozen-app");
+}
+
+#[test]
+fn a_woken_machine_checks_its_link_quickly() {
+    let mut s = Script::online(8);
+    s.take();
+    s.now += 3_600_000;
+    s.input(Input::Wake);
+    assert!(
+        s.take()
+            .iter()
+            .any(|o| matches!(o, Output::Ping(Attempt(1))))
+    );
+    s.wait(2_000);
+    let out = s.take();
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, Output::Close(Attempt(1), Why::Unresponsive)))
+    );
+    assert!(out.iter().any(|o| matches!(o, Output::Open(Attempt(2)))));
+    s.finish("wake-from-sleep");
+}
+
+#[test]
+fn network_changes_move_the_link() {
+    let mut s = Script::online(9);
+    s.take();
+    s.input(Input::RouteChanged);
+    let out = s.take();
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, Output::Close(Attempt(1), Why::RouteChanged)))
+    );
+    s.input(Input::RouteChanged);
+    assert!(s.take().is_empty(), "the new attempt already uses it");
+    s.input(Input::Network(false));
+    assert_eq!(s.status(), link::Status::WaitingForNetwork);
+    s.wait(300_000);
+    assert!(!s.take().iter().any(|o| matches!(o, Output::Open(_))));
+    s.input(Input::Network(true));
+    assert!(s.take().iter().any(|o| matches!(o, Output::Open(_))));
+    s.finish("network-changes");
+}
+
+#[test]
+fn how_a_server_closes_decides_when_to_come_back() {
+    let mut s = Script::online(10);
+    let mut attempt = 1;
+    for close in [
+        Close::KeyLost,
+        Close::Error,
+        Close::Error,
+        Close::Error,
+        Close::Server(1001),
+        Close::Server(1012),
+        Close::Server(1013),
+        Close::Server(4402),
+    ] {
+        s.take();
+        s.input(Input::Closed(Attempt(attempt), close));
+        while !s.out.iter().any(|o| matches!(o, Output::Open(_))) {
+            let at = s.deadline.expect("it comes back");
+            s.wait(at - s.now);
+        }
+        attempt += 1;
+        s.input(Input::Progress(Attempt(attempt)));
+        if close == Close::Server(1013) {
+            s.connect(attempt, false);
+            s.wait(10_000);
+        }
+    }
+    s.wait(120_000);
+    s.finish("server-closes");
+}
+
+#[test]
+fn a_refused_call_is_sent_again_later() {
+    let mut s = Script::online(11);
+    s.take();
+    let call = CallId(s.step(Step::Call(get_me(), read(None))));
+    for _ in 0..5 {
+        assert_eq!(s.sends(), [call]);
+        s.input(Input::Refused(call));
+        s.input(Input::Heard(Attempt(1)));
+        s.wait(9_000);
+        s.input(Input::Heard(Attempt(1)));
+    }
+    assert!(
+        s.take()
+            .iter()
+            .any(|o| matches!(o, Output::Finished(_, Outcome::Refused)))
+    );
+    s.finish("call-refused");
+}
+
+#[test]
+fn a_call_the_server_never_answers_does_not_hang() {
+    let mut s = Script::online(12);
+    s.take();
+    let call = CallId(s.step(Step::Call(get_me(), read(None))));
+    s.input(Input::Acked(call));
+    // The link is fine: pings are answered.
+    let mut attempt = 1;
+    let mut ended = false;
+    for _ in 0..40 {
+        s.wait(5_000);
+        for output in s.take() {
+            match output {
+                Output::Ping(at) => s.input(Input::Pong(at)),
+                Output::Open(at) => {
+                    attempt = at.0;
+                    s.connect(attempt, false);
+                    s.input(Input::Acked(call));
+                }
+                Output::Finished(done, outcome) => {
+                    assert_eq!(done, call);
+                    assert_eq!(outcome, Outcome::Unknown);
+                    ended = true;
+                }
+                _ => {}
+            }
+        }
+        s.input(Input::Heard(Attempt(attempt)));
+        s.quiet();
+    }
+    assert!(attempt > 1, "another link was tried");
+    assert!(ended);
+    s.finish("call-never-answered");
+}
+
+#[test]
+fn a_lane_goes_in_order_and_others_do_not_wait() {
+    let mut s = Script::online(13);
+    s.take();
+    let first = s.submit(in_lane("a"));
+    let second = s.submit(in_lane("a"));
+    let other = s.submit(in_lane("b"));
+    let sent_now = s.prepare();
+    assert_eq!(sent_now.len(), 2, "one per lane");
+    s.answer(sent_now[0], sent());
+    let out = s.take();
+    assert!(matches!(out[..], [Output::Apply(item, _)] if item == first));
+    s.input(Input::Applied(first));
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Settled(item, Settlement::Done) if *item == first))
+    );
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Prepare(item) if *item == second))
+    );
+    s.prepare();
+    s.input(Input::Answered(
+        sent_now[1],
+        Err(error(400, proto::rpc_error::Code::BadRequest, 0)),
+    ));
+    assert!(s.out.iter().any(
+        |o| matches!(o, Output::Settled(item, Settlement::Rejected(Err(_))) if *item == other)
+    ));
+    s.finish("lanes");
+}
+
+#[test]
+fn an_ordered_server_gets_a_lane_without_waiting() {
+    let mut s = Script::new(14);
+    s.input(Input::SignedIn(true));
+    s.connect(1, true);
+    s.quiet();
+    s.take();
+    let mut item = in_lane("a");
+    item.pipelined = true;
+    for _ in 0..3 {
+        s.submit(item.clone());
+    }
+    let calls = s.prepare();
+    assert_eq!(calls.len(), 3);
+    // Answers may come in any order; results are applied in theirs.
+    s.answer(calls[2], sent());
+    s.answer(calls[0], sent());
+    s.answer(calls[1], sent());
+    while let Some(item) = s.out.iter().find_map(|o| match o {
+        Output::Apply(item, _) => Some(*item),
+        _ => None,
+    }) {
+        s.out.retain(|o| !matches!(o, Output::Apply(..)));
+        s.input(Input::Applied(item));
+    }
+    s.finish("pipelined-lane");
+}
+
+#[test]
+fn lost_answers_repeat_safe_work_and_end_the_rest() {
+    let mut s = Script::online(15);
+    s.take();
+    let safe = s.submit(in_lane("a"));
+    let once = s.submit(Item::default());
+    let calls = s.prepare();
+    for call in &calls {
+        s.input(Input::Released {
+            call: *call,
+            transmitted: true,
+        });
+    }
+    s.input(Input::Closed(Attempt(1), Close::Error));
+    s.wait(3_000);
+    s.connect(2, false);
+    s.quiet();
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Settled(item, Settlement::Unknown) if *item == once))
+    );
+    assert!(
+        !s.out
+            .iter()
+            .any(|o| matches!(o, Output::Settled(item, _) if *item == safe))
+    );
+    assert_eq!(s.prepare(), [calls[0]], "the same call again");
+    s.finish("lost-answers");
+}
+
+#[test]
+fn work_that_may_have_left_before_a_crash_is_not_repeated_blindly() {
+    let mut s = Script::new(16);
+    let mut safe = in_lane("a");
+    safe.maybe_sent = true;
+    let once = Item {
+        maybe_sent: true,
+        ..Item::default()
+    };
+    let safe = s.submit(safe);
+    let once = s.submit(once);
+    s.input(Input::SignedIn(true));
+    s.connect(1, false);
+    s.quiet();
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Settled(item, Settlement::Unknown) if *item == once))
+    );
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Prepare(item) if *item == safe))
+    );
+    s.finish("restored-work");
+}
+
+#[test]
+fn a_busy_server_is_given_time() {
+    let mut s = Script::online(17);
+    s.take();
+    let item = s.submit(in_lane("a"));
+    let calls = s.prepare();
+    s.input(Input::Answered(
+        calls[0],
+        Err(error(429, proto::rpc_error::Code::RateLimit, 7)),
+    ));
+    s.wait(6_999);
+    assert!(s.prepare().is_empty());
+    s.wait(1);
+    let mut calls = s.prepare();
+    let mut tries = 0;
+    while let Some(call) = calls.pop() {
+        s.input(Input::Answered(
+            call,
+            Err(error(500, proto::rpc_error::Code::InternalError, 0)),
+        ));
+        s.input(Input::Heard(Attempt(1)));
+        for _ in 0..8 {
+            s.wait(5_000);
+            for output in s.take() {
+                match output {
+                    Output::Ping(at) => s.input(Input::Pong(at)),
+                    other => s.out.push(other),
+                }
+            }
+            s.input(Input::Heard(Attempt(1)));
+            calls.extend(s.prepare());
+            if s.out.iter().any(|o| matches!(o, Output::Settled(..))) {
+                break;
+            }
+        }
+        tries += 1;
+        assert!(tries < 20, "it gives up");
+    }
+    assert!(s.out.iter().any(
+        |o| matches!(o, Output::Settled(done, Settlement::Rejected(Err(_))) if *done == item)
+    ));
+    s.finish("busy-server");
+}
+
+#[test]
+fn blocked_work_waits_for_what_it_needs() {
+    let mut s = Script::online(18);
+    s.take();
+    let mut item = in_lane("new-chat");
+    item.blocked = Some(Blocked {
+        until: Some(Instant::from_millis(10_000)),
+    });
+    let freed = s.submit(item.clone());
+    let stuck = s.submit(Item {
+        lane: Some("other".into()),
+        ..item.clone()
+    });
+    assert!(s.prepare().is_empty());
+    s.step(Step::Unblock(freed, Some("chat-7".into())));
+    assert_eq!(s.prepare().len(), 1);
+    s.wait(10_000);
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Settled(done, Settlement::Expired) if *done == stuck))
+    );
+    s.finish("blocked-work");
+}
+
+#[test]
+fn unsent_work_can_be_cancelled_and_sent_work_cannot() {
+    let mut s = Script::online(19);
+    s.take();
+    let first = s.submit(in_lane("a"));
+    let second = s.submit(in_lane("a"));
+    s.prepare();
+    assert_eq!(s.step(Step::CancelItem(first)), 0);
+    assert_eq!(s.step(Step::CancelItem(second)), 1);
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Settled(done, Settlement::Cancelled) if *done == second))
+    );
+    // The host could not build this one.
+    let third = s.submit(in_lane("b"));
+    s.input(Input::Prepared(third, None));
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Settled(done, Settlement::Unprepared) if *done == third))
+    );
+    s.finish("cancelled-work");
+}
+
+#[test]
+fn work_worth_sending_only_now_is_dropped_when_it_cannot() {
+    let mut s = Script::online(20);
+    s.take();
+    let typing = |at: u64| Item {
+        ephemeral: Some(Ephemeral {
+            key: Some("typing".into()),
+            expires_at: Instant::from_millis(at + 5_000),
+        }),
+        ..Item::default()
+    };
+    let sent = s.submit(typing(0));
+    assert_eq!(s.prepare().len(), 1);
+    s.input(Input::Network(false));
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Settled(item, _) if *item == sent))
+    );
+    let offline = s.submit(typing(0));
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Settled(item, Settlement::Expired) if *item == offline))
+    );
+    s.finish("ephemeral-work");
+}
+
+#[test]
+fn a_result_is_done_when_its_updates_are_durable() {
+    let mut s = Script::online(21);
+    s.take();
+    let update = update_for(CHAT, 1, EPOCH);
+    let wait = s.step(Step::Apply(vec![update], Some(Duration::from_secs(20))));
+    assert!(!s.out.iter().any(|o| matches!(o, Output::Reached(..))));
+    s.commit_all();
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Reached(done, WaitEnd::Reached) if done.0 == wait))
+    );
+    // An update without a sequence has only its write to wait for.
+    let direct = proto::Update {
+        seq: None,
+        date: None,
+        update: Some(proto::update::Update::UpdateUserStatus(Default::default())),
+    };
+    let wait = s.step(Step::Apply(vec![direct.clone()], None));
+    let (op, _) = s.store();
+    s.input(Input::Stored(op, StoreResult::Done));
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Reached(done, WaitEnd::Reached) if done.0 == wait))
+    );
+    // One that could not be written is looked for instead.
+    s.take();
+    s.step(Step::Apply(vec![direct], None));
+    let (op, _) = s.store();
+    s.input(Input::Stored(op, StoreResult::Failed { permanent: false }));
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Reached(_, WaitEnd::Lost)))
+    );
+    assert!(s.sent_sync().is_some());
+    s.finish("result-updates");
+}
+
+impl Script {
+    fn store(&mut self) -> (inline_core::sync::OpId, StoreOp) {
+        let index = self
+            .out
+            .iter()
+            .position(|output| matches!(output, Output::Store(..)))
+            .expect("a write");
+        match self.out.remove(index) {
+            Output::Store(op, write) => (op, write),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn waiting_for_a_chat_to_catch_up_ends_one_way_or_another() {
+    let mut s = Script::online(22);
+    s.take();
+    let expires = s.step(Step::Reach(CHAT, 3, Some(Duration::from_secs(2))));
+    let (call, _) = s.sent_sync().expect("it fetches");
+    s.input(Input::Heard(Attempt(1)));
+    s.wait(2_000);
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Reached(done, WaitEnd::Expired) if done.0 == expires))
+    );
+    let lost = s.step(Step::Reach(CHAT, 3, None));
+    s.input(Input::Answered(
+        call,
+        Err(error(400, proto::rpc_error::Code::PeerIdInvalid, 0)),
+    ));
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Reached(done, WaitEnd::Lost) if done.0 == lost))
+    );
+    let already = s.step(Step::Reach(CHAT, 0, None));
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Reached(done, WaitEnd::Reached) if done.0 == already))
+    );
+    s.step(Step::Retire(CHAT));
+    s.finish("waiting-for-a-chat");
+}
+
+#[test]
+fn a_new_account_loads_a_snapshot_then_follows() {
+    let mut config = Config::default();
+    config.sync.bootstrap = Bootstrap::Snapshot;
+    let mut s = Script::with(config, Restored::default(), 23);
+    s.input(Input::SignedIn(true));
+    s.connect(1, false);
+    // Something happens before the snapshot is in: it waits.
+    s.input(Input::Updates(vec![update_for(CHAT, 40, EPOCH)]));
+    let (call, _) = s.sent_sync().expect("the position");
+    assert!(s.sent_sync().is_none(), "and nothing else");
+    s.answer(
+        call,
+        proto::rpc_result::Result::GetUpdatesState(proto::GetUpdatesStateResult {
+            date: EPOCH,
+            updates_found: Some(false),
+            seq: Some(12),
+        }),
+    );
+    let (op, write) = s.store();
+    assert!(matches!(
+        write,
+        StoreOp::Repair { bucket: BucketKey::User, reason: RepairReason::Bootstrap, target, .. }
+            if target.seq == 12
+    ));
+    // The snapshot brought the chat along.
+    s.step(Step::DirectChat(77, 7));
+    s.step(Step::Moved(
+        CHAT,
+        Cursor {
+            seq: 39,
+            date: EPOCH,
+        },
+    ));
+    s.input(Input::Stored(
+        op,
+        StoreResult::Committed {
+            cursor: Cursor {
+                seq: 12,
+                date: EPOCH,
+            },
+            probe: true,
+        },
+    ));
+    s.commit_all();
+    s.quiet();
+    assert_eq!(s.core.core().cursor(CHAT).seq, 40);
+    assert_eq!(s.core.core().last_sync_date(), EPOCH - 15);
+    assert!(!s.core.core().status().catching_up);
+    s.finish("new-account");
+}
+
+#[test]
+fn a_new_sign_in_can_start_at_the_present() {
+    let mut s = Script::with(Config::default(), Restored::default(), 24);
+    s.step(Step::SeedCurrent);
+    s.input(Input::SignedIn(true));
+    s.connect(1, false);
+    let (call, _) = s.sent_sync().expect("the position");
+    s.answer(
+        call,
+        proto::rpc_result::Result::GetUpdatesState(proto::GetUpdatesStateResult {
+            date: EPOCH,
+            updates_found: Some(false),
+            seq: Some(900),
+        }),
+    );
+    s.commit_all();
+    s.quiet();
+    assert_eq!(s.core.core().cursor(BucketKey::User).seq, 900);
+    s.step(Step::Discover);
+    s.quiet();
+    s.finish("start-at-the-present");
+}
+
+#[test]
+fn a_missed_page_is_fetched_and_live_updates_continue_after_it() {
+    let mut s = Script::online(25);
+    s.take();
+    s.input(Input::Updates(vec![hint_for(CHAT, 3)]));
+    s.input(Input::Updates(vec![update_for(CHAT, 4, EPOCH)]));
+    let (call, _) = s.sent_sync().expect("a fetch");
+    s.answer(
+        call,
+        proto::rpc_result::Result::GetUpdates(proto::GetUpdatesResult {
+            seq: 3,
+            date: EPOCH,
+            r#final: Some(true),
+            result_type: proto::get_updates_result::ResultType::Slice as i32,
+            updates: (1..=3).map(|seq| update_for(CHAT, seq, EPOCH)).collect(),
+            ..Default::default()
+        }),
+    );
+    s.commit_all();
+    assert_eq!(s.core.core().cursor(CHAT).seq, 4);
+    s.finish("missed-page");
+}

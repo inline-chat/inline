@@ -22,10 +22,15 @@ const MIN: Ms = 60_000;
 
 /// Builds the scenario for `family` and `seed`.
 pub fn scenario(family: &'static str, seed: u64) -> Scenario {
+    scenario_in(family, seed, 20 * MIN, 1.0)
+}
+
+/// A scenario this long with faults this much more often.
+pub fn scenario_in(family: &'static str, seed: u64, duration_ms: Ms, faults_per: f64) -> Scenario {
     let mut dice = Dice::new(seed ^ 0x5eed);
-    let duration_ms = 20 * MIN;
     let mut faults = Vec::new();
     let mut every = |mean: f64, dice: &mut Dice, make: &mut dyn FnMut(&mut Dice) -> Fault| {
+        let mean = mean / faults_per;
         let mut at = dice.exp(mean) as Ms;
         while at < duration_ms {
             faults.push((at, make(dice)));

@@ -2,10 +2,10 @@
 //! no database, no timers: structs in, structs out, virtual time.
 
 use inline_core::sync::{
-    BucketKey, ChatPeer, Cursor, Event, Input, Problem, Request, RequestFailure, StoreOp,
-    StoreResult, SyncConfig,
+    Bootstrap, BucketKey, ChatPeer, Cursor, Event, Input, Problem, RepairReason, Request,
+    RequestFailure, StoreOp, StoreResult, SyncConfig,
 };
-use inline_core::testing::{Entry, Harness, hint_for};
+use inline_core::testing::{EPOCH, Entry, Harness, hint_for};
 use inline_session::{Rng, SeededRng};
 use std::time::Duration;
 
@@ -573,17 +573,10 @@ fn seeded_schedules_converge_to_the_server_journal() {
                 }
                 _ => {}
             }
-            let fetching = harness
-                .requests
-                .iter()
-                .filter(|(_, request)| matches!(request, Request::GetUpdates(_)))
-                .count();
-            let repairing = harness
-                .writes
-                .iter()
-                .filter(|(_, write)| matches!(write, StoreOp::Repair { .. }))
-                .count();
-            assert!(fetching + repairing <= capacity, "seed {seed}: capacity");
+            assert!(
+                harness.sync.in_flight() <= capacity,
+                "seed {seed}: capacity"
+            );
             for bucket in buckets {
                 assert!(
                     harness.sync.cursor(bucket).seq <= harness.store.cursor(bucket).seq,
@@ -648,4 +641,209 @@ fn unsafe_op_id(_: u64) -> inline_core::sync::OpId {
     let mut harness = Harness::new(SyncConfig::default(), 99);
     harness.input(Input::Connected);
     harness.requests.remove(0).0
+}
+
+#[test]
+fn a_long_catch_up_asks_for_the_next_page_while_one_commits() {
+    let config = SyncConfig {
+        page_limit: 2,
+        ..SyncConfig::default()
+    };
+    let mut harness = connected(config, 20);
+    for _ in 0..6 {
+        harness.server_write(CHAT, false);
+    }
+    harness.input(Input::Live(vec![hint_for(CHAT, 6)]));
+    assert_eq!(fetches(&harness), [(CHAT, 0)]);
+    harness.answer(0);
+    assert_eq!(harness.writes.len(), 1, "the first page commits");
+    assert_eq!(fetches(&harness), [(CHAT, 2)], "the second is on its way");
+    harness.answer(0);
+    assert_eq!(harness.writes.len(), 1, "it waits for the first");
+    harness.commit(0);
+    assert_eq!(harness.writes.len(), 1, "its turn");
+    assert_eq!(fetches(&harness), [(CHAT, 4)]);
+    harness.settle();
+    harness.assert_converged();
+}
+
+#[test]
+fn a_page_asked_for_ahead_dies_with_the_commit_it_followed() {
+    let config = SyncConfig {
+        page_limit: 2,
+        ..SyncConfig::default()
+    };
+    let mut harness = connected(config, 21);
+    for _ in 0..6 {
+        harness.server_write(CHAT, false);
+    }
+    harness.input(Input::Live(vec![hint_for(CHAT, 6)]));
+    harness.answer(0);
+    harness.answer(0);
+    harness.fail_write(0, false);
+    assert!(harness.writes.is_empty(), "nothing builds on a lost commit");
+    harness.settle();
+    harness.assert_converged();
+}
+
+#[test]
+fn a_bucket_that_keeps_failing_stops_showing_as_updating() {
+    let mut harness = connected(SyncConfig::default(), 22);
+    harness.server_write(CHAT, false);
+    harness.input(Input::Live(vec![hint_for(CHAT, 1)]));
+    let mut waited = Duration::ZERO;
+    for _ in 0..12 {
+        if !harness.requests.is_empty() {
+            harness.fail(0, RequestFailure::Transient);
+        }
+        let at = harness.deadline.expect("it keeps trying");
+        waited = at.saturating_duration_since(harness.now);
+        harness.advance(waited);
+    }
+    assert!(!harness.sync.is_catching_up(), "one chat is not the app");
+    assert!(waited > Duration::from_secs(200), "and it slows down");
+    // A new connection is a new chance.
+    harness.input(Input::Disconnected);
+    harness.input(Input::Connected);
+    assert!(harness.sync.is_catching_up());
+    harness.settle();
+    harness.assert_converged();
+}
+
+#[test]
+fn a_wait_the_server_asked_for_survives_hints_and_reconnects() {
+    let mut harness = connected(SyncConfig::default(), 23);
+    harness.server_write(CHAT, false);
+    harness.input(Input::Live(vec![hint_for(CHAT, 1)]));
+    harness.fail(
+        0,
+        RequestFailure::RateLimited {
+            retry_after: Some(Duration::from_secs(120)),
+        },
+    );
+    harness.input(Input::Live(vec![hint_for(CHAT, 1)]));
+    harness.input(Input::Disconnected);
+    harness.input(Input::Connected);
+    assert!(!fetches(&harness).iter().any(|(bucket, _)| *bucket == CHAT));
+    harness.advance(Duration::from_secs(120));
+    assert!(fetches(&harness).iter().any(|(bucket, _)| *bucket == CHAT));
+}
+
+#[test]
+fn a_new_account_starts_from_a_snapshot_when_asked_to() {
+    let config = SyncConfig {
+        bootstrap: Bootstrap::Snapshot,
+        ..SyncConfig::default()
+    };
+    let mut harness = Harness::new(config, 24);
+    for _ in 0..50 {
+        harness.server_write(BucketKey::User, false);
+    }
+    harness.input(Input::Connected);
+    harness.answer(0);
+    let [(_, StoreOp::Repair { target, reason, .. })] = harness.writes.as_slice() else {
+        panic!("expected a repair, got {:?}", harness.writes);
+    };
+    assert_eq!((target.seq, *reason), (50, RepairReason::Bootstrap));
+    assert_eq!(harness.store.last_sync_date, 0, "no checkpoint before it");
+    harness.settle();
+    harness.assert_converged();
+    assert!(harness.store.last_sync_date > 0);
+    // The next start is an ordinary one.
+    harness.restart();
+    harness.input(Input::Connected);
+    harness.answer(0);
+    assert!(harness.writes.is_empty());
+}
+
+#[test]
+fn a_server_whose_date_went_back_gets_the_account_rebuilt() {
+    let mut harness = connected(SyncConfig::default(), 25);
+    harness.store.last_sync_date = EPOCH + 10_000;
+    harness.restart();
+    harness.input(Input::Connected);
+    while !harness.requests.is_empty() {
+        harness.answer(0);
+    }
+    assert!(matches!(
+        harness.writes.as_slice(),
+        [(
+            _,
+            StoreOp::Repair {
+                bucket: BucketKey::User,
+                reason: RepairReason::ServerRewound,
+                ..
+            }
+        )]
+    ));
+    harness.settle();
+    assert!(harness.store.last_sync_date < EPOCH + 1_000);
+    assert!(!harness.sync.is_catching_up());
+}
+
+#[test]
+fn a_dm_named_by_its_chat_lands_in_the_bucket_named_by_the_user() {
+    let reaction = |seq: i32| inline_protocol::proto::Update {
+        seq: Some(seq),
+        date: Some(EPOCH),
+        update: Some(inline_protocol::proto::update::Update::DeleteReaction(
+            inline_protocol::proto::UpdateDeleteReaction {
+                chat_id: 77,
+                ..Default::default()
+            },
+        )),
+    };
+    let user = BucketKey::Chat(ChatPeer::User(7));
+    let mut harness = connected(SyncConfig::default(), 26);
+    // Unknown: nothing is fetched under a name that may be wrong.
+    harness.input(Input::Live(vec![reaction(1)]));
+    assert!(harness.writes.is_empty());
+    assert!(
+        harness
+            .requests
+            .iter()
+            .any(|(_, request)| matches!(request, Request::GetUpdatesState(_)))
+    );
+    assert!(
+        fetches(&harness)
+            .iter()
+            .all(|(bucket, _)| *bucket == BucketKey::User)
+    );
+    harness.settle();
+    // Known: it applies live.
+    harness.input(Input::DirectChat {
+        chat_id: 77,
+        user_id: 7,
+    });
+    harness.input(Input::Live(vec![reaction(1)]));
+    assert!(matches!(
+        harness.writes.as_slice(),
+        [(_, StoreOp::Apply { bucket, .. })] if *bucket == user
+    ));
+}
+
+#[test]
+fn a_cursor_moved_by_a_loaded_snapshot_is_taken_over() {
+    let mut harness = connected(SyncConfig::default(), 27);
+    for _ in 0..5 {
+        harness.server_write(CHAT, false);
+    }
+    harness.input(Input::Live(vec![hint_for(CHAT, 5)]));
+    assert_eq!(fetches(&harness), [(CHAT, 0)]);
+    let cursor = Cursor { seq: 5, date: 0 };
+    harness.store.cursors.insert(CHAT, cursor);
+    harness.input(Input::Moved {
+        bucket: CHAT,
+        cursor,
+    });
+    assert_eq!(harness.sync.cursor(CHAT).seq, 5);
+    assert!(!harness.sync.is_catching_up(), "nothing left to fetch");
+    // Deleted and wanted again: it starts over instead of trusting the past.
+    harness.store.cursors.remove(&CHAT);
+    harness.input(Input::Moved {
+        bucket: CHAT,
+        cursor: Cursor::default(),
+    });
+    harness.input(Input::Live(vec![hint_for(CHAT, 5)]));
+    assert!(fetches(&harness).contains(&(CHAT, 0)));
 }

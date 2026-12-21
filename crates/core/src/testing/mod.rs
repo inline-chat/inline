@@ -8,6 +8,8 @@
 //! the final state with a fold of the server's journal. [`Harness`] wires them
 //! to a [`Sync`] with virtual time; a test decides which answer arrives next.
 
+pub mod trace;
+
 use crate::sync::{
     BucketKey, ChatPeer, Cursor, Event, Input, OpId, Output, Request, RequestFailure, Response,
     Restored, StoreOp, StoreResult, Sync, SyncConfig,
@@ -395,6 +397,7 @@ impl MemoryStore {
                 .iter()
                 .map(|(key, cursor)| (*key, *cursor))
                 .collect(),
+            direct_chats: Vec::new(),
         }
     }
 
@@ -445,6 +448,7 @@ impl MemoryStore {
                 bucket,
                 expected,
                 target,
+                ..
             } => {
                 let current = self.cursor(*bucket);
                 if current != *expected {
@@ -499,7 +503,7 @@ impl MemoryStore {
                 StoreResult::Done
             }
             StoreOp::SaveCheckpoint { date } => {
-                self.last_sync_date = self.last_sync_date.max(*date);
+                self.last_sync_date = *date;
                 StoreResult::Done
             }
         }

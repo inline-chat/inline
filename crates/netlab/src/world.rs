@@ -265,11 +265,18 @@ impl World {
     }
 
     /// Runs the scenario, heals, waits for quiet, and checks the end state.
-    pub fn run(self) -> Report {
+    pub fn run(mut self) -> Report {
         self.run_inner().0
     }
 
-    fn run_inner(mut self) -> (Report, Option<Vec<String>>, String) {
+    /// Runs and returns what happened to each core of the client.
+    pub fn run_recorded(mut self) -> (Report, Vec<String>) {
+        self.client.config.record = true;
+        let report = self.run_inner().0;
+        (report, self.client.recordings())
+    }
+
+    fn run_inner(&mut self) -> (Report, Option<Vec<String>>, String) {
         let end = self.scenario.duration_ms;
         let limit = end + 900_000;
         let mut events = 0u64;
@@ -757,7 +764,7 @@ impl World {
         }
     }
 
-    fn finish(mut self) -> Report {
+    fn finish(&mut self) -> Report {
         let stats = self.client.stats.clone();
         let report = &mut self.report;
         report.opens = stats.opens;
@@ -817,7 +824,7 @@ impl World {
         }
         report.converged = divergence.is_none();
         report.divergence = divergence;
-        self.report
+        std::mem::take(&mut self.report)
     }
 
     /// Registers an intent before it reaches the client.

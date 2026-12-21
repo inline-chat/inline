@@ -12,15 +12,14 @@
 use crate::sim::{Dice, Ms};
 use crate::wire::{Call, Closed, Down, KeyId, LinkId, Reply, Up};
 use inline_core::calls::{self, CallId, Class, Replay};
-use inline_core::client::{
-    Answer, CallOptions, Config, Core, Input, Output, Status, WaitEnd, WaitId,
-};
+use inline_core::client::{Answer, CallOptions, Config, Input, Output, Status, WaitEnd, WaitId};
 use inline_core::link::{self, Attempt, Close, Why};
 use inline_core::outbox::{Item, ItemId, Settlement};
 use inline_core::sync::{BucketKey, ChatPeer, OpId, StoreOp, StoreResult};
-use inline_core::testing::{BucketServer, MemoryStore};
+use inline_core::testing::trace::Traced;
+use inline_core::testing::{BucketServer, EPOCH, MemoryStore};
 use inline_protocol::proto;
-use inline_session::{Instant, SeededRng};
+use inline_session::Instant;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::Duration;
 
@@ -49,6 +48,8 @@ pub struct ClientConfig {
     /// Negative control: the core never hears that a link was replaced, so it
     /// never catches up after a reconnect.
     pub skip_catch_up: bool,
+    /// Write down every step of the core.
+    pub record: bool,
 }
 
 impl ClientConfig {
@@ -64,6 +65,7 @@ impl ClientConfig {
             commit_ms: 40,
             commit_fails: 5,
             skip_catch_up: false,
+            record: false,
         }
     }
 
@@ -199,7 +201,9 @@ struct Saved {
 pub struct Client {
     /// Its configuration.
     pub config: ClientConfig,
-    core: Core,
+    core: Traced,
+    /// Finished recordings: one per process life.
+    recordings: Vec<String>,
     wire: Wire,
     now: Ms,
     dice: Dice,
@@ -229,15 +233,23 @@ impl Client {
     /// A client that holds `key` already, naming sockets from `link_base`.
     pub fn new(config: ClientConfig, seed: u64, key: Option<KeyId>, link_base: LinkId) -> Self {
         let mut dice = Dice::new(seed);
-        let core = Core::new(
+        // An account that has synced before: the server lists what changed
+        // since a checkpoint, and nothing to a client that has none.
+        let store = MemoryStore {
+            last_sync_date: EPOCH,
+            ..MemoryStore::default()
+        };
+        let core = Traced::new(
             config.core.clone(),
-            MemoryStore::default().restored(),
+            store.restored(),
             Instant::ZERO,
-            Box::new(SeededRng::new(dice.u64())),
+            dice.u64(),
+            config.record,
         );
         let wire = Wire::new(&config, dice.fork(), key, link_base);
         let mut client = Self {
             core,
+            recordings: Vec::new(),
             wire,
             now: 0,
             next_seed: dice.u64(),
@@ -247,7 +259,7 @@ impl Client {
                 link: link::Status::Idle,
                 catching_up: false,
             },
-            store: MemoryStore::default(),
+            store,
             writes: VecDeque::new(),
             commit_at: None,
             saved: BTreeMap::new(),
@@ -260,6 +272,13 @@ impl Client {
         };
         client.core_in(Input::SignedIn(true));
         client
+    }
+
+    /// What happened to each core this client ran, if it records.
+    pub fn recordings(&self) -> Vec<String> {
+        let mut all = self.recordings.clone();
+        all.extend(self.core.finish(&self.config.name));
+        all
     }
 
     /// Takes the next output.
@@ -282,7 +301,7 @@ impl Client {
 
     /// Work not finished.
     pub fn pending(&self) -> usize {
-        self.core.open_work() + self.saved.len()
+        self.core.core().open_work() + self.saved.len()
     }
 
     /// One line about its state, for a failing run.
@@ -386,11 +405,13 @@ impl Client {
         self.writes.clear();
         self.commit_at = None;
         self.next_seed = self.next_seed.wrapping_add(1);
-        self.core = Core::new(
+        self.recordings.extend(self.core.finish(&self.config.name));
+        self.core = Traced::new(
             self.config.core.clone(),
             self.store.restored(),
             self.instant(),
-            Box::new(SeededRng::new(self.next_seed)),
+            self.next_seed,
+            self.config.record,
         );
         self.wire.restarted();
         for saved in self.saved.values().copied().collect::<Vec<_>>() {

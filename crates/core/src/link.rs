@@ -378,12 +378,15 @@ impl Link {
         self.phase = Phase::Down;
     }
 
+    /// Whether the link has been good for a while.
+    fn settled(&self) -> bool {
+        matches!(self.phase, Phase::Open(open) if open.proven
+            && self.now.saturating_duration_since(open.since) >= self.config.settled_after)
+    }
+
     /// The current attempt failed or closed; schedule the next one.
     fn closed(&mut self, close: Close) {
-        if let Phase::Open(open) = self.phase
-            && open.proven
-            && self.now.saturating_duration_since(open.since) >= self.config.settled_after
-        {
+        if self.settled() {
             self.failures = 0;
         }
         self.phase = Phase::Down;
@@ -419,7 +422,15 @@ impl Link {
 
     fn fail(&mut self, attempt: Attempt, why: Why) {
         self.queue.push_back(Output::Close(attempt, why));
-        self.closed(Close::Error);
+        if why == Why::Unresponsive && self.settled() {
+            // A good link that went silent was most likely lost on the way,
+            // and each client notices at its own time: connect at once.
+            self.phase = Phase::Down;
+            self.start_over();
+            self.failures = 1;
+        } else {
+            self.closed(Close::Error);
+        }
     }
 
     fn run_timers(&mut self) {

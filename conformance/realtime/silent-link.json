@@ -1,0 +1,19 @@
+{
+"name": "silent-link",
+"config": {},
+"seed": 4,
+"start": 0,
+"restored": {"cursors":[],"directChats":[],"lastSyncDate":1799999940},
+"steps": [
+{"at":0,"do":["SignedIn",true],"out":[["Open",1],["Status","Connecting",false],["Timeout",10000]]},
+{"at":0,"do":["Ready",1,false],"out":[["Send",1,"CBjKAQYQxKOn2gY="],["Send",2,"CBraAQkKAgoAGJBOKGQ="],["Status","Online",true],["Timeout",12000]]},
+{"at":0,"do":["Heard",1],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",1,["Ok","ygEKCICkp9oGEAAgAA=="]],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",2,["Ok","2gEKGICkp9oGIAEoAQ=="]],"out":[["Store","e40ada12:3",["SaveCheckpoint",1799999985]],["Timeout",15000]]},
+{"at":0,"do":["Stored","e40ada12:3",["Done"]],"out":[["Status","Online",false],["Timeout",15000]]},
+{"at":0,"do":["Call","CAESAA==","Direct","Read",null],"id":3,"out":[["Send",3,"CAESAA=="],["Timeout",12000]]},
+{"at":12000,"do":["Timeout"],"out":[["Close",1,"Unresponsive"],["Open",2],["Status","Connecting",false],["Timeout",22000]]},
+{"at":12000,"do":["Released",3,true],"out":[["Timeout",22000]]},
+{"at":12000,"do":["Ready",2,false],"out":[["Send",3,"CAESAA=="],["Send",4,"CBjKAQYQ8aOn2gY="],["Send",5,"CBraAQkKAgoAGJBOKGQ="],["Status","Online",true],["Timeout",24000]]}
+]
+}

@@ -421,6 +421,7 @@ impl SyncManager {
                 Restored {
                     last_sync_date: state.last_sync_date,
                     cursors,
+                    direct_chats: Vec::new(),
                 },
                 Instant::ZERO,
                 Box::new(OsRng),
@@ -585,6 +586,7 @@ impl SyncManager {
                 bucket,
                 expected,
                 target,
+                ..
             } => {
                 let key = sync_bucket_key(bucket);
                 if let Some(conflict) = self.check_cursor(key, expected).await? {

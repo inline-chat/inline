@@ -435,6 +435,21 @@ impl Core {
         self.settle();
     }
 
+    /// Something other than sync moved this bucket's durable cursor; see
+    /// [`sync::Input::Moved`].
+    pub fn moved(&mut self, now: Instant, bucket: BucketKey, cursor: Cursor) {
+        self.advance(now);
+        self.sync(sync::Input::Moved { bucket, cursor });
+        self.settle();
+    }
+
+    /// This chat is a DM with this user.
+    pub fn direct_chat(&mut self, now: Instant, chat_id: i64, user_id: i64) {
+        self.advance(now);
+        self.sync(sync::Input::DirectChat { chat_id, user_id });
+        self.settle();
+    }
+
     /// Applies updates that came with a call's result. The wait ends when they
     /// are durable: applied, or covered by the catch-up they caused.
     pub fn apply(
@@ -745,7 +760,11 @@ impl Core {
         let lost: Vec<WaitId> = self
             .waits
             .iter()
-            .filter(|(_, wait)| wait.needs.contains_key(&bucket))
+            .filter(|(_, wait)| {
+                wait.needs
+                    .keys()
+                    .any(|need| self.sync.canonical(*need) == bucket)
+            })
             .map(|(id, _)| *id)
             .collect();
         for id in lost {

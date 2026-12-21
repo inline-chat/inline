@@ -67,7 +67,11 @@ fn main() {
             .expect("variant");
         let seed: u64 = parts[2].parse().expect("seed");
         let lines: usize = parts.get(3).map_or(200, |n| n.parse().expect("lines"));
-        let scenario = campaign::scenario(family, seed);
+        let scenario = if args.iter().any(|arg| arg == "--short") {
+            campaign::scenario_in(family, seed, 180_000, 6.0)
+        } else {
+            campaign::scenario(family, seed)
+        };
         println!("faults: {:?}", scenario.faults);
         let world = inline_netlab::world::World::new(scenario, variant.client, variant.server);
         let (report, trace, state) = world.run_traced();
@@ -84,6 +88,29 @@ fn main() {
             "report: converged {} {:?} outcomes {:?} hung {}",
             report.converged, report.divergence, report.outcomes, report.hung
         );
+        return;
+    }
+    if let Some(directory) = flag("--record") {
+        // One short, eventful run of every family on every variant.
+        std::fs::create_dir_all(&directory).expect("a directory");
+        for family in &families {
+            for variant in &variants {
+                for seed in from..from + seeds {
+                    let scenario = campaign::scenario_in(family, seed, 180_000, 6.0);
+                    let mut client = variant.client.clone();
+                    client.record = true;
+                    let world =
+                        inline_netlab::world::World::new(scenario, client, variant.server.clone());
+                    let (report, recordings) = world.run_recorded();
+                    assert!(report.converged, "{family} {seed}: {:?}", report.divergence);
+                    for (life, recording) in recordings.iter().enumerate() {
+                        let name = format!("{}-{family}-{seed}-{life}.json", variant.client.name);
+                        let path = std::path::Path::new(&directory).join(name);
+                        std::fs::write(path, recording).expect("a written recording");
+                    }
+                }
+            }
+        }
         return;
     }
     println!(
