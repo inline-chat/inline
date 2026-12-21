@@ -245,9 +245,24 @@ struct LostDatabaseKeyRecoveryTests {
       return .alreadyExists
     }
     #expect(outcome == .restoreFailed)
+    let kept = LostDatabaseKeyRecovery.keptURL(for: copy)
+    #expect(try fixture.names() == ["Database", kept.lastPathComponent])
 
     LostDatabaseKeyRecovery.removeExpiredCopies(of: fixture.directory, now: now + 30 * 24 * 60 * 60)
-    #expect(try fixture.note(in: copy) == "kept")
+    #expect(try fixture.note(in: kept) == "kept")
+  }
+
+  @Test("a copy marked to be kept from inside is never removed as expired")
+  func markedCopyIsKept() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let copy = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now)
+    try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
+    FileManager.default.createFile(atPath: copy.appendingPathComponent(LostDatabaseKeyRecovery.keepMarker).path, contents: nil)
+
+    LostDatabaseKeyRecovery.removeExpiredCopies(of: fixture.directory, now: now + 30 * 24 * 60 * 60)
+    #expect(FileManager.default.fileExists(atPath: copy.path))
   }
 
   @Test("only expired copies are removed")
