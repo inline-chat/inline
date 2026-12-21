@@ -267,6 +267,7 @@ public final class ComposeAgentChainModel: ObservableObject {
   }
 
   private func refreshAvailability() {
+    if let target, hasReportedUsage { AgentUsageReporters.insert(target.botUserID) }
     let eligible = computeAvailability()
     if eligible != isEligible { isEligible = eligible }
     let available = eligible && !isHidden
@@ -277,14 +278,22 @@ public final class ComposeAgentChainModel: ObservableObject {
     guard let target, let source else { return false }
     // Friendly mode is a composer for talking to people (Oct 26).
     if outputMode(for: target.botUserID) == .friendly { return false }
+    let isAgent: Bool
     switch source {
     case .agentThread:
-      return threadModel.context?.botUserID == target.botUserID
+      isAgent = threadModel.context?.botUserID == target.botUserID
     case .agentSettings:
       // Only harness Agents publish a configuration catalog; ordinary bots
       // never get model controls.
-      return catalog?.models?.isEmpty == false || settingsDocument?.item(ComposeAgentSettingsItem.model) != nil
+      isAgent = catalog?.models?.isEmpty == false || settingsDocument?.item(ComposeAgentSettingsItem.model) != nil
     }
+    // A row with only the avatar says nothing: bots without settings or
+    // usage (Muse, Grok) keep the plain Compose.
+    return isAgent && hasControls
+  }
+
+  private var hasControls: Bool {
+    projectTitle != nil || modelTitle != nil || reasoningTitle != nil || permissionTitle != nil || hasUsage
   }
 
   public func outputMode(for botUserID: Int64) -> AgentThreadOutputMode {
@@ -599,6 +608,27 @@ public final class ComposeAgentChainModel: ObservableObject {
     settingsDocument?.item(ComposeAgentSettingsItem.usage)
   }
 
+  /// The Agent reports usage: this chat's settings carry it, or its bridge
+  /// reported some before on this device, so the ring is part of the first
+  /// frame. Bots whose bridge never reports usage (Muse, Grok) get no ring
+  /// at all, not an empty or failing one.
+  public var hasUsage: Bool {
+    hasReportedUsage || isKnownUsageReporter
+  }
+
+  /// The account's limits, without this thread's context (the empty-page Compose).
+  public var hasUsageLimits: Bool {
+    !usageWindows.isEmpty || usageItem?.description != nil || isKnownUsageReporter
+  }
+
+  private var hasReportedUsage: Bool {
+    contextFill != nil || !usageWindows.isEmpty || usageItem?.description != nil
+  }
+
+  private var isKnownUsageReporter: Bool {
+    target.map { AgentUsageReporters.contains($0.botUserID) } ?? false
+  }
+
   private var allItems: [BotChatSettingsModel.Item] {
     settingsDocument?.sections.flatMap(\.items) ?? []
   }
@@ -763,5 +793,26 @@ public enum ComposeAgentTokens {
     case ..<1_000_000: "\(tokens / 1000)k"
     default: (Double(tokens) / 1_000_000).formatted(.number.precision(.fractionLength(0 ... 1))) + "M"
     }
+  }
+}
+
+/// Agents whose bridge has reported usage or context on this device. A
+/// chat's settings load after its first frame and are kept only in memory,
+/// so this is what lets the ring show at once in every chat. Never cleared:
+/// a bridge that reported usage once reports it again after a turn.
+@MainActor
+enum AgentUsageReporters {
+  private static let defaultsKey = "compose.agentUsage.reporterBotIDs"
+  private static var botUserIDs: Set<Int64> = Set(
+    (UserDefaults.standard.array(forKey: defaultsKey) as? [NSNumber])?.map(\.int64Value) ?? []
+  )
+
+  static func contains(_ botUserID: Int64) -> Bool {
+    botUserIDs.contains(botUserID)
+  }
+
+  static func insert(_ botUserID: Int64) {
+    guard botUserIDs.insert(botUserID).inserted else { return }
+    UserDefaults.standard.set(botUserIDs.map { NSNumber(value: $0) }, forKey: defaultsKey)
   }
 }
