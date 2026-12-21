@@ -18,7 +18,7 @@ enum TransferPreparation {
       try await withThrowingTaskGroup(of: Value.self) { group in
         group.addTask { try await operation() }
         group.addTask {
-          try await Task.sleep(for: .seconds(seconds))
+          try await sleepWhileRunning(seconds: seconds)
           cancel()
           throw TransferPreparationError.timedOut
         }
@@ -27,6 +27,18 @@ enum TransferPreparation {
       }
     } onCancel: {
       cancel()
+    }
+  }
+
+  /// Counts only time the app runs, in steps of at most a second: a step the app spent suspended
+  /// (the clock runs on meanwhile) counts as one step, so a preparation that was paused there
+  /// isn't cut short when the app comes back.
+  static func sleepWhileRunning(seconds: Double) async throws {
+    var counted = 0.0
+    while counted < seconds {
+      let step = min(1, seconds - counted)
+      try await Task.sleep(for: .seconds(step))
+      counted += step
     }
   }
 }
