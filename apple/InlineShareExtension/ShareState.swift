@@ -25,6 +25,8 @@ enum SharedFileSource: @unchecked Sendable {
 struct SharedFile: Identifiable, @unchecked Sendable {
   let id = UUID()
   let source: SharedFileSource
+  /// The name the sharing app gave, if it gave one.
+  let suggestedName: String?
   let fileName: String
   let typeIdentifier: String?
   let mimeType: MIMEType
@@ -515,6 +517,8 @@ class ShareState: ObservableObject {
     typeIdentifier: String?,
     suggestedName: String?
   ) -> MessageFileType {
+    // Matroska has no type of its own on iOS; its first bytes say what it is.
+    if VideoCompressor.isWebM(url) { return .video }
     if let suggestedName {
       let ext = (suggestedName as NSString).pathExtension.lowercased()
       if !ext.isEmpty {
@@ -584,6 +588,15 @@ class ShareState: ObservableObject {
       } else if let preferredExt = preferredFileExtension(for: typeIdentifier) {
         fileName += ".\(preferredExt)"
       }
+    } else if suggested.isEmpty,
+              let typeIdentifier,
+              let type = UTType(typeIdentifier),
+              let preferredExt = preferredFileExtension(for: typeIdentifier),
+              UTType(filenameExtension: existingExt)?.conforms(to: type) != true
+    {
+      // The provider's own file name, such as a temporary one, whose extension says nothing of
+      // what the sharing app says the file is.
+      fileName = (fileName as NSString).deletingPathExtension + ".\(preferredExt)"
     }
 
     return fileName
@@ -693,6 +706,7 @@ class ShareState: ObservableObject {
     )
     let sharedFile = SharedFile(
       source: source,
+      suggestedName: suggestedName,
       fileName: fileName,
       typeIdentifier: typeIdentifier,
       mimeType: mimeType,
@@ -1069,17 +1083,23 @@ class ShareState: ObservableObject {
       guard url.isFileURL else {
         throw shareError(code: 16, message: String(localized: "The shared URL is not a file."))
       }
+      // Files gives no name, and `stagedFile.fileName` was made up before the file was known.
+      let fileName = sanitizedFileName(
+        suggestedName: stagedFile.suggestedName,
+        fallbackURL: url,
+        typeIdentifier: typeIdentifier
+      )
       let tempURL = try copyToTemporaryLocation(
         from: url,
-        suggestedName: stagedFile.fileName,
+        suggestedName: fileName,
         typeIdentifier: typeIdentifier
       )
       let resolvedType = stagedFile.fileType == .document
-        ? inferredFileType(for: tempURL, typeIdentifier: typeIdentifier, suggestedName: stagedFile.fileName)
+        ? inferredFileType(for: tempURL, typeIdentifier: typeIdentifier, suggestedName: fileName)
         : stagedFile.fileType
       return TemporarySharedFile(
         url: tempURL,
-        fileName: stagedFile.fileName,
+        fileName: fileName,
         typeIdentifier: typeIdentifier,
         fileType: resolvedType,
         cleanupURLs: [tempURL]
