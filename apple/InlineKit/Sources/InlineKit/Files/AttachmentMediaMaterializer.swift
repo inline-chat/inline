@@ -1,5 +1,9 @@
 import Foundation
 import Logger
+import WebMVideo
+#if os(iOS)
+import UIKit
+#endif
 
 /// Turns a selected attachment into its preferred rich representation without
 /// ever making that representation a requirement for retaining the source.
@@ -183,7 +187,9 @@ public enum AttachmentMediaMaterializer {
         throw MaterializationError.videoNotPrepared
       }
       let document = FileMediaItem.document(try await FileCache.saveDocumentWithThumbnail(url: url))
-      OriginalMediaStore.markSentOnlyAsFile(document)
+      // A WebM whose conversion stopped partway (out of time, the app suspended, a full disk) can
+      // switch back to a video to try again. One the conversion can't take would be refused again.
+      if !isWebM || refusesWebMAgain(error) { OriginalMediaStore.markSentOnlyAsFile(document) }
       return document
     }
   }
@@ -209,14 +215,32 @@ public enum AttachmentMediaMaterializer {
   }
 
   private static func convertedWebM(_ url: URL) async throws -> URL {
+    #if os(iOS)
+    // iOS stops the encoder in a suspended app: this asks for time to finish when the app leaves
+    // the screen partway.
+    let backgroundTime = await ConversionBackgroundTime()
+    defer { Task { await backgroundTime.end() } }
+    #endif
     do {
       return try await VideoCompressor.shared.convertWebM(at: url)
     } catch {
       if !Task.isCancelled {
         Log.shared.warning("Couldn't convert a WebM video, sending it as a file: \(error)")
-        PerformanceTrace.healthEvent("app.fallback", data: ["fallback_kind": "webm_as_file"])
+        PerformanceTrace.healthEvent("app.fallback", data: [
+          "fallback_kind": "webm_as_file",
+          "error_class": refusesWebMAgain(error) ? "invalid" : error is TransferPreparationError ? "timeout" : "other",
+        ])
       }
       throw error
+    }
+  }
+
+  /// Whether converting a WebM failed on the file itself, so trying again would fail the same way.
+  static func refusesWebMAgain(_ error: any Error) -> Bool {
+    switch error {
+    case is AttachmentSizeLimitError: true
+    case let error as WebMVideoConversionError: error != .writerFailed
+    default: false
     }
   }
 
@@ -269,3 +293,23 @@ public enum AttachmentMediaMaterializer {
     }
   }
 }
+
+#if os(iOS)
+/// Background time for one conversion. Ends with it, or when iOS takes the time back.
+@MainActor
+private final class ConversionBackgroundTime {
+  private var task = UIBackgroundTaskIdentifier.invalid
+
+  init() {
+    task = UIApplication.shared.beginBackgroundTask(withName: "Converting a video") {
+      MainActor.assumeIsolated { self.end() }
+    }
+  }
+
+  func end() {
+    guard task != .invalid else { return }
+    UIApplication.shared.endBackgroundTask(task)
+    task = .invalid
+  }
+}
+#endif

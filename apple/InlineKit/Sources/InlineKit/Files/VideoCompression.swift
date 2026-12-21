@@ -28,12 +28,23 @@ public struct VideoCompressionOptions: Sendable, Equatable {
   public let audioBitrateKbps: Int
   /// Re-encode even a source within limits (one whose codec can't go in an MP4 as is).
   public let forceTranscode: Bool
+  /// A larger source is re-encoded however it was made. The upload refuses anything over its limit,
+  /// and the check when attaching expects a re-encode of it.
+  public let maxPassthroughBytes: Int64
 
-  public init(maxDimension: Int, videoBitrateKbps: Int, audioBitrateKbps: Int = 128, forceTranscode: Bool = false) {
+  /// Nil `maxPassthroughBytes`: the video upload limit.
+  public init(
+    maxDimension: Int,
+    videoBitrateKbps: Int,
+    audioBitrateKbps: Int = 128,
+    forceTranscode: Bool = false,
+    maxPassthroughBytes: Int64? = nil
+  ) {
     self.maxDimension = maxDimension
     self.videoBitrateKbps = videoBitrateKbps
     self.audioBitrateKbps = audioBitrateKbps
     self.forceTranscode = forceTranscode
+    self.maxPassthroughBytes = maxPassthroughBytes ?? Int64(MediaUploadLimits.maximumByteCount(for: .video) ?? Int.max)
   }
 
   public static func upload(for content: VideoContent, forceTranscode: Bool = false) -> VideoCompressionOptions {
@@ -177,13 +188,13 @@ public actor VideoCompressor {
 
   /// Converts a WebM or Matroska video to an MP4 within the limits videos are sent at, so it isn't
   /// encoded a second time. The caller owns the file. Waits for an export slot like any encode.
-  /// Throws `AttachmentSizeLimitError` when the MP4 would be over the upload limit, which the
-  /// WebM itself may not be.
-  public func convertWebM(at sourceURL: URL, maxSourcePixels: Int? = nil) async throws -> URL {
+  /// Throws `AttachmentSizeLimitError` when the MP4 would be over `maximumBytes` (nil: the video
+  /// upload limit), which the WebM itself may not be.
+  public func convertWebM(at sourceURL: URL, maxSourcePixels: Int? = nil, maximumBytes: Int? = nil) async throws -> URL {
     try await acquireExportSlot()
     defer { releaseExportSlot() }
     let limits = VideoCompressionOptions.upload(for: .screenRecording)
-    let maximumBytes = MediaUploadLimits.maximumByteCount(for: .video) ?? 0
+    let maximumBytes = maximumBytes ?? MediaUploadLimits.maximumByteCount(for: .video) ?? 0
     do {
       return try await TransferPreparation.withDeadline(seconds: 600, cancel: {}) {
         try await WebMVideoConverter.convertToMP4(at: sourceURL, options: WebMVideoConversionOptions(
@@ -277,8 +288,10 @@ public actor VideoCompressor {
   private func passesThrough(sourceURL: URL, asset: AVURLAsset, options: VideoCompressionOptions) async throws -> Bool {
     guard !options.forceTranscode else { return false }
     let metadata = try await loadMetadata(for: asset)
-    let bitrateMbps = estimatedBitrateMbps(fileSize: fileSize(for: sourceURL), seconds: metadata.seconds)
-    guard max(metadata.width, metadata.height) <= options.maxDimension,
+    let bytes = fileSize(for: sourceURL)
+    let bitrateMbps = estimatedBitrateMbps(fileSize: bytes, seconds: metadata.seconds)
+    guard bytes <= options.maxPassthroughBytes,
+          max(metadata.width, metadata.height) <= options.maxDimension,
           bitrateMbps <= options.passthroughBitrateMbps,
           await Self.hasOnlyPlainTracks(asset)
     else { return false }

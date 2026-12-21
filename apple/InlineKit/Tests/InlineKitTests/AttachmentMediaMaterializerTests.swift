@@ -3,6 +3,7 @@ import Foundation
 import Testing
 
 @testable import InlineKit
+import WebMVideo
 
 @Suite("Attachment media materializer")
 struct AttachmentMediaMaterializerTests {
@@ -109,6 +110,16 @@ struct ForeignVideoMaterializerTests {
     // Preparing it as a video again would fail the same way.
     #expect(!media.canSwitchOriginal)
     await media.discardUnsent()
+  }
+
+  @Test("a WebM sent as a file after its conversion stopped partway can switch back to a video")
+  func keepsSwitchAfterInterruptedConversion() {
+    #expect(AttachmentMediaMaterializer.refusesWebMAgain(WebMVideoConversionError.unsupportedVideo))
+    #expect(AttachmentMediaMaterializer.refusesWebMAgain(WebMVideoConversionError.tooLarge))
+    #expect(AttachmentMediaMaterializer.refusesWebMAgain(AttachmentSizeLimitError(maximumBytes: 1)))
+    #expect(!AttachmentMediaMaterializer.refusesWebMAgain(WebMVideoConversionError.writerFailed))
+    #expect(!AttachmentMediaMaterializer.refusesWebMAgain(TransferPreparationError.timedOut))
+    #expect(!AttachmentMediaMaterializer.refusesWebMAgain(CocoaError(.fileWriteOutOfSpace)))
   }
 
   @Test("a WebM is read from a copy on iOS, which deletes a picked file after a minute")
