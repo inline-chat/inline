@@ -21,8 +21,9 @@ export function AvatarPhoto(props: { src: string; transparent?: boolean; loading
     <span {...sx(styles.photo, isTransparent() ? styles.unclipped : styles.circle)}>
       <img
         src={props.src}
-        // Reading the photo's transparency needs CORS; a server without it still shows the photo.
-        crossorigin={unreadable() === props.src ? undefined : "anonymous"}
+        // Reading the photo's transparency needs CORS, so it is asked for only when the server
+        // didn't say; a server without it still shows the photo.
+        crossorigin={props.transparent === undefined && unreadable() !== props.src ? "anonymous" : undefined}
         alt=""
         draggable="false"
         loading={props.loading}
