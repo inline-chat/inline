@@ -52,6 +52,8 @@ final class MediaGalleryViewController: UIViewController {
   private var openingVideoTime: Double?
   /// Chat videos wait while the gallery is open.
   private var inlinePause: InlineVideoPause?
+  /// The opening video's stream, until its player takes it.
+  private var openingStream: NativeVideoStream?
   private var scrubFrames: MediaGalleryScrubFrames?
   private var resumeAfterScrub = false
   private var wasPlaying = false
@@ -344,6 +346,8 @@ final class MediaGalleryViewController: UIViewController {
     super.viewIsAppearing(animated)
     guard !didAnimateIn else { return }
     didAnimateIn = true
+    // Before the chat's player closes, so a download they share goes on through the open animation.
+    if video == nil, let item = currentItem, item.id == openingItemID { openingStream = Self.makeStream(for: item) }
     inlinePause = InlineVideoPause(.viewer)
     view.layoutIfNeeded()
     if video != nil { appearWithVideo() } else { animateIn() }
@@ -361,6 +365,8 @@ final class MediaGalleryViewController: UIViewController {
     didFinish = true
     toastHideWork?.cancel()
     stopVideo()
+    openingStream?.close()
+    openingStream = nil
     prefetcher.stopPrefetching()
     source.stop()
     restoreSuppressedSource()
@@ -1347,12 +1353,13 @@ final class MediaGalleryViewController: UIViewController {
       ?? (item.id == openingItemID ? openingVideoTime : nil)
     openingVideoTime = nil
     VideoPictureInPicture.shared.end()
-    // A video that is not on disk plays from its native download, which the chat then keeps,
-    // instead of streaming a second copy from the CDN.
+    let opened = openingStream
+    openingStream = nil
     var stream: NativeVideoStream?
-    if !url.isFileURL, let video = item.video, let message = item.message {
-      stream = FileDownloader.shared.videoStream(video: video, for: message)
+    if !url.isFileURL {
+      stream = (item.id == openingItemID ? opened : nil) ?? Self.makeStream(for: item)
     }
+    if stream !== opened { opened?.close() }
     let knownDuration = Double(item.duration ?? 0)
     let player = MediaVideoPlayer(
       url: url, stream: stream, fallbackDuration: knownDuration, hasAudio: item.video?.video.hasAudio,
@@ -1378,6 +1385,15 @@ final class MediaGalleryViewController: UIViewController {
       player.play()
     }
     updateVideoControls()
+  }
+
+  /// A video that is not on disk plays from its native download, which the chat then keeps,
+  /// instead of streaming a second copy from the CDN.
+  private static func makeStream(for item: MediaGalleryItem) -> NativeVideoStream? {
+    guard item.kind == .video, let url = playableURL(for: item), !url.isFileURL,
+          let video = item.video, let message = item.message
+    else { return nil }
+    return FileDownloader.shared.videoStream(video: video, for: message)
   }
 
   private func show(_ video: MediaGalleryVideo) {
