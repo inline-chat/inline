@@ -140,6 +140,7 @@ struct InChatSearchViewModelTests {
     // Same run loop turn: nothing new has loaded, the old list is still shown.
     #expect(model.matches.map(\.messageId) == [9, 7])
     #expect(model.currentMessageId == nil)
+    #expect(!model.select(messageId: 7))
     try await waitUntil { !model.isSearching && model.currentMessageId != nil }
     #expect(model.currentMessageId == 9)
   }
