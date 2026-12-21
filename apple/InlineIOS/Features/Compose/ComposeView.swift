@@ -127,6 +127,9 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
   }
   var pendingVideoAttachments: [PendingVideoAttachment] = []
   var canceledPendingVideoAttachmentIds: Set<String> = []
+  /// The work preparing each pending video, stopped when its tile goes: converting one can take
+  /// minutes and holds one of the few export slots meanwhile.
+  var pendingAttachmentTasks: [String: Task<Void, Never>] = [:]
   private var pendingMediaSendState = ComposePendingMediaSendState()
   private var queuedPendingVideoSendMode: MessageSendMode?
   private lazy var pendingMediaSendWatchdog = ComposePendingMediaSendWatchdog(
@@ -758,6 +761,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     for pending in pendingVideoAttachments {
       canceledPendingVideoAttachmentIds.insert(pending.id)
     }
+    cancelPendingAttachmentWork(pendingVideoAttachments.map(\.id))
     pendingVideoAttachments.removeAll()
     handleAttachmentItemsChanged(animated: true)
     dismissAttachmentPickerIfPresented(animated: true)
@@ -2199,6 +2203,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     for pending in pendingVideoAttachments {
       canceledPendingVideoAttachmentIds.insert(pending.id)
     }
+    cancelPendingAttachmentWork(pendingVideoAttachments.map(\.id))
     attachmentItems.removeAll()
     pendingVideoAttachments.removeAll()
     handleAttachmentItemsChanged(
@@ -2597,6 +2602,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     if userInitiated {
       cancelQueuedPendingVideoSend()
       canceledPendingVideoAttachmentIds.insert(pendingId)
+      cancelPendingAttachmentWork([pendingId])
     }
     pendingVideoAttachments.removeAll { $0.id == pendingId }
     handleAttachmentItemsChanged(animated: animated)
@@ -2606,8 +2612,17 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     guard !pendingVideoAttachments.isEmpty else { return }
     cancelQueuedPendingVideoSend()
     canceledPendingVideoAttachmentIds.formUnion(pendingVideoAttachments.map(\.id))
+    cancelPendingAttachmentWork(pendingVideoAttachments.map(\.id))
     pendingVideoAttachments.removeAll()
     handleAttachmentItemsChanged(animated: false)
+  }
+
+  /// Stops preparing media whose tiles were removed. Mark them canceled first: the work then
+  /// ends quietly, without an error, and discards what it made.
+  private func cancelPendingAttachmentWork(_ pendingIds: [String]) {
+    for pendingId in pendingIds {
+      pendingAttachmentTasks.removeValue(forKey: pendingId)?.cancel()
+    }
   }
 
   func isPendingVideoAttachmentCanceled(_ pendingId: String) -> Bool {

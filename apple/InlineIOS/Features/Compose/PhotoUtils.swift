@@ -249,12 +249,13 @@ extension ComposeView: UIImagePickerControllerDelegate, UINavigationControllerDe
     guard canAttachFileToCurrentMessage() else { return Task {} }
     let pendingId = addPendingVideoAttachment()
     let hasAccess = url.startAccessingSecurityScopedResource()
-    return Task { @MainActor [weak self] in
+    let task = Task { @MainActor [weak self] in
       defer {
         if hasAccess { url.stopAccessingSecurityScopedResource() }
         if removeSourceAfterProcessing {
           try? FileManager.default.removeItem(at: url)
         }
+        self?.pendingAttachmentTasks[pendingId] = nil
       }
 
       guard let self else { return }
@@ -269,16 +270,13 @@ extension ComposeView: UIImagePickerControllerDelegate, UINavigationControllerDe
 
         guard !isPendingVideoAttachmentCanceled(pendingId) else {
           finishPendingVideoAttachmentProcessing(pendingId)
+          await mediaItem.discardUnsent()
           return
         }
-        guard isCurrentDestination() else {
+        guard isCurrentDestination(), canAttachFileToCurrentMessage() else {
           cancelQueuedPendingVideoSend()
           completePendingVideoAttachments([pendingId])
-          return
-        }
-        guard canAttachFileToCurrentMessage() else {
-          cancelQueuedPendingVideoSend()
-          completePendingVideoAttachments([pendingId])
+          await mediaItem.discardUnsent()
           return
         }
         addAttachmentItem(mediaItem)
@@ -299,6 +297,8 @@ extension ComposeView: UIImagePickerControllerDelegate, UINavigationControllerDe
         showVideoError(error)
       }
     }
+    pendingAttachmentTasks[pendingId] = task
+    return task
   }
 
   func addAnimatedImageAsVideo(
