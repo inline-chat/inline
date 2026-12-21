@@ -803,11 +803,18 @@ public final class FileDownloader: NSObject, Sendable {
       preloadTasks[id] = nil
       // Only a failure that may pass is tried again; a file this path cannot serve is not asked
       // for each time its row is shown.
-      if let failure, failure is CancellationError || NativeFileDownloader.isRetryableTransportFailure(failure) {
+      if let failure, Self.preloadMayRetry(after: failure) {
         preloadedVideos.remove(id)
       }
     }
     preloadTasks[id] = (run, task)
+  }
+
+  /// A cancellation, a network failure or a server error such as a 503 during a deploy.
+  nonisolated static func preloadMayRetry(after error: any Error) -> Bool {
+    if error is CancellationError || NativeFileDownloader.isRetryableTransportFailure(error) { return true }
+    if case let .rpcError(_, _, code) = error as? RealtimeDirectRpcError { return (500 ... 599).contains(code) }
+    return false
   }
 
   /// Returns the cancelled tasks, which still hold their files until they end.

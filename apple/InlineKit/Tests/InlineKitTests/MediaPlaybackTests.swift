@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import GRDB
+import RealtimeV2
 import Testing
 import UniformTypeIdentifiers
 @testable import InlineKit
@@ -320,4 +321,19 @@ private func writeSlowVideo(to url: URL, seconds: Int) async throws {
   writer.endSession(atSourceTime: CMTime(value: Int64(seconds), timescale: 1))
   await writer.finishWriting()
   guard writer.status == .completed else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+}
+
+@Suite("Video preloads")
+struct VideoPreloadRetryTests {
+  @Test func onlyFailuresThatMayPassAreTriedAgain() {
+    func retry(_ error: any Error) -> Bool { FileDownloader.preloadMayRetry(after: error) }
+    #expect(retry(CancellationError()))
+    #expect(retry(URLError(.timedOut)))
+    #expect(retry(RealtimeDirectRpcError.rpcError(errorCode: .internalError, message: nil, code: 503)))
+    #expect(retry(RealtimeDirectRpcError.rpcError(errorCode: .internalError, message: nil, code: 500)))
+    #expect(!retry(RealtimeDirectRpcError.rpcError(errorCode: .badRequest, message: nil, code: 400)))
+    #expect(!retry(RealtimeDirectRpcError.rpcError(errorCode: .badRequest, message: nil, code: 404)))
+    #expect(!retry(RealtimeDirectRpcError.notAuthorized))
+    #expect(!retry(CocoaError(.fileReadUnknown)))
+  }
 }
