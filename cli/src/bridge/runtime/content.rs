@@ -27,9 +27,6 @@ const CACHED_MAX_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Past this, the sweep drops the least recently used cached files.
 const MAX_CACHE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
-/// Downloads at once across the process; more wait their turn, so a burst of
-/// large files shares the link instead of all missing their deadlines.
-static DOWNLOAD_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
 const PARTIAL_PREFIX: &str = ".partial-";
 
 /// The longest a transfer of `bytes` may take in all: a minute plus 256 KiB/s,
@@ -141,8 +138,6 @@ pub(in crate::bridge) async fn materialize_inbound_attachments(
     for attachment in attachments {
         let mut attachment = attachment.clone();
         if attachment.local_uri.is_none() {
-            // The deadline counts from when the download starts, not the wait.
-            let _slot = DOWNLOAD_SLOTS.acquire().await;
             let deadline =
                 transfer_deadline(attachment.size_bytes.unwrap_or(MAX_LOCAL_ATTACHMENT_BYTES));
             let downloaded = tokio::time::timeout(
@@ -288,7 +283,8 @@ async fn stream_to_file(
     if byte_count == 0 {
         return Err(io::Error::other("attachment download was empty").into());
     }
-    if expected_bytes.is_some_and(|expected| expected != byte_count) {
+    // Only short: older records can understate a photo's size.
+    if expected_bytes.is_some_and(|expected| byte_count < expected) {
         return Err(io::Error::other("attachment download was incomplete").into());
     }
     file.flush().await?;
@@ -489,11 +485,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_download_shorter_than_inline_said_is_refused() {
+    async fn a_download_shorter_than_inline_said_is_refused_and_a_longer_one_kept() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".partial-short");
-        let served = served(vec![1_u8; 1024]).await;
-        assert!(stream_to_file(served, &path, Some(4096)).await.is_err());
+        let served_short = served(vec![1_u8; 1024]).await;
+        assert!(
+            stream_to_file(served_short, &path, Some(4096))
+                .await
+                .is_err()
+        );
+        // Older records can understate a photo's size.
+        let path = dir.path().join(".partial-long");
+        let served_long = served(vec![1_u8; 4096]).await;
+        let (_, byte_count) = stream_to_file(served_long, &path, Some(1024))
+            .await
+            .unwrap();
+        assert_eq!(byte_count, 4096);
     }
 
     #[test]
