@@ -28,8 +28,16 @@ export function signalAll(pids: number[], signal: NodeJS.Signals) {
  *
  * A build keeps starting compilers until the signal reaches it, so one look at the process
  * list misses some. While it waits, this looks again for processes the listed ones started
- * since, adds them to `pids` and sends them `signal` too. What it cannot find is a process
- * whose parent was gone before the next look: nothing ties it to the build any more.
+ * since, adds them to `pids` and sends them `signal` too.
+ *
+ * What it cannot find is a process whose parent was gone before the next look: nothing ties
+ * it to the build any more. That is a compiler the build started in the instant before the
+ * signal ended the build. It finishes the one job it has and exits, since nothing is left
+ * to give it another.
+ *
+ * A process group would not find it either. `swift build` starts every compiler in a group
+ * of its own, so a signal to the build's group reaches none of them. And a build moved into
+ * its own group or session would outlive a kill of the group `bun run check` was started in.
  */
 export async function allGone(pids: number[], signal: NodeJS.Signals, pollMs = 100) {
   for (;;) {
