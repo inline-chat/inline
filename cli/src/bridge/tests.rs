@@ -1030,7 +1030,11 @@ async fn a_provider_cycle_that_panics_fails_like_a_cycle_and_runs_again() {
         }
         outcomes.push(result.is_ok());
     }
-    assert_eq!(outcomes, [false, true], "the second cycle runs and succeeds");
+    assert_eq!(
+        outcomes,
+        [false, true],
+        "the second cycle runs and succeeds"
+    );
     assert_eq!(sibling.await.unwrap(), "sibling done");
 }
 

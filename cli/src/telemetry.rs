@@ -1159,7 +1159,8 @@ mod tests {
 
     #[test]
     fn owner_connection_reports_skip_the_users_network() {
-        let noise = |text: &str| is_owner_connection_noise(&std::io::Error::other(text.to_owned()), false);
+        let noise =
+            |text: &str| is_owner_connection_noise(&std::io::Error::other(text.to_owned()), false);
         for message in [
             "error sending request for url (https://api.inline.chat/v1/getMe): client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known",
             "Network: websocket error: IO error: tls handshake eof",
