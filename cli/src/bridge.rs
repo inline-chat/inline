@@ -945,7 +945,10 @@ async fn run_owned_service(
                     break Ok(());
                 }
                 let cycle_started = tokio::time::Instant::now();
-                let result = run_provider_installation(
+                // A panic inside the cycle is that cycle's failure: back off
+                // and start the provider again rather than leave it dead while
+                // its siblings keep the process (and the supervisor) happy.
+                let result = catch_provider_cycle_panic(run_provider_installation(
                     &provider_config,
                     installation.clone(),
                     ProviderRuntimeContext {
@@ -1320,6 +1323,28 @@ fn join_provider_task(
             ),
         }
     })
+}
+
+/// Runs one provider cycle and turns a panic inside it into that cycle's
+/// error, so the provider backs off and starts again like any failed cycle.
+async fn catch_provider_cycle_panic<F>(
+    cycle: F,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+where
+    F: std::future::Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
+{
+    use futures_util::FutureExt;
+    match std::panic::AssertUnwindSafe(cycle).catch_unwind().await {
+        Ok(result) => result,
+        Err(panic) => {
+            let detail = panic
+                .downcast_ref::<&str>()
+                .map(|message| (*message).to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "no message".to_string());
+            Err(io::Error::other(format!("the provider panicked: {detail}")).into())
+        }
+    }
 }
 
 /// Clears the revoked owner sign-in and parks the service for setup.
