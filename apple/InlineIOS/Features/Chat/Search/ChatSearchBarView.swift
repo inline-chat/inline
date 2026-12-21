@@ -100,8 +100,8 @@ final class ChatSearchBarView: UIView {
   // MARK: Setup
 
   private func setup() {
-    let fieldPill = Self.makePill()
-    let stepPill = Self.makePill()
+    let fieldPill = ChatBarGlass.makePill(height: Metrics.height)
+    let stepPill = ChatBarGlass.makePill(height: Metrics.height)
     for view in [fieldPill, stepPill, closeButton] { addSubview(view) }
 
     let icon = UIImageView(image: UIImage(
@@ -192,23 +192,6 @@ final class ChatSearchBarView: UIView {
     button.isEnabled = false
     button.isPointerInteractionEnabled = true
     button.addTarget(self, action: action, for: .touchUpInside)
-  }
-
-  private static func makePill() -> UIVisualEffectView {
-    let pill: UIVisualEffectView
-    if #available(iOS 26.0, *) {
-      let effect = UIGlassEffect(style: .regular)
-      effect.isInteractive = true
-      pill = UIVisualEffectView(effect: effect)
-      pill.cornerConfiguration = .capsule()
-    } else {
-      pill = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
-      pill.layer.cornerRadius = Metrics.height / 2
-      pill.layer.cornerCurve = .continuous
-      pill.clipsToBounds = true
-    }
-    pill.translatesAutoresizingMaskIntoConstraints = false
-    return pill
   }
 
   // MARK: Actions

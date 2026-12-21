@@ -2,6 +2,7 @@ import InlineIOSUI
 import InlineKit
 import InlineProtocol
 import InlineSearch
+import InlineUI
 import SwiftUI
 import UIKit
 
@@ -116,6 +117,8 @@ public class ChatContainerView: UIView {
     timeline.onContextMenuDidEnd = { [weak self] in
       self?.restoreComposeFocusAfterContextMenu()
     }
+    timeline.canBeginPicking = { [weak self] in self?.composerCanGiveUpItsPlace() == true }
+    timeline.onPickedChange = { [weak self] in self?.pickedMessagesChanged($0) }
     timeline.onScrollAffordanceChanged = { [weak self] state in
       self?.setScrollButtonShown(state.isVisible)
       self?.scrollButton.setCount(state.unreadCount)
@@ -472,9 +475,9 @@ public class ChatContainerView: UIView {
 
   /// One of three stands at the bottom: search while it is open, else the notice, else the composer.
   private func updateBottomBar() {
-    let isSearching = search != nil
-    noAccessBar?.isHidden = isSearching || !isBlockedByBotAccess
-    composeView.isHidden = isSearching || isBlockedByBotAccess
+    let isReplaced = search != nil || selectionBar != nil
+    noAccessBar?.isHidden = isReplaced || !isBlockedByBotAccess
+    composeView.isHidden = isReplaced || isBlockedByBotAccess
     composeView.isUserInteractionEnabled = !composeView.isHidden
   }
 
@@ -514,13 +517,8 @@ public class ChatContainerView: UIView {
       search.bar.focus()
       return
     }
-    // A voice message being recorded has its controls in the composer.
-    guard !composeView.isVoiceActive else {
-      ToastManager.shared.showToast(
-        String(localized: "Finish your voice message first"), type: .info, systemImage: "waveform"
-      )
-      return
-    }
+    guard composerCanGiveUpItsPlace() else { return }
+    (messageList as? TimelineMessagesView)?.endPicking()
 
     let session = ChatSearchSession(
       model: InChatSearchViewModel(db: .shared, peer: peerId, collapsedMaxId: collapsedMaxId),
@@ -551,6 +549,15 @@ public class ChatContainerView: UIView {
     bar.focus()
   }
 
+  /// A voice message being recorded has its controls in the composer.
+  private func composerCanGiveUpItsPlace() -> Bool {
+    guard composeView.isVoiceActive else { return true }
+    ToastManager.shared.showToast(
+      String(localized: "Finish your voice message first"), type: .info, systemImage: "waveform"
+    )
+    return false
+  }
+
   private func endSearch() {
     guard let session = search else { return }
     search = nil
@@ -565,6 +572,7 @@ public class ChatContainerView: UIView {
   private func giveComposerItsPlace() {
     guard !isBlockedByBotAccess else { return }
     endSearch()
+    (messageList as? TimelineMessagesView)?.endPicking()
   }
 
   private func showSearchResults(_ shows: Bool) {
@@ -590,6 +598,53 @@ public class ChatContainerView: UIView {
   private func updateSearchInset() {
     guard let search else { return }
     search.results.setBottomInset(max(0, bounds.maxY - search.bar.frame.minY))
+  }
+
+  // MARK: - Picking messages
+
+  private var selectionBar: ChatSelectionBarView?
+
+  /// The list picks the messages; the bar with what to do with them takes the composer's place.
+  private func pickedMessagesChanged(_ picked: PickedMessages?) {
+    guard let picked, let timeline = messageList as? TimelineMessagesView else {
+      guard let bar = selectionBar else { return }
+      selectionBar = nil
+      updateBottomBar()
+      UIView.animate(withDuration: 0.18, animations: { bar.alpha = 0 }) { _ in bar.removeFromSuperview() }
+      return
+    }
+    let bar = selectionBar ?? makeSelectionBar(for: timeline)
+    bar.update(
+      count: picked.count, canCopy: picked.messages.contains { $0.message.hasText },
+      canDelete: timeline.canDeletePicked
+    )
+  }
+
+  private func makeSelectionBar(for timeline: TimelineMessagesView) -> ChatSelectionBarView {
+    endSearch()
+    // The menu that started this gives the composer nothing back.
+    restoresComposeFocusAfterContextMenu = false
+    messageList.cancelContextMenuKeyboardRestoration()
+    composeView.textView.resignFirstResponder()
+    let bar = ChatSelectionBarView()
+    bar.onClose = { [weak timeline] in timeline?.endPicking() }
+    bar.onCopy = { [weak timeline] in timeline?.copyPicked() }
+    bar.onForward = { [weak timeline] in timeline?.forwardPicked() }
+    bar.onDelete = { [weak timeline] in timeline?.deletePicked() }
+    insertSubview(bar, aboveSubview: composeView)
+    NSLayoutConstraint.activate([
+      bar.leadingAnchor.constraint(equalTo: composeView.leadingAnchor),
+      bar.trailingAnchor.constraint(equalTo: composeView.trailingAnchor),
+      bar.bottomAnchor.constraint(equalTo: composeView.bottomAnchor),
+    ])
+    selectionBar = bar
+    updateBottomBar()
+    UIView.performWithoutAnimation {
+      bar.alpha = 0
+      layoutIfNeeded()
+    }
+    UIView.animate(withDuration: 0.18) { bar.alpha = 1 }
+    return bar
   }
 
   func loadDraftIfNeeded(_ draftMessage: DraftMessage?) {
@@ -621,6 +676,11 @@ public class ChatContainerView: UIView {
   }
 
   #if DEBUG
+  /// The harness's stand-in for picking the newest messages.
+  func debugPick(_ count: Int) {
+    (messageList as? TimelineMessagesView)?.debugPick(count)
+  }
+
   /// The harness's stand-in for typing in the search field.
   func debugSearch(_ text: String) {
     beginSearch()

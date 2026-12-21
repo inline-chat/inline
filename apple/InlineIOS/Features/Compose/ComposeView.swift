@@ -1875,7 +1875,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     updateEmbedState(animated: true)
   }
 
-  /// Gets the composer back on screen when search has its place; false when it can't be, as in a
+  /// Gets the composer back on screen when search or selection has its place; false when it can't be, as in a
   /// chat that takes no messages.
   func takePlace() -> Bool {
     if window != nil { onNeedsPlace?() }
