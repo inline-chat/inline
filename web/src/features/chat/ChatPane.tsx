@@ -29,7 +29,7 @@ import type { PaneId } from "@inline/view"
 import { actionHandle, advancePinnedBar, emptyPinnedBar, pinnedBarTitle, updatePinnedBar, type PinnedBarState } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { createMemo, Show } from "solid-js"
+import { createMemo, Show, untrack } from "solid-js"
 import { FOCUS_REGION_ATTRIBUTE } from "../../app/focus"
 import { combinedSuggest } from "../../app/emoji-session"
 import type { AppServices } from "../../app/services"
@@ -85,7 +85,7 @@ export function ChatPane(props: ChatPaneProps) {
   // `shell` and `paneId` are fixed for its life and its models are built once.
   const services = props.services
   const shell = props.shell
-  const paneId = props.paneId
+  const paneId = untrack(() => props.paneId)
   const pane = createModel(() => {
     const { metrics } = services.runtime
     const model = new ChatPaneModel({
@@ -591,7 +591,12 @@ function ComposerEmojiControl(props: { slot: ComposerEmojiSlot }) {
         />
       }
     >
-      {(loaded) => <loaded.ComposerEmojiButton controller={props.slot.picker.get()!} style={styles.emojiButton} />}
+      {(loaded) => (
+        // The button's parts attach to one controller: keyed, so another picker is another button.
+        <Show when={props.slot.picker.get()} keyed>
+          {(picker) => <loaded.ComposerEmojiButton controller={picker} style={styles.emojiButton} />}
+        </Show>
+      )}
     </Show>
   )
 }

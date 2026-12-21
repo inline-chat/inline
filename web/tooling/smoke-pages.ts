@@ -8,6 +8,9 @@
  *   bun tooling/smoke-pages.ts --base http://localhost:8011
  *   bun tooling/smoke-pages.ts --base ... lab-sidebar.html "?demo=small"
  *
+ * The demo account also opens two chats and Settings: a pane's views are
+ * created on the first open, so their warnings show only then.
+ *
  * Every page also gets the dynamic-style check: each StyleX variable an
  * element sets inline (`--x-...`) must be one some stylesheet reads. StyleX's
  * runtime once wrote them in kebab case while the CSS read camel case, and
@@ -81,6 +84,19 @@ try {
     // A busy machine takes longer to draw a page than `waitMs`. One that never draws fails below.
     await page.waitForFunction(() => document.body.querySelectorAll("*").length >= 5, undefined, { timeout: 20_000 }).catch(() => undefined)
     await page.waitForTimeout(waitMs)
+    if (path.startsWith("?demo=")) {
+      const rows = page.locator('nav [role="option"]')
+      for (const index of [1, 2]) {
+        await rows.nth(index).click({ timeout: 10_000 })
+        await page
+          .waitForSelector("[data-message-bubble]", { timeout: 10_000 })
+          .catch(() => note(`chat ${index} showed no messages`))
+        // Long enough for the code each chat loads after its first paint.
+        await page.waitForTimeout(1_000)
+      }
+      await page.getByRole("button", { name: "Settings", exact: true }).click({ timeout: 10_000 })
+      await page.waitForTimeout(500)
+    }
     const unread = await page.evaluate(() => {
       const read = new Set<string>()
       const walk = (rules: CSSRuleList) => {
