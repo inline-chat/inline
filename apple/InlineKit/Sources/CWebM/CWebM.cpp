@@ -6,6 +6,7 @@
 #include <memory>
 #include <new>
 
+#include "common/webmids.h"
 #include "mkvparser/mkvparser.h"
 #include "mkvparser/mkvreader.h"
 #include "vpx/vp8dx.h"
@@ -16,11 +17,18 @@ namespace {
 // More than any real packet; keeps a damaged size field from asking for gigabytes.
 constexpr long kMaximumPacketBytes = 64 * 1024 * 1024;
 
-// A damaged file can carry any time at all. These keep sums of them far from overflowing, and
-// nobody sends a recording longer than a day.
+// Real clusters hold a few thousand blocks: 32 seconds of 2.5 ms sound with its video is 15,000.
+constexpr long kMaximumClusterBlocks = 1 << 16;
+
+// A damaged file can carry any time at all. These keep sums of them far from overflowing, and a jump
+// in the times from becoming hours of silence. Longer recordings are sent as files.
 constexpr long long kSecond = 1000000000;
-constexpr long long kMaximumLength = 24 * 60 * 60 * kSecond;
-constexpr long long kMaximumStart = 100 * 365 * kMaximumLength;
+constexpr long long kMaximumLength = 4 * 60 * 60 * kSecond;
+constexpr long long kMaximumStart = 100LL * 365 * 24 * 60 * 60 * kSecond;
+
+// A track whose times go back further than this restarted its clock. Following the times would
+// silently cut the video short, so the file is sent as it is instead.
+constexpr long long kMaximumStepBack = kSecond;
 
 // Compressed or encrypted track data would need undoing before decoding.
 bool hasEncodings(const mkvparser::Track *track) {
@@ -50,8 +58,14 @@ struct CWebMFile {
   long long audioTrack = 0;
   long long start = 0;
 
-  // Where `cwebm_next` is: a frame within a block within a cluster.
-  const mkvparser::Cluster *cluster = nullptr;
+  // Where `cwebm_next` is: a frame within a block within a cluster. The file parses its own copy of
+  // one cluster at a time and drops it when it moves on. mkvparser's segment would keep every block
+  // of every cluster until the file is closed, and a small file with many of them would take
+  // gigabytes.
+  std::unique_ptr<mkvparser::Cluster> cluster;
+  long long clusterEnd = 0;
+  long clusterCount = 0;
+  long blockCount = 0;
   const mkvparser::BlockEntry *entry = nullptr;
   int frame = 0;
 
@@ -60,23 +74,66 @@ struct CWebMFile {
 
   ~CWebMFile() { free(buffer); }
 
+  // Back to the start of the segment: the walk passes over its headers to the first cluster.
   void rewind() {
-    cluster = segment->GetFirst();
+    cluster.reset();
+    clusterEnd = segment->m_start;
+    clusterCount = 0;
     entry = nullptr;
     frame = 0;
   }
 
+  long long time() const { return entry->GetBlock()->GetTime(cluster.get()); }
+
+  // Opens the next cluster, passing over the file's other elements. 1: there is one, 0: end,
+  // -1: damaged.
+  int openCluster() {
+    long long total = 0;
+    long long available = 0;
+    if (reader.Length(&total, &available) < 0) return -1;
+    const long long end = segment->m_size < 0 ? total : std::min(total, segment->m_start + segment->m_size);
+    long long position = clusterEnd;
+    while (position < end) {
+      long idLength = 0;
+      const long long id = mkvparser::ReadID(&reader, position, idLength);
+      if (id < 0 || position + idLength >= end) return -1;
+      long sizeLength = 0;
+      const long long size = mkvparser::ReadUInt(&reader, position + idLength, sizeLength);
+      if (size < 0) return -1;
+      if (id == libwebm::kMkvCluster) {
+        cluster.reset(mkvparser::Cluster::Create(segment.get(), clusterCount++, position - segment->m_start));
+        blockCount = 0;
+        entry = nullptr;
+        return cluster ? 1 : -1;
+      }
+      // Only a cluster may leave its size open: nothing else says where it ends.
+      if (size == (1LL << (7 * sizeLength)) - 1) return -1;
+      position += idLength + sizeLength + size;
+      if (position > end) return -1;
+    }
+    return 0;
+  }
+
   // Moves to the next block that belongs to `first` or `second`. 1: there is one, 0: end, -1: damaged.
   int nextBlock(long long first, long long second) {
-    while (cluster != nullptr && !cluster->EOS()) {
+    for (;;) {
+      if (!cluster) {
+        const int status = openCluster();
+        if (status != 1) return status;
+      }
       const mkvparser::BlockEntry *next = nullptr;
       const long status = entry == nullptr ? cluster->GetFirst(next) : cluster->GetNext(entry, next);
       if (status < 0) return -1;
       if (next == nullptr || next->EOS()) {
-        cluster = segment->GetNext(cluster);
+        // A cluster that left its size open knows it once all of it has been read.
+        const long long size = cluster->GetElementSize();
+        if (size <= 0) return -1;
+        clusterEnd = cluster->m_element_start + size;
+        cluster.reset();
         entry = nullptr;
         continue;
       }
+      if (++blockCount > kMaximumClusterBlocks) return -1;
       entry = next;
       frame = 0;
       const mkvparser::Block *block = entry->GetBlock();
@@ -84,11 +141,28 @@ struct CWebMFile {
       const long long track = block->GetTrackNumber();
       if (track == first || track == second) return 1;
     }
-    return 0;
+  }
+
+  // Reads every block's time, from the current one on: the latest of them, or -1 when the file is
+  // damaged, longer than `kMaximumLength`, or a track restarts its clock.
+  long long latestTime() {
+    long long latest = start;
+    long long videoTime = start;
+    long long audioTime = start;
+    int status = 1;
+    for (; status == 1; status = nextBlock(videoTrack, audioTrack)) {
+      const long long time = this->time();
+      if (time < start - kMaximumLength || time > start + kMaximumLength) return -1;
+      long long &previous = entry->GetBlock()->GetTrackNumber() == videoTrack ? videoTime : audioTime;
+      if (time < previous - kMaximumStepBack) return -1;
+      previous = time;
+      latest = std::max(latest, time);
+    }
+    return status == 0 ? latest : -1;
   }
 };
 
-CWebMFile *cwebm_open(const char *path, CWebMInfo *info) {
+CWebMFile *cwebm_open(const char *path, bool measure, CWebMInfo *info) {
   *info = {};
   std::unique_ptr<CWebMFile> file(new (std::nothrow) CWebMFile);
   if (!file || file->reader.Open(path) != 0) return nullptr;
@@ -100,10 +174,11 @@ CWebMFile *cwebm_open(const char *path, CWebMInfo *info) {
   mkvparser::Segment *segment = nullptr;
   const long long created = mkvparser::Segment::CreateInstance(&file->reader, position, segment);
   file->segment.reset(segment);
-  if (created != 0 || segment == nullptr || segment->Load() < 0) return nullptr;
+  // Reads the headers, up to the first cluster. The clusters are left to `CWebMFile`.
+  if (created != 0 || segment == nullptr || segment->ParseHeaders() != 0) return nullptr;
 
   const mkvparser::Tracks *tracks = segment->GetTracks();
-  if (tracks == nullptr) return nullptr;
+  if (tracks == nullptr || segment->GetInfo() == nullptr) return nullptr;
   for (unsigned long i = 0; i < tracks->GetTracksCount(); ++i) {
     const mkvparser::Track *track = tracks->GetTrackByIndex(i);
     if (track == nullptr) continue;
@@ -134,18 +209,21 @@ CWebMFile *cwebm_open(const char *path, CWebMInfo *info) {
 
   file->rewind();
   if (file->nextBlock(file->videoTrack, file->audioTrack) != 1) return nullptr;
-  file->start = file->entry->GetBlock()->GetTime(file->cluster);
+  file->start = file->time();
   if (file->start < -kMaximumLength || file->start > kMaximumStart) return nullptr;
   info->start_ns = file->start;
-  file->rewind();
 
-  // Recordings made in a browser often have no duration of their own, so look at the last block too.
-  const long long latest = file->start + kMaximumLength;
+  // Recordings made in a browser have no duration of their own, so the blocks give the end.
+  // Reading them all also turns away, before any converting, what the conversion would fail on.
   long long end = segment->GetDuration();
-  if (end > latest) end = file->start;
-  const mkvparser::Cluster *last = segment->GetLast();
-  if (last != nullptr && !last->EOS()) end = std::max(end, last->GetLastTime());
-  info->end_ns = std::min(std::max(end, file->start), latest);
+  if (end > file->start + kMaximumLength) end = file->start;
+  if (measure) {
+    const long long latest = file->latestTime();
+    if (latest < 0) return nullptr;
+    end = std::max(end, latest);
+  }
+  info->end_ns = std::max(end, file->start);
+  file->rewind();
   return file.release();
 }
 
@@ -161,7 +239,7 @@ int cwebm_next(CWebMFile *file, CWebMTrack track, CWebMPacket *packet) {
     if (file->entry->GetBlock()->GetFrameCount() < 1) return -1;
   }
   const mkvparser::Block *block = file->entry->GetBlock();
-  const long long time = block->GetTime(file->cluster);
+  const long long time = file->time();
   if (time < file->start - kMaximumLength || time > file->start + kMaximumLength) return -1;
   packet->time_ns = time;
   packet->continues = file->frame > 0;
@@ -184,15 +262,18 @@ int cwebm_next(CWebMFile *file, CWebMTrack track, CWebMPacket *packet) {
 
 struct CWebMDecoder {
   vpx_codec_ctx_t context;
+  vpx_codec_iface_t *interface;
+  uint64_t maxPixels;
 };
 
-CWebMDecoder *cwebm_decoder_create(CWebMVideoCodec codec, unsigned int threads) {
+CWebMDecoder *cwebm_decoder_create(CWebMVideoCodec codec, unsigned int threads, uint64_t max_pixels) {
   if (codec == CWebMVideoCodecUnsupported) return nullptr;
   std::unique_ptr<CWebMDecoder> decoder(new (std::nothrow) CWebMDecoder);
   if (!decoder) return nullptr;
-  vpx_codec_iface_t *interface = codec == CWebMVideoCodecVP8 ? vpx_codec_vp8_dx() : vpx_codec_vp9_dx();
+  decoder->interface = codec == CWebMVideoCodecVP8 ? vpx_codec_vp8_dx() : vpx_codec_vp9_dx();
+  decoder->maxPixels = max_pixels;
   const vpx_codec_dec_cfg_t config = {threads, 0, 0};
-  if (vpx_codec_dec_init(&decoder->context, interface, &config, 0) != VPX_CODEC_OK) return nullptr;
+  if (vpx_codec_dec_init(&decoder->context, decoder->interface, &config, 0) != VPX_CODEC_OK) return nullptr;
   return decoder.release();
 }
 
@@ -203,14 +284,22 @@ void cwebm_decoder_destroy(CWebMDecoder *decoder) {
 }
 
 int cwebm_decoder_decode(CWebMDecoder *decoder, const CWebMPacket *packet, CWebMPicture *picture) {
-  if (vpx_codec_decode(&decoder->context, packet->data, static_cast<unsigned int>(packet->size), nullptr, 0) !=
-      VPX_CODEC_OK) {
-    return -1;
+  const unsigned int size = static_cast<unsigned int>(packet->size);
+  // A keyframe, and in VP9 an intra-only frame, gives its size before the decoder allocates for it:
+  // the container's own size can be anything. Other frames give none (an error to pass over). VP8
+  // ones can't change the size; VP9 ones can, and are caught after decoding, within the 5120 x 5120
+  // this build decodes at most.
+  vpx_codec_stream_info_t stream = {sizeof(stream), 0, 0, 0};
+  if (vpx_codec_peek_stream_info(decoder->interface, packet->data, size, &stream) == VPX_CODEC_OK &&
+      static_cast<uint64_t>(stream.w) * stream.h > decoder->maxPixels) {
+    return -2;
   }
+  if (vpx_codec_decode(&decoder->context, packet->data, size, nullptr, 0) != VPX_CODEC_OK) return -1;
   const vpx_image_t *image = nullptr;
   vpx_codec_iter_t iterator = nullptr;
   while (const vpx_image_t *next = vpx_codec_get_frame(&decoder->context, &iterator)) image = next;
   if (image == nullptr) return 0;
+  if (static_cast<uint64_t>(image->d_w) * image->d_h > decoder->maxPixels) return -2;
 
   switch (image->fmt) {
     case VPX_IMG_FMT_I420:

@@ -52,6 +52,22 @@ public enum OriginalMediaStore {
     return names.sorted().first { !$0.hasPrefix(".") }.map { folder.appendingPathComponent($0) }
   }
 
+  /// Marks a video that went as a file because it couldn't be prepared as a video: preparing it
+  /// again would fail the same way, so Send as Original isn't offered for it.
+  static func markSentOnlyAsFile(_ media: FileMediaItem, in root: URL = directory) {
+    guard let folder = folder(for: media, in: root) else { return }
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    FileManager.default.createFile(atPath: folder.appendingPathComponent(onlyAsFileMarker).path, contents: nil)
+  }
+
+  static func isSentOnlyAsFile(_ media: FileMediaItem, in root: URL = directory) -> Bool {
+    guard let folder = folder(for: media, in: root) else { return false }
+    return FileManager.default.fileExists(atPath: folder.appendingPathComponent(onlyAsFileMarker).path)
+  }
+
+  /// Hidden, so `original(for:)` passes over it.
+  private static let onlyAsFileMarker = ".only-as-file"
+
   public static func discard(for media: FileMediaItem, in root: URL = directory) {
     guard let folder = folder(for: media, in: root) else { return }
     try? FileManager.default.removeItem(at: folder)
@@ -185,6 +201,7 @@ public extension FileMediaItem {
     case let .document(info):
       Self.switchableFileTypes(mimeType: info.document.mimeType, fileName: info.document.fileName)
         .contains { $0.conforms(to: .movie) || $0.conforms(to: .gif) || Self.isCompressibleImage($0) }
+        && !OriginalMediaStore.isSentOnlyAsFile(self)
     case .voice:
       false
     }
@@ -240,6 +257,7 @@ public extension FileMediaItem {
       OriginalMediaStore.discard(for: self)
       await FileCache.discardLocalVideo(info)
     case let .document(info):
+      OriginalMediaStore.discard(for: self)
       await FileCache.discardLocalDocument(info)
     case .voice:
       break
