@@ -22,7 +22,7 @@ final class SelfTest {
     self.controller = controller
   }
 
-  func run(out: String?) {
+  func run(out: String?, motionOnly: Bool = false) {
     let previousObserver = ContextMenu.presentationObserver
     ContextMenu.presentationObserver = { [weak self] entry in
       MainActor.assumeIsolated {
@@ -37,9 +37,11 @@ final class SelfTest {
       RunLoop.main.perform(inModes: [.eventTracking, .common, .default]) { menu.cancelTracking() }
     }
 
-    interceptionChecks()
-    engineChecks()
-    timingChecks()
+    if !motionOnly { interceptionChecks() }
+    controller.setMode(.custom)
+    engineChecks(includeTextView: !motionOnly)
+    motionChecks()
+    if !motionOnly { timingChecks() }
 
     let passed = results.filter(\.pass).count
     print("SELFTEST \(passed)/\(results.count) passed")
@@ -181,19 +183,21 @@ final class SelfTest {
 
   /// Opens the custom menu for a bubble the way the class override does, with a right-mouse-down at `anchor`.
   @discardableResult
-  private func openCustom(on view: NSView, anchor: NSPoint? = nil, nativeTextMenu: NSMenu? = nil) -> ContextMenuSession? {
+  private func openCustom(
+    on view: NSView, anchor: NSPoint? = nil, nativeTextMenu: NSMenu? = nil, animation: ContextMenuOptions.Animation = .none
+  ) -> ContextMenuSession? {
     ContextMenuSession.closeAll()
     let point = anchor ?? center(of: view)
     let event = mouse(.rightMouseDown, at: point, in: window)
-    // Build without presenting, then present here with animations off.
+    // Build without presenting, then present here with the requested animation.
     lab.interception = .classOverride
     defer { lab.interception = .menuForEvent }
     guard let menu = lab.menu(for: view, event: event, nativeTextMenu: nativeTextMenu) as? ContextMenu else { return nil }
     var options = menu.options
-    options.animation = .none
+    options.animation = animation
     options.accessoryView = menu.accessoryViewProvider?()
     let session = ContextMenuSession.popUp(menu, with: event, for: view, options: options)
-    spin()
+    if animation == .none { spin() }
     return session
   }
 
@@ -202,7 +206,7 @@ final class SelfTest {
     spin(0.08)
   }
 
-  private func engineChecks() {
+  private func engineChecks(includeTextView: Bool) {
     let incoming = controller.bubbles[0]
     let outgoing = controller.bubbles[1]
 
@@ -394,6 +398,7 @@ final class SelfTest {
     check("items.footnoteNotSelectable", hasFootnote && session?.highlightedItem?.title == "Delete", "highlighted=\(session?.highlightedItem?.title ?? "nil")")
     session?.close(animated: false)
 
+    guard includeTextView else { return }
     // Nil-target items keep working through the responder chain: Copy Selected Text reaches the text view.
     let textBubble = controller.bubbles.last as! TextBubbleView
     window.makeFirstResponder(textBubble.textView)
@@ -447,6 +452,165 @@ final class SelfTest {
       if let found = findMenuView(in: sub) { return found }
     }
     return nil
+  }
+
+  // MARK: Opening, placement and activation
+
+  private func animation(_ path: String, on layer: CALayer?) -> CABasicAnimation? {
+    (layer?.animationKeys() ?? []).compactMap { layer?.animation(forKey: $0) as? CABasicAnimation }
+      .first { $0.keyPath == path }
+  }
+
+  private func motionChecks() {
+    guard let screen = window.screen?.visibleFrame else { check("motion.screen", false); return }
+    let view = controller.bubbles[1]
+    let bottom = NSPoint(x: screen.midX, y: screen.minY + 36)
+    let top = NSPoint(x: screen.maxX - 18, y: screen.maxY - 34)
+    let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    for (name, point) in [("bottom", bottom), ("topRight", top)] {
+      guard let session = openCustom(on: view, anchor: point, animation: .pop),
+            let panel = session.rootPanel, let menu = session.menuScreenFrames.first,
+            let accessory = session.options.accessoryView?.window, let bar = session.accessoryScreenFrame,
+            let root = panel.contentView?.layer, let pill = accessory.contentView?.layer else {
+        check("motion.\(name).panels", false)
+        continue
+      }
+      let safe = screen.insetBy(dx: 8, dy: 8)
+      check("motion.\(name).above", safe.contains(menu) && safe.contains(bar) && bar.minY - menu.maxY == 10 &&
+            !menu.contains(point) && !bar.contains(point), "menu=\(menu) bar=\(bar)")
+      let fade = animation("opacity", on: root)
+      let scale = animation("transform", on: root)
+      check("motion.\(name).initial", reduce ? scale == nil && pill.mask == nil && fade != nil :
+              scale?.duration == 0.14 && fade?.duration == 0.06 && pill.mask != nil, "reduceMotion=\(reduce)")
+      _ = session.handle(mouse(.rightMouseUp, at: point))
+      let margin = session.options.metrics.shadowMargin
+      var scales: [CGFloat] = [], gaps: [CGFloat] = []
+      var unscaled = true
+      for _ in 0 ..< 24 {
+        spin(1.0 / 120)
+        guard let a = root.presentation(), let b = pill.presentation() else { continue }
+        scales.append(a.transform.m11)
+        unscaled = unscaled && b.transform.m11 == 1 && b.transform.m22 == 1
+        let menuTop = panel.frame.minY + a.frame.maxY - margin * a.transform.m22
+        let pillBottom = accessory.frame.minY + b.frame.minY + margin * b.transform.m22
+        gaps.append(pillBottom - menuTop)
+      }
+      check("motion.\(name).gap", gaps.count == 24 && gaps.allSatisfy { abs($0 - 10) < 0.5 },
+            String(format: "%d samples, %.2f to %.2f pt", gaps.count, gaps.min() ?? 0, gaps.max() ?? 0))
+      check("motion.\(name).scale", unscaled && scales.allSatisfy { (0.959 ... 1.001).contains($0) } &&
+            (reduce || scales.contains { $0 < 0.999 }), "minScale=\(scales.min() ?? 0)")
+      check("motion.\(name).settled", session.isOpen && pill.mask == nil && animation("transform", on: root) == nil)
+      checkSubmenu(session, name: name, opensLeft: name == "topRight", reduce: reduce)
+      session.close(animated: false)
+    }
+
+    guard let session = openCustom(on: view, anchor: bottom, animation: .pop),
+          let reply = rowCenter(session, title: "Reply"), let oldPanel = session.rootPanel else {
+      check("motion.drag", false)
+      return
+    }
+    let actions = lab.actions.count
+    _ = session.handle(mouse(.rightMouseDragged, at: reply))
+    check("motion.dragFinishesReveal", session.highlightedItem?.title == "Reply" &&
+          animation("transform", on: oldPanel.contentView?.layer) == nil &&
+          session.options.accessoryView?.window?.contentView?.layer?.mask == nil)
+    let start = CACurrentMediaTime()
+    _ = session.handle(mouse(.rightMouseUp, at: reply))
+    check("motion.sameEvent", !session.isOpen && lab.actions.count == actions + 1 && lab.actions.last == "Reply" &&
+          session.highlightedItem?.title == "Reply", String(format: "dispatch=%.2fms", (CACurrentMediaTime() - start) * 1000))
+    let next = openCustom(on: view, anchor: top, animation: .fade)
+    check("motion.interruptExit", !oldPanel.isVisible && next?.rootPanel?.isVisible == true)
+    let layer = next?.rootPanel?.contentView?.layer
+    check("motion.fadeOnly", animation("opacity", on: layer) != nil &&
+          animation("transform", on: layer) == nil && next?.options.accessoryView?.window?.contentView?.layer?.mask == nil)
+    spin(0.2)
+    check("motion.reopenSurvivesCompletion", next?.rootPanel?.isVisible == true && next?.isOpen == true)
+    next?.close(animated: false)
+
+    let keyboard = openCustom(on: view, anchor: bottom, animation: .pop)
+    _ = keyboard?.handle(key(3, "f"))
+    _ = keyboard?.handle(key(124, ""))
+    check("motion.keyboardBypassesDwell", keyboard?.openMenus.count == 2 && keyboard?.highlightedItem?.title == "Design" &&
+          animation("transform", on: keyboard?.rootPanel?.contentView?.layer) == nil)
+    _ = keyboard?.handle(flags(.option))
+    if let frames = keyboard?.menuScreenFrames, frames.count == 2, let bar = keyboard?.accessoryScreenFrame {
+      check("motion.alternateRelayout", bar.minY - frames[0].maxY == 10 && bar.maxX - frames[0].maxX == 30 &&
+            frames[0].maxX - frames[1].minX == 2, "frames=\(frames) bar=\(bar)")
+    } else {
+      check("motion.alternateRelayout", false)
+    }
+    keyboard?.close(animated: false)
+
+    let voice = openCustom(on: view, anchor: top, animation: .pop)
+    let count = lab.actions.count
+    _ = voice?.rootAccessibilityElement(title: "Reply")?.accessibilityPerformPress()
+    check("motion.accessibilityPress", voice?.closeReason == .action && lab.actions.count == count + 1 && lab.actions.last == "Reply")
+    let react = openCustom(on: view, anchor: bottom, animation: .pop)
+    let rect = react?.accessoryScreenFrame ?? .zero
+    let heart = NSPoint(x: rect.minX + 5 + 36 + 18, y: rect.midY)
+    _ = react?.handle(mouse(.rightMouseDragged, at: heart))
+    _ = react?.handle(mouse(.rightMouseUp, at: heart))
+    check("motion.earlyReaction", react?.closeReason == .action && lab.actions.last == "react ❤️")
+
+    let pick = openCustom(on: view, anchor: top, animation: .pop)
+    let bar = pick?.options.accessoryView?.window
+    let original = bar?.frame
+    let handle = pick?.closeMenuKeepingAccessory()
+    spin(0.18)
+    check("motion.detachInPlace", handle?.isOpen == true && bar?.isVisible == true && bar?.frame == original &&
+          bar?.contentView?.layer?.mask == nil && pick?.rootPanel?.isVisible == false)
+    handle?.close(animated: false)
+
+    let tall = ContextMenu()
+    for i in 0 ..< 100 {
+      tall.addItem(withTitle: "Row \(i)", action: #selector(LabController.labAction(_:)), keyEquivalent: "").target = lab
+    }
+    var options = ContextMenuOptions()
+    options.animation = .none
+    options.accessoryView = lab.makeReactionBar(style: .accessory)
+    let long = ContextMenuSession.popUp(tall, with: mouse(.rightMouseDown, at: top, in: window), for: view, options: options)
+    let before = long?.accessoryScreenFrame ?? .zero
+    send(long, key(119, ""))
+    let list = long?.menuScreenFrames.first ?? .zero
+    let end = long?.rootAccessibilityElement(title: "Row 99")?.accessibilityFrame() ?? .zero
+    check("motion.scrollListOnly", before == long?.accessoryScreenFrame && before.minY - list.maxY == 10 &&
+          screen.insetBy(dx: 8, dy: 8).contains(list.union(before)) && list.intersects(end) &&
+          long?.highlightedItem?.title == "Row 99", "menu=\(list) bar=\(before) last=\(end)")
+    long?.close(animated: false)
+  }
+
+  private func checkSubmenu(_ session: ContextMenuSession, name: String, opensLeft: Bool, reduce: Bool) {
+    guard let row = session.rootAccessibilityElement(title: "Forward")?.accessibilityFrame() else {
+      check("motion.\(name).forward", false)
+      return
+    }
+    let point = NSPoint(x: row.midX, y: row.midY)
+    _ = session.handle(mouse(.mouseMoved, at: point))
+    spin(0.085)
+    let waiting = session.openMenus.count == 1
+    _ = session.handle(mouse(.mouseMoved, at: NSPoint(x: point.x + 8, y: point.y)))
+    spin(0.09)
+    let m = session.options.metrics.shadowMargin
+    guard let child = session.menuScreenFrames.dropFirst().first,
+          let panel = NSApp.windows.first(where: { $0.isVisible && $0 is ContextMenuPanel && $0.frame.insetBy(dx: m, dy: m) == child }),
+          let layer = panel.contentView?.layer else {
+      check("motion.\(name).dwell", false)
+      return
+    }
+    check("motion.\(name).dwell", waiting && session.options.submenuDelay == 0.15 && opensLeft == (child.midX < row.midX))
+    if !reduce {
+      let animation = animation("transform", on: layer)
+      let start = (animation?.fromValue as? NSValue)?.caTransform3DValue ?? CATransform3DIdentity
+      let x = (opensLeft ? child.maxX : child.minX) - panel.frame.minX - layer.bounds.width * layer.anchorPoint.x
+      let y = row.midY - panel.frame.minY - layer.bounds.height * layer.anchorPoint.y
+      check("motion.\(name).rowPivot", animation?.duration == 0.10 && abs(start.m41 - 0.04 * x) < 0.01 &&
+            abs(start.m42 - 0.04 * y) < 0.01, "child=\(child) pivot=\(x),\(y)")
+    }
+    // Cross the next row diagonally on the way to the submenu.
+    let edge = opensLeft ? child.maxX : child.minX
+    _ = session.handle(mouse(.mouseMoved, at: NSPoint(x: (edge + row.midX) / 2, y: row.midY - 30)))
+    _ = session.handle(mouse(.mouseMoved, at: NSPoint(x: child.midX, y: child.maxY - 45)))
+    check("motion.\(name).diagonal", session.openMenus.count == 2 && session.highlightedItem?.title == "Design")
   }
 
   // MARK: Timing
