@@ -298,19 +298,15 @@ class ImageAttachmentView: NSView, QLPreviewItem {
     panel.end(self)
   }
 
-  override func viewWillMove(toWindow newWindow: NSWindow?) {
-    super.viewWillMove(toWindow: newWindow)
-    if newWindow == nil { QLPreviewPanel.stopShowing(self) }
-  }
-
-  isolated deinit {
-    QLPreviewPanel.stopShowing(self)
+  deinit {
     // Clean up temporary file
     if let tempURL = tempImageURL {
       try? FileManager.default.removeItem(at: tempURL)
     }
   }
 }
+
+extension ImageAttachmentView: QuickLookSource {}
 
 // Add QuickLook panel delegate support
 extension ImageAttachmentView: QLPreviewPanelDataSource, QLPreviewPanelDelegate {

@@ -174,8 +174,6 @@ final class NewPhotoView: NSView {
   public func update(with fullMessage: FullMessage) {
     let prev = self.fullMessage
     self.fullMessage = fullMessage
-    // Reused for another photo: Quick Look doesn't stay on the one this view held.
-    if prev.photoInfo?.id != fullMessage.photoInfo?.id { QLPreviewPanel.stopShowing(self) }
     updateCornerRadii()
     updateMasks()
     updateTinyThumbnailBackground()
@@ -418,15 +416,6 @@ final class NewPhotoView: NSView {
     updateImageLayerFrame()
     // A larger frame (an album tile, a wider window) may need a larger size.
     if displayedSizeChanged() { updateImage() }
-  }
-
-  override func viewWillMove(toWindow newWindow: NSWindow?) {
-    super.viewWillMove(toWindow: newWindow)
-    if newWindow == nil { QLPreviewPanel.stopShowing(self) }
-  }
-
-  isolated deinit {
-    QLPreviewPanel.stopShowing(self)
   }
 
   override func viewDidMoveToWindow() {
@@ -732,6 +721,12 @@ extension NewPhotoView {
 
   override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
     panel.end(self)
+  }
+}
+
+extension NewPhotoView: QuickLookSource {
+  var quickLookItemID: AnyHashable {
+    fullMessage.photoInfo?.id
   }
 }
 

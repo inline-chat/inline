@@ -801,15 +801,9 @@ class DocumentView: NSView {
     cancelTransfer()
   }
 
-  isolated deinit {
+  deinit {
     stopMonitoringProgress()
     clearUploadProgressBinding(resetState: true)
-    QLPreviewPanel.stopShowing(self)
-  }
-
-  override func viewWillMove(toWindow newWindow: NSWindow?) {
-    super.viewWillMove(toWindow: newWindow)
-    if newWindow == nil { QLPreviewPanel.stopShowing(self) }
   }
 
   override func viewDidMoveToSuperview() {
@@ -872,8 +866,6 @@ class DocumentView: NSView {
       self.fullMessage = fullMessage
     }
     if previousDocumentId != documentInfo.id {
-      // Reused for another file: Quick Look doesn't stay on the one this view held.
-      QLPreviewPanel.stopShowing(self)
       locallyAvailableFileURL = Self.localDocumentURL(for: documentInfo)
     } else if let refreshedURL = Self.localDocumentURL(for: documentInfo) {
       locallyAvailableFileURL = refreshedURL
@@ -1348,6 +1340,12 @@ extension DocumentView {
 
   override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
     panel.end(self)
+  }
+}
+
+extension DocumentView: QuickLookSource {
+  var quickLookItemID: AnyHashable {
+    documentInfo.id
   }
 }
 

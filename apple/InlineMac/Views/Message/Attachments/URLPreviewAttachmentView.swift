@@ -628,7 +628,7 @@ final class URLPreviewAttachmentView: NSView, AttachmentView {
   }
 
   private func controlsPreviewPanel(_ panel: QLPreviewPanel) -> Bool {
-    (panel.dataSource as AnyObject?) === self
+    panel.isFilled(by: self)
   }
 
   private var accentColor: NSColor {
@@ -992,6 +992,8 @@ final class URLPreviewAttachmentView: NSView, AttachmentView {
     clearPreviewImageURL()
   }
 }
+
+extension URLPreviewAttachmentView: QuickLookSource {}
 
 extension URLPreviewAttachmentView: QLPreviewPanelDataSource {
   func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int {
