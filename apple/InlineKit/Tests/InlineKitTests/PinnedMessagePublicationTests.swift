@@ -42,7 +42,7 @@ struct PinnedMessagePublicationTests {
       try await queue.write { db in try PinnedMessage.pin(db, chatId: first.chatId, messageId: 1) }
     }
     #expect(model.messagesByID[first.id]?.message.pinned == true)
-    #expect(model.sections.flatMap(\.messages).first { $0.id == first.id }?.message.pinned == true)
+    #expect(model.messages.first { $0.id == first.id }?.message.pinned == true)
     #expect(changedIDs == [first.id])
 
     try await committedPinChange(chatId: first.chatId) {
