@@ -85,7 +85,7 @@ struct ComposeAgentRow: View {
 
   /// Usage is the agent owner's; it shows once the bridge reported some.
   private var showsUsage: Bool {
-    model.contextFill != nil || !model.usageWindows.isEmpty || model.usageItem != nil
+    model.hasUsage
   }
 }
 
@@ -612,17 +612,19 @@ struct ComposeAgentUsageView: View {
         .font(.subheadline)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
-    } else if let problem = model.settingsState?.problem {
-      Label(problem.message, systemImage: "exclamationmark.triangle")
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
-    } else {
+    } else if model.settingsState?.phase == .loading {
+      // An Agent known to report usage, its settings for this chat on the way.
       HStack(spacing: 6) {
         ProgressView()
         Text("Asking \(model.agentName)…")
           .font(.subheadline)
           .foregroundStyle(.secondary)
       }
+    } else {
+      Text("No usage reported yet. It shows after \(model.agentName)’s next turn.")
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
     }
   }
 
