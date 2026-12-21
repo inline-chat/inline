@@ -291,17 +291,20 @@ class ImageAttachmentView: NSView, QLPreviewItem {
   }
 
   override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
-    panel.dataSource = self
-    panel.delegate = self
-    panel.reloadData()
+    panel.begin(self)
   }
 
   override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
-    panel.dataSource = nil
-    panel.delegate = nil
+    panel.end(self)
   }
 
-  deinit {
+  override func viewWillMove(toWindow newWindow: NSWindow?) {
+    super.viewWillMove(toWindow: newWindow)
+    if newWindow == nil { QLPreviewPanel.stopShowing(self) }
+  }
+
+  isolated deinit {
+    QLPreviewPanel.stopShowing(self)
     // Clean up temporary file
     if let tempURL = tempImageURL {
       try? FileManager.default.removeItem(at: tempURL)

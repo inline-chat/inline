@@ -174,6 +174,8 @@ final class NewPhotoView: NSView {
   public func update(with fullMessage: FullMessage) {
     let prev = self.fullMessage
     self.fullMessage = fullMessage
+    // Reused for another photo: Quick Look doesn't stay on the one this view held.
+    if prev.photoInfo?.id != fullMessage.photoInfo?.id { QLPreviewPanel.stopShowing(self) }
     updateCornerRadii()
     updateMasks()
     updateTinyThumbnailBackground()
@@ -416,6 +418,15 @@ final class NewPhotoView: NSView {
     updateImageLayerFrame()
     // A larger frame (an album tile, a wider window) may need a larger size.
     if displayedSizeChanged() { updateImage() }
+  }
+
+  override func viewWillMove(toWindow newWindow: NSWindow?) {
+    super.viewWillMove(toWindow: newWindow)
+    if newWindow == nil { QLPreviewPanel.stopShowing(self) }
+  }
+
+  isolated deinit {
+    QLPreviewPanel.stopShowing(self)
   }
 
   override func viewDidMoveToWindow() {
@@ -705,8 +716,7 @@ extension NewPhotoView {
       else { return }
       // The message reload that records the file may land later; preview this file now.
       self.downloadedFullURL = (photoId, fullURL)
-      guard let panel = QLPreviewPanel.shared(), panel.isVisible, (panel.currentController as AnyObject?) === self
-      else { return }
+      guard let panel = QLPreviewPanel.shared(), panel.isShowing(self) else { return }
       panel.reloadData()
     }
   }
@@ -717,14 +727,11 @@ extension NewPhotoView {
   }
 
   override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
-    panel.dataSource = self
-    panel.delegate = self
-    panel.reloadData()
+    panel.begin(self)
   }
 
   override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
-    panel.dataSource = nil
-    panel.delegate = nil
+    panel.end(self)
   }
 }
 
