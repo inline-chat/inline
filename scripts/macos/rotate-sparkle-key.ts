@@ -35,11 +35,15 @@ const usage = `Usage: bun run macos:rotate-sparkle-key [--apply | --resume | --f
 
 type Mode = "check" | "apply" | "resume" | "forget-previous";
 
+function envName(line: string): string | undefined {
+  return /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=/.exec(line)?.[1];
+}
+
 /** Replaces each value in place and keeps the rest of the file byte for byte. */
 function replaceEnvValues(text: string, names: string[], value?: string): { text: string; values: string[] } {
   const values: string[] = [];
   const lines = text.split("\n").map((line, index) => {
-    const name = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=/.exec(line)?.[1];
+    const name = envName(line);
     if (!name || !names.includes(name)) return line;
     const match = /^([^=]+=)(["']?)([A-Za-z0-9+/]+=*)\2(\s*(?:#.*)?)$/.exec(line);
     if (!match) throw new Error(`scripts/.env line ${index + 1}: ${name} is not a plain base64 value.`);
@@ -57,9 +61,13 @@ function envKey(text: string, names: string[]): string {
   return [...values][0];
 }
 
+function stagedEnvPath(path: string): string {
+  return `${realpathSync(path)}.rotating`;
+}
+
 function writeEnv(path: string, text: string): void {
   const target = realpathSync(path);
-  const staged = `${target}.rotating`;
+  const staged = stagedEnvPath(path);
   try {
     writeFileSync(staged, text, { mode: statSync(target).mode & 0o777 });
     renameSync(staged, target);
@@ -168,10 +176,16 @@ function main(argv: string[]): void {
   const envPath = resolve(root, "scripts/.env");
   const retiredPath = resolve(root, "scripts/macos/retired-sparkle-keys.json");
   if (!existsSync(envPath)) throw new Error(`No signing keys at ${envPath}. Run this in the checkout that has them.`);
+  if (existsSync(stagedEnvPath(envPath))) {
+    // A swap stopped between writing and renaming. scripts/.env was left as it was, and the
+    // staged copy holds signing keys, so it goes.
+    rmSync(stagedEnvPath(envPath), { force: true });
+    console.log("• Deleted scripts/.env.rotating, left by a swap that was stopped. scripts/.env was not changed by it.");
+  }
   const env = readFileSync(envPath, "utf8");
 
   if (mode === "forget-previous") {
-    const next = env.split("\n").filter((line) => !line.startsWith(`${previousName}=`)).join("\n");
+    const next = env.split("\n").filter((line) => envName(line) !== previousName).join("\n");
     if (next === env) {
       console.log("scripts/.env has no previous signing key.");
       return;

@@ -200,6 +200,24 @@ describe("Sparkle key swap", () => {
     expect(run().exitCode).toBe(0);
   });
 
+  test("--forget-previous also finds an exported previous key", () => {
+    run("--apply");
+    writeFileSync(envFile(), readFileSync(envFile(), "utf8").replace("PREVIOUS_SPARKLE_PRIVATE_KEY=", "export PREVIOUS_SPARKLE_PRIVATE_KEY="));
+    expect(value("PREVIOUS_SPARKLE_PRIVATE_KEY") === old.privateKey).toBe(true);
+    expect(run("--forget-previous").exitCode).toBe(0);
+    expect(readFileSync(envFile(), "utf8").includes(old.privateKey)).toBe(false);
+  });
+
+  test("a staged copy left by a stopped swap is deleted on the next run", () => {
+    const before = readFileSync(envFile(), "utf8");
+    writeFileSync(`${envFile()}.rotating`, `${before}PREVIOUS_SPARKLE_PRIVATE_KEY=${old.privateKey}\n`, { mode: 0o600 });
+    const result = run();
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain("Deleted scripts/.env.rotating");
+    expect(existsSync(`${envFile()}.rotating`)).toBe(false);
+    expect(readFileSync(envFile(), "utf8")).toBe(before);
+  });
+
   test("it stops before any change when the swap is not safe to start", () => {
     const cases: [string, () => void][] = [
       ["A macOS release is running", () => writeFileSync(github("runs.json"), '[{"status":"in_progress","url":"https://github.invalid/2"}]')],
