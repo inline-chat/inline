@@ -286,6 +286,8 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
   let abandonedJump: PendingJump | null = null
   let placement: Placement | null = null
   let unreadFetch: UnreadFetch | null = null
+  /** Stops the timers of a jump whose rows are loading. */
+  let endJumpWait: (() => void) | undefined
   let followNext = false
   let placeCaptureBlocked = false
   const inflight = { older: false, newer: false }
@@ -734,6 +736,37 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     }))
   }
 
+  /**
+   * Timers while a page loads: the spinner, when the list is hidden for it, and
+   * an end when nothing is loading any more (the answer may have changed
+   * nothing, its loading flip coalesced away). A slow network keeps waiting.
+   */
+  const waitForPage = (giveUp: () => void) => {
+    const cancelSpinner = clock.setTimeout(guard(() => {
+      if (hidden.peek()) spinner.set(true)
+    }), UNREAD_SPINNER_DELAY_MS)
+    let cancelGiveUp = () => {}
+    const armGiveUp = () => {
+      cancelGiveUp = clock.setTimeout(guard(() => {
+        if (disposed) return
+        if (win.loading !== "none") armGiveUp()
+        else giveUp()
+      }), UNREAD_FETCH_IDLE_GIVE_UP_MS)
+    }
+    armGiveUp()
+    return () => {
+      cancelSpinner()
+      cancelGiveUp()
+    }
+  }
+
+  const stopJumpWait = () => {
+    if (!endJumpWait) return
+    endJumpWait()
+    endJumpWait = undefined
+    spinner.set(false)
+  }
+
   const endUnreadFetch = () => {
     if (!unreadFetch) return
     unreadFetch.cancelSpinner()
@@ -952,6 +985,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       resetOffset(host.scrollOffset())
     }
     jump = null
+    stopJumpWait()
     abandonedJump = null
     hold = null
     followNext = false
@@ -1057,8 +1091,13 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
   const beginUserScroll = (held: boolean) => {
     userScrolling = true
     if (held) inputHeld = true
-    const wasMoving = mode.peek() === "target" || mode.peek() === "restoring"
     const loading = jump?.stage === "load" ? jump : null
+    // Nothing is shown yet: there is no place to scroll from, and the list waits for this jump to show.
+    if (loading && hidden.peek()) {
+      armIdle()
+      return
+    }
+    const wasMoving = mode.peek() === "target" || mode.peek() === "restoring"
     cancelMotion()
     if (loading) abandonedJump = loading
     if (placement && !hidden.peek()) placement = null
@@ -1280,23 +1319,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
             headKey: firstMessageKey(items),
             cancelSpinner: () => {},
           }
-          const cancelSpinner = clock.setTimeout(() => {
-            if (unreadFetch === fetch) spinner.set(true)
-          }, UNREAD_SPINNER_DELAY_MS)
-          let cancelGiveUp = () => {}
-          const armGiveUp = () => {
-            cancelGiveUp = clock.setTimeout(() => {
-              if (unreadFetch !== fetch || disposed) return
-              // Still loading (a slow network): keep waiting.
-              if (win.loading !== "none") armGiveUp()
-              else fallbackToLatest()
-            }, UNREAD_FETCH_IDLE_GIVE_UP_MS)
-          }
-          armGiveUp()
-          fetch.cancelSpinner = () => {
-            cancelSpinner()
-            cancelGiveUp()
-          }
+          fetch.cancelSpinner = waitForPage(fallbackToLatest)
           unreadFetch = fetch
           const boundary = target.boundary
           send(() => options.request?.({ around: boundary }))
@@ -1422,10 +1445,29 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       setRange(aroundRange(indexByKey.get(key)!, pageSize(), pageSize()))
       pending.goal = { kind: "message", key, highlight: pending.highlight }
       pending.stage = "land"
+      stopJumpWait()
       return
     }
     const settled = win.loading === "none" && (pending.sawLoading || firstMessageKey(items) !== pending.headKey)
-    if (!settled) return
+    if (settled) settleJumpWithoutTarget(id)
+  }
+
+  /** The rows a jump waited for are not coming: the message is gone, or could not be reached. */
+  const settleJumpWithoutTarget = (id: MessageID) => {
+    const pending = jump
+    if (!pending) return
+    if (placeBeyondLoaded(id)) {
+      // Not reached (no connection, or no answer): the reader stays where they are; a list not shown yet shows latest.
+      if (hidden.peek()) {
+        fallbackToLatest()
+        return
+      }
+      jump = null
+      stopJumpWait()
+      setMode(settledMode())
+      return
+    }
+    stopJumpWait()
     // The message is gone: land on the nearest message instead, without a highlight. Mac: `nearestDisplayedMessageID`.
     let nearest: ItemKey | undefined
     let nearestId: MessageID | undefined
@@ -1543,6 +1585,11 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       sawLoading: false,
       headKey: firstMessageKey(items),
     }
+    endJumpWait = waitForPage(() => {
+      batch(() => settleJumpWithoutTarget(messageId))
+      if (jump?.stage === "land") tryLand()
+      else if (placement) tryPlace()
+    })
     send(() => options.request?.({ around: messageId }))
   }
 

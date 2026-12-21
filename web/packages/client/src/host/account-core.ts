@@ -299,6 +299,7 @@ export class AccountCore implements QueryAccount {
       realtime: this.realtime,
       pageSize: options.pageSize,
       logger: options.logger.withScope("Windows"),
+      offline: () => !this.realtime.connection.constraints.networkAvailable,
       onChange: options.onWindowChange,
       track: options.track,
     })

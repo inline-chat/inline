@@ -57,13 +57,20 @@ type WindowEntry = {
   ensuring: Map<string, Promise<void>>
   /** The server's newest page is in flight: the window intent it will answer (a later intent makes it void). */
   latestPage: number | undefined
+  /** The window is on its way to a message only the server has (`reach`). */
+  reaching: { messageId: MessageID; stay: () => void; end: () => void } | undefined
 }
+
+/** Without a connection for this long, a window on its way to a message stays where it is. Offline it does at once. */
+const UNREACHABLE_AFTER_MS = 5_000
 
 export type ChatWindowsOptions = {
   db: Db
   realtime: RealtimeClient
   pageSize: number
   logger: Log
+  /** The device has no network: nothing is on its way. */
+  offline: () => boolean
   /** Window state changed in a way the replica does not notify. */
   onChange: (chatId: ChatID) => void
   /** Keep bounded local work visible to `CoreHost.idle()`. */
@@ -116,6 +123,7 @@ export class ChatWindows {
       failedEdge: undefined,
       ensuring: new Map(),
       latestPage: undefined,
+      reaching: undefined,
     })
     db.activateResidentMessageWindow(chatId)
     let around: MessageID | undefined
@@ -127,7 +135,7 @@ export class ChatWindows {
         around = historyAnchor(readMaxId)
       }
     }
-    await this.load(chatId, () => (around ? this.loadAround(chatId, around) : this.loadLatest(chatId, false)))
+    await this.load(chatId, () => (around ? this.loadAround(chatId, around, true) : this.loadLatest(chatId, false)))
     return boundary
   }
 
@@ -137,12 +145,14 @@ export class ChatWindows {
     entry.refs -= 1
     if (entry.refs > 0) return
     this.windows.delete(chatId)
+    entry.reaching?.end()
     this.options.db.releaseResidentMessageWindow(chatId)
   }
 
   closeAll() {
-    for (const chatId of Array.from(this.windows.keys())) {
+    for (const [chatId, entry] of Array.from(this.windows)) {
       this.windows.delete(chatId)
+      entry.reaching?.end()
       this.options.db.releaseResidentMessageWindow(chatId)
     }
   }
@@ -157,6 +167,8 @@ export class ChatWindows {
     const entry = this.windows.get(chatId)
     if (!entry) return Promise.resolve()
     const { db } = this.options
+    if (typeof range === "object" && entry.reaching?.messageId === range.around) return Promise.resolve()
+    if (range === "latest") entry.reaching?.stay()
     if (range === "latest" && !entry.failed && db.fullChatWindows.isAtLatest(chatId)) {
       this.proveLatest(chatId, entry)
       return entry.ensuring.get("latest") ?? Promise.resolve()
@@ -403,7 +415,8 @@ export class ChatWindows {
     this.askLatest(chatId)
   }
 
-  private async loadAround(chatId: ChatID, messageId: MessageID) {
+  /** `opening`: the window has no reader yet, only rows other views put in memory. */
+  private async loadAround(chatId: ChatID, messageId: MessageID, opening = false) {
     const { db, pageSize } = this.options
     const half = Math.floor(pageSize / 2)
     const found = await this.local(chatId, "initial", () =>
@@ -413,18 +426,62 @@ export class ChatWindows {
         afterLimit: half,
       }),
     )
-    if (!found) {
+    if (!found && (opening || this.windowMessages(chatId).length === 0)) {
       // Nothing local around the anchor: show the latest local window until
       // the server answers rather than an empty one.
       await this.local(chatId, "initial", () => db.hydrateMessageWindow(chatId, { limit: pageSize }))
     }
-    void this.refresh(chatId, {
+    const page = {
       mode: GetChatHistoryMode.HISTORY_MODE_AROUND,
       anchorId: messageId,
       beforeLimit: half,
       afterLimit: half,
       includeAnchor: true,
-    })
+    }
+    if (found || this.windowMessages(chatId).length === 0) void this.refresh(chatId, page)
+    else this.reach(chatId, messageId, page)
+  }
+
+  /**
+   * Take a window that shows other rows to a message only the server has. It
+   * keeps them and says it is loading until the answer: finished any sooner,
+   * it would look as if the message were gone. With no answer, or no
+   * connection for a while, it stays where it is, and the page no longer
+   * moves it when it comes after all.
+   */
+  private reach(chatId: ChatID, messageId: MessageID, page: Omit<GetChatHistoryContext, "peerId">) {
+    const { db, realtime, offline } = this.options
+    const entry = this.windows.get(chatId)
+    if (!entry) return
+    const before = entry.reaching
+    const done = this.begin(chatId, "initial")
+    before?.end()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const watch = () => {
+      clearTimeout(timer)
+      if (realtime.connectionState !== "connected") timer = setTimeout(reaching.stay, offline() ? 0 : UNREACHABLE_AFTER_MS)
+    }
+    const unsubscribe = realtime.onConnectionState(watch)
+    const reaching = {
+      messageId,
+      stay: () => {
+        if (entry.reaching !== reaching) return
+        const atLatest = db.fullChatWindows.isAtLatest(chatId)
+        db.beginResidentMessageWindowIntent(chatId, atLatest)
+        reaching.end()
+        if (atLatest) this.proveLatest(chatId, entry)
+      },
+      end: () => {
+        if (entry.reaching !== reaching) return
+        entry.reaching = undefined
+        clearTimeout(timer)
+        unsubscribe()
+        done()
+      },
+    }
+    entry.reaching = reaching
+    watch()
+    void this.fetch(chatId, null, page).then((answered) => (answered ? reaching.end() : reaching.stay()))
   }
 
   /**
@@ -454,7 +511,7 @@ export class ChatWindows {
   }
 
   /** Background server refresh. Shows a spinner only when the window is empty. */
-  private refresh(chatId: ChatID, context: Omit<GetChatHistoryContext, "peerId">): Promise<void> {
+  private refresh(chatId: ChatID, context: Omit<GetChatHistoryContext, "peerId">): Promise<boolean> {
     const empty = this.windowMessages(chatId).length === 0
     return this.fetch(chatId, empty ? "initial" : null, context)
   }
@@ -475,7 +532,7 @@ export class ChatWindows {
     chatId: ChatID,
     loading: Exclude<Loading, "none"> | null,
     context: Omit<GetChatHistoryContext, "peerId">,
-  ) {
+  ): Promise<boolean> {
     const { db, realtime } = this.options
     const done = loading ? this.begin(chatId, loading) : () => this.options.onChange(chatId)
     const entry = this.windows.get(chatId)
@@ -489,6 +546,7 @@ export class ChatWindows {
         // An empty older page certified everything below its boundary.
         this.markOlderExhausted(chatId)
       }
+      return true
     } catch (error) {
       // Stopped or failed: the window keeps what it has. With nothing to keep it says so, or the chat would look empty.
       this.options.logger.debug("window.fetch.failed", { error })
@@ -496,6 +554,7 @@ export class ChatWindows {
       if (entry && (loading === "older" || loading === "newer")) {
         entry.failedEdge = { edge: loading, at: this.edgeRow(chatId, loading) }
       }
+      return false
     } finally {
       done()
     }

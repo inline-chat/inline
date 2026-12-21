@@ -307,6 +307,57 @@ describe("opening at a message", () => {
     expect(h.controller.highlight.peek()?.key).toBe(key(50))
   })
 
+  const openAway = () => {
+    const h = createHarness()
+    h.open({ kind: "message", messageId: mid(50) }, history(150, 200), LATEST_PAGE)
+    h.update(history(150, 200), { ...LATEST_PAGE, loading: "initial" })
+    return h
+  }
+
+  it("shows the spinner after 250 ms, and waits as long as the server is asked", () => {
+    const h = openAway()
+    h.advance(240)
+    expect(h.controller.spinner.peek()).toBe(false)
+    h.advance(8000)
+    expect(h.controller.spinner.peek()).toBe(true)
+    expect(h.controller.hidden.peek()).toBe(true)
+    h.update(history(20, 80), { ...AROUND, loading: "initial" })
+    h.update(history(20, 80), AROUND)
+    h.advance(500)
+    expect(h.controller.spinner.peek()).toBe(false)
+    expect(h.controller.hidden.peek()).toBe(false)
+    expect(h.controller.highlight.peek()?.key).toBe(key(50))
+  })
+
+  it("shows latest, not the nearest message, when the target cannot be reached", () => {
+    const h = openAway()
+    h.advance(1000)
+    h.update(history(150, 200), LATEST_PAGE)
+    h.frame()
+    expect(h.controller.hidden.peek()).toBe(false)
+    expect(h.controller.spinner.peek()).toBe(false)
+    expect(h.controller.mode.peek()).toBe("following")
+    atBottom(h)
+  })
+
+  it("shows latest when the core has nothing new to say, rather than staying blank", () => {
+    const h = createHarness()
+    h.open({ kind: "message", messageId: mid(50) }, history(150, 200), LATEST_PAGE)
+    h.advance(5000)
+    expect(h.controller.hidden.peek()).toBe(false)
+    expect(h.controller.spinner.peek()).toBe(false)
+    atBottom(h)
+  })
+
+  it("still shows when the user scrolls before anything is shown", () => {
+    const h = openAway()
+    h.scroll(-40)
+    h.update(history(20, 80), AROUND)
+    h.advance(1000)
+    expect(h.controller.hidden.peek()).toBe(false)
+    expect(h.controller.highlight.peek()?.key).toBe(key(50))
+  })
+
   it("keeps the target centered when a row above it resizes before the fade-in", () => {
     const h = createHarness()
     h.open({ kind: "message", messageId: mid(50) }, history(150, 200), LATEST_PAGE)
