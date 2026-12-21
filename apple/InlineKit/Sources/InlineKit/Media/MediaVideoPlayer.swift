@@ -520,9 +520,20 @@ public final class MediaVideoPlayer {
   // MARK: - Other audio
 
   private var isStartingSession: Bool { false }
+  /// What the player last did, so a stall that recovers is not a new start.
+  private var lastStatus: AVPlayer.TimeControlStatus = .paused
+  private var wasMuted: Bool?
 
+  /// The last one started wins: the video takes the sound when it starts playing or is unmuted
+  /// while playing, by any control (`AVPlayerView`'s and Picture in Picture's too), and audio
+  /// that starts later pauses it (`pauseForOtherAudio`). Buffering and muting take nothing.
   private func updateSession(observedStatus _: AVPlayer.TimeControlStatus? = nil) {
-    guard !isStopped, !isFailed, player.timeControlStatus != .paused else { return }
+    let status = player.timeControlStatus
+    let started = lastStatus == .paused && status != .paused
+    let unmuted = wasMuted == true && !player.isMuted
+    lastStatus = status
+    wasMuted = player.isMuted
+    guard !isStopped, !isFailed, status != .paused, started || unmuted else { return }
     pauseOtherAudio()
   }
 
@@ -534,8 +545,18 @@ public final class MediaVideoPlayer {
 
   private func pauseOtherAudio() {
     guard hasAudio != false, !player.isMuted else { return }
+    Self.audible = self
     if SharedAudioPlayer.shared.state.isPlaying { SharedAudioPlayer.shared.pause() }
     AudioPlaybackCenter.shared.yieldSystemControls()
+  }
+
+  /// The video that last took the sound.
+  private static weak var audible: MediaVideoPlayer?
+
+  /// Pauses the video that took the sound, if it still plays with sound; audio is starting.
+  static func pauseForOtherAudio() {
+    guard let video = audible, !video.isStopped, !video.player.isMuted, video.isPlaying else { return }
+    video.pause()
   }
 
   private func releaseSession() {}
