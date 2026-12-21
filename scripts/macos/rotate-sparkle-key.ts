@@ -184,9 +184,14 @@ function main(argv: string[]): void {
   if (!existsSync(envPath)) throw new Error(`No signing keys at ${envPath}. Run this in the checkout that has them.`);
   if (existsSync(stagedEnvPath(envPath))) {
     // A swap stopped between writing and renaming. scripts/.env was left as it was, and the
-    // staged copy holds signing keys, so it goes.
-    rmSync(stagedEnvPath(envPath), { force: true });
-    console.log("• Deleted scripts/.env.rotating, left by a swap that was stopped. scripts/.env was not changed by it.");
+    // staged copy holds signing keys, so any option that changes things deletes it. A plain
+    // check only reports it.
+    if (mode === "check") {
+      console.log("• scripts/.env.rotating was left by a swap that was stopped and holds signing keys. --apply, --resume or --forget-previous deletes it; scripts/.env was not changed by it.");
+    } else {
+      rmSync(stagedEnvPath(envPath), { force: true });
+      console.log("• Deleted scripts/.env.rotating, left by a swap that was stopped. scripts/.env was not changed by it.");
+    }
   }
   const env = readFileSync(envPath, "utf8");
 

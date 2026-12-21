@@ -208,12 +208,16 @@ describe("Sparkle key swap", () => {
     expect(readFileSync(envFile(), "utf8").includes(old.privateKey)).toBe(false);
   });
 
-  test("a staged copy left by a stopped swap is deleted on the next run", () => {
+  test("a staged copy left by a stopped swap is reported by a check and deleted by the next change", () => {
     const before = readFileSync(envFile(), "utf8");
     writeFileSync(`${envFile()}.rotating`, `${before}PREVIOUS_SPARKLE_PRIVATE_KEY=${old.privateKey}\n`, { mode: 0o600 });
-    const result = run();
-    expect(result.exitCode).toBe(0);
-    expect(result.output).toContain("Deleted scripts/.env.rotating");
+    const check = run();
+    expect(check.exitCode).toBe(0);
+    expect(check.output).toContain("scripts/.env.rotating was left by a swap that was stopped");
+    expect(existsSync(`${envFile()}.rotating`)).toBe(true);
+    const forget = run("--forget-previous");
+    expect(forget.exitCode).toBe(0);
+    expect(forget.output).toContain("Deleted scripts/.env.rotating");
     expect(existsSync(`${envFile()}.rotating`)).toBe(false);
     expect(readFileSync(envFile(), "utf8")).toBe(before);
   });
