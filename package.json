@@ -37,6 +37,7 @@
   "scripts": {
     "dev": "cd server && bun run dev",
     "dev:server": "cd server && bun run dev",
+    "verify": "bun scripts/verify/cli.ts",
     "dev:landing": "cd landing && bun run dev",
     "generate:proto": "cd scripts && bun run generate",
     "public:sync": "bun run proto:sync-rust",
