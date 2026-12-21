@@ -582,6 +582,8 @@ impl Tools {
                     .cloned()
                     .unwrap_or_else(|| self.config.folder.clone());
                 let roots = [folder.as_path(), self.config.attachments_dir.as_path()];
+                // The turn, not the call: a provider's retry has a new call ID.
+                let seed = format!("{}:{}", work.chat, call.turn_id.as_str());
                 return_local_file(
                     &self.config.bot,
                     ReturnFile {
@@ -590,7 +592,7 @@ impl Tools {
                         roots: &roots,
                         attachments: &[],
                         attachment_cache_dir: &self.config.attachments_dir,
-                        idempotency_seed: &call.call_id,
+                        idempotency_seed: &seed,
                     },
                 )
                 .await

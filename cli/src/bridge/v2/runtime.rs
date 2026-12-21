@@ -55,8 +55,8 @@ use super::settings;
 use super::skills::{self, Skill, SkillPublisher};
 use super::tools::Tools;
 use super::work::{
-    AccessSource, ActionData, Agent, Command, Control, Known, OwnerCalls, SessionOp, WorkHandle,
-    button_rows, paragraph,
+    AccessSource, ActionData, Agent, Command, CommandSender, Control, Known, OwnerCalls, SessionOp,
+    WorkHandle, button_rows, paragraph,
 };
 use super::workspaces::{self, NO_PROJECT_ID};
 
@@ -402,6 +402,9 @@ pub(crate) struct Runtime {
     agent: Arc<Agent>,
     access: Arc<Access>,
     works: HashMap<i64, WorkHandle>,
+    /// Chat → input waiting on a file download, handed to the work in order
+    /// off the run loop.
+    downloads: HashMap<i64, DownloadQueue>,
     /// A chat a work moved out of → where it went, so cards left behind still
     /// reach it. Messages there never do: the parent may start its own work.
     moved: HashMap<i64, i64>,
@@ -613,6 +616,7 @@ impl Runtime {
             agent,
             access,
             works: HashMap::new(),
+            downloads: HashMap::new(),
             moved,
             moves: Some(moves),
             lead: Some(lead),
@@ -2960,23 +2964,7 @@ impl Runtime {
     }
 
     async fn reply(&self, chat_id: i64, message_id: i64, text: &str) {
-        let mut builder = DocBuilder::new();
-        builder.paragraph(text);
-        match api::send_doc(
-            &self.agent.bot,
-            chat_id,
-            Some(message_id),
-            &builder.finish(),
-            None,
-            Notify::Normal,
-        )
-        .await
-        {
-            Ok(id) => {
-                self.agent.sent.lock().expect("sent").insert(id);
-            }
-            Err(error) => log::warn!(target: "inline::bridge::v2", "reply failed: {error}"),
-        }
+        reply_as(&self.agent, chat_id, message_id, text).await;
     }
 
     async fn participation_of(
@@ -3710,14 +3698,10 @@ impl Runtime {
             }
         }
         if !attachments.is_empty() {
-            input.content.attachments = crate::bridge::runtime::materialize_inbound_attachments(
-                &attachments,
-                &self.config.attachments_dir,
-            )
-            .await;
+            input.content.attachments = attachments;
         }
         input.content.text = self.as_skilled_agent(agent_id, input.content.text).await;
-        self.send_input(
+        self.hand_over(
             chat_id,
             input,
             pending,
@@ -3726,6 +3710,65 @@ impl Runtime {
             reply_to,
         )
         .await
+    }
+
+    /// Hands input to its work. Input with files still to download, and
+    /// later input in the same chat, goes through the chat's download queue:
+    /// a large file never holds up other chats, `/stop` or the connection,
+    /// and the agent still reads the chat in order.
+    async fn hand_over(
+        &mut self,
+        chat_id: i64,
+        input: Input,
+        pending: PendingInput,
+        message_id: i64,
+        answer_reply: bool,
+        reply_to: Option<i64>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let behind_download = self
+            .downloads
+            .get(&chat_id)
+            .is_some_and(DownloadQueue::busy);
+        if !behind_download && !crate::bridge::runtime::needs_download(&input.content.attachments) {
+            return self
+                .send_input(chat_id, input, pending, message_id, answer_reply, reply_to)
+                .await;
+        }
+        let id = input.id.as_str().to_owned();
+        let Some(work) = self.works.get(&chat_id).map(|work| work.tx.clone()) else {
+            self.agent.ledger.set(&id, InputState::Failed)?;
+            return Err("the work stopped; send the message again".into());
+        };
+        // Held until the work has the input, so an update waits for the
+        // download instead of cutting it off.
+        let Some(activity) = crate::bridge::update_activity::global().enter() else {
+            return self
+                .send_input(chat_id, input, pending, message_id, answer_reply, reply_to)
+                .await;
+        };
+        let (agent, dir, name) = (
+            self.agent.clone(),
+            self.config.attachments_dir.clone(),
+            self.config.agent_name.clone(),
+        );
+        let queue = self
+            .downloads
+            .entry(chat_id)
+            .or_insert_with(|| DownloadQueue::spawn(chat_id, agent, dir, name));
+        if !queue.push(QueuedInput {
+            work,
+            input,
+            pending,
+            message_id,
+            answer_reply,
+            reply_to,
+            activity,
+        }) {
+            self.downloads.remove(&chat_id);
+            self.agent.ledger.set(&id, InputState::Failed)?;
+            return Err("the work stopped; send the message again".into());
+        }
+        Ok(())
     }
 
     /// Hands recorded input to the thread's work.
@@ -6132,6 +6175,112 @@ fn harness_command_text(text: &str, bot_username: &str) -> String {
 }
 
 /// `/help`: what this agent answers to.
+/// A short reply from the agent to one message.
+async fn reply_as(agent: &Agent, chat_id: i64, message_id: i64, text: &str) {
+    let mut builder = DocBuilder::new();
+    builder.paragraph(text);
+    match api::send_doc(
+        &agent.bot,
+        chat_id,
+        Some(message_id),
+        &builder.finish(),
+        None,
+        Notify::Normal,
+    )
+    .await
+    {
+        Ok(id) => {
+            agent.sent.lock().expect("sent").insert(id);
+        }
+        Err(error) => log::warn!(target: "inline::bridge::v2", "reply failed: {error}"),
+    }
+}
+
+/// One chat's input waiting on file downloads. A task downloads each
+/// input's files, then hands it to the work, in the order it came.
+struct DownloadQueue {
+    tx: mpsc::UnboundedSender<QueuedInput>,
+    /// Input pushed and not yet handed to its work.
+    queued: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct QueuedInput {
+    work: CommandSender,
+    input: Input,
+    pending: PendingInput,
+    message_id: i64,
+    answer_reply: bool,
+    reply_to: Option<i64>,
+    activity: crate::bridge::update_activity::Lease,
+}
+
+impl DownloadQueue {
+    fn spawn(chat_id: i64, agent: Arc<Agent>, dir: PathBuf, agent_name: String) -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel::<QueuedInput>();
+        let queued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let left = queued.clone();
+        tokio::spawn(async move {
+            while let Some(queued) = rx.recv().await {
+                let QueuedInput {
+                    work,
+                    mut input,
+                    pending,
+                    message_id,
+                    answer_reply,
+                    reply_to,
+                    activity,
+                } = queued;
+                input.content.attachments =
+                    crate::bridge::runtime::materialize_inbound_attachments(
+                        &input.content.attachments,
+                        &dir,
+                    )
+                    .await;
+                let id = input.id.as_str().to_owned();
+                let command = Command::Input {
+                    input: Box::new(input),
+                    pending,
+                    message_id,
+                    answer_reply,
+                    reply_to,
+                };
+                if work.send_leased(command, activity).await.is_err() {
+                    let _ = agent.ledger.set(&id, InputState::Failed);
+                    reply_as(
+                        &agent,
+                        chat_id,
+                        message_id,
+                        &format!(
+                            "{agent_name} could not take this: the work stopped; send the message again"
+                        ),
+                    )
+                    .await;
+                }
+                // Only now may later input skip the queue.
+                left.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        Self { tx, queued }
+    }
+
+    /// Whether earlier input is still on its way to the work.
+    fn busy(&self) -> bool {
+        self.queued.load(std::sync::atomic::Ordering::SeqCst) > 0
+    }
+
+    /// Queues input behind what is already waiting; false if the task ended.
+    fn push(&self, input: QueuedInput) -> bool {
+        self.queued
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.tx.send(input).is_err() {
+            self.queued
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+}
+
 fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
     if acp
         || matches!(
