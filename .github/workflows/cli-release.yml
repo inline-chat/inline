@@ -485,11 +485,10 @@ jobs:
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Setup Zig
+      - name: Install Zig
         if: steps.target.outputs.selected == 'true'
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
-        with:
-          use-cache: false
+        # Pinned and checksum-checked; setup-zig restores Zig from the shared Actions cache unchecked.
+        run: bash scripts/ci/install-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
       - name: Install Linux Toolchain
         if: steps.target.outputs.selected == 'true'

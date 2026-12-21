@@ -157,14 +157,23 @@ describe("Apple manual release boundaries", () => {
     // into a job that signs or publishes.
     for (const file of ["cli-release.yml", "macos-tip-nightly.yml"]) {
       const source = readFileSync(path.join(root, ".github/workflows", file), "utf8")
-      expect(source).not.toMatch(/Swatinem\/rust-cache|actions\/cache@/)
+      expect(source).not.toMatch(/Swatinem\/rust-cache|actions\/cache[@/]|mlugg\/setup-zig/)
       for (const [name, job] of Object.entries(workflow(file).jobs)) {
         for (const step of (job.steps ?? []) as (Step & { uses?: string })[]) {
           if (step.uses?.startsWith("oven-sh/setup-bun@")) expect(step.with?.["no-cache"], `${file} ${name}`).toBe(true)
-          if (step.uses?.startsWith("mlugg/setup-zig@")) expect(step.with?.["use-cache"], `${file} ${name}`).toBe(false)
         }
       }
     }
+  })
+
+  it("the Linux CLI build links with a pinned Zig whose checksum is checked", () => {
+    const steps = (workflow("cli-release.yml") as any).jobs["build-linux"].steps as Step[]
+    const install = steps.findIndex(step => step.run?.includes("bash scripts/ci/install-zig.sh"))
+    expect(install).toBeGreaterThan(0)
+    expect(install).toBeLessThan(steps.findIndex(step => step.name === "Build Target"))
+    const script = readFileSync(path.join(root, "scripts/ci/install-zig.sh"), "utf8")
+    expect(script).toMatch(/^version=\d+\.\d+\.\d+$/m)
+    expect(script.match(/expected=[0-9a-f]{64}\b/g)).toHaveLength(2)
   })
 
   it("the macOS publisher keeps secrets in the steps that use them and installs pinned tools", () => {
