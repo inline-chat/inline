@@ -121,6 +121,41 @@ struct MediaVideoPlayerTests {
     player.play()
     try await wait { player.player.timeControlStatus == .playing && player.player.currentTime().seconds < 5 }
   }
+
+  @Test @MainActor func whereAVideoWasLeftIsKeptAndItsEndForgetsIt() async throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("player-\(UUID().uuidString).mp4")
+    defer { try? FileManager.default.removeItem(at: file) }
+    try await writeSlowVideo(to: file, seconds: 40)
+    let database = try AppDatabase(DatabaseQueue(configuration: AppDatabase.makeConfiguration(passphrase: "123")))
+    let key = try #require(MediaPlaybackKey(kind: .video, chatId: 3, messageId: 5, mediaId: 9))
+    func open(_ store: MediaPlaybackPositionStore, at start: Double? = nil) -> MediaVideoPlayer {
+      MediaVideoPlayer(
+        url: file, stream: nil, fallbackDuration: 40, hasAudio: nil, position: key, startTime: start, positions: store
+      )
+    }
+
+    let first = open(MediaPlaybackPositionStore(database: database, accountId: { 7 }), at: 12)
+    try await wait { first.player.currentItem?.status == .readyToPlay }
+    first.pause()
+    first.stop()
+    try await database.dbWriter.write { _ in }
+
+    // After a relaunch it opens where it was left.
+    let relaunched = MediaPlaybackPositionStore(database: database, accountId: { 7 })
+    #expect(relaunched.position(for: key)?.time == 12)
+    let second = open(relaunched)
+    defer { second.stop() }
+    #expect(second.currentTime == 12)
+
+    // Played to its end, it starts over next time.
+    try await wait { second.player.currentItem?.status == .readyToPlay }
+    second.seek(toSeconds: 39)
+    second.play()
+    try await wait { second.isAtEnd }
+    try await wait { relaunched.position(for: key) == nil }
+    try await database.dbWriter.write { _ in }
+    #expect(MediaPlaybackPositionStore(database: database, accountId: { 7 }).position(for: key) == nil)
+  }
 }
 
 @Suite("Inline video playback")

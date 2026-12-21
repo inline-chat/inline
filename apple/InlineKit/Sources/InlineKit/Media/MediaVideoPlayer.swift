@@ -79,16 +79,26 @@ public final class MediaVideoPlayer {
   /// `position` continues the video where it was left and keeps that up to date. `startTime`
   /// wins over it, for a viewer taking over from a video playing in the chat. `hasAudio` is what
   /// the message says; only a true one is trusted, so a silent start can never skip the session.
-  public init(
+  public convenience init(
     url: URL, stream: NativeVideoStream? = nil, fallbackDuration: Double = 0, hasAudio: Bool? = nil,
     position: MediaPlaybackKey? = nil, startTime: Double? = nil
+  ) {
+    self.init(
+      url: url, stream: stream, fallbackDuration: fallbackDuration, hasAudio: hasAudio, position: position,
+      startTime: startTime, positions: .shared
+    )
+  }
+
+  init(
+    url: URL, stream: NativeVideoStream?, fallbackDuration: Double, hasAudio: Bool?,
+    position: MediaPlaybackKey?, startTime: Double?, positions: MediaPlaybackPositionStore
   ) {
     self.url = url
     self.stream = stream
     self.fallbackDuration = fallbackDuration
     self.hasAudio = hasAudio == true ? true : nil
     positionKey = position
-    positions = .shared
+    self.positions = positions
     let asset = stream?.asset ?? AVURLAsset(url: url)
     player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
     player.actionAtItemEnd = .pause
