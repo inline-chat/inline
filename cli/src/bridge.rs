@@ -739,11 +739,11 @@ async fn reconnect_owner_control(
             return Err(error);
         }
         failures = failures.saturating_add(1);
-        crate::telemetry::report_bridge_runtime_error(
-            "owner",
+        crate::telemetry::report_bridge_owner_connection_error(
             "owner_reconnect",
             error.as_ref(),
             Some(failures),
+            is_typed_transient(error.as_ref()),
         );
         let delay = match class {
             FailureClass::ServerWait(wait) => wait,
@@ -867,11 +867,11 @@ async fn run_owned_service(
                 }
                 // Anything short of an explicit revocation keeps retrying here.
                 owner_connection_failures = owner_connection_failures.saturating_add(1);
-                crate::telemetry::report_bridge_runtime_error(
-                    "owner",
+                crate::telemetry::report_bridge_owner_connection_error(
                     "owner_startup",
                     error.as_ref(),
                     Some(owner_connection_failures),
+                    is_typed_transient(error.as_ref()),
                 );
                 let delay = match class {
                     FailureClass::ServerWait(wait) => wait,
