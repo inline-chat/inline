@@ -5,8 +5,11 @@ use super::*;
 const MAX_HOST_TOOL_CALL_ID_BYTES: usize = 256;
 const MAX_HOST_TOOL_RESULT_BYTES: usize = 16 * 1024;
 pub(in crate::bridge) const HOST_TOOL_EXECUTION_TIMEOUT: Duration = Duration::from_secs(15);
-/// Room to upload a file up to Inline's per-file limit.
-pub(in crate::bridge) const RETURN_ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// The tool answers within this, under every provider's own tool deadline
+/// (Codex and ACP 20 s, OpenCode 25 s); an upload still running then goes on
+/// in the background.
+pub(in crate::bridge) const RETURN_ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(30);
+const RETURN_ATTACHMENT_ANSWER_WAIT: Duration = Duration::from_secs(15);
 const MAX_RETURN_ATTACHMENT_BYTES: u64 = crate::attachments::MAX_ATTACHMENT_BYTES;
 const MAX_VIDEO_THUMBNAIL_BYTES: usize = 2 * 1024 * 1024;
 
@@ -20,46 +23,131 @@ pub(in crate::bridge) struct ReturnFile<'a> {
     /// metadata.
     pub attachments: &'a [inline_agent_bridge::InputAttachment],
     pub attachment_cache_dir: &'a Path,
-    /// Binds upload idempotency to the request rather than the provider call.
+    /// Binds upload idempotency to the request (the chat and turn), not the
+    /// provider's call ID, so a retried call posts the file once.
     pub idempotency_seed: &'a str,
 }
 
+/// [`ReturnFile`], owned by the upload task.
+struct ReturnJob {
+    chat_id: i64,
+    arguments: serde_json::Value,
+    roots: Vec<PathBuf>,
+    attachments: Vec<inline_agent_bridge::InputAttachment>,
+    attachment_cache_dir: PathBuf,
+    idempotency_seed: String,
+}
+
+/// Returns going up now, by idempotency key: a retry while the first is
+/// still uploading is told so instead of starting a second upload.
+fn returns_in_flight() -> &'static std::sync::Mutex<HashSet<String>> {
+    static IN_FLIGHT: std::sync::OnceLock<std::sync::Mutex<HashSet<String>>> =
+        std::sync::OnceLock::new();
+    IN_FLIGHT.get_or_init(Default::default)
+}
+
+struct InFlight(String);
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        returns_in_flight()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.0);
+    }
+}
+
 /// Validates and uploads a returned file (`path`, `kind`, `file_name`,
-/// `caption` arguments). The caller checks intent and authorization.
+/// `caption` arguments). The caller checks intent and authorization. The
+/// answer comes within [`RETURN_ATTACHMENT_ANSWER_WAIT`]; a larger upload
+/// finishes in the background, and says so in the chat if it fails.
 pub(in crate::bridge) async fn return_local_file(
     bot: &InlineClient,
     request: ReturnFile<'_>,
 ) -> HostToolResult {
-    let Some(path) = string_arg(request.arguments, "path", 4_096) else {
+    let job = ReturnJob {
+        chat_id: request.chat_id,
+        arguments: request.arguments.clone(),
+        roots: request
+            .roots
+            .iter()
+            .map(|root| root.to_path_buf())
+            .collect(),
+        attachments: request.attachments.to_vec(),
+        attachment_cache_dir: request.attachment_cache_dir.to_path_buf(),
+        idempotency_seed: request.idempotency_seed.to_owned(),
+    };
+    let bot = bot.clone();
+    answer_within(RETURN_ATTACHMENT_ANSWER_WAIT, move |answered| {
+        upload_returned_file(bot, job, answered)
+    })
+    .await
+}
+
+/// Runs `work` in its own task and answers with its result if it ends within
+/// `wait`; otherwise it goes on and the answer says the file is on its way.
+/// `work` sees whether that answer was given, so it can report a late
+/// failure where the person will see it.
+async fn answer_within<F>(
+    wait: Duration,
+    work: impl FnOnce(Arc<std::sync::atomic::AtomicBool>) -> F,
+) -> HostToolResult
+where
+    F: std::future::Future<Output = HostToolResult> + Send + 'static,
+{
+    let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut task = tokio::spawn(work(answered.clone()));
+    match tokio::time::timeout(wait, &mut task).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => HostToolResult::failure("Inline could not upload the local file."),
+        Err(_) => {
+            answered.store(true, std::sync::atomic::Ordering::SeqCst);
+            // It ended just now, before it could see the answer was given.
+            if task.is_finished()
+                && let Ok(result) = task.await
+            {
+                return result;
+            }
+            HostToolResult::success(
+                "The file is still uploading to the current Inline conversation and will appear there when it finishes. Do not call return_attachment again for it, and do not return the local path to the user.",
+            )
+        }
+    }
+}
+
+async fn upload_returned_file(
+    bot: InlineClient,
+    request: ReturnJob,
+    answered: Arc<std::sync::atomic::AtomicBool>,
+) -> HostToolResult {
+    let Some(path) = string_arg(&request.arguments, "path", 4_096) else {
         return HostToolResult::failure("path is required.");
     };
     let requested_path = match local_file_argument(&path) {
         Ok(path) => path,
         Err(message) => return HostToolResult::failure(message),
     };
-    let roots = request.roots;
-    let (path, size_bytes) = match validated_return_attachment_path(&requested_path, roots) {
+    let roots = request
+        .roots
+        .iter()
+        .map(PathBuf::as_path)
+        .collect::<Vec<_>>();
+    let (path, size_bytes) = match validated_return_attachment_path(&requested_path, &roots) {
         Ok(value) => value,
         Err(message) => return HostToolResult::failure(message),
     };
-    let bytes = match tokio::fs::read(&path).await {
-        Ok(bytes) if bytes.len() as u64 == size_bytes => bytes,
-        _ => {
-            return HostToolResult::failure(
-                "The local file changed before Inline could upload it.",
-            );
-        }
+    let Some(bytes) = read_exact_file(&path, size_bytes).await else {
+        return HostToolResult::failure("The local file changed before Inline could upload it.");
     };
-    let file_name = string_arg(request.arguments, "file_name", 240)
+    let file_name = string_arg(&request.arguments, "file_name", 240)
         .as_deref()
         .and_then(safe_file_name)
-        .or_else(|| inbound_attachment_file_name(request.attachments, &path))
+        .or_else(|| inbound_attachment_file_name(&request.attachments, &path))
         .or_else(|| {
             unique_cached_attachment_file_name(
-                request.attachments,
+                &request.attachments,
                 &path,
                 &bytes,
-                request.attachment_cache_dir,
+                &request.attachment_cache_dir,
             )
         })
         .or_else(|| {
@@ -72,7 +160,7 @@ pub(in crate::bridge) async fn return_local_file(
         .first_raw()
         .unwrap_or("application/octet-stream")
         .to_string();
-    let Some(media_kind) = string_arg(request.arguments, "kind", 16)
+    let Some(media_kind) = string_arg(&request.arguments, "kind", 16)
         .as_deref()
         .and_then(ReturnAttachmentKind::parse)
     else {
@@ -90,12 +178,28 @@ pub(in crate::bridge) async fn return_local_file(
             ReturnAttachmentKind::File => unreachable!("files accept any MIME type"),
         });
     }
+    // Providers retry a tool they think timed out, under a new call ID.
+    // Bound to the request and the verified bytes, a retry names the same
+    // upload, so Inline keeps one message for it.
+    let idempotency_key =
+        return_attachment_idempotency_key(&request.idempotency_seed, media_kind.as_str(), &bytes);
+    let _in_flight = {
+        let mut in_flight = returns_in_flight()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if !in_flight.insert(idempotency_key.clone()) {
+            return HostToolResult::success(format!(
+                "{file_name} is already uploading to the current Inline conversation and will appear there when it finishes. Do not call return_attachment again for it."
+            ));
+        }
+        InFlight(idempotency_key.clone())
+    };
     let (video_metadata, video_thumbnail) = if media_kind == ReturnAttachmentKind::Video {
         let metadata = inbound_video_metadata(
-            request.attachments,
+            &request.attachments,
             &path,
             &bytes,
-            request.attachment_cache_dir,
+            &request.attachment_cache_dir,
         )
         .or(probe_video_metadata(&path).await);
         let Some(metadata) = metadata else {
@@ -112,12 +216,6 @@ pub(in crate::bridge) async fn return_local_file(
     } else {
         (None, None)
     };
-    // Providers may retry a tool after Inline already accepted the upload.
-    // Bind idempotency to the authenticated direction and verified bytes,
-    // not to the provider-generated call ID, so retries cannot duplicate
-    // the same returned artifact in the conversation.
-    let idempotency_key =
-        return_attachment_idempotency_key(request.idempotency_seed, media_kind.as_str(), &bytes);
     let upload = UploadRequest {
         entities: Vec::new(),
         peer: PeerRef::Chat {
@@ -127,7 +225,7 @@ pub(in crate::bridge) async fn return_local_file(
         file_name: Some(file_name.clone()),
         mime_type: Some(mime_type),
         size_bytes: Some(size_bytes),
-        caption: string_arg(request.arguments, "caption", 2_000),
+        caption: string_arg(&request.arguments, "caption", 2_000),
         width: video_metadata.map(|metadata| metadata.width),
         height: video_metadata.map(|metadata| metadata.height),
         duration_ms: video_metadata.map(|metadata| metadata.duration_ms),
@@ -136,16 +234,51 @@ pub(in crate::bridge) async fn return_local_file(
         reply_to_message_id: None,
         details: Default::default(),
     };
-    match bot
-        .send_media_with_thumbnail(upload, bytes, video_thumbnail)
-        .await
-    {
-        Ok(_) => HostToolResult::success(format!(
+    let sent = tokio::time::timeout(
+        crate::bridge::runtime::transfer_deadline(size_bytes),
+        bot.send_media_with_thumbnail(upload, bytes, video_thumbnail),
+    )
+    .await;
+    if matches!(sent, Ok(Ok(_))) {
+        return HostToolResult::success(format!(
             "Uploaded {file_name} to the current Inline conversation as {}. Do not return the local path to the user.",
             media_kind.result_label()
-        )),
-        Err(_) => HostToolResult::failure("Inline could not upload the local file."),
+        ));
     }
+    log::warn!(
+        target: "inline::bridge::tool",
+        "phase=return_attachment_failed chat={} timed_out={}",
+        request.chat_id,
+        sent.is_err()
+    );
+    // The agent was told it was on its way: the chat hears it did not arrive.
+    if answered.load(std::sync::atomic::Ordering::SeqCst) {
+        let notice = SendTextRequest::new(
+            PeerRef::Chat {
+                chat_id: InlineId::new(request.chat_id),
+            },
+            format!("Inline could not upload {file_name}."),
+        );
+        let _ = bot.send_text(notice).await;
+    }
+    HostToolResult::failure("Inline could not upload the local file.")
+}
+
+/// Reads exactly `expected` bytes from one open handle: a file that changed
+/// size since it was checked, or keeps growing, is refused, never read past.
+async fn read_exact_file(path: &Path, expected: u64) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut file = tokio::fs::File::open(path).await.ok()?;
+    if file.metadata().await.ok()?.len() != expected {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(expected).ok()?);
+    (&mut file)
+        .take(expected.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .await
+        .ok()?;
+    (bytes.len() as u64 == expected).then_some(bytes)
 }
 
 pub(in crate::bridge) fn positive_i64(arguments: &serde_json::Value, key: &str) -> Option<i64> {
@@ -679,6 +812,59 @@ fn return_attachment_idempotency_key(event_id: &str, presentation: &str, bytes: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_return_answers_in_time_and_keeps_uploading() {
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let result = answer_within(Duration::from_secs(15), |answered| async move {
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            let _ = done_tx.send(answered.load(std::sync::atomic::Ordering::SeqCst));
+            HostToolResult::success("Uploaded")
+        })
+        .await;
+        assert!(result.success);
+        assert!(result.content.contains("still uploading"));
+        // The upload finished after the answer, and knew the answer was given.
+        assert!(done_rx.await.unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quick_return_answers_with_its_own_result() {
+        let result = answer_within(Duration::from_secs(15), |answered| async move {
+            assert!(!answered.load(std::sync::atomic::Ordering::SeqCst));
+            HostToolResult::failure("The local file is unavailable.")
+        })
+        .await;
+        assert!(!result.success);
+        assert_eq!(result.content, "The local file is unavailable.");
+    }
+
+    #[tokio::test]
+    async fn returned_files_are_read_exactly_as_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.bin");
+        std::fs::write(&path, b"abcdef").unwrap();
+        assert_eq!(
+            read_exact_file(&path, 6).await.as_deref(),
+            Some(&b"abcdef"[..])
+        );
+        // Grew or shrank since the check: refused.
+        assert!(read_exact_file(&path, 5).await.is_none());
+        assert!(read_exact_file(&path, 7).await.is_none());
+    }
+
+    #[test]
+    fn a_retried_return_names_the_same_upload() {
+        let first = return_attachment_idempotency_key("7:turn-1", "file", b"bytes");
+        assert_eq!(
+            first,
+            return_attachment_idempotency_key("7:turn-1", "file", b"bytes")
+        );
+        assert_ne!(
+            first,
+            return_attachment_idempotency_key("7:turn-2", "file", b"bytes")
+        );
+    }
 
     #[test]
     fn message_text_may_span_lines_but_identifiers_may_not() {

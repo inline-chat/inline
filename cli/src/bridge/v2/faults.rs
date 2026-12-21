@@ -4062,3 +4062,79 @@ async fn stop_is_answered_while_the_outbox_retries() {
         assert!(tries.len() >= 2, "{script:?}: the card is still retried");
     }
 }
+
+/// A file that takes long to download never holds up the run loop (other
+/// chats, /stop), and later input in its chat still reaches the agent after
+/// it, in order.
+#[tokio::test]
+async fn a_slow_download_waits_off_the_loop_and_keeps_its_chat_in_order() {
+    let (mut runtime, harness, mut cleanup) = fixture(false);
+    let handle = work::spawn(
+        runtime.agent.clone(),
+        9,
+        Known {
+            agent_session_id: Some(1),
+            native: Some(ProviderSessionId::new("fault-session").unwrap()),
+            from_v1: false,
+            fork_from: None,
+            fork_at: None,
+        },
+        OutputMode::Detailed,
+        SettingsChange::default(),
+    );
+    runtime.works.insert(9, handle);
+    // A file server that takes the connection and says nothing until told.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (release, released) = oneshot::channel::<()>();
+    cleanup.tasks.push(tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let _ = released.await;
+        drop(socket);
+    }));
+    let take = |command: Command| match command {
+        Command::Input {
+            input,
+            pending,
+            message_id,
+            ..
+        } => (*input, pending, message_id),
+        _ => unreachable!(),
+    };
+    let (file_id, command) = input(&runtime, 10);
+    let (mut file, pending, message_id) = take(command);
+    file.content.attachments = vec![inline_agent_bridge::InputAttachment {
+        kind: inline_agent_bridge::InputAttachmentKind::File,
+        uri: format!("https://{address}/report.pdf"),
+        local_uri: None,
+        mime_type: Some("application/pdf".into()),
+        file_name: Some("report.pdf".into()),
+        size_bytes: Some(400_000_000),
+        width: None,
+        height: None,
+        duration_ms: None,
+    }];
+    let started = Instant::now();
+    runtime
+        .hand_over(9, file, pending, message_id, false, None)
+        .await
+        .unwrap();
+    let (text_id, command) = input(&runtime, 11);
+    let (text, pending, message_id) = take(command);
+    runtime
+        .hand_over(9, text, pending, message_id, false, None)
+        .await
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(1));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(harness.session.sends.load(Ordering::SeqCst), 0);
+    assert!(runtime.downloads[&9].busy());
+    // The download fails; the file still goes, as its Inline link, then the text.
+    release.send(()).unwrap();
+    until(|| harness.session.sends.load(Ordering::SeqCst) == 2).await;
+    let received = harness.session.received.lock().unwrap().clone();
+    assert_eq!(received[0].id.as_str(), file_id);
+    assert!(received[0].content.attachments[0].local_uri.is_none());
+    assert_eq!(received[1].id.as_str(), text_id);
+    assert!(!runtime.downloads[&9].busy());
+}
