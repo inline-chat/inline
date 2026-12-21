@@ -55,6 +55,8 @@ enum LostDatabaseKeyRecovery {
     case moveFailed = "move_failed"
     /// The old database is safe in its new folder, but could not be put back.
     case restoreFailed = "restore_failed"
+    /// As `restoreFailed`, and the copy could not be marked to be kept, so it expires like any other.
+    case restoreFailedUnmarked = "restore_failed_unmarked"
   }
 
   static let retention: TimeInterval = 14 * 24 * 60 * 60
@@ -121,9 +123,15 @@ enum LostDatabaseKeyRecovery {
       return refusal
     } catch {
       log.error("Could not put the database back", error: error)
-      // A key may exist that still opens it, so it is never removed as expired.
-      FileManager.default.createFile(atPath: copy.appendingPathComponent(keepMarker).path, contents: nil)
-      return .restoreFailed
+      // A key may exist that still opens it, so it is never removed as expired. A rename needs no free space;
+      // the marker file is the fallback.
+      if (try? fileManager.moveItem(at: copy, to: keptURL(for: copy))) != nil {
+        return .restoreFailed
+      }
+      if fileManager.createFile(atPath: copy.appendingPathComponent(keepMarker).path, contents: nil) {
+        return .restoreFailed
+      }
+      return .restoreFailedUnmarked
     }
   }
 
@@ -146,6 +154,11 @@ enum LostDatabaseKeyRecovery {
   }
 
   static let keepMarker = "keep-not-expired"
+
+  /// A name the expiry never matches, because it does not end in a time.
+  static func keptURL(for copy: URL) -> URL {
+    copy.deletingLastPathComponent().appendingPathComponent("\(copy.lastPathComponent)-kept", isDirectory: true)
+  }
 
   private static func copyPrefix(for directory: URL) -> String {
     "\(directory.lastPathComponent)-unreadable-"
