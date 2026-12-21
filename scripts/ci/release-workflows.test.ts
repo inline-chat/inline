@@ -138,4 +138,24 @@ describe("Apple manual release boundaries", () => {
     expect(publisher).toContain('--channel "$MACOS_RELEASE_CHANNEL" --source-commit "$EXPECTED_SHA"')
     expect(workflow("ios-early-testers.yml").jobs.release).toMatchObject({ environment: "apple" })
   })
+
+  it("the macOS publisher keeps secrets in the steps that use them and installs pinned tools", () => {
+    const release = (workflow("macos-tip-nightly.yml") as any).jobs.release
+    expect(JSON.stringify(release.env)).not.toMatch(/secrets\.|github\.token/)
+    const steps = release.steps as Step[]
+    expect(steps[0]?.with?.["persist-credentials"]).toBe(false)
+    const withSecrets = steps.filter(step => JSON.stringify(step.env ?? {}).includes("secrets."))
+    expect(withSecrets.map(step => step.name)).toEqual(["Import Developer ID certificate", "Publish the frozen channel release"])
+    const install = steps.find(step => step.name === "Install release tools")!.run!
+    expect(install).not.toContain("npm install")
+    expect(install).toContain("npm ci --prefix scripts/macos/dmg --ignore-scripts")
+    const lock = JSON.parse(readFileSync(path.join(root, "scripts/macos/dmg/package-lock.json"), "utf8"))
+    expect(lock.packages["node_modules/create-dmg"].version).toBe("8.1.0")
+    const scripted = Object.entries(lock.packages as Record<string, { hasInstallScript?: boolean }>)
+      .filter(([, entry]) => entry.hasInstallScript)
+      .map(([name]) => name.replace("node_modules/", ""))
+      .sort()
+    expect(install).toContain(`npm rebuild --prefix scripts/macos/dmg ${scripted.join(" ")}\n`)
+    expect(steps.find(step => step.name === "Import Developer ID certificate")!.run).toContain(`trap 'rm -f "$certificate_path"' EXIT`)
+  })
 })
