@@ -1200,7 +1200,7 @@ async fn run_owned_service(
     })
     .await
     .is_err();
-    let mut forced_shutdown_error = None;
+    let mut providers_left_behind = false;
     if provider_shutdown_timed_out {
         eprintln!("Timed out while stopping agent providers.");
         drop(providers);
@@ -1218,19 +1218,28 @@ async fn run_owned_service(
                         installation.display_name,
                         safe_diagnostic(&error.to_string())
                     );
-                    forced_shutdown_error.get_or_insert(error);
+                    providers_left_behind = true;
                 }
             }
         }
     }
     health.mark_stopped();
     control_server.close().await;
-    if let Some(owner_control) = owner_control {
-        owner_control.shutdown().await?;
+    if let Some(owner_control) = owner_control
+        && let Err(error) = owner_control.shutdown().await
+    {
+        eprintln!(
+            "The owner connection did not stop cleanly: {}",
+            safe_diagnostic(&error.to_string())
+        );
     }
+    // The loop ends `Ok` only on a requested stop (a signal or a control
+    // shutdown). A teardown that then times out must not read as an outage:
+    // the service would retry in place and come back up after being told to
+    // stop. Teardown errors are logged above; the run's own error wins.
     run_result?;
-    if let Some(error) = forced_shutdown_error {
-        return Err(error.into());
+    if providers_left_behind {
+        eprintln!("Stopped with provider processes left behind; see above.");
     }
     Ok(())
 }
