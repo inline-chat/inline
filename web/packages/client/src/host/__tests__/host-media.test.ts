@@ -54,19 +54,25 @@ const setup = async () => {
 describe("media subscriptions and the network", () => {
   it("an image that failed while the network was going away loads once it is back; one the server refused does not", async () => {
     const { clock, server, media, photo } = await setup()
-    const lost = photo(1, "lost")
-    const gone = photo(2, "gone")
+    const lost = photo(1, "INPlostphoto0001")
+    const gone = photo(2, "INPgonephoto0002")
     server.httpFault({ kind: "status", status: 503, times: 3 })
     media.open(1, lost)
     await clock.runUntil(() => media.resource(1)?.state === "failed")
+    expect(media.resource(1)?.failure).toBe("http")
+    expect(server.httpRequests).toHaveLength(3)
     server.httpFault({ kind: "status", status: 404 })
     media.open(2, gone)
     await clock.runUntil(() => media.resource(2)?.state === "failed")
+    const asked = () => server.httpRequests.filter((request) => request.url.includes("INPgonephoto0002")).length
+    const askedBefore = asked()
+    expect(askedBefore).toBeGreaterThan(0)
     media.setOnline(false)
     media.setOnline(true)
-    await clock.runUntil(() => media.resource(1)?.state === "ready").catch(() => console.log("DEBUG", media.resource(1), server.httpRequests.length))
+    await clock.runUntil(() => media.resource(1)?.state === "ready")
     await clock.settle()
     expect(media.resource(2)?.state).toBe("failed")
+    expect(asked()).toBe(askedBefore)
   })
 })
 
