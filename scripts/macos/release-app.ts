@@ -839,7 +839,7 @@ export function assertNightlyMainStillSelected(ctx: Pick<ReleaseContext, "channe
   // and no older than the current channel.
   const qualification = spawnSync({
     cmd: ["python3", resolve(ctx.rootDir, "scripts/ci/nightly-tip-gate.py"), "qualify-macos"],
-    env: { ...process.env, EXPECTED_SHA: expected, MACOS_RELEASE_CHANNEL: ctx.channel },
+    env: childEnv({ EXPECTED_SHA: expected, MACOS_RELEASE_CHANNEL: ctx.channel }),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -1103,6 +1103,13 @@ function readConfiguredMarketingVersion(rootDir: string, ui: Ui): string {
   return stdout.match(/^\s*MARKETING_VERSION = (.+)$/m)?.[1]?.trim() ?? "";
 }
 
+/** No child process needs the update signing key: sign_update reads it from a 0600 file. */
+export function childEnv(extra: Record<string, string> = {}): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...process.env, ...extra };
+  for (const name of ["SPARKLE_PRIVATE_KEY", "MACOS_SPARKLE_PRIVATE_KEY", "PREVIOUS_SPARKLE_PRIVATE_KEY"]) delete env[name];
+  return env;
+}
+
 async function runStreaming(
   ui: Ui,
   cmd: string[],
@@ -1112,7 +1119,7 @@ async function runStreaming(
   let lastErrorLine = "";
   const proc = Bun.spawn(cmd, {
     cwd: opts.cwd,
-    env: { ...process.env, ...opts.env },
+    env: childEnv(opts.env),
     stdin: "inherit",
     stdout: "pipe",
     stderr: "pipe",

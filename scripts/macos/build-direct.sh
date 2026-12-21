@@ -13,6 +13,13 @@ if [[ -f "${RELEASE_CONFIG_ROOT}/scripts/.env" ]]; then
   set +a
 fi
 
+# Xcode build phases, SwiftPM plugins and create-dmg run below. Nothing here signs the appcast,
+# uploads or talks to GitHub, so those keys go. The notarization key and Apple ID password stay
+# readable by this script for notarytool, but no child process gets them.
+unset MACOS_SPARKLE_PRIVATE_KEY SPARKLE_PRIVATE_KEY PREVIOUS_SPARKLE_PRIVATE_KEY \
+  PUBLIC_RELEASES_R2_ACCESS_KEY_ID PUBLIC_RELEASES_R2_SECRET_ACCESS_KEY SENTRY_AUTH_TOKEN GH_TOKEN GITHUB_TOKEN
+export -n APPLE_NOTARIZATION_KEY APPLE_PASSWORD
+
 SPARKLE_VERSION=${SPARKLE_VERSION:-2.9.3}
 SCHEME=${SCHEME:-"Inline (macOS)"}
 CHANNEL=${CHANNEL:-stable}
