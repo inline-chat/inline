@@ -102,6 +102,8 @@ export type MediaViewerOptions = {
   readonly items: readonly ViewerItem[]
   readonly index: number
   readonly sources: ViewerSources
+  /** A message's row now (tracked): a photo opened while it was sending goes on as the sent message's. */
+  readonly row?: (rowId: MessageRowId) => MessageRow | undefined
   /** The dialog closed (Escape, the backdrop, the close button). */
   readonly onClosed?: () => void
   /** The dialog; tests without a DOM pass a stand-in. Default the kit's. */
@@ -128,7 +130,11 @@ export class MediaViewerModel {
     this.#index = signal(Math.max(0, Math.min(options.index, options.items.length - 1)))
     this.index = { get: () => this.#index.get(), peek: () => this.#index.peek() }
     const { sources } = options
-    this.current = computed(() => this.items[this.#index.get()])
+    this.current = computed(() => {
+      const item = this.items[this.#index.get()]
+      const row = item?.owner ? options.row?.(item.rowId) : undefined
+      return (row && itemOfRow(row)) ?? item
+    })
     this.source = computed(() => {
       const item = this.current.get()
       if (!item) return undefined

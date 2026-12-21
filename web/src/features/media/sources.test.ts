@@ -185,6 +185,39 @@ describe("CoreMediaSources: URLs", () => {
     expect(state(source)).toEqual({ status: "ready", url: urls.created[1] })
   })
 
+  it("keeps an attachment's URL through its upload: each event brings the same bytes as a new Blob", () => {
+    const { core, urls, sources, show, state } = setup()
+    const source = sources.photo(photo(), box, owner(1, { messageId: undefined, attachmentId: "a1", clientKey: "77", state: "sending" }))
+    show(source)
+    const sub = core.mediaSubs()[0]!.sub
+    for (let sentBytes = 0; sentBytes < 4; sentBytes += 1) {
+      core.media(sub, { state: "ready", blob: blob(), upload: { state: "uploading", sentBytes, totalBytes: 4 } })
+    }
+    expect(urls.created).toHaveLength(1)
+    expect(state(source)).toEqual({ status: "ready", url: urls.created[0] })
+  })
+
+  it("asks through another message carrying the file when the one it asked through is deleted", () => {
+    const { core, urls, sources, show, state } = setup()
+    const source = sources.photo(photo(), box, owner(1))
+    show(source, "row 1")
+    // A forward of the same photo, further down.
+    expect(sources.photo(photo(), box, owner(2))).toBe(source)
+    show(source, "row 2")
+    core.media(core.mediaSubs()[0]!.sub, { state: "ready", blob: blob() })
+    const url = urls.created[0]!
+    core.media(core.mediaSubs()[0]!.sub, { state: "absent" })
+    expect(state(source)).toEqual({ status: "ready", url })
+    const now = core.mediaSubs().find((sub) => sub.ref.kind === "message" && sub.ref.messageId === "2")!
+    core.media(now.sub, { state: "ready", blob: blob(20) })
+    expect(state(source)).toEqual({ status: "ready", url: urls.created[1] })
+    expect(core.mediaSubs()).toHaveLength(1)
+    // That one goes too: nobody is left to ask through.
+    core.media(now.sub, { state: "absent" })
+    expect(state(source).status).toBe("pending")
+    expect(urls.live.size).toBe(0)
+  })
+
   it("gives URLs only safe media types: SVG and HTML bytes become opaque", () => {
     const { core, urls, sources, show } = setup()
     const source = sources.photo(photo(), box, owner(1))
@@ -469,6 +502,25 @@ describe("CoreMediaSources: a send completing", () => {
     expect(urls.strays).toEqual([])
     // Rendered again later: the server's own source.
     expect(sources.photo(photo(), box, sent)).not.toBe(sentSource)
+  })
+
+  it("held without a box (the media viewer), it keeps the local image the same way", () => {
+    const { core, urls, sources, state } = setup()
+    const release = sources.hold(sources.photo(photo(), box, sending))
+    core.media(core.mediaSubs()[0]!.sub, { state: "ready", blob: blob() })
+    const localUrl = urls.created[0]!
+    const sentSource = sources.photo(photo(), box, sent)
+    const releaseSent = sources.hold(sentSource)
+    release()
+    expect(state(sentSource)).toEqual({ status: "ready", url: localUrl })
+    core.media(core.mediaSubs((ref) => ref.kind === "attachment")[0]!.sub, { state: "absent" })
+    expect(state(sentSource)).toEqual({ status: "ready", url: localUrl })
+    core.media(core.mediaSubs((ref) => ref.kind === "message")[0]!.sub, { state: "ready", blob: blob(20) })
+    expect(state(sentSource)).toEqual({ status: "ready", url: urls.created[1] })
+    releaseSent()
+    core.time.advance(MEDIA_GRACE_MS)
+    expect(urls.live.size).toBe(0)
+    expect(sources.stats()).toMatchObject({ held: 0, subscribed: 0 })
   })
 
   it("a sent row first seen after its server copy is ready, or never sent from here, gets the server's source", () => {
