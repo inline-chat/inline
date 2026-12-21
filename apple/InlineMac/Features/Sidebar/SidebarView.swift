@@ -3,6 +3,7 @@ import AppKit
 import Auth
 import Foundation
 import InlineKit
+import InlineMacSidebarModel
 import InlineMacUI
 import struct InlineProtocol.GridHomeSpace
 import InlineUI
@@ -1746,12 +1747,19 @@ struct SidebarView: View {
   }
 
   private var appKitSidebarTree: SidebarCollectionTree {
+    sidebarTree(collapsedParentIDs: collapsedAppKitThreadParentIDs, collapsedFolderIDs: collapsedAppKitFolderIDs)
+  }
+
+  private func sidebarTree(
+    collapsedParentIDs: Set<ChatListItem.Identifier> = [],
+    collapsedFolderIDs: Set<Int64> = []
+  ) -> SidebarCollectionTree {
     SidebarCollectionProjection.sidebarTree(
       pinnedItems: visiblePinnedItems,
       normalItems: visibleNormalSourceItems,
       folders: foldersPresentedInCurrentSidebar,
-      collapsedParentIDs: collapsedAppKitThreadParentIDs,
-      collapsedFolderIDs: collapsedAppKitFolderIDs,
+      collapsedParentIDs: collapsedParentIDs,
+      collapsedFolderIDs: collapsedFolderIDs,
       detachedReplyIDs: detachedAppKitReplyIDs,
       nestingPolicy: sidebarPresentationConfiguration.nesting,
       sortMode: effectiveSidebarSort,
@@ -3409,6 +3417,19 @@ struct SidebarView: View {
     openChat(items[targetIndex])
   }
 
+  /// The chats with a bold unread dot, as the sidebar counts them, and any that mention you: a muted chat or a
+  /// thread you don't follow only for a mention. Those in collapsed folders and sections too: opening a chat
+  /// reveals its row.
+  private func navigateUnreadChat(forward: Bool) {
+    let items = sidebarTree().projectedItems().map(\.item)
+    let open = selectedPeer.flatMap { peer in items.firstIndex { $0.peerId == peer } }
+    guard let target = SidebarUnreadNavigation.target(from: open, count: items.count, forward: forward, isUnread: {
+      items[$0].unread && items[$0].prominentUnreadDot || items[$0].activityBadge == .mention
+    }) else { return }
+
+    openChat(items[target])
+  }
+
   private func scrollToUnread(
     _ unread: SidebarUnreadViewportState,
     using scrollProxy: ScrollViewProxy? = nil
@@ -3453,8 +3474,12 @@ struct SidebarView: View {
   private func registerSidebarNavigation() {
     guard let mainWindowID else { return }
 
-    MainWindowOpenCoordinator.shared.registerSidebarNavigation(id: mainWindowID) { offset in
-      navigateChat(offset: offset)
+    MainWindowOpenCoordinator.shared.registerSidebarNavigation(id: mainWindowID) { offset, unreadOnly in
+      if unreadOnly {
+        navigateUnreadChat(forward: offset > 0)
+      } else {
+        navigateChat(offset: offset)
+      }
     }
   }
 
