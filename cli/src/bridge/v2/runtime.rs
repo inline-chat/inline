@@ -3673,6 +3673,16 @@ impl Runtime {
             if error.downcast_ref::<WorkUnavailable>().is_some() {
                 // Never written anywhere: the held delivery takes it again.
                 self.agent.ledger.forget_received(&id)?;
+                // A forwarded or skill command was marked done on arrival;
+                // without this the held delivery skips it as already run.
+                if group.command().is_some_and(|(name, _)| name != "queue") {
+                    self.agent.ledger.forget_consumed(&input_id(
+                        self.config.bot_user_id,
+                        chat_id,
+                        group.message_id,
+                        "command",
+                    ))?;
+                }
             } else {
                 self.agent.ledger.set(&id, InputState::Failed)?;
             }

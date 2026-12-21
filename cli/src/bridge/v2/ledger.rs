@@ -242,6 +242,17 @@ impl Ledger {
         Ok(())
     }
 
+    /// Forgets a command marked done before its work existed, so the held
+    /// delivery that brings the message back runs it.
+    pub(crate) fn forget_consumed(&self, input_id: &str) -> rusqlite::Result<()> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        connection.execute(
+            "DELETE FROM v2_inputs WHERE input_id = ?1 AND state = ?2",
+            params![input_id, InputState::Consumed.as_str()],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn set(&self, input_id: &str, state: InputState) -> rusqlite::Result<()> {
         let mut connection = self.connection.lock().expect("ledger poisoned");
         let tx = connection.transaction()?;
