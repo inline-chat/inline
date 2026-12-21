@@ -178,13 +178,7 @@ if [[ -n "${MACOS_PROVISIONING_PROFILE_PATH}" && ! -f "${MACOS_PROVISIONING_PROF
   exit 1
 fi
 
-mkdir -p "${SPARKLE_DIR}"
-
-if [[ ! -f "${SPARKLE_DIR}/Sparkle.xcframework/Info.plist" ]]; then
-  curl -L "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-for-Swift-Package-Manager.zip" \
-    -o "${SPARKLE_DIR}/sparkle.zip"
-  unzip -o "${SPARKLE_DIR}/sparkle.zip" -d "${SPARKLE_DIR}"
-fi
+bash "${ROOT_DIR}/scripts/macos/fetch-sparkle.sh" "${SPARKLE_VERSION}" "${SPARKLE_DIR}"
 
 SPARKLE_FRAMEWORK_PATH="${SPARKLE_DIR}/Sparkle.xcframework/macos-arm64_x86_64"
 if [[ ! -d "${SPARKLE_FRAMEWORK_PATH}" ]]; then
