@@ -1022,7 +1022,9 @@ async fn a_provider_cycle_that_panics_fails_like_a_cycle_and_runs_again() {
         })
         .await;
         if let Err(error) = &result {
-            assert!(error.to_string().contains("synthetic provider panic"));
+            // The payload stays in the local log; Sentry sees fixed text.
+            assert!(error.downcast_ref::<ProviderPanicked>().is_some());
+            assert!(!error.to_string().contains("synthetic provider panic"));
             assert!(matches!(
                 backoff::classify_failure(error.as_ref()),
                 FailureClass::Transient
