@@ -109,6 +109,7 @@ export function ChatPane(props: ChatPaneProps) {
       },
     })
     model.follow(paneDestination(shell.session.workspace, paneId))
+    model.jumpOnReopen(shell.session.workspace, paneId)
     return model
   })
   const content = createModel(() => {
@@ -147,7 +148,12 @@ export function ChatPane(props: ChatPaneProps) {
       ...(shell.mediaViewer
         ? {
             openMedia: (input, sources) =>
-              void shell.mediaViewer?.open({ input, sources, rows: () => windowRows(pane.current.peek()) }),
+              void shell.mediaViewer?.open({
+                input,
+                sources,
+                rows: () => windowRows(pane.current.peek()),
+                row: (id) => session.client.store.rowByKey(rowKey("message", id)).get() as MessageRow | undefined,
+              }),
           }
         : {}),
     })

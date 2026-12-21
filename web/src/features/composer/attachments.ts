@@ -701,6 +701,8 @@ export const withAttachments = (options: ComposerModelOptions, attachments: Comp
 export type AttachmentDrafts = {
   /** The chat's attachments; the same object for the session, so they survive the composer being recreated. */
   forChat(chatId: ChatID): ComposerAttachments
+  /** Whether some chat has files that were not sent, also one no composer shows now. */
+  readonly waiting: boolean
   /** Release every chat's (sign-out, session end). The core erases its own staging on sign-out. */
   dispose(): void
 }
@@ -723,6 +725,10 @@ export const createAttachmentDrafts = (options: Omit<ComposerAttachmentsOptions,
         else attachments.dispose()
       }
       return attachments
+    },
+    get waiting() {
+      for (const attachments of byChat.values()) if (attachments.hasAttachments.peek()) return true
+      return false
     },
     dispose: () => {
       disposed = true

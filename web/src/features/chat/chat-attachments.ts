@@ -8,7 +8,9 @@
  *   (attachments per chat, which outlive a composer). Optimistic rows go to
  *   the end of the chat's window in the same frame when the window is at
  *   the latest message (`placeRows`, from the chat models the panes
- *   register). `dispose()` on sign-out.
+ *   register). The strips do not survive a reload, so files waiting in any
+ *   chat are unsaved work (`unsaved`, through the shell's hook).
+ *   `dispose()` on sign-out.
  * - `LazyAttachments` (one per composer) is the chat's `ComposerAttachments`
  *   before and after the chunk: empty until a file arrives, then the
  *   drafts' object for the chat. It is what `ComposerView` gets, so the
@@ -84,6 +86,11 @@ export class SessionAttachments {
       return drafts
     })
     return this.#loading
+  }
+
+  /** Whether files wait in some chat's strip, or for the model to load: a reload would drop them. */
+  get unsaved(): boolean {
+    return this.#loading !== undefined || (this.#drafts.peek()?.waiting ?? false)
   }
 
   /** Words for an attachment reason, once the model is there (it is whenever one can occur). */

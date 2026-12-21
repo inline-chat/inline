@@ -123,6 +123,44 @@ describe("ShellModel", () => {
     expect(s.frames).toHaveLength(1)
   })
 
+  it("on a phone, Focus Sidebar shows the list and leaves the wide layout's collapse alone", () => {
+    const s = setup()
+    s.shell.toggleSidebar()
+    s.shell.narrow.set(true)
+    s.session.workspace.open({ kind: "chat", chatId: toChatId("5") })
+    expect(s.shell.narrowShowsList.peek()).toBe(false)
+    let focused = 0
+    s.shell.sidebarHandle.bind({ focus: () => (focused++, true), revealSelected: () => false, snapshot: () => undefined as never })
+    s.session.registry.run(navigationCommandIds.focusSidebar)
+    expect(s.shell.narrowShowsList.peek()).toBe(true)
+    for (const frame of s.frames.splice(0)) frame()
+    expect(focused).toBe(1)
+    expect(s.shell.split.isCollapsed(SIDEBAR_PANE).peek()).toBe(true)
+  })
+
+  it("a click on the open chat's row focuses its composer at once; one on another chat waits for that chat's", async () => {
+    const s = setup()
+    const calls: string[] = []
+    const pane = s.session.workspace.focusedPaneId.peek()
+    const click = (id: string) => {
+      s.session.workspace.open({ kind: "chat", chatId: toChatId(id) })
+      s.shell.openedFromSidebar({ via: "pointer", intent: "here" })
+    }
+    s.session.workspace.open({ kind: "chat", chatId: toChatId("5") })
+    const unregister = s.shell.registerComposer(pane, composer(calls, "five"))
+    click("5")
+    await microtasks()
+    expect(calls).toEqual(["five"])
+    // The pane still has chat 5's composer until it renders chat 6.
+    click("6")
+    await microtasks()
+    expect(calls).toEqual(["five"])
+    unregister()
+    s.shell.registerComposer(pane, composer(calls, "six"))
+    await microtasks()
+    expect(calls).toEqual(["five", "six"])
+  })
+
   const quickSearchShell = (load: () => Promise<(session: AccountSession) => QuickSearchWiring>, document?: Document) => {
     const time = manualTime()
     const harness = coreHarness(time)

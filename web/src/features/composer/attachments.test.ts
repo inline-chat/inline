@@ -418,10 +418,13 @@ describe("composer attachments: in the composer", () => {
     first.add([file("a.jpg", "image/jpeg")])
     expect(drafts.forChat(chat)).toBe(first)
     expect(drafts.forChat("8" as ChatID)).not.toBe(first)
+    expect(drafts.waiting).toBe(true)
     drafts.dispose()
     expect(urls.live.size).toBe(0)
     expect(core.mediaSubs()).toHaveLength(0)
     expect(core.intents("discardAttachment")).toHaveLength(0)
+    // The account ended: nothing holds the page.
+    expect(drafts.waiting).toBe(false)
   })
 })
 

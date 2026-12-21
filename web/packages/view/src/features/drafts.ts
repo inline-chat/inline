@@ -6,11 +6,15 @@
  * is kept as the UI store's own row: the chat still opens with it and the
  * sidebar still shows it in this window, until a later save or send for the
  * chat commits. It goes with the window, so it counts as unsaved work.
+ *
+ * What a chat's composer was left with besides its draft is here too, in
+ * memory for the session: an unfinished edit, the reply target, and "Send as
+ * Silent" (the Mac keeps them in `ChatState`).
  */
 
 import { rowKey, type DraftRow, type Entity, type TxId, type UnseenDraft } from "@inline/core-protocol"
 import type { ChatID, MessageID } from "@inline/ids"
-import type { StoreClient } from "@inline/reactive"
+import { signal, type Signal, type StoreClient } from "@inline/reactive"
 
 /** An edit a chat was left with: which message, and its text as typed so far. */
 export type UnfinishedEdit = { readonly messageId: MessageID; readonly text: string; readonly entities: readonly Entity[] }
@@ -22,6 +26,9 @@ export class DraftSaves {
    * next (the Mac keeps them with the chat's state). In memory only.
    */
   readonly unfinishedEdits = new Map<ChatID, UnfinishedEdit>()
+  /** The messages being replied to in chats left by going to another, for the same composer. In memory only. */
+  readonly leftReplies = new Map<ChatID, MessageID>()
+  readonly #silent = new Map<ChatID, Signal<boolean>>()
   /** The refused draft shown for a chat. The store drops its row by itself when the core sends one. */
   readonly #kept = new Map<ChatID, { readonly tx: TxId; readonly revision: number }>()
 
@@ -71,9 +78,16 @@ export class DraftSaves {
     if (kept && kept.revision <= revision) this.#drop(chatId)
   }
 
-  /** Whether some chat's draft, or an edit it was left with, exists only in this window. */
+  /** "Send as Silent" in a chat: one value for the session, shared by every composer that shows it. */
+  silent(chatId: ChatID): Signal<boolean> {
+    let silent = this.#silent.get(chatId)
+    if (!silent) this.#silent.set(chatId, (silent = signal(false)))
+    return silent
+  }
+
+  /** Whether some chat's draft, or an edit or reply it was left with, exists only in this window. */
   get unsaved(): boolean {
-    if (this.unfinishedEdits.size > 0) return true
+    if (this.unfinishedEdits.size > 0 || this.leftReplies.size > 0) return true
     for (const chatId of this.#kept.keys()) if (this.#client.store.hasOverlay(rowKey("draft", chatId))) return true
     return false
   }

@@ -5,8 +5,8 @@
  * another chat in the same pane builds the new chat's view and disposes the
  * old one's (its subscriptions end).
  */
-import type { ChatRow, QueryDescriptor, UserRow } from "@inline/core-protocol"
-import { chatId as toChatId, userId as toUserId, type ChatID } from "@inline/ids"
+import type { ChatRow, QueryDescriptor, ResourceValue, UserRow } from "@inline/core-protocol"
+import { chatId as toChatId, userId as toUserId, type ChatID, type MessageID } from "@inline/ids"
 import { signal, type ReadSignal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { createManualClock, ToastQueue } from "@inline/ui"
@@ -19,6 +19,7 @@ import { memoryStorage } from "../../app/test-fixtures"
 import { UnsavedWork } from "../../app/unsaved-work"
 import { testHarness, type TestHarness } from "../chat-info/testing"
 import { ChatPane } from "./ChatPane"
+import type { OpenChat } from "./chat-pane-model"
 
 // StyleX is compiled by the app's build, not by Vitest: a stand-in whose classes name the styles applied.
 
@@ -123,7 +124,7 @@ const setup = async () => {
     session.workspace.open({ kind: "chat", chatId })
     await flushAll(t)
   }
-  return { h: t, open, openChats, centeredChats, container: mounted.container }
+  return { h: t, session, open, openChats, centeredChats, container: mounted.container }
 }
 
 const title = (container: HTMLElement) => container.querySelector("h1")?.textContent?.trim()
@@ -145,6 +146,23 @@ describe("ChatPane", () => {
     expect(live(s.h, "chatParticipants")).toHaveLength(1)
     await s.open(thread.id)
     expect(live(s.h, "chatParticipants")).toEqual([{ kind: "chatParticipants", chatId: thread.id }])
+  })
+
+  it("goes to a linked message again when the same link is opened again", async () => {
+    const s = await setup()
+    await s.open(thread.id)
+    // The core answers the chat's window: until then the open itself goes to the message.
+    const window = s.h.core.scripted.posted.find((command) => command.kind === "subscribe" && command.query.kind === "chatWindow")
+    if (window?.kind !== "subscribe") throw new Error("no window")
+    const value: ResourceValue = { kind: "window", hasOlder: false, hasNewer: false, atLatest: true, loading: "none" }
+    s.h.core.scripted.patch({ resources: [{ sub: window.sub, value }] })
+    await flushAll(s.h)
+    const jump = vi.spyOn(([...s.openChats.values()][0] as OpenChat).timeline, "jumpToMessage")
+    const link = { kind: "message", chatId: thread.id, messageId: "12" as MessageID } as const
+    s.session.workspace.open(link)
+    s.session.workspace.open(link)
+    await flushAll(s.h)
+    expect(jump).toHaveBeenCalledTimes(2)
   })
 
   it("keeps the messages and the composer in one column while Centered Chats is on", async () => {

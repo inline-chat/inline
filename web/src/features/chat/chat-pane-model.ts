@@ -10,7 +10,9 @@
  *   cache keeps it resident), and the new chat's model comes from the cache.
  *   A resident chat already has its rows, so the controller is opened with
  *   them in the same task and the next frame paints them.
- * - Showing a message in the chat already shown jumps to it.
+ * - Showing a message in the chat already shown jumps to it, and so does
+ *   opening the message the pane already shows (`jumpOnReopen`): the
+ *   destination does not change then, so `follow` alone would not see it.
  * - Rows become timeline items through `timelineItems`, with the unread
  *   line fixed for the visit; read state and paging go back to the model.
  * - Incoming rows reach the timeline in the same task as the store change:
@@ -84,7 +86,7 @@ export const paneDestination = (workspace: Pick<Workspace, "panes">, paneId: Pan
   )
 
 /** What the pane needs from the session. `AccountSession` fits. */
-export type ChatPaneSession = Pick<AccountSession, "openChat" | "userId" | "connection" | "client"> & {
+export type ChatPaneSession = Pick<AccountSession, "openChat" | "userId" | "connection" | "client" | "drafts"> & {
   readonly workspace: Pick<Workspace, "viewState">
 }
 
@@ -154,6 +156,8 @@ export class OpenChat {
   readonly chatId: ChatID
   readonly model: ChatModel
   readonly timeline: TimelineController
+  /** What the session keeps of the composers of chats that were left. */
+  readonly drafts: ChatPaneSession["drafts"]
   readonly header: ReadSignal<ChatHeader>
   /**
    * The header's subtitle, rule 15's order: the connection state, then
@@ -188,6 +192,7 @@ export class OpenChat {
     this.#target = target
     this.#options = options
     this.chatId = target.chatId
+    this.drafts = options.session.drafts
     const anchor: WindowAnchor | undefined = target.messageId ? { around: target.messageId } : undefined
     this.#lease = options.session.openChat(target.chatId, anchor)
     const model = this.#lease.model
@@ -329,6 +334,12 @@ export class OpenChat {
     }
   }
 
+  /** The destination was opened again: back to its message. Before the first window, the open itself goes there. */
+  reopened(): void {
+    const { messageId } = this.#target
+    if (messageId && this.#opened.peek()) this.timeline.jumpToMessage(messageId, { highlight: true })
+  }
+
   /** The composer's `send`. The timeline follows the sent message. */
   send = (request: ComposerSendRequest): Promise<ComposerSendOutcome> => {
     const work = this.model.sendFromComposer(request)
@@ -384,6 +395,7 @@ export class ChatPaneModel {
   readonly #options: ChatPaneOptions
   readonly #current = signal<OpenChat | undefined>(undefined)
   #stopFollowing: Dispose | undefined
+  #stopReopens: Dispose | undefined
   #disposed = false
 
   constructor(options: ChatPaneOptions) {
@@ -422,11 +434,24 @@ export class ChatPaneModel {
     })
   }
 
+  /**
+   * Jump again when what `paneId` already shows is opened once more (the same
+   * message link, search hit or notification). Replaces an earlier call.
+   */
+  jumpOnReopen(workspace: Pick<Workspace, "onOpened">, paneId: PaneId): void {
+    this.#stopReopens?.()
+    this.#stopReopens = workspace.onOpened((opened) => {
+      if (opened.paneId === paneId && !opened.changed) this.#current.peek()?.reopened()
+    })
+  }
+
   dispose(): void {
     if (this.#disposed) return
     this.#disposed = true
     this.#stopFollowing?.()
     this.#stopFollowing = undefined
+    this.#stopReopens?.()
+    this.#stopReopens = undefined
     const current = this.#current.peek()
     this.#current.set(undefined)
     current?.dispose()

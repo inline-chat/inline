@@ -15,6 +15,7 @@
  * loader (`SessionAttachments`); and the media viewer (`MediaViewerHost`).
  */
 
+import type { ChatID } from "@inline/ids"
 import { computed, signal, type Dispose, type ReadSignal } from "@inline/reactive"
 import { SplitViewController, ToastQueue, type SplitViewState } from "@inline/ui"
 import {
@@ -26,7 +27,7 @@ import {
   type FocusRegion,
   type PaneId,
 } from "@inline/view"
-import type { AccountSession, MessageTarget } from "@inline/view/features"
+import { destinationChatId, type AccountSession, type MessageTarget } from "@inline/view/features"
 import { toPngBlob, writeClipboardImage, type ClipboardImageEnv } from "@inline/platform"
 import { SessionAttachments, type AttachmentsChunkSource } from "../features/chat/chat-attachments"
 import type { ChatFind } from "../features/chat/chat-find"
@@ -188,6 +189,8 @@ export class ShellModel {
 
   readonly #options: ShellModelOptions
   readonly #composers = new Map<PaneId, ShellComposer>()
+  /** The chat each composer was registered for: the pane may already be opening another. */
+  readonly #composerChats = new WeakMap<ShellComposer, ChatID>()
   readonly #timelines = new Map<PaneId, FocusTarget>()
   readonly #paneFrames = new Map<PaneId, FocusTarget>()
   readonly #detach: (() => void)[] = []
@@ -353,7 +356,7 @@ export class ShellModel {
           this.focusComposer()
         },
         restoreFocus: () => this.restoreFocus(),
-        unsaved: () => this.#pageForms?.unsaved ?? false,
+        unsaved: () => (this.#pageForms?.unsaved ?? false) || (this.attachments?.unsaved ?? false),
       }),
     )
   }
@@ -410,6 +413,9 @@ export class ShellModel {
   /** A pane's composer registers itself while mounted. */
   registerComposer(paneId: PaneId, composer: ShellComposer): () => void {
     this.#composers.set(paneId, composer)
+    const destination = this.session.workspace.destination(paneId)
+    const chatId = destination && destinationChatId(destination)
+    if (chatId !== undefined) this.#composerChats.set(composer, chatId)
     if (this.#pendingComposerFocus !== undefined && paneId === this.session.workspace.focusedPaneId.peek()) {
       this.#pendingComposerFocus = undefined
       queueMicrotask(() => {
@@ -500,9 +506,10 @@ export class ShellModel {
 
   /**
    * Focus the composer of the chat that is opening in the focused pane, once
-   * it mounts: a chat opened with the pointer (a sidebar row, a search hit)
-   * takes typing at once, as on the Mac. A keyboard open keeps focus where
-   * it is, so arrows keep moving through the list.
+   * it mounts, or at once when the pane already shows that chat: a chat
+   * opened with the pointer (a sidebar row, a search hit) takes typing at
+   * once, as on the Mac. A keyboard open keeps focus where it is, so arrows
+   * keep moving through the list.
    */
   focusComposerWhenReady(): void {
     // On a phone the keyboard would cover the chat that just opened.
@@ -510,15 +517,27 @@ export class ShellModel {
     if (this.#pendingComposerFocus !== undefined) clearTimeout(this.#pendingComposerFocus)
     const doc = this.#options.document
     const before = doc?.activeElement ?? null
-    this.#pendingComposerFocus = setTimeout(() => {
-      // The pane kept its composer (the same chat): focus that one, unless
-      // the user put focus somewhere else meanwhile.
+    const pending = setTimeout(() => {
+      // No composer came: focus the one the pane has, unless the user put
+      // focus somewhere else meanwhile.
       if (this.#pendingComposerFocus === undefined) return
       this.#pendingComposerFocus = undefined
       const now = doc?.activeElement ?? null
       if (now !== before && now !== doc?.body) return
       this.focusComposer()
     }, 1_000)
+    this.#pendingComposerFocus = pending
+    // The pane kept its composer (the same chat). In a microtask, as for one that mounts: the click's handler has
+    // finished with focus by then, and the sidebar's press prevents the browser's own focus change.
+    queueMicrotask(() => {
+      if (this.#disposed || this.#pendingComposerFocus !== pending) return
+      const composer = this.activeComposer()
+      const chatId = destinationChatId(this.session.workspace.focusedDestination.peek())
+      if (!composer || chatId === undefined || this.#composerChats.get(composer) !== chatId) return
+      clearTimeout(pending)
+      this.#pendingComposerFocus = undefined
+      composer.focus()
+    })
   }
 
   /** The sidebar opened a chat: after a click its composer takes typing, in this pane or one beside it. */
@@ -532,10 +551,12 @@ export class ShellModel {
     return this.activeComposer()?.focus() ?? false
   }
 
-  /** Focus the sidebar's selected row (or the list), showing the sidebar first if it is collapsed. */
+  /** Focus the sidebar's selected row (or the list), showing it first if it is collapsed or, on a phone, behind the chat. */
   focusSidebar(): boolean {
     if (this.sidebarCollapsed.peek()) {
-      this.split.setCollapsed(SIDEBAR_PANE, false)
+      // The narrow layout has its own switch: the wide layout's saved collapse stays as it is.
+      if (this.narrow.peek()) this.narrowShowsList.set(true)
+      else this.split.setCollapsed(SIDEBAR_PANE, false)
       const nextFrame = this.#options.nextFrame ?? ((fn: () => void) => void Promise.resolve().then(fn))
       nextFrame(() => this.#focusSidebarNow())
       return true

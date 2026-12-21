@@ -4,7 +4,9 @@
  * resident, and a draft that arrives later), registered with the shell for
  * focus and with the unsaved-work tracker for the service worker's reload
  * check and the `pagehide` flush. Framework-free; the pane view creates it
- * with `createModel` per chat, and disposing it flushes the pending draft.
+ * with `createModel` per chat, and disposing it flushes the pending draft and
+ * leaves an unfinished edit and the reply target with the session, for the
+ * composer that shows the chat next.
  *
  * Also, when given: `@` suggestions (`suggest`, from `ChatMentions`), the
  * rule-14 check after a send with mentions (`onAccepted`), this user's
@@ -218,8 +220,9 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   const withFiles = attachments ? attachmentOptions(attachments.model, attachments.session, base) : base
   const reporter = deps.reporter
   const onAccepted = deps.onAccepted
-  // "Send as Silent" for this chat while it is open (the Mac compose menu's option).
-  const silent = signal(false)
+  // "Send as Silent" for this chat (the Mac compose menu's option), kept for the session.
+  const silent = chat.drafts.silent(chat.chatId)
+  const { leftReplies } = chat.drafts
   // Voice messages where the browser can record a type the server takes; the recorder's code
   // loads on the first click of the microphone.
   // The voice send takes the composer's reply; the model is made just below.
@@ -241,6 +244,8 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
           takeReply: () => {
             const reply = replyHolder?.composer.reply.peek()
             if (reply) replyHolder?.composer.setReply(null)
+            // Also when the chat was left while the recording was on its way.
+            leftReplies.delete(chat.chatId)
             return reply?.messageId
           },
         })
@@ -251,7 +256,11 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
     ...(voice ? { voice } : {}),
     send: async (request) => {
       // The message ends this user's typing at once (the Mac sends the stop with the message).
-      if (request.kind === "send") reporter?.stopTyping()
+      if (request.kind === "send") {
+        reporter?.stopTyping()
+        // A reply another pane left here was for the draft this sends.
+        leftReplies.delete(chat.chatId)
+      }
       voice?.clearError()
       // Files are in the list only once the core took them, after this call: the attachments say when.
       const outgoing: AttachmentSendRequest = {
@@ -262,8 +271,13 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
       // Counted from the key press: the composer is empty from here on, and a reload now would lose the message.
       const outcome = await deps.unsaved.track(Promise.resolve(withFiles.send(outgoing)))
       // Refused after the chat was left: nothing on screen holds the text.
-      if (outcome.status !== "accepted" && request.edit && closed) {
-        chat.model.keepUnfinishedEdit({ messageId: request.edit.messageId, text: request.text, entities: request.entities })
+      if (outcome.status !== "accepted" && closed) {
+        if (request.edit) {
+          chat.model.keepUnfinishedEdit({ messageId: request.edit.messageId, text: request.text, entities: request.entities })
+        } else if (request.replyTo && !shown.has(chat.model) && !leftReplies.has(chat.chatId)) {
+          // The text becomes the draft again. A composer that shows the chat takes both back itself (`heir`).
+          leftReplies.set(chat.chatId, request.replyTo.messageId)
+        }
       }
       if (outcome.status === "accepted" && request.kind === "send") {
         chat.model.draftSent(request.revision)
@@ -293,16 +307,24 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
   ]
   const unfinished = chat.model.takeUnfinishedEdit()
   if (unfinished) model.composer.startEdit({ messageId: unfinished.messageId }, unfinished)
+  // After the edit, which clears the reply: it waits behind the edit, with the draft. A message deleted
+  // meanwhile shows as in a composer that stayed open: a banner with no preview, which can be dismissed.
+  const replyTo = leftReplies.get(chat.chatId)
+  leftReplies.delete(chat.chatId)
+  if (replyTo) model.composer.setReply({ messageId: replyTo })
   return {
     model,
     dispose: () => {
       closed = true
-      const { editing, doc, sending } = model.composer
+      const { editing, doc, sending, reply } = model.composer
       const edit = editing.peek()
       if (edit && !sending.peek()) {
         const { text, entities } = doc.peek()
         chat.model.keepUnfinishedEdit({ messageId: edit.messageId, text, entities })
       }
+      // Not one on its way with files: the send keeps it if it is refused.
+      const replyTo = reply.peek()
+      if (replyTo && (edit || !sending.peek())) leftReplies.set(chat.chatId, replyTo.messageId)
       for (const dispose of disposers.splice(0).reverse()) dispose()
       model.dispose()
     },

@@ -116,6 +116,39 @@ describe("ChatPaneModel", () => {
     expect(chat.target.messageId).toBe(mid(1))
   })
 
+  it("jumps again when the message it shows is opened again, and on nothing else", async () => {
+    const s = setup()
+    const { workspace } = s.session
+    const paneId = workspace.focusedPaneId.peek()
+    s.pane.jumpOnReopen(workspace, paneId)
+    const link = { kind: "message", chatId: cid(5), messageId: mid(1) } as const
+    workspace.open(link)
+    const jump = vi.spyOn(s.pane.current.peek()!.timeline, "jumpToMessage")
+    // Still loading: the chat opens at the message by itself.
+    workspace.open(link)
+    expect(jump).not.toHaveBeenCalled()
+    await s.answer(5, [message(5, 1), message(5, 2)])
+    jump.mockClear()
+
+    workspace.open(link)
+    expect(jump.mock.calls).toEqual([[mid(1), { highlight: true }]])
+
+    // Another pane opened, reopened, focused and closed; new rows; the chat itself opened.
+    workspace.open(link, { intent: "newPane" })
+    workspace.open(link)
+    workspace.focus(paneId)
+    workspace.closePane(workspace.panes.peek()[1]!.id)
+    await s.answer(5, [message(5, 1), message(5, 2), message(5, 3)])
+    s.open(5)
+    s.open(5)
+    expect(jump).toHaveBeenCalledTimes(1)
+
+    s.pane.dispose()
+    workspace.open(link)
+    workspace.open(link)
+    expect(jump).toHaveBeenCalledTimes(1)
+  })
+
   it("opens a message link around that message", () => {
     const s = setup()
     s.session.workspace.open({ kind: "message", chatId: cid(5), messageId: mid(40) })
