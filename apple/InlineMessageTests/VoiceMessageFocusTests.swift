@@ -1,5 +1,6 @@
 import Auth
 import InlineConfig
+import InlineIOSUI
 import InlineKit
 import InlineTheme
 import Testing
@@ -37,7 +38,7 @@ struct VoiceMessageFocusTests {
   func ordinaryChatUpdatePreservesVoiceFocus() throws {
     try requireIsolatedHost()
     let view = makeChat()
-    let list = try #require(view.subviews.compactMap { $0 as? MessagesCollectionView }.first)
+    let list = try #require(view.subviews.compactMap { $0 as? TimelineMessagesView }.first)
     defer { list.cancelPendingMessageFocus() }
     list.scrollToMessageWhenAvailable(123, requiresExactMessage: true)
     #expect(list.pendingMessageFocusIDForTesting == 123)
@@ -49,7 +50,7 @@ struct VoiceMessageFocusTests {
   func explicitRouteRemovalCancels() throws {
     try requireIsolatedHost()
     let view = makeChat()
-    let list = try #require(view.subviews.compactMap { $0 as? MessagesCollectionView }.first)
+    let list = try #require(view.subviews.compactMap { $0 as? TimelineMessagesView }.first)
     defer { list.cancelPendingMessageFocus() }
     view.focusMessage(123, requestRevision: 0, requiresExactMessage: true)
     #expect(list.pendingMessageFocusIDForTesting == 123)
@@ -61,12 +62,12 @@ struct VoiceMessageFocusTests {
   func collapsedMessageAdmission(exact: Bool) throws {
     try requireIsolatedHost()
     let view = makeChat(collapsedMaxId: 200)
-    let list = try #require(view.subviews.compactMap { $0 as? MessagesCollectionView }.first)
+    let list = try #require(view.subviews.compactMap { $0 as? TimelineMessagesView }.first)
     defer { list.cancelPendingMessageFocus() }
-    let originalOffset = list.contentOffset
+    let originalLayout = list.list.layout
     list.scrollToMessageWhenAvailable(123, requiresExactMessage: exact)
     #expect(list.pendingMessageFocusIDForTesting == (exact ? nil : 123))
-    #expect(list.contentOffset == originalOffset)
+    #expect(list.list.layout == originalLayout)
   }
 
   private func makeChat(collapsedMaxId: Int64? = nil) -> ChatContainerView {

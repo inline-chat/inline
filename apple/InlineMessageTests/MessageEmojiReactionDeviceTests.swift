@@ -41,21 +41,12 @@ struct MessageEmojiReactionDeviceTests {
       ("❤︎ ☀︎ © ™", []), ("❤ ❤️ ©️ ™️", ["❤", "❤️", "©️", "™️"]),
       ("😀😃😄😁😆😅😂🤣🥲🥹😊😇🙂🙃😉😌", Array("😀😃😄😁😆😅😂🤣🥲🥹😊😇🙂🙃😉").map(String.init)),
     ]
-    let database = AppDatabase.empty()
-    let publisher = MessagesPublisher(database: database)
-    let model = MessagesSectionedViewModel(
-      peer: .user(id: 9_007), reversed: true,
-      initialState: .init(messages: [], loadedWindowMetadata: MessagesProgressiveViewModel.unknownLoadedWindowMetadata(for: [])),
-      database: database, publisher: publisher
+    // The reaction bar both menus show (the timeline's own and UIKit's) comes from the list's menu actions.
+    let actions = MessageMenuActions(
+      peerId: .user(id: 9_007), spaceId: nil, theme: ThemeManager.shared.snapshot(variant: .light)
     )
-    defer { model.dispose() }
     var full = MessageTestFixtures.compactText()
     var checked = 0
-    let list = MessagesCollectionView(
-      peerId: .user(id: 9_007), chatId: 9_007, spaceId: nil, isPreview: true,
-      theme: ThemeManager.shared.snapshot(variant: .light), viewModel: model,
-      messageViewImplementation: .legacy
-    )
     for tone in EmojiSkinTone.allCases {
       EmojiSkinTonePreferenceStore.set(tone)
       var seen = Set<String>()
@@ -63,7 +54,7 @@ struct MessageEmojiReactionDeviceTests {
         .filter { seen.insert($0).inserted }
       for (text, messageEmojis) in cases {
         full.message.text = text
-        let picker = list.reactionPickerForTesting(for: full)
+        let picker = actions.reactionPicker(for: full)
         let buttons = descendants(of: picker).compactMap { $0 as? UIButton }
         let emojiButtons = buttons.filter { $0.accessibilityIdentifier != "moreReactions" }
         let moreButtons = buttons.filter { $0.accessibilityIdentifier == "moreReactions" }

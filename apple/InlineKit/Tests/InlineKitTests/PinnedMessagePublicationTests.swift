@@ -25,7 +25,7 @@ struct PinnedMessagePublicationTests {
       try Message.filter(Message.Columns.chatId == first.chatId)
         .updateAll(db, [Message.Columns.pinned.set(to: false)])
     }
-    let model = MessagesSectionedViewModel(
+    let model = MessagesProgressiveViewModel(
       peer: .thread(id: 81_001),
       initialState: .init(messages: [first, second], loadedWindowMetadata: .init(messages: [first, second], holes: [])),
       database: database
@@ -35,7 +35,7 @@ struct PinnedMessagePublicationTests {
     try await queue.write { db in db.trace { reads.record($0) } }
     var changedIDs: [Int64] = []
     model.observe { update in
-      if case let .messagesUpdated(_, ids, _) = update { changedIDs = ids }
+      if case let .updated(messages, _, _) = update { changedIDs = messages.map(\.id) }
     }
 
     try await committedPinChange(chatId: first.chatId) {
@@ -98,7 +98,7 @@ struct PinnedMessagePublicationTests {
       try Chat(id: message.chatId, date: Date(), type: .thread, title: "Pins", spaceId: nil).insert(db)
       try message.message.insert(db)
     }
-    let model = MessagesSectionedViewModel(
+    let model = MessagesProgressiveViewModel(
       peer: .thread(id: message.chatId),
       initialState: .init(messages: [message], loadedWindowMetadata: .init(messages: [message], holes: [])),
       database: database

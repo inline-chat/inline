@@ -726,13 +726,6 @@ public class MessagesProgressiveViewModel {
     return true
   }
 
-  @discardableResult
-  public func reloadThreadAnchorFromLocal() -> Bool {
-    let previousAnchor = threadAnchor
-    loadThreadAnchorFromLocalIfNeeded()
-    return previousAnchor != threadAnchor
-  }
-
   /// Parent messages have their own chat sequence and admission token. Hydrate
   /// them with an exact parent query, independent of the reply transcript page.
   /// Call after attaching an observer; cells and row construction stay pure.
@@ -809,10 +802,6 @@ public class MessagesProgressiveViewModel {
         }
       }
     }
-  }
-
-  public func cancelThreadAnchorHydration() {
-    threadAnchorFetchTask?.cancel()
   }
 
   private struct ThreadAnchorSnapshot: Sendable {
@@ -1583,10 +1572,6 @@ public class MessagesProgressiveViewModel {
       return false
     }
     return true
-  }
-
-  nonisolated static func isNewerMessage(_ lhs: FullMessage, than rhs: FullMessage) -> Bool {
-    compareMessages(lhs, rhs) == .orderedDescending
   }
 
   private func stableSorted(_ batch: [FullMessage]) -> [FullMessage] {
