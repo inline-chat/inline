@@ -164,17 +164,27 @@ pub(crate) fn document(facts: &DocumentFacts<'_>) -> BotChatSettingsDocument {
     let settings = facts.settings;
     let mut agent = Vec::new();
     if !catalog.models.is_empty() {
+        let default_model = catalog.models.iter().find(|model| model.is_default);
         agent.push(select(
             ITEM_MODEL,
             "Model",
             settings.model.as_deref(),
-            catalog.models.iter().map(|model| {
-                (
-                    model.value.clone(),
-                    model.label.clone(),
-                    model.description.clone(),
-                )
-            }),
+            default_model.map(|model| model.label.as_str()),
+            // The default's row names its model, so that model isn't listed
+            // again unless the thread pinned it.
+            catalog
+                .models
+                .iter()
+                .filter(|model| {
+                    !model.is_default || settings.model.as_deref() == Some(model.value.as_str())
+                })
+                .map(|model| {
+                    (
+                        model.value.clone(),
+                        model.label.clone(),
+                        model.description.clone(),
+                    )
+                }),
         ));
     }
     let model = settings
@@ -183,10 +193,18 @@ pub(crate) fn document(facts: &DocumentFacts<'_>) -> BotChatSettingsDocument {
         .and_then(|id| catalog.models.iter().find(|model| model.value == id))
         .or_else(|| catalog.models.iter().find(|model| model.is_default));
     if let Some(model) = model.filter(|model| !model.reasoning.is_empty()) {
+        let default_effort = model.default_reasoning.as_deref().and_then(|id| {
+            model
+                .reasoning
+                .iter()
+                .find(|effort| effort.value == id)
+                .map(|effort| effort.label.as_str())
+        });
         agent.push(select(
             ITEM_REASONING,
             "Reasoning",
             settings.effort.as_deref(),
+            default_effort,
             model.reasoning.iter().map(|effort| {
                 (
                     effort.value.clone(),
@@ -323,6 +341,7 @@ fn permissions_item(catalog: &Catalog, shown: Option<&str>) -> BotChatSettingsIt
         ITEM_PERMISSIONS,
         "Permissions",
         shown,
+        None,
         chain_permission_modes(catalog).into_iter().map(|mode| {
             (
                 mode.value.clone(),
@@ -543,16 +562,27 @@ fn revision(facts: &DocumentFacts<'_>) -> String {
         .collect()
 }
 
+/// The first choice is the harness's default: named for what it runs when
+/// the harness says ("Opus 5.5", described "Default"), else "Default".
 fn select(
     id: &str,
     label: &str,
     current: Option<&str>,
+    default: Option<&str>,
     options: impl Iterator<Item = (String, String, Option<String>)>,
 ) -> BotChatSettingsItem {
+    let default = default.map(str::trim).filter(|name| !name.is_empty());
     let mut choices = vec![BotChatSettingsSelectOption {
         value: DEFAULT_VALUE.to_owned(),
-        label: "Default".to_owned(),
-        description: Some("What the harness uses on its own.".to_owned()),
+        label: default.unwrap_or("Default").to_owned(),
+        description: Some(
+            if default.is_some() {
+                "Default"
+            } else {
+                "What the harness uses on its own."
+            }
+            .to_owned(),
+        ),
         disabled: false,
     }];
     // Inline refuses a select with a blank label or value, a repeated value
@@ -1024,19 +1054,55 @@ mod tests {
             panic!("model select");
         };
         assert_eq!(value, DEFAULT_VALUE);
-        let values: Vec<&str> = options.iter().map(|option| option.value.as_str()).collect();
-        assert_eq!(values, [DEFAULT_VALUE, "sol", "luna"]);
-        // Reasoning follows the default model's efforts.
+        // The default's row names its model, which isn't listed again.
+        let shown: Vec<(&str, &str, Option<&str>)> = options
+            .iter()
+            .map(|option| {
+                (
+                    option.value.as_str(),
+                    option.label.as_str(),
+                    option.description.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (DEFAULT_VALUE, "Sol", Some("Default")),
+                ("luna", "Luna", None)
+            ]
+        );
+        // Reasoning follows the default model's efforts, its default named.
         let BotChatSettingsControl::Select { options, .. } =
             &item(&document, ITEM_REASONING).control
         else {
             panic!("reasoning select");
         };
         assert_eq!(options.len(), 3);
+        assert_eq!(options[0].label, "LOW");
+        assert_eq!(options[0].description.as_deref(), Some("Default"));
         assert!(matches!(
             item(&document, ITEM_FOLDER).control,
             BotChatSettingsControl::Info { .. }
         ));
+    }
+
+    #[test]
+    fn a_pinned_default_model_keeps_its_own_row() {
+        let catalog = catalog();
+        let settings = SettingsChange {
+            model: Some("sol".to_owned()),
+            ..SettingsChange::default()
+        };
+        let document = document(&facts(&catalog, &settings));
+        let BotChatSettingsControl::Select { value, options } =
+            &item(&document, ITEM_MODEL).control
+        else {
+            panic!("model select");
+        };
+        assert_eq!(value, "sol");
+        let values: Vec<&str> = options.iter().map(|option| option.value.as_str()).collect();
+        assert_eq!(values, [DEFAULT_VALUE, "sol", "luna"]);
     }
 
     /// Inline refuses the whole document when a select's value is not among
@@ -1133,6 +1199,7 @@ mod tests {
         let item = select(
             "x",
             "X",
+            None,
             None,
             [
                 ("a".to_owned(), "A".to_owned(), None),
