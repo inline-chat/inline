@@ -117,6 +117,8 @@ pub struct AgentInfo {
 pub struct ModelInfo {
     /// The value `set_model` / `--model` accepts (often an alias).
     pub value: String,
+    /// The model the value runs today (`default` → `claude-opus-5-5`).
+    pub resolved_model: Option<String>,
     pub display_name: Option<String>,
     pub description: Option<String>,
     pub supports_effort: Option<bool>,

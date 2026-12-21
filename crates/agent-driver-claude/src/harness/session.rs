@@ -40,7 +40,7 @@ use crate::client::{
     CancelSignal, ClaudeClient, ClientConfig, ClientEvent, ConnectError, ControlError,
     ControlHandler, IncomingCall,
 };
-use crate::control::{InitializeRequest, InitializeResponse};
+use crate::control::{InitializeRequest, InitializeResponse, ModelInfo};
 use crate::input::{Priority, UserMessage};
 use crate::mcp::{BoxFuture, SdkMcpServer, ToolDefinition, ToolOutput, ToolServer};
 use crate::options::{CommandSpec, LaunchOptions, ProcessHost, SessionStart};
@@ -218,6 +218,9 @@ struct HarnessState {
     health: RuntimeHealth,
     manifest: Option<CapabilityManifest>,
     catalogs: HashMap<PathBuf, CachedCatalog>,
+    /// The effort Claude Code applies when none is chosen, read with
+    /// `get_settings` from the catalog's short-lived process.
+    default_effort: Option<String>,
     help: Option<String>,
     sessions: HashMap<String, Weak<SessionInner>>,
     /// Sessions taken over from Claude's desktop app and not yet resumed
@@ -244,6 +247,7 @@ impl ClaudeHarness {
                 health: RuntimeHealth::Unknown,
                 manifest: None,
                 catalogs: HashMap::new(),
+                default_effort: None,
                 help: None,
                 sessions: HashMap::new(),
                 taken_over: HashSet::new(),
@@ -544,7 +548,12 @@ impl HarnessDriver for ClaudeHarness {
                     .and_then(Weak::upgrade)
             }) && let Some(init) = session.initialize.clone()
             {
-                return Ok(self.with_saved_projects(catalog_from(&init, &self.permission_modes())));
+                let default_effort = self.state().default_effort.clone();
+                return Ok(self.with_saved_projects(catalog_from(
+                    &init,
+                    default_effort.as_deref(),
+                    &self.permission_modes(),
+                )));
             }
             if let Some(cached) = self.state().catalogs.get(&folder)
                 && cached.at.elapsed() < CATALOG_TTL
@@ -567,7 +576,9 @@ impl HarnessDriver for ClaudeHarness {
             if let Some(session) = live
                 && let Some(init) = session.initialize.as_ref()
             {
-                let mut catalog = catalog_from(init, &self.permission_modes());
+                let default_effort = self.state().default_effort.clone();
+                let mut catalog =
+                    catalog_from(init, default_effort.as_deref(), &self.permission_modes());
                 if let Ok(usage) = session.client.get_usage(USAGE_TIMEOUT).await {
                     catalog.usage = super::mapper::plan_usage(&usage);
                 }
@@ -584,12 +595,23 @@ impl HarnessDriver for ClaudeHarness {
             .map_err(|error| DriverError::Unavailable(error.to_string()))?;
             // Best effort: API-key accounts and older CLIs have no plan usage.
             let usage = client.get_usage(USAGE_TIMEOUT).await;
+            // Launched without a thread's choices, this process applies the
+            // machine's default effort; older CLIs don't answer.
+            let default_effort = client
+                .get_settings(USAGE_TIMEOUT)
+                .await
+                .ok()
+                .and_then(|settings| applied_effort(&settings));
+            if default_effort.is_some() {
+                self.state().default_effort.clone_from(&default_effort);
+            }
             // The listing doesn't wait for the process to exit (up to 17 s
             // with its grace periods).
             tokio::spawn(async move {
                 client.close().await;
             });
-            let mut catalog = catalog_from(&init, &self.permission_modes());
+            let mut catalog =
+                catalog_from(&init, default_effort.as_deref(), &self.permission_modes());
             self.state().catalogs.insert(
                 folder,
                 CachedCatalog {
@@ -1035,7 +1057,11 @@ fn held_by(live: &LiveSession) -> HeldBy {
     }
 }
 
-fn catalog_from(init: &InitializeResponse, permission_modes: &[String]) -> Catalog {
+fn catalog_from(
+    init: &InitializeResponse,
+    default_effort: Option<&str>,
+    permission_modes: &[String],
+) -> Catalog {
     let option =
         |value: &str, label: Option<&str>, description: Option<&str>| DriverSettingOption {
             value: value.to_string(),
@@ -1044,26 +1070,7 @@ fn catalog_from(init: &InitializeResponse, permission_modes: &[String]) -> Catal
             disabled: false,
         };
     Catalog {
-        models: init
-            .models
-            .iter()
-            .map(|model| DriverModelOption {
-                value: model.value.clone(),
-                label: model
-                    .display_name
-                    .clone()
-                    .unwrap_or_else(|| model.value.clone()),
-                description: model.description.clone(),
-                reasoning: model
-                    .supported_effort_levels
-                    .iter()
-                    .flatten()
-                    .map(|level| option(level, None, None))
-                    .collect(),
-                default_reasoning: None,
-                is_default: model.value == "default",
-            })
-            .collect(),
+        models: models_from(&init.models, default_effort),
         speeds: Vec::new(),
         permission_modes: permission_modes
             .iter()
@@ -1104,6 +1111,93 @@ fn catalog_from(init: &InitializeResponse, permission_modes: &[String]) -> Catal
         // Saved project roots are added from Claude's global project metadata.
         folders: Vec::new(),
         usage: Vec::new(),
+    }
+}
+
+/// Claude Code lists its default as a `default` pseudo-model ("Default
+/// (recommended)") beside the model it resolves to. The catalog marks that
+/// model the default instead, so apps name it ("Opus 5.5"); the pseudo-model
+/// stays, relabeled, only when no listed model matches. `default_effort` is
+/// the effort Claude Code applies when none is chosen (`get_settings`).
+fn models_from(models: &[ModelInfo], default_effort: Option<&str>) -> Vec<DriverModelOption> {
+    let pseudo = models.iter().find(|model| model.value == "default");
+    let resolved = pseudo.and_then(|model| model.resolved_model.as_deref());
+    let target = resolved.and_then(|resolved| {
+        models.iter().position(|model| {
+            model.value != "default"
+                && (model.value == resolved || model.resolved_model.as_deref() == Some(resolved))
+        })
+    });
+    models
+        .iter()
+        .enumerate()
+        .filter(|(_, model)| model.value != "default" || target.is_none())
+        .map(|(index, model)| {
+            let reasoning: Vec<DriverSettingOption> = model
+                .supported_effort_levels
+                .iter()
+                .flatten()
+                .map(|level| DriverSettingOption {
+                    value: level.clone(),
+                    label: effort_label(level).to_string(),
+                    description: None,
+                    disabled: false,
+                })
+                .collect();
+            let is_pseudo = model.value == "default";
+            let label = if is_pseudo {
+                default_model_label(model)
+            } else {
+                model
+                    .display_name
+                    .clone()
+                    .unwrap_or_else(|| model.value.clone())
+            };
+            DriverModelOption {
+                value: model.value.clone(),
+                label,
+                description: model.description.clone(),
+                default_reasoning: default_effort
+                    .filter(|effort| reasoning.iter().any(|option| option.value == *effort))
+                    .map(str::to_string),
+                reasoning,
+                is_default: Some(index) == target || (is_pseudo && target.is_none()),
+            }
+        })
+        .collect()
+}
+
+/// The pseudo-model's real name: its description leads with it ("Opus 5.5 ·
+/// Best for everyday, complex tasks"), else the model it resolves to.
+fn applied_effort(settings: &Value) -> Option<String> {
+    settings
+        .pointer("/applied/effort")
+        .and_then(Value::as_str)
+        .filter(|effort| !effort.is_empty())
+        .map(str::to_string)
+}
+
+fn default_model_label(model: &ModelInfo) -> String {
+    model
+        .description
+        .as_deref()
+        .and_then(|description| description.split(" · ").next())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .or(model.resolved_model.as_deref())
+        .or(model.display_name.as_deref())
+        .unwrap_or(&model.value)
+        .to_string()
+}
+
+fn effort_label(level: &str) -> &str {
+    match level {
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "Extra high",
+        "max" => "Max",
+        other => other,
     }
 }
 
@@ -2076,6 +2170,79 @@ mod sample_tests {
     fn claude_offers_the_speak_gate_side_call() {
         let matrix = availability(&[], CORE_FLOOR);
         assert!(matrix.op(OpKind::Sample).is_supported());
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    fn models(value: serde_json::Value) -> Vec<ModelInfo> {
+        serde_json::from_value(value).unwrap()
+    }
+
+    /// Claude Code 2.1.332's listing, trimmed.
+    fn listing() -> Vec<ModelInfo> {
+        models(json!([
+            {"value": "default", "resolvedModel": "claude-opus-5-5",
+             "displayName": "Default (recommended)",
+             "description": "Opus 5.5 · Best for everyday, complex tasks",
+             "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+            {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5",
+             "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+            {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet 5.5",
+             "supportedEffortLevels": ["low", "medium", "high"]},
+            {"value": "claude-haiku-4-5-20251001", "displayName": "Haiku 4.5"}
+        ]))
+    }
+
+    #[test]
+    fn the_default_is_the_model_it_resolves_to() {
+        let catalog = models_from(&listing(), Some("medium"));
+        let values: Vec<&str> = catalog.iter().map(|model| model.value.as_str()).collect();
+        assert_eq!(values, ["opus", "sonnet", "claude-haiku-4-5-20251001"]);
+        let default: Vec<&str> = catalog
+            .iter()
+            .filter(|model| model.is_default)
+            .map(|model| model.label.as_str())
+            .collect();
+        assert_eq!(default, ["Opus 5.5"]);
+    }
+
+    #[test]
+    fn each_model_names_the_default_effort_it_supports() {
+        let catalog = models_from(&listing(), Some("xhigh"));
+        assert_eq!(catalog[0].default_reasoning.as_deref(), Some("xhigh"));
+        assert_eq!(catalog[0].reasoning[3].label, "Extra high");
+        // Sonnet here stops at high; Haiku 4.5 has no effort at all.
+        assert_eq!(catalog[1].default_reasoning, None);
+        assert_eq!(catalog[2].default_reasoning, None);
+        assert_eq!(models_from(&listing(), None)[0].default_reasoning, None);
+    }
+
+    #[test]
+    fn an_unmatched_default_keeps_its_entry_under_its_real_name() {
+        let catalog = models_from(
+            &models(json!([
+                {"value": "default", "resolvedModel": "claude-next",
+                 "displayName": "Default (recommended)",
+                 "description": "Next 1 · Best for everything"},
+                {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet 5.5"}
+            ])),
+            None,
+        );
+        assert_eq!(catalog[0].value, "default");
+        assert_eq!(catalog[0].label, "Next 1");
+        assert!(catalog[0].is_default);
+        assert!(!catalog[1].is_default);
+    }
+
+    #[test]
+    fn the_applied_effort_comes_from_get_settings() {
+        let settings =
+            json!({"effective": {}, "applied": {"model": "claude-opus-5-5", "effort": "medium"}});
+        assert_eq!(applied_effort(&settings).as_deref(), Some("medium"));
+        assert_eq!(applied_effort(&json!({"applied": {"effort": null}})), None);
     }
 }
 
