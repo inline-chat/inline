@@ -64,7 +64,7 @@ const itemOfRow = (row: MessageRow): ViewerItem | undefined => {
   return undefined
 }
 
-const itemOfInput = (input: OpenMediaInput): ViewerItem | undefined => {
+const itemOfInput = (input: OpenMediaInput, row: MessageRow | undefined): ViewerItem | undefined => {
   if (input.video) {
     const { width, height } = input.video
     return { key: `${input.rowId}:${input.key}`, rowId: input.rowId, kind: "video", video: input.video, width, height }
@@ -72,7 +72,14 @@ const itemOfInput = (input: OpenMediaInput): ViewerItem | undefined => {
   if (input.photo) {
     const size = largest(input.photo)
     if (!size) return undefined
-    return { key: `${input.rowId}:${input.key}`, rowId: input.rowId, kind: "photo", photo: input.photo, ...size }
+    return {
+      key: `${input.rowId}:${input.key}`,
+      rowId: input.rowId,
+      kind: "photo",
+      photo: input.photo,
+      ...(row ? { owner: { ...ownerOf(row), embedded: true } } : {}),
+      ...size,
+    }
   }
   return undefined
 }
@@ -94,7 +101,7 @@ export const viewerItems = (
   const ownMedia = input.kind === "photo" || input.kind === "video" || input.kind === "gif"
   const index = ownMedia ? items.findIndex((item) => item.rowId === input.rowId) : -1
   if (index >= 0) return { items, index }
-  const single = itemOfInput(input)
+  const single = itemOfInput(input, ownMedia ? undefined : rows.find((row) => row.id === input.rowId))
   return { items: single ? [single] : [], index: 0 }
 }
 
@@ -132,7 +139,7 @@ export class MediaViewerModel {
     const { sources } = options
     this.current = computed(() => {
       const item = this.items[this.#index.get()]
-      const row = item?.owner ? options.row?.(item.rowId) : undefined
+      const row = item?.owner && !item.owner.embedded ? options.row?.(item.rowId) : undefined
       return (row && itemOfRow(row)) ?? item
     })
     this.source = computed(() => {

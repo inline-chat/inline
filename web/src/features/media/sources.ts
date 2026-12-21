@@ -146,6 +146,8 @@ type Entry = {
   heldOnce: boolean
   active: boolean
   priority: "visible" | "opened"
+  /** What it is asked with before anyone opens or retries it. */
+  basePriority: "visible" | "opened"
   current: Subscription | undefined
   /** The subscription a retry or open replaced, kept until the new one answers. */
   previous: Subscription | undefined
@@ -261,6 +263,10 @@ export const createCoreMediaSources = (options: CoreMediaSourcesOptions): CoreMe
     if (existing) {
       const id = refId(target.ref)
       if (!existing.refs.has(id)) existing.refs.set(id, target.ref)
+      if (target.always && existing.basePriority === "visible") {
+        existing.basePriority = "opened"
+        if (!existing.active) existing.priority = "opened"
+      }
       return existing
     }
     const entry: Entry = {
@@ -271,7 +277,8 @@ export const createCoreMediaSources = (options: CoreMediaSourcesOptions): CoreMe
       elements: new Map(),
       heldOnce: false,
       active: false,
-      priority: "visible",
+      priority: target.always ? "opened" : "visible",
+      basePriority: target.always ? "opened" : "visible",
       current: undefined,
       previous: undefined,
       url: undefined,
@@ -421,7 +428,7 @@ export const createCoreMediaSources = (options: CoreMediaSourcesOptions): CoreMe
     unsubscribe(entry)
     if (entries.get(entry.key) === entry) entries.delete(entry.key)
     entry.active = false
-    entry.priority = "visible"
+    entry.priority = entry.basePriority
     batch(() => {
       entry.state.set(PENDING)
       entry.detail.set(WAITING)

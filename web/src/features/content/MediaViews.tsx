@@ -101,7 +101,7 @@ type RevealInput = {
   mediaKey: string
   photo: PhotoInfo | undefined
   box: Box
-  /** The message the photo belongs to, when it is the message's own media. */
+  /** The message the photo belongs to, when it is the message's own media; else it is one of the row's embedded photos. */
   owner?: MediaOwner | undefined
   thumbnail?: boolean
 }
@@ -121,7 +121,7 @@ function createRevealedImage(input: () => RevealInput): RevealedImage {
   // The media layer returns the same source for the same input, so this stops here when nothing it uses changed.
   const source = createMemo(() => {
     const { ctx, photo, box, owner, thumbnail } = input()
-    return photo ? ctx.env.sources.photo(photo, box, owner, thumbnail) : pendingSource
+    return photo ? ctx.env.sources.photo(photo, box, owner ?? ctx.embeddedOwner(), thumbnail) : pendingSource
   })
   const url = createMemo(() => readyUrl(source().state.get()))
   const reveal = createDerivedModel(() => {

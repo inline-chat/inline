@@ -79,6 +79,7 @@ Changes from either observer and from boxes leaving are coalesced to one update 
 
 - **Visible**: held entries shown by a visible box subscribe (priority `visible`).
 - **Nearby**: boxes within the margin whose entry has not subscribed go to the core as one `mediaHints` intent (message references only; attachments are local). The intent replaces the context's nearby set, so the set is the union of every timeline's; it is sent only when it changed (an empty set once, to clear).
+- **Photos in blocks and link previews** go through the core too (`photoFile` on the message reference), so an expired link is refreshed and they show offline once loaded. Their views offer no download, so they are asked for with priority `opened`, whatever the auto-download limits. Without a message ID or a file ID the row's signed URL is used as it is.
 - **Opened** is not a hint in the contract (`mediaHints` has only `nearby`): it is the subscription's priority, set by `retry()` and `open()`.
 
 ## Files

@@ -30,9 +30,9 @@ import {
   type UploadJobRecord,
 } from "../media"
 import { DbObjectKind, messageKey, type Message } from "../database/models"
-import { mediaContent } from "../queries/content"
+import { mediaContent, messageContent } from "../queries/content"
 import type { ReplicaView } from "../queries/view"
-import type { MediaContent, PhotoInfo } from "@inline/core-protocol"
+import type { ContentBlock, MediaContent, PhotoInfo } from "@inline/core-protocol"
 import type { ChatID } from "@inline/ids"
 
 type Claim = {
@@ -67,6 +67,47 @@ const largestPhotoSize = (photo: PhotoInfo) =>
     (best, size) => (!best || size.width * size.height > best.width * best.height ? size : best),
     undefined,
   )
+
+/** The photos in a message's blocks and link previews. */
+const embeddedPhotos = (message: Message): PhotoInfo[] => {
+  const photos: PhotoInfo[] = []
+  const walk = (blocks: readonly ContentBlock[]) => {
+    for (const block of blocks) {
+      if (block.kind === "image") {
+        if (block.image.photo) photos.push(block.image.photo)
+      } else if (block.kind === "album") {
+        for (const image of block.images) if (image.photo) photos.push(image.photo)
+      } else if (block.kind === "list") {
+        for (const item of block.items) walk(item.children)
+      } else if ("children" in block) walk(block.children)
+    }
+  }
+  const { fields } = messageContent(message)
+  walk(fields.blocks ?? [])
+  for (const attachment of fields.attachments ?? []) {
+    if (attachment.kind !== "urlPreview") continue
+    const { photo, authorPhoto, media } = attachment
+    const own =
+      media?.kind === "photo"
+        ? media.photo
+        : media?.kind === "video"
+          ? media.video.thumbnail
+          : media?.kind === "document"
+            ? media.document.thumbnail
+            : undefined
+    for (const candidate of [photo, own, authorPhoto]) if (candidate) photos.push(candidate)
+  }
+  return photos
+}
+
+/** The embedded photo (as a photo message's media) one of whose sizes is this file. */
+const embeddedPhoto = (message: Message, fileUniqueId: string): MediaContent | undefined => {
+  const photo = embeddedPhotos(message).find(
+    (candidate) =>
+      candidate.fileUniqueId === fileUniqueId || candidate.sizes.some((size) => size.fileUniqueId === fileUniqueId),
+  )
+  return photo && { kind: "photo", photo }
+}
 
 /** The cacheable file a message's media names for a reference. */
 export const assetForMessage = (
@@ -257,14 +298,17 @@ export class HostMedia {
       messageKey(String(location.chatId) as ChatID, String(location.messageId) as MessageID),
     )
     const media = message?.media != null ? mediaContent(message.media, message.isSticker === true) : undefined
+    const embedded = message && embeddedPhoto(message, asset.key.fileUniqueId)
     const ref: Extract<MediaRef, { kind: "message" }> = {
       kind: "message",
       chatId: String(location.chatId) as ChatID,
       messageId: String(location.messageId) as MessageID,
       ...(asset.key.variant !== "file" ? { size: asset.key.variant } : {}),
     }
-    const fresh = assetForMessage(media, ref) ?? assetForMessage(media, { ...ref, thumbnail: true })
-    return fresh?.url && fresh.url !== stale && fresh.key.fileUniqueId === asset.key.fileUniqueId ? fresh.url : undefined
+    for (const fresh of [assetForMessage(media, ref), assetForMessage(media, { ...ref, thumbnail: true }), assetForMessage(embedded, ref)]) {
+      if (fresh?.url && fresh.url !== stale && fresh.key.fileUniqueId === asset.key.fileUniqueId) return fresh.url
+    }
+    return undefined
   }
 
   async stop(options: { erase: boolean }) {
@@ -284,8 +328,10 @@ export class HostMedia {
       DbObjectKind.Message,
       messageKey(ref.chatId, ref.messageId),
     )
-    if (!message?.media) return undefined
+    if (!message) return undefined
     try {
+      if (ref.photoFile !== undefined) return assetForMessage(embeddedPhoto(message, ref.photoFile), ref)
+      if (!message.media) return undefined
       return assetForMessage(mediaContent(message.media, message.isSticker === true), ref)
     } catch {
       return undefined

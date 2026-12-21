@@ -94,6 +94,7 @@ These are waiting on the project owner and are tracked outside this repository: 
 
 Newest first. One line each: date, what changed, why.
 
+- 2026-12-21: Contract, optional (UI to core worker only, not the server): `MediaRef.photoFile` names a photo in a message's blocks or link previews. Those images used the row's signed URL directly. They go through the core now, which gets a fresh one when it is needed.
 - 2026-12-19: Contract, optional: `saveDraft.unseen` marks a draft typed before the stored one was known, and the core joins the two. Comparing revisions, which are counted per tab, dropped such text without a word when the chat was left or the page closed first.
 - 2026-12-19: Contract (UI to core worker only, not the server): either end of `trimWindow.keep` may be left out. A UI that keeps the last row it knows leaves that end open, because the core can already have rows past it; with a closed end the core dropped a message that had just been sent. `WindowResource.failed` also covers a first page that was never answered (30 s), and `WindowResource.failedEdge` (`older` or `newer`) says the same of a page at an end; the timeline's reserve at that end offers Try Again.
 - 2026-12-19: Paste reads HTML with `Document.parseHTML` (the HTML Sanitizer API) where the browser has it. `DOMParser` is refused by the content policy, so formatting was lost in the production build. Chosen over a third Trusted Types policy name, which would widen the content policy.

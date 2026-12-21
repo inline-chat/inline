@@ -51,6 +51,8 @@ export type MediaOwner = {
   readonly attachmentId: AttachmentId | undefined
   readonly clientKey: string | undefined
   readonly state: MessageState
+  /** The photo is one in the message's blocks or link previews, not its media (`RowContent.embeddedOwner`). */
+  readonly embedded?: true
 }
 
 /** How a send's upload is going. `fraction` is sent over total bytes (0 to 1), absent before the first progress. */
@@ -76,8 +78,8 @@ export type UploadSource = {
  *
  * `owner` names the message whose `media` this is (the message's own photo,
  * video, document or voice note); `thumbnail` says the photo is a video's or
- * document's thumbnail. Media that is not the message's own (block images,
- * link previews) is asked for without an owner.
+ * document's thumbnail. A photo in the message's blocks or link previews has
+ * an `embedded` owner.
  */
 export type MediaSources = {
   /** A photo (or a video's or document's thumbnail) for a box in CSS pixels. */

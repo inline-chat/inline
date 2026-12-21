@@ -298,6 +298,14 @@ describe("CoreMediaSources: retry, open, fallbacks", () => {
     expect(core.endpoint.commands("subscribe")).toHaveLength(0)
   })
 
+  it("a photo in a block or link preview is asked for through its message, whatever its size", () => {
+    const { core, sources, show } = setup()
+    show(sources.photo(photo(), box, owner(1, { embedded: true })))
+    const sub = core.mediaSubs()[0]!
+    expect(sub.priority).toBe("opened")
+    expect(sub.ref).toMatchObject({ kind: "message", messageId: "1", size: "f", photoFile: "F1f" })
+  })
+
   it("a send from this device shows its attachment's bytes; a video's thumbnail waits for the server", () => {
     const { core, sources, show } = setup()
     const local = owner(0, { messageId: undefined, attachmentId: "a".repeat(24), clientKey: "5", state: "sending" })

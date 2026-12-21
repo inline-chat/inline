@@ -37,6 +37,19 @@ describe("RowContent.mediaOwner", () => {
   })
 })
 
+describe("RowContent.embeddedOwner", () => {
+  it("names the message now, as one object, once it is on the server", () => {
+    let message = row()
+    const content = new RowContent(createContentEnv(), "7:r5", "outgoing", () => message)
+    expect(content.embeddedOwner()).toBeUndefined()
+    message = row({ state: "sent", messageId: "40" as MessageID })
+    const first = content.embeddedOwner()
+    expect(first).toMatchObject({ chatId: "7", messageId: "40", embedded: true })
+    message = { ...message, text: "edited" }
+    expect(content.embeddedOwner()).toBe(first)
+  })
+})
+
 describe("upload overlay rules", () => {
   it("shows for sending and failed rows only, with a ring that is never empty and full while processing", () => {
     expect(["sending", "failed", "sent", "uncertain"].map((state) => showsUpload(state as MessageRow["state"]))).toEqual([

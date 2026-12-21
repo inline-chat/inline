@@ -399,6 +399,22 @@ describe("media viewer", () => {
     expect(index).toBe(0)
   })
 
+  it("a block image keeps showing itself, asked for through its message", () => {
+    const { items, index } = viewerItems([photoRow(1)], { rowId: photoRow(1).id, key: "image@0", kind: "image", photo: photo("block"), video: undefined })
+    const owners: unknown[] = []
+    const media = fakeSources()
+    const model = new MediaViewerModel({
+      items,
+      index,
+      sources: { ...media.sources, photo: (...asked) => (owners.push(asked[2]), media.sources.photo(...asked)) },
+      row: () => photoRow(1),
+      dialog: () => ({ open: () => {}, close: () => {}, isOpen: signal(false) }),
+    })
+    expect(model.current.peek()?.photo?.id).toBe("block")
+    expect(owners[0]).toMatchObject({ messageId: "1", embedded: true })
+    model.dispose()
+  })
+
   it("loads its chunk on the first open, and a new open replaces the viewer", async () => {
     const value = signal<typeof import("./media-viewer-chunk") | undefined>(undefined)
     let loads = 0

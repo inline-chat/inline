@@ -58,7 +58,7 @@ export type MessageContentProps = {
 export function MessageContent(props: MessageContentProps) {
   const rowId = createMemo(() => props.message.id)
   const tone = createMemo(() => (props.message.out ? "outgoing" : "incoming"))
-  const row = createDerivedModel(() => new RowContent(props.env, rowId(), tone()))
+  const row = createDerivedModel(() => new RowContent(props.env, rowId(), tone(), () => props.message))
   const models = createMemo(() =>
     row().memo.read(props.message, props.env, row().disclosures.open.get(), props.highlightRanges),
   )

@@ -148,12 +148,14 @@ export type RosterResource = {
  *   type (`b`, `c`, `d`, `f`, ...: `chat-ui` `photoVariantFor`); absent, the
  *   photo's largest size, or the whole file for a video, document or voice.
  *   With `thumbnail`, `size` names a size of a video's or document's
- *   thumbnail photo instead.
+ *   thumbnail photo instead. With `photoFile`, the photo is not the message's
+ *   own media but one in its blocks or link previews, named by the file ID of
+ *   the size asked for.
  * - `attachment`: a file attached on this device (`attachFile`): its staged
  *   bytes, and its upload's progress.
  */
 export type MediaRef =
-  | { kind: "message"; chatId: ChatID; messageId: MessageID; size?: string; thumbnail?: boolean }
+  | { kind: "message"; chatId: ChatID; messageId: MessageID; size?: string; thumbnail?: boolean; photoFile?: string }
   | { kind: "attachment"; attachmentId: AttachmentId }
 
 export type MediaState =
