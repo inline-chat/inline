@@ -196,3 +196,5 @@ scripts/.release-tmp/
 # Embedded CLI adapter lockfiles are required by Rust include_bytes!.
 !cli/src/bridge/adapter_locks/amp/package-lock.json
 !cli/src/bridge/adapter_locks/claude/package-lock.json
+# create-dmg for macOS releases, pinned with its whole tree
+!scripts/macos/dmg/package-lock.json

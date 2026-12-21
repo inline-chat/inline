@@ -6,4 +6,5 @@
 - CLI release: from the root, `bun run release:cli --version <v> [--dry-run]` pushes the `cli-v<v>` tag and `cli-release.yml` publishes.
 - npm packages: from the root, `bun run release:npm <package> --version <v> [--dry-run]`.
 - macOS direct (Sparkle/DMG) release: `cd scripts && bun run macos:release-app -- --channel <stable|beta|tip>`.
+- create-dmg for releases is pinned in `scripts/macos/dmg/package-lock.json`. CI installs it with `npm ci --ignore-scripts` and rebuilds only its native modules; bump it there, never with a global install in CI.
 - macOS update signing key: `cd scripts && bun run macos:rotate-sparkle-key` checks that a swap can start; `--apply` does it and saves both keys to 1Password first. Run `--apply` only when asked for that exact swap.
