@@ -30,6 +30,8 @@ final class MessageMenuActions: NSObject {
   var react: (_ stableId: Int64, _ toggle: () -> Void) -> Void = { _, toggle in toggle() }
   /// The window the emoji sheet goes over when a menu is open, if any.
   var emojiSheetOverWindow: () -> UIWindow? = { nil }
+  /// Starts picking messages with this one; nil where the list can't.
+  var select: ((FullMessage) -> Void)?
   /// The emoji sheet closed.
   var onEmojiSheetDismissed: () -> Void = {}
 
@@ -265,7 +267,7 @@ final class MessageMenuActions: NSObject {
         title: String(localized: "Forward"),
         image: UIImage(systemName: "arrowshape.turn.up.right")
       ) { [weak self] _ in
-        self?.presentForwardSheet(fullMessage)
+        self?.presentForwardSheet([fullMessage])
       })
     }
 
@@ -299,6 +301,13 @@ final class MessageMenuActions: NSObject {
     var basicActions = actions
     if let editAction { basicActions.append(editAction) }
     basicActions.append(pinAction)
+    if select != nil, PickedMessages.canPick(message) {
+      basicActions.append(UIAction(
+        title: String(localized: "Select"), image: UIImage(systemName: "checkmark.circle")
+      ) { [weak self] _ in
+        self?.select?(fullMessage)
+      })
+    }
     if !basicActions.isEmpty {
       menuChildren.append(UIMenu(title: "", options: .displayInline, children: basicActions))
     }
@@ -650,11 +659,13 @@ final class MessageMenuActions: NSObject {
     }
   }
 
-  func presentForwardSheet(_ fullMessage: FullMessage) {
+  /// `onForward` runs once the reader has picked where they go.
+  func presentForwardSheet(_ messages: [FullMessage], onForward: (() -> Void)? = nil) {
     guard let viewController = presenter() else { return }
     let rootView = InlineUI.ForwardMessagesSheet(
-      messages: [fullMessage],
+      messages: messages,
       onSelect: { destination, selection in
+        onForward?()
         let destinationPeer = destination.peerId
         ChatState.shared.setForwardingMessages(
           peer: destinationPeer,
@@ -670,6 +681,7 @@ final class MessageMenuActions: NSObject {
         )
       },
       onSend: { destinations, selection in
+        onForward?()
         await Self.forwardMessages(destinations: destinations, selection: selection)
       }
     )

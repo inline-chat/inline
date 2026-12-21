@@ -5,6 +5,7 @@ import InlineKit
 import InlineMessageLayout
 import InlineUI
 import Logger
+import TextProcessing
 import Translation
 import UIKit
 
@@ -83,6 +84,17 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
   // Message menu
   private let menuActions: MessageMenuActions
   private var menu: TimelineMessageMenu!
+  /// The messages picked to copy, forward or delete together; nil while none are being picked.
+  private(set) var picked: PickedMessages?
+  /// Picking began, changed or ended (nil). The container puts its bar in the composer's place.
+  var onPickedChange: ((PickedMessages?) -> Void)?
+  /// Asked before picking begins: false while the composer can't give up its place.
+  var canBeginPicking: () -> Bool = { true }
+  /// The delete of these picks, while it is on its way: they stay as they are until it ends. Closing the
+  /// selection lets go of it, so it can't end the next one.
+  private var pendingDelete: UUID?
+  /// Which messages the reader may delete, read once as picking begins.
+  private var mayDelete: (Message) -> Bool = { _ in false }
 
   // Insets
   private var composeBottomInset: CGFloat = 0
@@ -400,7 +412,167 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
       guard let self, !menu.isActive else { return }
       onContextMenuDidEnd?()
     }
-    if !isPreview { menuActions.loadIntegrations() }
+    if !isPreview {
+      menuActions.loadIntegrations()
+      menuActions.select = { [weak self] message in self?.beginPicking(message) }
+    }
+  }
+
+  // MARK: - Picking messages
+
+  /// Starts picking with `message`; on an album, with all of it.
+  func beginPicking(_ message: FullMessage) {
+    guard !isPreview, picked == nil, PickedMessages.canPick(message.message), canBeginPicking() else { return }
+    let row = snapshot?.rows.first { Self.chatMessages($0).contains { $0.id == message.id } }
+    var picked = PickedMessages()
+    picked.toggle(row.map(Self.pickableMessages) ?? [message])
+    guard !picked.isEmpty else { return }
+    mayDelete = MessageDeletePolicy.checker(peer: peer)
+    setPicked(picked)
+  }
+
+  func endPicking() {
+    guard picked != nil else { return }
+    pendingDelete = nil
+    setPicked(nil)
+  }
+
+  #if DEBUG
+  /// Picks the newest `count` rows, for the harness.
+  func debugPick(_ count: Int) {
+    let rows = (snapshot?.rows ?? []).filter { !Self.pickableMessages($0).isEmpty }.suffix(count)
+    guard let first = rows.first.flatMap({ Self.pickableMessages($0).first }) else { return }
+    beginPicking(first)
+    for row in rows.dropFirst() { togglePick(row.id) }
+  }
+  #endif
+
+  private func togglePick(_ id: ChatRowID) {
+    // A tap that stops a fling only stops it.
+    guard var picked, pendingDelete == nil, CACurrentMediaTime() - list.lastFlightCatch > 0.15, let row = row(id)
+    else { return }
+    let messages = Self.pickableMessages(row)
+    guard !messages.isEmpty else { return }
+    picked.toggle(messages)
+    UISelectionFeedbackGenerator().selectionChanged()
+    setPicked(picked)
+  }
+
+  private func setPicked(_ picked: PickedMessages?) {
+    self.picked = picked
+    menu.isEnabled = picked == nil
+    list.pinsTakeTouches = picked == nil
+    refreshPicks(animated: true)
+    onPickedChange?(picked)
+  }
+
+  /// The rows on screen take up, change or drop their checkmarks. They are not planned again: nothing
+  /// they show changes, only where it is.
+  private func refreshPicks(animated: Bool) {
+    for placement in list.layout.placements {
+      guard let view = list.view(for: placement.id) as? TimelineRowView, let row = row(placement.id) else { continue }
+      let message = Self.actionMessage(of: row.content)
+      view.replyMessage = picked == nil && message?.canReply == true ? message : nil
+      view.messageActions = messageActions(for: row)
+      view.setPick(pick(for: row), animated: animated)
+    }
+  }
+
+  private static func pickableMessages(_ row: ChatRow) -> [FullMessage] {
+    chatMessages(row).filter { PickedMessages.canPick($0.message) }
+  }
+
+  /// How a row takes part while messages are being picked; nil when they aren't, or for a day or a line.
+  private func pick(for row: ChatRow) -> TimelineRowView.Pick? {
+    guard let picked, let message = row.content.message else { return nil }
+    let messages = Self.pickableMessages(row)
+    let id = row.id
+    let text = message.displayText ?? message.message.stringRepresentationPlain
+    let sender = message.message.out == true ? nil : message.from?.displayName
+    return TimelineRowView.Pick(
+      isOn: messages.isEmpty ? nil : picked.contains(messages),
+      tint: theme.primary.uiColor,
+      label: [sender, text].compactMap(\.self).joined(separator: ", "),
+      toggle: { [weak self] in self?.togglePick(id) }
+    )
+  }
+
+  /// The list changed: picks take their current content, and a deleted message is no longer picked.
+  private func updatePicked(_ snapshot: ChatRowSnapshot) {
+    guard var picked else { return }
+    let count = picked.count
+    picked.update(
+      loaded: snapshot.rows.flatMap(Self.chatMessages),
+      reachesOldest: snapshot.coverage.reachesOldest, reachesNewest: snapshot.coverage.reachesNewest
+    )
+    self.picked = picked
+    if picked.count != count { onPickedChange?(picked) }
+  }
+
+  func copyPicked() {
+    guard let picked, pendingDelete == nil else { return }
+    let parts = picked.messages.map { message in
+      MessageClipboardDocument.MessagePart(
+        senderId: message.message.fromId, senderName: message.from?.displayName ?? String(localized: "Unknown"),
+        blocks: clipboardBlocks(for: message)
+      )
+    }
+    let count = parts.count { !$0.blocks.isEmpty }
+    guard count > 0, MessageClipboard.write(MessageClipboardDocument(messages: parts)) else { return }
+    ToastManager.shared.showToast(
+      count == 1 ? String(localized: "Copied message") : String(localized: "Copied \(count) messages"),
+      type: .success, systemImage: "doc.on.doc"
+    )
+    endPicking()
+  }
+
+  /// A row on screen copies its blocks, so headings, lists, code and tables keep their shape, as copying
+  /// one message does; any other gives its text.
+  private func clipboardBlocks(for message: FullMessage) -> [MessageClipboardDocument.Block] {
+    let row = list.layout.placements.first { placement in
+      row(placement.id)?.content.message?.id == message.id
+    }
+    if let row, let document = TimelineMessageMenu.richCopy(in: list.view(for: row.id) as? TimelineRowView, for: message) {
+      return document.blocks
+    }
+    guard message.message.hasText, let text = message.displayText else { return [] }
+    let entities = message.translationEntities ?? message.message.entities
+    return [.paragraph(.init(string: text, entities: entities?.entities ?? []))]
+  }
+
+  func forwardPicked() {
+    guard let picked, !picked.isEmpty, pendingDelete == nil else { return }
+    menuActions.presentForwardSheet(picked.messages) { [weak self] in self?.endPicking() }
+  }
+
+  /// Whether the reader may delete every picked message.
+  var canDeletePicked: Bool {
+    guard let picked, !picked.isEmpty else { return false }
+    return picked.messages.allSatisfy { mayDelete($0.message) }
+  }
+
+  func deletePicked() {
+    // The exact messages the reader confirms; the list may change under the alert.
+    guard let messages = picked?.messages, let first = messages.first, pendingDelete == nil else { return }
+    MessageViewActions.confirmDeleteMessage(count: messages.count, from: findViewController()) { [weak self] in
+      let delete = UUID()
+      self?.pendingDelete = delete
+      Task { @MainActor [weak self] in
+        do {
+          // They stay on screen, still picked, until the server has deleted them.
+          try await MessageDeletion.delete(
+            messageIds: messages.map(\.message.messageId), peerId: first.message.peerId, chatId: first.message.chatId
+          )
+          if self?.pendingDelete == delete { self?.endPicking() }
+        } catch {
+          if self?.pendingDelete == delete { self?.pendingDelete = nil }
+          if error is CancellationError { return }
+          ToastManager.shared.showToast(
+            MessageDeletion.failureMessage(for: error, count: messages.count), type: .error
+          )
+        }
+      }
+    }
   }
 
   isolated deinit {
@@ -743,12 +915,14 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
       view.isSendTargetHidden = flightTargets.contains(id)
       // A swipe replies to a message that can take a reply; never to the thread's parent. On an
       // album it replies to the album's caption (or first) item.
-      if let message = Self.actionMessage(of: row.content), message.canReply {
+      if picked == nil, let message = Self.actionMessage(of: row.content), message.canReply {
         view.replyMessage = message
       } else {
         view.replyMessage = nil
       }
       view.messageActions = messageActions(for: row)
+      // Last: it shifts what the row shows.
+      view.setPick(pick(for: row), animated: false)
       if let message = Self.actionMessage(of: row.content),
          let (messageId, remaining) = row.content.messages.lazy.compactMap({ item in
            self.focusHighlightRemaining(for: item.message.messageId).map { (item.message.messageId, $0) }
@@ -835,7 +1009,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
   /// The actions button of a message row, shown when the user gave the hold another action; it opens
   /// the menu a hold would. Never on the thread's parent, as the collection view's cells.
   private func messageActions(for row: ChatRow) -> TimelineRowView.MessageActions? {
-    guard !isPreview, let message = Self.actionMessage(of: row.content),
+    guard !isPreview, picked == nil, let message = Self.actionMessage(of: row.content),
           TimelineMessageMenu.customHoldAction(for: message) != nil
     else { return nil }
     let id = row.id
@@ -1095,6 +1269,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
       SendMessageAnimationDiagnostics.debug("timeline localSend received inserted=\(update.diff.insertions.count)")
     }
     self.snapshot = snapshot
+    updatePicked(snapshot)
     rebuildDayRows()
     let diff = update.diff
     // An edit that extends a placed row's text streams: the pacer reveals it over the next frames and
@@ -2320,7 +2495,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
       guard let self, let message = item.message,
             let fullMessage = try? FullMessage.get(messageId: message.messageId, chatId: chatId)
       else { return }
-      menuActions.presentForwardSheet(fullMessage)
+      menuActions.presentForwardSheet([fullMessage])
     }
     actions.isAvailable = { [weak self] in self?.window != nil }
     // The server's rule: anyone in a DM, in a space your own messages or any as an admin.

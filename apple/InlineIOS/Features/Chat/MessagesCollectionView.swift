@@ -5186,7 +5186,7 @@ private extension MessagesCollectionView {
     }
 
     func presentForwardSheet(_ fullMessage: FullMessage) {
-      menuActions.presentForwardSheet(fullMessage)
+      menuActions.presentForwardSheet([fullMessage])
     }
 
 
