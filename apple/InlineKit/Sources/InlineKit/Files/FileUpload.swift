@@ -1414,7 +1414,10 @@ public actor FileUploader {
     let source = NativeLiveUploadSource()
     Task.detached {
       do {
-        _ = try await encode.result.value
+        let finished = try await encode.result.value
+        // Before the upload can finish, which then drops it: a retry uploads this file rather
+        // than encode the video again.
+        await Self.keepForRetry(finished, uploadId: uploadId, logicalID: logicalID, owner: owner)
         source.finish()
       } catch {
         source.fail(error)
@@ -1429,6 +1432,27 @@ public actor FileUploader {
       isAnimated: resolved.isAnimated,
       hasAudio: resolved.hasAudio
     ))
+  }
+
+  /// Stages a finished live encode as this upload's prepared video, which `prepareVideoForUpload`
+  /// reuses. Without it a retry would encode the video again.
+  private static func keepForRetry(
+    _ video: VideoCompressionResult,
+    uploadId: String,
+    logicalID: String,
+    owner: AuthAccountMutationToken
+  ) async {
+    let store = FileNativeUploadStagingStore.shared
+    do {
+      try Auth.shared.handle.validateAccountMutation(owner)
+      _ = try await store.stage(logicalID: logicalID, sourceURL: video.url)
+      try await store.recordPreparedVideo(.init(
+        fileName: "\(uploadId).mp4", mimeType: "video/mp4", width: video.width, height: video.height,
+        duration: video.duration, version: FileNativeUploadStagingStore.PreparedVideo.currentVersion
+      ), logicalID: logicalID)
+    } catch {
+      await store.discard(logicalID: logicalID)
+    }
   }
 
   private func prepareVideoForUpload(

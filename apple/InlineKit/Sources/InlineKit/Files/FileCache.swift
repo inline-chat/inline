@@ -857,10 +857,8 @@ public actor FileCache: Sendable {
     let hasAccess = url.startAccessingSecurityScopedResource()
     defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
 
-    try MediaUploadLimits.validate(fileURL: url, kind: .video)
-
     let assetBox = PreparationAssetBox(AVURLAsset(url: url))
-    let (width, height, durationSeconds, hasAudio) = try await TransferPreparation.withDeadline(
+    let (width, height, durationSeconds, hasAudio, uploadBytes) = try await TransferPreparation.withDeadline(
       seconds: 30, cancel: { assetBox.asset.cancelLoading() }
     ) {
       let asset = assetBox.asset
@@ -881,10 +879,16 @@ public actor FileCache: Sendable {
       }
       let durationSeconds = Int(seconds.rounded())
       let audioTracks = try? await asset.loadTracks(withMediaType: .audio)
-      return (width, height, durationSeconds, audioTracks?.isEmpty == false)
+      let uploadBytes = try await VideoCompressor.estimatedUploadByteCount(fileURL: url, asset: asset)
+      return (width, height, durationSeconds, audioTracks?.isEmpty == false, uploadBytes)
     }
     let asset = assetBox.asset
     try Task.checkCancellation()
+    // What the upload will likely send, not the file: a long 4K clip far over the limit often
+    // encodes to far less. The upload checks the real size.
+    if let limit = MediaUploadLimits.maximumByteCount(for: .video), uploadBytes > limit {
+      throw AttachmentSizeLimitError(maximumBytes: limit)
+    }
 
     // Keep cache-time work minimal for a faster compose/send path.
     // Upload preprocessing is responsible for any required normalization/transcode.
