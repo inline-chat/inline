@@ -105,7 +105,8 @@ final class MessagesCollectionView: UICollectionView {
   private var lastKnownNavBarBottom: CGFloat = 0
   private var needsContentInsetUpdateAfterContextMenu = false
   private var pendingScrollMessageID: Int64?
-  var reactionLandingMessageId: Int64?
+  /// The pending scroll is the reaction button's: its landing marks the newest reaction.
+  private var pendingScrollLandsOnReaction = false
   /// Initial opens jump without animation; later inset/layout passes would
   /// otherwise cancel an in-flight animation and leave the chat at the bottom.
   private var pendingScrollAnimated = true
@@ -538,8 +539,16 @@ final class MessagesCollectionView: UICollectionView {
     }
   }
 
+  func jumpToReaction(on messageID: Int64) {
+    scrollToMessageWhenAvailable(messageID, requiresExactMessage: false, landsOnReaction: true)
+  }
+
   func scrollToMessageWhenAvailable(_ messageID: Int64, requiresExactMessage: Bool = false) {
-    reactionLandingMessageId = nil
+    scrollToMessageWhenAvailable(messageID, requiresExactMessage: requiresExactMessage, landsOnReaction: false)
+  }
+
+  private func scrollToMessageWhenAvailable(_ messageID: Int64, requiresExactMessage: Bool, landsOnReaction: Bool) {
+    pendingScrollLandsOnReaction = landsOnReaction
     cancelContextMenuKeyboardRestoration()
     returnToLatestTask?.cancel()
     returnToLatestTask = nil
@@ -768,6 +777,8 @@ final class MessagesCollectionView: UICollectionView {
 
     didPlaceInitialUnread = true
     let animated = pendingScrollAnimated
+    let landsOnReaction = pendingScrollLandsOnReaction && displayedMessageID == requestedMessageID
+    pendingScrollLandsOnReaction = false
     pendingScrollMessageID = nil
     pendingScrollLoadTask?.cancel()
     pendingScrollLoadTask = nil
@@ -795,11 +806,10 @@ final class MessagesCollectionView: UICollectionView {
          let cell = cellForItem(at: currentIndexPath) as? MessageCollectionViewCell
       {
         cell.highlightBubble()
-        if reactionLandingMessageId == displayedMessageID, cell.showsNextMessageView {
+        if landsOnReaction, cell.showsNextMessageView {
           cell.nextMessageView?.playReactionLanding()
         }
       }
-      reactionLandingMessageId = nil
     }
     return true
   }

@@ -330,14 +330,8 @@ final class MessageReactionPillView: UIControl {
     CATransaction.setAnimationTimingFunction(nil)
     defer { CATransaction.commit() }
 
-    guard !UIAccessibility.isReduceMotionEnabled else {
-      guard case .new = arrival else { return }
-      let fade = CABasicAnimation(keyPath: "opacity")
-      fade.fromValue = 0
-      fade.duration = 0.16
-      layer.add(fade, forKey: Self.motionKey)
-      return
-    }
+    // With Reduce Motion the row applies without motion and calls nothing here; a jump's landing only stays still.
+    guard !UIAccessibility.isReduceMotionEnabled else { return }
 
     if case .new = arrival {
       // The bubble makes room first.

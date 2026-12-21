@@ -128,7 +128,6 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
   private var focusRevision = 0
   /// The message a jump highlighted and when its highlight ends, so a row shown again gets the rest.
   private var focusHighlight: (messageId: Int64, endsAt: CFTimeInterval)?
-  var reactionLandingMessageId: Int64?
   private var lastReadCandidate: Int64 = 0
   /// The coverage the last read was sent under; a new window reads its messages again.
   private var lastReadCoverage: MessageHistoryCoverageProjection?
@@ -181,6 +180,8 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     var highlights = true
     /// A row to land at the top instead of centring the message: a day's row, for a day pill's tap.
     var topRow: ChatRowID?
+    /// The reaction button's jump: the landing marks the message's newest reaction.
+    var landsOnReaction = false
   }
 
   /// A message the reader jumped from to the one its reply quotes. As Telegram keeps them, the scroll
@@ -1596,8 +1597,11 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     focusRevision &+= 1
   }
 
+  func jumpToReaction(on messageID: Int64) {
+    focus(messageID, requiresExactMessage: false, highlights: true, landsOnReaction: true)
+  }
+
   func scrollToMessageWhenAvailable(_ messageID: Int64, requiresExactMessage: Bool) {
-    reactionLandingMessageId = nil
     focus(messageID, requiresExactMessage: requiresExactMessage, highlights: true)
   }
 
@@ -1608,7 +1612,10 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     return snapshot.index(of: top) != nil ? .to(top, .top(0)) : .to(row, .top(0))
   }
 
-  private func focus(_ messageID: Int64, requiresExactMessage: Bool, highlights: Bool, topRow: ChatRowID? = nil) {
+  private func focus(
+    _ messageID: Int64, requiresExactMessage: Bool, highlights: Bool, topRow: ChatRowID? = nil,
+    landsOnReaction: Bool = false
+  ) {
     // An explicit focus wins over the unread line still being fetched and a return to latest.
     endUnreadFetch(placesLine: false)
     cancelPendingMessageFocus()
@@ -1623,7 +1630,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     }
     pendingFocus = PendingFocus(
       messageId: messageID, requiresExact: requiresExactMessage, animated: hasOpened, highlights: highlights,
-      topRow: topRow
+      topRow: topRow, landsOnReaction: landsOnReaction
     )
     // A row already loaded: there now, or where the chat opens (the first layout places it).
     if viewModel.historyCoverage.isCertifiedMessage(messageID) {
@@ -1732,6 +1739,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     let requested = pendingFocus?.messageId
     let animated = pendingFocus?.animated ?? true
     let highlights = pendingFocus?.highlights ?? true
+    let landsOnReaction = pendingFocus?.landsOnReaction ?? false
     pendingFocus = nil
     jumpTask = nil
     #if DEBUG
@@ -1762,8 +1770,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
       view.highlightBubble(
         outgoing: message.message.out == true, theme: theme, hold: hold, fadeIn: true, messageId: focus.messageId
       )
-      if reactionLandingMessageId == focus.messageId { view.shownMessageView?.playReactionLanding() }
-      reactionLandingMessageId = nil
+      if landsOnReaction { view.shownMessageView?.playReactionLanding() }
     }
   }
 

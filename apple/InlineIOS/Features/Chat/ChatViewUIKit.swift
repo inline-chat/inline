@@ -731,8 +731,7 @@ public class ChatContainerView: UIView {
     guard let navigator = activityNavigator else { return }
     Task { @MainActor [weak self] in
       guard let messageId = await navigator.nextReactionMessageId(), let self else { return }
-      self.messageList.scrollToMessageWhenAvailable(messageId)
-      self.messageList.reactionLandingMessageId = messageId
+      self.messageList.jumpToReaction(on: messageId)
     }
   }
 
