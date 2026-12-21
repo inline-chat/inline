@@ -260,6 +260,34 @@ pub(crate) fn report_bridge_runtime_error(
     );
 }
 
+/// `report_bridge_runtime_error` for the owner connection, minus the user's
+/// own network: a service that starts or reconnects while DNS, Wi-Fi or a VPN
+/// is down, or whose connect times out, is not a bridge failure. The caller
+/// passes whether the bridge's typed check already found it transient.
+pub(crate) fn report_bridge_owner_connection_error(
+    phase: &str,
+    error: &(dyn std::error::Error + 'static),
+    attempt: Option<u32>,
+    typed_transient: bool,
+) {
+    if is_owner_connection_noise(error, typed_transient) {
+        return;
+    }
+    report_bridge_runtime_error("owner", phase, error, attempt);
+}
+
+fn is_owner_connection_noise(
+    error: &(dyn std::error::Error + 'static),
+    typed_transient: bool,
+) -> bool {
+    typed_transient
+        || is_transient_network_text(&error.to_string())
+        || matches!(
+            classify_bridge_runtime_failure(error),
+            "inline_network" | "timeout"
+        )
+}
+
 /// A terminal needs-setup stop of the account service or of one agent.
 pub(crate) fn report_bridge_setup_required(target: &str, failure: &'static str) {
     // A missing or unsupported runtime on the user's machine (or a Dot that
@@ -1127,6 +1155,29 @@ mod tests {
             "io_error",
             "permission denied"
         )));
+    }
+
+    #[test]
+    fn owner_connection_reports_skip_the_users_network() {
+        let noise = |text: &str| is_owner_connection_noise(&std::io::Error::other(text.to_owned()), false);
+        for message in [
+            "error sending request for url (https://api.inline.chat/v1/getMe): client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known",
+            "Network: websocket error: IO error: tls handshake eof",
+            "realtime connect timed out after 15s",
+        ] {
+            assert!(noise(message), "{message}");
+        }
+        assert!(is_owner_connection_noise(
+            &std::io::Error::other("connection closed"),
+            true
+        ));
+        for message in [
+            "database disk image is malformed",
+            "InvalidInput: Bad request (HTTP 400)",
+            "owner session store could not be opened",
+        ] {
+            assert!(!noise(message), "{message}");
+        }
     }
 
     #[test]
