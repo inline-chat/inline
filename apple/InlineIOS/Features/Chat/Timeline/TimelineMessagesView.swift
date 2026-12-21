@@ -8,14 +8,12 @@ import Logger
 import Translation
 import UIKit
 
-/// The message list on `InlineTimeline`, hosted by `ChatContainerView`: the default list. Builds with
-/// developer tools can switch back to the collection view (`experimental.iosTimeline`).
+/// The message list on `InlineTimeline`, hosted by `ChatContainerView`.
 ///
-/// Rows come from the view model's row feed and are shown by the production `MessageView`, planned
-/// exactly as the collection view's cell plans it. The container owns the keyboard and the composer
+/// Rows come from the view model's row feed and are shown by the production `MessageView`. The container owns the keyboard and the composer
 /// and reports one compose area; this view turns it into the list's bottom inset in the same call.
 @MainActor
-final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAnimationListGate,
+final class TimelineMessagesView: UIView, SendMessageAnimationListGate,
   ChatMediaGalleryPresenting
 {
   let viewModel: MessagesProgressiveViewModel
@@ -565,11 +563,6 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     guard let placement = layout.placements.first(where: { $0.maxY > top + 0.5 }) else { return nil }
     return (placement.id, placement.y - top)
   }
-
-  // The container reports the whole compose area; these older, partial reports are not needed.
-  func setInitialComposeHeight(_: CGFloat) {}
-  func updateComposeInset(composeHeight _: CGFloat, animation _: ComposeHeightChangeAnimation) {}
-  func setComposeBottomOffset(_: CGFloat) {}
 
   // MARK: - Rows
 
@@ -1590,9 +1583,14 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     focusRevision &+= 1
   }
 
-  func scrollToMessageWhenAvailable(_ messageID: Int64, requiresExactMessage: Bool) {
+  func scrollToMessageWhenAvailable(_ messageID: Int64, requiresExactMessage: Bool = false) {
     focus(messageID, requiresExactMessage: requiresExactMessage, highlights: true)
   }
+
+  #if DEBUG
+  /// The message a focus is still on its way to, for tests.
+  var pendingMessageFocusIDForTesting: Int64? { pendingFocus?.messageId }
+  #endif
 
   /// Where a focus lands: its top row at the top when the window has it, else the message centred.
   private func focusScroll(_ row: ChatRowID, in snapshot: ChatRowSnapshot) -> TimelineScroll<ChatRowID> {

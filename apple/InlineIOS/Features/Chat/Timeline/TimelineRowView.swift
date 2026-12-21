@@ -16,7 +16,7 @@ final class TimelineRowView: UIView {
     case plain
     /// Tappable text, as the line without its band (the collapsed-history row).
     case action
-    /// A quiet line under the newest message with a moon, as `StatusNoticeCell` draws it.
+    /// A quiet line under the newest message with a moon.
     case notice
   }
 
@@ -420,7 +420,7 @@ final class TimelineRowView: UIView {
     label.text = text
     switch style {
       case .pill: label.font = .preferredFont(forTextStyle: .footnote)
-      // As `MessageListSeparatorCell` draws it (band and text colour set below), growing with the text size.
+      // Band and text colour set below, growing with the text size.
       case .line, .action: label.font = TimelineLabelMetrics.font(weight: .semibold, traits: traitCollection)
       case .plain: label.font = .preferredFont(forTextStyle: .caption1)
       case .notice: label.font = TimelineLabelMetrics.font(traits: traitCollection)
@@ -691,3 +691,16 @@ extension TimelineRowView: UIGestureRecognizerDelegate {
 
 /// The row's message actions button; the container's tap that puts the keyboard away leaves it alone.
 final class TimelineMessageActionsButton: UIButton {}
+
+private extension UIColor {
+  func lighten(by percentage: CGFloat) -> UIColor {
+    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+    guard getRed(&r, green: &g, blue: &b, alpha: &a) else { return self }
+    return UIColor(
+      red: min(r + (1 - r) * percentage, 1.0),
+      green: min(g + (1 - g) * percentage, 1.0),
+      blue: min(b + (1 - b) * percentage, 1.0),
+      alpha: a
+    )
+  }
+}

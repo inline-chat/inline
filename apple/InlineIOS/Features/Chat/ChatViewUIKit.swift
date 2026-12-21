@@ -29,11 +29,6 @@ public class ChatContainerView: UIView {
     }
   }
 
-  private enum ComposeBottomMode {
-    case safeArea
-    case keyboard
-  }
-
   private weak var edgePanGestureRecognizer: UIScreenEdgePanGestureRecognizer?
   private var restoresComposeFocusAfterContextMenu = false
   private lazy var sendAnimationCoordinator: SendMessageAnimationCoordinator? = isPreview
@@ -47,65 +42,15 @@ public class ChatContainerView: UIView {
     return gesture
   }()
 
-  private lazy var messagesCollectionView: MessagesCollectionView = {
-    let collectionView = MessagesCollectionView(
-      peerId: peerId,
-      chatId: chatId ?? 0,
-      spaceId: spaceId,
-      collapsedMaxId: collapsedMaxId,
-      isPreview: isPreview,
-      sendAnimationCoordinator: sendAnimationCoordinator,
-      theme: theme,
-      openAnchor: initialMessages?.openAnchor ?? .latest,
-      unreadFetchBoundary: initialMessages?.uncachedUnreadBoundary,
-      viewModel: MessagesSectionedViewModel(
-        peer: peerId,
-        chatId: chatId,
-        reversed: true,
-        initialState: initialMessages,
-        collapsedMaxId: collapsedMaxId
-      )
-    )
-    if !isPreview {
-      collectionView.onContextMenuWillDisplay = { [weak self] in
-        guard let self else { return }
-        restoresComposeFocusAfterContextMenu = restoresComposeFocusAfterContextMenu
-          || composeView.textView.isFirstResponder
-        // Cancel an already-tracking background tap as well as rejecting new
-        // taps. Otherwise the long-press touch-up can dismiss the keyboard.
-        keyboardDismissTapGestureRecognizer.isEnabled = false
-      }
-      collectionView.onContextMenuDidEnd = { [weak self] in
-        self?.restoreComposeFocusAfterContextMenu()
-      }
-      collectionView.onScrollAffordanceChanged = { [weak self] state in
-        self?.setScrollButtonShown(state.isVisible)
-        self?.scrollButton.setCount(state.unreadCount)
-      }
-      collectionView.onVisibleMessagesChanged = { [weak self] ids in
-        guard let navigator = self?.activityNavigator else { return }
-        if let ids {
-          navigator.noteVisible(messageIds: ids)
-        } else {
-          navigator.clearVisible()
-        }
-      }
-    }
-    collectionView.translatesAutoresizingMaskIntoConstraints = false
-    return collectionView
-  }()
-
-  /// The message list: the collection view, or the timeline behind its switch.
-  private lazy var messageList: any ChatMessageListHosting = {
-    guard usesTimeline else { return messagesCollectionView }
+  private lazy var messageList: TimelineMessagesView = {
     let timeline = TimelineMessagesView(
       peer: peerId, chatId: chatId, spaceId: spaceId, initialState: initialMessages,
       collapsedMaxId: collapsedMaxId, theme: theme, isPreview: isPreview
     )
     timeline.sendAnimationCoordinator = sendAnimationCoordinator
     timeline.isKeyboardVisible = { [weak self] in (self?.keyboardCoordinator?.height ?? 0) > 0 }
-    // As for the collection view: the composer gets its focus back after the menu, and a tap that
-    // puts the keyboard away waits while it is open.
+    // The composer gets its focus back after the menu, and a tap that puts the keyboard away waits
+    // while it is open.
     timeline.onContextMenuWillDisplay = { [weak self] in
       guard let self else { return }
       restoresComposeFocusAfterContextMenu = restoresComposeFocusAfterContextMenu
@@ -132,9 +77,8 @@ public class ChatContainerView: UIView {
     return timeline
   }()
 
-  // MARK: - Timeline keyboard (one owner)
+  // MARK: - Keyboard (one owner)
 
-  private let usesTimeline: Bool
   private var keyboardCoordinator: KeyboardCoordinator?
   private var isApplyingKeyboard = false
   /// Canvas below the composer while the keyboard is up: the system can draw the keyboard a few
@@ -147,10 +91,9 @@ public class ChatContainerView: UIView {
     return view
   }()
 
-  private func installTimelineKeyboard() {
+  private func installKeyboard() {
     let coordinator = KeyboardCoordinator(view: self)
-    // As the collection view's composer followed the keyboard layout guide: on iPad it rides on an
-    // undocked or split keyboard.
+    // On iPad the composer rides on an undocked or split keyboard.
     coordinator.followsUndockedKeyboard = traitCollection.userInterfaceIdiom == .pad
     // The idiom is unspecified until the view joins a window, so follow it from there.
     registerForTraitChanges([UITraitUserInterfaceIdiom.self]) { (view: ChatContainerView, _: UITraitCollection) in
@@ -165,7 +108,7 @@ public class ChatContainerView: UIView {
       return messageList.bounds.contains(messageList.convert(point, from: nil))
     }
     coordinator.sharesDrag = { [weak self] other in
-      (self?.messageList as? TimelineMessagesView)?.list.panGestureRecognizer === other
+      self?.messageList.list.panGestureRecognizer === other
     }
     coordinator.onChange = { [weak self] change in self?.applyKeyboard(change) }
     keyboardCoordinator = coordinator
@@ -208,7 +151,7 @@ public class ChatContainerView: UIView {
   }
 
   private func reportComposeArea(_ timing: TimelineTiming, isInteractive: Bool = false) {
-    guard usesTimeline, bounds.height > 0 else { return }
+    guard bounds.height > 0 else { return }
     // A preview has no composer: the list rests on the safe area.
     let composeTop = isPreview ? bounds.maxY - safeAreaInsets.bottom : composeContainerView.frame.minY
     messageList.composeAreaDidChange(
@@ -265,7 +208,6 @@ public class ChatContainerView: UIView {
     // An agent chat grows into its card inside the setters above. The handler
     // reads this lazy var, which is unset until this closure returns, so
     // subscribing any earlier re-runs the closure until the stack overflows.
-    messageList.setInitialComposeHeight(view.composeHeightConstraint.constant)
     view.onHeightChange = { [weak self] newHeight, animation in
       self?.handleComposeViewHeightChange(newHeight, animation: animation)
     }
@@ -330,24 +272,7 @@ public class ChatContainerView: UIView {
   private var activityState = ChatActivityNavigator.State.empty
   private var isFirstActivityState = true
 
-  private var usesIOS27KeyboardWorkaround: Bool {
-    if #available(iOS 27.0, *) {
-      return true
-    }
-    return false
-  }
-
-  private lazy var keyboardTrackingAccessoryView: KeyboardTrackingAccessoryView = {
-    let view = KeyboardTrackingAccessoryView()
-    view.onFrameChange = { [weak self] view in
-      self?.updateComposeForKeyboardAccessory(view)
-    }
-    return view
-  }()
-
   private var composeContainerViewBottomConstraint: NSLayoutConstraint?
-  private var composeBottomMode: ComposeBottomMode = .safeArea
-  private var isComposeKeyboardVisible = false
   private var pinnedHeaderHeightConstraint: NSLayoutConstraint?
 
   isolated deinit {
@@ -364,10 +289,8 @@ public class ChatContainerView: UIView {
     collapsedMaxId: Int64? = nil,
     initialMessages: MessagesProgressiveViewModel.InitialState? = nil,
     isPreview: Bool = false,
-    theme: IOSThemeSnapshot,
-    usesTimeline: Bool = false
+    theme: IOSThemeSnapshot
   ) {
-    self.usesTimeline = usesTimeline
     self.peerId = peerId
     self.chatId = chatId
     self.spaceId = spaceId
@@ -379,7 +302,6 @@ public class ChatContainerView: UIView {
     super.init(frame: .zero)
     setupViews()
     if !isPreview {
-      setupObservers()
       attachEdgePanHandlerIfNeeded()
     }
   }
@@ -398,7 +320,6 @@ public class ChatContainerView: UIView {
     sendAnimationCoordinator?.setSourceLayoutView(window == nil ? nil : messageList)
     if !isPreview {
       attachEdgePanHandlerIfNeeded()
-      resetComposeToSafeAreaIfKeyboardClosed()
     }
     keyboardCoordinator?.attach(to: window)
   }
@@ -407,23 +328,11 @@ public class ChatContainerView: UIView {
     super.layoutSubviews()
     // A new size (a rotation) can follow the keyboard's last notification: the keyboard is measured again.
     keyboardCoordinator?.viewDidLayout()
-    reportComposeBottomOffsetIfNeeded()
-    if usesTimeline, !isApplyingKeyboard {
+    if !isApplyingKeyboard {
       // The composer grew or the size changed: the list follows inside whatever animation this
       // layout pass belongs to, on the composer's own curve (`UIView.animate`, ease-in-out).
       reportComposeArea(.inherited(by: composeContainerView.layer))
     }
-  }
-
-  /// On iPad the compose's laid-out position is the only reliable keyboard signal: the
-  /// hardware keyboard shortcut bar and undocked keyboards report notification frames that
-  /// disagree with it. The list reserves exactly the space the compose occupies.
-  private func reportComposeBottomOffsetIfNeeded() {
-    guard !usesTimeline, traitCollection.userInterfaceIdiom == .pad, !isPreview, window != nil, bounds.height > 0
-    else { return }
-    let offset = max(0, bounds.maxY - composeContainerView.frame.maxY)
-    guard offset.isFinite else { return }
-    messageList.setComposeBottomOffset(offset)
   }
 
   // MARK: - Bot access
@@ -502,7 +411,7 @@ public class ChatContainerView: UIView {
   #if DEBUG
   /// The harness's stand-in for a DM peer's focus status: the line under the newest message.
   func debugSetStatusNotice(_ text: String?) {
-    (messageList as? TimelineMessagesView)?.viewModel.rowFeed.setStatusNotice(text)
+    messageList.viewModel.rowFeed.setStatusNotice(text)
   }
 
   /// The harness's stand-in for picking a photo: a generated image in the composer's attachment strip.
@@ -595,20 +504,14 @@ public class ChatContainerView: UIView {
       },
     ]))
 
-    if usesTimeline {
-      installTimelineKeyboard()
-      insertSubview(composeSkirt, belowSubview: composeContainerView)
-      NSLayoutConstraint.activate([
-        composeSkirt.topAnchor.constraint(equalTo: composeContainerView.bottomAnchor),
-        composeSkirt.leadingAnchor.constraint(equalTo: leadingAnchor),
-        composeSkirt.trailingAnchor.constraint(equalTo: trailingAnchor),
-        composeSkirt.heightAnchor.constraint(equalToConstant: 700),
-      ])
-    } else if usesIOS27KeyboardWorkaround {
-      composeView.textView.setKeyboardTrackingAccessoryView(keyboardTrackingAccessoryView)
-    } else {
-      keyboardLayoutGuide.followsUndockedKeyboard = true
-    }
+    installKeyboard()
+    insertSubview(composeSkirt, belowSubview: composeContainerView)
+    NSLayoutConstraint.activate([
+      composeSkirt.topAnchor.constraint(equalTo: composeContainerView.bottomAnchor),
+      composeSkirt.leadingAnchor.constraint(equalTo: leadingAnchor),
+      composeSkirt.trailingAnchor.constraint(equalTo: trailingAnchor),
+      composeSkirt.heightAnchor.constraint(equalToConstant: 700),
+    ])
 
     composeContainerViewBottomConstraint = composeContainerView.bottomAnchor
       .constraint(equalTo: safeAreaLayoutGuide.bottomAnchor)
@@ -743,287 +646,6 @@ public class ChatContainerView: UIView {
     }
   }
 
-  private func setupObservers() {
-    if usesTimeline {
-      // The keyboard coordinator is the only keyboard observer of this screen.
-    } else if usesIOS27KeyboardWorkaround {
-      NotificationCenter.default.addObserver(
-        self,
-        selector: #selector(keyboardFrameWillChange),
-        name: UIResponder.keyboardWillChangeFrameNotification,
-        object: nil
-      )
-      NotificationCenter.default.addObserver(
-        self,
-        selector: #selector(keyboardFrameDidChange),
-        name: UIResponder.keyboardDidChangeFrameNotification,
-        object: nil
-      )
-    } else {
-      NotificationCenter.default.addObserver(
-        self,
-        selector: #selector(keyboardWillShow),
-        name: UIResponder.keyboardWillShowNotification,
-        object: nil
-      )
-      NotificationCenter.default.addObserver(
-        self,
-        selector: #selector(keyboardWillHide),
-        name: UIResponder.keyboardWillHideNotification,
-        object: nil
-      )
-    }
-
-    NotificationCenter.default.addObserver(
-      self,
-      selector: #selector(applicationDidBecomeActive),
-      name: UIApplication.didBecomeActiveNotification,
-      object: nil
-    )
-  }
-
-  @objc private func keyboardWillShow(_ notification: Notification) {
-    guard !usesIOS27KeyboardWorkaround else {
-      return
-    }
-
-    let duration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0
-
-    guard composeView.textView.isFirstResponder else {
-      animateComposeSafeAreaReset(duration: duration, options: .curveEaseIn)
-      return
-    }
-
-    UIView.animate(
-      withDuration: duration,
-      delay: 0,
-      options: .curveEaseOut
-    ) {
-      self.isComposeKeyboardVisible = true
-      self.setComposeContainerBottom(to: self.keyboardLayoutGuide.topAnchor, mode: .keyboard)
-      self.layoutIfNeeded()
-    }
-  }
-
-  @objc private func keyboardWillHide(_ notification: Notification) {
-    guard !usesIOS27KeyboardWorkaround else {
-      return
-    }
-
-    let duration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0
-    animateComposeSafeAreaReset(duration: duration, options: .curveEaseIn)
-  }
-
-  @objc private func applicationDidBecomeActive() {
-    DispatchQueue.main.async { [weak self] in
-      self?.resetComposeToSafeAreaIfKeyboardClosed()
-    }
-  }
-
-  @objc private func keyboardFrameWillChange(_ notification: Notification) {
-    updateComposeForKeyboardFrame(notification, animated: true)
-  }
-
-  @objc private func keyboardFrameDidChange(_ notification: Notification) {
-    updateComposeForKeyboardFrame(notification, animated: false)
-  }
-
-  private func updateComposeForKeyboardFrame(_ notification: Notification, animated: Bool) {
-    guard usesIOS27KeyboardWorkaround,
-          window != nil,
-          let keyboardFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
-    else {
-      return
-    }
-
-    let isComposeFocused = composeView.textView.isFirstResponder
-
-    if isComposeFocused {
-      keyboardTrackingAccessoryView.resumeTracking()
-    }
-
-    guard var inset = keyboardOverlap(with: keyboardFrame) else {
-      if !isComposeFocused {
-        animateComposeSafeAreaReset(animated: animated, notification: notification)
-      }
-      return
-    }
-
-    // iPad: sending or reloading input views makes the hardware keyboard shortcut bar
-    // briefly report a hidden keyboard while it stays on screen. The tracking accessory
-    // has not moved, so its display link never corrects a reset. Trust what it measures.
-    if isComposeFocused, inset <= 0.5, traitCollection.userInterfaceIdiom == .pad,
-       let keyboardTop = keyboardTrackingAccessoryView.keyboardTop(in: self),
-       let measuredInset = normalizedKeyboardInset(fromKeyboardTop: keyboardTop),
-       measuredInset > 0.5
-    {
-      inset = measuredInset
-    }
-
-    let targetInset = isComposeFocused ? inset : 0
-    let update = {
-      guard self.setComposeKeyboardInset(targetInset) else { return }
-      self.layoutIfNeeded()
-    }
-
-    guard animated,
-          let duration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double,
-          duration > 0
-    else {
-      UIView.performWithoutAnimation(update)
-      return
-    }
-
-    UIView.animate(
-      withDuration: duration,
-      delay: 0,
-      options: keyboardAnimationOptions(from: notification),
-      animations: update
-    )
-  }
-
-  private func updateComposeForKeyboardAccessory(_ accessoryView: KeyboardTrackingAccessoryView) {
-    guard usesIOS27KeyboardWorkaround,
-          window != nil,
-          composeView.textView.isFirstResponder,
-          let keyboardTop = accessoryView.keyboardTop(in: self)
-    else {
-      return
-    }
-
-    guard let inset = normalizedKeyboardInset(fromKeyboardTop: keyboardTop) else { return }
-    UIView.performWithoutAnimation {
-      guard self.setComposeKeyboardInset(inset) else { return }
-      self.layoutIfNeeded()
-    }
-  }
-
-  private func keyboardOverlap(with keyboardFrame: CGRect) -> CGFloat? {
-    guard isFinite(keyboardFrame) else { return nil }
-    // Keyboard notification frames are in screen coordinates. Converting from the window
-    // (`from: nil`) only matches a full-screen window.
-    let keyboardFrameInView = if let screen = window?.windowScene?.screen {
-      convert(keyboardFrame, from: screen.coordinateSpace)
-    } else {
-      convert(keyboardFrame, from: nil)
-    }
-    return normalizedKeyboardInset(fromKeyboardTop: keyboardFrameInView.minY)
-  }
-
-  private func normalizedKeyboardInset(fromKeyboardTop keyboardTop: CGFloat) -> CGFloat? {
-    guard bounds.height > 0,
-          bounds.maxY.isFinite,
-          keyboardTop.isFinite
-    else {
-      return nil
-    }
-
-    let inset = bounds.maxY - keyboardTop
-    if inset <= 0.5 {
-      return 0
-    }
-
-    let maxInset = max(0, bounds.height - ComposeView.minHeight - (ComposeView.textViewVerticalMargin * 2))
-    // Foreground transitions can briefly report a keyboard top at the screen edge while the keyboard is closed.
-    guard inset <= maxInset else {
-      return nil
-    }
-
-    return min(bounds.height, inset)
-  }
-
-  private func isFinite(_ rect: CGRect) -> Bool {
-    rect.origin.x.isFinite
-      && rect.origin.y.isFinite
-      && rect.size.width.isFinite
-      && rect.size.height.isFinite
-  }
-
-  @discardableResult
-  private func setComposeKeyboardInset(_ inset: CGFloat) -> Bool {
-    let didResetMode = setComposeContainerBottom(to: safeAreaLayoutGuide.bottomAnchor, mode: .safeArea)
-    let insetFromSafeArea = max(0, inset - safeAreaInsets.bottom)
-    let constant = -insetFromSafeArea
-    let wasKeyboardVisible = isComposeKeyboardVisible
-    isComposeKeyboardVisible = inset > 0.5
-    guard didResetMode || abs((composeContainerViewBottomConstraint?.constant ?? 0) - constant) > 0.5 else {
-      return wasKeyboardVisible != isComposeKeyboardVisible
-    }
-    composeContainerViewBottomConstraint?.constant = constant
-    return true
-  }
-
-  @discardableResult
-  private func setComposeSafeAreaBottom() -> Bool {
-    let didResetMode = setComposeContainerBottom(to: safeAreaLayoutGuide.bottomAnchor, mode: .safeArea)
-    let wasKeyboardVisible = isComposeKeyboardVisible
-    isComposeKeyboardVisible = false
-    guard abs(composeContainerViewBottomConstraint?.constant ?? 0) > 0.5 else {
-      return didResetMode || wasKeyboardVisible
-    }
-    composeContainerViewBottomConstraint?.constant = 0
-    return true
-  }
-
-  private func resetComposeToSafeAreaIfKeyboardClosed() {
-    guard window != nil, !usesTimeline else { return }
-    guard !composeView.textView.isFirstResponder || !isComposeKeyboardVisible else { return }
-    UIView.performWithoutAnimation {
-      guard self.setComposeSafeAreaBottom() else { return }
-      self.layoutIfNeeded()
-    }
-  }
-
-  private func animateComposeSafeAreaReset(
-    animated: Bool = true,
-    duration: Double,
-    options: UIView.AnimationOptions
-  ) {
-    let update = {
-      guard self.setComposeSafeAreaBottom() else { return }
-      self.layoutIfNeeded()
-    }
-
-    guard animated, duration > 0 else {
-      UIView.performWithoutAnimation(update)
-      return
-    }
-
-    UIView.animate(
-      withDuration: duration,
-      delay: 0,
-      options: options,
-      animations: update
-    )
-  }
-
-  private func animateComposeSafeAreaReset(animated: Bool, notification: Notification) {
-    let duration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0
-    animateComposeSafeAreaReset(
-      animated: animated,
-      duration: duration,
-      options: keyboardAnimationOptions(from: notification)
-    )
-  }
-
-  @discardableResult
-  private func setComposeContainerBottom(to anchor: NSLayoutYAxisAnchor, mode: ComposeBottomMode) -> Bool {
-    guard composeBottomMode != mode else { return false }
-    composeContainerViewBottomConstraint?.isActive = false
-    composeContainerViewBottomConstraint = composeContainerView.bottomAnchor.constraint(equalTo: anchor)
-    composeContainerViewBottomConstraint?.isActive = true
-    composeBottomMode = mode
-    return true
-  }
-
-  private func keyboardAnimationOptions(from notification: Notification) -> UIView.AnimationOptions {
-    var options: UIView.AnimationOptions = [.beginFromCurrentState, .allowUserInteraction]
-    if let curve = notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber {
-      options.insert(UIView.AnimationOptions(rawValue: UInt(truncating: curve) << 16))
-    }
-    return options
-  }
-
   private func addMentionCompletionView() {
     let newMentionCompletionView = MentionCompletionView()
     newMentionCompletionView.translatesAutoresizingMaskIntoConstraints = false
@@ -1116,11 +738,6 @@ public class ChatContainerView: UIView {
         "compose height-change-deferred-to-list newHeight=\(String(format: "%.1f", newHeight))"
       )
       messageList.deferComposeInsetForPendingSendAnimation(composeHeight: newHeight)
-    } else {
-      messageList.updateComposeInset(
-        composeHeight: newHeight,
-        animation: animation
-      )
     }
 
     setNeedsLayout()
@@ -1139,42 +756,20 @@ public class ChatContainerView: UIView {
   }
 
   @objc private func handleEdgePan(_ gesture: UIGestureRecognizer) {
-    if usesTimeline {
-      // The system carries the keyboard with the popping screen, posts a hide when the swipe
-      // begins and brings the keyboard back without animation on cancel. Following any of that
-      // is the glitch: keep first responder, leave the composer where it is.
-      switch gesture.state {
-        case .began:
-          keyboardCoordinator?.suspend()
-        case .ended, .cancelled, .failed:
-          DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            self?.keyboardCoordinator?.resume()
-          }
-        default:
-          break
-      }
-      return
-    }
-    // Dismiss keyboard as soon as back-swipe begins and guard against auto-refocus after cancel.
+    // The system carries the keyboard with the popping screen, posts a hide when the swipe
+    // begins and brings the keyboard back without animation on cancel. Following any of that
+    // is the glitch: keep first responder, leave the composer where it is.
     switch gesture.state {
-    case .began:
-      messageList.cancelContextMenuKeyboardRestoration()
-      composeView.textView.isEditable = false
-      composeView.textView.resignFirstResponder()
-
-    case .ended, .cancelled, .failed:
-      // Briefly disable editing so the system doesn't restore the first responder on cancellation.
-      // Less than 0.3 s does not work.
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-        guard let self else { return }
-        composeView.textView.isEditable = true
-      }
-
-    default:
-      break
+      case .began:
+        keyboardCoordinator?.suspend()
+      case .ended, .cancelled, .failed:
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+          self?.keyboardCoordinator?.resume()
+        }
+      default:
+        break
     }
   }
-
   @objc private func handleTapOutsideCompose() {
     guard !messageList.isContextMenuInteractionActive,
           composeView.textView.isFirstResponder else { return }
@@ -1226,95 +821,6 @@ public class ChatContainerView: UIView {
   }
 }
 
-private final class KeyboardTrackingAccessoryView: UIView {
-  var onFrameChange: ((KeyboardTrackingAccessoryView) -> Void)?
-
-  private var displayLink: CADisplayLink?
-  private var lastScreenMaxY: CGFloat?
-
-  override init(frame: CGRect) {
-    super.init(frame: CGRect(origin: frame.origin, size: CGSize(width: frame.width, height: 1)))
-    backgroundColor = .clear
-    isUserInteractionEnabled = false
-    autoresizingMask = [.flexibleWidth]
-  }
-
-  convenience init() {
-    self.init(frame: CGRect(x: 0, y: 0, width: 0, height: 1))
-  }
-
-  @available(*, unavailable)
-  required init?(coder _: NSCoder) {
-    fatalError("init(coder:) has not been implemented")
-  }
-
-  deinit {
-    stopDisplayLink()
-  }
-
-  override var intrinsicContentSize: CGSize {
-    CGSize(width: UIView.noIntrinsicMetric, height: 1)
-  }
-
-  override func didMoveToWindow() {
-    super.didMoveToWindow()
-
-    if window == nil {
-      stopDisplayLink()
-      lastScreenMaxY = nil
-    } else {
-      resumeTracking()
-    }
-  }
-
-  func resumeTracking() {
-    guard window != nil else { return }
-    startDisplayLink()
-    _ = notifyIfNeeded(force: true)
-  }
-
-  func keyboardTop(in ownerView: UIView) -> CGFloat? {
-    guard let screenFrame = currentScreenFrame() else { return nil }
-    let frameInOwner = ownerView.convert(screenFrame, from: nil)
-    return frameInOwner.maxY
-  }
-
-  private func startDisplayLink() {
-    guard displayLink == nil else { return }
-    let link = CADisplayLink(target: self, selector: #selector(displayLinkTick))
-    link.add(to: .main, forMode: .common)
-    displayLink = link
-  }
-
-  private func stopDisplayLink() {
-    displayLink?.invalidate()
-    displayLink = nil
-  }
-
-  @objc private func displayLinkTick() {
-    notifyIfNeeded()
-  }
-
-  @discardableResult
-  private func notifyIfNeeded(force: Bool = false) -> Bool {
-    guard let screenFrame = currentScreenFrame() else { return false }
-    let screenMaxY = screenFrame.maxY
-    guard force || abs(screenMaxY - (lastScreenMaxY ?? .greatestFiniteMagnitude)) > 0.5 else { return false }
-    lastScreenMaxY = screenMaxY
-    onFrameChange?(self)
-    return true
-  }
-
-  private func currentScreenFrame() -> CGRect? {
-    guard let window else { return nil }
-
-    // The model frame can lag during interactive keyboard movement; sample presentation instead.
-    let currentLayer = layer.presentation() ?? layer
-    let frameInWindow = currentLayer.convert(currentLayer.bounds, to: window.layer)
-    return window.convert(frameInWindow, to: nil)
-  }
-}
-
 extension ChatContainerView: UIGestureRecognizerDelegate {
   public func gestureRecognizer(
     _ gestureRecognizer: UIGestureRecognizer,
@@ -1327,14 +833,7 @@ extension ChatContainerView: UIGestureRecognizerDelegate {
     // change the list's insets and cancel the scroll started by the button.
     var touchedView = touch.view
     while let view = touchedView {
-      if view is DateSeparatorView || view is TimelineDatePill {
-        return false
-      }
-      if let cell = view as? MessageCollectionViewCell,
-         cell.isMessageActionsButton(at: touch.location(in: cell)) {
-        return false
-      }
-      if view is TimelineMessageActionsButton {
+      if view is TimelineDatePill || view is TimelineMessageActionsButton {
         return false
       }
       if view === messageList {
@@ -1370,8 +869,6 @@ struct ChatViewUIKit: UIViewRepresentable {
   /// Set for a chat with a bot the viewer can't message.
   var noAccessNotice: BotNoAccessNotice? = nil
   var onMessageBotOwner: (Int64) -> Void = { _ in }
-  /// The new message list, read when the chat is built.
-  var usesTimeline = TimelineFeature.isEnabled(allowsOverride: SettingsBuildAudience.showsDebugTools)
 
   func makeUIView(context _: Context) -> ChatContainerView {
     let view = ChatContainerView(
@@ -1381,8 +878,7 @@ struct ChatViewUIKit: UIViewRepresentable {
       collapsedMaxId: collapsedMaxId,
       initialMessages: initialMessages,
       isPreview: isPreview,
-      theme: theme,
-      usesTimeline: usesTimeline
+      theme: theme
     )
     view.onRenameThread = isPreview ? nil : onRenameThread
     configureVoicePlaybackNavigation(view)

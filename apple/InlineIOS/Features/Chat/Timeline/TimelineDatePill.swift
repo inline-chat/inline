@@ -42,10 +42,9 @@ enum TimelineLabelMetrics {
   static func actionRowHeight(_ traits: UITraitCollection) -> CGFloat { 44 + growth(traits) }
 }
 
-/// The day badge of the timeline list, drawn like `DateSeparatorView` (which is built for the
-/// inverted collection view): a 12 pt label in a 20 pt capsule at the default text size, growing
-/// with it, glass while it floats over the messages, plain text inline. Both take a tap when given
-/// one, as every collection view badge did.
+/// The day badge of the timeline list: a 12 pt label in a 20 pt capsule at the default text size,
+/// growing with it, glass while it floats over the messages, plain text inline. Both take a tap
+/// when given one.
 @MainActor
 final class TimelineDatePill: UIView {
   /// The strip a day badge stands in, floating or as a row.

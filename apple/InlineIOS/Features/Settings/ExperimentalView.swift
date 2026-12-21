@@ -13,9 +13,6 @@ struct ExperimentalView: View {
   @AppStorage(MessageContextMenuFeature.preferenceKey)
   private var customContextMenuEnabled = true
 
-  @AppStorage(TimelineFeature.preferenceKey)
-  private var timelineEnabled = true
-
   @AppStorage(MessageAlbumView.layoutStyleKey)
   private var albumLayout = AlbumLayoutStyle.telegram.rawValue
 
@@ -64,14 +61,6 @@ struct ExperimentalView: View {
 
       if SettingsBuildAudience.showsDebugTools {
         Section {
-          SettingsItem(
-            icon: "list.bullet.rectangle.fill",
-            iconColor: .purple,
-            title: "New Message List"
-          ) {
-            Toggle("New Message List", isOn: $timelineEnabled)
-              .labelsHidden()
-          }
           SettingsItem(
             icon: "square.grid.2x2.fill",
             iconColor: .teal,

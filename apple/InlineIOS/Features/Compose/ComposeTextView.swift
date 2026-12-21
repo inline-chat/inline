@@ -170,13 +170,6 @@ class ComposeTextView: UITextView {
     NotificationCenter.default.removeObserver(self)
   }
 
-  func setKeyboardTrackingAccessoryView(_ view: UIView?) {
-    trackingAccessoryView = view
-    if isFirstResponder {
-      reloadInputViews()
-    }
-  }
-
   private func setupTextView() {
     backgroundColor = .clear
     allowsEditingTextAttributes = true
