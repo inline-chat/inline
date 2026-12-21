@@ -293,7 +293,8 @@ final class MessageAcknowledgementView: NSView {
       updateColors()
     }
     updateAccessibility(message, action: action)
-    let showsOtherMessage = messageId != message.id
+    // A pill made for a message's first Ack has shown nothing yet, so it is not switching messages.
+    let showsOtherMessage = messageId != nil && messageId != message.id
     messageId = message.id
     // The server confirms a taken-back Ack while its pill still leaves.
     if animated, !showsOtherMessage, isAnimatingRemoval, message.acknowledgementActors.isEmpty { return }
