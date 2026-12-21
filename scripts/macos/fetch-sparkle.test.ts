@@ -82,6 +82,15 @@ describe("fetch-sparkle.sh", () => {
     expect(existsSync(join(root, "sparkle/.sparkle-sha256"))).toBe(false);
   });
 
+  test("forgets its marker as soon as it starts changing a folder", () => {
+    writeFileSync(join(root, "other.zip"), "not sparkle");
+    mkdirSync(join(root, "sparkle"));
+    // Marked, but Info.plist is gone: an unpack that stopped halfway.
+    writeFileSync(join(root, "sparkle/.sparkle-sha256"), `${pinned}\n`);
+    expect(fetch("2.9.3", join(root, "other.zip")).exitCode).toBe(1);
+    expect(existsSync(join(root, "sparkle/.sparkle-sha256"))).toBe(false);
+  });
+
   test.skipIf(!existsSync(realZip))("unpacks a folder it did not check again from the matching zip beside it", () => {
     unchecked();
     copyFileSync(realZip, join(root, "sparkle/sparkle.zip"));
