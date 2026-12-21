@@ -134,8 +134,9 @@ public final class MediaVideoPlayer {
 
   // MARK: - State
 
+  /// Playing, or about to: the player itself stays paused while the audio session activates.
   public var isPlaying: Bool {
-    wantsPlay || startsAfterSeek || player.timeControlStatus != .paused
+    wantsPlay || startsAfterSeek || isStartingSession || player.timeControlStatus != .paused
   }
 
   /// Waiting on data (or on track inspection) while playback was asked for.
