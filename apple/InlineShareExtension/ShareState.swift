@@ -1351,7 +1351,12 @@ class ShareState: ObservableObject {
   /// little memory an extension gets, goes as a file, and so do MKV, FLV and WMV.
   private nonisolated func prepareForeignVideoForUpload(_ file: PreparedSharedFile) async throws -> PreparedSharedFile {
     do {
-      let url = try await VideoCompressor.shared.convertWebM(at: file.url, maxSourcePixels: Self.maxConvertedWebMPixels)
+      // Too large to send converted, the WebM may still go as a file.
+      let url = try await VideoCompressor.shared.convertWebM(
+        at: file.url,
+        maxSourcePixels: Self.maxConvertedWebMPixels,
+        maximumBytes: Int(Self.maxVideoFileSizeBytes)
+      )
       let baseName = (file.fileName as NSString).deletingPathExtension
       return PreparedSharedFile(
         url: url,
