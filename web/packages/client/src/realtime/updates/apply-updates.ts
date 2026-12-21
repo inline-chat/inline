@@ -1099,6 +1099,22 @@ const applyUpdate = (
  * what others sent before them may not be here yet, so the history between is
  * marked missing first.
  */
+/**
+ * Before these updates apply: when one deletes a chat's last message, read
+ * the newest stored ones, so the one before it becomes the last. Memory has
+ * few of them for a chat that is not open.
+ */
+export const hydrateNewLastMessages = async (db: Db, updates: readonly Update[]) => {
+  for (const { update } of updates) {
+    if (update.oneofKind !== "deleteMessages") continue
+    const { peerId, messageIds } = update.deleteMessages
+    const chatId = getChatIdForPeer(db, peerId)
+    const last = chatId && db.get(db.ref(DbObjectKind.Chat, chatId))?.lastMsgId
+    if (!chatId || last == null || !messageIds.some((id) => String(id) === last)) continue
+    await db.hydrateNewestMessages(chatId, messageIds.length + 1)
+  }
+}
+
 export const applySentUpdates = (db: Db, updates: Update[]): UpdateApplyReport => {
   let report = emptyReport()
   db.batch(() => {

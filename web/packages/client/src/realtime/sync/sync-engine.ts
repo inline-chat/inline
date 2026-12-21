@@ -26,6 +26,7 @@ import { provenRanges } from "../../database/history-coverage"
 import {
   applyUpdates,
   applyUpdateSidecars,
+  hydrateNewLastMessages,
   type UpdateSidecarReport,
 } from "../updates/apply-updates"
 import {
@@ -229,8 +230,8 @@ export class SyncEngine {
   constructor(options: SyncEngineOptions) {
     this.db = options.db
     this.client = options.client
-    this.storage = options.storage ?? new DbSyncStorage(options.db)
     this.log = options.logger ?? new Log("RealtimeV2.Sync")
+    this.storage = options.storage ?? new DbSyncStorage(options.db, this.log)
     this.now = options.now ?? (() => Math.floor(Date.now() / 1_000))
     this.limiter = new FetchLimiter(options.maxConcurrentFetches ?? 4)
     this.retryDelaysMs =
@@ -471,6 +472,7 @@ export class SyncEngine {
       await this.db.hydrateDeferredUpdatesForMessageKeys(
         deferredMessageKeysFromUpdates(direct),
       )
+      await hydrateNewLastMessages(this.db, direct)
       await this.db.commit(() => {
         applyUpdates(this.db, direct, "realtime")
       })
@@ -803,6 +805,7 @@ export class SyncEngine {
     await this.db.hydrateDeferredUpdatesForMessageKeys(
       deferredMessageKeysFromUpdates(updates),
     )
+    await hydrateNewLastMessages(this.db, updates)
     let counted: UpdateSidecarReport["countedChats"] = []
     const fence = this.fencedApply(key, () => {
       this.db.batch(() => {

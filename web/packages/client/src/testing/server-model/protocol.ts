@@ -41,6 +41,8 @@ export type ModelMessage = {
   text: string
   date: bigint
   editDate?: bigint
+  /** Edits so far (`Message.rev`). */
+  rev?: bigint
   /** Set for messages the model's own user sent through `sendMessage`. */
   randomId?: bigint
   replyToMsgId?: bigint
@@ -82,6 +84,7 @@ export const encodeMessage = (message: ModelMessage, selfUserId: bigint): Messag
   message: message.text,
   out: message.fromId === selfUserId,
   date: message.date,
+  rev: message.rev ?? 0n,
   ...(message.editDate != null ? { editDate: message.editDate } : {}),
   ...(message.replyToMsgId != null ? { replyToMsgId: message.replyToMsgId } : {}),
   ...(message.media ? { media: message.media } : {}),

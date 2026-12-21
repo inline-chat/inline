@@ -140,3 +140,27 @@ describe("Inline model mappers", () => {
     ).toBe(false)
   })
 })
+
+describe("a user's cleared fields", () => {
+  const ada = { id: 7n, firstName: "Ada", lastName: "Lovelace", username: "ada", timeZone: "Europe/London", email: "ada@example.com" }
+
+  it("go when the server sends the user whole", () => {
+    const db = new Db({ autoHydrate: false })
+    upsertUser(db, ada)
+    upsertUser(db, { id: 7n, firstName: "Ada", min: false })
+    const user = db.get(db.ref(DbObjectKind.User, userId(7)))
+    expect(user?.firstName).toBe("Ada")
+    expect(user?.lastName).toBeUndefined()
+    expect(user?.username).toBeUndefined()
+    expect(user?.timeZone).toBeUndefined()
+    // Contact details come only in some of a user's own snapshots: absence says nothing.
+    expect(user?.email).toBe("ada@example.com")
+  })
+
+  it("stay when the server sends the short form, which leaves fields out", () => {
+    const db = new Db({ autoHydrate: false })
+    upsertUser(db, ada)
+    upsertUser(db, { id: 7n, firstName: "Ada", min: true })
+    expect(db.get(db.ref(DbObjectKind.User, userId(7)))).toMatchObject({ lastName: "Lovelace", username: "ada", timeZone: "Europe/London" })
+  })
+})

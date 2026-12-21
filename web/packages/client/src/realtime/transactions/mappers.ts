@@ -69,6 +69,22 @@ const upsert = <K extends DbObjectKind, O extends DbUser | DbDialog | DbChat | D
   }
 }
 
+/**
+ * What a whole (not `min`) user states by leaving it out: it was cleared
+ * (InlineKit's `User.save`). Not the email: it is in some of a user's own
+ * snapshots only.
+ */
+const CLEARABLE_USER_FIELDS = ["firstName", "lastName", "username", "pendingSetup", "timeZone", "profilePhoto"] as const
+
+/** Drop these fields of a stored row where the incoming one has none: `update` keeps what is left out. */
+const clearOmitted = <O extends DbUser | DbMessage>(db: Db, stored: O, incoming: O, fields: readonly (keyof O)[]) => {
+  const cleared = fields.filter((field) => stored[field] !== undefined && incoming[field] === undefined)
+  if (cleared.length === 0) return
+  const rest = { ...stored }
+  for (const field of cleared) delete rest[field]
+  db.replace(rest)
+}
+
 export const upsertUser = (db: Db, user: User) => {
   const id = userId(user.id)
   const model: DbUser = {
@@ -93,6 +109,8 @@ export const upsertUser = (db: Db, user: User) => {
         }
       : undefined,
   }
+  const existing = db.get(db.ref(DbObjectKind.User, id))
+  if (existing && !user.min) clearOmitted(db, existing, model, CLEARABLE_USER_FIELDS)
   upsert(db, model)
 }
 
@@ -325,6 +343,10 @@ export const messageModel = (message: Message): DbMessage => {
   }
 }
 
+/**
+ * Store a message the server sent. A copy older than the stored one (`rev`)
+ * changes nothing, as in InlineKit's `protocolSaveDisposition`.
+ */
 export const upsertMessage = (
   db: Db,
   message: Message,
@@ -334,7 +356,8 @@ export const upsertMessage = (
      * and an edit without blocks clears them (InlineKit's edit path saves
      * with `preserveExistingBlockContentWhenMissing: false`). Other
      * snapshots keep stored blocks they leave out. `via`, `subthread` and
-     * `replyQuote` are always kept when omitted.
+     * `replyQuote` are always kept when omitted; the text, its entities and
+     * the buttons never are.
      */
     replaceBlockContent?: boolean
     /**
@@ -348,16 +371,17 @@ export const upsertMessage = (
   const existing = db.get(
     db.ref(DbObjectKind.Message, model.id),
   )
+  if (existing && (model.rev ?? 0n) < (existing.rev ?? 0n)) return
   if (existing?.reactionIntents?.length) {
     model.reactionIntents = existing.reactionIntents
   }
-  if (
-    existing?.blockContent != null &&
-    model.blockContent == null &&
-    options.replaceBlockContent
-  ) {
-    const { blockContent: _cleared, ...rest } = existing
-    db.replace(rest)
+  if (existing) {
+    clearOmitted(db, existing, model, [
+      "message",
+      "entities",
+      "actions",
+      ...(options.replaceBlockContent ? (["blockContent"] as const) : []),
+    ])
   }
   upsert(db, model)
   replayDeferredMessageUpdates(db, model.id)
@@ -373,11 +397,17 @@ export const upsertMessage = (
       db.markHistoryMissing(model.chatId, model.messageId)
     }
     db.certifyLastMessage(model.chatId, model.messageId)
-    db.update({
-      ...chat,
-      lastMsgId: model.messageId,
-      date: model.date ?? chat.date,
-    })
+    // A message being sent, or that failed, stays the last one until a later one comes (InlineKit's
+    // `shouldAdvanceLastMessage`): any server ID is above its temporary one.
+    const last = db.get(db.ref(DbObjectKind.Message, messageKey(model.chatId, chat.lastMsgId ?? model.messageId)))
+    const behindSend = last != null && BigInt(last.messageId) < 0n && (model.date ?? 0) <= (last.date ?? 0)
+    if (!behindSend) {
+      db.update({
+        ...chat,
+        lastMsgId: model.messageId,
+        date: model.date ?? chat.date,
+      })
+    }
   }
   db.includeMessageInActiveLatestWindow(model)
 }

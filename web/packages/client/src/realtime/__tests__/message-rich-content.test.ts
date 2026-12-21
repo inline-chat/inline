@@ -1,6 +1,7 @@
 import {
   BlockContent,
   Message as ProtoMessage,
+  MessageEntity_Type,
   MessageSubthread_Kind,
   Photo_Format,
   Update,
@@ -20,7 +21,9 @@ import { applyUpdates } from "../updates/apply-updates"
  * stored on the message row and survives SQLite, including int64 IDs and
  * bytes inside blocks. Edits and partial snapshots follow InlineKit: an edit
  * replaces block content (and clears it when absent); other snapshots keep
- * it; `via`, `subthread` and `replyQuote` are kept when omitted.
+ * it; `via`, `subthread` and `replyQuote` are kept when omitted. The text,
+ * its entities and the bot's buttons are always the incoming ones: the server
+ * leaves out what a message no longer has.
  */
 
 const stripped = new Uint8Array([1, 2, 3, 250])
@@ -159,5 +162,37 @@ describe("rich message content in the replica", () => {
     expect(message?.attachments?.attachments).toHaveLength(1)
     expect(message?.blockContent).toEqual(blocks)
     expect(message?.via).toEqual(rich.via)
+  })
+
+  it("an edit that removes the formatting, the mention or the buttons removes them here", () => {
+    const db = new Db({ autoHydrate: false })
+    upsertMessage(db, {
+      ...rich,
+      rev: 1n,
+      entities: { entities: [{ type: MessageEntity_Type.BOLD, offset: 0n, length: 5n, entity: { oneofKind: undefined } }] },
+      actions: { rows: [{ actions: [] }] },
+    })
+    const { entities: _entities, actions: _actions, ...plain } = rich
+    applyUpdates(db, [
+      Update.create({
+        seq: 2,
+        date: 2n,
+        update: { oneofKind: "editMessage", editMessage: { message: { ...plain, message: "plain now", rev: 2n } } },
+      }),
+    ])
+    const message = db.get(db.ref(DbObjectKind.Message, key))
+    expect(message?.message).toBe("plain now")
+    expect(message?.entities).toBeUndefined()
+    expect(message?.actions).toBeUndefined()
+    expect(message?.via).toEqual(rich.via)
+  })
+
+  it("an older copy of a message changes nothing", () => {
+    const db = new Db({ autoHydrate: false })
+    upsertMessage(db, { ...rich, message: "third", rev: 3n })
+    upsertMessage(db, { ...rich, message: "second", rev: 2n })
+    expect(db.get(db.ref(DbObjectKind.Message, key))?.message).toBe("third")
+    upsertMessage(db, { ...rich, message: "third, with a fresh link", rev: 3n })
+    expect(db.get(db.ref(DbObjectKind.Message, key))?.message).toBe("third, with a fresh link")
   })
 })

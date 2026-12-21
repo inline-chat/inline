@@ -48,7 +48,7 @@ export { GetChatTransaction, getChat } from "./get-chat"
 export {
   GetChatHistoryMode,
   GetChatHistoryTransaction,
-  getChatHistory,
+  getChatHistory, queryChatHistory,
   type GetChatHistoryContext,
 } from "./get-chat-history"
 export { GetMessagesTransaction, getMessages } from "./get-messages"

@@ -7,7 +7,7 @@ import { isServerMessageId } from "../queries/rows"
 import { sortSidebar } from "../queries/sidebar"
 import type { ReplicaView } from "../queries/view"
 import type { RealtimeClient } from "../realtime/realtime"
-import { getChatHistory } from "../realtime/transactions"
+import { queryChatHistory } from "../realtime/transactions"
 import { inputPeerForChat } from "./peers"
 import { historyAnchor } from "./windows"
 
@@ -67,19 +67,18 @@ export class HistoryPrefetch {
       const peerId = inputPeerForChat(db, chat.id)
       const half = Math.floor(pageSize / 2)
       try {
-        await realtime.query(
-          getChatHistory(
-            around
-              ? {
-                  peerId,
-                  mode: GetChatHistoryMode.HISTORY_MODE_AROUND,
-                  anchorId: around,
-                  beforeLimit: half,
-                  afterLimit: half,
-                  includeAnchor: true,
-                }
-              : { peerId, mode: GetChatHistoryMode.HISTORY_MODE_LATEST, limit: pageSize },
-          ),
+        await queryChatHistory(
+          realtime,
+          around
+            ? {
+                peerId,
+                mode: GetChatHistoryMode.HISTORY_MODE_AROUND,
+                anchorId: around,
+                beforeLimit: half,
+                afterLimit: half,
+                includeAnchor: true,
+              }
+            : { peerId, mode: GetChatHistoryMode.HISTORY_MODE_LATEST, limit: pageSize },
         )
       } catch (error) {
         this.options.onError(error)

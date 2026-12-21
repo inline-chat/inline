@@ -1,4 +1,4 @@
-import { DialogFollowMode } from "@inline-chat/protocol/core"
+import { DialogFollowMode, RpcError_Code } from "@inline-chat/protocol/core"
 import {
   newClientKey,
   rowKey,
@@ -182,5 +182,43 @@ describe("sidebar rows", () => {
     await mh.final("d1")
     await mh.until(() => row(mh, rowKey("draft", quiet)) != null, "draft row")
     expect(row(mh, rowKey("draft", quiet))).toMatchObject({ text: "reply later" })
+  })
+
+  it("falls back to the message before when the last one of a chat nobody opened is deleted", async () => {
+    const mh = new ModelHost()
+    running.push(mh)
+    mh.model.addUser(2n, "Ada")
+    mh.model.addChat({ id: 10n, participants: [2n] })
+    for (let i = 1; i <= 5; i += 1) mh.model.postMessage({ chatId: 10n, fromId: 2n, text: `m${i}` })
+    await mh.seedDisk()
+    await mh.start()
+    mh.ui.subscribeTo(2, { kind: "sidebar", mode: "all" })
+    // An old message in memory is not the one before.
+    mh.model.editMessage(10n, 1n, "edited")
+    await mh.synced()
+    expect(chatRowOf(mh, design)?.lastMessageId).toBe("5")
+    mh.model.deleteMessages(10n, [4n, 5n])
+    await mh.synced()
+    expect(chatRowOf(mh, design)?.lastMessageId).toBe("3")
+    expect(lastMessage(mh, design)?.text).toBe("m3")
+  })
+
+  it("keeps a message that failed to send as the preview while an older one is edited, until a newer one arrives", async () => {
+    const mh = await boot()
+    await mh.time.advance(5_000)
+    mh.fail = (input) => (input.oneofKind === "sendMessage" ? RpcError_Code.BAD_REQUEST : undefined)
+    const clientKey = newClientKey()
+    mh.intent("s1", { kind: "sendText", chatId: random, clientKey, text: "did not go" })
+    await mh.final("s1")
+    await mh.synced()
+    const before = chatRowOf(mh, random)
+    expect(before?.lastMessageRowId).toBe(sentMessageRowId(random, clientKey))
+    mh.model.editMessage(20n, 1n, "typo fixed")
+    await mh.synced()
+    expect(chatRowOf(mh, random)).toEqual(before)
+    await mh.time.advance(5_000)
+    mh.model.postMessage({ chatId: 20n, fromId: 3n, text: "newer" })
+    await mh.synced()
+    expect(lastMessage(mh, random)?.text).toBe("newer")
   })
 })

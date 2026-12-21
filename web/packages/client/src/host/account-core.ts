@@ -84,6 +84,8 @@ const INACTIVE_CHAT_PRUNE_AFTER = 100
 const INACTIVE_CHAT_KEEP = 50
 /** Tries of the chat catalog on one connection before the first load counts as failed. */
 const MAX_CATALOG_ATTEMPTS = 4
+/** Missing messages asked for in one `GET_MESSAGES`. */
+const MESSAGES_PER_REQUEST = 50
 
 /** The account's storage, opened by whoever knows the platform (worker, Node test). */
 export type HostStorage = {
@@ -911,7 +913,11 @@ export class AccountCore implements QueryAccount {
       const chatId = chat as ChatID
       if (!this.committed.get(DbObjectKind.Chat, chatId)) continue
       try {
-        await this.realtime.execute(getMessages({ peerId: inputPeerForChat(this.db, chatId), messageIds: messageIds.slice(0, 50) }))
+        for (let start = 0; start < messageIds.length && !this.stopping; start += MESSAGES_PER_REQUEST) {
+          await this.realtime.execute(
+            getMessages({ peerId: inputPeerForChat(this.db, chatId), messageIds: messageIds.slice(start, start + MESSAGES_PER_REQUEST) }),
+          )
+        }
       } catch (error) {
         this.options.logger.warn("messages.fetch.failed", { error })
       }

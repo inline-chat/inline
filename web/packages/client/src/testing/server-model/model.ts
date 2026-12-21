@@ -280,6 +280,7 @@ export class ServerModel {
     const message = this.requireMessage(chatId, messageId)
     message.text = text
     message.editDate = BigInt(this.now())
+    message.rev = (message.rev ?? 0n) + 1n
     const live = this.journalChat(chatId, (seq, date) =>
       this.messageUpdate("editMessage", chatId, messageId, seq, date),
     )
@@ -703,7 +704,7 @@ export class ServerModel {
         return {
           result: {
             oneofKind: "getChatHistory",
-            getChatHistory: { messages },
+            getChatHistory: { messages, seq: BigInt(this.bucketSeq(`chat:${chat.id}`)) },
           },
         }
       }

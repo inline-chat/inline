@@ -1,3 +1,4 @@
+import type { Log } from "@inline/log"
 import type { Db } from "../../database"
 import { DbObjectKind } from "../../database/models"
 import { DbQueryPlanType } from "../../database/types"
@@ -10,7 +11,10 @@ export class DbSyncStorage implements SyncStorage {
   private state: SyncState = { lastSyncDate: 0 }
   private readonly buckets = new Map<string, SyncBucketCursor>()
 
-  constructor(private readonly db: Db) {}
+  constructor(
+    private readonly db: Db,
+    private readonly log?: Log,
+  ) {}
 
   initialize() {
     if (this.initializeTask) return this.initializeTask
@@ -104,7 +108,8 @@ export class DbSyncStorage implements SyncStorage {
       })
       this.buckets.set(id, { ...state })
       return true
-    } catch {
+    } catch (error) {
+      this.log?.error("sync.bucket.commit_failed", { bucketKind: key.kind, seq: state.seq, error })
       return false
     }
   }

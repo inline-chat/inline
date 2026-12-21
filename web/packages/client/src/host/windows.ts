@@ -29,7 +29,7 @@ import { compareMessagesByWindow, messageWindowCursor } from "../database/messag
 import { DbObjectKind, messageKey, type Message, type MessageKey } from "../database/models"
 import type { RealtimeClient } from "../realtime/realtime"
 import {
-  getChatHistory,
+  queryChatHistory,
   GetChatHistoryMode,
   type GetChatHistoryContext,
 } from "../realtime/transactions"
@@ -480,9 +480,7 @@ export class ChatWindows {
     const done = loading ? this.begin(chatId, loading) : () => this.options.onChange(chatId)
     const entry = this.windows.get(chatId)
     try {
-      const result = await realtime.query(
-        getChatHistory({ ...context, peerId: inputPeerForChat(db, chatId) }),
-      )
+      const result = await queryChatHistory(realtime, { ...context, peerId: inputPeerForChat(db, chatId) })
       if (
         context.mode === GetChatHistoryMode.HISTORY_MODE_OLDER &&
         result?.oneofKind === "getChatHistory" &&

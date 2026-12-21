@@ -796,6 +796,7 @@ export class Db {
         this.hydrationState = "done"
       } catch (error) {
         this.hydrationState = "failed"
+        this.hydrationPromise = null
         throw error
       } finally {
         this.hasHydrated = true
@@ -1635,6 +1636,14 @@ export class Db {
     }
   }
 
+  /** Make a chat's newest stored messages resident. No window changes. */
+  async hydrateNewestMessages(chatId: ChatID, limit: number): Promise<void> {
+    const rows = await this.collection<DbObjectKind.Message, DbModels[DbObjectKind.Message]>(
+      DbObjectKind.Message,
+    ).readMessageWindowByChatId(chatId, limit)
+    await this.hydrateObjects(DbObjectKind.Message, rows.map((row) => row.id))
+  }
+
   /**
    * Make the stored deferred updates of these kinds resident (invariant 13
    * admission applies), oldest first. The update layer uses it to replay raw
@@ -2458,6 +2467,10 @@ class Collection<K extends DbObjectKind, O extends DbModels[K] = DbModels[K]> {
         await this.storage!.init()
         const stored = await this.storage!.getAll()
         return this.admitStored(stored, admission).inserted
+      } catch (error) {
+        // A failed read is not remembered: the next call reads again.
+        this.hydrationPromise = null
+        throw error
       } finally {
         this.hasHydrated = true
       }

@@ -2,6 +2,7 @@ import type { GetChatHistoryInput, InputPeer, RpcCall, RpcResult } from "@inline
 import {
   GetChatHistoryMode,
   Method,
+  Peer,
 } from "@inline-chat/protocol/core"
 import { chatId as makeChatId, type ChatID, type MessageID } from "@inline/ids"
 import type { Db } from "../../database"
@@ -14,6 +15,7 @@ import {
   provenRanges,
   type HistoryPageRequest,
 } from "../../database/history-coverage"
+import { syncBucketId } from "../sync/sync-types"
 import { dialogForPeer } from "./dialog-for-peer"
 import { messageModel, upsertMessage } from "./mappers"
 import { Query, type Transaction } from "./transaction"
@@ -38,8 +40,13 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
   private messageWindowIntents = new Map<ChatID, number>()
   /** The chat's newest known message when the request was made. */
   private knownMaxId: MessageID | undefined
+  /** The page was read before a change this device already holds: nothing of it was stored. */
+  stale = false
 
-  constructor(context: GetChatHistoryContext) {
+  constructor(
+    context: GetChatHistoryContext,
+    private readonly acceptStale = false,
+  ) {
     this.context = context
   }
 
@@ -80,6 +87,9 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
       throw new Error("invalid")
     }
 
+    this.stale = !this.acceptStale && this.isBehind(db, result.getChatHistory.seq)
+    if (this.stale) return
+
     db.batch(() => {
       for (const message of result.getChatHistory.messages) {
         upsertMessage(db, message)
@@ -102,6 +112,15 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
         this.knownMaxId,
       )
     })
+  }
+
+  /** The server read the page at this chat sequence, and sync stored a later one since. */
+  private isBehind(db: Db, seq: bigint | undefined) {
+    const peer = this.context.peerId?.type
+    if (seq == null || (peer?.oneofKind !== "chat" && peer?.oneofKind !== "user")) return false
+    const bucket = syncBucketId({ kind: "chat", peer: Peer.create({ type: peer }) })
+    const cursor = db.get(db.ref(DbObjectKind.SyncBucketState, bucket))
+    return cursor != null && Number(seq) < cursor.seq
   }
 
   private chatId(db: Db): ChatID | undefined {
@@ -138,7 +157,7 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
   }
 
   afterCommit(result: RpcResult["result"] | undefined, db: Db) {
-    if (!result || result.oneofKind !== "getChatHistory") return
+    if (!result || result.oneofKind !== "getChatHistory" || this.stale) return
     const keysByChat = new Map<ChatID, MessageKey[]>()
     for (const message of result.getChatHistory.messages) {
       const model = messageModel(message)
@@ -195,5 +214,25 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
 }
 
 export const getChatHistory = (context: GetChatHistoryContext) => new GetChatHistoryTransaction(context)
+
+/** Reads of one page before it is taken as it is, as InlineKit's `fetchPageWithFreshAdmission` does. */
+const PAGE_READS = 3
+
+/**
+ * Read a page and store it. A change can overtake its answer, which would
+ * then undo the change for good (sync is past it): the page is read again. In
+ * a chat that keeps changing the last read is stored; a message this device
+ * has a newer copy of stays (`upsertMessage`).
+ */
+export const queryChatHistory = async (
+  realtime: { query(transaction: Transaction): Promise<RpcResult["result"] | undefined> },
+  context: GetChatHistoryContext,
+) => {
+  for (let read = 1; ; read += 1) {
+    const page = new GetChatHistoryTransaction(context, read === PAGE_READS)
+    const result = await realtime.query(page)
+    if (!page.stale) return result
+  }
+}
 
 export { GetChatHistoryMode }
