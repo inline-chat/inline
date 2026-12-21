@@ -484,6 +484,11 @@ final class MediaGalleryVideoControls: UIView {
   private var duration: Double = 0
   private var showsPause: Bool?
   private var displayLink: CADisplayLink?
+  /// From iOS 26 the slider's thumb trails the finger and keeps moving after it lifts. The scrub
+  /// lasts until the thumb has stopped, so the video lands where the finger let go.
+  private var settleLink: CADisplayLink?
+  private var framesSinceThumbMoved = 0
+  private var isSettling: Bool { settleLink != nil }
 
   /// The playhead in seconds. The player reports a few times a second; while it plays, the thumb
   /// reads this on every frame so it glides instead of stepping.
@@ -575,7 +580,7 @@ final class MediaGalleryVideoControls: UIView {
 
   /// Shows a frame above the thumb for as long as the scrub lasts.
   func showScrubPreview(_ image: UIImage) {
-    guard isScrubbing else { return }
+    guard isScrubbing, !isSettling else { return }
     scrubPreview.image = image
     placeScrubPreview()
     scrubPreview.show()
@@ -627,12 +632,6 @@ final class MediaGalleryVideoControls: UIView {
     showElapsed(playhead())
   }
 
-  override func didMoveToWindow() {
-    super.didMoveToWindow()
-    // The display link retains this view; it ends with the window.
-    if window == nil { setGliding(false) }
-  }
-
   static func format(_ seconds: Double) -> String {
     let total = max(0, Int(seconds.rounded(.down)))
     let hours = total / 3600
@@ -644,21 +643,59 @@ final class MediaGalleryVideoControls: UIView {
   }
 
   @objc private func sliderBegan() {
+    // Caught again before the thumb stopped: the same scrub goes on.
+    if isSettling {
+      stopSettling()
+      return
+    }
     isScrubbing = true
     onScrubChange?(true)
   }
 
   @objc private func sliderChanged() {
     elapsedLabel.text = Self.format(Double(slider.value) * duration)
+    if isSettling {
+      framesSinceThumbMoved = 0
+      return
+    }
     placeScrubPreview()
     onSeek?(Double(slider.value), false)
   }
 
   @objc private func sliderEnded() {
-    isScrubbing = false
+    guard !isSettling else { return }
     scrubPreview.hide()
+    framesSinceThumbMoved = 0
+    let link = CADisplayLink(target: self, selector: #selector(settleFrame))
+    link.add(to: .main, forMode: .common)
+    settleLink = link
+  }
+
+  /// Runs on each frame while the thumb settles; three frames without a move end the scrub.
+  @objc func settleFrame() {
+    framesSinceThumbMoved += 1
+    if framesSinceThumbMoved >= 3 { finishScrub() }
+  }
+
+  private func stopSettling() {
+    settleLink?.invalidate()
+    settleLink = nil
+  }
+
+  private func finishScrub() {
+    stopSettling()
+    isScrubbing = false
     onSeek?(Double(slider.value), true)
     onScrubChange?(false)
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    guard window == nil else { return }
+    // Both display links keep this view alive; they end with the window, and a scrub still
+    // settling ends where the thumb is.
+    setGliding(false)
+    if isSettling { finishScrub() }
   }
 }
 
