@@ -147,6 +147,8 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     let bottomShift = isSameMessage ? layout.bubble.frame.height - (self.layout?.bubble.frame.height ?? 0) : 0
     // The Ack pill keeps its place in the row while the bubble's leading edge moves under it.
     let leadingShift = previousLayout.map { layout.bubble.frame.minX - $0.bubble.frame.minX } ?? 0
+    // Pills kept for another message must not carry its motion.
+    if !isSameMessage { stopReactionMotion() }
     self.content = content
     self.layout = layout
     scheduleExpiry()
@@ -154,6 +156,8 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
     // Content and starting states change without animation; geometry moves below.
     var appearing: [UIView] = []
     var appearingPills: [MessageReactionPillView] = []
+    var arrivals: [(MessageReactionPillView, MessageReactionPillView.Arrival)] = []
+    var newcomers: [(emoji: String, user: ReactionUser)] = []
     var leaving: [(String, MessageReactionPillView)] = []
     UIView.performWithoutAnimation {
       bubbleView.configure(
@@ -225,16 +229,23 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
           view = makeReactionView()
           reactionViews[id] = view
           // Starts where its final place is relative to the bottom edge of the bubble as it is now,
-          // so a growing bubble never clips it.
+          // so a growing bubble never clips it. It springs open on its own below.
           view.untransformedFrame = animated ? frame.offsetBy(dx: 0, dy: -bottomShift) : frame
-          if animated {
-            view.alpha = 0
-            let scale = MessageReactionPillView.Metrics.appearScale
-            view.transform = CGAffineTransform(scaleX: scale, y: scale)
-            appearingPills.append(view)
+          if animated { appearingPills.append(view) }
+        }
+        if animated {
+          let before = Set(view.model?.users.map(\.userId) ?? [])
+          let joined = model.users.filter { !before.contains($0.userId) }
+          newcomers += joined.map { (model.emoji, $0) }
+          if appearingPills.contains(view) {
+            arrivals.append((view, .new))
+          } else if !joined.isEmpty {
+            arrivals.append((view, .joined))
           }
         }
         view.configure(model, animated: animated)
+        // Its insides take their places at once: the pill opens around them.
+        if appearingPills.contains(view) { view.layoutIfNeeded() }
       }
       for (id, view) in reactionViews where layout.frame(.reaction(id)) == nil {
         reactionViews[id] = nil
@@ -349,8 +360,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
           view.untransformedFrame = frame
         }
         view.layoutIfNeeded()
-        // New pills grow on the row's spring and fade in on their own curve below.
-        if !appearingPills.contains(view) { view.alpha = 1 }
+        view.alpha = 1
         view.transform = .identity
       }
       for (id, view) in blockViews {
@@ -389,12 +399,10 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
       }
     })
     acknowledgementView?.playArrival()
+    playReactionArrivals(arrivals, newcomers: newcomers)
     if animated {
-      // Telegram's pill fade: in, or out while shrinking to nothing, in 0.2 s.
+      // Telegram's pill fade: out while shrinking to nothing, in 0.2 s.
       MessageReactionPillView.fade({
-        for pill in appearingPills {
-          pill.alpha = 1
-        }
         let scale = MessageReactionPillView.Metrics.appearScale
         for (_, view) in leavingViews {
           view.alpha = 0
@@ -404,6 +412,70 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
         self?.removeLeavingReactions(leavingViews)
       })
     }
+  }
+
+  // MARK: Reaction arrival
+
+  private var reactionSpark: CALayer?
+  /// When someone else's reaction last sparked anywhere, so reactions that come in together don't all go off.
+  private static var lastSmallSpark: CFTimeInterval = 0
+  private static let smallSparkInterval: CFTimeInterval = 0.5
+
+  /// New reactions spring open and joined ones bump, on screen only. Your own reaction sparks, and someone else's on
+  /// your message does in a smaller way; of several at once, only the newest.
+  private func playReactionArrivals(
+    _ arrivals: [(MessageReactionPillView, MessageReactionPillView.Arrival)], newcomers: [(emoji: String, user: ReactionUser)]
+  ) {
+    guard window != nil, !arrivals.isEmpty else { return }
+    for (pill, arrival) in arrivals { pill.playArrival(arrival) }
+    guard let newest = newcomers.max(by: { $0.user.reactedAt < $1.user.reactedAt }) else { return }
+    if newest.user.userId == MessageViewContent.currentUserId {
+      playSpark(on: newest.emoji, size: .full)
+    } else if content?.isOutgoing == true {
+      playSpark(on: newest.emoji, size: .small)
+    }
+  }
+
+  /// Marks the newest reaction from someone else, once the list has landed on this message.
+  func playReactionLanding() {
+    guard window != nil, let content else { return }
+    let me = MessageViewContent.currentUserId
+    let newest = content.reactions
+      .flatMap { model in model.users.filter { $0.userId != me }.map { (model.emoji, $0.reactedAt) } }
+      .max { $0.1 < $1.1 }
+    guard let emoji = newest?.0, let pill = reactionViews[emoji] else { return }
+    pill.playArrival(.landed)
+    playSpark(on: emoji, size: .small)
+  }
+
+  private func playSpark(on emoji: String, size: ReactionSpark.Size) {
+    guard !UIAccessibility.isReduceMotionEnabled, let pill = reactionViews[emoji], let content, let layout else { return }
+    if size == .small {
+      let now = CACurrentMediaTime()
+      guard now - Self.lastSmallSpark > Self.smallSparkInterval else { return }
+      Self.lastSmallSpark = now
+    }
+    var colors = EmojiPalette.colors(for: emoji)
+    // On a bubble in the accent color an emoji's own colors are hard to see.
+    if content.isOutgoing, layout.bubble.isVisible {
+      colors = colors.map(Self.halfWhite)
+    }
+    reactionSpark?.removeFromSuperlayer()
+    reactionSpark = ReactionSpark.play(
+      on: layer, at: pill.convert(pill.emojiCenter, to: self), colors: colors, size: size
+    )
+  }
+
+  private static func halfWhite(_ color: CGColor) -> CGColor {
+    var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+    guard UIColor(cgColor: color).getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return color }
+    return UIColor(red: (red + 1) / 2, green: (green + 1) / 2, blue: (blue + 1) / 2, alpha: alpha).cgColor
+  }
+
+  private func stopReactionMotion() {
+    reactionSpark?.removeFromSuperlayer()
+    reactionSpark = nil
+    for pill in reactionViews.values { pill.stopMotion() }
   }
 
   private var acknowledgementSurface: MessageAcknowledgementView.Surface {

@@ -128,6 +128,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
   private var focusRevision = 0
   /// The message a jump highlighted and when its highlight ends, so a row shown again gets the rest.
   private var focusHighlight: (messageId: Int64, endsAt: CFTimeInterval)?
+  var reactionLandingMessageId: Int64?
   private var lastReadCandidate: Int64 = 0
   /// The coverage the last read was sent under; a new window reads its messages again.
   private var lastReadCoverage: MessageHistoryCoverageProjection?
@@ -1596,6 +1597,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
   }
 
   func scrollToMessageWhenAvailable(_ messageID: Int64, requiresExactMessage: Bool) {
+    reactionLandingMessageId = nil
     focus(messageID, requiresExactMessage: requiresExactMessage, highlights: true)
   }
 
@@ -1760,6 +1762,8 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
       view.highlightBubble(
         outgoing: message.message.out == true, theme: theme, hold: hold, fadeIn: true, messageId: focus.messageId
       )
+      if reactionLandingMessageId == focus.messageId { view.shownMessageView?.playReactionLanding() }
+      reactionLandingMessageId = nil
     }
   }
 
