@@ -179,9 +179,10 @@ public final class InlineAudioSession {
   /// While no Inline feature holds the session, other apps' audio keeps playing: silent and muted
   /// players mix with it instead of interrupting it. Each owner's release puts this back.
   /// Call at launch; a media services reset applies it again.
-  public func restWhenIdle() {
-    guard let backend else { return }
-    _ = enqueue { await backend.rest() }
+  @discardableResult
+  public func restWhenIdle() -> Task<Void, Error>? {
+    guard let backend else { return nil }
+    return enqueue { await backend.rest() }
   }
 
   public func invalidate() {
