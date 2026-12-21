@@ -5,7 +5,7 @@ import { basename, dirname, resolve } from "path";
 import { createInterface } from "node:readline";
 import { readBuiltAppMetadata, readDmgAppMetadata, metadataMismatches, type BuiltAppMetadata } from "./app-release-metadata";
 import { getR2Context } from "./release-direct";
-import { assertSparkleKeyInUse, assertSparkleKeyPair, sparklePublicKey, sparkleVersion, verifiedUpdateSignature } from "./sparkle-keys";
+import { assertSparkleKeyInUse, assertSparkleKeyPair, retiredSparkleKeys, sparklePublicKey, sparkleVersion, verifiedUpdateSignature } from "./sparkle-keys";
 import {
   macosReleaseSourceStatusLines,
   macosSourceSnapshotPathsFromManifest,
@@ -628,6 +628,32 @@ export async function firstVacantMacBuild(
   throw new Error("Unable to allocate an unoccupied macOS DMG build in the next 100 numbers.");
 }
 
+/**
+ * Downloads the DMG a rollback or drop-build would leave newest on a feed and refuses
+ * it when it is not the expected build or embeds a retired update key: fresh downloads
+ * and every install that still trusts that key would get it.
+ */
+export function assertRemoteDmgKeyInUse(url: string, build: string, path: string, retired = retiredSparkleKeys()): BuiltAppMetadata {
+  const download = spawnSync({ cmd: ["curl", "-fsSL", "--retry", "4", "--retry-all-errors", url, "-o", path], stdout: "pipe", stderr: "pipe" });
+  try {
+    if (download.exitCode !== 0) {
+      throw new Error(`DMG not reachable at ${url} (curl exit ${download.exitCode ?? download.signalCode}): ${new TextDecoder().decode(download.stderr).trim()}`);
+    }
+    const metadata = readDmgAppMetadata(path);
+    if (metadata.buildNumber !== build) {
+      throw new Error(`${url} holds build ${metadata.buildNumber}, not build ${build}.`);
+    }
+    try {
+      assertSparkleKeyInUse(metadata.sparklePublicKey, retired);
+    } catch (error) {
+      throw new Error(`Build ${build} would become the newest item, and ${error instanceof Error ? error.message : String(error)} Ship a build signed with the current key instead.`);
+    }
+    return metadata;
+  } finally {
+    rmSync(path, { force: true });
+  }
+}
+
 export function safeResumeTask(taskId: string, operation: "release" | "rollback" | "drop-build"): string {
   if (operation !== "release") return taskId === "preflight" ? "preflight" : "fetch-appcast";
   if (["upload-dmg", "verify-dmg", "gen-appcast", "validate-appcast", "upload-appcast", "github"].includes(taskId)) {
@@ -873,9 +899,6 @@ function writeReleaseHistory(ctx: ReleaseContext, action: "release" | "rollback"
   ui.info(`Wrote release history: ${path}`);
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
-}
 
 async function promptPickChannel(): Promise<ReleaseChannel> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -1670,29 +1693,19 @@ async function main() {
 
     tasks.push({
       id: "verify-rollback-dmg",
-      title: "Verify rollback DMG availability",
+      title: "Verify the rollback DMG and its update key",
       enabled: true,
       dryRun: (ctx, ui) => {
         ui.info("Would run:");
-        ui.info("  curl -fsI <selected-rollback-dmg-url>");
+        ui.info("  curl -fsSL <selected-rollback-dmg-url> -o <temp>/remote-Inline.dmg");
+        ui.info("  Refuse it unless it is the selected build and its SUPublicEDKey is not retired.");
       },
       run: async (ctx, ui) => {
         if (!ctx.dmgUrl) {
           throw new Error("Rollback DMG URL missing. prepare-rollback must run first.");
         }
-        for (let attempt = 1; attempt <= 3; attempt++) {
-          ui.log(`curl -I ${ctx.dmgUrl} (attempt ${attempt}/3)`);
-          const res = spawnSync({ cmd: ["curl", "-fsI", ctx.dmgUrl], stdout: "pipe", stderr: "pipe" });
-          if (res.exitCode === 0) {
-            ui.detail("Verified DMG", ctx.dmgUrl);
-            return;
-          }
-          if (attempt === 3) {
-            const err = new TextDecoder().decode(res.stderr).trim();
-            throw new Error(`Rollback DMG not reachable at ${ctx.dmgUrl}${err ? `\n${err}` : ""}`);
-          }
-          await sleep(1000);
-        }
+        assertRemoteDmgKeyInUse(ctx.dmgUrl, ctx.rollbackSelectedBuild, resolve(ctx.tempDir, "remote-Inline.dmg"));
+        ui.detail("Verified DMG", `${ctx.dmgUrl} (build ${ctx.rollbackSelectedBuild}, current update key)`);
       },
     });
 
@@ -1816,6 +1829,24 @@ async function main() {
         if (metadata.remainingBuilds.length > 0) {
           ui.info(`Remaining builds: ${metadata.remainingBuilds.join(", ")}`);
         }
+      },
+    });
+
+    tasks.push({
+      id: "verify-prune-dmg",
+      title: "Verify the DMG left newest and its update key",
+      enabled: true,
+      dryRun: (ctx, ui) => {
+        ui.info("Would run:");
+        ui.info("  curl -fsSL <latest-remaining-dmg-url> -o <temp>/remote-Inline.dmg");
+        ui.info("  Refuse it unless it is the latest remaining build and its SUPublicEDKey is not retired.");
+      },
+      run: async (ctx, ui) => {
+        if (!ctx.pruneLatestBuild || !ctx.pruneLatestUrl) {
+          throw new Error("Pruned appcast metadata missing. prepare-prune must run first.");
+        }
+        assertRemoteDmgKeyInUse(ctx.pruneLatestUrl, ctx.pruneLatestBuild, resolve(ctx.tempDir, "remote-Inline.dmg"));
+        ui.detail("Verified DMG", `${ctx.pruneLatestUrl} (build ${ctx.pruneLatestBuild}, current update key)`);
       },
     });
 

@@ -1,12 +1,13 @@
 import { spawnSync } from "bun";
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { metadataMismatches, type BuiltAppMetadata } from "./app-release-metadata";
 import { macosReleaseSourceDiffPaths, macosReleaseSourceStatusLines } from "./macos-source-snapshot";
 import {
   appcastXmlForBuildAllocation,
+  assertRemoteDmgKeyInUse,
   assertNightlyMainStillSelected,
   decideAppcastFetch,
   firstVacantMacBuild,
@@ -195,6 +196,38 @@ describe("release integrity helpers", () => {
     expect(identity).toContain("assertSparkleKeyInUse(appMetadata.sparklePublicKey)");
     expect(releaseAppSource).toContain('verifiedUpdateSignature(readFileSync(ctx.signUpdatePath, "utf8"), readFileSync(ctx.dmgPath), appPublicKey)');
     expect(releaseAppSource).toContain('"--require-signature", ctx.updateSignature');
+  });
+
+  test.skipIf(process.platform !== "darwin")("rollback and drop-build refuse a DMG with a retired update key", () => {
+    const dir = mkdtempSync(join(tmpdir(), "inline-rollback-dmg-"));
+    try {
+      const source = join(dir, "source");
+      mkdirSync(source);
+      const app = join(source, "Inline.app");
+      const copy = spawnSync({ cmd: ["cp", "-R", resolve(import.meta.dir, "test-fixtures/app-release-metadata"), app] });
+      expect(copy.exitCode).toBe(0);
+      const dmg = join(dir, "Inline.dmg");
+      const create = spawnSync({ cmd: ["hdiutil", "create", "-quiet", "-srcfolder", source, "-volname", "Inline", "-format", "UDZO", dmg], stderr: "pipe" });
+      expect(create.exitCode).toBe(0);
+      const url = `file://${dmg}`;
+      const download = join(dir, "remote-Inline.dmg");
+      const appKey = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
+      expect(assertRemoteDmgKeyInUse(url, "4766", download, {}).sparklePublicKey).toBe(appKey);
+      expect(() => assertRemoteDmgKeyInUse(url, "4766", download, { [appKey]: "2026-12-20" })).toThrow("Build 4766 would become the newest item");
+      expect(() => assertRemoteDmgKeyInUse(url, "4767", download, {})).toThrow("holds build 4766, not build 4767");
+      expect(() => assertRemoteDmgKeyInUse(`file://${dir}/missing.dmg`, "4766", download, {})).toThrow("DMG not reachable");
+      expect(existsSync(download)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("rollback and drop-build check the DMG they leave newest", () => {
+    const rollback = releaseAppSource.slice(releaseAppSource.indexOf('id: "verify-rollback-dmg"'), releaseAppSource.indexOf('id: "validate-appcast"', releaseAppSource.indexOf('id: "verify-rollback-dmg"')));
+    expect(rollback).toContain("assertRemoteDmgKeyInUse(ctx.dmgUrl, ctx.rollbackSelectedBuild,");
+    const prune = releaseAppSource.slice(releaseAppSource.indexOf('id: "prepare-prune"'), releaseAppSource.indexOf('id: "validate-appcast"', releaseAppSource.indexOf('id: "prepare-prune"')));
+    expect(prune).toContain('id: "verify-prune-dmg"');
+    expect(prune).toContain("assertRemoteDmgKeyInUse(ctx.pruneLatestUrl, ctx.pruneLatestBuild,");
   });
 
   test("source cleanliness ignores unrelated work and catches every macOS release input", () => {
