@@ -93,6 +93,11 @@ final class VoiceMessageGlyphLayer {
     let previous = self.symbol
     self.symbol = symbol
     let animated = animated && previous != nil
+    if !animated {
+      // A reused view must not finish the last message's morph.
+      filled.removeAnimation(forKey: "morph")
+      for shape in [filled, stroked] { shape.removeAnimation(forKey: "swap") }
+    }
 
     if symbol.isFilled {
       let path = Self.filledPath(symbol)

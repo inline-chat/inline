@@ -186,7 +186,15 @@ final class VoiceWaveformLayer {
   }
 
   private func redraw() {
-    guard scale > 0, size.width > 0, size.height > 0 else { return }
+    guard scale > 0, size.width > 0, size.height > 0 else {
+      // No room for bars: draw none, or a reused layer keeps the last memo's at their old width.
+      contentWidth = 0
+      withoutLayerActions {
+        for shape in [unplayed, played] { shape.path = nil }
+        clip.bounds.size.width = 0
+      }
+      return
+    }
     // Whole pixels keep every bar equally sharp.
     let barWidth = max(1, (metrics.barWidth * scale).rounded()) / scale
     let pitch = barWidth + max(1, (metrics.barSpacing * scale).rounded()) / scale

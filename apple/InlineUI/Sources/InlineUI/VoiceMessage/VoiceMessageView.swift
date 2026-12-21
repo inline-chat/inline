@@ -37,6 +37,8 @@ public final class VoiceMessageView: VoiceMessagePlatformView {
     static let waveformHeight: CGFloat = 22
     static let fontSize: CGFloat = 13
     static let bars = VoiceWaveformLayer.Metrics(barWidth: 2.5, barSpacing: 2, minimumBarHeight: 2.5, alignment: .center)
+    /// The time grows with Dynamic Type up to here; larger leaves the waveform no room in a short memo's row.
+    static let maximumFontSize: CGFloat = 17
     #endif
   }
 
@@ -94,7 +96,7 @@ public final class VoiceMessageView: VoiceMessagePlatformView {
   /// Incoming messages use the text color, or `accentColor` where a screen passes one.
   public func configure(message: Message, outgoing: Bool, accentColor: VoiceMessagePlatformColor? = nil) {
     let isSameMessage = model.message?.stableId == message.stableId
-    if !isSameMessage { scrubProgress = nil }
+    if !isSameMessage { resetInteraction() }
     if outgoing != self.outgoing || accentColor != self.accentColor {
       self.outgoing = outgoing
       self.accentColor = accentColor
@@ -146,7 +148,8 @@ public final class VoiceMessageView: VoiceMessagePlatformView {
   static func timeText(for state: VoiceMessageModel.State, scrubProgress: CGFloat?) -> String {
     if let scrubProgress { return format(state.duration * Double(scrubProgress)) }
     if state.action == .retryDownload { return String(localized: "Failed") }
-    if let progress = state.downloadProgress { return "\(Int((progress * 100).rounded()))%" }
+    // Never 100%: wider than the time, it would take bars away just before the time replaces it.
+    if let progress = state.downloadProgress { return "\(min(Int((progress * 100).rounded()), 99))%" }
     return format(state.isCurrent ? state.currentTime : state.duration)
   }
 
@@ -159,6 +162,8 @@ public final class VoiceMessageView: VoiceMessagePlatformView {
 
   private func windowChanged() {
     if window == nil {
+      // A press or drag cut off by a reload or scroll never gets its end.
+      resetInteraction()
       model.stop()
       waveform.stopAnimating()
     } else {
@@ -224,6 +229,14 @@ public final class VoiceMessageView: VoiceMessagePlatformView {
     return min(max((point.x - waveformFrame.minX) / waveform.contentWidth, 0), 1)
   }
 
+  private func resetInteraction() {
+    scrubProgress = nil
+    isPressed = false
+    #if os(macOS)
+    isScrubbing = false
+    #endif
+  }
+
   private func scrub(to point: CGPoint) {
     scrubProgress = progress(at: point)
     updatePosition()
@@ -272,7 +285,7 @@ public final class VoiceMessageView: VoiceMessagePlatformView {
   private var accessibilityTime: String {
     let state = model.state
     let length = Self.format(state.duration)
-    return state.isCurrent ? "\(Self.format(state.currentTime)) of \(length)" : length
+    return state.isCurrent ? String(localized: "\(Self.format(state.currentTime)) of \(length)") : length
   }
 }
 
@@ -286,6 +299,8 @@ extension VoiceMessageView: NSViewToolTipOwner {
 
   override public var isFlipped: Bool { true }
   override public var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: Self.rowHeight) }
+  /// Like the rest of the row, plays from the first click in a window that isn't active.
+  override public func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
 
   private var displayScale: CGFloat { window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
   private var timeFont: CTFont { NSFont.monospacedDigitSystemFont(ofSize: Look.fontSize, weight: .regular) }
@@ -401,7 +416,10 @@ extension VoiceMessageView: UIGestureRecognizerDelegate {
 
   private var displayScale: CGFloat { traitCollection.displayScale }
   private var timeFont: CTFont {
-    let size = UIFontMetrics(forTextStyle: .footnote).scaledValue(for: Look.fontSize, compatibleWith: traitCollection)
+    let size = min(
+      UIFontMetrics(forTextStyle: .footnote).scaledValue(for: Look.fontSize, compatibleWith: traitCollection),
+      Look.maximumFontSize
+    )
     return UIFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
   }
 
