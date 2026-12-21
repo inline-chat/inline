@@ -239,12 +239,14 @@ export async function promoteLinkedSubthreadDialogsToChatList(input: {
 export async function showAndOpenLinkedSubthreadDialogs(input: {
   chat: Pick<DbChat, "id" | "spaceId" | "type" | "minUserId" | "maxUserId" | "parentChatId" | "parentMessageId">
   userIds: number[]
+  leaveOpenChatsAlone?: boolean
 }): Promise<{ dialogs: DbDialog[]; changedDialogs: DbDialog[] }> {
   const { dialogs: openedDialogs, changedDialogs: openChangedDialogs } = await setDialogOpenForUsers({
     chat: input.chat,
     userIds: input.userIds,
     open: true,
     showInChatList: false,
+    leaveOpenChatsAlone: input.leaveOpenChatsAlone,
   })
 
   const { activatedDialogs } = await promoteLinkedSubthreadDialogsToChatList({
