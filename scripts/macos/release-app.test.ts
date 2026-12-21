@@ -9,6 +9,7 @@ import {
   appcastXmlForBuildAllocation,
   assertRemoteDmgKeyInUse,
   childEnv,
+  usePinnedCreateDmg,
   assertNightlyMainStillSelected,
   decideAppcastFetch,
   firstVacantMacBuild,
@@ -221,7 +222,7 @@ describe("release integrity helpers", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 60_000);
+  }, 120_000); // hdiutil plus curl retrying the missing file for ~15 s
 
   test("no child process gets the update signing key, and the app build drops release-only keys", () => {
     const saved = { ...process.env };
@@ -242,6 +243,26 @@ describe("release integrity helpers", () => {
     expect(drop).toBeGreaterThan(build.indexOf('source "${RELEASE_CONFIG_ROOT}/scripts/.env"'));
     expect(build.slice(drop, build.indexOf("\n", build.indexOf("export -n", drop)))).toMatch(/PUBLIC_RELEASES_R2_SECRET_ACCESS_KEY SENTRY_AUTH_TOKEN GH_TOKEN GITHUB_TOKEN\nexport -n APPLE_NOTARIZATION_KEY APPLE_PASSWORD$/);
     for (const tool of ["create-dmg --version", "xcodebuild \\", "bun run"]) expect(build.indexOf(tool), tool).toBeGreaterThan(drop);
+  });
+
+  test("releases prefer the pinned create-dmg when it is installed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "inline-pinned-create-dmg-"));
+    try {
+      const empty: Record<string, string | undefined> = { PATH: "/usr/bin" };
+      usePinnedCreateDmg(dir, empty);
+      expect(empty).toEqual({ PATH: "/usr/bin" });
+      mkdirSync(join(dir, "scripts/macos/dmg/node_modules/create-dmg"), { recursive: true });
+      writeFileSync(join(dir, "scripts/macos/dmg/node_modules/create-dmg/package.json"), "{}");
+      const env: Record<string, string | undefined> = { PATH: "/usr/bin" };
+      usePinnedCreateDmg(dir, env);
+      expect(env.CREATE_DMG_DIR).toBe(join(dir, "scripts/macos/dmg/node_modules/create-dmg"));
+      expect(env.PATH).toBe(`${join(dir, "scripts/macos/dmg/node_modules/.bin")}:/usr/bin`);
+      const chosen: Record<string, string | undefined> = { PATH: "/usr/bin", CREATE_DMG_DIR: "/chosen" };
+      usePinnedCreateDmg(dir, chosen);
+      expect(chosen).toEqual({ PATH: "/usr/bin", CREATE_DMG_DIR: "/chosen" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("rollback checks the DMG it makes newest; drop-build never changes the newest", () => {

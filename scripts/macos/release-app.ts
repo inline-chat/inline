@@ -463,7 +463,18 @@ function sparklePrivateKey(): string {
   return (process.env.SPARKLE_PRIVATE_KEY || process.env.MACOS_SPARKLE_PRIVATE_KEY || requireEnv("SPARKLE_PRIVATE_KEY")).trim();
 }
 
-/** The DMG step loads appdmg from the global npm create-dmg package. */
+/**
+ * Prefers create-dmg pinned with its whole tree in scripts/macos/dmg, when installed, over a
+ * global one. build-direct.sh and create-dmg.mjs follow the same rule.
+ */
+export function usePinnedCreateDmg(rootDir: string, env: Record<string, string | undefined> = process.env): void {
+  const modules = resolve(rootDir, "scripts/macos/dmg/node_modules");
+  if (env.CREATE_DMG_DIR || !existsSync(resolve(modules, "create-dmg/package.json"))) return;
+  env.CREATE_DMG_DIR = resolve(modules, "create-dmg");
+  env.PATH = `${resolve(modules, ".bin")}:${env.PATH ?? ""}`;
+}
+
+/** The DMG step loads appdmg from the create-dmg package in CREATE_DMG_DIR, or a global one. */
 function createDmgPackageLoads(): boolean {
   const script = `const dir = process.env.CREATE_DMG_DIR || require("path").join(require("child_process").execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim(), "create-dmg"); require("module").createRequire(require("path").join(dir, "package.json"))("appdmg");`;
   const res = spawnSync({ cmd: ["node", "-e", script], stdout: "ignore", stderr: "ignore" });
@@ -1321,6 +1332,7 @@ function buildResumeCommand(ctx: ReleaseContext, fromTask: string): string {
 
 async function main() {
   const rootDir = resolve(import.meta.dir, "../..");
+  usePinnedCreateDmg(rootDir);
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY && !process.env.CI);
   const ui = new Ui();
 
@@ -1520,7 +1532,7 @@ async function main() {
       if (commandExists("create-dmg") && !createDmgPackageLoads()) {
         // A Homebrew `create-dmg` shell script also satisfies `command -v`, but
         // DMG packaging needs the npm package's appdmg after a full Xcode build.
-        missing.push("create-dmg (npm: npm install -g --allow-scripts=fs-xattr,macos-alias create-dmg@8.1.0)");
+        missing.push("create-dmg (pinned: npm ci --prefix scripts/macos/dmg --ignore-scripts && npm rebuild --prefix scripts/macos/dmg fs-xattr macos-alias)");
       }
     }
     if (!ctx.rollback && !ctx.dropBuild && taskEnabled(opts, "upload-sentry-dsyms")) {
