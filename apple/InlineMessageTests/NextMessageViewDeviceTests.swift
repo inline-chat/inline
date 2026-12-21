@@ -124,8 +124,9 @@ struct NextMessageViewDeviceTests {
     if let low = samples.min(), let high = samples.max() {
       #expect(high - low < 0.12, "nodes on different clocks: \(samples)")
     }
+    // A new pill springs open from its emoji.
     let reaction = try #require(view.reactionViews.values.first?.layer.presentation())
-    #expect(reaction.opacity > 0.02 && reaction.opacity < 0.98)
+    #expect(reaction.transform.m11 > 0.02 && reaction.transform.m11 < 0.98, "pill scale \(reaction.transform.m11)")
 
     // Retarget mid-flight: the bubble continues from where it is instead of jumping.
     let beforeRetarget = try #require(view.bubbleContentView.layer.presentation()).frame

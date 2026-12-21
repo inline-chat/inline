@@ -13,6 +13,8 @@ protocol ChatMessageListHosting: UIView {
 
   func updatePinnedHeaderHeight(_ height: CGFloat)
   func scrollToMessageWhenAvailable(_ messageID: Int64, requiresExactMessage: Bool)
+  /// A jump to the next reaction sets this after it starts; the landing marks that message's newest reaction.
+  var reactionLandingMessageId: Int64? { get set }
   func cancelPendingMessageFocus()
   func setInitialComposeHeight(_ height: CGFloat)
   func collapseHistory(maxID: Int64?) async throws

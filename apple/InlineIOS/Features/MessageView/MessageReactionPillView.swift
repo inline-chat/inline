@@ -77,6 +77,8 @@ final class MessageReactionPillView: UIControl {
   private(set) var avatarViews: [Int64: UserAvatarLayerView] = [:]
   private var leavingAvatars: [Int64: UserAvatarLayerView] = [:]
   private var pendingBackground: UIColor?
+  /// Faces added by the last animated update, which pop in as their reactors join.
+  private var joiningAvatars: [UserAvatarLayerView] = []
   private(set) var model: Model?
 
   var onTap: ((String) -> Void)?
@@ -187,6 +189,7 @@ final class MessageReactionPillView: UIControl {
       leavingAvatars.values.forEach { $0.removeFromSuperview() }
       leavingAvatars.removeAll()
     }
+    joiningAvatars = []
     for (index, info) in model.avatars.enumerated() {
       let id = info.user.id
       // A reactor who comes back mid-fade keeps their avatar; layout brings it back.
@@ -205,6 +208,7 @@ final class MessageReactionPillView: UIControl {
       if animated {
         avatar.alpha = 0
         avatar.transform = CGAffineTransform(scaleX: Metrics.appearScale, y: Metrics.appearScale)
+        joiningAvatars.append(avatar)
       }
       avatarViews[id] = avatar
     }
@@ -294,6 +298,71 @@ final class MessageReactionPillView: UIControl {
       width: Metrics.avatarSize,
       height: Metrics.avatarSize
     )
+  }
+
+  // MARK: Arrival
+
+  enum Arrival {
+    /// The first of its emoji on the message.
+    case new
+    /// Someone joined a reaction that was there.
+    case joined
+    /// The reader jumped to it.
+    case landed
+  }
+
+  private static let motionKey = "reaction.motion"
+
+  /// The emoji's middle, where a spark starts.
+  var emojiCenter: CGPoint { CGPoint(x: emojiView.frame.midX, y: bounds.midY) }
+
+  /// A new reaction springs open around its emoji and its face follows. A reaction someone joins bumps its emoji and
+  /// pops the new face. Call it once the pill has its frame, after the row's own animation is set up.
+  func playArrival(_ arrival: Arrival) {
+    let faces: [CALayer] = switch arrival {
+    case .new: model.map(Self.showsCount) == true ? [countView.layer] : avatarViews.values.map(\.layer)
+    case .joined: joiningAvatars.map(\.layer)
+    case .landed: []
+    }
+    joiningAvatars = []
+    // The row's animation may still be open, and its curve must not replace the ones of these.
+    CATransaction.begin()
+    CATransaction.setAnimationTimingFunction(nil)
+    defer { CATransaction.commit() }
+
+    guard !UIAccessibility.isReduceMotionEnabled else {
+      guard case .new = arrival else { return }
+      let fade = CABasicAnimation(keyPath: "opacity")
+      fade.fromValue = 0
+      fade.duration = 0.16
+      layer.add(fade, forKey: Self.motionKey)
+      return
+    }
+
+    if case .new = arrival {
+      // The bubble makes room first.
+      let side = bounds.width > 0 ? emojiCenter.x / bounds.width : 0.5
+      SpringPop.add(to: layer, from: 0.01, side: side, spring: .pill, delay: 0.05, key: Self.motionKey)
+      SpringPop.add(to: emojiView.layer, from: 0.2, spring: .face, delay: 0.08, key: Self.motionKey)
+      for face in faces { SpringPop.add(to: face, from: 0.01, spring: .face, delay: 0.14, key: Self.motionKey) }
+      return
+    }
+
+    let bump = CAKeyframeAnimation(keyPath: "transform")
+    bump.values = [1, 0.82, 1.28, 0.96, 1].map { NSValue(caTransform3D: SpringPop.transform($0, of: emojiView.layer)) }
+    bump.keyTimes = [0, 0.18, 0.48, 0.76, 1]
+    bump.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+    bump.duration = 0.38
+    emojiView.layer.add(bump, forKey: Self.motionKey)
+    for face in faces { SpringPop.add(to: face, from: 0.01, spring: .face, delay: 0.06, key: Self.motionKey) }
+  }
+
+  /// Ends any arrival, for a pill that now shows another message.
+  func stopMotion() {
+    joiningAvatars = []
+    for target in [layer, emojiView.layer, countView.layer] + avatarViews.values.map(\.layer) {
+      target.removeAnimation(forKey: Self.motionKey)
+    }
   }
 
   @objc private func handleTap() {

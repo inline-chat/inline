@@ -105,6 +105,7 @@ final class MessagesCollectionView: UICollectionView {
   private var lastKnownNavBarBottom: CGFloat = 0
   private var needsContentInsetUpdateAfterContextMenu = false
   private var pendingScrollMessageID: Int64?
+  var reactionLandingMessageId: Int64?
   /// Initial opens jump without animation; later inset/layout passes would
   /// otherwise cancel an in-flight animation and leave the chat at the bottom.
   private var pendingScrollAnimated = true
@@ -538,6 +539,7 @@ final class MessagesCollectionView: UICollectionView {
   }
 
   func scrollToMessageWhenAvailable(_ messageID: Int64, requiresExactMessage: Bool = false) {
+    reactionLandingMessageId = nil
     cancelContextMenuKeyboardRestoration()
     returnToLatestTask?.cancel()
     returnToLatestTask = nil
@@ -793,7 +795,11 @@ final class MessagesCollectionView: UICollectionView {
          let cell = cellForItem(at: currentIndexPath) as? MessageCollectionViewCell
       {
         cell.highlightBubble()
+        if reactionLandingMessageId == displayedMessageID, cell.showsNextMessageView {
+          cell.nextMessageView?.playReactionLanding()
+        }
       }
+      reactionLandingMessageId = nil
     }
     return true
   }

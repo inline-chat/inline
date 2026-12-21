@@ -234,8 +234,6 @@ final class MessageAcknowledgementView: UIView {
   // MARK: - Motion
 
   private enum Motion {
-    static let pill = Spring(response: 0.28, damping: 0.62)
-    static let face = Spring(response: 0.3, damping: 0.6)
     /// The time or the bubble's edge starts out of the way first, so the opening pill never touches it.
     static let pillDelay = 0.04
     static let newRowPillDelay = 0.09
@@ -250,11 +248,6 @@ final class MessageAcknowledgementView: UIView {
     static let nodDuration = 0.42
     static let removal = 0.14
     static let reducedFade = 0.16
-
-    struct Spring {
-      let response: Double
-      let damping: Double
-    }
   }
 
   private static let motionKey = "ack.motion"
@@ -290,7 +283,7 @@ final class MessageAcknowledgementView: UIView {
 
     let pillDelay = !enters ? 0 : waitsForNewRow ? Motion.newRowPillDelay : Motion.pillDelay
     if enters {
-      pop(layer, from: 0.1, side: openingSide, spring: Motion.pill, delay: pillDelay)
+      SpringPop.add(to: layer, from: 0.1, side: openingSide, spring: .pill, delay: pillDelay, key: Self.motionKey)
       nod(delay: pillDelay)
       // Out of sight until it opens.
       let show = CABasicAnimation(keyPath: "opacity")
@@ -309,7 +302,7 @@ final class MessageAcknowledgementView: UIView {
     }
     for (index, face) in arriving.enumerated() {
       let delay = enters ? pillDelay + Motion.faceDelay + Double(index) * Motion.faceStagger : 0
-      pop(face, from: 0.01, side: 0.5, spring: Motion.face, delay: delay)
+      SpringPop.add(to: face, from: 0.01, spring: .face, delay: delay, key: Self.motionKey)
     }
   }
 
@@ -330,7 +323,7 @@ final class MessageAcknowledgementView: UIView {
     let shrink = CABasicAnimation(keyPath: "transform")
     // From where it is: an Ack can be taken back while its pill still pops.
     shrink.fromValue = layer.presentation().map { NSValue(caTransform3D: $0.transform) }
-    shrink.toValue = NSValue(caTransform3D: scale(0.4, of: layer, side: openingSide))
+    shrink.toValue = NSValue(caTransform3D: SpringPop.transform(0.4, of: layer, side: openingSide))
     group.animations = UIAccessibility.isReduceMotionEnabled ? [fade] : [fade, shrink]
     group.duration = Motion.removal
     group.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -348,20 +341,6 @@ final class MessageAcknowledgementView: UIView {
     for avatar in avatars { avatar.layer.removeAnimation(forKey: Self.motionKey) }
   }
 
-  private func pop(_ layer: CALayer, from scale: CGFloat, side: CGFloat, spring: Motion.Spring, delay: Double) {
-    let animation = CASpringAnimation(keyPath: "transform")
-    let frequency = 2 * Double.pi / spring.response
-    animation.mass = 1
-    animation.stiffness = frequency * frequency
-    animation.damping = 2 * spring.damping * frequency
-    animation.duration = animation.settlingDuration
-    animation.fromValue = NSValue(caTransform3D: self.scale(scale, of: layer, side: side))
-    animation.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-    animation.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + delay
-    animation.fillMode = .backwards
-    layer.add(animation, forKey: Self.motionKey)
-  }
-
   /// Moves the layer's position, which the pop leaves alone, on top of the row's own move.
   private func nod(delay: Double) {
     let animation = CAKeyframeAnimation(keyPath: "position.y")
@@ -376,11 +355,5 @@ final class MessageAcknowledgementView: UIView {
     animation.isAdditive = true
     animation.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + delay
     layer.add(animation, forKey: Self.nodKey)
-  }
-
-  /// Scales about a point on the layer's middle line.
-  private func scale(_ scale: CGFloat, of layer: CALayer, side: CGFloat) -> CATransform3D {
-    let x = (side - layer.anchorPoint.x) * layer.bounds.width
-    return CATransform3DScale(CATransform3DMakeTranslation(x * (1 - scale), 0, 0), scale, scale, 1)
   }
 }
