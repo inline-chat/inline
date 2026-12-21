@@ -107,7 +107,8 @@ final class MessageAcknowledgementView: UIView {
     }
     updateAccessibility(message)
 
-    if animated, window != nil {
+    // Another message replaces this one in place, without motion.
+    if animated, window != nil, !showsOtherMessage {
       enters = enters || appears
       arrivingFaces.formUnion(Set(avatarActors.map(\.acknowledgement.userId)).subtracting(previousFaces))
     } else {
