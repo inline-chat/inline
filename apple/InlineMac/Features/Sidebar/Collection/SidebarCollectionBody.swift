@@ -34,9 +34,9 @@ struct SidebarCollectionBody: NSViewControllerRepresentable {
   ) -> SidebarNativeRowConfiguration
   let dragPreviewContent: (SidebarCollectionRow) -> AnyView
   let actions: SidebarCollectionActions
-  /// Extra room after the last row for chrome that floats over the list's
-  /// bottom edge (the sidebar's update button), so the last rows can scroll
-  /// clear of it.
+  /// Height at the list's bottom edge covered by floating chrome (the sidebar's
+  /// update button). The last rows can scroll clear of it, the unread button
+  /// sits above it, and rows behind it don't count as seen.
   var bottomContentPadding: CGFloat = 0
 
   func makeNSViewController(context _: Context) -> SidebarCollectionBodyController {
@@ -417,6 +417,7 @@ final class SidebarCollectionBodyController: NSViewController {
   private let bottomScrollEdgeView = NSView()
   private let unreadAboveButtonModel = SidebarCollectionUnreadButtonModel()
   private let unreadBelowButtonModel = SidebarCollectionUnreadButtonModel()
+  private var unreadBelowBottomConstraint: NSLayoutConstraint?
   private let log = Log.scoped("SidebarCollectionBody")
   private static let diagnostics = OSLog(
     subsystem: Bundle.main.bundleIdentifier ?? "chat.inline.InlineMac",
@@ -609,6 +610,11 @@ final class SidebarCollectionBodyController: NSViewController {
     )
     root.addSubview(unreadAboveHost, positioned: .above, relativeTo: scrollView)
     root.addSubview(unreadBelowHost, positioned: .above, relativeTo: scrollView)
+    let unreadBelowBottomConstraint = unreadBelowHost.bottomAnchor.constraint(
+      equalTo: root.bottomAnchor,
+      constant: unreadBelowBottomOffset
+    )
+    self.unreadBelowBottomConstraint = unreadBelowBottomConstraint
     NSLayoutConstraint.activate([
       scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
       scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -617,7 +623,7 @@ final class SidebarCollectionBodyController: NSViewController {
       unreadAboveHost.centerXAnchor.constraint(equalTo: root.centerXAnchor),
       unreadAboveHost.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
       unreadBelowHost.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-      unreadBelowHost.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -8),
+      unreadBelowBottomConstraint,
     ])
     view = root
 
@@ -1040,10 +1046,59 @@ final class SidebarCollectionBodyController: NSViewController {
 
   // MARK: - SwiftUI input and diffable presentation
 
+  private var unreadBelowBottomOffset: CGFloat {
+    -8 - layout.bottomContentPadding
+  }
+
   fileprivate func setBottomContentPadding(_ padding: CGFloat) {
-    guard abs(layout.bottomContentPadding - padding) > 0.5 else { return }
+    let previousPadding = layout.bottomContentPadding
+    guard abs(previousPadding - padding) > 0.5 else { return }
     layout.bottomContentPadding = padding
     layout.invalidateLayout()
+    guard isViewLoaded else { return }
+
+    let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    NSAnimationContext.runAnimationGroup { context in
+      context.duration = reduceMotion ? 0 : 0.2
+      context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+      unreadBelowBottomConstraint?.animator().constant = unreadBelowBottomOffset
+    }
+    keepLastRowVisible(previousPadding: previousPadding, animated: !reduceMotion)
+    updateUnreadViewportButtons(force: true)
+  }
+
+  /// Floating chrome arriving over a last row that was in view scrolls the list
+  /// just enough to keep that row in view.
+  private func keepLastRowVisible(previousPadding: CGFloat, animated: Bool) {
+    guard reorderSession == nil,
+          snapshotApplyInFlight == false,
+          disclosureTransition == nil,
+          isCompletingDisplayUpdate == false,
+          pendingDisplayUpdate == nil,
+          hasUsableInitialViewport
+    else { return }
+    collectionView.layoutSubtreeIfNeeded()
+    let clipView = scrollView.contentView
+    let visible = clipView.bounds
+    let targetOffset = SidebarBottomClearance.offset(
+      currentOffset: Double(visible.minY),
+      viewportLength: Double(visible.height),
+      contentLength: Double(layout.scrollEdgeContentHeight),
+      previousClearance: Double(previousPadding),
+      clearance: Double(layout.bottomContentPadding)
+    )
+    guard abs(targetOffset - Double(visible.minY)) > 0.5 else { return }
+    let target = NSPoint(x: visible.minX, y: CGFloat(targetOffset))
+    guard animated else {
+      clipView.scroll(to: target)
+      scrollView.reflectScrolledClipView(clipView)
+      return
+    }
+    NSAnimationContext.runAnimationGroup { context in
+      context.duration = 0.2
+      context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+      clipView.animator().setBoundsOrigin(target)
+    }
   }
 
   fileprivate func update(
@@ -5558,7 +5613,7 @@ final class SidebarCollectionBodyController: NSViewController {
     let state = SidebarUnreadViewportResolver.resolve(
       entries: entries,
       viewportStart: Double(visibleRect.minY),
-      viewportLength: Double(visibleRect.height)
+      viewportLength: Double(visibleRect.height - layout.bottomContentPadding)
     )
     guard force || state != lastUnreadViewportState else { return }
     lastUnreadViewportState = state
