@@ -156,16 +156,19 @@ struct VoiceMessageGlyphTests {
 @Suite("Voice message view on macOS")
 struct VoiceMessageViewMacTests {
   /// A memo with no file and no server id, so nothing downloads or plays.
-  private static func memo(_ id: Int64) -> Message {
+  private static func memo(_ id: Int64) -> InlineKit.Message {
     var voice = Client_MessageVoiceContent()
     voice.duration = 12
     voice.waveform = Data((0 ..< 48).map { UInt8($0 * 5) })
     var payload = Client_MessageContentPayload()
     payload.voice = voice
-    return Message(
+    var message = InlineKit.Message(
       messageId: id, fromId: 1, date: Date(timeIntervalSince1970: 0), text: nil,
       peerUserId: 2, peerThreadId: nil, chatId: 3, contentPayload: payload
     )
+    // A message read from the database has its own row id; the view tells messages apart by it.
+    message.globalId = id
+    return message
   }
 
   private static func window(showing view: VoiceMessageView) -> NSWindow {
