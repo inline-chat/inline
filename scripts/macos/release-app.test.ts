@@ -8,6 +8,7 @@ import { macosReleaseSourceDiffPaths, macosReleaseSourceStatusLines } from "./ma
 import {
   appcastXmlForBuildAllocation,
   assertRemoteDmgKeyInUse,
+  childEnv,
   assertNightlyMainStillSelected,
   decideAppcastFetch,
   firstVacantMacBuild,
@@ -221,6 +222,27 @@ describe("release integrity helpers", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("no child process gets the update signing key, and the app build drops release-only keys", () => {
+    const saved = { ...process.env };
+    try {
+      Object.assign(process.env, { SPARKLE_PRIVATE_KEY: "a", MACOS_SPARKLE_PRIVATE_KEY: "b", PREVIOUS_SPARKLE_PRIVATE_KEY: "c", MACOS_SPARKLE_PUBLIC_KEY: "d" });
+      const env = childEnv({ CHANNEL: "tip" });
+      expect([env.SPARKLE_PRIVATE_KEY, env.MACOS_SPARKLE_PRIVATE_KEY, env.PREVIOUS_SPARKLE_PRIVATE_KEY]).toEqual([undefined, undefined, undefined]);
+      expect([env.MACOS_SPARKLE_PUBLIC_KEY, env.CHANNEL]).toEqual(["d", "tip"]);
+    } finally {
+      for (const name of ["SPARKLE_PRIVATE_KEY", "MACOS_SPARKLE_PRIVATE_KEY", "PREVIOUS_SPARKLE_PRIVATE_KEY", "MACOS_SPARKLE_PUBLIC_KEY"]) {
+        if (saved[name] === undefined) delete process.env[name];
+        else process.env[name] = saved[name];
+      }
+    }
+    expect(releaseAppSource).not.toMatch(/env: \{ \.\.\.process\.env/);
+    const build = readFileSync(resolve(import.meta.dir, "build-direct.sh"), "utf8");
+    const drop = build.indexOf("unset MACOS_SPARKLE_PRIVATE_KEY SPARKLE_PRIVATE_KEY PREVIOUS_SPARKLE_PRIVATE_KEY");
+    expect(drop).toBeGreaterThan(build.indexOf('source "${RELEASE_CONFIG_ROOT}/scripts/.env"'));
+    expect(build.slice(drop, build.indexOf("\n", build.indexOf("export -n", drop)))).toMatch(/PUBLIC_RELEASES_R2_SECRET_ACCESS_KEY SENTRY_AUTH_TOKEN GH_TOKEN GITHUB_TOKEN\nexport -n APPLE_NOTARIZATION_KEY APPLE_PASSWORD$/);
+    for (const tool of ["create-dmg --version", "xcodebuild \\", "bun run"]) expect(build.indexOf(tool), tool).toBeGreaterThan(drop);
+  });
 
   test("rollback and drop-build check the DMG they leave newest", () => {
     const rollback = releaseAppSource.slice(releaseAppSource.indexOf('id: "verify-rollback-dmg"'), releaseAppSource.indexOf('id: "validate-appcast"', releaseAppSource.indexOf('id: "verify-rollback-dmg"')));

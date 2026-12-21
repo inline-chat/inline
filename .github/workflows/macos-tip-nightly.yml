@@ -69,8 +69,11 @@ jobs:
       actions: read
       checks: read
       contents: write
-    # Secrets go only to the steps that use them, so install scripts and package
-    # resolution never see them. The checkout keeps no token on disk either.
+    # Secrets go only to the two steps that read them: installs and package resolution run
+    # without them, and the checkout keeps no token. Inside the publish step, build-direct.sh
+    # drops what the app build does not need before Xcode and create-dmg run. Steps are not a
+    # boundary within one job: an earlier step can still reach later ones through GITHUB_ENV,
+    # GITHUB_PATH or the workspace.
     env:
       EXPECTED_SHA: ${{ needs.select.outputs.sha }}
       INLINE_NIGHTLY_MAIN_SHA: ${{ needs.select.outputs.sha }}
